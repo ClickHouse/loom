@@ -81,7 +81,7 @@ export async function readSearchPreview(
   identity: Identity,
   hit: SearchHit,
   signal: AbortSignal,
-): Promise<MemoryListEntry | null> {
+): Promise<(MemoryListEntry & { namespace: string }) | null> {
   // A hit that names no user or session is read only once one writer holds its key, as the
   // header search and Recall Lab read it: a namesake's row is not this hit's preview.
   const writer = await resolveSearchWriter(identity, hit, signal);
@@ -103,7 +103,7 @@ export async function readSearchPreview(
     signal,
   })) {
     const entry = page.entries.find((row) => rowIds(namespace, row).includes(key));
-    if (entry) return { ...entry, value: entry.value ?? null };
+    if (entry) return { ...entry, namespace, value: entry.value ?? null };
   }
   return null;
 }
@@ -322,7 +322,7 @@ export function useMemorySearch(
         setSearchExtra(
           new Map([
             ...kwExtra,
-            ...fetched.filter((e): e is MemoryListEntry => e !== null).map((e) => [idOf(e), e] as const),
+            ...fetched.filter((e): e is NonNullable<typeof e> => e !== null).map((e) => [idOf(e), e] as const),
           ]),
         );
       } catch {

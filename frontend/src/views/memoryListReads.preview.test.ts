@@ -6,11 +6,18 @@ vi.mock("../api", () => ({
   storedToken: vi.fn(),
 }));
 import { listMemories, storedToken } from "../api";
+import { rowIdentity } from "../lib/memoriesSearch";
 import { readSearchPreview } from "./memoryListReads";
 
 const identity = { org: "dev", namespace: "alice", agent: "loom-ui" };
-const hit = { memory_key: "deploy_note", agent: "claude-desktop" } as SearchHit;
-const row = (user_id: string) => ({ memory_key: "deploy_note", agent: "claude-desktop", user_id, session_id: "s1" });
+const hit = { memory_key: "deploy_note", agent: "claude-desktop", version_text: "1" } as SearchHit;
+const row = (user_id: string) => ({
+  memory_key: "deploy_note",
+  agent: "claude-desktop",
+  user_id,
+  session_id: "s1",
+  version_text: "1",
+});
 const ABORT = new AbortController().signal;
 
 describe("readSearchPreview for a hit that names no user or session", () => {
@@ -48,5 +55,19 @@ describe("readSearchPreview for a hit that names no user or session", () => {
     } as never);
     const named = { ...hit, namespace: "bob", user_id: "u1", session_id: "s1" } as SearchHit;
     expect(await readSearchPreview(identity, named, ABORT)).toMatchObject({ user_id: "u1" });
+  });
+
+  it("carries the namespace the list was read in on the entry", async () => {
+    vi.mocked(listMemories).mockResolvedValue({
+      entries: [row("u1")],
+      total: 1,
+      truncated: false,
+      namespace_version: "1",
+    } as never);
+    const named = { ...hit, namespace: "bob", user_id: "u1", session_id: "s1" } as SearchHit;
+    const entry = await readSearchPreview(identity, named, ABORT);
+    expect(entry).toMatchObject({ namespace: "bob" });
+    // The page keys the preview as it keys the hit, so the two join.
+    expect(rowIdentity(identity.namespace, entry as never)).toBe(rowIdentity(identity.namespace, named));
   });
 });

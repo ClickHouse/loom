@@ -33,7 +33,7 @@ vi.mock("../api", async (importOriginal) => {
     ...actual,
     listMemories: vi.fn(async (_id, _limit, opts) => {
       const entries = opts?.prefix ? catalog.writerRows : catalog.recent;
-      return { entries, truncated: false, total: entries.length };
+      return { entries, truncated: false, total: entries.length, namespace_version: "1" };
     }),
     listKnowledge: vi.fn(async () => ({ rows: catalog.docs })),
     listProfile: vi.fn(async () => ({ entries: catalog.profile })),
@@ -69,8 +69,8 @@ beforeEach(() => {
 
 describe("HeaderSearch", () => {
   it.each([false, true])("opens a legacy hit only when its writer is unique (ambiguous: %s)", async (ambiguous) => {
-    catalog.hits = [{ agent: "a", memory_key: "legacy/note", content_excerpt: "old replica" }];
-    const row = { ...written, memory_key: "legacy/note" };
+    catalog.hits = [{ agent: "a", memory_key: "legacy/note", content_excerpt: "old replica", version_text: "v1" }];
+    const row = { ...written, memory_key: "legacy/note", version_text: "v1" };
     catalog.writerRows = ambiguous ? [row, { ...row, session_id: "another" }] : [row];
     const user = userEvent.setup();
     render(<HeaderSearch />);

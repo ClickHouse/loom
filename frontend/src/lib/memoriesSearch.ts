@@ -63,6 +63,9 @@ export async function resolveSearchWriter(
   const { agent, user_id, session_id } = hit;
   if (!agent || SENTINEL_AGENTS.has(agent) || agent === "_shared" || hit.memory_key.startsWith("chunk:")) return;
   if (namesWriter(hit)) return hit;
+  // A hit that names no writer is told from a namesake only by its revision: without one, or
+  // against a row at another revision, it stays a preview.
+  if (!hit.version_text) return;
 
   // A token that narrows reads is refused the `*` wildcard (`resolve_read_filters`): send the
   // pinned user, and give up when no user (or, for an own-session token, no session) is known.
@@ -82,13 +85,14 @@ export async function resolveSearchWriter(
       agent,
       prefix: hit.memory_key,
       include_profile: true,
-      fields: ["agent", "user_id", "session_id"],
+      fields: ["agent", "user_id", "session_id", "version_text"],
       signal,
     })) {
       matches.push(
         ...page.entries.filter(
           (row) =>
             row.memory_key === hit.memory_key &&
+            row.version_text === hit.version_text &&
             (!row.agent || row.agent === agent) &&
             (!user_id || !row.user_id || row.user_id === user_id) &&
             (!session_id || !row.session_id || row.session_id === session_id),

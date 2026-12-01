@@ -163,7 +163,7 @@ describe("Recall Lab: the scores table", () => {
       const row = { ...entry("legacy_note"), agent: "writer", user_id: "u", session_id: "one" };
       listMemories.mockImplementation(async (_identity, _limit, opts) => {
         const entries = !opts?.prefix ? [] : ambiguous ? [row, { ...row, user_id: "other" }] : [row];
-        return { entries, total: entries.length, today: 0, truncated: false };
+        return { entries, total: entries.length, today: 0, truncated: false, namespace_version: "1" };
       });
       render(<RecallLab />);
       const button = within(await score()).getByRole("button", { name: "legacy_note" });

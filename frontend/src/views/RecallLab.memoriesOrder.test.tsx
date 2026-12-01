@@ -48,7 +48,13 @@ vi.mock("../api", async (importOriginal) => {
     ...actual,
     listMemories: vi.fn(async (_id: unknown, _limit?: number, opts?: { contains?: string }) =>
       opts?.contains
-        ? { entries: [entry("newer_azure"), entry("older_azure")], total: 2, today: 0, truncated: false }
+        ? {
+            entries: [entry("newer_azure"), entry("older_azure")],
+            total: 2,
+            today: 0,
+            truncated: false,
+            namespace_version: "1",
+          }
         : {
             entries: [entry("newer_azure"), entry("older_azure"), entry("blob_storage")],
             total: 3,
@@ -128,7 +134,7 @@ describe("Recall Lab and the Memories list", () => {
 
   it("shows one row for a memory the keyword read and a legacy ranked hit both hold", async () => {
     const held = { ...entry("older_azure"), user_id: "u", session_id: "s" };
-    const page = { entries: [held], total: 1, today: 0, truncated: false };
+    const page = { entries: [held], total: 1, today: 0, truncated: false, namespace_version: "1" };
     vi.mocked(listMemories).mockResolvedValueOnce(page);
     vi.mocked(listMemories).mockResolvedValueOnce(page); // the lookup finds the same row
     // A legacy hit names its agent but not the user or session.
@@ -148,7 +154,7 @@ describe("Recall Lab and the Memories list", () => {
   it("keeps a legacy hit with its own text when the keyword row shows another revision", async () => {
     const held = { ...entry("older_azure"), user_id: "u", session_id: "s", version_text: "v2" };
     held.value = "Azure cache uses provider B";
-    const page = { entries: [held], total: 1, today: 0, truncated: false };
+    const page = { entries: [held], total: 1, today: 0, truncated: false, namespace_version: "1" };
     vi.mocked(listMemories).mockResolvedValueOnce(page);
     vi.mocked(listMemories).mockResolvedValueOnce(page);
     vi.mocked(searchMemory).mockResolvedValueOnce({
@@ -178,9 +184,10 @@ describe("Recall Lab and the Memories list", () => {
     ["both", { version_text: undefined }, { version_text: undefined }],
   ])("does not merge a legacy hit when the revision is missing on %s", async (_n, mine, theirs) => {
     const held = { ...entry("older_azure"), user_id: "u", session_id: "s", ...mine };
-    const page = { entries: [held], total: 1, today: 0, truncated: false };
+    const page = { entries: [held], total: 1, today: 0, truncated: false, namespace_version: "1" };
     vi.mocked(listMemories).mockResolvedValueOnce(page);
-    vi.mocked(listMemories).mockResolvedValueOnce(page);
+    // A hit with no revision is never looked up.
+    if (!("version_text" in theirs)) vi.mocked(listMemories).mockResolvedValueOnce(page);
     vi.mocked(searchMemory).mockResolvedValueOnce({
       results: [{ ...hit("older_azure", 0.9), user_id: undefined, session_id: undefined, ...theirs }],
       embedding_model: "m",
@@ -194,7 +201,13 @@ describe("Recall Lab and the Memories list", () => {
   it("does not merge a named-writer hit that holds another revision", async () => {
     const held = { ...entry("older_azure"), version_text: "v2" };
     held.value = "Azure cache uses provider B";
-    vi.mocked(listMemories).mockResolvedValueOnce({ entries: [held], total: 1, today: 0, truncated: false });
+    vi.mocked(listMemories).mockResolvedValueOnce({
+      entries: [held],
+      total: 1,
+      today: 0,
+      truncated: false,
+      namespace_version: "1",
+    });
     vi.mocked(searchMemory).mockResolvedValueOnce({
       results: [{ ...hit("older_azure", 0.9), content_excerpt: "Azure cache uses provider A", version_text: "v1" }],
       embedding_model: "m",
@@ -214,8 +227,8 @@ describe("Recall Lab and the Memories list", () => {
     const held = { ...entry("older_azure"), user_id: "u", session_id: "s" };
     const other = { ...entry("older_azure"), user_id: "v", session_id: "t" };
     vi.mocked(listMemories)
-      .mockResolvedValueOnce({ entries: [held], total: 1, today: 0, truncated: false })
-      .mockResolvedValueOnce({ entries: [other], total: 1, today: 0, truncated: false });
+      .mockResolvedValueOnce({ entries: [held], total: 1, today: 0, truncated: false, namespace_version: "1" })
+      .mockResolvedValueOnce({ entries: [other], total: 1, today: 0, truncated: false, namespace_version: "1" });
     vi.mocked(searchMemory).mockResolvedValueOnce({
       results: [{ ...hit("older_azure", 0.9), user_id: undefined, session_id: undefined }],
       embedding_model: "m",
@@ -228,7 +241,13 @@ describe("Recall Lab and the Memories list", () => {
 
   it("keeps a legacy hit as a preview when several keyword rows share its key", async () => {
     const rows = ["s1", "s2"].map((session_id) => ({ ...entry("older_azure"), user_id: "u", session_id }));
-    vi.mocked(listMemories).mockResolvedValueOnce({ entries: rows, total: 2, today: 0, truncated: false });
+    vi.mocked(listMemories).mockResolvedValueOnce({
+      entries: rows,
+      total: 2,
+      today: 0,
+      truncated: false,
+      namespace_version: "1",
+    });
     vi.mocked(searchMemory).mockResolvedValueOnce({
       results: [{ ...hit("older_azure", 0.9), user_id: undefined, session_id: undefined }],
       embedding_model: "m",
@@ -242,7 +261,7 @@ describe("Recall Lab and the Memories list", () => {
 
   it("draws the rows while a writer lookup hangs", async () => {
     vi.mocked(listMemories)
-      .mockResolvedValueOnce({ entries: [], total: 0, today: 0, truncated: false })
+      .mockResolvedValueOnce({ entries: [], total: 0, today: 0, truncated: false, namespace_version: "1" })
       .mockReturnValueOnce(new Promise(() => {}));
     vi.mocked(searchMemory).mockResolvedValueOnce({
       results: [{ ...hit("solo_azure", 0.9), user_id: undefined, session_id: undefined }],

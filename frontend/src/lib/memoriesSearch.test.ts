@@ -10,14 +10,16 @@ import { resolveSearchWriter } from "./memoriesSearch";
 
 const jwt = (claims: Record<string, unknown>) => `h.${btoa(JSON.stringify(claims))}.s`;
 const identity = { org: "dev", namespace: "alice", agent: "loom-ui" };
-const hit = { memory_key: "deploy_note", agent: "claude-desktop" } as SearchHit;
+const hit = { memory_key: "deploy_note", agent: "claude-desktop", version_text: "1" } as SearchHit;
 const ABORT = new AbortController().signal;
 
 describe("resolveSearchWriter under a narrowed token", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(listMemories).mockResolvedValue({
-      entries: [{ memory_key: "deploy_note", agent: "claude-desktop", user_id: "u1", session_id: "s1" }],
+      entries: [
+        { memory_key: "deploy_note", agent: "claude-desktop", user_id: "u1", session_id: "s1", version_text: "1" },
+      ],
       total: 1,
       truncated: false,
       namespace_version: "1",
@@ -27,7 +29,9 @@ describe("resolveSearchWriter under a narrowed token", () => {
   it("names no writer from a single complete page that carries no namespace version", async () => {
     vi.mocked(storedToken).mockReturnValue(jwt({}));
     vi.mocked(listMemories).mockResolvedValue({
-      entries: [{ memory_key: "deploy_note", agent: "claude-desktop", user_id: "u1", session_id: "s1" }],
+      entries: [
+        { memory_key: "deploy_note", agent: "claude-desktop", user_id: "u1", session_id: "s1", version_text: "1" },
+      ],
       total: 1,
       truncated: false,
       namespace_version: "",
@@ -74,7 +78,9 @@ describe("resolveSearchWriter under a narrowed token", () => {
         namespace_version: "1",
       } as never)
       .mockResolvedValueOnce({
-        entries: [{ memory_key: "deploy_note", agent: "claude-desktop", user_id: "u1", session_id: "s1" }],
+        entries: [
+          { memory_key: "deploy_note", agent: "claude-desktop", user_id: "u1", session_id: "s1", version_text: "1" },
+        ],
         rows_read: 1,
         total: 2,
         truncated: false,
@@ -86,7 +92,13 @@ describe("resolveSearchWriter under a narrowed token", () => {
 
   it("advances by the entries when the server reports no rows read", async () => {
     vi.mocked(storedToken).mockReturnValue(jwt({}));
-    const row = (k: string) => ({ memory_key: k, agent: "claude-desktop", user_id: "u1", session_id: "s1" });
+    const row = (k: string) => ({
+      memory_key: k,
+      agent: "claude-desktop",
+      user_id: "u1",
+      session_id: "s1",
+      version_text: "1",
+    });
     vi.mocked(listMemories)
       .mockResolvedValueOnce({
         entries: [row("x")],
@@ -115,7 +127,13 @@ describe("resolveSearchWriter under a narrowed token", () => {
 
   it("names no writer when an empty truncated page follows one match", async () => {
     vi.mocked(storedToken).mockReturnValue(jwt({}));
-    const row = { memory_key: "deploy_note", agent: "claude-desktop", user_id: "u1", session_id: "s1" };
+    const row = {
+      memory_key: "deploy_note",
+      agent: "claude-desktop",
+      user_id: "u1",
+      session_id: "s1",
+      version_text: "1",
+    };
     vi.mocked(listMemories)
       .mockResolvedValueOnce({
         entries: [row],
@@ -130,7 +148,13 @@ describe("resolveSearchWriter under a narrowed token", () => {
 
   it("keeps paging past a stale total while the page is truncated and finds a second writer", async () => {
     vi.mocked(storedToken).mockReturnValue(jwt({}));
-    const row = (u: string) => ({ memory_key: "deploy_note", agent: "claude-desktop", user_id: u, session_id: "s1" });
+    const row = (u: string) => ({
+      memory_key: "deploy_note",
+      agent: "claude-desktop",
+      user_id: u,
+      session_id: "s1",
+      version_text: "1",
+    });
     vi.mocked(listMemories)
       .mockResolvedValueOnce({
         entries: [row("u1")],
@@ -152,7 +176,13 @@ describe("resolveSearchWriter under a narrowed token", () => {
 
   it("names no writer when the total is reached on a truncated page with nothing after it", async () => {
     vi.mocked(storedToken).mockReturnValue(jwt({}));
-    const row = { memory_key: "deploy_note", agent: "claude-desktop", user_id: "u1", session_id: "s1" };
+    const row = {
+      memory_key: "deploy_note",
+      agent: "claude-desktop",
+      user_id: "u1",
+      session_id: "s1",
+      version_text: "1",
+    };
     vi.mocked(listMemories)
       .mockResolvedValueOnce({
         entries: [row],
@@ -168,7 +198,13 @@ describe("resolveSearchWriter under a narrowed token", () => {
 
   it("names no writer when the namespace version changes between pages", async () => {
     vi.mocked(storedToken).mockReturnValue(jwt({}));
-    const row = { memory_key: "deploy_note", agent: "claude-desktop", user_id: "u1", session_id: "s1" };
+    const row = {
+      memory_key: "deploy_note",
+      agent: "claude-desktop",
+      user_id: "u1",
+      session_id: "s1",
+      version_text: "1",
+    };
     const fill = Array.from({ length: 99 }, (_, i) => ({ ...row, memory_key: `deploy_note_${i}` }));
     vi.mocked(listMemories)
       .mockResolvedValueOnce({
@@ -190,7 +226,13 @@ describe("resolveSearchWriter under a narrowed token", () => {
 
   it("names no writer when neither page carries a namespace version", async () => {
     vi.mocked(storedToken).mockReturnValue(jwt({}));
-    const row = { memory_key: "deploy_note", agent: "claude-desktop", user_id: "u1", session_id: "s1" };
+    const row = {
+      memory_key: "deploy_note",
+      agent: "claude-desktop",
+      user_id: "u1",
+      session_id: "s1",
+      version_text: "1",
+    };
     const fill = Array.from({ length: 99 }, (_, i) => ({ ...row, memory_key: `deploy_note_${i}` }));
     vi.mocked(listMemories)
       .mockResolvedValueOnce({
@@ -214,5 +256,24 @@ describe("resolveSearchWriter under a narrowed token", () => {
     vi.mocked(storedToken).mockReturnValue(jwt({}));
     await resolveSearchWriter(identity, hit, ABORT);
     expect(vi.mocked(listMemories).mock.calls[0][0]).toMatchObject({ user_id: "*", session_id: "*" });
+  });
+
+  it("names no writer from a row at another revision than the hit", async () => {
+    vi.mocked(storedToken).mockReturnValue(jwt({}));
+    vi.mocked(listMemories).mockResolvedValue({
+      entries: [
+        { memory_key: "deploy_note", agent: "claude-desktop", user_id: "u2", session_id: "s2", version_text: "2" },
+      ],
+      total: 1,
+      truncated: false,
+      namespace_version: "1",
+    } as never);
+    expect(await resolveSearchWriter(identity, hit, ABORT)).toBeUndefined();
+  });
+
+  it("names no writer for a hit that carries no revision", async () => {
+    vi.mocked(storedToken).mockReturnValue(jwt({}));
+    const bare = { memory_key: "deploy_note", agent: "claude-desktop" } as SearchHit;
+    expect(await resolveSearchWriter(identity, bare, ABORT)).toBeUndefined();
   });
 });
