@@ -540,6 +540,12 @@ def _add_registration_pair(
     one configuration; refused when the router would refuse it."""
     current, nxt = _own_rows(rows, {}, every)
     body.update(current_fp=current, next_fp=nxt)
+    if any(value["fields"].get("configured_orgs") for value in (current, nxt) if value):
+        # Prepare cannot tell the first cell from a later one; the flags make it a later one.
+        raise Refused(
+            "for the first cell, drop --probe-url and --upstream-url; a later cell registers "
+            "no configured_orgs: remove them from its configuration before `loom cell prepare`"
+        )
     if reason := directory.registration_pair_refusal(
         {**body, "cell": cell_name, "is_first": False}
     ):

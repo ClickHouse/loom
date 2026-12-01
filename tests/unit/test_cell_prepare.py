@@ -226,8 +226,12 @@ def test_a_later_registration_pair_naming_configured_orgs_is_refused_before_send
     with_orgs = {**FIELDS, "configured_orgs": ["acme"]}
     plain, named = cell.as_value(FIELDS), cell.as_value(with_orgs)
     for current, nxt, every in ((named, None, [with_orgs]), (plain, named, [FIELDS, with_orgs])):
-        with pytest.raises(cell_prepare.Refused, match="registers no configured_orgs"):
+        with pytest.raises(cell_prepare.Refused) as refused:
             cell_prepare._add_registration_pair({}, _rows(current=current, next=nxt), every, "eu-2")
+        assert str(refused.value).startswith(
+            "for the first cell, drop --probe-url and --upstream-url;"
+        )
+        assert "registers no configured_orgs" in str(refused.value)
 
 
 def test_after_attach_its_own_row_is_the_directorys() -> None:

@@ -485,7 +485,7 @@ def registration_pair_refusal(reg: Mapping[str, Any]) -> str:
     try:
         if json_exceeds((current, pending), MAX_BODY_BYTES):
             return f"the registration fingerprint pair exceeds {MAX_BODY_BYTES // 1024} KiB"
-    except (TypeError, ValueError, RecursionError, UnicodeError):
+    except (ValueError, RecursionError):
         return "the registration fingerprint pair is unreadable"
     if (
         current is None
@@ -498,8 +498,7 @@ def registration_pair_refusal(reg: Mapping[str, Any]) -> str:
     if any(value["fields"].get("configured_orgs") for value in (current, pending) if value):
         return (
             "a later cell registers no configured_orgs: remove configured_orgs from the "
-            "cell's configuration before `loom cell prepare`; the first cell takes no "
-            "--probe-url or --upstream-url"
+            "cell's configuration before `loom cell prepare`"
         )
     return fingerprints.registration_pair_refusal(reg, current, pending)
 

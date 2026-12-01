@@ -32,8 +32,8 @@ ATTACH_BATCH = 500  # not a setting: a batch's statements are a fixed count
 
 def json_exceeds(value: Any, limit: int) -> bool:
     """Whether `value` encodes to more than `limit` bytes of JSON, read chunk by chunk so a
-    large value stops at the limit. ValueError for NaN or infinity, TypeError for a value
-    JSON cannot hold."""
+    large value stops at the limit. ValueError for NaN or infinity, RecursionError for a
+    value nested past the interpreter's limit."""
     size = 0
     for chunk in json.JSONEncoder(allow_nan=False).iterencode(value):
         size += len(chunk.encode("utf-8"))
