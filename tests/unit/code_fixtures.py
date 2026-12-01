@@ -102,7 +102,9 @@ def assert_linear(
     pair over `ratio` is timed twice more, and the cost fails when two of the three pairs
     do (`middle`). No absolute bound: a linear cost at `big` takes several times as long
     on a slow runner as on a fast one. Each call runs `untraced`, so a full collection
-    over earlier tests' heap or coverage's tracer is not counted as the code's cost."""
+    over earlier tests' heap or coverage's tracer is not counted as the code's cost; the
+    code a judged call runs is therefore not recorded by coverage, so cover its branches
+    with ordinary small-input tests."""
     samples: list[dict[str, Any]] = []
     original = cost
 
