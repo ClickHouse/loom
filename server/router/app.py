@@ -676,7 +676,8 @@ class Router:
             )
         ):
             return refusal
-        # Even a failed or interrupted commit may have landed: read the hashes again.
+        # A failed, cancelled or interrupted commit may still have landed, so every
+        # outcome, a refusal included, reads the hashes and routes again.
         try:
             row, written = await directory.register(reg)
         except directory.OperatorRefused as e:
@@ -693,7 +694,7 @@ class Router:
                 "state": row.state,
                 "mode": row.mode,
                 "registered": written,
-                # Later prepare publishes the pair; first attach publishes its pair.
+                # A later cell's registered pair; the first cell's is None until attach/begin.
                 "current_fp": row.current_fp,
                 "next_fp": row.next_fp,
             }
