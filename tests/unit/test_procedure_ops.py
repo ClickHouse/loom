@@ -554,6 +554,41 @@ def test_revise_withdraws_only_the_revision_under_test_after_a_supersede(
     assert row["baseline_revision"] == {"serving": 4, "revisions": [1]}
 
 
+def test_a_superseding_revision_keeps_the_numbers_a_restored_graph_served_under(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Withdraw (revision 2 -> serving 3), open 4, supersede it with 5: the gate on 5
+    still sums the accepted graph's runs under 3 and 1."""
+    from server.memory.api.models_procedure import ProcedureEvolveInput, ProcedureReviseInput
+    from server.memory.app.procedure_evolve import handle_procedure_evolve, handle_procedure_revise
+
+    row = _pending_row()
+    _ledger_fixture(monkeypatch, row)
+    other = _graph_ab()
+    other["nodes"].append({"id": "n4", "text": "check"})
+    other["edges"].append({"src": "n2", "dst": "n4"})
+    for graph in (_graph_ab(), _graph_ab(extra=True), other):
+        asyncio.run(
+            handle_procedure_revise(
+                ProcedureReviseInput(
+                    org="o", namespace="ns", memory_key="p:ship", graph=graph, force=True
+                )
+            )
+        )
+    assert row["revision"] == 5
+    assert row["pending_revision"]["prior_revision"] == 3
+    assert row["pending_revision"]["same_graph_revisions"] == [1]
+    _stub_by_revision(monkeypatch, {1: (10, 9), 3: (10, 10), 4: (40, 0), 5: (6, 6)})
+    out = asyncio.run(
+        handle_procedure_evolve(
+            ProcedureEvolveInput(
+                org="o", namespace="ns", memory_key="p:ship", gate_mode="margin", gate_min_runs=5
+            )
+        )
+    )
+    assert out.gate == "accept" and out.gate_before == {"total": 20, "ok": 19}
+
+
 def test_revise_refuses_an_invalid_graph_as_a_validation_error() -> None:
     from server.memory.api.models_procedure import ProcedureReviseInput
     from server.memory.app.procedure_evolve import handle_procedure_revise

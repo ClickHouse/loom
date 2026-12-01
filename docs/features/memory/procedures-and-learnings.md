@@ -158,7 +158,7 @@ revision. Proposing the accepted graph again withdraws the revision under test, 
 that graph was once rejected. The reply's `outcome` is `opened`, `superseded` or
 `withdrawn`. After a withdrawal or a revert the accepted graph serves under a new revision
 number, and the gate judges the next revision on the accepted graph's runs under every
-number it served under, with cost read from the number with the most costed runs.
+number it served under, success and cost alike.
 
 The gate:
 
