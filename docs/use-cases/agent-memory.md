@@ -1,6 +1,6 @@
 ---
 title: Memory for coding agents across sessions and tools
-description: Compare repository instructions, session history, and shared memory for coding agents. Test recall, scoped access, and lessons linked to code.
+description: Choose an AI agent memory tool for user preferences, project rules, or decisions shared across coding agents. Test recall, access, and source changes.
 seo:
   title: Shared memory for coding agents
 ---
@@ -35,6 +35,16 @@ to the function that enforces it. A later agent can retrieve the lesson with the
 function and check the source before changing the retry. Use [memory history and provenance](../features/memory/history-and-provenance.md)
 to see who saved the lesson and how it changed.
 
+## Choose a memory tool for AI agents
+
+Start with who should be able to retrieve the information in a fresh session. For
+an assistant that remembers a person's preferences, test whether storage can scope
+recall and deletion to that user. For an agent that needs approved policy, test whether
+document search returns a passage from the current revision. For a team of agents,
+test whether a decision survives a client switch and whether a reader on another
+project is refused. The [self-hosted comparison](../guides/compare-coding-agent-memory.md)
+shows what a fresh reader could retrieve in one coding example.
+
 ## Choosing a memory tool for coding agents
 
 Choose a source based on what the next agent needs to retrieve and who maintains it.
@@ -54,13 +64,13 @@ definition that implements the change. When the policy comes from a document, us
 
 Check these requirements before choosing Loom:
 
-| Requirement                    | What to check                                                                                                                                  |
-| ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| Recall after a fresh session   | Save a fact, start another session and require the stored value and writer in the tool response.                                               |
-| Shared context across tools    | Connect both clients to the same deployment and grant access to the intended namespace. A tool connection alone does not capture a transcript. |
-| Corrections and source changes | Inspect memory history and conflicts; recheck a code-linked lesson when its source changes. A changed link does not prove the lesson false.    |
-| Access and operations          | Test denied access separately, decide what each client may capture, and account for running the server and its configured providers.           |
-| Data portability               | [Export a decision as Markdown and check it in a fresh namespace](../features/integrations/okf.md#test-agent-memory-portability).              |
+| Requirement                    | What to check                                                                                                                                                              |
+| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Recall after a fresh session   | Save a fact, start another session and require the stored value and writer in the tool response.                                                                           |
+| Shared context across tools    | Connect both clients to the same deployment and grant access to the intended namespace. A tool connection alone does not capture a transcript.                             |
+| Corrections and source changes | Inspect memory history and conflicts; recheck a code-linked lesson when its source changes. A changed link does not prove the lesson false.                                |
+| Access and operations          | Test denied access separately, decide what each client may capture, and account for running the server and its configured providers.                                       |
+| Data portability               | [Compare what a fresh reader recovers](../guides/compare-coding-agent-memory.md#move-a-saved-decision-to-a-fresh-setup) after copying the files or importing the decision. |
 
 Follow [coding-agent setup](../getting-started/connect-a-coding-agent.md) for the plugin
 or MCP connection your client supports. Read its capture settings before using private
@@ -109,6 +119,36 @@ server and project namespace. The new session can retrieve decisions already sav
 
 Use the [authenticated Claude Code-to-Codex check](../getting-started/connect-a-coding-agent.md#verify-shared-memory-between-claude-code-and-codex)
 to verify the handoff on a disposable key before switching a project.
+
+## Share memory across repositories
+
+Give each repository its own memory namespace. Put reviewed rules that both teams
+can read in a shared namespace. Use a separate writer to maintain those rules.
+Use an [authenticated deployment](../getting-started/quickstart.md#start-in-multi-user-mode) for this
+exercise. Create three disposable memory namespaces in the same org and grant the roles
+below with repeatable `--namespace-role` options. [Tokens and grants](../guides/tokens-and-grants.md)
+
+| Token holder            | `web-app`      | `worker-app`   | `team-rules` |
+| ----------------------- | -------------- | -------------- | ------------ |
+| Web repository agent    | Writer         | Access refused | Viewer       |
+| Worker repository agent | Access refused | Writer         | Viewer       |
+| Rules maintainer        | Access refused | Access refused | Writer       |
+
+For plugin capture, set `LOOM_PROJECT_SCOPE=namespace` and match the project name to
+its repository namespace. Set `LOOM_PROJECT_NAME` when the checkout directory has a
+different name. In the default `tag` mode, project tags label rows in the configured
+namespace. Namespace roles enforce access. [Plugin configuration](../features/integrations/claude-code.md#configuration)
+
+Pass `namespace` and `memory_key` explicitly in each tool call. The org comes from the token.
+
+1. In each repository, use its writer token and `loom_memory_set` to save a different
+   local release check under `example/repo/release-review`. Use the maintainer's token to
+   write a rule for both teams under `example/team/release-review` in `team-rules`.
+2. Open a fresh session with each repository token and call `loom_memory_get` for its
+   local and shared rules. Each session should read its own local rule and the same team rule.
+3. Use each repository token to read the other repository's local key by naming that
+   namespace. Require an access refusal without the value. Try writing the shared key
+   with each repository token. Require a refusal and verify the shared rule's value.
 
 ## What you get
 
@@ -166,9 +206,16 @@ on your own repository.
 ### Conversation recall
 
 On 100 paired LongMemEval-S questions with the same `gpt-5` reader, answers from Loom's
-retrieved memories scored 94% against 90% from the whole history, with 91% fewer reader
-prompt tokens (excluding the one-time cost of building the memory); the accuracy
+retrieved memories scored 94% against 90% from the whole history. The accuracy
 difference is not statistically established.
+
+Building the memory used about 1.5 million extraction tokens per history. The benchmark
+counts reader and judge prompts for retrieval and only reader prompts for the whole
+history. Even with the judge prompts included for retrieval, the difference is about
+94,000 prompt tokens per question. Those averages give an estimated break-even
+of 16 questions over the same history. The benchmark used one question per history.
+The estimate omits query embedding, reranking and answer output tokens, and does not
+price model calls.
 [With and without Loom](../benchmarks/results.md#with-and-without-loom)
 
 ## Pass a coding task's review rule to the next session

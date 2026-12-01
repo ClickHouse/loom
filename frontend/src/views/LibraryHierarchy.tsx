@@ -138,7 +138,8 @@ export function PlaceTitleLink({
   const [el, setEl] = useState<HTMLSpanElement | null>(null);
   const cut = useClamped(el, title);
   return (
-    <Tip content={title} disabled={!cut}>
+    // The cut title in full: the link's name already reads all of it.
+    <Tip content={title} disabled={!cut} describes={false}>
       <PlaceLink {...rest} collection={collection} onOpen={onOpen} plain={plain}>
         {icon && <Icon name={icon} size="sm" aria-hidden />}
         <span ref={setEl} className={titleClassName}>

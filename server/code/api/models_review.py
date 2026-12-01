@@ -70,9 +70,11 @@ class CodeReviewBriefInput(_CodeIdentity, _PrPostImage):
     standard: + tests, settings, history, risk, rationale; full: + blame, qa);
     `sections` narrows further; a positive `token_budget` limits the returned rows."""
 
-    # The PR to brief; 0 = find it by `merge_sha`. Required with `open`.
+    # The PR to brief; 0 = find it by `merge_sha`. Required with `open`. A PR merged
+    # after the commit the namespace indexes answers `missing`, as an unknown PR.
     pr_number: int = Field(default=0, ge=0)
-    # The PR's merge commit (hex, up to 40 chars); '' = find it by `pr_number`.
+    # The PR's merge commit (hex, up to 40 chars); '' = find it by `pr_number`. A commit
+    # the indexed head does not contain answers `missing`.
     merge_sha: str = Field(default="", max_length=40, pattern=r"^[0-9a-fA-F]{0,40}$")
     # Serve only these of the tier's sections; empty = every section the tier carries.
     sections: list[

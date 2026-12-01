@@ -9,8 +9,12 @@ a large repository, where the brief one carries the
 watermarks, lags and tiers. So over MCP the op defaults to `brief: true`,
 and a model that wants the rest passes `brief: false`.
 
-`code.search` uses the same body mode and token budget over MCP and HTTP:
+`code.search` runs with the same body mode and token budget over MCP and HTTP:
 automatic bodies by default, with no token cap unless configured or supplied by the caller.
+The reply is then shaped as places unless the call asks for source
+(`server.transport.code_lean`); the bodies the op read supply the matching lines, so
+for that reply the op runs without a budget and the call's bounds the places
+(`server.transport.mcp_call._validated_input`).
 
 `code.symbol` over MCP leaves out the recent PRs (about a third of a definition's
 tokens): they serve a review, not a where/how lookup, and a model that wants them
@@ -25,7 +29,8 @@ Coding connections also default to indexed tests with source excerpts at the def
 function), the cursor for the rest: in paired runs an agent's grep through the
 index cost about three times the shell grep it stood in for.
 Coding connections give distinct literal patterns a first-page slot and ask for related
-source on a call expression miss or a call prefix.
+source on a call expression miss or a call prefix. An excerpt can use its line budget
+for a complete short declaration when the indexed source covers it.
 """
 
 from __future__ import annotations
@@ -51,6 +56,7 @@ _CODING_ARGUMENT_DEFAULTS: dict[str, dict[str, Any]] = {
         "related_on_miss": True,
         "related_on_prefix": True,
         "include_dependencies": True,
+        "prefer_complete_context": True,
     },
 }
 

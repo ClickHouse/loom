@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { escape } from "html-escaper";
+import { localizedDocumentationOverview } from "../lib/documentation-routes.mjs";
 
 const origin = "https://loom.clickhouse.com";
 const daumOwnershipProof =
@@ -61,9 +62,8 @@ function translationRedirects(sitemap, paths, staticRoot) {
     const base = `/docs/${locale}`;
     const pattern = escapePattern(base);
     const redirects = [];
-    if (!hasPage(base)) {
-      const localIndex = `${base}/use-cases`;
-      const landing = hasPage(localIndex) ? localIndex : "/docs";
+    const { href: landing } = localizedDocumentationOverview(locale, (path) => hasPage(`/docs${path}`));
+    if (landing !== base) {
       const landingExport = landing === "/docs" ? "/docs/index" : landing;
       redirects.push(redirect(`^${pattern}/?$`, landing), redirect(`^${pattern}(\\.mdx?)$`, `${landingExport}$1`));
     }
@@ -80,7 +80,7 @@ function translationRedirects(sitemap, paths, staticRoot) {
   });
 }
 
-export function publishSiteDiscovery(staticRoot, { root, aliases, homeLocales = {} }) {
+export function publishSiteDiscovery(staticRoot, { root, aliases, homeLocales = {}, productDates = {} }) {
   const docsSitemap = new URL("docs/sitemap.xml", staticRoot);
   const sitemap = readFileSync(docsSitemap, "utf8");
   if (!sitemap.includes("</urlset>")) {
@@ -112,7 +112,8 @@ export function publishSiteDiscovery(staticRoot, { root, aliases, homeLocales = 
   }
   const siteEntries = root.map((path) => {
     const loc = escape(new URL(path, origin).href);
-    return `  <url><loc>${loc}</loc>${alternatesByPath.get(path) ?? ""}</url>`;
+    const lastmod = productDates[path] ? `<lastmod>${escape(productDates[path])}</lastmod>` : "";
+    return `  <url><loc>${loc}</loc>${lastmod}${alternatesByPath.get(path) ?? ""}</url>`;
   });
 
   writeFileSync(docsSitemap, docs);

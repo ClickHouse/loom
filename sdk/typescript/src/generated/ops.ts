@@ -429,6 +429,7 @@ export interface CodeCalibrateInput {
 export interface CodeCalibrateOutput {
   noise_floor: number;
   abstain_threshold: number;
+  rerank_skip_above: number;
   embedder_model: string;
   positives: number;
   distractors: number;
@@ -768,10 +769,14 @@ export interface CodeEditContextInput {
   agent?: string;
   user_id?: string;
   consumer?: string;
-  /** Definition name, path:symbol, or path:line. File path with clues if known. */
+  /** Name, path:symbol, path:line, or file with clues. */
   name?: string;
-  /** Literal fragments to find the edit target in a file or across the index. */
+  /** Text fragments or exact declarations. */
   clues?: string[];
+  /** Exact names or locations. */
+  names?: string[];
+  /** Set false after reading extra bodies. */
+  include_related_source?: boolean;
 }
 
 export interface CodeUnit {
@@ -790,7 +795,10 @@ export interface CodeUnit {
   score?: number;
   recent_prs?: Array<Record<string, unknown>>;
   examples?: Array<Record<string, unknown>>;
+  tests?: Array<Record<string, unknown>>;
+  test_link_state?: string;
   lessons?: Array<Record<string, unknown>>;
+  lessons_unread?: boolean;
   churn?: number;
   amp?: number;
   tested?: boolean;
@@ -805,6 +813,34 @@ export interface CodeUnit {
   namespace?: string;
 }
 
+export interface CodeEditContextTarget {
+  name: string;
+  status: "resolved" | "ambiguous" | "dependency" | "not_found";
+  definition_indices?: number[];
+  candidates?: Array<Record<string, unknown>>;
+  resolved_by?: string;
+  presence?: Array<Record<string, unknown>>;
+  hierarchy?: Record<string, Array<Record<string, unknown>>>;
+  documented_in?: Array<Record<string, unknown>>;
+  trace_run_id?: string;
+}
+
+export interface CodeEditReadSource {
+  qualified_name: string;
+  path: string;
+  start_line: number;
+  end_line: number;
+  commit: string;
+  body: string;
+  sites: CodeEditReadSite[];
+}
+
+export interface CodeEditReadSite {
+  path: string;
+  symbol: string;
+  line: number;
+}
+
 export interface CodeSymbolOutput {
   definitions: CodeUnit[];
   lessons_left_out?: number;
@@ -813,8 +849,9 @@ export interface CodeSymbolOutput {
   candidates?: Array<Record<string, unknown>>;
   tokens_returned?: number;
   trace_run_id?: string;
-  uses?: Array<Record<string, unknown>> | Record<string, unknown>;
+  uses?: Array<Record<string, unknown>> | Record<string, unknown> | null;
   uses_truncated?: boolean;
+  uses_skipped?: string;
   uses_tokens?: number;
   picked_by?: string;
   resolved_by?: string;
@@ -824,6 +861,8 @@ export interface CodeSymbolOutput {
   neighbour_tokens?: number;
   presence?: Array<Record<string, unknown>>;
   summary?: Record<string, string[]>;
+  edit_targets?: CodeEditContextTarget[];
+  read_sources?: CodeEditReadSource[] | null;
 }
 
 export interface CodeEnclosingInput {
@@ -962,6 +1001,8 @@ export interface CodeGrepInput {
   case_sensitive?: boolean;
   /** Excerpt radius, 6 by default for related hits without bodies, or 0 for match lines only. */
   context_lines?: number;
+  /** Use the same excerpt width to complete a short declaration. Default false. */
+  prefer_complete_context?: boolean;
   path_prefix?: string;
   /** In matches mode, pass `next_cursor` with the original search arguments and omit it to start a new search when a prioritized batch cursor is unavailable. */
   cursor?: string;
@@ -1357,7 +1398,7 @@ export interface CodeReadInput {
   agent?: string;
   user_id?: string;
   consumer?: string;
-  ranges?: string[] | Array<CodeReadRangeInput | string>;
+  ranges?: string[] | Array<CodeReadRangeInput | string> | number[][];
   path?: string | null;
   start_line?: number | null;
   end_line?: number | null;
@@ -1383,6 +1424,7 @@ export interface CodeReadOutput {
   lessons_left_out?: number;
   results: CodeReadRange[];
   as_of: Record<string, unknown>;
+  trace_run_id?: string;
 }
 
 export interface CodeRecentCommitsInput {
@@ -1581,6 +1623,7 @@ export interface CodeRepoSummary {
   org: string;
   namespace: string;
   repo: string;
+  repo_key?: string;
   branch: string;
   git_head?: string;
   clone_head?: string;
@@ -1712,6 +1755,7 @@ export interface CodeSearchInput {
   consumer?: string;
   /** Issue, task, behavior question or identifier to locate in indexed code. */
   query: string;
+  report?: string;
   top_k?: number;
   token_budget?: number | null;
   path_prefix?: string;
@@ -1721,9 +1765,9 @@ export interface CodeSearchInput {
   rerank?: string;
   expand?: boolean;
   annotate?: boolean;
-  /** Source response mode: auto includes source, none returns pointers. Omit to use the deployment default. */
+  /** auto includes source, none returns pointers. Omitted: the deployment default over HTTP, places over MCP. */
   bodies?: "auto" | "none" | null;
-  kind_prior?: "off" | "default" | "flat" | "structural" | null;
+  kind_prior?: "off" | "default" | "flat" | "structural" | "functions_first" | null;
   pr_leg_before?: string | null;
   embedding_model?: string;
   fresh?: boolean;
@@ -1757,6 +1801,7 @@ export interface CodeSearchOutput {
   abstain_reason?: string;
   retrieval_risk?: "low" | "medium" | "high" | "abstain";
   retrieval_confidence?: number;
+  pick_confidence?: "" | "high" | "medium" | "low";
   route_agreement?: number;
   calibration_explanation?: string;
   tokens_returned?: number;
@@ -1875,13 +1920,17 @@ export interface CodeTestGateInput {
 export interface CodeTestGateOutput {
   tests?: Array<Record<string, unknown>>;
   untested?: Array<Record<string, unknown>>;
+  unlinked?: Array<Record<string, unknown>>;
   changed_files?: string[];
   touched_symbols?: Array<Record<string, unknown>>;
   obligations?: boolean;
   tests_total?: number;
+  tests_unnamed?: number;
   untested_total?: number;
+  unlinked_total?: number;
   tests_capped?: boolean;
   untested_capped?: boolean;
+  unlinked_capped?: boolean;
   counts_floor?: boolean;
   epistemic?: string;
   causes?: string[];
@@ -2149,6 +2198,7 @@ export interface ConflictsListOutput {
   rows: ConflictRow[];
   next_before_version?: number | null;
   total?: number | null;
+  proposals?: number | null;
   keys?: string[] | null;
 }
 
@@ -2340,6 +2390,7 @@ export interface ContextPackInput {
   session_block?: string;
   only_sections?: Array<"working_memory" | "memory_stack" | "profile" | "memories" | "procedures" | "decisions" | "knowledge" | "conversations" | "runs" | "namespace_health" | "namespace_guide" | "mentor">;
   include_decisions?: boolean;
+  deadline_ms?: number;
 }
 
 export interface ContextBlock {
@@ -2369,6 +2420,8 @@ export interface ContextPackOutput {
   stable_hash?: string;
   procedure_keys?: string[];
   procedure_keys_withheld?: string[];
+  partial?: boolean;
+  partial_reason?: string;
 }
 
 export interface ConversationAppendInput {
@@ -4540,6 +4593,7 @@ export interface KnowledgeSourceListOutput {
   sources?: KnowledgeSourceEntry[];
   enabled?: boolean;
   accepts_sources?: boolean;
+  self_service?: boolean;
 }
 
 export interface KnowledgeSourceParseLinksInput {
@@ -5133,7 +5187,10 @@ export interface MemorySearchHit {
   version?: number;
   created_at?: string;
   namespace?: string;
-  code_state?: "fresh" | "moved" | "changed" | "unresolved" | "missing" | "";
+  code_state?: "fresh" | "moved" | "changed" | "unresolved" | "missing" | "unlinked" | "";
+  code_changed_since?: string;
+  code_rev?: string;
+  code_moved?: CodeLink[];
   body_truncated?: boolean;
   next?: string;
   source_resource_id?: string;
@@ -5146,6 +5203,19 @@ export interface MemorySearchHit {
   derived_from?: string[];
   score_components?: Record<string, number>;
   resolved_from?: string | null;
+}
+
+export interface CodeLink {
+  code_namespace: string;
+  path: string;
+  symbol?: string;
+  start_line?: number;
+  end_line?: number;
+  state: "fresh" | "moved" | "changed" | "unresolved" | "missing";
+  changed_since?: string;
+  suggestion?: string;
+  was_path?: string;
+  was_symbol?: string;
 }
 
 export interface MemoryAskOutput {
@@ -5398,15 +5468,6 @@ export interface MemoryGetOutput {
   locked_by?: string;
   recall_by_agent?: RecallByAgent[];
   sensitivity?: string;
-}
-
-export interface CodeLink {
-  code_namespace: string;
-  path: string;
-  symbol?: string;
-  state: "fresh" | "moved" | "changed" | "unresolved" | "missing";
-  changed_since?: string;
-  suggestion?: string;
 }
 
 export interface RecallByAgent {
@@ -5969,6 +6030,7 @@ export interface MemoryForFileHit {
   source_resource_id?: string;
   verification?: "human" | "process" | "stale" | "none";
   code_state?: "fresh" | "moved" | "changed" | "unresolved" | "missing" | "";
+  code_moved?: CodeLink[];
 }
 
 export interface MemoryForFileOutput {
@@ -6770,6 +6832,7 @@ export interface MemoryProposalsInput {
   tags?: string[];
   only?: "" | "ready";
   limit?: number;
+  count_only?: boolean;
 }
 
 export interface MemoryProposal {
@@ -7184,6 +7247,7 @@ export interface MemorySearchInput {
 
 export interface MemorySearchOutput {
   results: MemorySearchHit[];
+  code_note?: string;
   reader_block?: string;
   reader_instructions?: string;
   bodies_returned?: number;
@@ -7368,6 +7432,12 @@ export interface Message {
   name?: string;
 }
 
+export interface ChangedFile {
+  path: string;
+  modified_at: string;
+  definitions?: string[];
+}
+
 export interface MemorySetFromMessagesInput {
   org: string;
   namespace: string;
@@ -7379,6 +7449,7 @@ export interface MemorySetFromMessagesInput {
   extra_tags?: string[];
   recalled_keys?: string[];
   session_values?: string[];
+  changed_files?: ChangedFile[] | null;
   max_tokens?: number;
   judge_extraction?: boolean;
   record_schema?: Record<string, string | string[]> | null;
@@ -8660,6 +8731,7 @@ export interface NamespaceValidateFinding {
   count: number;
   samples?: Array<Record<string, unknown>>;
   detail: string;
+  totals?: Record<string, number>;
 }
 
 export interface NamespaceValidateOutput {
@@ -9194,6 +9266,7 @@ export interface ProcedureReviseOutput {
   prior_revision: number;
   digest: string;
   steps?: string[];
+  outcome?: "opened" | "superseded" | "withdrawn";
 }
 
 export interface ProfileActivityInput {
@@ -9561,6 +9634,7 @@ export interface SessionBriefGetInput {
   from_session?: string;
   project?: string;
   revision?: number;
+  snapshot_id?: string;
   include_sections?: boolean;
   full?: boolean;
 }
@@ -9568,6 +9642,7 @@ export interface SessionBriefGetInput {
 export interface BriefSections {
   goal?: string;
   status?: string;
+  verification?: string;
   decisions?: BriefDecision[];
   dead_ends?: BriefDeadEnd[];
   done?: BriefDone[];
@@ -9604,6 +9679,8 @@ export interface SessionBriefGetOutput {
   found: boolean;
   brief_key?: string;
   revision?: number;
+  snapshot_id?: string;
+  snapshot_key?: string;
   rendered?: string;
   sections?: BriefSections | null;
   project?: string;
@@ -9655,6 +9732,11 @@ export interface SessionBriefListOutput {
   rendered?: string;
 }
 
+export interface BriefCheckout {
+  dirty?: boolean | null;
+  head_in_remote_refs?: boolean | null;
+}
+
 export interface BriefEvent {
   kind: "user" | "assistant" | "edit" | "command" | "error" | "read" | "search" | "tool" | "note" | "summary";
   text?: string;
@@ -9675,6 +9757,7 @@ export interface SessionBriefSaveInput {
   repo?: string;
   branch?: string;
   head_sha?: string;
+  checkout?: BriefCheckout | null;
   trigger?: "precompact" | "session_end" | "stop" | "manual" | "model";
   events?: BriefEvent[];
   sections?: BriefSections | null;
@@ -11421,7 +11504,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "code.recent_commits", group: "code", method: "recentCommits", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 800, audit: false, readOnly: true },
   { name: "code.refresh", group: "code", method: "refresh", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 1000, audit: true, readOnly: false },
   { name: "code.reindex", group: "code", method: "reindex", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 500, audit: true, readOnly: false },
-  { name: "code.repo.add", group: "code", method: "repoAdd", idempotent: false, role: "viewer", maturity: "stable", budgetP99Ms: 30000, audit: true, readOnly: false },
+  { name: "code.repo.add", group: "code", method: "repoAdd", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 30000, audit: true, readOnly: false },
   { name: "code.repo.add_branch", group: "code", method: "repoAddBranch", idempotent: false, role: "admin", maturity: "stable", budgetP99Ms: 30000, audit: true, readOnly: false },
   { name: "code.repo.remote_branches", group: "code", method: "repoRemoteBranches", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30000, audit: false, readOnly: true },
   { name: "code.repo.remove", group: "code", method: "repoRemove", idempotent: true, role: "admin", maturity: "stable", budgetP99Ms: 30000, audit: true, readOnly: false },

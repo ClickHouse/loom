@@ -55,7 +55,7 @@ List unresolved conflicts where two memories contradict each other.
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `limit` | `int` | `50` | At most this many rows, 1-500, newest version first. |
 | `before_version` | `int \| None` | `None` | Keyset cursor — pass previous response's earliest version to paginate. |
-| `count_only` | `bool` | `False` | A badge needs the number, not the rows. |
+| `count_only` | `bool` | `False` | A badge needs the numbers, not the rows. |
 | `fresh` | `bool` | `False` | With count_only, count now instead of reading the minute-long cache; default off. |
 | `keys_only` | `bool` | `False` | The Memories view marks cards that have a conflict and needs only the keys. |
 | `fields` | `list[str] \| None` | `None` | The output fields the caller reads (a whitelist resolved against the row model; an unknown name is a 422); unset, every field. |
@@ -65,6 +65,7 @@ List unresolved conflicts where two memories contradict each other.
 | `rows` | `list[_ConflictRow]` | Conflicted memories, newest version first; empty on a `count_only` or `keys_only` call. |
 | `next_before_version` | `int \| None` | Pass as `before_version` for the next page; null on the last page. |
 | `total` | `int \| None` | The live conflicted count for the namespace; set on a count_only call. |
+| `proposals` | `int \| None` | The pending proposals in the same scope, from the same read; set on a count_only call. |
 | `keys` | `list[str] \| None` | The conflicted memory keys of the namespace; set on a keys_only call. |
 
 ## `conflicts.propose_revision`

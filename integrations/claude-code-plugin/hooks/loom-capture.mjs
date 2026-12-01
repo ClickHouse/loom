@@ -15,20 +15,34 @@
 // Captures land via Loom's `observe.record` wire op (episodic plane,
 // zero-token heuristic typing). Crystallization triggers `observe.crystallize`,
 // which runs Loom's deferred extraction/embedding/conflict path server-side.
+//
+// Two planes: the observations, the crystallize and the recalled-key stash
+// are memory; the outcome of a code lookup (`code.outcome`: the file the
+// agent opened next, a grep it fell back to) is code. Each runs where the
+// install's mode has its plane. Which tool calls leave something to record
+// is lib/after-tool.mjs's to say: the launcher asks it before it hands a call
+// to this script.
 
 import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
 
+import {
+  CODE_TRACED_TOOL_RE,
+  MEMORY_SERVED_TOOL_RE,
+  codeStashPath,
+  followsCodeAnswer,
+  shouldObserve,
+} from "../lib/after-tool.mjs";
 import {
   commandText,
   envNumber,
   extractFiles,
   inferActionType,
   normalizeToolName,
+  planeEnabled,
   postFireAndForget,
   readStdinJson,
   redactHead,
+  redactTail,
   resolveScope,
   resolveServerUrl,
   resolveToken,
@@ -41,18 +55,6 @@ import { readJsonFile, readPrivateFile, removeFile, sessionStatePath, writeJsonF
 
 const OBSERVE_OP = "observe.record";
 const CRYSTALLIZE_OP = "observe.crystallize";
-
-// A call to loom's own tools is not observed — its input IS a
-// memory (observing loom_memory_set copies the value outside the key the
-// user can delete), and the harness's meta tools say nothing about the task.
-// The server applies the same rule (setting observe_skip_tools); skipping
-// here saves the request. LOOM_OBSERVE_SKIP_TOOLS overrides
-// the list (comma-separated names; a trailing * matches a prefix).
-const DEFAULT_SKIP_TOOLS =
-  "mcp__loom__*,loom_memory_*,loom_knowledge_*,loom_search,loom_observe*,loom_procedure_*," +
-  "loom_context_*,loom_ask,ToolSearch,ListAgents,ListMcpResourcesTool,ReadMcpResourceTool," +
-  "ReadMcpResourceDirTool,AskUserQuestion,TodoWrite,Skill,EnterPlanMode,ExitPlanMode," +
-  "EnterWorktree,ExitWorktree";
 
 // The sensory filter: a re-read of the same file (or the same grep) within a
 // short window carries no new information, and every observation is one
@@ -93,21 +95,6 @@ export function decideDedupe(state, key, now, windowS = DEDUPE_WINDOW_S) {
   return { suppress: false, state: s };
 }
 
-export function shouldObserve(toolName, skipList = process.env.LOOM_OBSERVE_SKIP_TOOLS) {
-  const name = String(toolName || "")
-    .trim()
-    .toLowerCase();
-  if (!name) return true;
-  const raw = typeof skipList === "string" && skipList.trim() !== "" ? skipList : DEFAULT_SKIP_TOOLS;
-  for (const pat of raw
-    .split(",")
-    .map((t) => t.trim().toLowerCase())
-    .filter(Boolean)) {
-    if (pat.endsWith("*") ? name.startsWith(pat.slice(0, -1)) : name === pat) return false;
-  }
-  return true;
-}
-
 function isErrorEvent(event, payload) {
   if (event === "PostToolUseFailure") return true;
   // Claude Code may report failures on PostToolUse via a status flag.
@@ -128,24 +115,93 @@ function scrubbed(value, max, token = resolveToken()) {
   return truncate(redactHead(text, max, token), max);
 }
 
+// Room kept for the mark of a cut: `…[123456 chars elided]`.
+const CUT_MARK_CHARS = 24;
+
+/** `text` without its middle: the start and the end whose forms in the sent
+ *  text (`written`: the text itself, or its JSON string body) are at most
+ *  `headRoom` and `tailRoom` characters, the end from a line start when it
+ *  holds one, around a mark that says how much was left out (the mark the
+ *  server writes where it cuts): of `total` characters, when `text` is
+ *  itself the ends of a longer one. `text` itself when it fits. */
+export function withoutMiddle(text, headRoom, tailRoom, written = (s) => s, total = text.length) {
+  let end = 0;
+  for (let used = 0; end < text.length; end++) {
+    used += written(text[end]).length;
+    if (used > headRoom) break;
+  }
+  let start = text.length;
+  for (let used = 0; start > end; start--) {
+    used += written(text[start - 1]).length;
+    if (used > tailRoom) break;
+  }
+  if (start <= end) return text;
+  // An end that begins a line is kept whole; one inside a line gives that line up.
+  const line = text[start - 1] === "\n" ? -1 : text.indexOf("\n", start);
+  if (line >= 0 && line < text.length - 1) start = line;
+  const left = Math.max(start - end, total - end - (text.length - start));
+  return `${text.slice(0, end)}…[${left} chars elided]${text.slice(start)}`;
+}
+
+/** What a command tool was given or what it printed, as text of at most `max`
+ *  characters that keeps its END: a test runner's verdict is in the last
+ *  lines of its output, where the start of a long run is collection noise,
+ *  and the line that runs the tests is the last of a command that first
+ *  writes a file. `head` is the share of the room the start keeps: none of
+ *  an output, half of a command. A string is cut as it is; an object stays
+ *  the JSON it was, and its strings (the output streams, the command) are
+ *  the ones cut: the short ones stay whole and the long ones share the room
+ *  that leaves, so two long streams both keep their end. Redacted as
+ *  `scrubbed` does, each string and then the JSON, before the cut. */
+function scrubbedEnds(value, max, head = 0, token = resolveToken()) {
+  const ends = (v) => {
+    const [first, last] = [head ? redactHead(v, max, token) : "", redactTail(v, max, token)];
+    return first === last ? last : first + last;
+  };
+  // `total`: the length of the text `v` is the ends of, which the mark counts from.
+  const cut = (v, room, total, written) =>
+    withoutMiddle(v, Math.floor(room * head), room - Math.floor(room * head), written, total);
+  if (typeof value === "string") return cut(ends(value), max - CUT_MARK_CHARS, value.length);
+  const safe = JSON.parse(JSON.stringify(value ?? "", (_, v) => (typeof v === "string" ? ends(v) : v)));
+  const text = (v) => redactHead(JSON.stringify(v), max, token);
+  const written = (v) => JSON.stringify(v).slice(1, -1);
+  const strings = Object.keys(safe && !Array.isArray(safe) ? safe : {}).filter((k) => typeof safe[k] === "string");
+  // The JSON's own length: `text` returns only the start of a long one.
+  if (JSON.stringify(safe).length <= max || !strings.length) return truncate(text(safe), max);
+  // Shortest first: each takes what it needs of an equal share of the room left.
+  strings.sort((a, b) => written(safe[a]).length - written(safe[b]).length);
+  let room = max - text({ ...safe, ...Object.fromEntries(strings.map((k) => [k, ""])) }).length;
+  strings.forEach((key, i) => {
+    const share = Math.floor(room / (strings.length - i));
+    if (written(safe[key]).length > share) {
+      safe[key] = cut(safe[key], share - CUT_MARK_CHARS, String(value[key]).length, written);
+    }
+    room -= written(safe[key]).length;
+  });
+  return truncate(text(safe), max);
+}
+
 export function buildObservation(event, payload, scope) {
   const toolName = payload.tool_name || "unknown";
   const toolInput = payload.tool_input || {};
   const toolResponse = payload.tool_response || "";
   const isError = isErrorEvent(event, payload);
   const actionType = inferActionType(toolName, isError);
+  const ranCommand = inferActionType(toolName, false) === "command_run";
   const files = extractFiles(toolInput);
   const errText = isError
-    ? (toolResponse && (toolResponse.error || toolResponse.stderr || toolResponse.message)) || toolResponse
+    ? payload.error ||
+      (toolResponse && (toolResponse.error || toolResponse.stderr || toolResponse.message)) ||
+      toolResponse
     : "";
   return {
     org: scope.org,
     namespace: scope.namespace,
     agent: scope.agent,
     // Redacted on the client before it leaves the machine (best effort).
-    tool_input: scrubbed(toolInput, 800),
-    tool_output: scrubbed(toolResponse, 800),
-    error: isError ? scrubbed(errText, 600) : null,
+    tool_input: ranCommand ? scrubbedEnds(toolInput, 800, 0.5) : scrubbed(toolInput, 800),
+    tool_output: ranCommand ? scrubbedEnds(toolResponse, 800) : scrubbed(toolResponse, 800),
+    error: isError ? (ranCommand ? scrubbedEnds(errText, 600) : scrubbed(errText, 600)) : null,
     file_paths: files,
     session_id: payload.session_id || "-",
     // The session's run (loom-run.mjs opens it on the first prompt), so the
@@ -178,13 +234,6 @@ export function buildObservation(event, payload, scope) {
 
 const CODE_STASH_TTL_MS = 10 * 60 * 1000;
 const CODE_OUTCOME_OP = "code.outcome";
-// The tools whose results serve memory keys.
-const MEMORY_SERVED_TOOL_RE = /loom_(search|memory_get|memory_search)\b/;
-
-// Every code op whose response carries a trace_run_id (each server read
-// handler writes a loom.code_search_trace row).
-const CODE_TRACED_TOOL_RE =
-  /loom_code_(search|symbol|ask|trace|callers|callees|impact|verify|grep|edit_context|context_pack|examples|history|map)\b/;
 
 /** Repo paths a code op's response points at, whatever its shape. Exported
  *  for tests via handleCodeSignals' behaviour; kept tiny and total. */
@@ -226,11 +275,6 @@ export function fallbackReason(row) {
   if (row.abstained) return "abstained";
   if (!Array.isArray(row.paths) || row.paths.length === 0) return "empty";
   return "preference";
-}
-
-function codeStashPath(sessionId) {
-  const safe = String(sessionId || "nosession").replace(/[^\w-]/g, "_");
-  return path.join(os.tmpdir(), `loom-code-trace-${safe}.json`);
 }
 
 function readCodeStash(sessionId) {
@@ -301,7 +345,8 @@ function handleCodeSignals(payload, scope, opts) {
   if (!stash.length) return;
 
   // 2) Read of a returned path -> opened_file on the latest matching trace.
-  if (toolName === "Read" && typeof toolInput.file_path === "string") {
+  const follows = followsCodeAnswer(toolName, toolInput);
+  if (follows === "read") {
     const opened = toolInput.file_path;
     for (const row of stash.reverse()) {
       if (row.paths.some((p) => opened.endsWith(p) || p.endsWith(opened))) {
@@ -323,9 +368,7 @@ function handleCodeSignals(payload, scope, opts) {
   }
 
   // 3) grep right after a code search -> fell_back_grep on the newest trace
-  const cmd = commandText(toolInput);
-  const isGrep = toolName === "Grep" || /(^|[\s|;])(rg|grep)\s/.test(cmd);
-  if (isGrep) {
+  if (follows === "grep") {
     const latest = stash[stash.length - 1];
     postFireAndForget(
       CODE_OUTCOME_OP,
@@ -357,13 +400,20 @@ async function main() {
 
   const scope = resolveScope(payload.cwd);
   const opts = { token, serverUrl };
+  const afterTool = resolvedEvent === "PostToolUse" || resolvedEvent === "PostToolUseFailure";
 
-  if (resolvedEvent === "PostToolUse" || resolvedEvent === "PostToolUseFailure") {
+  if (afterTool && planeEnabled("code")) {
     try {
       handleCodeSignals(payload, scope, opts);
     } catch {
       /* outcome telemetry must never block capture */
     }
+  }
+  if (!planeEnabled("memory")) {
+    scheduleExit(0);
+    return;
+  }
+  if (afterTool) {
     try {
       // Remember what a Loom memory tool served, for the
       // run hook's run.complete(recalled_keys) at SessionEnd.

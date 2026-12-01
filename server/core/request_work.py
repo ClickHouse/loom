@@ -148,6 +148,13 @@ def current() -> RequestWork | None:
     return None if codes_only() else _current.get()
 
 
+def age_s() -> float:
+    """Seconds since the transport bound this request's bag, which it does before the
+    token check; 0 outside a request."""
+    bag = _current.get()
+    return time.perf_counter() - bag.began if bag is not None else 0.0
+
+
 def admitted_scope() -> tuple[str, str] | None:
     """Keep verified ledger attribution available when diagnostics hide the bag."""
     bag = _current.get()

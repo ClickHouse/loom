@@ -509,8 +509,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "memory.for_file": (
         "What Loom knows about ONE file, shaped for the moment before an edit: "
-        "memories whose files[] facet names the path "
-        "(repo-relative or bare filename both match). Rows tagged `constraint` "
+        "memories whose files[] facet names the path (the path itself, a tail of "
+        "it such as a bare file name, or an absolute path ending in it; give the "
+        "path from the repository's root). Rows tagged `constraint` "
         "come first, then pinned, then by confidence; `rendered` is a "
         "prompt-ready block: decisions and constraints whole, the other rows "
         "cut at token_budget. The Claude Code plugin calls "
@@ -801,11 +802,15 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "`rejected_revisions` on match) and submit a full `graph` with a "
         "`reason`. Keep node ids for steps you did not change so their "
         "statistics carry over. loom validates the structure, refuses a "
-        "topology the gate already reverted (unless force=true), snapshots "
-        "the prior graph and opens a new revision; runs you record from now "
-        "on count against it. The next procedure.evolve with enough runs on "
-        "both sides ACCEPTS it or REVERTS to the prior graph and remembers "
-        "the rejection. One pending revision at a time."
+        "topology the gate already reverted (unless force=true), keeps the "
+        "last accepted graph and opens a new revision that serves at once; "
+        "runs you record from now on count against it. The next "
+        "procedure.evolve with enough runs on both sides ACCEPTS it or "
+        "RESTORES the accepted graph and remembers the rejection. A revision "
+        "proposed while another is still under test replaces it and is judged "
+        "against the same accepted graph; proposing the accepted graph again "
+        "withdraws the revision under test. `outcome` says which happened: "
+        "opened, superseded or withdrawn."
     ),
     "procedure.fork": (
         "Adopt a procedure from another namespace you can read into this "
@@ -913,7 +918,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "memory.proposals": (
         "List facts on trial (written with memory.set proposed=true) with the "
         "graded runs that relied on each — passes, fails — and what the "
-        "namespace's proposal policy says (`ready`: accept / reject)."
+        "namespace's proposal policy says (`ready`: accept / reject). "
+        "`count_only` answers just how many wait."
     ),
     "memory.proposal_decide": (
         "Accept (→ active, served by default) or reject a list of proposals. "
@@ -1338,16 +1344,29 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "code.test_gate": (
         "BEFORE you say done: pass your changed files (and/or the unified "
-        "diff) and get the two pre-PR obligations in one call — the tests "
-        "that reach the change, in evidence order (a test you edited, the "
-        "stem partner of a file you changed, the mined test map, then "
-        "call-graph hops), each with WHY it is listed and a `run` command "
-        "when the harness is derivable from the path (never guessed: "
-        "run_unknown says so) — and `untested`: the touched functions no "
-        "test reaches at all. `obligations` is true while either list is "
-        "non-empty: run the tests, then rely on green; write a test for the "
-        "untested rows or say why not. Counts are floors (the graph misses "
-        "dynamic dispatch), so an empty list means none the index can see."
+        "diff against the indexed revision) and get the pre-PR obligations "
+        "in one call — the tests to run, in evidence order, each with WHY it "
+        "is listed (`changed_test`: a test you edited; `coverage`: a "
+        "coverage run measured it executing a touched definition; "
+        "`static_call`: a call chain links it to one, named in `links_to`; "
+        "`stem_partner`: named after a file you changed; `test_map`: mined "
+        "history about the file; `file_neighbor`: it calls other definitions "
+        "of the edited files, listed only to fill a list shorter than four) "
+        "and a `run` command when the harness is "
+        "derivable from the path (never guessed: run_unknown says so) — "
+        "`untested`: the touched definitions a coverage run measured "
+        "unexecuted, and `unlinked`: the ones no coverage run measured and "
+        "no call chain links a test to. The one test file named after a "
+        "Python module you changed carries `named_for` and comes ahead of "
+        "the call-chain rows. A change linked to tests only through other "
+        "definitions names at most four of them, and `tests_unnamed` is a "
+        "lower bound on the rest. `obligations` is true while `tests` "
+        "or `untested` is non-empty: run the tests; write a test for the "
+        "untested rows or say why not. A green `stem_partner`, `test_map` or "
+        "`file_neighbor` test is about the file and may not run the changed "
+        "code. `unlinked` is not proof that no test runs a definition (tests "
+        "reach code through fixtures and entry points the graph has no edge "
+        "for): read it as 'the index cannot say'."
     ),
     "code.trace": (
         "Paste a stack trace / fatal-log backtrace / sanitizer report and "
@@ -1358,22 +1377,19 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "per-frame grep-and-open loop."
     ),
     "code.grep": (
-        "Find known text in indexed source. Use code.search for behavior. "
-        "Batch code and test-name prefixes in a `pattern` list. Path filters scope the batch. "
-        "Matches include bodies by default. "
-        "`include_body: false` omits enclosing bodies. Add `context_lines: 0` for locations. "
+        "Find indexed text. Batch code and test prefixes in `pattern`. "
+        "Path filters scope the batch. Bodies are on by default. "
+        "Set `include_body: false` for excerpts, `context_lines: 0` for locations. "
+        "Omitted match text is in its excerpt at the same path and line. "
+        "Use code.search for behavior. "
         "Use literal strings or one RE2 string with `regex: true`. "
-        "Filter by `path_prefix`, `path_globs` or `langs`. "
+        "Filter the batch by `path_prefix`, `path_globs` or `langs`. "
         "`neighbours` adds graph links. `deadline_ms` allows partial results. "
         "`mode: 'message'` finds printed error templates. "
         "`mode: 'presence'` checks `namespaces`. "
         "Check coverage. Use code.files for paths and local tools for uncommitted source."
     ),
-    "code.read": (
-        "Read inclusive, one-based indexed lines. Pass path, start_line, optional end_line "
-        "or ranges of such objects or path:start-end strings. Returns linked notes with "
-        "the source. Set include_lessons=false when you already have them."
-    ),
+    "code.read": "Read indexed lines. Ranges take path:start-end or path + [[start,end]].",
     "code.files": (
         "Indexed files by NAME: an rg-style glob "
         "(`tests/queries/0_stateless/05138_*`), a basename stem "
@@ -1408,8 +1424,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "code.search": (
         "Find implementations by question, behavior or identifier using `query`. "
-        "Returns indexed source, file:line spans and linked project decisions and lessons. "
-        "Use returned evidence before reading more files. For a definition use "
+        "Returns places with matching lines; `bodies: 'auto'` adds source and `next_cursor`, "
+        "a larger `top_k` or `token_budget` more places. For a definition use "
         "code.symbol, for callers use code.callers, and for exact text use code.grep. "
         "Use local tools on request, for uncommitted or unindexed code, or if the index "
         "is unavailable or abstains. For synthesized answers use code.ask. "
@@ -1443,9 +1459,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "omitted qualification or SQL registration. `documented_in` lists citing sections."
     ),
     "code.edit_context": (
-        "Read implementation, indexed tests, and linked notes before editing. "
-        "Give a definition name, path:symbol, or path:line. "
-        "Use literal clues to find the edit target, with the file path if known."
+        "Before editing, read source, tests and notes. Batch exact `names` or declaration `clues`."
     ),
     "code.backport_gap": (
         "Which release branches still carry the bug a merged fix removed, "
@@ -1589,7 +1603,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "code.impact": (
         "Blast radius of changing a symbol: reverse edges (depth<=2), the "
-        "tests mapped to the impacted files, and files that historically "
+        "tests linked to it, each with the evidence in `why`, "
+        "and files that historically "
         "co-change with it in merged PRs. `epistemic` ('exact' | "
         "'lower_bound' + `causes`) says whether the radius is the whole "
         "answer; `by_hop_counts` holds the true per-hop totals and rows are "
@@ -2169,21 +2184,20 @@ CODING_TOOL_DESCRIPTIONS: dict[str, str] = {
         "`uses_brief: true` summarizes callers. Check freshness and source elision."
     ),
     "code.grep": (
-        "Read full enclosing definitions for exact text in indexed code. "
-        'For source to edit, use a literal or a list such as ["def parse(", "def test_parse"]. '
-        "Use path_globs to scope code and tests together. Use mode=files for paths only. "
-        "Use regex=true for RE2.\n\n"
+        "Batch exact code and test literals with path_globs. Keep default bodies for edits. "
+        "For excerpts, set `include_body: false` and `context_lines`. "
+        "Omitted match text is in its excerpt at the same path and line. "
+        "Use mode=files for paths only and regex=true for RE2.\n\n"
         "Scope with `path_prefix` or `path_globs`. "
-        "Set `include_body: false` and `context_lines: 0` for match locations. "
-        "Use code.search for behavior or code.edit_context for a known definition. "
-        "Call prefixes and misses can return related source and notes. "
-        "Use code.read for exact lines. "
+        "For locations, set `include_body: false`, `context_lines: 0`. "
+        "Use code.search for behavior, code.edit_context for a known definition. "
+        "Prefixes and misses can return related source and notes. "
         "`definitions_partial` flags missing source. Check coverage."
     ),
     # The coding tier lists blast radius with the sentences a coding session
     # acts on; the paging / overlay detail stays on `tracker` / `all`.
     "code.impact": (
-        "Change impact for a symbol or diff: callers up to two hops, mapped tests, "
+        "Change impact for a symbol or diff: callers up to two hops, linked tests, "
         "and files that co-change. `epistemic` distinguishes exact and lower-bound results. "
         "Grep before deleting or renaming when `risk` is 'unknown'. Empty results carry a "
         "`verdict` and `paths_seen` classifies touched paths. Pass `pr_number` for an open PR."
