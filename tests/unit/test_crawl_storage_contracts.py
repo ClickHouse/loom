@@ -115,7 +115,7 @@ async def test_complete_group_replacement_clears_removed_members_without_losing_
                     "members": [],
                     "read_at": now,
                     "deleted": True,
-                    "version": 102,
+                    "version": 101,
                 },
             ],
         )

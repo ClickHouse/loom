@@ -27,9 +27,10 @@ async def groups(
     client = ch or _default_client()
     params = {"org": source.org, "ns": source.mirror, "id": source.source_id}
     with own_write_reads():
+        # Live groups only: a tombstone stays as written and does not count toward the bound.
         prior = await client.query_all(
             f"SELECT `group` FROM {GROUPS} FINAL WHERE org = {{org:String}} "
-            "AND namespace = {ns:String} AND source_id = {id:String} "
+            "AND namespace = {ns:String} AND source_id = {id:String} AND NOT deleted "
             "LIMIT {limit:UInt32}",
             params={**params, "limit": maximum + 1},
         )
@@ -37,23 +38,26 @@ async def groups(
     names = set(found) | {str(row["group"]) for row in prior}
     if len(prior) > maximum or len(names) > maximum:
         raise ValueError("crawl membership bound exceeded")
-    rows = []
-    for group in sorted(names):
-        key = {
+    if not names:
+        return
+    # One version past every row of this source is past each group's own newest row.
+    version = await next_version(
+        client,
+        GROUPS,
+        {"org": source.org, "namespace": source.mirror, "source_id": source.source_id},
+    )
+    rows = [
+        {
             "org": source.org,
             "namespace": source.mirror,
             "source_id": source.source_id,
             "group": group,
+            "name": source.name,
+            "members": list(found.get(group, ())),
+            "read_at": started,
+            "deleted": group not in found,
+            "version": version,
         }
-        rows.append(
-            {
-                **key,
-                "name": source.name,
-                "members": list(found.get(group, ())),
-                "read_at": started,
-                "deleted": group not in found,
-                "version": await next_version(client, GROUPS, key),
-            }
-        )
-    if rows:
-        await client.insert(GROUPS, rows)
+        for group in sorted(names)
+    ]
+    await client.insert(GROUPS, rows)

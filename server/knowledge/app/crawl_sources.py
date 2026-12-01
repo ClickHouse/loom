@@ -335,14 +335,16 @@ async def update(
         )
 
 
-def _proof(source: KnowledgeSource, draft: _Draft) -> KnowledgeSourceCrawlProof:
+def audit_hash(kind: str, address: str) -> str:
+    """A crawl subject in an audit row: keyed, so the row names no address."""
     key = hmac.digest(settings.jwt_secret.encode(), b"crawl-audit-subjects", "sha256")
+    return hmac.digest(key, (kind + ":" + address).encode(), "sha256").hex()
+
+
+def _proof(source: KnowledgeSource, draft: _Draft) -> KnowledgeSourceCrawlProof:
     options = Options.parse(source.crawl_options)
     return KnowledgeSourceCrawlProof(
-        subject_hashes=[
-            hmac.digest(key, (s.kind + ":" + s.email).encode(), "sha256").hex()
-            for s in options.subjects
-        ],
+        subject_hashes=[audit_hash(s.kind, s.email) for s in options.subjects],
         read_scopes=[scope.value for scope in gdrive.ReadScope],
         write_denials=[scope.value for scope in gdrive.WriteScope],
         members=draft.members,

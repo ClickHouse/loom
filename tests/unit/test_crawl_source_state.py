@@ -122,15 +122,33 @@ def test_complete_union_uses_explicit_permissions_not_link_only_listing_as_perso
     assert not file.access.anyone and not file.access.owner
 
 
-@pytest.mark.parametrize("change", [{"version": "2"}, {"modifiedTime": "new"}])
-def test_union_refuses_an_acl_observed_on_a_different_content_revision(
-    change: dict[str, Any],
+def _shared(person: Person, **change: Any) -> dict[str, Any]:
+    return _file(
+        permissions=[{"type": "user", "role": "reader", "emailAddress": person.email}], **change
+    )
+
+
+@pytest.mark.parametrize("newer_first", [False, True])
+def test_an_edit_during_the_union_keeps_only_the_newest_revision_and_its_access(
+    newer_first: bool,
 ) -> None:
+    one, two = _people()
+    union = Union(Expansion("customer", (one, two), (), "exclusions"), 100)
+    older, newer = (one, _shared(one)), (two, _shared(two, version="2"))
+    for person, listed in (newer, older) if newer_first else (older, newer):
+        union.add(person, [listed], whole=True)
+    (file,) = union.complete()
+    # The older observation's ACL never rides with the newer revision's text.
+    assert (file.metadata["version"], file.presenters) == ("2", (two.id,))
+    assert file.access.emails == (two.email,)
+
+
+def test_union_refuses_two_differing_observations_of_one_revision() -> None:
     one, two = _people()
     union = Union(Expansion("customer", (one, two), (), "exclusions"), 100)
     union.add(one, [_file(permissions=[])], whole=True)
     with pytest.raises(ValueError, match="changed"):
-        union.add(two, [_file(permissions=[], **change)], whole=True)
+        union.add(two, [_file(permissions=[], name="renamed")], whole=True)
     with pytest.raises(ValueError, match="incomplete"):
         union.complete()
 

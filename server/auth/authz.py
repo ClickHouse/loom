@@ -238,8 +238,6 @@ async def check_authorized(
     """Authorize an actual request principal with the common claim and live-grant rules."""
     from server.auth.jwt import AuthInfo
 
-    if namespace is not None and is_mirror_name(namespace):
-        raise PermissionError(MIRROR_REFUSED)
     if auth is not None and not isinstance(auth, AuthInfo):
         raise PermissionError("invalid auth principal")
     await _check_authorized_claims(

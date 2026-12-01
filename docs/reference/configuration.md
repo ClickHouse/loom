@@ -1040,7 +1040,7 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_KNOWLEDGE_CRAWL_MAX_FILES` | `int` | `10000` |  | Distinct files across every person's complete listing; a larger union publishes nothing. |
 | `LOOM_KNOWLEDGE_CRAWL_REGISTRY_SCAN_LIMIT` | `int` | `4096` |  | Maximum full control-registry scan for cleanup; a larger scan refuses partial work. |
 | `LOOM_KNOWLEDGE_CRAWL_REGISTRY_PAGE_SIZE` | `int` | `256` |  | Org control rows per root-secret reseal page. |
-| `LOOM_KNOWLEDGE_CRAWL_LEASE_TTL_S` | `float` | `60.0` |  | Seconds the renewed org exclusion lease lives; namespace publication leases follow it. |
+| `LOOM_KNOWLEDGE_CRAWL_LEASE_TTL_S` | `float` | `60.0` |  | Seconds the renewed org exclusion lease lives. |
 | `LOOM_KNOWLEDGE_CRAWL_LEASE_WAIT_S` | `float` | `5.0` |  | Seconds a crawl control change waits for an existing org exclusion lease. |
 | `LOOM_KNOWLEDGE_CRAWL_IDENTITY_CAPTURE_TIMEOUT_S` | `float` | `30.0` |  | Whole pre-delete Directory identity capture across a person's existing crawl sources. |
 | `LOOM_KNOWLEDGE_CRAWL_PERSON_CLEANUP_TIMEOUT_S` | `float` | `60.0` |  | Whole local canonical-person crawl cleanup, including publisher fencing and residue. |

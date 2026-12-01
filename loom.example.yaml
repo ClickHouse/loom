@@ -3095,8 +3095,7 @@ settings:
   # Org control rows per root-secret reseal page. [restart]
   # knowledge_crawl_registry_page_size: 256
 
-  # Seconds the renewed org exclusion lease lives; namespace publication leases follow
-  # it. [restart]
+  # Seconds the renewed org exclusion lease lives. [restart]
   # knowledge_crawl_lease_ttl_s: 60.0
 
   # Seconds a crawl control change waits for an existing org exclusion lease. [restart]

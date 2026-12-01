@@ -2,8 +2,22 @@ name: Crawl native privacy
 
 on:
   pull_request:
+    paths:
+      - "server/**"
+      - "schemas/migrations/**"
+      - "pyproject.toml"
+      - "uv.lock"
+      - "tests/integration/crawl_native_privacy.py"
+      - ".github/workflows/crawl-native-privacy.yml"
   push:
     branches: [main]
+    paths:
+      - "server/**"
+      - "schemas/migrations/**"
+      - "pyproject.toml"
+      - "uv.lock"
+      - "tests/integration/crawl_native_privacy.py"
+      - ".github/workflows/crawl-native-privacy.yml"
 
 permissions:
   contents: read

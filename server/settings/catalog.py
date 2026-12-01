@@ -2528,7 +2528,7 @@ class KnowledgeSettings(BaseModel):
     knowledge_crawl_registry_scan_limit: int = Field(default=4096, ge=1)
     # Org control rows per root-secret reseal page.
     knowledge_crawl_registry_page_size: int = Field(default=256, ge=1, le=4096)
-    # Seconds the renewed org exclusion lease lives; namespace publication leases follow it.
+    # Seconds the renewed org exclusion lease lives.
     knowledge_crawl_lease_ttl_s: float = Field(default=60.0, gt=0)
     # Seconds a crawl control change waits for an existing org exclusion lease.
     knowledge_crawl_lease_wait_s: float = Field(default=5.0, ge=0)

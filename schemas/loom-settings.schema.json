@@ -3361,7 +3361,7 @@
           "default": 60.0,
           "exclusiveMinimum": 0,
           "type": "number",
-          "description": "Seconds the renewed org exclusion lease lives; namespace publication leases follow it."
+          "description": "Seconds the renewed org exclusion lease lives."
         },
         "knowledge_crawl_lease_wait_s": {
           "default": 5.0,

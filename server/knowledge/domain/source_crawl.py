@@ -207,6 +207,16 @@ class File:
         return "File(<redacted>)"
 
 
+_REVISION_FIELDS = ("version", "modifiedTime", "md5Checksum", "mimeType", "webViewLink", "name")
+
+
+def _revision(metadata: dict[str, Any]) -> tuple[str, int]:
+    """A file's revision order: Drive's modified time, then its version counter."""
+    version = metadata.get("version")
+    counter = int(version) if isinstance(version, str) and version.isdigit() else -1
+    return str(metadata.get("modifiedTime") or ""), counter
+
+
 @dataclass(repr=False)
 class Union:
     """Absence is meaningful only after every admitted person's full listing finishes."""
@@ -239,28 +249,22 @@ class Union:
             observed.add(identifier)
             access = crawl_access(person, file)
             previous = next_files.get(identifier)
-            if previous is not None:
-                # A single publication must not pair one revision's text with another's ACL.
-                if any(
-                    previous.metadata.get(k) != file.get(k)
-                    for k in (
-                        "version",
-                        "modifiedTime",
-                        "md5Checksum",
-                        "mimeType",
-                        "webViewLink",
-                        "name",
-                    )
-                ):
-                    raise ValueError("crawl file changed during its union")
+            # A single publication must not pair one revision's text with another's ACL, so a
+            # file edited while the people are listed keeps only the newest revision and the
+            # access of those who saw it: an older observation can only narrow its readers.
+            if previous is None or _revision(file) > _revision(previous.metadata):
+                next_files[identifier] = File(identifier, dict(file), access, (person.id,))
+            elif _revision(file) < _revision(previous.metadata):
+                continue
+            elif any(previous.metadata.get(k) != file.get(k) for k in _REVISION_FIELDS):
+                raise ValueError("crawl file changed during its union")
+            else:
                 next_files[identifier] = File(
                     identifier,
                     previous.metadata,
                     union_access(previous.access, access),
                     (*previous.presenters, person.id),
                 )
-            else:
-                next_files[identifier] = File(identifier, dict(file), access, (person.id,))
             if len(next_files) > self.maximum_files:
                 raise ValueError("crawl union exceeds its file bound")
         self._files = next_files
