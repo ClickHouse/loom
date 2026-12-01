@@ -723,8 +723,8 @@ Read one selected resource through the caller's current worker connection.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `status` | `Literal['ok', 'denied', 'reconnect', 'overloaded', 'timeout', 'unavailable', 'unsupported']` |  |
-| `document` | `KnowledgeSourceLiveDocument \| None` |  |
+| `status` | `Literal['ok', 'denied', 'reconnect', 'overloaded', 'timeout', 'unavailable', 'unsupported']` | `ok` returns the document. |
+| `document` | `KnowledgeSourceLiveDocument \| None` | The document when `status` is `ok`. |
 
 ## `knowledge.source.parse_links`
 

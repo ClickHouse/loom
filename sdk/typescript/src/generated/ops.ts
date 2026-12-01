@@ -4608,18 +4608,28 @@ export interface KnowledgeSourceLiveInput {
 }
 
 export interface KnowledgeSourceLiveDocument {
+  /** Registered source that served the read. */
   source_id: string;
+  /** The selected resource identifier. */
   resource_id: string;
+  /** Stable source URI to cite; never fetched. */
   uri: string;
+  /** Upstream display link, when the worker supplied one. */
   source_link: string | null;
+  /** Unix seconds when the worker read the document. */
   fetched_at: number;
+  /** Document title. */
   title: string;
+  /** Current document text, up to 4,000,000 bytes. */
   text: string;
+  /** Media type of the text. */
   mime_type: string;
 }
 
 export interface KnowledgeSourceLiveOutput {
+  /** `ok` returns the document. `denied`: the caller has no current access to this selected resource; do not retry. `reconnect`: the caller's connection needs to be  */
   status: "ok" | "denied" | "reconnect" | "overloaded" | "timeout" | "unavailable" | "unsupported";
+  /** The document when `status` is `ok`. */
   document?: KnowledgeSourceLiveDocument | null;
 }
 
