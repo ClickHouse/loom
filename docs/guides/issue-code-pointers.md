@@ -70,8 +70,12 @@ block=$(LOOM_BASE_URL=https://loom.example LOOM_API_KEY=… \
   python -m loom pointers --namespace code-myrepo < issue.md) || block=
 ```
 
-To run `loom pointers` directly, install both the server CLI and the Python SDK from
-the same checkout in the same Python environment.
+To run `loom pointers` directly, install both the server CLI and the Python SDK in
+the same Python 3.12 or later environment. From the repository root:
+
+```bash
+python -m pip install -e . ./sdk/python
+```
 
 | Python            | TypeScript       | Command             | Meaning                                                                                                          |
 | ----------------- | ---------------- | ------------------- | ---------------------------------------------------------------------------------------------------------------- |
