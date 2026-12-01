@@ -16,6 +16,7 @@ import pytest
 from starlette.testclient import TestClient
 
 from server.cli import cell_bot_proof, cell_control
+from server.core.cell_identity import IDENTITY_BYTES
 from server.router import app as router_app
 from server.router import directory
 from server.settings import settings
@@ -139,6 +140,20 @@ def test_invalid_provisioning_never_changes_metadata_or_audit(store, fault):
     answer = post(client, store, entries, **kwargs)
     assert answer.status_code in {401, 400, 409}
     assert store.cells == before and store.audit == []
+
+
+@pytest.mark.parametrize("size", [IDENTITY_BYTES, IDENTITY_BYTES + 1])
+def test_a_bot_name_past_the_identity_bound_is_refused(store, size):
+    entries = pair()
+    entries[0]["name"] = "a" * size
+    client = TestClient(router_app.build_app(router_app.Router()))
+    answer = post(client, store, entries)
+    if size > IDENTITY_BYTES:
+        assert answer.status_code == 400
+        assert store.audit == [] and store.cells["eu-1"].get("break_glass") != entries
+    else:
+        assert answer.status_code == 200
+        assert store.cells["eu-1"]["break_glass"] == entries
 
 
 @pytest.mark.asyncio

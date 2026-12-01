@@ -161,7 +161,7 @@ def _manifest(path: Path) -> dict[str, Any]:
     for row in value["keys"]:
         if type(row) is not dict or row.keys() != {"cell", "deployment_id", "key_file"}:
             raise _refuse()
-        if not history.is_text(row["cell"], 32) or not history.is_text(row["deployment_id"], 256):
+        if not history.is_cell_name(row["cell"]) or not history.is_identity(row["deployment_id"]):
             raise _refuse()
         identity = (row["cell"], row["deployment_id"])
         if identity in keys:
@@ -250,8 +250,6 @@ def _target(value: Any) -> dict[str, Any]:
     # A newer router may add fields; the run stores and compares the ones it knows.
     target = {key: value[key] for key in history.TARGET_KEYS if key in value}
     history.check_target(target)
-    if re.fullmatch(r"[a-z0-9-]{1,32}", target["cell"]) is None:
-        raise _refuse()
     checked_origin(target["origin"])
     return target
 
@@ -324,7 +322,7 @@ def bot_assertion(pem: bytes, *, name: str, thumbprint: str, endpoint: str) -> s
     from jwt.algorithms import ECAlgorithm, OKPAlgorithm, RSAAlgorithm
 
     if (
-        not history.is_text(name, 256)
+        not history.is_identity(name)
         or type(thumbprint) is not str
         or re.fullmatch(r"[A-Za-z0-9_-]{43}", thumbprint) is None
         or type(endpoint) is not str
@@ -367,7 +365,7 @@ def bot_access(answer: dict[str, Any], name: str, issued: float) -> tuple[str, f
     import jwt
 
     if (
-        not history.is_text(name, 256)
+        not history.is_identity(name)
         or not {"access_token", "token_type", "expires_in"} <= answer.keys()
     ):
         raise _refuse()

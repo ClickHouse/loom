@@ -45,7 +45,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from server.core import pg, readiness, scim_tokens
-from server.core.cell_identity import NAME as NAME  # re-exported: callers name cell.NAME
+from server.core.cell_identity import NAME
 from server.core.errors import caller_text
 from server.settings import Settings, settings
 from server.settings.catalog import is_http_url

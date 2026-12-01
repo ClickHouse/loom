@@ -40,7 +40,7 @@ import httpx
 from server.cli import cell as cell_cli
 from server.cli import cell_control
 from server.cli._ch import writes
-from server.core import cell
+from server.core import cell, cell_identity
 from server.settings import settings
 
 # How long a run retries a busy or unreachable probe listener by default.
@@ -82,7 +82,7 @@ class _Beat:
 
 
 def _args_problem(args: argparse.Namespace) -> str:
-    if not cell.NAME.fullmatch(args.cell or ""):
+    if not cell_identity.NAME.fullmatch(args.cell or ""):
         return f"{args.cell!r} is no cell name (1 to 32 of a-z, 0-9, -)"
     if args.cell != settings.cell:
         return (

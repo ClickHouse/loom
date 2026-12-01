@@ -8,6 +8,7 @@ from typing import Any
 from uuid import UUID
 
 from server.core.cell import normalise_host
+from server.core.cell_identity import IDENTITY_BYTES, NAME
 from server.core.strict_json import decode_json
 
 MAX_CELLS = 4096  # not a setting: coordinator and directory share one finite fleet protocol
@@ -53,7 +54,7 @@ def public_pair(raw: str) -> dict[str, dict[str, str]]:
             or purpose in answer
         ):
             raise InvalidAdministration("Distinct administration purposes are required")
-        name = _text(entry["name"], 256)
+        name = _text(entry["name"], IDENTITY_BYTES)
         thumbprint = _text(entry["thumbprint"], 43)
         if re.fullmatch(r"[A-Za-z0-9_-]{43}", thumbprint) is None:
             raise InvalidAdministration("Invalid public key thumbprint")
@@ -64,13 +65,13 @@ def public_pair(raw: str) -> dict[str, dict[str, str]]:
 
 
 def identity(row: Any) -> dict[str, Any]:
-    cell = _text(row["cell"], 32)
-    if re.fullmatch(r"[a-z0-9-]{1,32}", cell) is None:
+    cell = row["cell"]
+    if type(cell) is not str or NAME.fullmatch(cell) is None:
         raise InvalidAdministration("Invalid cell")
     return {
         "version": 1,
         "cell": cell,
-        "deployment_id": _text(row["deployment_id"], 256),
+        "deployment_id": _text(row["deployment_id"], IDENTITY_BYTES),
         **public_pair(row["administration"]),
     }
 

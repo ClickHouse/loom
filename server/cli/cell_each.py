@@ -276,12 +276,7 @@ def _blacklist(tokens: list[str]) -> Command:
 
 def parse_command(argv: list[str]) -> Command:
     """Parse intent only; server capabilities and owning validation still authorize work."""
-    if (
-        not isinstance(argv, list)
-        or not argv
-        or len(argv) > 256
-        or any(type(x) is not str for x in argv)
-    ):
+    if not argv or len(argv) > 256:
         raise _refuse()
     try:
         size = sum(len(token.encode("utf-8")) + 1 for token in argv)

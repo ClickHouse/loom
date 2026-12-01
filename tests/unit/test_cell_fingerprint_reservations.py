@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from server.core import cell
+from server.core import cell, cell_identity
 
 
 def _value(**fields: Any) -> dict[str, Any]:
@@ -173,7 +173,9 @@ def test_both_placement_envelopes_fit_the_accepted_boundary(cell_name, deploymen
     room = MAX_BODY_BYTES - max(len(json.dumps(body)) for body in bodies) - 6 * cell.ORG_MAX_BYTES
     value["fields"]["oidc_client_id"] = "x" * room
     org = "\x01" * cell.ORG_MAX_BYTES
-    assert cell.named_org(org) == org and readable(value) and cell.NAME.fullmatch(cell_name)
+    assert (
+        cell.named_org(org) == org and readable(value) and cell_identity.NAME.fullmatch(cell_name)
+    )
     for body in bodies:
         body["org"] = org
         assert (

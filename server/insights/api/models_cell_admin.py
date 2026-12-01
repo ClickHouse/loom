@@ -11,8 +11,7 @@ from uuid import UUID
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from server.core import cell
-from server.core.cell_identity import IDENTITY_BYTES
+from server.core.cell_identity import IDENTITY_BYTES, NAME
 
 # The largest request body a cell action takes (server/transport/body_limit.py), as
 # cell.capabilities reports it.
@@ -72,7 +71,7 @@ PatternID = Annotated[str, AfterValidator(_uuid)]
 
 
 def _cell_name(value: str) -> str:
-    if not cell.NAME.fullmatch(value):
+    if not NAME.fullmatch(value):
         raise ValueError("Expected a cell name")
     return value
 
