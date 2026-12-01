@@ -110,6 +110,8 @@ def test_worker_registration_is_never_cleaned_as_a_native_source(
         assert retired == sorted([native_key[2], worker_key[2]])
         worker = fake.rows[worker_key]
         assert not worker.active and not fake.rows[native_key].active
+        assert not worker.credential_enc and not worker.secret_enc
+        assert before[worker_key].credential_enc
         assert worker.worker_history == before[worker_key].worker_history
         return
     remove = sources.handle_knowledge_source_remove(

@@ -1255,7 +1255,8 @@ statements and census keys against these, and its tests pin each one:
   Native account cleanup and its census match native connected rows only, never a row
   carrying a worker marker (`source_kind`, legacy `kind` = `mcp` or `credential_mode` =
   `worker`): such a row belongs to a worker connection, not to the native account. This
-  build writes no worker rows; the build that does adds their account cleanup and census.
+  build creates no worker rows and only writes existing ones inactive; the build that
+  creates them adds their account cleanup and census.
 - `erasure.request` refuses an `acl-` scope for every caller but a platform admin with
   auth on, and `erasure.export` refuses one for every caller (an export would read the
   mirror's chunks with no permission check); with auth off both refuse it for everyone.

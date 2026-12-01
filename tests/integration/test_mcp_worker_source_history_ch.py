@@ -148,6 +148,7 @@ async def test_worker_source_payload_survives_native_owner_erasure(registry: Reg
 async def test_native_owner_erasure_leaves_damaged_worker_history(registry: Registry) -> None:
     set_query_tag("test.mcp-worker-source-history.damaged")
     _, _, connection = await registry.seed("clean", worker=True)
+    clean = await registry.raw("clean")
     damaged = "damaged-only"
     await registry.seed(
         "legacy-marker",
@@ -167,6 +168,7 @@ async def test_native_owner_erasure_leaves_damaged_worker_history(registry: Regi
         await sources.erase_connected_owner(*native, ch=registry.ch)
         await require_sources_erased(*native, ch=registry.ch)
     assert await registry.raw("legacy-marker", damaged) == before
+    assert await registry.raw("clean") == clean
 
 
 async def test_native_mirror_inventory_excludes_legacy_worker_history(registry: Registry) -> None:

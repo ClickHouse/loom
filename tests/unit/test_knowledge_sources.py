@@ -1048,6 +1048,20 @@ def test_update_refuses_a_worker_marker_without_writing(fake, monkeypatch, after
     assert fake.rows == before
 
 
+def test_rotate_refuses_a_worker_source_before_any_probe(fake, monkeypatch):
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    key = (ORG, NS, "design-decks")
+    fake.rows[key] = dataclasses.replace(
+        fake.rows[key], worker_history=domain.WorkerSourceHistory("mcp", "gdrive", "{}", "[]")
+    )
+    probes, before = list(fake.probes), dict(fake.rows)
+    body = KnowledgeSourceRotateInput(
+        org=ORG, namespace=NS, name="design-decks", credential=SECRET.replace("a@b", "c@d")
+    )
+    assert _code(app.handle_knowledge_source_rotate(body)) == "SOURCE_NOT_SERVED"
+    assert fake.probes == probes and fake.rows == before
+
+
 def test_the_call_ledger_keeps_no_credential() -> None:
     # Only allow-listed argument names reach loom.agent_events (MCP and HTTP alike).
     from server.observability.event_args import IDENTIFIER_KEYS, TEXT_KEYS, project_args

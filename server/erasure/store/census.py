@@ -46,7 +46,7 @@ from server.erasure.store.provider_copies import copy_residue
 from server.erasure.store.steps_memory import SESSION_OUTCOME_TABLES, TERM_AGGREGATE_TABLES
 from server.erasure.store.steps_pg import PG_CENSUS, pg_residue
 from server.knowledge.domain.live_chunks import LIVE_CHUNK_SQL
-from server.knowledge.domain.source_bindings import WORKER_HISTORY, source_account_match
+from server.knowledge.domain.source_bindings import NATIVE_ACCOUNT_BINDING, WORKER_HISTORY
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -846,12 +846,11 @@ async def connected_source_residue(
     ch: _CHClient | None = None,
 ) -> int:
     """Canonical-owner deletion includes historical bindings, without matching user_id."""
-    predicate, binding = source_account_match(kind)
     row = await (ch or _default_client()).query_one(
         "SELECT count() AS n FROM loom.knowledge_sources "
         "WHERE org = {org:String} AND namespace = {ns:String} "
-        f"AND owner_subject = {{owner:String}} AND {predicate}",
-        params={"org": org, "ns": namespace, "owner": subject, "kind": binding},
+        f"AND owner_subject = {{owner:String}} AND {NATIVE_ACCOUNT_BINDING}",
+        params={"org": org, "ns": namespace, "owner": subject, "kind": kind},
     )
     if row is None or "n" not in row:
         raise RuntimeError("connected_source_census_unavailable")

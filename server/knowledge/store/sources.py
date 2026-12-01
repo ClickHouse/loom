@@ -30,7 +30,7 @@ from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.live_chunks import has_live_chunks_sql
-from server.knowledge.domain.source_bindings import WORKER_HISTORY, source_account_match
+from server.knowledge.domain.source_bindings import NATIVE_ACCOUNT_BINDING, WORKER_HISTORY
 from server.knowledge.domain.sources import (
     NAMESPACE_ACCESS,
     SYNC_WORKER_ACTOR,
@@ -69,9 +69,7 @@ def _items(raw: str) -> list[dict[str, Any]]:
         data = json.loads(raw or "[]")
     except (ValueError, RecursionError):
         return []
-    if not isinstance(data, list):
-        return []
-    return [item for item in data if isinstance(item, dict)]
+    return [i for i in data if isinstance(i, dict)] if isinstance(data, list) else []
 
 
 def _source(row: dict[str, Any]) -> KnowledgeSource:
@@ -83,9 +81,6 @@ def _source(row: dict[str, Any]) -> KnowledgeSource:
     mode = str(row.get("credential_mode") or "shared")
     raw_config = str(row.get("config_json") or "")
     raw_items = str(row.get("items_json") or "")
-    access = str(row.get("access") or NAMESPACE_ACCESS)
-    active = bool(row.get("active"))
-    pending_delete = bool(row.get("pending_delete"))
     worker_row = worker_source_marker(kind, mode) or legacy_kind == "mcp"
     if worker_row:
         # Nothing in this build reads a worker registration; its bytes stay in history.
@@ -108,13 +103,13 @@ def _source(row: dict[str, Any]) -> KnowledgeSource:
         else None,
         credential_enc=str(row.get("credential_enc") or ""),
         secret_enc=str(row.get("secret_enc") or ""),
-        access=access,
+        access=str(row.get("access") or NAMESPACE_ACCESS),
         credential_mode=mode,
         owner_subject=str(row.get("owner_subject") or ""),
         connection_id=str(row.get("connection_id") or ""),
         created_by=str(row.get("created_by") or ""),
-        active=active,
-        pending_delete=pending_delete,
+        active=bool(row.get("active")),
+        pending_delete=bool(row.get("pending_delete")),
         created_at=created if isinstance(created, datetime) else None,
         updated_at=updated if isinstance(updated, datetime) else None,
     )
@@ -269,12 +264,11 @@ async def connected_owner_namespaces(
 ) -> list[str]:
     """Include historical bindings hidden by a newer source of a different owner."""
     maximum = settings.knowledge_connected_registry_scan_limit
-    predicate, binding = source_account_match(kind)
     rows = await (ch or _default_client()).query_all(
         f"SELECT DISTINCT namespace FROM {TABLE} "
         "WHERE org = {org:String} AND owner_subject = {owner:String} "
-        f"AND {predicate} ORDER BY namespace LIMIT {{limit:UInt64}}",
-        params={"org": org, "owner": subject, "kind": binding, "limit": maximum + 1},
+        f"AND {NATIVE_ACCOUNT_BINDING} ORDER BY namespace LIMIT {{limit:UInt64}}",
+        params={"org": org, "owner": subject, "kind": kind, "limit": maximum + 1},
     )
     if len(rows) > maximum:
         raise RuntimeError("connected_source_owner_bound")
@@ -285,11 +279,10 @@ async def erase_connected_owner(
     org: str, namespace: str, subject: str, kind: str, *, ch: _CHClient | None = None
 ) -> None:
     """The caller holds the stopped account and this namespace's source lease."""
-    predicate, binding = source_account_match(kind)
     await (ch or _default_client()).execute(
         f"DELETE FROM {TABLE} WHERE org = {{org:String}} AND namespace = {{ns:String}} "
-        f"AND owner_subject = {{owner:String}} AND {predicate}",
-        params={"org": org, "ns": namespace, "owner": subject, "kind": binding},
+        f"AND owner_subject = {{owner:String}} AND {NATIVE_ACCOUNT_BINDING}",
+        params={"org": org, "ns": namespace, "owner": subject, "kind": kind},
         settings={"lightweight_deletes_sync": 2},
     )
 

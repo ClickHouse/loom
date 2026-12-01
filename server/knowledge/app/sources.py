@@ -750,6 +750,7 @@ async def handle_knowledge_source_rotate(
 ) -> KnowledgeSourceRotateOutput:
     _require_self_service()
     src = await _source_or_404(input.org, input.namespace, input.name)
+    _require_native(src)
     _require_served(src)
     _require_supported_recording_provider(src)
     if not input.credential.strip():
@@ -1197,7 +1198,9 @@ async def deactivate_namespace_sources(org: str, namespace: str) -> list[str]:
 
     for src in found:
         if domain.is_worker_source(src):
-            await store.insert_source(dataclasses.replace(src, active=False))
+            await store.insert_source(
+                dataclasses.replace(src, active=False, credential_enc="", secret_enc="")
+            )
             continue
         pending = await _queue_retirement(src) if src.access == domain.MIRRORED_ACCESS else False
         await retire(src)
