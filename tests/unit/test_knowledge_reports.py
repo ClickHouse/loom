@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 
 from server.core.errors import (
+    ErasureRunningError,
     NotFoundError,
     OverloadedError,
     PreconditionFailedError,
@@ -53,6 +54,7 @@ class _Store:
     def __init__(self) -> None:
         self.rows: dict[str, dict[str, Any]] = {}
         self.inserts: list[dict[str, Any]] = []
+        self.deleted: list[tuple[str, int]] = []
 
     async def latest(self, org: str, namespace: str, report_id: str, **_: Any) -> Any:
         row = self.rows.get(report_id)
@@ -70,11 +72,16 @@ class _Store:
     async def list_reports(self, org: str, namespace: str, **_: Any) -> Any:
         return sorted(self.rows.values(), key=lambda r: r["updated_at"], reverse=True)
 
+    async def delete_version(self, org: str, namespace: str, report_id: str, version: int) -> None:
+        self.deleted.append((report_id, version))
+        if self.rows.get(report_id, {}).get("version") == version:
+            del self.rows[report_id]
+
 
 @pytest.fixture
 def store(monkeypatch: pytest.MonkeyPatch) -> _Store:
     s = _Store()
-    for name in ("latest", "latest_many", "insert_version", "list_reports"):
+    for name in ("latest", "latest_many", "insert_version", "list_reports", "delete_version"):
         monkeypatch.setattr(reports_store, name, getattr(s, name))
     monkeypatch.setattr(reports_app, "every_replica_stores_reports", lambda: True)
 
@@ -88,7 +95,21 @@ def store(monkeypatch: pytest.MonkeyPatch) -> _Store:
         return subject
 
     monkeypatch.setattr(reports_app, "one_person", same)
+    _erasures(monkeypatch, [])
     return s
+
+
+def _erasures(monkeypatch: pytest.MonkeyPatch, answers: list[bool]) -> list[set[str] | None]:
+    """Answer the fence's erasure reads in order (False once they run out); returns the
+    people each read asked about."""
+    asked: list[set[str] | None] = []
+
+    async def since(org: str, namespace: str, since_s: int, people: set[str] | None) -> bool:
+        asked.append(people)
+        return answers.pop(0) if answers else False
+
+    monkeypatch.setattr("server.knowledge.app.gaps.erasure_since", since)
+    return asked
 
 
 def _as(monkeypatch: pytest.MonkeyPatch, subject: str, role: Role = Role.WRITER) -> None:
@@ -419,3 +440,41 @@ def test_the_memory_check_serves_nothing_and_skips_chunk_keys(
     chunk = MemoryGetInput(memory_key="chunk:1", **body)
     assert asyncio.run(handlers.readable_version(chunk)) is None
     assert seen == ["k"]
+
+
+def test_a_running_erasure_refuses_a_report(store: _Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    _as(monkeypatch, "alice")
+    _target(monkeypatch, (3, "a" * 64))
+    asked = _erasures(monkeypatch, [True])
+    with pytest.raises(ErasureRunningError):
+        _submit(user_id="bob")
+    assert store.inserts == [] and asked == [{"alice", "bob"}]
+
+
+def test_an_erasure_that_starts_before_the_row_lands_deletes_it(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _as(monkeypatch, "alice")
+    _target(monkeypatch, (3, "a" * 64))
+    rid = _submit().report_id
+    _as(monkeypatch, "maria", Role.ADMIN)
+    asked = _erasures(monkeypatch, [False, True])
+    with pytest.raises(ErasureRunningError):
+        _update(report_id=rid, action="take")
+    assert store.deleted == [(rid, 2)]
+    # The maintainer and the reporter are both people a user erasure may name.
+    assert asked[0] == {"alice", "maria"}
+
+
+def test_a_link_to_an_erased_report_does_not_block_new_links(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _as(monkeypatch, "alice")
+    _target(monkeypatch, (3, "a" * 64))
+    first = _submit(problem="One.").report_id
+    second = _submit(problem="Two.", related=[first]).report_id
+    third = _submit(problem="Three.").report_id
+    del store.rows[first]  # erased since it was linked
+    _as(monkeypatch, "maria", Role.ADMIN)
+    _update(report_id=second, related=[third, third])
+    assert store.rows[second]["related"] == [first, third]

@@ -44,7 +44,8 @@ caller cannot read answers 404, as a missing one does.
 
 The report id is a hash of the org, namespace, reporter, kind, target and problem text
 (whitespace folded), so the same reporter filing the same problem about the same target
-gets the same report back, with or without an Idempotency-Key.
+gets the same report back, with or without an Idempotency-Key. A repeat returns the report
+as it stands, resolved or dismissed included: a maintainer reopens it.
 
 ## Reading reports
 
@@ -103,6 +104,12 @@ their `user_id`, by the same spellings it erases knowledge gaps with, and clears
 name from the reports they took (`delete_knowledge_reports_by_user` in
 `server/erasure/store/steps_ledgers.py`). A namespace erasure deletes the namespace's
 reports. The residue census counts both scopes.
+
+Writes run behind the erasure fence knowledge gaps use (`erasure_since`): while an erasure
+that reaches the report's namespace, reporter, user or maintainer is unfinished, or has
+finished since the request started, submit, update and evidence answer 409
+`ERASURE_RUNNING`, and a version that lands as such an erasure starts is deleted
+(`delete_version`).
 
 ## Rolling upgrades
 

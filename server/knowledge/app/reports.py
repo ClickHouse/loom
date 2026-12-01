@@ -14,12 +14,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import time
 from contextlib import AbstractAsyncContextManager
 from typing import Any
 
 from server.core import leases
 from server.core.datetimes import naive_utc_now
 from server.core.errors import (
+    ErasureRunningError,
     NotFoundError,
     OverloadedError,
     PreconditionFailedError,
@@ -172,18 +174,38 @@ def _report_id(org: str, namespace: str, reporter: str, input: KnowledgeReportsS
     return hashlib.sha256(json.dumps(basis).encode()).hexdigest()[:32]
 
 
-async def _existing_related(org: str, namespace: str, ids: list[str], own: str) -> list[str]:
-    """`ids` in order with duplicates dropped, each an existing report of the namespace."""
-    wanted = list(dict.fromkeys(i for i in ids if i))
-    if own in wanted:
+async def _linked(
+    org: str, namespace: str, own: str, linked: list[str], adding: list[str]
+) -> list[str]:
+    """`linked` followed by the ids in `adding` it lacks, each of which must be an existing
+    report of the namespace. A link already held stays even if its report was erased."""
+    new = [i for i in dict.fromkeys(adding) if i and i not in linked]
+    if own in new:
         raise ValidationError("a report cannot be related to itself")
-    if len(wanted) > rules.MAX_RELATED:
+    if len(linked) + len(new) > rules.MAX_RELATED:
         raise ValidationError(f"at most {rules.MAX_RELATED} related reports")
-    found = {r["report_id"] for r in await reports_store.latest_many(org, namespace, wanted)}
-    missing = [i for i in wanted if i not in found]
+    found = {r["report_id"] for r in await reports_store.latest_many(org, namespace, new)}
+    missing = [i for i in new if i not in found]
     if missing:
         raise ValidationError(f"related report {missing[0][:64]!r} was not found")
-    return wanted
+    return [*linked, *new]
+
+
+async def _fenced_insert(row: dict[str, Any], started_s: int, people: set[str]) -> None:
+    """Insert a report version behind the erasure fence, as knowledge gaps record a miss:
+    refuse while an erasure reaching the report is unfinished or finished since
+    `started_s`, and delete the version if one started before it landed. `people` are the
+    reporter, the row's user and the maintainers a user erasure may name."""
+    from server.knowledge.app.gaps import erasure_since
+
+    org, namespace = row["org"], row["namespace"]
+    reaching = {p for p in people if p and p != "-"}
+    if await erasure_since(org, namespace, started_s, reaching):
+        raise ErasureRunningError("an erasure reaching this report is running; retry after it")
+    await reports_store.insert_version(row)
+    if await erasure_since(org, namespace, started_s, reaching):
+        await reports_store.delete_version(org, namespace, row["report_id"], row["version"])
+        raise ErasureRunningError("an erasure reaching this report is running; retry after it")
 
 
 def _claim(org: str, namespace: str, report_id: str) -> AbstractAsyncContextManager[bool]:
@@ -201,9 +223,10 @@ async def handle_knowledge_reports_submit(
     input: KnowledgeReportsSubmitInput,
 ) -> KnowledgeReportsSubmitOutput:
     """File a report, or return the one the same reporter already filed about the same
-    problem. The caller must be able to read the target; one they cannot read answers as
-    not found."""
+    problem, in the state it is in now. The caller must be able to read the target; one
+    they cannot read answers as not found."""
     _require_rollout()
+    started_s = int(time.time())
     try:
         rules.check_target(input.kind, input.target_kind, input.target_key)
         evidence = rules.check_evidence(input.evidence)
@@ -211,7 +234,7 @@ async def handle_knowledge_reports_submit(
         raise _refusal(e) from e
     reporter = await _caller(input.org, input.agent)
     report_id = _report_id(input.org, input.namespace, reporter, input)
-    related = await _existing_related(input.org, input.namespace, input.related, report_id)
+    related = await _linked(input.org, input.namespace, report_id, [], input.related)
     now = naive_utc_now()
     row: dict[str, Any] = {
         "org": input.org,
@@ -254,7 +277,7 @@ async def handle_knowledge_reports_submit(
             return KnowledgeReportsSubmitOutput(
                 report_id=report_id, state=existing["state"], version=int(existing["version"])
             )
-        await reports_store.insert_version(row)
+        await _fenced_insert(row, started_s, {reporter, input.user_id})
     return KnowledgeReportsSubmitOutput(report_id=report_id, state="open", version=1)
 
 
@@ -309,6 +332,7 @@ async def handle_knowledge_reports_update(
     """A maintainer's action on a report, and links to related reports. A report about a
     target that changed or is gone can still be resolved or dismissed."""
     _require_rollout()
+    started_s = int(time.time())
     if input.action is None and not input.related:
         raise ValidationError("name an action or related reports to link")
     try:
@@ -347,13 +371,13 @@ async def handle_knowledge_reports_update(
             next_row["reason"] = input.reason.strip()
             next_row["resolution_revision"] = input.resolution_revision.strip()
         if input.related:
-            linked = await _existing_related(
-                input.org, input.namespace, list(row["related"]) + input.related, row["report_id"]
+            next_row["related"] = await _linked(
+                input.org, input.namespace, row["report_id"], list(row["related"]), input.related
             )
-            next_row["related"] = linked
         next_row["version"] = int(row["version"]) + 1
         next_row["updated_at"] = naive_utc_now()
-        await reports_store.insert_version(next_row)
+        people = {row["reporter"], row["user_id"], row["assignee"], maintainer}
+        await _fenced_insert(next_row, started_s, people)
     return KnowledgeReportsUpdateOutput(
         report_id=row["report_id"], state=next_row["state"], version=next_row["version"]
     )
@@ -365,6 +389,7 @@ async def handle_knowledge_reports_evidence(
     """The reporter adds evidence to their own report; another caller is answered not
     found. A report waiting for evidence goes back to its maintainer, or to the queue."""
     _require_rollout()
+    started_s = int(time.time())
     async with _claim(input.org, input.namespace, input.report_id) as held:
         if not held:
             raise _busy()
@@ -383,7 +408,9 @@ async def handle_knowledge_reports_evidence(
             "version": int(row["version"]) + 1,
             "updated_at": naive_utc_now(),
         }
-        await reports_store.insert_version(next_row)
+        await _fenced_insert(
+            next_row, started_s, {row["reporter"], row["user_id"], row["assignee"]}
+        )
     return KnowledgeReportsEvidenceOutput(
         report_id=row["report_id"], state=state, version=next_row["version"]
     )
