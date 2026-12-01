@@ -134,7 +134,7 @@ test("the source line sits between token and auth, names the lookup, and warns w
   const warn = await run("config", "https://elsewhere/");
   const line = warn.checks.find((c) => c.name === "source");
   assert.equal(line.grade, "WARN");
-  assert.match(line.detail, /names https:\/\/elsewhere; this check uses https:\/\/loom\.test/);
+  assert.match(line.detail, /names https:\/\/elsewhere\/; this check uses https:\/\/loom\.test/);
   assert.ok(line.detail.includes(loomConfigPath()));
   assert.equal(warn.ok, true); // a WARN never fails the check
   assert.equal((await run("config", serverUrl)).checks[2].grade, "PASS");
@@ -153,11 +153,12 @@ test("the source line sits between token and auth, names the lookup, and warns w
   );
 });
 
-test("the source line reads config.json's url as a CLI base and the endpoint's base literally", async () => {
+test("the source line names both literal bases, and a trailing slash is no other server", async () => {
   for (const [configUrl, serverUrl, warns] of [
     ["https://loom.test/proxy/", "https://loom.test/proxy", false],
+    ["https://loom.test/proxy", "https://loom.test/proxy/", false],
     ["https://loom.test/", "https://loom.test", false],
-    ["https://loom.test/proxy", "https://loom.test/proxy/", true],
+    ["https://loom.test/proxy/", "https://loom.test/other", true],
   ]) {
     const result = await clientStatus({
       serverUrl,

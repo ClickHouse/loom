@@ -17,7 +17,6 @@ import {
   loomConfig,
   loomConfigPath,
   loomTokenPath,
-  normalizeUrl,
   planeEnabled,
   promptContextOn,
   requestJson,
@@ -133,8 +132,7 @@ export async function clientStatus({
     // The MCP header helper sends the saved token to this server, whatever
     // the lookup here resolved: another token than this check's, none, or a
     // config token saved for another server.
-    // config.json's url is a CLI base, written without a trailing slash.
-    const saved = normalizeUrl(configUrl);
+    const saved = String(configUrl || "").trim();
     let warn = "";
     if (mcpToken !== undefined && mcpToken !== token) {
       warn = `; the loom MCP tools read ${loomConfigPath()}, then ${loomTokenPath({})}, and ${mcpToken ? "send another token" : "find no token"}`;

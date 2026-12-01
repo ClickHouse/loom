@@ -303,11 +303,12 @@ test("mcpServerUrl follows the MCP entry: the option, then LOOM_BASE_URL, then l
   assert.equal(mcpServerUrl({}), "http://localhost:7777");
 });
 
-test("sameServer preserves literal paths and folds the loopback spellings", () => {
+test("sameServer compares proxy paths and folds the loopback spellings and trailing slashes", () => {
   assert.equal(sameServer("http://127.0.0.1:7777/proxy/", "http://localhost:7777/proxy/"), true);
   assert.equal(sameServer("https://a.example/", "https://A.example/"), true);
-  assert.equal(sameServer("https://a.example", "https://a.example/"), false);
-  assert.equal(sameServer("https://a.example/proxy", "https://a.example/proxy/"), false);
+  assert.equal(sameServer("https://a.example", "https://a.example/"), true);
+  assert.equal(sameServer("https://a.example/proxy", "https://a.example/proxy/"), true);
+  assert.equal(sameServer("https://a.example/proxy", "https://a.example/other"), false);
   assert.equal(sameServer("https://a.example", "https://a.example:8443"), false);
   assert.equal(sameServer("https://a.example", "http://a.example"), false);
   assert.equal(sameServer("not a url", "not a url/"), true); // unparsable: string compare
@@ -349,14 +350,15 @@ test("the hook saves the setting of the prompt's code pointers, for the setup sc
   }
 });
 
-test("the token mismatch notice reads config.json's url as a CLI base and the endpoint's base literally", () => {
+test("the token mismatch notice names both literal bases, and a trailing slash is no other server", () => {
   const dir = tmp();
   const configPath = path.join(dir, "config.json");
   try {
     for (const [saved, configured, warns] of [
       ["https://loom.test/proxy/", "https://loom.test/proxy", false],
+      ["https://loom.test/proxy", "https://loom.test/proxy/", false],
       ["https://loom.test/", "https://loom.test", false],
-      ["https://loom.test/proxy", "https://loom.test/proxy/", true],
+      ["https://loom.test/proxy/", "https://loom.test/other", true],
     ]) {
       fs.writeFileSync(configPath, JSON.stringify({ url: saved, token: "cfg.tok" }));
       const env = { LOOM_CLIENT: "claude-code", CLAUDE_PLUGIN_OPTION_SERVER_URL: `${configured}/mcp` };

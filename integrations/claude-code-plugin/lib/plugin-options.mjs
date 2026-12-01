@@ -73,11 +73,13 @@ export function helperEnvHidden(env = process.env, plugin = Boolean(env.CLAUDE_P
   return plugin && !entryIsFixed() && !agentMode(env);
 }
 
-/** Whether two control-plane bases match, including proxy prefixes, with the
- *  loopback spellings folded. Unparsable values compare as strings. */
+/** Whether two control-plane bases name one server, including proxy prefixes,
+ *  with the loopback spellings and trailing slashes folded: a token saved for
+ *  `https://h/proxy/` is one for `https://h/proxy`. Unparsable values compare
+ *  as strings. */
 export function sameServer(a, b) {
   const base = (u) => {
-    const parsed = new URL(parseEndpoint(`${String(u || "").trim()}/mcp`).url);
+    const parsed = new URL(parseEndpoint(`${normalizeUrl(u)}/mcp`).url);
     const host = parsed.hostname === "127.0.0.1" || parsed.hostname === "[::1]" ? "localhost" : parsed.hostname;
     return `${parsed.protocol}//${host}${parsed.port ? `:${parsed.port}` : ""}${parsed.pathname.slice(0, -4)}`;
   };
@@ -283,8 +285,7 @@ export function installTokenNotice(plan, env = process.env) {
     );
   }
   if (plan.write || !plan.configHasToken) return "";
-  // config.json's url is a CLI base, written without a trailing slash.
-  const saved = normalizeUrl(plan.configUrl);
+  const saved = String(plan.configUrl || "").trim();
   const inUse = mcpServerUrl(env);
   if (!saved || sameServer(saved, inUse)) return "";
   const displaySaved = savedServerLabel(saved);

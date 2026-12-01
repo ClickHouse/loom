@@ -102,7 +102,8 @@ async function main() {
   const optionPlan = applyPluginOptions(process.env, {}, { envHidden });
   const optionNotice = envHidden ? installTokenNotice(optionPlan) : "";
   const modeNotice = endpointModeNotice();
-  if (project) removeExitedProjects();
+  // Every Claude Code start cleans up, also one in memory mode or with the scope off.
+  if (hookClient() === "claude-code" && !entryIsFixed()) removeExitedProjects();
   sweepStaleStateFiles();
   // Default ON; opt out with LOOM_INJECT_CONTEXT=false (see header).
   if (!envSwitch("LOOM_INJECT_CONTEXT", true)) {
