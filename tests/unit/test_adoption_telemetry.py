@@ -1317,3 +1317,48 @@ def test_directory_attributes_reports_that_do_not_say_whether_auth_is_required()
         assert domains[range_days, "legacy.example"] == 1
         assert domains[range_days, "-"] == 1
         assert (range_days, "open.example") not in domains
+
+
+def test_reapplying_the_warehouse_replaces_the_unassigned_snapshot_rule() -> None:
+    """A warehouse built with the earlier rule (a NULL auth snapshot is unassigned) takes the
+    current one when `warehouse.sql` is applied again, so a legacy snapshot is attributed."""
+    telemetry = ROOT / "deploy" / "telemetry"
+    today = datetime.now(UTC).date()
+    day = today - timedelta(days=2)
+    clock = f"toDateTime('{today} 01:30:00', 'UTC')"
+    warehouse = (telemetry / "warehouse.sql").read_text().strip().removesuffix(";")
+    rule = "if(isNull(auth_required), false, NOT auth_required OR successful_requests IS NULL)"
+    assert warehouse.count(rule) == 2
+    earlier = warehouse.replace(
+        rule, "(NOT ifNull(auth_required, false) OR successful_requests IS NULL)"
+    )
+    [report] = run(
+        [
+            earlier.replace("now('UTC')", clock),
+            warehouse.replace("now('UTC')", clock),
+            f"""
+            INSERT INTO loom_product_analytics.adoption_reports
+                (installation_id, window_start, window_end, day, schema_version,
+                 loom_version, clickhouse_hosting, clickhouse_version, postgres_hosting, postgres_version,
+                 requests, successful_requests,
+                 daily_successful_requests, auth_required, active_accounts, user_domains, domain_activity,
+                 active_accounts_30d, active_accounts_90d, active_accounts_365d)
+            VALUES ('legacy', '{day} 12:00:00', '{day + timedelta(days=1)} 00:00:00', '{day}',
+                    3, '1.3.0', 'oss', '26.1.0', 'cloud', '17.5', 9, 9, 9, NULL, 2,
+                    [('legacy.example', 2, 9)], [('legacy.example', 2, 9, 1)], NULL, NULL, NULL)
+            """,
+            f"""
+            INSERT INTO loom_product_analytics.adoption_domain_snapshots
+                (schema_version, installation_id, day, observed_at, loom_version,
+                 clickhouse_hosting, clickhouse_version, postgres_hosting, postgres_version,
+                 auth_required, successful_requests, active_accounts, domain_activity)
+            VALUES (4, 'legacy', '{day}', '{day} 23:50:00', '1.3.0', 'oss', '26.1.0', 'cloud', '17.5',
+                    NULL, NULL, NULL, [('legacy.example', 2, 9, 1)])
+            """,
+        ],
+        (telemetry / "public-adoption.sql").read_text(),
+    )
+    domains = {
+        (row["range_days"], row["domain"]) for row in map(json.loads, report["domain_accounts"])
+    }
+    assert (30, "legacy.example") in domains

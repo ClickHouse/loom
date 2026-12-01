@@ -107,6 +107,10 @@ PARTITION BY toYYYYMM(day)
 ORDER BY (installation_id, day)
 TTL day + INTERVAL 410 DAY;
 
+-- Recreated on every apply so a changed rule replaces the running view; the backfill below
+-- records any snapshot that arrives in between.
+DROP VIEW IF EXISTS loom_product_analytics.loom_adoption_record_unassigned_snapshot_day;
+
 CREATE MATERIALIZED VIEW IF NOT EXISTS loom_product_analytics.loom_adoption_record_unassigned_snapshot_day
 TO loom_product_analytics.adoption_unassigned_snapshot_days
 SQL SECURITY DEFINER AS

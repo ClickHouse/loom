@@ -113,11 +113,12 @@ version in either software field.
 The directory groups installations with successful requests by their sole
 reported email domain, including personal providers. When several domains are
 reported, it uses the sole company domain if present. Installations with
-authentication off or without an unambiguous domain contribute to `—`. The
-overview adds the directory's request, installation, and user counts and counts
-only named domains. The overview and directory share the selected window of
-complete UTC days. An installation stays unassigned while its window contains
-activity reported without installation-wide attribution.
+authentication off or without an unambiguous domain contribute to `—`. A report
+or snapshot that does not say whether authentication is required is assigned by
+its domain. The overview adds the directory's request, installation, and user
+counts and counts only named domains. The overview and directory share the
+selected window of complete UTC days. An installation stays unassigned while its
+window contains reports from before the domain-sharing notice (schema version 1).
 
 The warehouse counts each installation once per period. It prefers completed
 daily request totals over overlapping snapshots. Earlier snapshots report only
