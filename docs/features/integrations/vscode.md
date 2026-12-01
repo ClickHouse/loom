@@ -18,7 +18,8 @@ The Copilot steps below follow the linked VS Code documentation. No Copilot sess
 been run against Loom, so whether the harness offers the tools to the model is untested;
 [verify the connection](#verify-the-connection) before relying on it. If your editor
 profile already has a `loom` entry, for example from the install links or `loom install`,
-give the Copilot entry another name such as `loomNative` so the two stay apart.
+give the Copilot entry another name such as `loom-copilot`: VS Code forwards eligible
+editor entries to the Copilot harness, and two entries with one name clash.
 
 ## Local single-user server
 
@@ -29,7 +30,7 @@ server the harness can reach.
 
 In a chat with the **Copilot** harness selected, run **Chat: Open Customizations**, open
 **MCP Servers**, and select **Add Server** in the **User** group. Choose HTTP, enter
-`http://localhost:7777/mcp`, name the server `loom` (or `loomNative` if your editor
+`http://localhost:7777/mcp`, name the server `loom` (or `loom-copilot` if your editor
 profile already has a `loom` entry), and select **Global → Copilot Global**. Add
 `?toolset=coding` to the URL if the session uses the code index
 ([choosing a toolset](mcp-clients.md#choosing-a-toolset)). If **Copilot Global** is
@@ -89,7 +90,7 @@ VS Code, or the remote session, so the harness sees the variable.
 }
 ```
 
-If your editor profile already has a `loom` entry, use another key such as `loomNative`.
+If your editor profile already has a `loom` entry, use another key such as `loom-copilot`.
 This is the file and entry [GitHub Copilot CLI](mcp-clients.md#other-editors-and-agents)
 uses. The Copilot CLI plugin registers its own `loom` entry at `localhost:7777`, which a
 user entry named `loom` does not replace, so for another server skip the plugin as that
@@ -102,8 +103,8 @@ that provider's MCP configuration.
 
 ### Editor profile for the Local harness
 
-If you still use the deprecated Local harness, `loom install` writes the literal bearer
-token into the editor's `mcp.json`:
+For the deprecated Local harness, `loom install` writes the literal bearer token into the
+editor's `mcp.json`:
 
 ```bash
 loom install --client vscode --server-url https://loom.example.com --token "$LOOM_API_KEY" --toolset coding
