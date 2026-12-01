@@ -23,3 +23,17 @@ async def test_a_tampered_first_guard_is_a_definite_refusal(monkeypatch):
     monkeypatch.setattr(cell_triggers, "first_missing", AsyncMock(return_value=[defect]))
     with pytest.raises(local.NotRestored, match="no migration writes"):
         await triggers.repair(object(), {"cell": "c1", "is_first": True})
+
+
+async def test_a_missing_backstop_precondition_is_a_definite_refusal(monkeypatch):
+    monkeypatch.setattr(triggers.apg, "lock_held", AsyncMock(return_value=True))
+    monkeypatch.setattr(cell_triggers, "ensure", AsyncMock())
+    monkeypatch.setattr(triggers.cell, "read_state", AsyncMock(return_value="partial"))
+    monkeypatch.setattr(cell_triggers, "planned_tables", AsyncMock(return_value=["tenancy"]))
+    monkeypatch.setattr(
+        cell_triggers,
+        "ensure_restore_missing_own_table",
+        AsyncMock(side_effect=RuntimeError("require exactly first/mode with own absent")),
+    )
+    with pytest.raises(local.NotRestored, match="first/mode with own absent"):
+        await triggers._tables(object(), {"cell": "c1", "is_first": True})
