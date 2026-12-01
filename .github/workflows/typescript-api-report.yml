@@ -23,6 +23,7 @@ concurrency:
 
 jobs:
   api-report:
+    name: Compare the TypeScript SDK with the release baseline
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     env:
