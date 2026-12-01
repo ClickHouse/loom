@@ -767,13 +767,13 @@ Fields for every `tracker` op: [operations/tracker.md](operations/tracker.md).
 | [`tracker.links`](operations/tracker.md#trackerlinks) | Which PR probably fixed this issue — or which issue this PR probably fixed — when nobody wrote the link down. | viewer | read | no |  |
 | [`tracker.release`](operations/tracker.md#trackerrelease) | Release readiness for one version (`26.3`): the blocker rows with their status and the latest health snapshot. | viewer | read | no |  |
 | [`tracker.similar`](operations/tracker.md#trackersimilar) | The reports that already say it: duplicate and related issues / PRs for a pasted report (`text`), an existing item (`issue_number` — its own title, body, component, versions and error code become the… | viewer | read | no |  |
-| [`tracker.source.add`](operations/tracker.md#trackersourceadd) | Register a tracker source: a ClickHouse endpoint and database holding the record contract (docs/features/tracker/record-contract.md), a read-only credential, and the tracker namespaces that read it. | viewer | write | no | yes |
+| [`tracker.source.add`](operations/tracker.md#trackersourceadd) | Register a tracker source: a ClickHouse endpoint and database holding the record contract (docs/features/tracker/record-contract.md), a read-only credential, and the tracker namespaces that read it. | writer | write | no | yes |
 | [`tracker.source.check`](operations/tracker.md#trackersourcecheck) | Run the record-contract check on a configured tracker source now: the same read the boot gate runs, its verdict cached. | viewer | read | no |  |
 | [`tracker.source.inspect`](operations/tracker.md#trackersourceinspect) | Connect with a read-only credential and say what the database holds — every table the user can read, its columns and types — plus a first mapping of it onto loom's logical model. | viewer | read | no |  |
 | [`tracker.source.list`](operations/tracker.md#trackersourcelist) | The tracker sources of an org: every configured source with its contract verdict, breaker and freshness, and the tracker namespaces reading it — each with the directory row's effective join rule and… | viewer | read | no |  |
-| [`tracker.source.remove`](operations/tracker.md#trackersourceremove) | Retire a registered tracker source and its namespaces. | viewer | idempotent | no | yes |
-| [`tracker.source.rotate`](operations/tracker.md#trackersourcerotate) | Replace a registered source's credential. | viewer | write | no | yes |
-| [`tracker.source.set_mapping`](operations/tracker.md#trackersourceset_mapping) | Change a registered tracker's mapping, with the same checks as add; `mapping: null` returns it to the views case. | viewer | idempotent | no | yes |
+| [`tracker.source.remove`](operations/tracker.md#trackersourceremove) | Retire a registered tracker source and its namespaces. | writer | idempotent | no | yes |
+| [`tracker.source.rotate`](operations/tracker.md#trackersourcerotate) | Replace a registered source's credential. | writer | write | no | yes |
+| [`tracker.source.set_mapping`](operations/tracker.md#trackersourceset_mapping) | Change a registered tracker's mapping, with the same checks as add; `mapping: null` returns it to the views case. | writer | idempotent | no | yes |
 | [`tracker.test_signal`](operations/tracker.md#trackertest_signal) | Flaky, regression or infrastructure? | viewer | read | no |  |
 
 ### ui

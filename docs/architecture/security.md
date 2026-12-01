@@ -313,12 +313,15 @@ holds a read-only token; `LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY` leaves add
 platform admins
 ([repositories](../features/code-index/repositories.md#self-service-repositories)).
 
-That rule is `code.repo.add`'s alone. The tracker source writes name no namespace
-either (`tracker.source.add`, `tracker.source.set_mapping`, `tracker.source.rotate`,
-`tracker.source.remove`) and ask for `viewer` at the gate, so a read-only token of the
-org reaches their handlers, which decide the rest while
-`LOOM_TRACKER_SELF_SERVICE_ENABLED` is on: `add` takes any principal of the org, and
-the other three take an admin of every namespace of the source.
+The tracker source writes name no namespace either (`tracker.source.add`,
+`tracker.source.set_mapping`, `tracker.source.rotate`, `tracker.source.remove`) and ask
+for `writer` the same way: `add` stores a credential and makes the source's namespaces
+and its caller's admin grant on them, and the other three change what every namespace of
+the source reads. A token whose own role is `viewer` is refused at the gate, whatever
+grants its subject holds, and so is a token scoped to namespaces (step 1). Their
+handlers decide the rest while `LOOM_TRACKER_SELF_SERVICE_ENABLED` is on: `add` takes
+any such principal of the org, and the other three take an admin of every namespace of
+the source.
 
 ### Row-scoped operations
 
