@@ -115,3 +115,45 @@ def test_merge_prefers_the_longest_project_scope(tmp_path: Path) -> None:
         "packages/app/src/a.ts": "app",
         "packages/app/widget/src/w.ts": "from-widget",
     }
+
+
+def test_merge_keeps_documents_from_sibling_tsconfigs(tmp_path: Path) -> None:
+    """Explicit tsconfigs in one directory share project_scope; unique docs must stay."""
+    app = tmp_path / "app.scip"
+    test = tmp_path / "test.scip"
+    app.write_bytes(_index_with_docs(["packages/app/src/a.ts"], ["from-app"]))
+    test.write_bytes(_index_with_docs(["packages/app/src/a.spec.ts"], ["from-test"]))
+    out = tmp_path / "merged.scip"
+    _MOD.merge_indexes(
+        [app, test],
+        out,
+        projects=["packages/app/tsconfig.app.json", "packages/app/tsconfig.test.json"],
+    )
+    scip_pb2 = _MOD._ensure_scip_pb2()
+    merged = scip_pb2.Index()
+    merged.ParseFromString(out.read_bytes())
+    docs = {d.relative_path: d.text for d in merged.documents}
+    assert docs == {
+        "packages/app/src/a.ts": "from-app",
+        "packages/app/src/a.spec.ts": "from-test",
+    }
+
+
+def test_merge_sibling_tsconfigs_keep_the_last_copy_of_an_overlapping_path(
+    tmp_path: Path,
+) -> None:
+    first = tmp_path / "app.scip"
+    second = tmp_path / "test.scip"
+    first.write_bytes(_index_with_docs(["packages/app/src/shared.ts"], ["from-app"]))
+    second.write_bytes(_index_with_docs(["packages/app/src/shared.ts"], ["from-test"]))
+    out = tmp_path / "merged.scip"
+    _MOD.merge_indexes(
+        [first, second],
+        out,
+        projects=["packages/app/tsconfig.app.json", "packages/app/tsconfig.test.json"],
+    )
+    scip_pb2 = _MOD._ensure_scip_pb2()
+    merged = scip_pb2.Index()
+    merged.ParseFromString(out.read_bytes())
+    assert [d.relative_path for d in merged.documents] == ["packages/app/src/shared.ts"]
+    assert merged.documents[0].text == "from-test"

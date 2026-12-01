@@ -26,6 +26,11 @@ _FAKE_PYTHON = """#!/usr/bin/env bash
 case "${1-}" in
   *scip_ts_projects.py|*scip_merge_indexes.py) exec "$REAL_PYTHON" "$@" ;;
 esac
+{
+  printf 'convert'
+  for a in "$@"; do printf '\\t%s' "$a"; done
+  printf '\\n'
+} >>"$CALLS"
 while [[ $# -gt 0 ]]; do [[ "$1" == "--dry-run" ]] && echo '{}' >"$2"; shift; done
 """
 
@@ -309,3 +314,42 @@ def test_regular_root_tsconfig_is_indexed_as_the_workspace_on_a_delta(tmp_path: 
     assert len(runs) == 1
     assert runs[0][0] == "index"
     assert _project_args(runs[0]) == []
+
+
+def test_delta_config_only_reindexes_every_member(tmp_path: Path) -> None:
+    """A root package.json change must still index members and write a delta."""
+    repo = _repo(tmp_path)
+    (repo / "package.json").write_text('{"name": "root", "private": true}\n')
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "add package")
+    base = _git(repo, "rev-parse", "HEAD")
+    (repo / "package.json").write_text('{"name": "root", "private": true, "version": "1.0.0"}\n')
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "bump version")
+    head = _git(repo, "rev-parse", "HEAD")
+    log = _run(tmp_path, repo, base, head)
+    assert _targets(_runs(log)) == ["packages/app", "packages/lib"]
+    assert (tmp_path / "delta.json").is_file()
+    convert_lines = [line for line in log.splitlines() if line.startswith("convert")]
+    assert convert_lines, log
+    convert_args = convert_lines[-1].split("\t")[1:]
+    assert "--changed-files" not in convert_args
+    assert "--deleted-files" not in convert_args
+    assert "--base" in convert_args
+
+
+def test_delta_with_only_an_unrelated_non_ts_change_skips_the_indexer(
+    tmp_path: Path,
+) -> None:
+    repo = _repo(tmp_path)
+    (repo / "README.md").write_text("hello\n")
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "readme")
+    base = _git(repo, "rev-parse", "HEAD")
+    (repo / "README.md").write_text("hello world\n")
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "edit readme")
+    head = _git(repo, "rev-parse", "HEAD")
+    log = _run(tmp_path, repo, base, head)
+    assert _runs(log) == []
+    assert not (tmp_path / "delta.json").exists()

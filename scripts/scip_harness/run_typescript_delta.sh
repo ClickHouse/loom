@@ -10,7 +10,8 @@
 #   DELTA_OUT     DELTA_OUT=/path/delta.json run_typescript_delta.sh <checkout> <base|--full> <head>
 #                 the in-server worker's mode: index, convert, write the JSON
 #                 delta; no upload, no watermark read. Exits 0 with no file
-#                 when no TypeScript file changed in the window.
+#                 when no TypeScript file changed and no shared config or
+#                 lockfile selected members to reindex.
 #
 # scip-typescript has no per-file mode, so a named or discovered project is
 # indexed as a whole. A delta still bounds the converted output with
@@ -176,6 +177,7 @@ JSONEOF
 
 cd "$CHECKOUT"
 CONVERT_ARGS=(--index "$WORK/index.scip" --commit "$HEAD_SHA")
+CONFIG_ONLY_REBUILD=0
 if [[ "$BASE" != "--full" ]]; then
   require_base "$BASE"
   window_files "$WORK" "$BASE" "$HEAD_SHA" "${TS_GLOBS[@]}"
@@ -190,20 +192,31 @@ if [[ "$BASE" != "--full" ]]; then
     filtered=$("$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" filter "${filter_args[@]}" -- "${PROJECTS[@]}")
     if [[ -n "$filtered" ]]; then
       mapfile -t PROJECTS <<<"$filtered"
+      if [[ ! -s "$WORK/changed.txt" && ! -s "$WORK/deleted.txt" ]]; then
+        # Shared config or other non-TS change selected members: index them
+        # and convert the full member indexes so resolution changes rebuild
+        # compiler rows instead of advancing the watermark with an empty delta.
+        CONFIG_ONLY_REBUILD=1
+      fi
     fi
   fi
-  if [[ ! -s "$WORK/changed.txt" && ! -s "$WORK/deleted.txt" ]]; then
+  if [[ ! -s "$WORK/changed.txt" && ! -s "$WORK/deleted.txt" && "$CONFIG_ONLY_REBUILD" != "1" ]]; then
     echo ">> no TypeScript changes in $BASE..$HEAD_SHA"
     if [[ -n "${DELTA_OUT:-}" ]]; then exit 0; fi # the worker advances the watermark itself
     echo ">> advancing watermark via empty delta"
   fi
-  CONVERT_ARGS+=(--base "$BASE" --changed-files "$WORK/changed.txt" --deleted-files "$WORK/deleted.txt")
+  if [[ "$CONFIG_ONLY_REBUILD" == "1" ]]; then
+    echo ">> config-only window — reindexing selected members"
+    CONVERT_ARGS+=(--base "$BASE")
+  else
+    CONVERT_ARGS+=(--base "$BASE" --changed-files "$WORK/changed.txt" --deleted-files "$WORK/deleted.txt")
+  fi
 else
   echo ">> no scip_commit_ts watermark — full TypeScript backfill"
   CONVERT_ARGS+=(--full)
 fi
 
-if [[ "$BASE" != "--full" && ! -s "$WORK/changed.txt" ]]; then
+if [[ "$BASE" != "--full" && ! -s "$WORK/changed.txt" && "$CONFIG_ONLY_REBUILD" != "1" ]]; then
   # nothing to read from an index: a zero-byte file is an empty Index, and
   # the delta carries only the window's deletions
   : >"$WORK/index.scip"

@@ -4,9 +4,12 @@
 Each input is a complete Index (scip-typescript --output). Documents are
 keyed by relative_path so a file emitted by more than one isolated run
 appears once. When --project is given for each input, a document is taken
-from the member that owns it (the longest matching project scope); that
-drops copies a dependent emitted by following TypeScript project
-references. Metadata is taken from the first non-empty input. External
+from the member that uniquely owns it (the longest matching project
+scope); that drops copies a dependent emitted by following TypeScript
+project references. Sibling tsconfigs in the same directory share a
+scope, so each keeps the documents it emitted and a path present in more
+than one of those indexes keeps the last copy. Metadata is taken from
+the first non-empty input. External
 symbols are concatenated. An all-empty input list, or only empty files,
 writes a zero-byte output so the converter treats it as an empty index.
 """
@@ -55,7 +58,13 @@ def _preferred_owner(projects: list[str], relpath: str) -> str | None:
     owners = [project for project in projects if project_owns(project, relpath)]
     if not owners:
         return None
-    return max(owners, key=lambda project: (len(project_scope(project)), len(project)))
+    best_scope = max(len(project_scope(project)) for project in owners)
+    tied = [project for project in owners if len(project_scope(project)) == best_scope]
+    if len(tied) != 1:
+        # Sibling explicit tsconfigs share a directory scope; none of them
+        # is a unique owner, so each keeps the documents it emitted.
+        return None
+    return tied[0]
 
 
 def merge_indexes(paths: list[Path], output: Path, projects: list[str] | None = None) -> None:
