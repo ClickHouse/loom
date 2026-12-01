@@ -207,8 +207,8 @@ if [[ "$BASE" != "--full" ]]; then
     # shared root config) can change resolution. Convert the full selected
     # indexes; keep TypeScript deletions so removed files still drop out
     # of the compiler rows. An unowned config does not rebuild anyone.
-    if [[ ${#PROJECTS[@]} -gt 0 ]] && \
-      "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" has-config "${filter_args[@]}"; then
+    if [[ ${#PROJECTS[@]} -gt 0 ]] \
+      && "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" has-config "${filter_args[@]}"; then
       CONFIG_ONLY_REBUILD=1
     fi
   fi
