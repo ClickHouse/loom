@@ -88,6 +88,9 @@ class _LangfuseSpanFilter:
             return False
         if self._denylist and name.startswith(self._denylist):
             return False
+        # A request span that holds Loom calls: each call has its own trace.
+        if (getattr(span, "attributes", None) or {}).get("loom.call.enclosing"):
+            return False
         # Worker-backfill embeddings: a request-path embed nests inside a handler
         # span so it has a parent, while the embedding worker calls the embedder
         # directly at trace root. Dropping roots keeps "the embedding this search

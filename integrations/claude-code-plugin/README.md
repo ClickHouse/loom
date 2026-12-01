@@ -758,17 +758,15 @@ and the safety model work regardless. See
 
 ## Invocation attribution
 
-Needs the next server release for invocation-correlation headers. Hook requests
-declare hook origin and their entrypoint when known, including detached work.
-The event can independently supply a conversation ID, `prompt_id` or `turn_id`,
-tool-call ID and hook event. Missing IDs stay absent; conflicting prompt and
-turn IDs are omitted. There is no shared latest-prompt binding. Trace headers
-carry no prompt text, and identifiers pass through normal secret redaction.
-Set the hook server URL to the final URL. Hook requests that carry invocation
-headers do not follow redirects, even on the same origin.
+Each Loom call the plugin makes says where it came from, so a trace can tell
+the agent's own tool calls from the plugin's hooks. The MCP entry declares
+`tool` origin for the agent's calls. Hook requests declare `hook` origin and
+the hook script that sent them, also for detached work. When the host
+supplies them, a hook request also carries the conversation ID, `prompt_id`
+or `turn_id`, tool-call ID and hook event. Missing IDs stay absent and
+conflicting prompt and turn IDs are dropped. The headers carry no prompt
+text, and identifiers pass through the normal secret redaction. A server that
+does not read the headers ignores them.
 
-This labels requests the plugin sends. The host's separate MCP client may
-supply its own per-call metadata; absent origin stays unknown. Neither host
-prompt lifecycle tracing nor external host billing is required. See
-[Loom invocation observability](../../docs/operations/monitoring.md#loom-invocation-observability)
-for the optional benchmark fields, sampling limits and accounting rules.
+See [Loom call observations](../../docs/operations/monitoring.md#loom-call-observations)
+for the fields and how to count calls.

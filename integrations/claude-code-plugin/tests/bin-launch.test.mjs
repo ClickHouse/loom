@@ -103,6 +103,10 @@ test("loom-mcp-headers: one JSON object on stdout in every case", async () => {
   assert.deepEqual(JSON.parse(none.stdout), {});
   const tok = await launch("loom-mcp-headers.mjs", [], { LOOM_BASE_URL: UNREACHABLE, LOOM_API_KEY: TOKEN });
   assert.equal(tok.code, 0);
-  assert.deepEqual(JSON.parse(tok.stdout), { Authorization: `Bearer ${TOKEN}` });
+  assert.deepEqual(JSON.parse(tok.stdout), {
+    Authorization: `Bearer ${TOKEN}`,
+    "X-Loom-Call-Origin": "tool",
+    "X-Loom-Caller-Type": "agent",
+  });
   assert.equal(tok.stderr, "");
 });

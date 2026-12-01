@@ -2,6 +2,10 @@ import "./temp-home.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { promptHeaders } from "../lib/prompt-context.mjs";
 
 test("host prompt IDs bind hook calls without capturing prompt text", () => {
@@ -52,7 +56,7 @@ test("the shared HTTP transport carries only the event's explicit prompt context
     await requestJson("http://127.0.0.1:1/v1/memory.get", {
       body: { memory_key: "example" },
       fetchImpl: async (url, options) => {
-        console.log(JSON.stringify({ headers: options.headers, body: options.body, redirect: options.redirect }));
+        console.log(JSON.stringify({ headers: options.headers, body: options.body }));
         return { status: 200, json: async () => ({}) };
       }
     });
@@ -82,7 +86,6 @@ test("the shared HTTP transport carries only the event's explicit prompt context
   assert.equal(b.headers["x-loom-prompt-id"], "b");
   assert.equal(absent.headers["x-loom-prompt-id"], undefined);
   assert.equal(secret.headers["x-loom-prompt-id"], undefined);
-  assert.equal(a.redirect, "error");
   assert.deepEqual(JSON.parse(a.body), { memory_key: "example" });
   assert.equal(JSON.stringify(a).includes("private prompt"), false);
 });
@@ -145,9 +148,65 @@ test("invocation origin survives a hook event without a host prompt", () => {
 
 test("detached hooks declare their real entrypoint without inheriting a prompt", async () => {
   const { entrypointHeaders } = await import("../lib/prompt-context.mjs");
-  const headers = entrypointHeaders("/tmp/plugin/hooks/loom-flush.mjs", "/tmp/plugin/hooks");
-  assert.equal(headers["x-loom-call-origin"], "hook");
-  assert.equal(headers["x-loom-hook-name"], "loom-flush");
-  assert.equal(headers["x-loom-prompt-id"], undefined);
-  assert.deepEqual(entrypointHeaders("/tmp/other/loom-flush.mjs", "/tmp/plugin/hooks"), {});
+  const root = mkdtempSync(join(tmpdir(), "loom-entry-"));
+  mkdirSync(join(root, "hooks"));
+  mkdirSync(join(root, "other"));
+  writeFileSync(join(root, "hooks", "loom-flush.mjs"), "");
+  writeFileSync(join(root, "other", "loom-flush.mjs"), "");
+  symlinkSync(root, join(root, "..", `${basename(root)}-link`));
+  const linked = join(root, "..", `${basename(root)}-link`);
+  try {
+    const headers = entrypointHeaders(join(root, "hooks", "loom-flush.mjs"), join(root, "hooks"));
+    assert.equal(headers["x-loom-call-origin"], "hook");
+    assert.equal(headers["x-loom-hook-name"], "loom-flush");
+    assert.equal(headers["x-loom-prompt-id"], undefined);
+    assert.deepEqual(entrypointHeaders(join(linked, "hooks", "loom-flush.mjs"), join(root, "hooks")), headers);
+    assert.deepEqual(entrypointHeaders(join(root, "other", "loom-flush.mjs"), join(root, "hooks")), {});
+    assert.deepEqual(entrypointHeaders(join(root, "hooks", "missing.mjs"), join(root, "hooks")), {});
+  } finally {
+    rmSync(linked);
+    rmSync(root, { recursive: true });
+  }
+});
+
+test("each script in a shared hook process names itself", () => {
+  const client = JSON.stringify(new URL("../lib/loom-client.mjs", import.meta.url).href);
+  const dir = mkdtempSync(join(tmpdir(), "loom-hooks-"));
+  const hook = `
+    import { readStdinJson, requestJson, runHookMain } from ${client};
+    runHookMain(async () => {
+      await readStdinJson();
+      await requestJson("http://127.0.0.1:1/v1/memory.get", {
+        fetchImpl: async (_url, { headers }) => {
+          console.log(headers["x-loom-hook-name"]);
+          return { status: 200, json: async () => ({}) };
+        },
+      });
+    });
+  `;
+  const scripts = ["loom-capture.mjs", "loom-prompt-recall.mjs"].map((name) => {
+    writeFileSync(join(dir, name), hook);
+    return pathToFileURL(join(dir, name)).href;
+  });
+  const script = `
+    import { runHooksTogether } from ${client};
+    await runHooksTogether('{"session_id":"session"}', ${JSON.stringify(scripts)});
+  `;
+  try {
+    const child = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+      encoding: "utf8",
+      timeout: 5000,
+      env: {
+        ...process.env,
+        LOOM_CONFIG_FILE: "/nonexistent/loom-config.json",
+        LOOM_API_KEY_FILE: "/nonexistent/loom-token",
+        LOOM_API_KEY: "test-secret-must-not-leak",
+        CLAUDE_PLUGIN_OPTION_TOKEN: "",
+      },
+    });
+    assert.equal(child.status, 0, child.stderr);
+    assert.deepEqual(child.stdout.trim().split("\n").sort(), ["loom-capture", "loom-prompt-recall"]);
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
 });

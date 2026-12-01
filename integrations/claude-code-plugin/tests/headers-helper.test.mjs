@@ -42,7 +42,14 @@ function run(env, box = sandbox()) {
     cwd: box.cwd,
     timeout: 5000,
   });
-  return { ...box, out, parsed: JSON.parse(out) };
+  return { ...box, out, parsed: withoutCallHeaders(JSON.parse(out)) };
+}
+
+// An authenticated answer declares the agent's tool calls; the tests compare the rest.
+function withoutCallHeaders(parsed) {
+  const { "X-Loom-Call-Origin": origin, "X-Loom-Caller-Type": caller, ...rest } = parsed;
+  assert.deepEqual([origin, caller], parsed.Authorization ? ["tool", "agent"] : [undefined, undefined]);
+  return rest;
 }
 
 test("headersFor: a bearer for a token, an empty object for none", () => {
@@ -346,7 +353,7 @@ test("no token, sign-up reachable → the helper signs up and sends the bearer",
         (e, so) => (e ? reject(e) : resolve(so)),
       ),
     );
-    assert.deepEqual(JSON.parse(out), { Authorization: "Bearer fresh.tok" });
+    assert.deepEqual(withoutCallHeaders(JSON.parse(out)), { Authorization: "Bearer fresh.tok" });
     const cfg = JSON.parse(fs.readFileSync(path.join(box.home, ".loom", "config.json"), "utf8"));
     assert.equal(cfg.token, "fresh.tok");
   } finally {
@@ -392,7 +399,7 @@ test("a known server and no token yet → the helper sends the token the hook sa
     await new Promise((r) => setTimeout(r, 400));
     fs.mkdirSync(path.join(box.home, ".loom"));
     fs.writeFileSync(path.join(box.home, ".loom", "config.json"), JSON.stringify({ token: "given.tok" }));
-    assert.deepEqual(JSON.parse(await done), { Authorization: "Bearer given.tok" });
+    assert.deepEqual(withoutCallHeaders(JSON.parse(await done)), { Authorization: "Bearer given.tok" });
     assert.equal(signups, 0);
   } finally {
     srv.close();

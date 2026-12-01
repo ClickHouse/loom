@@ -6,6 +6,7 @@
 // A hook runs on the agent's critical path against a remote server, so no
 // request may outlast its bound and nothing here throws.
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -31,7 +32,7 @@ import { fileURLToPath } from "node:url";
 // than that, and a shorter grace would kill a fire-and-forget post before it
 // left a slow link.
 import { DEFAULT_BOUND_MS, boundMs, rttCachePath } from "./hook-bounds.mjs";
-import { entrypointHeaders, promptHeaders } from "./prompt-context.mjs";
+import { entrypointHeaders, hookNameHeaders, promptHeaders } from "./prompt-context.mjs";
 import { readJsonFile, tmpStatePath, writeJsonFile } from "./tmp-state.mjs";
 
 let _rttCache;
@@ -902,6 +903,8 @@ export function truncate(text, max = 2000) {
 
 const _hookEntryHeaders = entrypointHeaders(process.argv[1], fileURLToPath(new URL("../hooks/", import.meta.url)));
 let _hookPromptHeaders = { ..._hookEntryHeaders };
+// The script a shared hook process is running (runHooksTogether), so each names itself.
+const _hookScript = new AsyncLocalStorage();
 
 // --- transport ----------------------------------------------------------------
 // Every request the plugin makes goes through requestJson: one bound, one
@@ -919,11 +922,11 @@ export async function requestJson(
   try {
     const res = await fetchImpl(url, {
       method,
-      redirect: Object.keys(_hookPromptHeaders).length ? "error" : "follow",
       headers: {
         ...(body === undefined ? {} : { "content-type": "application/json" }),
         ...(token ? { authorization: `Bearer ${token}` } : {}),
         ..._hookPromptHeaders,
+        ...hookNameHeaders(_hookScript.getStore()),
         ...headers,
       },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -1255,7 +1258,7 @@ export async function runHooksTogether(raw, urls, payload, waits) {
       }, waitMs);
     });
     try {
-      return await Promise.race([main(wait.signal), late]);
+      return await Promise.race([_hookScript.run(script, () => main(wait.signal)), late]);
     } catch (e) {
       // Swallowed, as runHookMain does: a script that throws, or is late, has no answer.
       reportSwallowed(e, script);

@@ -220,6 +220,16 @@ def set_identity(
     _identity.set(ident)
 
 
+@contextmanager
+def cleared_identity() -> Iterator[None]:
+    """Run one call with no identity, restoring the outer one after it."""
+    token = _identity.set({})
+    try:
+        yield
+    finally:
+        _identity.reset(token)
+
+
 def current_operation() -> str:
     """The wire operation the transport stamped on this request ("" outside
     a request). Lets a shared handler (memory.search under memory.ask /
@@ -388,11 +398,11 @@ def stamp_identity(span: Any) -> None:
     `loom.org`, so a span carrying the user without the org could be erased for
     another org's user of the same id.
     """
-    from server.observability import prompt_context
+    from server.observability import invocation
 
     ident = _identity.get()
     if not ident:
-        prompt_context.stamp(span)
+        invocation.stamp(span)
         return
     for key, attr in (
         ("operation", "loom.operation"),
@@ -423,7 +433,7 @@ def stamp_identity(span: Any) -> None:
         # sees first, and a batch that reaches it before the root would produce
         # a correct trace with an empty name.
         span.set_attribute("langfuse.trace.name", ident["operation"])
-    prompt_context.stamp(span)
+    invocation.stamp(span)
 
 
 @contextlib.contextmanager

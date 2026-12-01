@@ -43,8 +43,10 @@ from fastapi import APIRouter, FastAPI, Request, Response
 from server.core import request_tail, request_work
 from server.core.errors import classified
 from server.identity.app.caller_home import caller_org
+from server.observability import invocation
 from server.observability.consumer import ASSISTANT_CONSUMER
 from server.observability.run_context import clean_run_id
+from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport import gates, mcp_skills
 from server.transport import mcp_runs as _mcp_runs
 from server.transport.assistant_call import set_answer_run
@@ -86,6 +88,13 @@ from server.transport.mcp_identity import (
     _remember_client_for_session,
     _resolve_client_name,
     new_session_id,
+)
+from server.transport.mcp_op import (
+    CATALOG_ALIASES,
+    LOOM_OP_TOOL_NAME,
+    TOOLS_BY_NAME,
+    is_hidden,
+    resolve_op,
 )
 from server.transport.mcp_op import route as route_loom_op
 from server.transport.mcp_primer import (
@@ -139,23 +148,60 @@ def _listing_params(request: Any) -> dict[str, str | None]:
 
 
 def _call_operation(params: dict[str, Any]) -> str:
-    from server.operations.registry import OPERATIONS_BY_NAME
-    from server.transport.mcp_op import CATALOG_ALIASES, TOOLS_BY_NAME, resolve_op
-
+    """The operation a `tools/call` names, for its span; a `loom_op` call names its target."""
     name = params.get("name")
     if name == _LOOM_ACTIVATE_TOOL_NAME:
         return _LOOM_ACTIVATE_TOOL_NAME
-    op = TOOLS_BY_NAME.get(name) if isinstance(name, str) else None
-    if name == "loom_op":
-        arguments = params.get("arguments") or {}
-        if not isinstance(arguments, dict):
-            return "loom_op"
-        target = str(arguments.get("op") or "").strip()
-        if target.lower() in CATALOG_ALIASES:
-            return "loom_op.help"
-        op = resolve_op(target, OPERATIONS_BY_NAME)
-        return op.name if op else "loom_op"
-    return op.name if op else "tools/call"
+    if name != LOOM_OP_TOOL_NAME:
+        op = TOOLS_BY_NAME.get(name) if isinstance(name, str) else None
+        return op.name if op else "tools/call"
+    arguments = params.get("arguments") or {}
+    if not isinstance(arguments, dict):
+        return LOOM_OP_TOOL_NAME
+    target = str(arguments.get("op") or "")
+    if target.strip().lower() in CATALOG_ALIASES:
+        return "loom_op.help"
+    op = resolve_op(target, OPERATIONS_BY_NAME)
+    return op.name if op and not is_hidden(op.name) else LOOM_OP_TOOL_NAME
+
+
+# JSON-RPC errors that refuse a malformed or unsupported request.
+_PROTOCOL_REFUSALS = (
+    INVALID_REQUEST,
+    METHOD_NOT_FOUND,
+    INVALID_PARAMS,
+    UNSUPPORTED_PROTOCOL_VERSION,
+)
+
+
+def _call_outcome(response: dict[str, Any]) -> str:
+    error = response.get("error")
+    result = response.get("result")
+    if isinstance(error, dict):
+        detail = error.get("data")
+        detail = detail if isinstance(detail, dict) else {}
+        if not detail.get("code"):
+            return "refusal" if error.get("code") in _PROTOCOL_REFUSALS else "error"
+    elif isinstance(result, dict) and result.get("isError"):
+        detail = result.get("structuredContent")
+        detail = detail if isinstance(detail, dict) else {}
+    else:
+        return "success"
+    return invocation.classify(detail.get("code"), detail.get("status"), detail.get("category"))
+
+
+def _version_refusal(payload: dict[str, Any]) -> dict[str, Any] | None:
+    """A 2026-07-28 client declares its version on every request; one this
+    transport does not serve gets the error naming the versions it can retry
+    with. `server/discover` is exempt: it is answered before a version is picked."""
+    version = requested_meta_version(payload)
+    if (
+        version is None
+        or payload.get("method") == "server/discover"
+        or protocol_version_supported(version)
+    ):
+        return None
+    return unsupported_version_error(payload.get("id"), version)
 
 
 async def _observe_call(
@@ -165,29 +211,21 @@ async def _observe_call(
     dispatch: Callable[[Any], Awaitable[dict[str, Any] | None]],
     auth: Any = None,
 ) -> dict[str, Any] | None:
-    from server.observability import prompt_context
-
+    """Refuse an unsupported protocol version first, then dispatch; a
+    `tools/call` runs in its own call span."""
     if not isinstance(payload, dict):
         return await dispatch(payload)
-    method = payload.get("method")
-    version = requested_meta_version(payload)
-    refusal = (
-        unsupported_version_error(payload.get("id"), version)
-        if version is not None
-        and method != "server/discover"
-        and not protocol_version_supported(version)
-        else None
-    )
-    if method != "tools/call":
+    refusal = _version_refusal(payload)
+    if payload.get("method") != "tools/call":
         return refusal if refusal is not None else await dispatch(payload)
     params = payload.get("params")
     params = params if isinstance(params, dict) else {}
     operation = _call_operation(params)
-    with prompt_context.mcp_call(params, headers=headers, operation=operation) as span:
-        prompt_context.authenticated(span, auth, operation)
+    with invocation.mcp_call(params, headers=headers, operation=operation) as span:
+        invocation.stamp_token_identity(auth, operation)
         result = refusal if refusal is not None else await dispatch(payload)
         if result is not None:
-            prompt_context.outcome(span, result, protocol_refusals=(UNSUPPORTED_PROTOCOL_VERSION,))
+            invocation.record_outcome(span, _call_outcome(result))
         return result
 
 

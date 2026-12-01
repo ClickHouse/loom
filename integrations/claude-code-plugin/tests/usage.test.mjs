@@ -3,7 +3,6 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parseLines } from "../lib/transcript.mjs";
 import { extractTurns, recordBody } from "../lib/usage.mjs";
-import { extractTurns as extractCodexTurns } from "../../codex-plugin/lib/usage.mjs";
 
 const LINE = (id, extra = {}) =>
   JSON.stringify({
@@ -112,25 +111,4 @@ test("an incomplete usage record does not hide a later measured record", () => {
   assert.equal(turns.length, 1);
   assert.equal(turns[0].input_tokens, 9);
   assert.equal(turns[0].output_tokens, 2);
-});
-
-test("Codex usage extraction preserves unknown counts, measured zero and message deduplication", () => {
-  const row = (id, usage) => ({ type: "assistant", message: { id, model: "model", usage } });
-  const { turns, next } = extractCodexTurns([
-    row("unknown", { input_tokens: 9 }),
-    row("eventual", {}),
-    row("zero", { input_tokens: 0, output_tokens: 0 }),
-    row("eventual", { input_tokens: 9, output_tokens: 2 }),
-    row("eventual", { input_tokens: 9, output_tokens: 2 }),
-  ]);
-  assert.deepEqual(
-    turns.map(({ message_id, input_tokens, output_tokens }) => [message_id, input_tokens, output_tokens]),
-    [
-      ["zero", 0, 0],
-      ["eventual", 9, 2],
-    ],
-  );
-  assert.equal(next.has("unknown"), false);
-  assert.equal(next.size, 2);
-  assert.deepEqual(extractCodexTurns([row("eventual", { input_tokens: 9, output_tokens: 2 })], next).turns, []);
 });

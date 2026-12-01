@@ -53,6 +53,7 @@ import {
   resolveServerUrl,
   resolveToken,
 } from "../lib/loom-client.mjs";
+import { TOOL_CALL_HEADERS } from "../lib/prompt-context.mjs";
 import { noteHeaderScope, readCache, resolveIndexedRepo, scopeHeader, scopeKey } from "../lib/repo-scope.mjs";
 
 /** Bound for the helper's own lookup when the cache is empty: Claude Code
@@ -166,7 +167,8 @@ async function main() {
   } catch {
     out = headersFor(token);
   }
-  process.stdout.write(JSON.stringify({ ...out, ...loadingHeader() }) + "\n");
+  const call = out.Authorization ? TOOL_CALL_HEADERS : {};
+  process.stdout.write(JSON.stringify({ ...out, ...loadingHeader(), ...call }) + "\n");
 }
 
 if (process.env.LOOM_HOOK_NO_MAIN !== "1") main();

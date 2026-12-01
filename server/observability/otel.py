@@ -547,15 +547,15 @@ def worker_pass_span(name: str) -> Any:
 
         @contextlib.contextmanager
         def _cm() -> Iterator[Any]:
-            from server.observability import prompt_context
+            from server.observability import invocation
 
-            with prompt_context.bind({"origin": "worker", "caller_type": "worker"}):
+            with invocation.bind({"origin": "worker", "caller_type": "worker"}):
                 with tracer.start_as_current_span(f"worker.{name}.pass") as span:
                     try:
                         span.set_attribute("loom.worker", name)
                         span.set_attribute("loom.operation", f"worker.{name}")
                         span.set_attribute("langfuse.trace.name", f"worker.{name}")
-                        prompt_context.stamp(span)
+                        invocation.stamp(span)
                     except Exception:  # noqa: BLE001 — span attrs must not fail the pass
                         pass
                     yield span
@@ -608,36 +608,38 @@ def set_loom_attributes(
     try:
         from opentelemetry import trace
 
-        span = trace.get_current_span()
-        if span is None or not span.is_recording():
-            return
-        from server.observability import prompt_context
+        from server.observability import invocation
 
-        span.set_attribute("loom.operation", op_name)
-        span.set_attribute("loom.org", org)
-        span.set_attribute("loom.namespace", namespace)
-        span.set_attribute("loom.agent", agent)
-        span.set_attribute("loom.request_id", request_id)
-        if user_id:
-            span.set_attribute("loom.user_id", user_id)
-            # OTel semconv attribute — HyperDX filters by user out of the box.
-            span.set_attribute("enduser.id", user_id)
-            # Langfuse groups traces by its own key.
-            span.set_attribute("langfuse.user.id", user_id)
-        if session_id:
-            span.set_attribute("loom.session_id", session_id)
-            # The real conversation session from `identity`, not the tenant
-            # triple: otherwise every conversation would read as one session per
-            # agent, and per-conversation drill-down would be impossible.
-            span.set_attribute("langfuse.session.id", session_id)
-        span.set_attribute("langfuse.trace.tags", [f"org:{org}", f"namespace:{namespace}"])
-        # Name the trace explicitly. Left implicit, Langfuse names it after the
-        # root span — which is the ASGI span (`POST /v1/memory.search`) and, when
-        # children arrive in an earlier batch than the root, nothing at all (a
-        # correct trace with an EMPTY name). The loom operation is both stable
-        # and more useful than the HTTP route.
-        span.set_attribute("langfuse.trace.name", op_name)
-        prompt_context.stamp(span)
+        # The request span a call runs under is stamped too, so per-span
+        # erasure finds it by the same identity as the call's own trace.
+        for span in (trace.get_current_span(), invocation.enclosing_span()):
+            if span is None or not span.is_recording():
+                continue
+            span.set_attribute("loom.operation", op_name)
+            span.set_attribute("loom.org", org)
+            span.set_attribute("loom.namespace", namespace)
+            span.set_attribute("loom.agent", agent)
+            span.set_attribute("loom.request_id", request_id)
+            if user_id:
+                span.set_attribute("loom.user_id", user_id)
+                # OTel semconv attribute — HyperDX filters by user out of the box.
+                span.set_attribute("enduser.id", user_id)
+                # Langfuse groups traces by its own key.
+                span.set_attribute("langfuse.user.id", user_id)
+            if session_id:
+                span.set_attribute("loom.session_id", session_id)
+                # The real conversation session from `identity`, not the tenant
+                # triple: otherwise every conversation would read as one session per
+                # agent, and per-conversation drill-down would be impossible.
+                span.set_attribute("langfuse.session.id", session_id)
+            span.set_attribute("langfuse.trace.tags", [f"org:{org}", f"namespace:{namespace}"])
+            # Name the trace explicitly. Left implicit, Langfuse names it after the
+            # root span — which is the ASGI span (`POST /v1/memory.search`) and, when
+            # children arrive in an earlier batch than the root, nothing at all (a
+            # correct trace with an EMPTY name). The loom operation is both stable
+            # and more useful than the HTTP route.
+            span.set_attribute("langfuse.trace.name", op_name)
+            invocation.stamp(span)
     except Exception:  # noqa: BLE001 — trace attrs must never fail a request
         pass
 

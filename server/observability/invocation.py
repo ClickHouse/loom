@@ -1,0 +1,254 @@
+"""One root span per Loom call, with the caller metadata and outcome of that call.
+
+Each HTTP op and each MCP `tools/call` starts its own trace, because erasure
+deletes whole traces and an MCP batch can mix namespaces. The request span the
+call runs under gets the same identity, so per-span erasure still finds it.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import contextvars
+import re
+import uuid
+from collections.abc import Iterator, Mapping
+from typing import Any
+
+from server.core.errors import error_class
+
+_ID = re.compile(r"[a-zA-Z0-9_.:-]{1,128}\Z")
+_current: contextvars.ContextVar[dict[str, str] | None] = contextvars.ContextVar(
+    "loom_invocation", default=None
+)
+_enclosing: contextvars.ContextVar[Any] = contextvars.ContextVar(
+    "loom_invocation_enclosing", default=None
+)
+_ATTRIBUTES = {
+    "origin": "loom.call.origin",
+    "transport": "loom.call.transport",
+    "caller_type": "loom.call.caller_type",
+    "hook_event": "loom.call.hook_event",
+    "hook_name": "loom.call.hook_name",
+    "conversation_id": "loom.prompt.conversation_id",
+    "prompt_id": "loom.prompt.prompt_id",
+    "tool_call_id": "loom.prompt.tool_call_id",
+    "benchmark_run_id": "loom.benchmark.run_id",
+    "benchmark_case_id": "loom.benchmark.case_id",
+    "benchmark_variant": "loom.benchmark.variant",
+}
+_IDS = tuple(key for key in _ATTRIBUTES if key not in ("origin", "transport", "caller_type"))
+# A caller cannot claim to be a worker: the server binds that origin itself.
+_ORIGINS = {"tool", "hook", "unknown"}
+_CALLERS = {"plugin", "sdk", "cli", "agent"}
+_REFUSALS = {"input", "auth", "capacity", "configuration"}
+_TIMEOUT_CODES = {"BACKEND_TIMEOUT", "EMBED_TIMEOUT", "TIMEOUT"}
+
+
+def _identifier(value: Any) -> str:
+    return value if isinstance(value, str) and _ID.fullmatch(value) else ""
+
+
+def parse(value: Any) -> dict[str, str]:
+    """The caller metadata a request may declare, dropping anything malformed."""
+    source = value if isinstance(value, Mapping) else {}
+    parsed = {key: _identifier(source.get(key)) for key in _IDS}
+    caller = source.get("caller_type")
+    if caller in _CALLERS:
+        parsed["caller_type"] = caller
+    origin = source.get("origin")
+    parsed["origin"] = origin if isinstance(origin, str) and origin in _ORIGINS else "unknown"
+    return {key: item for key, item in parsed.items() if item}
+
+
+def _header_values(headers: Mapping[str, str]) -> dict[str, Any]:
+    values: dict[str, Any] = {key: headers.get("x-loom-" + key.replace("_", "-")) for key in _IDS}
+    values["caller_type"] = headers.get("x-loom-caller-type")
+    values["origin"] = headers.get("x-loom-call-origin")
+    return values
+
+
+def from_headers(headers: Mapping[str, str]) -> dict[str, str]:
+    return parse(_header_values(headers))
+
+
+@contextlib.contextmanager
+def bind(values: Mapping[str, str]) -> Iterator[None]:
+    token = _current.set(dict(values))
+    try:
+        yield
+    finally:
+        _current.reset(token)
+
+
+def stamp(span: Any) -> None:
+    for key, value in (_current.get() or {}).items():
+        span.set_attribute(_ATTRIBUTES[key], value)
+        span.set_attribute("langfuse.trace.metadata.loom_" + key, value)
+
+
+def enclosing_span() -> Any:
+    """The request span the current call runs under, or None."""
+    return _enclosing.get()
+
+
+def stamp_token_identity(auth: Any, operation: str, request_id: str = "") -> None:
+    """Make an early refusal findable by the token's org and subject; the
+    requested namespace is not trusted yet."""
+    if auth is None:
+        return
+    from server.observability.otel import set_loom_attributes
+
+    set_loom_attributes(
+        op_name=operation,
+        org=auth.org,
+        namespace="-",
+        agent="-",
+        user_id=auth.subject,
+        request_id=request_id,
+        capture_level="off",
+    )
+
+
+def classify(code: Any, status: Any, category: Any = None) -> str:
+    """The outcome of a failed call, the same on every transport."""
+    status = status if isinstance(status, int) and status else 500
+    if code in _TIMEOUT_CODES or status in (408, 504):
+        return "timeout"
+    if category is None:
+        category, _ = error_class(code if isinstance(code, str) else "", status)
+    return "refusal" if category in _REFUSALS else "error"
+
+
+def record_outcome(span: Any, value: str) -> None:
+    if span is None:
+        return
+    try:
+        from opentelemetry.trace import StatusCode
+
+        span.set_attribute("loom.call.outcome", value)
+        span.set_attribute("langfuse.observation.metadata.loom_outcome", value)
+        if value != "success":
+            span.set_status(StatusCode.ERROR)
+    except Exception:  # noqa: BLE001 — outcome telemetry must not fail a call
+        pass
+
+
+@contextlib.contextmanager
+def mcp_call(
+    params: Mapping[str, Any],
+    *,
+    headers: Mapping[str, str] | None = None,
+    operation: str = "tools/call",
+) -> Iterator[Any]:
+    meta = params.get("_meta")
+    meta = meta if isinstance(meta, dict) else {}
+    values = _header_values(headers or {})
+    supplied = meta.get("loom")
+    if isinstance(supplied, Mapping):
+        values.update(supplied)
+    carrier = {**(headers or {}), **meta}
+    with bind({**parse(values), "transport": "mcp"}):
+        with _call_span("mcp.tool", carrier, operation) as span:
+            yield span
+
+
+@contextlib.contextmanager
+def http_call(headers: Mapping[str, str], operation: str) -> Iterator[Any]:
+    with bind({**from_headers(headers), "transport": "http"}):
+        with _call_span("loom.http", headers, operation) as span:
+            yield span
+
+
+def _error_outcome(error: BaseException) -> str:
+    if isinstance(error, TimeoutError):
+        return "timeout"
+    detail = getattr(error, "detail", None)
+    code = detail.get("code") if isinstance(detail, Mapping) else getattr(error, "code", None)
+    return classify(code, getattr(error, "status_code", None))
+
+
+@contextlib.contextmanager
+def _call_span(name: str, carrier: Mapping[str, Any], operation: str) -> Iterator[Any]:
+    from server.core.diagnostics import codes_only
+    from server.observability import genai
+
+    with genai.cleared_identity():
+        if codes_only():
+            yield None
+            return
+        manager, span, outer = _start(name, carrier)
+        try:
+            if span is not None:
+                stamp(span)
+                span.set_attribute("loom.operation", operation)
+                span.set_attribute("langfuse.trace.name", operation)
+        except Exception:  # noqa: BLE001 — caller metadata must not fail a call
+            pass
+        token = _enclosing.set(outer)
+        try:
+            yield span
+        except BaseException as error:
+            record_outcome(span, _error_outcome(error))
+            _end(manager, error)
+            raise
+        else:
+            _end(manager, None)
+        finally:
+            _enclosing.reset(token)
+
+
+def _start(name: str, meta: Mapping[str, Any]) -> tuple[Any, Any, Any]:
+    """Enter a new root span linked to the caller's trace.
+
+    Returns the span's context manager, the span and the enclosing request
+    span; all None when tracing is unavailable.
+    """
+    try:
+        from opentelemetry import context, trace
+        from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
+
+        carrier = {
+            key: meta[key]
+            for key in ("traceparent", "tracestate")
+            if isinstance(meta.get(key), str) and len(meta[key]) <= 512
+        }
+        remote = TraceContextTextMapPropagator().extract(carrier)
+        upstream = trace.get_current_span(remote).get_span_context()
+        outer = trace.get_current_span()
+        attributes: dict[str, str | bool] = {
+            "loom.call.root": True,
+            "loom.call.attempt_id": str(uuid.uuid4()),
+            "langfuse.observation.type": "tool",
+        }
+        if upstream.is_valid:
+            attributes["langfuse.trace.metadata.loom_parent_trace_id"] = f"{upstream.trace_id:032x}"
+        else:
+            upstream = outer.get_span_context()
+        manager = trace.get_tracer("loom.handlers").start_as_current_span(
+            name,
+            context=context.Context(),
+            links=[trace.Link(upstream)] if upstream.is_valid else [],
+            record_exception=False,
+            set_status_on_exception=False,
+            attributes=attributes,
+        )
+        span = manager.__enter__()
+        if not outer.is_recording():
+            return manager, span, None
+        # Langfuse drops the request span: the call's own trace replaces it there.
+        outer.set_attribute("loom.call.enclosing", True)
+        return manager, span, outer
+    except Exception:  # noqa: BLE001 — optional tracing must not fail a call
+        return None, None, None
+
+
+def _end(manager: Any, error: BaseException | None) -> None:
+    if manager is None:
+        return
+    try:
+        if error is None:
+            manager.__exit__(None, None, None)
+        else:
+            manager.__exit__(type(error), error, error.__traceback__)
+    except Exception:  # noqa: BLE001 — closing telemetry must not fail a call
+        pass
