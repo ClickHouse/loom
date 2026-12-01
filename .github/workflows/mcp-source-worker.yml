@@ -5,6 +5,7 @@ on:
     paths:
       - .github/workflows/mcp-source-worker.yml
       - source_worker/**
+      - pyproject.toml
 
 permissions:
   contents: read

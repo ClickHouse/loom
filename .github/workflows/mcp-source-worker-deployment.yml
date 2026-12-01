@@ -5,6 +5,8 @@ on:
     paths:
       - .github/workflows/mcp-source-worker-deployment.yml
       - source_worker/**
+      - LICENSE
+      - NOTICE
   workflow_dispatch:
 
 permissions:
@@ -22,7 +24,11 @@ jobs:
         with:
           ref: ${{ env.QUALIFICATION_SHA }}
           persist-credentials: false
-          sparse-checkout: /source_worker/
+          # The image builds from the repository root, which carries the license files.
+          sparse-checkout: |
+            /source_worker/
+            /LICENSE
+            /NOTICE
           sparse-checkout-cone-mode: false
       - name: Qualify the exact checkout with synthetic credentials
         run: python3 -IBu source_worker/qualification/compose_smoke.py

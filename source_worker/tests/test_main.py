@@ -21,6 +21,7 @@ from loom_source_worker.main import (
     _read_verifier,
     _server_config,
     _vault_tls,
+    profile_digests,
 )
 from starlette.applications import Starlette
 
@@ -49,6 +50,13 @@ def config():
             }
         ],
     }
+
+
+def test_profile_digests_match_the_parsed_profiles_and_refuse_bad_input(config):
+    raw = json.dumps(config).encode()
+    assert profile_digests(raw) == [profile.digest for profile in _parse_settings(raw).profiles]
+    with pytest.raises(StartupError, match="^invalid worker configuration$"):
+        profile_digests(b"{}")
 
 
 def test_resource_profile_and_transport_settings(config):

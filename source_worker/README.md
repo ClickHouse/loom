@@ -12,7 +12,8 @@ Loom integration, refresh and publication are separate from this package.
 
 ## Running the companion
 
-Run `loom-source-worker` or build the image using this directory as its context.
+Run `loom-source-worker`, or build the image from the repository root with
+`docker build -f source_worker/Dockerfile .`.
 The worker serves a private Unix socket. Put a TLS proxy in front of that socket
 and limit it to the authorized Loom service. Disable proxy access, header, body
 and trace logging and response caching. Forward only `POST /v1/live` and
@@ -118,7 +119,8 @@ configuration field or changes a default changes every digest, and records and
 grants bound to the old digest are refused as `denied`. Before switching
 versions, compute the new digests with the new version, rewrite each record
 under its new digest (which bumps its generation), and update the approvals
-Loom holds for them; then switch the worker.
+Loom holds for them; then switch the worker. Reads are refused from the rewrite
+until the new version is serving, so make the switch straight after it.
 
 For a first secret version, write this record under
 `83d061b4-2542-4db7-adc0-4b81b3280c08/507d2572-b7e0-4a8c-8b87-195dd473ca29`
