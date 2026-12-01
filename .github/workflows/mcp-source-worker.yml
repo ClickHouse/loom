@@ -23,7 +23,10 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
-          sparse-checkout: /source_worker/
+          # The root pyproject carries the lint and type-check configuration.
+          sparse-checkout: |
+            /source_worker/
+            /pyproject.toml
           sparse-checkout-cone-mode: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -37,7 +40,12 @@ jobs:
           uv build --wheel source_worker --out-dir "$RUNNER_TEMP/source-worker-wheel"
           uv venv "$RUNNER_TEMP/source-worker"
           uv pip install --python "$RUNNER_TEMP/source-worker/bin/python" \
-            "$RUNNER_TEMP/source-worker-wheel"/*.whl pytest pytest-asyncio
+            "$RUNNER_TEMP/source-worker-wheel"/*.whl pytest pytest-asyncio \
+            ruff==0.16.9 mypy==2.3.1 types-jsonschema==4.26.0.20261006
+      - name: Lint and type-check the worker
+        run: |
+          "$RUNNER_TEMP/source-worker/bin/ruff" check source_worker
+          "$RUNNER_TEMP/source-worker/bin/mypy" --strict source_worker/loom_source_worker
       - name: Verify the installed worker with owned SDK servers
         run: |
           git rev-parse HEAD

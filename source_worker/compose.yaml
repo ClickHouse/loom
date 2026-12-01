@@ -2,7 +2,9 @@ services:
   source-worker:
     profiles: [source-worker]
     build:
-      context: .
+      # The repository root, so the image can carry the license files.
+      context: ..
+      dockerfile: source_worker/Dockerfile
     user: "10001:10001"
     read_only: true
     cap_drop: [ALL]

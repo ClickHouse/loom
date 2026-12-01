@@ -12,7 +12,7 @@ updates:
         patterns: ["*"]
 
   - package-ecosystem: uv
-    directories: [/, /extractor]
+    directories: [/, /extractor, /source_worker]
     schedule:
       interval: weekly
     cooldown:

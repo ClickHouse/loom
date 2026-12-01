@@ -100,19 +100,25 @@ Save the worker configuration as `config.json`:
 }
 ```
 
-Use the parser from the installed worker version to compute the profile digest.
-It includes parsed defaults as well as the profile's tenant and link settings.
-Run this offline with the intended configuration; it does not read the token.
+Use the installed worker version to compute each profile digest. A digest covers
+the parsed defaults as well as the profile's tenant and link settings. Run this
+offline with the intended configuration; it does not read the token.
 
 ```sh
 python - <<'PYTHON'
 from pathlib import Path
-from loom_source_worker.main import _parse_settings
+from loom_source_worker.main import profile_digests
 
-settings = _parse_settings(Path("config.json").read_bytes())
-print(settings.profiles[0].digest)
+print(profile_digests(Path("config.json").read_bytes()))
 PYTHON
 ```
+
+Because a digest covers parsed defaults, a worker version that adds a
+configuration field or changes a default changes every digest, and records and
+grants bound to the old digest are refused as `denied`. Before switching
+versions, compute the new digests with the new version, rewrite each record
+under its new digest (which bumps its generation), and update the approvals
+Loom holds for them; then switch the worker.
 
 For a first secret version, write this record under
 `83d061b4-2542-4db7-adc0-4b81b3280c08/507d2572-b7e0-4a8c-8b87-195dd473ca29`

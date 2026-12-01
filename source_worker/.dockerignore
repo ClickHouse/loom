@@ -1,5 +1,0 @@
-*
-!Dockerfile
-!pyproject.toml
-!loom_source_worker/
-!loom_source_worker/*.py

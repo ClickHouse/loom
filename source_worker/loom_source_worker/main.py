@@ -108,6 +108,12 @@ def _https_origin(value: str) -> bool:
     )
 
 
+def profile_digests(raw: bytes) -> list[str]:
+    """The digest of each profile in a worker configuration, in order, as the
+    installed worker version computes it; raises StartupError for an invalid one."""
+    return [profile.digest for profile in _parse_settings(raw).profiles]
+
+
 async def _deny_validation_read() -> None:
     raise MCPSourceError("denied")
 

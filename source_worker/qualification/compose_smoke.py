@@ -70,7 +70,17 @@ def qualify(root: Path) -> None:
     volume = f"{project}_worker-socket"
     source = root / "source_worker"
     source.mkdir()
-    for name in ("Dockerfile", ".dockerignore", "pyproject.toml", "compose.yaml", "proxy.conf"):
+    # The image builds from the repository root, which carries the license files.
+    for name in ("LICENSE", "NOTICE"):
+        shutil.copyfile(SOURCE.parent / name, root / name)
+    for name in (
+        "Dockerfile",
+        "Dockerfile.dockerignore",
+        "pyproject.toml",
+        "uv.lock",
+        "compose.yaml",
+        "proxy.conf",
+    ):
         shutil.copyfile(SOURCE / name, source / name)
     shutil.copytree(SOURCE / "loom_source_worker", source / "loom_source_worker")
 
