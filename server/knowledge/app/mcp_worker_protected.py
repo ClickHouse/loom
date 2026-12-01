@@ -76,7 +76,7 @@ async def _retain(auth: AuthInfo, fence: request_tail.PublicationFence, deadline
     # The fence rechecks source and worker authority under the publication locks.
     await validate()
     if not fresh() or not request_tail.retain_publication(validate, validate, fresh, fence=fence):
-        raise WorkerReadRefused("denied")
+        raise WorkerReadRefused("timeout" if loop.time() >= deadline else "denied")
 
 
 async def protected_live_read(

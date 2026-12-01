@@ -149,8 +149,10 @@ def _validate_reading(
             raise WorkerReadRefused("denied")
         content = reading.document.text.encode("utf-8")
         digest = hashlib.sha256(content).hexdigest()
-        if len(content) > 4_000_000 or digest != reading.content_sha256:
+        if digest != reading.content_sha256:
             raise WorkerReadRefused("denied")
+        if len(content) > 4_000_000:
+            raise WorkerReadRefused("unsupported")
         return reading
     except (ValidationError, UnicodeError):
         raise WorkerReadRefused("denied") from None

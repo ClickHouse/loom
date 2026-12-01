@@ -5,12 +5,14 @@ import ssl
 import unittest
 from dataclasses import replace
 from functools import partial
+from unittest.mock import AsyncMock, Mock, patch
 from uuid import uuid4
 
 import httpx
 import jwt
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
+from server.knowledge.app import mcp_worker_protected
 from server.knowledge.app.mcp_worker_authority import RequestedResource
 from server.knowledge.app.mcp_worker_live import _display_link, read_selected_live
 from server.knowledge.app.mcp_worker_protected import LiveSourceDirectory, protected_live_read
@@ -38,7 +40,13 @@ class TestWorkerReadChannel(unittest.IsolatedAsyncioTestCase):
             resource_id="urn:source:Résumé",
         )
 
-    async def _wire_fixture(self, request: httpx.Request, *, text: str = "alpha") -> httpx.Response:
+    async def _wire_fixture(
+        self,
+        request: httpx.Request,
+        *,
+        text: str = "alpha",
+        digest: str | None = None,
+    ) -> httpx.Response:
         grant = jwt.decode(
             request.headers["authorization"].removeprefix("Bearer "),
             self.key.public_key(),
@@ -77,7 +85,7 @@ class TestWorkerReadChannel(unittest.IsolatedAsyncioTestCase):
                     "status": "ok",
                     "request_id": claims["request_id"],
                     "fetched_at": grant["iat"],
-                    "content_sha256": hashlib.sha256(text.encode()).hexdigest(),
+                    "content_sha256": digest or hashlib.sha256(text.encode()).hexdigest(),
                     "document": document,
                 }
             ).encode()
@@ -121,6 +129,17 @@ class TestWorkerReadChannel(unittest.IsolatedAsyncioTestCase):
         proof = await channel.run(self.scope, "check_access", require_current=self._authorized)
         self.assertIsNone(proof.document)
         self.assertEqual(proof.content_sha256, result.content_sha256)
+
+    async def test_channel_distinguishes_utf8_budget_from_digest_mismatch(self) -> None:
+        too_large = "é" * 2_000_001
+        for digest, reason in ((None, "unsupported"), ("0" * 64, "denied")):
+            with self.subTest(reason=reason):
+                transport = httpx.MockTransport(
+                    partial(self._wire_fixture, text=too_large, digest=digest)
+                )
+                channel = self._channel(transport, max_response_bytes=13_000_000)
+                with self.assertRaisesRegex(WorkerReadRefused, f"^{reason}$"):
+                    await channel.run(self.scope, "live", require_current=self._authorized)
 
     async def test_revoked_core_scope_blocks_a_successful_worker_reply(self) -> None:
         validations = 0
@@ -255,6 +274,17 @@ class TestWorkerReadChannel(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(payload["status"], "ok")
             self.assertEqual(payload["document"]["text"], text)
             self.assertEqual(payload["ignored_args"], [extra])
+
+    async def test_expired_publication_is_never_retained(self) -> None:
+        deadline = asyncio.get_running_loop().time() - 1
+        with (
+            patch.object(mcp_worker_protected, "_require_context"),
+            patch.object(mcp_worker_protected.session_admission, "require", AsyncMock()),
+            patch.object(mcp_worker_protected.request_tail, "retain_publication") as retain,
+        ):
+            with self.assertRaisesRegex(WorkerReadRefused, "^timeout$"):
+                await mcp_worker_protected._retain(Mock(org="org"), AsyncMock(), deadline)
+        retain.assert_not_called()
 
     async def test_unprotected_request_cannot_look_up_any_worker_or_source(self) -> None:
         def refuse(*args):
