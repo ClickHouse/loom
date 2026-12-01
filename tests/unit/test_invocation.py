@@ -1310,21 +1310,22 @@ def test_a_screen_refusal_is_named_after_its_op(monkeypatch, client, spans, capt
     monkeypatch.setattr(jwt, "authenticate_token", bearer.authenticate_token)
     mcp.attach(http_client.app)
     # A hidden op is refused by the screen first here, and named the same way.
-    for op in (OPERATIONS_BY_NAME["memory.get"], _hidden_op()):
+    hidden = OPERATIONS_BY_NAME["memory.bulk_set"]
+    for op in (OPERATIONS_BY_NAME["memory.get"], hidden):
         arguments = {"namespace": "not-granted", "memory_key": "k"}
         params = {"name": op.mcp_tool_name, "arguments": arguments}
         call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}
         response = http_client.post("/mcp", json=call, headers={"Authorization": "Bearer alice"})
         assert response.json()["result"]["structuredContent"]["code"] == "NAMESPACE_NOT_ACCESSIBLE"
     roots = [s for s in spans.get_finished_spans() if s.attributes.get("loom.call.root")]
-    assert [s.attributes["loom.operation"] for s in roots] == ["memory.get", _hidden_op().name]
+    assert [s.attributes["loom.operation"] for s in roots] == ["memory.get", "memory.bulk_set"]
     assert {s.attributes["loom.call.outcome"] for s in roots} == {"refusal"}
 
 
 def test_a_nested_call_does_not_take_its_parent_call_as_request_span(spans):
     from server.observability import otel
 
-    def stamp(namespace):
+    def set_namespace(namespace):
         otel.set_loom_attributes(
             op_name="memory.get",
             org="o",
@@ -1335,10 +1336,19 @@ def test_a_nested_call_does_not_take_its_parent_call_as_request_span(spans):
         )
 
     with tool_call({}) as outer:
-        stamp("outer")
+        set_namespace("outer")
         with tool_call({}):
             assert invocation.enclosing_span() is None
-            stamp("inner")
-    assert "loom.call.enclosing" not in spans.get_finished_spans()[-1].attributes
-    assert spans.get_finished_spans()[-1].attributes["loom.namespace"] == "outer"
-    assert spans.get_finished_spans()[-1].context.span_id == outer.get_span_context().span_id
+            set_namespace("inner")
+    outer_span = spans.get_finished_spans()[-1]
+    assert outer_span.context.span_id == outer.get_span_context().span_id
+    assert "loom.call.enclosing" not in outer_span.attributes
+    assert outer_span.attributes["loom.namespace"] == "outer"
+
+
+def test_a_repeated_refusal_in_a_batch_names_every_entry(spans, mcp_client):
+    op = _hidden_op()
+    entry = {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": op.mcp_tool_name}}
+    mcp_client.post("/mcp", json=[{**entry, "id": 1}, {**entry, "id": 2}])
+    roots = [s for s in spans.get_finished_spans() if s.attributes.get("loom.call.root")]
+    assert [s.attributes["loom.operation"] for s in roots] == [op.name, op.name]

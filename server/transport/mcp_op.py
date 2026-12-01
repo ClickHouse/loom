@@ -371,8 +371,6 @@ def route(
     # a hidden op is not here, so its name gets hidden_refusal
     by_name = {op.name: op for op in ALL_OPERATIONS if not is_hidden(op.name)}
     op = by_name.get(name) or by_name.get(name.replace("_", ".", 1))
-    if op is not None:
-        invocation.name_call(op.name)
     writes = routes_writes(toolset)
     if op is None and (hidden := hidden_refusal(name, toolset, schema_profile)) is not None:
         emit_token_refusal(name, auth, error_code="OP_NOT_ON_MCP")

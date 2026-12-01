@@ -277,8 +277,8 @@ def _start(name: str, carrier: Mapping[str, str], attributes: Mapping[str, str])
         )
     except Exception:  # noqa: BLE001 — optional tracing must not fail a call
         return None, None
-    # A call made inside another call with no request span of its own (an
-    # uninstrumented or excluded path) adds none.
+    # No request span to mark: none is recording, or the current span is the
+    # outer call's own (a nested call on an uninstrumented or excluded path).
     if not outer.is_recording() or outer is _active.get()[0]:
         return span, None
     # Langfuse drops the span the call runs under: the call's trace replaces it.
