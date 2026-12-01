@@ -143,10 +143,17 @@ def test_a_typescript_path_no_member_owns_selects_no_member() -> None:
     """The merge keeps a document only from a member that owns it, so no member's
     index can hold an unowned path: indexing every member for it converts nothing."""
     projects = ["packages/app", "packages/lib"]
-    assert select_projects_for_delta(projects, ["packages/app/src/a.ts", "outside.ts"]) == [
-        "packages/app"
-    ]
     assert select_projects_for_delta(projects, ["tools/build.ts"]) == []
+    assert select_projects_for_delta(projects, ["tools/build.ts", "README.md"]) == []
+
+
+def test_an_unowned_path_beside_a_selecting_one_keeps_the_full_set() -> None:
+    """The converter reads definition kinds from every member it is given: a narrower
+    set would write fewer `calls` edges for the window's owned files than the full set."""
+    projects = ["packages/app", "packages/lib"]
+    assert select_projects_for_delta(projects, ["packages/app/src/a.ts", "outside.ts"]) == projects
+    # an unowned manifest beside it rebuilds every member, as before
+    assert select_projects_for_delta(projects, ["tools/build.ts", "tools/package.json"]) == projects
     assert select_projects_for_delta(
         ["packages/app/tsconfig.build.json", "packages/lib"],
         ["packages/app/src/a.ts"],

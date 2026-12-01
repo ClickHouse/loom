@@ -7,7 +7,8 @@ workspace: scip-typescript loads every referenced project at once and can
 exhaust the heap. This helper expands that root to its member project
 directories or explicit tsconfig files, and on a delta pass keeps only the
 members that contain a changed path. A change to a shared config or lockfile
-falls back to the full member set. A TypeScript path that no member owns
+falls back to the full member set, and so does a TypeScript path that no
+member owns when the window also selects a member. Alone, such a path
 selects none: the merge keeps a document only from a member that owns it.
 """
 
@@ -251,8 +252,9 @@ def is_index_trigger(relpath: str) -> bool:
 
 def select_projects_for_delta(projects: list[str], changed_paths: list[str]) -> list[str]:
     """Projects to index for this window. Shared config/lockfile changes keep
-    the full set. A TypeScript path that no named project owns selects none:
-    the merge would drop it from every member's index.
+    the full set. A TypeScript path that no named project owns keeps the full
+    set when another path selects a project, and selects none on its own: the
+    merge would drop it from every member's index.
 
     A non-TypeScript, non-config change inside a member (a README, for
     example) does not select that member.
@@ -266,6 +268,16 @@ def select_projects_for_delta(projects: list[str], changed_paths: list[str]) -> 
         for project in projects
         if any(project_owns(project, path) and is_index_trigger(path) for path in changed_paths)
     ]
+    unowned_ts = [
+        path
+        for path in changed_paths
+        if is_typescript_path(path) and not any(project_owns(project, path) for project in projects)
+    ]
+    if unowned_ts and (selected or any(is_project_config_change(path) for path in changed_paths)):
+        # The converter reads definition kinds from the members it is given, so a
+        # narrower set would write fewer `calls` edges for the owned files than the
+        # full set does; an unowned manifest rebuilds every member, as before.
+        return list(projects)
     return selected
 
 
