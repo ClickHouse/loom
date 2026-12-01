@@ -10,7 +10,7 @@ import AdoptionState from "./AdoptionState.astro";
 interface DomainActivity {
   active_accounts: number | null;
   account_reporting_installations: number;
-  floor_installations?: number;
+  floor_installations: number;
   successful_requests: number;
   active_installations: number;
   loom_version: string | null;
@@ -112,7 +112,7 @@ const headers = [
             const row = Object.hasOwn(metrics, domain) ? metrics[domain] : undefined;
             const partial = row?.active_accounts != null &&
               row.account_reporting_installations < row.active_installations;
-            const floors = row?.active_accounts != null ? (row.floor_installations ?? 0) : 0;
+            const floors = row?.floor_installations ?? 0;
             const notes = [
               partial && `${formatted(row.account_reporting_installations)} of ${formatted(row.active_installations)} installations`,
               floors > 0 && `Includes a lower bound for ${formatted(floors)} ${floors === 1 ? "installation" : "installations"}`,

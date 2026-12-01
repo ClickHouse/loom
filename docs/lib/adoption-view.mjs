@@ -185,7 +185,7 @@ export function firstDailyAccountReport(rows, start, end) {
 
 /**
  * @param {readonly string[] | null} names
- * @param {Record<string, {active_accounts: number | null, account_reporting_installations: number, floor_installations?: number, active_installations: number, successful_requests: number}>} metrics
+ * @param {Record<string, {active_accounts: number | null, account_reporting_installations: number, floor_installations: number, active_installations: number, successful_requests: number}>} metrics
  */
 export function domainOverviewStats(names, metrics = {}) {
   const number = new Intl.NumberFormat("en-US");

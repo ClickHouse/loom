@@ -446,7 +446,7 @@ WITH
     -- one of the last two complete days so that it covers this window, and its peak daily
     -- users on days with successful requests. A build that sends no window count, or whose
     -- count read hit its limit, still sends daily users, and distinct users are at least
-    -- that many, so `floor` marks a count that is that lower bound. One with neither
+    -- that many, so `lower_bound` marks a count that is that lower bound. One with neither
     -- stays unknown.
     measured AS (
         SELECT installation_id, range_days,
@@ -455,7 +455,7 @@ WITH
                maxOrNullIf(active_accounts, successful_requests > 0) AS daily_peak,
                if(isNull(window_count), daily_peak,
                   if(isNull(daily_peak), window_count, greatest(window_count, daily_peak))) AS period_accounts,
-               isNotNull(daily_peak) AND (isNull(window_count) OR window_count < daily_peak) AS floor
+               isNotNull(daily_peak) AND (isNull(window_count) OR window_count < daily_peak) AS lower_bound
         FROM (
             SELECT installation_id, day, active_accounts, successful_requests, range_days,
                    multiIf(range_days = 30, active_accounts_30d,
@@ -489,7 +489,7 @@ FROM (
         domain, range_days, scoped_activity.day AS day, in_window,
         sumOrNullIf(period_accounts, count_installation) AS active_accounts,
         countIf(count_installation AND isNotNull(period_accounts)) AS account_reporting_installations,
-        countIf(count_installation AND measured.floor) AS floor_installations,
+        countIf(count_installation AND measured.lower_bound) AS floor_installations,
         sum(scoped_activity.successful_requests) AS successful_requests,
         groupUniqArray(scoped_activity.installation_id) AS active_installation_ids,
         argMax(loom_version, tuple(reported_at, scoped_activity.installation_id)) AS loom_version,

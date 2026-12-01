@@ -1222,3 +1222,47 @@ def test_directory_users_ignore_a_window_count_from_an_earlier_window() -> None:
     assert users[30, "limited.example"] == (40, 1)
     assert users[90, "limited.example"] == (40, 1)
     assert users[365, "limited.example"] == (40, 1)
+
+
+def test_directory_marks_a_daily_peak_above_a_recent_window_count_as_a_lower_bound() -> None:
+    """A window count from the day before yesterday leaves out yesterday, so more daily
+    users yesterday replace it as a lower bound; an equal window count stays exact."""
+    telemetry = ROOT / "deploy" / "telemetry"
+    today = datetime.now(UTC).date()
+    earlier, yesterday = today - timedelta(days=2), today - timedelta(days=1)
+    clock = f"toDateTime('{today} 01:30:00', 'UTC')"
+    warehouse = (telemetry / "warehouse.sql").read_text().strip().removesuffix(";")
+    rows = ", ".join(
+        f"('{installation}', '{day} 12:00:00', '{day + timedelta(days=1)} 00:00:00', '{day}',"
+        f" 3, '1.3.0', 'oss', '26.1.0', 'cloud', '17.5', 9, 9, 9, true, {users},"
+        f" [('{installation}.example', {users}, 9)],"
+        f" [('{installation}.example', {users}, 9, 1)], {window})"
+        for installation, day, users, window in [
+            ("grown", earlier, 3, "5, 5, 5"),
+            ("grown", yesterday, 30, "NULL, NULL, NULL"),
+            ("exact", earlier, 3, "30, 30, 30"),
+            ("exact", yesterday, 30, "NULL, NULL, NULL"),
+        ]
+    )
+    [report] = run(
+        [
+            warehouse.replace("now('UTC')", clock),
+            f"""
+            INSERT INTO loom_product_analytics.adoption_reports
+                (installation_id, window_start, window_end, day, schema_version,
+                 loom_version, clickhouse_hosting, clickhouse_version, postgres_hosting, postgres_version,
+                 requests, successful_requests,
+                 daily_successful_requests, auth_required, active_accounts, user_domains, domain_activity,
+                 active_accounts_30d, active_accounts_90d, active_accounts_365d)
+            VALUES {rows}
+            """,
+        ],
+        (telemetry / "public-adoption.sql").read_text(),
+    )
+    users = {
+        (row["range_days"], row["domain"]): (row["active_accounts"], row["floor_installations"])
+        for row in map(json.loads, report["domain_accounts"])
+    }
+    for range_days in (30, 90, 365):
+        assert users[range_days, "grown.example"] == (30, 1)
+        assert users[range_days, "exact.example"] == (30, 0)
