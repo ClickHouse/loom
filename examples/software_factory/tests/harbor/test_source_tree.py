@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from examples.software_factory.evals.flask.historical import git
-from examples.software_factory.harbor.source_tree import source_files
+from examples.software_factory.harbor.source_tree import index_roots, indexed_files, source_files
 
 
 class SourceTreeContracts(unittest.TestCase):
@@ -28,6 +28,9 @@ class SourceTreeContracts(unittest.TestCase):
             with self.subTest(roots=roots):
                 exported = source_files(repo, commit, roots)
                 self.assertEqual(exported, {name: name for name in expected})
+                # The task-source verifier selects with indexed_files; both must agree.
+                tree = {name: name for name in (*names, ".hidden/h.py")}
+                self.assertEqual(indexed_files(tree, index_roots(roots)), exported)
         # Without literal pathspecs, ':/src/x' matches src/x from the top and
         # ls-tree refuses ':(glob)' magic.
         for root in (":/src/x", ":(glob)src/**"):
