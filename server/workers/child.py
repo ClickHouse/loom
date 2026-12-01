@@ -98,7 +98,7 @@ class ChildWorkers:
                 await asyncio.gather(self._watch, return_exceptions=True)
             except asyncio.CancelledError:
                 # Cancellation can arrive before _reap owns the child's cleanup.
-                await self._reap(time.monotonic())
+                self._kill_and_close(self._proc)
                 raise
         await self._reap(kill_at)
 
@@ -294,9 +294,7 @@ class ChildWorkers:
                         proc.wait(), timeout=max(0.0, kill_at - time.monotonic())
                     )
                 except TimeoutError:
-                    log.warning(
-                        "workers child %s did not exit on SIGTERM in time; killing", proc.pid
-                    )
+                    log.warning("workers child %s still running at its deadline; killing", proc.pid)
                     with contextlib.suppress(ProcessLookupError):
                         proc.kill()
                     await proc.wait()
@@ -304,12 +302,16 @@ class ChildWorkers:
                 await proc.wait()
                 await self._retire_child(proc, kill_at)
         finally:
-            if proc is not None and proc.returncode is None:
-                with contextlib.suppress(ProcessLookupError):
-                    proc.kill()  # a cancelled stop
-            if proc is not None:
-                self.last_exit = proc.returncode
-            self._close_pipe()
+            self._kill_and_close(proc)
+
+    def _kill_and_close(self, proc: asyncio.subprocess.Process | None) -> None:
+        """SIGKILL the child if it still runs (a cancelled stop), without waiting."""
+        if proc is not None and proc.returncode is None:
+            with contextlib.suppress(ProcessLookupError):
+                proc.kill()
+        if proc is not None:
+            self.last_exit = proc.returncode
+        self._close_pipe()
 
 
 def child_argv(lease_fd: int, alive_fd: int) -> list[str]:

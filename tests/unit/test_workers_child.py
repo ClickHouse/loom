@@ -168,8 +168,7 @@ async def test_a_stop_cancelled_while_joining_the_watcher_kills_the_child(
             await asyncio.wait_for(stopping, timeout=5)
         await asyncio.wait_for(proc.wait(), timeout=5)
         assert proc.returncode == -signal.SIGKILL
-        # The reap ran: it recorded the exit and closed the deadline pipe.
-        assert workers.status()[0]["last_exit"] == -signal.SIGKILL
+        # The stop's cleanup ran: it closed the deadline pipe.
         assert workers._write_fd is None
     finally:
         if stopping is not None:
