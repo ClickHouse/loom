@@ -618,6 +618,20 @@ async def test_a_module_failure_recorded_without_its_modules_runs_every_module_a
 
 
 @pytest.mark.asyncio
+async def test_a_module_failure_recorded_without_its_modules_runs_every_module_on_a_moved_branch(
+    monkeypatch, tmp_path: Path
+) -> None:
+    from server.code.domain.index import tier_health
+
+    t0 = datetime(2026, 1, 1, tzinfo=UTC)
+    record = tier_health.failed(None, "go", "TierDegraded: svc: scip-go failed:", t0)
+    state = {"git_head": "c" * 40, "scip_commit_go": "b" * 40, "tier_health:go": record.to_json()}
+    calls = await _passes(monkeypatch, tmp_path, state, ["done lib\ndone svc\n"], ["lib/a.go"])
+    assert calls == [("--full", "c" * 40, [])]
+    assert tier_health.parse("go", state["tier_health:go"]).state == "ok"
+
+
+@pytest.mark.asyncio
 async def test_a_module_whose_dependency_cannot_be_fetched_is_not_retried_every_pass(
     monkeypatch, tmp_path: Path
 ) -> None:

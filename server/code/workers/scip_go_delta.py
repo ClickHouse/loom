@@ -270,12 +270,12 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResu
         return False
     scip_commit = await repo.get_state(cfg.org, cfg.namespace, WATERMARK) or ""
     retry = await _retry(repo, cfg)
-    if target == scip_commit and not retry:
-        if not await _unnamed_module_failure(repo, cfg):
-            return not await _kept_when_nothing_built(repo, cfg)  # compiler tier is current
-        # A module failure kept from before failed modules were retried: they are not
-        # named, so every module runs again.
+    if not retry and await _unnamed_module_failure(repo, cfg):
+        # A module failure kept from before failed modules were retried names no module:
+        # every module runs again, whether or not the branch has moved.
         scip_commit = ""
+    elif target == scip_commit and not retry:
+        return not await _kept_when_nothing_built(repo, cfg)  # compiler tier is current
     shape = _delta_shape(cfg)
     if await refusal_held(repo, cfg, WATERMARK, scip_commit, target, result, shape):
         return False
