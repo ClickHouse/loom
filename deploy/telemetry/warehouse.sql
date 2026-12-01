@@ -429,7 +429,8 @@ LEFT JOIN (
     )
 ) AS candidate USING (installation_id, range_days);
 
--- Add each installation's matching window count on its last active day.
+-- Sum each installation's users in the window (`measured`) on its last active day.
+-- `day` is the last complete UTC day the counts run through.
 CREATE OR REPLACE VIEW loom_product_analytics.public_adoption_domain_accounts
 SQL SECURITY DEFINER AS
 WITH
@@ -441,14 +442,16 @@ WITH
         FROM loom_product_analytics.loom_adoption_installation_domains AS activity
         WHERE activity.successful_requests > 0 AND (activity.domain = '-' OR activity.installation_scope)
     ),
-    -- Each installation's latest window count in the window. One whose build reports
-    -- none gives its peak daily users over days with successful requests: distinct
+    -- Each installation's users in the window: the larger of its latest window count and
+    -- its peak daily users on days with successful requests. A build that sends no window
+    -- count, or whose count read hit its limit, still sends daily users, and distinct
     -- users are at least that many. One with neither stays unknown.
     measured AS (
         SELECT installation_id, range_days,
-               coalesce(
-                   argMaxOrNullIf(window_accounts, day, isNotNull(window_accounts)),
-                   maxOrNullIf(active_accounts, successful_requests > 0)) AS period_accounts
+               argMaxOrNullIf(window_accounts, day, isNotNull(window_accounts)) AS window_count,
+               maxOrNullIf(active_accounts, successful_requests > 0) AS daily_peak,
+               if(isNull(window_count), daily_peak,
+                  if(isNull(daily_peak), window_count, greatest(window_count, daily_peak))) AS period_accounts
         FROM (
             SELECT installation_id, day, active_accounts, successful_requests, range_days,
                    multiIf(range_days = 30, active_accounts_30d,

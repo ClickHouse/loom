@@ -1,5 +1,5 @@
 import json
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
@@ -1140,3 +1140,44 @@ def test_public_directory_counts_window_users_and_reports_coverage() -> None:
     assert shared["loom_version"] == "1.3.0"
     assert shared["clickhouse_versions"] == [["", "26.1.0"], ["cloud", "26.1.1"]]
     assert shared["postgres_versions"] == [["", "16.8"], ["oss", "18.1"]]
+
+
+def test_directory_users_take_the_larger_of_a_stale_window_count_and_a_recent_daily_peak() -> None:
+    """A build whose window count read hit its limit still sends daily users; an older,
+    smaller window count must not hide them, and a longer window never shows fewer."""
+    telemetry = ROOT / "deploy" / "telemetry"
+    today = datetime.now(UTC).date()
+    old, recent = today - timedelta(days=41), today - timedelta(days=2)
+    clock = f"toDateTime('{today} 01:30:00', 'UTC')"
+    warehouse = (telemetry / "warehouse.sql").read_text().strip().removesuffix(";")
+
+    def complete(day: date, users: int, window: tuple[str, str, str]) -> str:
+        return (
+            f"('limited', '{day} 12:00:00', '{day + timedelta(days=1)} 00:00:00', '{day}',"
+            f" 3, '1.3.0', 'oss', '26.1.0', 'cloud', '17.5', 9, 9, 9, true, {users},"
+            f" [('limited.example', {users}, 9)], [('limited.example', {users}, 9, 1)],"
+            f" {', '.join(window)})"
+        )
+
+    [report] = run(
+        [
+            warehouse.replace("now('UTC')", clock),
+            f"""
+            INSERT INTO loom_product_analytics.adoption_reports
+                (installation_id, window_start, window_end, day, schema_version,
+                 loom_version, clickhouse_hosting, clickhouse_version, postgres_hosting, postgres_version,
+                 requests, successful_requests,
+                 daily_successful_requests, auth_required, active_accounts, user_domains, domain_activity,
+                 active_accounts_30d, active_accounts_90d, active_accounts_365d)
+            VALUES {complete(old, 12, ("NULL", "20", "20"))}, {complete(recent, 30, ("NULL", "NULL", "NULL"))}
+            """,
+        ],
+        (telemetry / "public-adoption.sql").read_text(),
+    )
+    users = {
+        (row["range_days"], row["domain"]): row["active_accounts"]
+        for row in map(json.loads, report["domain_accounts"])
+    }
+    assert users[30, "limited.example"] == 30
+    assert users[90, "limited.example"] == 30
+    assert users[365, "limited.example"] == 30
