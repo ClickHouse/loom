@@ -125,12 +125,11 @@ before collecting results:
    expected source ranges or caller sets without exposing reference answers to the agent.
 2. Run a baseline using the platform's usual checkout, framework memory and local tools.
    Run the treatment with the same inputs and access plus the intended Loom integration.
-   Apply the same task cutoff to all evidence that either arm can retrieve, including
-   indexed source and Git, pull-request and tracker history, shared memory, and cached
-   answers. Neither arm should see reference fixes or held-out tests. If either arm may
-   have seen them, report that pair separately as contaminated. Rerun both arms with
-   isolated evidence before using the pair in a comparison. Use fresh sessions and
-   prevent one arm from reading evaluation answers written by the other.
+   Freeze what each arm can know and use fresh sessions as in
+   [comparing coding agents with and without memory](../getting-started/evaluate.md#compare-coding-agents-with-and-without-memory),
+   applying the same cutoff to indexed source and history and to cached answers. If
+   either arm may have seen a reference fix or held-out test, report that pair
+   separately as contaminated and rerun both arms with isolated evidence.
 3. Record each task's actual calls, request IDs, outcomes and evidence delivered to the
    model. Separate explicit application calls, hooks and model-selected tools. A run with
    no calls remains a non-use outcome. A failed or misconfigured request is an integration

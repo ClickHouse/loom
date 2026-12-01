@@ -202,8 +202,8 @@ configured restricted namespace, so a private repository is set up in this order
    and `join_policy: "approval"` or `"closed"`; both are required); then set
    `classification: "restricted"` on the entry as well to align the configured default
    with the stored policy. A stored access decision takes precedence over the
-   configured classification and join policy. Wait the `effective_within_s` returned
-   by `code.repo.set_access` for the change to reach all serving processes. Check
+   configured classification and join policy. Wait the `effective_within_s` seconds
+   that `code.repo.set_access` returns for the change to reach all serving processes. Check
    `code.repos` with the maintainer's token and with a same-org token outside the
    restricted scope. The maintainer's row has `readable: true`; the other token must
    not get a readable row. If the check fails, do not index the repository. Once
@@ -242,11 +242,12 @@ once the directory exists, and before the first clone both spellings pass. Use c
 paths that differ by more than capitalization. Validate the JSON before a restart with
 `docker compose --env-file .env -f dev/docker-compose.cloud.yml config`.
 
-Who can read an index is governed by the namespace's join policy and grants
-([tokens and grants](../guides/tokens-and-grants.md)). `LOOM_CODE_ORG_READABLE=true`
-lets authenticated org members read standard code namespaces without a grant; the
-default is off. Restricted namespaces still need a token naming the namespace and a
-live direct grant, except for a platform administrator's own unscoped authority; see [restricted namespaces](../guides/tokens-and-grants.md#restricted-namespaces-classificationrestricted).
+Who can read an index is governed by the namespace's join policy and grants ([tokens and
+grants](../guides/tokens-and-grants.md)). `LOOM_CODE_ORG_READABLE=true` lets
+authenticated org members read standard code namespaces without a grant; the default is
+off. Restricted namespaces still need a token naming the namespace and a live direct
+grant, except for a platform administrator's own unscoped authority; see [restricted
+namespaces](../guides/tokens-and-grants.md#restricted-namespaces-classificationrestricted).
 
 ## First index
 
@@ -935,10 +936,10 @@ setting stay as they are.
 
 The setting also resumes the git jobs of entries that members added before
 `LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY` was set. They keep the remotes their adders
-named and are cloned and fetched the same way. Before turning it on, list the branches in
-the registry (the active rows of `loom.code_repos` whose `row_kind` is not `access`;
-`code.repos` is caller-filtered and can include request-only metadata) and have those a platform admin would
-not add removed with `code.repo.remove`.
+named and are cloned and fetched the same way. Before turning it on, list the branches
+in the registry (the active rows of `loom.code_repos` whose `row_kind` is not `access`;
+`code.repos` is caller-filtered and can include request-only metadata) and have those a
+platform admin would not add removed with `code.repo.remove`.
 
 `/v1/health` and `loom doctor` keep reporting `repo_jobs_unsandboxed` as a warning, with
 a message that names the setting. The dashboard reads that warning, not the setting, and
@@ -1249,9 +1250,10 @@ has a gold question set; it is never run in CI, whose embedder is fake
   entries go inactive, and a resumable namespace erasure saga purges selected index
   tables plus search traces and outcomes. The inactive registry row remains. The index
   purge excludes `code_answers`; a separate step deletes the namespace's cached answers
-  and any answer in another code namespace that quoted its memories. The bare mirror is deleted when no other branch uses it. An operator-configured
-  entry is refused with `REPO_FROM_CONFIG`: remove it from `LOOM_CODE_REPOS_JSON`
-  instead. With `LOOM_CODE_INTEL_ENABLED=false` the page cannot list repositories, but
+  and any answer in another code namespace that quoted its memories. The bare mirror is
+  deleted when no other branch uses it. An operator-configured entry is refused with
+  `REPO_FROM_CONFIG`: remove it from `LOOM_CODE_REPOS_JSON` instead. With
+  `LOOM_CODE_INTEL_ENABLED=false` the page cannot list repositories, but
   `code.repo.remove` over HTTP, MCP or the SDK is still served; the other replicas then
   sweep their copy of the mirror only once code intelligence is on again.
 - **Erase an index.** `erasure.request` with `scope_type = namespace` on a code namespace

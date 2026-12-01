@@ -21,8 +21,8 @@ The released Docker installation embeds with `local` (bge-small, 384 dimensions,
 from files the image carries) and selects the `fake-echo-1` LLM, unless the installer
 set a local model server ([a model server on your
 machine](#a-model-server-on-your-machine-no-api-key)). It boots without provider keys or
-network: storage, the dashboard, structural code indexing and semantic search work. The fake LLM
-does not produce meaningful extracted facts, summaries or generated answers. A
+network: storage, the dashboard, structural code indexing and semantic search work. The
+fake LLM does not produce meaningful extracted facts, summaries or generated answers. A
 checkout's `.env` selects `fake-ngram-3072` embeddings, which match on character
 overlap. An upgraded installation keeps the embedder its `~/.loom/.env` names; switching
 it to `local` is a model change like any other, and re-embeds what is stored.
@@ -186,9 +186,10 @@ rewrite those rows, even if the vectors differ at the same width.
 With only Anthropic API access, configure the bundled semantic embedder with
 `LOOM_EMBEDDING_PROVIDER=local`, `LOOM_EMBEDDING_MODEL=local` and
 `LOOM_EMBEDDING_DIM=384`. The server image carries it; a source install needs the
-`local-embedder` extra and downloads missing model files on first use. To use a hosted embedder,
-configure its supported authentication and dimensions. Changing an existing embedding
-space requires [rebuilding embeddings](../architecture/llm-architecture.md#changing-the-embedder).
+`local-embedder` extra and downloads missing model files on first use. To use a hosted
+embedder, configure its supported authentication and dimensions. Changing an existing
+embedding space requires [rebuilding
+embeddings](../architecture/llm-architecture.md#changing-the-embedder).
 
 ### Amazon Bedrock
 
@@ -448,15 +449,16 @@ setting names the same model.
 
 ### Through an inference gateway
 
-Loom can use an inference gateway that serves the OpenAI Responses API or the
-Anthropic Messages API. Select the provider and a model the gateway serves, then
-configure its API root and key; a key alone does not change an explicitly configured
-fake provider. For general LLM calls, the `openai` provider uses the Responses API at
-`<root>/responses`. Use the [`local` provider](#a-model-server-on-your-machine-no-api-key)
-for general LLM calls to a gateway that only serves Chat Completions. It sends no
-static API key; it authenticates only with a configured workload token. The
-[native assistant](../operations/assistant.md#configuration) has its own provider
-and model settings. Its `openai` route uses Chat Completions.
+Loom can use an inference gateway that serves the OpenAI Responses API (`openai`), the
+Anthropic Messages API (`anthropic`) or Chat Completions (`local`). Select the provider
+and a model the gateway serves, then configure its API root and key; a key alone does
+not change an explicitly configured fake provider. For general LLM calls, the `openai`
+provider uses the Responses API at `<root>/responses`. Use the [`local`
+provider](#a-model-server-on-your-machine-no-api-key) for general LLM calls to a gateway
+that only serves Chat Completions. It sends no static API key; it authenticates only
+with a configured workload token. The [native
+assistant](../operations/assistant.md#configuration) has its own provider and model
+settings. Its `openai` route uses Chat Completions.
 
 ```dotenv
 LOOM_LLM_PROVIDER=openai
@@ -828,16 +830,17 @@ A later recorded success clears that provider's failure. The `compatible` embedd
 provider does not populate `providers`, so `providers_degraded: false` does not validate
 that endpoint. Check its request errors and exercise retrieval.
 
-After checking configuration, use the [end-to-end smoke](../operations/monitoring.md#smoke-test)
-with fresh authorized input. For the search request, use `curl --include` and omit the
-`jq` pipe so you can read `X-Trace-Id`. For providers that emit embedding spans, find a
-successful [`embed.provider` span](../features/observability/telemetry.md#traces-and-logs)
-on that trace for the intended provider and model. A search hit or a successful span alone
-does not prove a provider call: Loom may have served the embedding from its cache.
-Look for a call indicator such as `langfuse.observation.type=embedding` (an Embedding
-observation in Langfuse). For this single-query probe, `loom.embed.cache_misses=1`
-indicates a miss in the instrumented embedding cache. If the trace lacks evidence of
-a provider call, leave the call unverified.
+After checking configuration, use the [end-to-end
+smoke](../operations/monitoring.md#smoke-test) with fresh authorized input. For the
+search request, use `curl --include` and omit the `jq` pipe so you can read
+`X-Trace-Id`. For providers that emit embedding spans, find a successful
+[`embed.provider` span](../features/observability/telemetry.md#traces-and-logs) on that
+trace for the intended provider and model. A search hit or a successful span alone does
+not prove a provider call: Loom may have served the embedding from its cache. Look for a
+call indicator such as `langfuse.observation.type=embedding` (an Embedding observation
+in Langfuse). For this single-query probe, `loom.embed.cache_misses=1` indicates a miss
+in the instrumented embedding cache. If the trace lacks evidence of a provider call,
+leave the call unverified.
 
 The `compatible` adapter does not emit `embed.provider`. Instead, check the endpoint's
 request logs for a successful embedding request for the configured model during the
@@ -862,17 +865,17 @@ alone does not prove the model ran, and a successful call before synthesis verif
 provider access only.
 Without a successful synthesis span, leave answer synthesis unverified.
 
-For a memory-only installation, call [`memory.ask`](../reference/operations/memory.md#memoryask)
-with a fresh question about a known test memory in an authorized namespace. Set
-`namespace_scope: "this"`, `allow_synthesis: true`, `reinforce: false`, `knowledge: false`,
-`precedents: false` and `llm_cache: false`. On the response's `X-Trace-Id`, look for a
-successful non-fake generation span for the intended provider and model with
-`loom.llm.stage` set to `ask_synthesize`, `ask_synthesize_cheap`, `ask_synthesize_mid`,
-`ask_synthesize_strong` or `ask_synthesize_deep`. `LOOM_READS_LLM_FREE=true` refuses the
-request with HTTP 409. A spend cap can return `source: retrieval_only` with
-`abstain_reason: budget_capped`, and insufficient evidence can skip synthesis. A
-retrieval hit or a helper model call does not verify synthesis. Without the matching
-span, leave the call unverified.
+For a memory-only installation, call
+[`memory.ask`](../reference/operations/memory.md#memoryask) with a fresh question about
+a known test memory in an authorized namespace. Set `namespace_scope: "this"`,
+`allow_synthesis: true`, `reinforce: false`, `knowledge: false`, `precedents: false` and
+`llm_cache: false`. On the response's `X-Trace-Id`, look for a successful non-fake
+generation span for the intended provider and model with `loom.llm.stage` set to
+`ask_synthesize`, `ask_synthesize_cheap`, `ask_synthesize_mid`, `ask_synthesize_strong`
+or `ask_synthesize_deep`. `LOOM_READS_LLM_FREE=true` refuses the request with HTTP 409.
+A spend cap can return `source: retrieval_only` with `abstain_reason: budget_capped`,
+and insufficient evidence can skip synthesis. A retrieval hit or a helper model call
+does not verify synthesis. Without the matching span, leave the call unverified.
 
-These probes make model calls and can incur charges. For a stored memory missing from search, also
-check the embedding backlog described in the smoke guide.
+These probes make model calls and can incur charges. For a stored memory missing from
+search, also check the embedding backlog described in the smoke guide.

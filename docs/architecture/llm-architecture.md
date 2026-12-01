@@ -51,7 +51,7 @@ cutover limits.
 `server/embedding/embedder.py` (`provider_for`, `get_embedder`) selects and caches the
 served embedder from the active settings. Applying or clearing dashboard provider
 configuration resets that cache. Changing the embedding space requires the
-[rebuild procedure](../getting-started/models-and-keys.md).
+[rebuild procedure](#changing-the-embedder).
 
 Selection follows this order:
 
@@ -142,16 +142,16 @@ rows stop matching until they are re-embedded.
 
 `loom reembed` (`server/memory/app/reembed.py`, `reembed_all`) rewrites every row whose
 `embedding_model` differs from the served one in `memory_embeddings`, `entity_vectors`
-and `conversation_embeddings`. It regenerates vectors from stored content and keeps every
-other column. In `memory_embeddings` and `conversation_embeddings` the model is in the
-sorting key, so old and new rows coexist until `--delete-old`. `entity_vectors`
+and `conversation_embeddings`. It regenerates vectors from stored content and keeps
+every other column. In `memory_embeddings` and `conversation_embeddings` the model is in
+the sorting key, so old and new rows coexist until `--delete-old`. `entity_vectors`
 (`ReplacingMergeTree(created_at)`) is replaced in place. Flags: `--org`, `--namespace`,
 `--batch-size`, `--dry-run`, `--key-only`, `--resume`, and `--in-database <named
 collection>`, which computes embeddings through ClickHouse's `aiEmbed`. Memory vectors
-are published through embedding admission in bounded pages; other tables use one
-`INSERT … SELECT` each. This mode needs a ClickHouse release that ships `aiEmbed`
-and is refused while a customer or identity header is set or the gateway is required,
-since those calls name no one and skip the gateway's check. See the [CLI reference](../reference/cli.md).
+are published through embedding admission in bounded pages; other tables use one `INSERT
+… SELECT` each. This mode needs a ClickHouse release that ships `aiEmbed` and is refused
+while a customer or identity header is set or the gateway is required, since those calls
+name no one and skip the gateway's check. See the [CLI reference](../reference/cli.md).
 
 `embedding_worker` covers the rest. It embeds `embedding_dim = 0` stubs newest first; a
 stub labelled with an older model is embedded under the served one and the old stub
@@ -402,9 +402,10 @@ models keep the caller's requested temperature. An opaque gateway alias or appli
 inference-profile ARN does not identify its backing model and receives no inferred
 restriction.
 
-The OpenAI-compatible and Anthropic clients build the rest of their requests (the
-lowest reasoning effort and an output cap). Provider responses teach other traits
-once per model per process:
+The OpenAI-compatible and Anthropic clients build the rest of their requests (the lowest
+reasoning effort and an output cap). The Vertex AI client sends an output cap and
+applies the same hidden-reasoning reserve, but sends no reasoning effort. Provider
+responses teach other traits once per model per process:
 
 - a 400 naming a field the model does not take (`temperature`, `reasoning_effort` or
   `reasoning`, an `output_config`, a cap field under its other name) drops that field:
@@ -434,9 +435,10 @@ them. `LOOM_LLM_ANTHROPIC_EFFORT` sends a thinking effort to Claude models.
   `LOOM_LLM_RETRY_ATTEMPTS` (4) attempts, exponential backoff (0.5 s base,
   `LOOM_LLM_RETRY_MAX_WAIT_S` cap, 20 s). The request timeout,
   `LOOM_LLM_REQUEST_TIMEOUT_S`, defaults to 300 s. OpenAI and Anthropic clients apply
-  HTTP request timeouts; Bedrock also bounds request and retry work with an elapsed
-  deadline. Slow inference or long outputs can hit these limits. Callers that need less wrap the call (HyDE on
-  `memory.search` waits `LOOM_MEMORY_SEARCH_HYDE_TIMEOUT_S`, 6 s).
+  HTTP request timeouts; Bedrock and Vertex AI also bound request and retry work with
+  an elapsed deadline. Slow inference or long outputs can hit these limits. Callers
+  that need less wrap the call (HyDE on `memory.search` waits
+  `LOOM_MEMORY_SEARCH_HYDE_TIMEOUT_S`, 6 s).
 - **Fallback model.** `LOOM_LLM_FALLBACK_MODEL` wraps the client in `FallbackLLMClient`
   (`server/llm/fallback.py`). It hands the call to the second model on an outage
   (transport error, retryable status, timeout) or a rejected request (400, 413, 422);
@@ -658,14 +660,15 @@ Authorization and direct `memory.set` admission do not call an LLM. The blacklis
 sensitivity checks, conflict and duplicate verdicts, ranking and abstain thresholds
 use deterministic rules over the supplied content and retrieval scores.
 
-Model jobs can change the content that reaches storage. Extraction produces facts;
-the optional durability verifier filters coding-capture facts using model votes before
-persistence. If the primary verifier fails, the batch is kept. If a secondary verifier
-fails, it blocks non-durable rejection, but a successful primary can still drop a
-fact that restates a stored memory, or drop one in favor of a retained representative. The conflict resolver judges after a
-write, on the leader, and can revise stored content. These model judgments do not
-replace authorization or the direct write's admission checks. Answers, summaries and
-titles also use models; each feature's failure behavior is listed below.
+Model jobs can change the content that reaches storage. Extraction produces facts; the
+optional durability verifier filters coding-capture facts using model votes before
+persistence. A fact is dropped as non-durable only when every verifier says drop, so a
+failed secondary verifier blocks that drop. Same-claim folds, replacements of an earlier
+fact and restatements of a stored memory come from the primary alone, so a successful
+primary can still apply them. If the primary fails, the batch is kept. The conflict
+resolver judges after a write, on the leader, and can revise stored content. These model
+judgments do not replace authorization or the direct write's admission checks. Answers,
+summaries and titles also use models; each feature's failure behavior is listed below.
 
 **Why.** A model-decided authorization or admission check cannot be reproduced,
 audited or unit-tested, and it adds cost and latency to every write. The deterministic
@@ -719,12 +722,12 @@ alongside the fast posture and `context.pack`; the other listed guards use
   `builtin:pick`, which keep the fused order.
 - `tracker.duplicate_check` and `tracker.answer`: no rerank or uncertainty judge; `code.bisect_candidates`:
   no rerank. Each keeps the deterministic answer it already falls back to.
-- `memory.ask` and `code.ask` answer 409 `READS_LLM_FREE` naming the setting unless the request
-  sets `allow_synthesis=false` / `synthesize=false`, even when a deterministic route could answer it.
-  These flags disable fresh synthesis. A `code.ask` cache hit can still return a previously
-  synthesized answer. For an uncached retrieval-only `code.ask` response, set both
-  `synthesize=false` and `no_cache=true`. `memory.brief` asks for the evidence alone and returns
-  it with its unknowns, no answer.
+- `memory.ask` and `code.ask` answer 409 `READS_LLM_FREE` naming the setting unless the
+  request sets `allow_synthesis=false` / `synthesize=false`, even when a deterministic
+  route could answer it. These flags disable fresh synthesis. A `code.ask` cache hit can
+  still return a previously synthesized answer. For an uncached retrieval-only
+  `code.ask` response, set both `synthesize=false` and `no_cache=true`. `memory.brief`
+  asks for the evidence alone and returns it with its unknowns, no answer.
 - The sampled retrieval-quality judge queues nothing: both transports record a search's quality inside
   the same mark.
 
@@ -799,7 +802,8 @@ real providers. See [running benchmarks](../benchmarks/running.md).
 ## Invariants
 
 - A process serves one embedder and one default LLM client at a time. Dashboard
-  configuration can replace the cached clients; changing the embedding space requires a rebuild.
+  configuration can replace the cached clients; changing the embedding space requires a
+  rebuild.
 - Vectors of different `embedding_model` values are never compared.
 - The served embedder falls back to the fake only when its key is missing, and says so on
   `/v1/health`. A secondary embedder never falls back.

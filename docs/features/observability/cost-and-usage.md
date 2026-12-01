@@ -7,11 +7,12 @@ seo:
 # Cost and usage
 
 Loom records reported token usage and estimated provider costs for embedding and LLM
-calls against the operation that made them, in the per-operation ledger `loom.agent_events`.
-Missing usage or prices leave gaps; a zero estimate does not prove zero provider spend. The `cost.*` ops
-read that ledger through a one-minute roll-up. A separate series, `loom.agent_turn_usage`,
-holds what a coding agent spent on its own model turns. The two never overlap: one is
-Loom's provider usage estimates, the other is the agent's.
+calls against the operation that made them, in the per-operation ledger
+`loom.agent_events`. Missing usage or prices leave gaps; a zero estimate does not prove
+zero provider spend. The `cost.*` ops read that ledger through a one-minute roll-up. A
+separate series, `loom.agent_turn_usage`, holds what a coding agent spent on its own
+model turns. The two never overlap: one is Loom's provider usage estimates, the other is
+the agent's.
 
 This page also covers memory **usage** (recalls, evidence, reliance), which the
 `usage_fold` worker folds back into ranking.
@@ -176,8 +177,9 @@ Updates and watch streams show only warnings inside the caller's user and sessio
 scope. A scope without the required identity receives no warnings. Other task events
 retain their shared inbox visibility.
 
-The daily cap applies only to steps that call the guard, including those listed above. Inline and queued transcript
-extraction do not check this cap and can continue after it is reached.
+The daily cap applies only to steps that call the guard, including those listed above.
+Inline and queued transcript extraction do not check this cap and can continue after it
+is reached.
 
 ## The coding agent's own spend
 

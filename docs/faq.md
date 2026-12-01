@@ -111,8 +111,9 @@ recovery. See [deployment](operations/deployment.md).
 
 ### Can I use Anthropic, Gemini, Bedrock or a gateway?
 
-Yes. The LLM provider can be OpenAI, Anthropic, Amazon Bedrock, Vertex AI, or a local or
-gateway server that speaks Chat Completions. Embeddings can come from OpenAI, Gemini,
+Yes. The LLM provider can be OpenAI, Anthropic, Amazon Bedrock, Vertex AI, a local model
+server, or an inference gateway that serves the OpenAI Responses, Anthropic Messages or
+Chat Completions API. Embeddings can come from OpenAI, Gemini,
 Bedrock, an OpenAI-compatible endpoint or a local CPU model. Changing the embedding model
 changes the vector space, so run `loom reembed` afterwards. See
 [models and keys](getting-started/models-and-keys.md) and

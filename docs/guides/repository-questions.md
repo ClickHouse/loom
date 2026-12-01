@@ -204,14 +204,9 @@ that checkout. Whether these reduce work or improve answers depends on the task 
 index coverage. Use local tools for uncommitted files and insufficient or unsupported
 indexed results; check the indexed commit before treating evidence as current.
 
-For a coding agent, also inspect whether the model requested tools and received useful
-results. A connected MCP server does not establish tool adoption. Hook-supplied
-evidence and model-selected lookups are separate paths; report them separately.
-
-See [tool-call troubleshooting](../features/integrations/claude-code.md#claude-does-not-call-loom-tools)
-for discovery, permissions, repository scope, hooks and copyable code and memory
-policies. Application code can call Loom at defined stages when recall or validation
-must happen; model instructions guide discretionary investigation.
+A connected MCP server does not establish that a coding agent uses these results. To
+check discovery, calls and evidence use, see
+[diagnose agents that never call the tools](agent-platforms.md#diagnose-agents-that-never-call-the-tools).
 
 For issue-resolution comparisons, follow the
 [paired evaluation](agent-platforms.md#evaluate-loom-on-your-own-tasks): the same
