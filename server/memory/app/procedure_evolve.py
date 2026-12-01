@@ -515,13 +515,13 @@ async def handle_procedure_revise(input: ProcedureReviseInput) -> ProcedureRevis
     returns `fail_prone_steps`; the ledger has every run) and proposes a new
     graph. loom validates it structurally, refuses a topology the gate has
     already reverted (unless `force`), carries over statistics for unchanged
-    nodes and edges, snapshots the prior graph, and opens a new revision.
-    Runs recorded from now on are attributed to it; the next procedure.evolve
-    with enough runs on both sides accepts or reverts it. A revision still
-    under test is superseded: the new one serves at once and is judged against
-    the last accepted revision, since a procedure nobody records runs for would
-    otherwise refuse every edit. Proposing the accepted graph again withdraws
-    the revision under test."""
+    nodes and edges, keeps the last accepted graph, and opens a new revision
+    that serves at once. Runs recorded from now on are attributed to it; the
+    next procedure.evolve with enough runs on both sides accepts it or restores
+    the accepted graph. A revision still under test is superseded: the new one
+    is judged against the same accepted revision, and the superseded one's runs
+    count for neither side. Proposing the accepted graph again withdraws the
+    revision under test."""
     from server.memory.domain.procedure_graph import (
         GraphValidationError,
         ProcedureGraph,
@@ -539,8 +539,20 @@ async def handle_procedure_revise(input: ProcedureReviseInput) -> ProcedureRevis
     out: dict[str, Any] = {}
 
     def mutate(value: dict[str, Any]) -> dict[str, Any]:
+        pend = value.get("pending_revision")
+        if not isinstance(pend, dict):
+            pend = None
+        prior = ProcedureGraph.model_validate(pend.get("graph") or {}) if pend else None
+        # The accepted graph may carry a rejected digest (a forced retry that was
+        # accepted); proposing it again is a withdrawal, never a rejected retry.
+        withdrawn = prior is not None and graph_digest(prior) == digest
         for r in value.get("rejected") or []:
-            if isinstance(r, dict) and r.get("digest") == digest and not input.force:
+            if (
+                isinstance(r, dict)
+                and r.get("digest") == digest
+                and not input.force
+                and not withdrawn
+            ):
                 raise ValidationError(
                     f"this topology was rejected at revision {r.get('revision')} "
                     f"(success {r.get('before')} -> {r.get('after')}); pass force=true to retry"
@@ -551,20 +563,15 @@ async def handle_procedure_revise(input: ProcedureReviseInput) -> ProcedureRevis
         cur_rev = int(value.get("revision", 1) or 1)
         new_graph = carry_stats(current, proposed)
         revisions = [r for r in (value.get("revisions") or []) if isinstance(r, dict)]
-        # A revision still under test is superseded, not a blocker: the new one is
-        # judged against the same accepted baseline, and runs of the superseded one
-        # count for neither side.
-        pend = value.get("pending_revision")
-        if isinstance(pend, dict):
+        if pend is not None and prior is not None:
             baseline = {k: pend.get(k) for k in ("prior_revision", "graph", "steps")}
-            prior = ProcedureGraph.model_validate(baseline["graph"] or {})
-            withdrawn = graph_digest(prior) == digest
             for r in revisions:
                 if int(r.get("revision", -1)) == cur_rev and r.get("outcome") == "pending":
                     r["outcome"] = "withdrawn" if withdrawn else "superseded"
+                    if withdrawn:
+                        r["withdrawn"] = {"reason": input.reason, "by": input.agent}
             if withdrawn:
-                # Proposing the accepted graph again withdraws the revision under test:
-                # testing a graph against itself could only reject the accepted one.
+                # Testing the accepted graph against itself could only reject it.
                 restored = carry_stats(current, prior)
                 value.pop("pending_revision")
                 value["revisions"] = revisions[-MAX_REVISIONS_KEPT:]
@@ -639,7 +646,7 @@ async def _assert_can_read_namespace(org: str, namespace: str) -> str:
     with the service-account creator fallback). Returns the caller subject."""
     from server.auth.authz import row_in_scope
     from server.auth.context import current_auth
-    from server.core.errors import AuthInsufficientError, ValidationError
+    from server.core.errors import AuthInsufficientError
     from server.operations.base import Role
 
     auth = current_auth()
