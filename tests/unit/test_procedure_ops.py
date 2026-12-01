@@ -409,6 +409,20 @@ def test_revise_with_the_accepted_graph_withdraws_the_revision_under_test(
     )
     assert (nxt.prior_revision, nxt.revision) == (1, 4)
     assert row["pending_revision"]["prior_revision"] == 1 and "baseline_revision" not in row
+    # The gate on revision 4 counts revision 1's runs, not the 40 failed runs recorded
+    # under the withdrawal's serving number 3.
+    from server.memory.api.models_procedure import ProcedureEvolveInput
+    from server.memory.app.procedure_evolve import handle_procedure_evolve
+
+    _stub_by_revision(monkeypatch, {1: (10, 9), 3: (40, 0), 4: (6, 6)})
+    verdict = asyncio.run(
+        handle_procedure_evolve(
+            ProcedureEvolveInput(
+                org="o", namespace="ns", memory_key="p:ship", gate_mode="margin", gate_min_runs=5
+            )
+        )
+    )
+    assert verdict.gate == "accept" and verdict.gate_before == {"total": 10, "ok": 9}
 
     # An accepted graph that carries a rejected digest (a forced retry the gate kept)
     # is still withdrawn to, not refused as rejected.
@@ -670,6 +684,24 @@ def test_evolve_gate_reverts_a_revision_that_hurts_and_remembers_it(
     assert row["rejected"][-1]["steps"] == ["a", "b", "verify"]
     assert row["revisions"][-1]["outcome"] == "reverted"
     assert out.revision == 3
+
+    # The next revision is judged against revision 1, whose runs are the restored graph's
+    # evidence, not against revision 3, which had none when it began serving.
+    from server.memory.api.models_procedure import ProcedureReviseInput
+    from server.memory.app.procedure_evolve import handle_procedure_revise
+
+    nxt = asyncio.run(
+        handle_procedure_revise(
+            ProcedureReviseInput(
+                org="o",
+                namespace="ns",
+                memory_key="p:ship",
+                graph=_graph_ab(extra=True),
+                force=True,
+            )
+        )
+    )
+    assert (nxt.prior_revision, nxt.revision) == (1, 4)
 
 
 def test_match_exposes_revision_and_rejected_topologies(monkeypatch: pytest.MonkeyPatch) -> None:

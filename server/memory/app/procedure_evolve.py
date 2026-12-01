@@ -152,7 +152,9 @@ def _restore_accepted(
 ) -> None:
     """Serve the accepted graph `pend` holds again under `revision`, carrying over
     the statistics the graph under test accumulated on shared ids, and close the
-    revision under test."""
+    revision under test. `baseline_revision` keeps the accepted revision as the next
+    revision's baseline while `revision` serves, since the ledger holds the accepted
+    graph's evidence under that number."""
     from server.memory.domain.procedure_graph import ProcedureGraph, carry_stats, live_steps
 
     current = ProcedureGraph.model_validate(value.get("graph") or {})
@@ -162,6 +164,7 @@ def _restore_accepted(
     value["steps"] = live_steps(restored) or list(pend.get("steps") or value.get("steps", []))
     value["template"] = False
     value["revision"] = revision
+    value["baseline_revision"] = {"serving": revision, "revision": int(pend["prior_revision"])}
     value.pop("pending_revision", None)
 
 
@@ -528,9 +531,9 @@ async def handle_procedure_revise(input: ProcedureReviseInput) -> ProcedureRevis
     that serves at once. Runs recorded from now on are attributed to it; the
     next procedure.evolve with enough runs on both sides accepts it or restores
     the accepted graph. A revision still under test is superseded: the new one
-    is judged against the same accepted revision, and the superseded one's runs
-    count for neither side. Proposing the accepted graph again withdraws the
-    revision under test."""
+    is judged against the same accepted revision, and the runs recorded while the
+    superseded one served count for neither side. Proposing the accepted graph
+    again withdraws the revision under test."""
     from server.memory.domain.procedure_graph import (
         GraphValidationError,
         ProcedureGraph,
@@ -572,31 +575,17 @@ async def handle_procedure_revise(input: ProcedureReviseInput) -> ProcedureRevis
         cur_rev = int(value.get("revision", 1) or 1)
         new_graph = carry_stats(current, proposed)
         revisions = [r for r in (value.get("revisions") or []) if isinstance(r, dict)]
+        if pend and withdrawn:
+            accepted = _withdraw(value, pend, revisions, cur_rev, input)
+            out.update(revision=cur_rev + 1, prior_revision=accepted, steps=list(value["steps"]))
+            return value
         if pend:
             baseline: dict[str, Any] = {
                 k: pend.get(k) for k in ("prior_revision", "graph", "steps")
             }
             for r in revisions:
                 if int(r.get("revision", -1)) == cur_rev and r.get("outcome") == "pending":
-                    r["outcome"] = "withdrawn" if withdrawn else "superseded"
-                    if withdrawn:
-                        r["withdrawn"] = {
-                            "reason": input.reason,
-                            "by": input.agent,
-                            "ts": _now_iso(),
-                        }
-            if withdrawn:
-                # Testing the accepted graph against itself could only reject it. The
-                # accepted graph serves under a fresh number, as after a revert, and the
-                # next revision is judged against the accepted revision's runs, not the
-                # fresh number's, which has none.
-                accepted = int(baseline["prior_revision"])
-                _restore_accepted(value, pend, revisions, cur_rev + 1)
-                value["baseline_revision"] = {"serving": cur_rev + 1, "revision": accepted}
-                out["revision"] = cur_rev + 1
-                out["prior_revision"] = accepted
-                out["steps"] = list(value["steps"])
-                return value
+                    r["outcome"] = "superseded"
         else:
             baseline = _fresh_baseline(value, current.model_dump(), cur_rev)
         value["pending_revision"] = {
@@ -644,10 +633,29 @@ async def handle_procedure_revise(input: ProcedureReviseInput) -> ProcedureRevis
     )
 
 
+def _withdraw(
+    value: dict[str, Any],
+    pend: dict[str, Any],
+    revisions: list[dict[str, Any]],
+    cur_rev: int,
+    input: ProcedureReviseInput,
+) -> int:
+    """Withdraw the revision under test: the caller proposed the accepted graph again,
+    and judging that graph against itself would prove nothing. The accepted graph
+    serves under a fresh number, as after a revert. Returns the accepted revision."""
+    for r in revisions:
+        if int(r.get("revision", -1)) == cur_rev and r.get("outcome") == "pending":
+            r["outcome"] = "withdrawn"
+            r["withdrawn"] = {"reason": input.reason, "by": input.agent, "ts": _now_iso()}
+    _restore_accepted(value, pend, revisions, cur_rev + 1)
+    return int(pend["prior_revision"])
+
+
 def _fresh_baseline(value: dict[str, Any], graph: dict[str, Any], cur_rev: int) -> dict[str, Any]:
     """The accepted side of a revision opened with none under test: the serving graph,
-    judged as `cur_rev` unless it serves after a withdrawal, whose number has no runs,
-    in which case the withdrawal names the accepted revision."""
+    judged as `cur_rev`, or, when it serves again after a revert or a withdrawal, as
+    the accepted revision `baseline_revision` names, whose runs are the graph's
+    evidence. Runs recorded under the serving number since then are not counted."""
     after_withdrawal = value.pop("baseline_revision", None)
     prior_rev = cur_rev
     if isinstance(after_withdrawal, dict) and after_withdrawal.get("serving") == cur_rev:
