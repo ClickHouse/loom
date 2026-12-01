@@ -133,6 +133,8 @@ def row_to_config(r: dict[str, Any]) -> RepoConfig:
         exclude_generated=bool(r.get("exclude_generated", False)),
         scip_producer=str(r.get("scip_producer") or ""),
         row_kind=str(r.get("row_kind") or ""),
+        # A branch added from the page copies the vectors of the namespace it came from.
+        embed_reuse_from=str(r.get("base_namespace") or ""),
     )
 
 
@@ -257,6 +259,7 @@ async def insert_entry(
     exclude_generated: bool = True,
     scip_producer: str = "",
     git_proxy_identity: str = "",
+    base_namespace: str = "",
     ch: Any | None = None,
 ) -> None:
     from datetime import UTC, datetime
@@ -280,6 +283,7 @@ async def insert_entry(
             "join_policy": join_policy,
             "github_token_enc": encrypt_token(github_token),
             "git_proxy_identity": git_proxy_identity,
+            "base_namespace": base_namespace,
             "created_by": created_by,
             "active": True,
             "created_at": now,

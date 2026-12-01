@@ -166,6 +166,7 @@ async def _register(
     exclude_generated: bool = True,
     scip_producer: str = "",
     git_proxy_identity: str = "",
+    base_namespace: str = "",
 ) -> CodeRepoAddOutput:
     from server.auth.default_namespace import auth_off_subject
     from server.code.app.index.bootstrap import set_stage
@@ -204,6 +205,7 @@ async def _register(
             exclude_generated=exclude_generated,
             scip_producer=scip_producer,
             git_proxy_identity=git_proxy_identity,
+            base_namespace=base_namespace,
         )
         await reg.refresh_db_repos(force=True)
         cfg = next(
@@ -672,6 +674,7 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
         exclude_generated=bool(getattr(src, "exclude_generated", True)),
         scip_producer=str(getattr(src, "scip_producer", "") or ""),
         git_proxy_identity=src.git_proxy_identity,
+        base_namespace=src.namespace,
     )
     await _inherit_tracker_links(input.org, input.namespace, namespace)
     return out

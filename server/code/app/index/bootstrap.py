@@ -615,6 +615,7 @@ async def index_slice(
                     commit_sha=head,
                     embedding_model=model_name,
                     embedder=embedder,
+                    embed_reuse_from=cfg.embed_reuse_from,
                     max_chunk_chars=settings.code_chunk_max_chars,
                     denylist=denylist,
                     parsed=reads.parsed.get(path),

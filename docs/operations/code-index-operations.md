@@ -1196,6 +1196,10 @@ reuse embeddings, whether they are embedded during the index or later by `--phas
 and `code_embed_recovery`. Then run `loom code init` and `loom code backfill` for the new
 namespace, as for the first index.
 
+A branch added from the Repositories page (`code.repo.add_branch`) needs none of this: its
+registry row records the namespace it was added from (`base_namespace`), which is its
+`embed_reuse_from`. A branch whose row records no base namespace embeds every chunk.
+
 ## Repairs
 
 `loom code reconcile --namespace NS` lists indexed paths whose chunks predate their last

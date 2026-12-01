@@ -335,6 +335,12 @@ is a model self-assessment rather than verified correctness. See
 [repository questions](../guides/repository-questions.md) for calibration and mixed
 source/documentation retrieval.
 
+A namespace with an `embed_reuse_from` source also reads that namespace's cached answers when
+its own cache misses. The entry is served only when the caller may read the source, both
+namespaces share one restriction and one visibility, and every cited and shown file hashes
+the same in the branch. A branch added from the Repositories page takes the namespace it was
+added from as that source (`code_repos.base_namespace`), for its vectors and for these answers.
+
 Bulk passes leave extra copies per key until a merge. `code/app/index/compaction.py`
 runs `OPTIMIZE … FINAL` on the twin tables after a bulk pass. `code_chunks` is compacted
 only by `loom code compact --table code_chunks --apply`.
