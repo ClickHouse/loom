@@ -74,8 +74,6 @@ Tenant policy, org-limit sweeps, arbitrary commands and native store operations 
 not supported. Use `loom cell each --help` for coordinator options. A server lacking
 the capability contract or requested action refuses before business work; the command
 does not fall back to an older API.
-Global blacklist removal is unavailable. A parsed removal command receives no
-advertised capability.
 
 The command runs one cell at a time. It reads the directory before the run, again for
 each target, and once after all attempts. Exit zero requires every target to have a
@@ -97,8 +95,8 @@ identities remain unchanged. Removed or replaced targets refuse continuation.
 
 `dispatching` and `UNSETTLED` indicate that a mutation may have reached a cell without
 a confirmed response. Resume stops before credential or network access. Preserve the
-state and inspect that cell's audit and business state using the separate recovery
-procedure; do not edit away uncertainty or automatically replay the command. Action
+state, then check that cell's audit log and the state the command changes before any
+new run; do not edit away uncertainty or automatically replay the command. Action
 correlation is not idempotency, and an HTTP error alone does not prove no action ran.
 
 Keep outcome files private. They contain public target identities, command arguments,
