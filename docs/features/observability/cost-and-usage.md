@@ -124,20 +124,19 @@ older builds cannot enforce user caps or protect stored private warnings. Save t
 policies and reapply them after upgrading the whole fleet again.
 
 The guard (`namespace_over_cap` / `namespaces_over_cap` in
-`server/observability/budget.py`) gates selected model work. Over the cap, guarded
-callers skip their paid step. Examples include:
+`server/observability/budget.py`) gates selected model work. Over the cap, these guarded
+callers skip their paid step:
 
-| Where        | Gated                                                                                                                      |
-| ------------ | -------------------------------------------------------------------------------------------------------------------------- |
-| workers      | entity extractor, code summarizer, code ingest                                                                             |
-| request path | `memory.ask` and `code.ask` synthesis (retrieval still answers), `knowledge.synthesize`, the `expand` leg of `code.search` |
+| Where        | Gated                                                                                                                                     |
+| ------------ | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| workers      | entity extractor, code summarizer, code ingest, conflict resolver, knowledge gaps, query history, document source sync, definition drafts |
+| request path | `memory.ask` and `code.ask` synthesis (retrieval still answers), `knowledge.synthesize`, the `expand` leg of `code.search`                |
 
 Embeddings in direct `memory.set` and search requests, and inline and queued transcript
 extraction, do not check these caps.
 The guard defaults to **fail-open**: a failed spend read counts as under the cap.
-Background spenders that pass `fail_open=False`, such as conflict judgments, knowledge
-gap embeddings, query history, document source sync and definition drafts, instead
-fail closed: a failed spend read skips that model work.
+The conflict resolver, knowledge gaps, query history, document source sync and
+definition drafts pass `fail_open=False` and instead fail closed: a failed spend read skips that model work.
 
 `cost.budget_status` reports the same computation:
 

@@ -80,7 +80,7 @@
           "exclusiveMinimum": 0,
           "maximum": 1,
           "type": "number",
-          "description": "The share of a namespace's daily model cost cap the assistant may spend, so questions cannot spend what the guarded workers and the conflict resolver need."
+          "description": "The share of a namespace's daily model cost cap the assistant may spend, so questions cannot spend what the other guarded callers need."
         },
         "assistant_concurrent_answers": {
           "default": 2,
@@ -2605,7 +2605,7 @@
         "default_daily_cost_cap_usd": {
           "default": 1.0,
           "type": "number",
-          "description": "Daily LLM spend cap per namespace, USD: guarded workers and request-path model steps (synthesis, query expansion) skip for a namespace whose rolling 24 h cost reached it; transcript extraction does not check it. Overridden per namespace by loom.namespaces.daily_cost_cap_usd; 0.0 disables on both tiers."
+          "description": "Daily LLM spend cap per namespace, USD: the workers and request steps that check it (cost-and-usage, Daily spend caps) skip their model work for a namespace whose rolling 24 h cost reached it; transcript extraction does not check it. Overridden per namespace by loom.namespaces.daily_cost_cap_usd; 0.0 disables on both tiers."
         },
         "default_daily_user_cost_cap_usd": {
           "default": 0.0,

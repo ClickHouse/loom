@@ -989,8 +989,7 @@ settings:
   # assistant_answer_ttl_s: 600
 
   # The share of a namespace's daily model cost cap the assistant may spend, so
-  # questions cannot spend what the guarded workers and the conflict resolver need.
-  # [restart]
+  # questions cannot spend what the other guarded callers need. [restart]
   # assistant_budget_share: 0.5
 
   # Answers one web process runs at once per namespace (a replica runs its web workers'
@@ -5218,10 +5217,11 @@ settings:
   # How long a namespace's registry class is kept in the process cache. [restart]
   # traffic_class_registry_ttl_seconds: 300
 
-  # Daily LLM spend cap per namespace, USD: guarded workers and request-path model steps
-  # (synthesis, query expansion) skip for a namespace whose rolling 24 h cost reached
-  # it; transcript extraction does not check it. Overridden per namespace by
-  # loom.namespaces.daily_cost_cap_usd; 0.0 disables on both tiers. [restart]
+  # Daily LLM spend cap per namespace, USD: the workers and request steps that check it
+  # (cost-and-usage, Daily spend caps) skip their model work for a namespace whose
+  # rolling 24 h cost reached it; transcript extraction does not check it. Overridden
+  # per namespace by loom.namespaces.daily_cost_cap_usd; 0.0 disables on both tiers.
+  # [restart]
   # default_daily_cost_cap_usd: 1.0
 
   # Separate rolling-24h cap per named user_id within a namespace, USD; 0 disables it. A

@@ -409,9 +409,8 @@ inference-profile ARN does not identify its backing model and receives no inferr
 restriction.
 
 The OpenAI-compatible and Anthropic clients build the rest of their requests (the lowest
-reasoning effort and an output cap). The Vertex AI client sends an output cap and
-applies the same hidden-reasoning reserve, but sends no reasoning effort. Provider
-responses teach other traits once per model per process:
+reasoning effort and an output cap), and their providers' responses teach them other
+traits once per model per process:
 
 - a 400 naming a field the model does not take (`temperature`, `reasoning_effort` or
   `reasoning`, an `output_config`, a cap field under its other name) drops that field:
@@ -426,6 +425,9 @@ responses teach other traits once per model per process:
   reports become the model's reserve (twice the most seen, at most
   `LOOM_LLM_HIDDEN_REASONING_RESERVE_MAX`), added to every caller's cap. A reply that hit
   the cap with no visible text is re-sent once with the ceiling as its reserve.
+
+The Vertex AI client sends an output cap with the same hidden-reasoning reserve, sends
+no reasoning effort and learns no other traits from its responses.
 
 The native Bedrock client sends the caller's cap as `maxTokens` and learns only a
 rejected `temperature` field. It does not add the reasoning reserves or negotiate
