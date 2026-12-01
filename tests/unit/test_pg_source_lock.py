@@ -15,8 +15,9 @@ class _Conn:
         self.busy = busy
         self.statements: list[tuple[str, tuple[Any, ...]]] = []
 
-    async def execute(self, sql: str, *args: Any) -> str:
+    async def execute(self, sql: str, *args: Any, **options: Any) -> str:
         self.statements.append((sql, args))
+        self.timeout = options.get("timeout")
         if self.busy and "pg_advisory_lock(" in sql:
             raise asyncpg.LockNotAvailableError("lock timeout")
         return "SELECT 1"
@@ -42,6 +43,8 @@ async def test_a_busy_source_lock_is_overloaded_not_a_statement_timeout(monkeypa
     # The statement timeout outlasts the lock wait, so lock_timeout decides.
     assert timeout_args == ("2500ms", "3500ms")
     assert "pg_advisory_lock(" in lock and lock_args == ("org", "docs")
+    # The client timeout outlasts the lock wait too.
+    assert conn.timeout == 3.5
 
 
 @pytest.mark.asyncio
@@ -51,3 +54,36 @@ async def test_the_source_lock_is_held_for_the_block(monkeypatch):
     async with pg_source_lock.exclusive("org", "docs", wait_s=0):
         assert len(conn.statements) == 2
     assert conn.statements[0][1] == ("1ms", "1001ms")
+
+
+@pytest.mark.asyncio
+async def test_a_source_write_holds_the_lock_within_its_lease_wait(monkeypatch):
+    import asyncio
+
+    from server.knowledge.app import sources
+
+    held: list[float] = []
+    inside = False
+
+    @asynccontextmanager
+    async def lease(name, *, ttl_s, wait_s, ch):
+        await asyncio.sleep(0.2)  # the lease wait spends part of wait_s
+        yield True
+
+    @asynccontextmanager
+    async def exclusive(org, namespace, *, wait_s):
+        nonlocal inside
+        held.append(wait_s)
+        inside = True
+        try:
+            yield
+        finally:
+            inside = False
+
+    monkeypatch.setattr(sources.pg, "enabled", lambda: True)
+    monkeypatch.setattr(sources.leases, "holding", lease)
+    monkeypatch.setattr(sources.pg_source_lock, "exclusive", exclusive)
+    async with sources.sources_lease("org", "docs", wait_s=5.0):
+        assert inside
+    # The lock gets only what the lease wait left of the 5 s.
+    assert len(held) == 1 and 0 < held[0] <= 4.8 and not inside

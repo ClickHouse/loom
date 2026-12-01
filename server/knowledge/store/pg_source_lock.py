@@ -20,8 +20,9 @@ from server.core.errors import OverloadedError
 @asynccontextmanager
 async def exclusive(org: str, namespace: str, *, wait_s: float) -> AsyncIterator[None]:
     """Hold the lock on one pooled connection for the block. Releasing the connection
-    ends it: the pool's reset unlocks every advisory lock and resets `lock_timeout`, so
-    a cancelled block leaves nothing held."""
+    ends it: the pool's reset unlocks every advisory lock and resets `lock_timeout` and
+    `statement_timeout`, so a cancelled block leaves nothing held. Getting a pooled
+    connection can wait up to the pool's own timeout on top of `wait_s`."""
     wait_ms = max(1, int(wait_s * 1000))
     async with pg.connection() as conn:
         # The pool's statement timeout must not end the wait before lock_timeout does.
@@ -32,7 +33,13 @@ async def exclusive(org: str, namespace: str, *, wait_s: float) -> AsyncIterator
             f"{wait_ms + 1000}ms",
         )
         try:
-            await conn.execute(f"SELECT pg_advisory_lock({pg.SOURCES_LOCK_KEY})", org, namespace)
+            # The client timeout must outlast lock_timeout as well.
+            await conn.execute(
+                f"SELECT pg_advisory_lock({pg.SOURCES_LOCK_KEY})",
+                org,
+                namespace,
+                timeout=wait_ms / 1000 + 1,
+            )
         except asyncpg.LockNotAvailableError:
             raise OverloadedError(
                 f"another change to the document sources of {namespace!r} is running; retry"

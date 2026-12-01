@@ -200,6 +200,7 @@ async def _current() -> None:
 
 
 async def _assert_writer_waits_for_running_frames_only(pg_conn: Connection, case: _Case) -> None:
+    from server.core import pg
     from server.knowledge.app.mcp_worker_pg_directory import fence_live_delivery
     from server.knowledge.store import pg_source_lock
 
@@ -218,8 +219,6 @@ async def _assert_writer_waits_for_running_frames_only(pg_conn: Connection, case
     async def write() -> None:
         async with pg_source_lock.exclusive(case.scope.org, case.scope.namespace, wait_s=5):
             order.append("write")
-
-    from server.core import pg
 
     async def waiting(count: int) -> bool:
         # Waiters on this namespace's source lock alone (a bigint advisory key).

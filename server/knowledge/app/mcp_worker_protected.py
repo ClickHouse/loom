@@ -103,11 +103,11 @@ async def protected_live_read(
             return ReaderStanding(org, subject, target.namespace)
 
         # The source row the latest authority check saw, which the fence compares.
-        checked_source: list[KnowledgeSource | None] = []
+        checked_source: list[KnowledgeSource] = []
 
         async def source(org: str, namespace: str, name: str) -> KnowledgeSource | None:
             row = await directory.source(org, namespace, name)
-            checked_source[:] = [row]
+            checked_source[:] = [] if row is None else [row]
             return row
 
         current = CurrentRead(
@@ -135,7 +135,7 @@ async def protected_live_read(
                     row = await directory.source(
                         request.org, request.namespace, request.source_name
                     )
-                if row is None or checked_source != [row]:
+                if checked_source != [row]:
                     raise WorkerReadRefused("denied")
 
             async def fence(deliver: Deliver) -> None:

@@ -616,7 +616,7 @@ async def sources_lease(
             yield
             return
         # Live source frames hold this lock shared while they hand off a source's bytes.
-        # One wait_s covers both waits.
+        # The lease wait and the lock wait share one wait_s (see pg_source_lock).
         remaining = max(0.0, end - time.monotonic())
         async with pg_source_lock.exclusive(org, namespace, wait_s=remaining):
             yield
