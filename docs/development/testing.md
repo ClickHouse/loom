@@ -434,8 +434,9 @@ npm --prefix sdk/typescript test -- src/transport.property.test.ts
 ```
 
 The default seed is fixed for reproducible CI. Set `LOOM_FUZZ_SEED` to explore another seed.
-On a failure, copy the reported seed and shrink path into `LOOM_FUZZ_SEED` and `LOOM_FUZZ_PATH`,
-then select that property with Vitest's `-t` option to replay its counterexample.
+On a failure, copy the reported seed and shrink path into `LOOM_FUZZ_SEED` and
+`LOOM_FUZZ_PATH`, then select that property with Vitest's `-t` option to replay its
+counterexample.
 
 ## Related
 
