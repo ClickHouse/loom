@@ -24,6 +24,9 @@ commands and `loom mint-token` refuse to run there and `/v1/health` and
 A PEM RSA `LOOM_JWT_SECRET` seals, and signs and verifies RS256 as kid
 `default` unless `default` is retired. A gateway key of kid `default`
 (`jwt_public_keys_json`) verifies beside it.
+
+With a `deadline`, `_read`, `record_root` and `_retire` read through
+`_bounded_rows` instead of the client; a fix to either path goes to both.
 """
 
 from __future__ import annotations

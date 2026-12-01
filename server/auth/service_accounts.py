@@ -137,32 +137,44 @@ async def inheriting_creator(org: str, sa_subject: str, *, ch: Any | None = None
     return sa.subject
 
 
+# Every column of loom.service_accounts.
+_SA_COLUMNS = (
+    "org",
+    "name",
+    "sa_subject",
+    "namespaces",
+    "roles",
+    "ttl_days",
+    "created_by",
+    "created_at",
+    "expires_at",
+    "revoked_at",
+    "revoked_by",
+    "version",
+    "kind",
+    "client",
+    "inherit_creator_grants",
+    "ns_roles",
+    "lineage",
+    "saves_to",
+)
+
+
 def revoked_row(row: dict[str, Any], *, revoked_at: datetime, revoked_by: str) -> dict[str, Any]:
     """A new version of the `loom.service_accounts` row `row`, revoked. Every
     column is carried forward: one left out reads as its default under FINAL.
     Its version outranks the row's, whichever host's clock wrote that one."""
-    return {
-        "org": row["org"],
-        "name": row["name"],
-        "sa_subject": row["sa_subject"],
-        "namespaces": row["namespaces"],
-        "roles": row["roles"],
-        "ttl_days": row["ttl_days"],
-        "created_by": row["created_by"],
-        "created_at": row["created_at"],
-        "expires_at": row["expires_at"],
-        "revoked_at": revoked_at,
-        "revoked_by": revoked_by,
-        # The host's clock: the row was read under the name's claim, so passing
-        # its version is enough to replace it.
-        "version": max(time.time_ns(), int(row["version"]) + 1),
-        "kind": row["kind"],
-        "client": row["client"],
-        "inherit_creator_grants": row["inherit_creator_grants"],
-        "ns_roles": row["ns_roles"],
-        "lineage": row["lineage"],
-        "saves_to": row["saves_to"],
+    copy = {
+        column: row[column]
+        for column in _SA_COLUMNS
+        if column not in {"revoked_at", "revoked_by", "version"}
     }
+    copy["revoked_at"] = revoked_at
+    copy["revoked_by"] = revoked_by
+    # The host's clock: the row was read under the name's claim, so passing
+    # its version is enough to replace it.
+    copy["version"] = max(time.time_ns(), int(row["version"]) + 1)
+    return copy
 
 
 async def hand_down_lineage(org: str, name: str) -> None:
@@ -270,7 +282,8 @@ async def revoke_created_by(
     their tokens, whose token the revocations kill, so its name comes free;
     one made after a cutoff stays live. A retry finds only what an earlier
     try left. Returns the `sa:` subjects of every unexpired token found dead,
-    those an earlier try marked included."""
+    those an earlier try marked included. With `work` (`revoke_created_by_bounded`)
+    each read and write is bounded; a fix to either path goes to both."""
     from server.auth import revocation
     from server.auth.delegation import MAX_CHAIN_DEPTH
     from server.core.ch import get_client, own_write_reads
@@ -445,28 +458,6 @@ async def _revoke_named(
             await work.insert(revoked_copy)
             work.confirmed_dead.add(str(row["sa_subject"]))
     return str(row["sa_subject"])
-
-
-_SA_COLUMNS = (
-    "org",
-    "name",
-    "sa_subject",
-    "namespaces",
-    "roles",
-    "ttl_days",
-    "created_by",
-    "created_at",
-    "expires_at",
-    "revoked_at",
-    "revoked_by",
-    "version",
-    "kind",
-    "client",
-    "inherit_creator_grants",
-    "ns_roles",
-    "lineage",
-    "saves_to",
-)
 
 
 @dataclass

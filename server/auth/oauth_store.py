@@ -228,7 +228,8 @@ async def session_families(
 ) -> dict[str, int]:
     """The sign-in sessions of `subject`, in any org, that hold a refresh token
     not yet expired, ended ones included: each family, and when its newest
-    refresh token was written (unix seconds), which a refresh is judged by."""
+    refresh token was written (unix seconds), which a refresh is judged by.
+    With `deadline` it takes a bounded read; a fix to either branch goes to both."""
     from server.core.ch import get_client
 
     if deadline is not None:

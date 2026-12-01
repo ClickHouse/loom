@@ -93,6 +93,17 @@ again with fresh credentials. The original command and router binding cannot cha
 New cells require complete key coverage and are appended only while existing target
 identities remain unchanged. Removed or replaced targets refuse continuation.
 
+A target's identity includes its origin, state, control generation and credential
+fingerprints, so any change to a saved target refuses resume. A routine cell control
+command such as `loom cell update`, or a credential rotation, is such a change. A new
+`--state` run repeats the command on every cell, completed ones included: a second
+signing-key rotation, or a second global blacklist pattern with the same text. To
+finish the remaining cells instead, read the outcome file: each cell's entry under
+`outcomes` has `status` `completed` or not. Run the same change on each cell that has
+not completed through that cell's own administration: the `loom settings`,
+`loom signing-key` and `loom revoke-token` commands, or `/v1/admin/budget.set`,
+`/v1/admin/ratelimit.set` and `blacklist.add` with that cell's platform-admin token.
+
 `dispatching` and `UNSETTLED` indicate that a mutation may have reached a cell without
 a confirmed response. Resume stops before credential or network access. Preserve the
 state, then check that cell's audit log and the state the command changes before any

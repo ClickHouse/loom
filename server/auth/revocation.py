@@ -439,6 +439,7 @@ async def _bounded_insert(row: dict[str, Any], *, ch: Any, deadline: float) -> N
 
 
 async def stored_bounded(key: str, *, deadline: float, ch: Any) -> dict[str, Any] | None:
+    """`stored` under a deadline and byte caps; a fix to either goes to both."""
     from server.core.ch_bounded import BoundedReadError, read_rows
 
     rows = await read_rows(
@@ -495,6 +496,7 @@ async def cutoffs_bounded(
     ch: Any,
     permanent: bool = False,
 ) -> dict[str, int | None]:
+    """`cutoffs` under a deadline and byte caps; a fix to either goes to both."""
     from server.core.ch_bounded import BoundedReadError, read_rows
 
     if len(subjects) > 100 or any(len(subject.encode()) > 512 for subject in subjects):
@@ -588,7 +590,8 @@ def never_lapses(row: dict[str, Any]) -> bool:
 
 async def stored(key: str) -> dict[str, Any] | None:
     """The unexpired revocation row of `key` (a subject's own, or one prefixed
-    `CUTOFF_PREFIX` or `SCIM_PREFIX`), read as of every write that landed."""
+    `CUTOFF_PREFIX` or `SCIM_PREFIX`), read as of every write that landed.
+    `stored_bounded` is its bounded twin; a fix to either goes to both."""
     from server.core.ch import get_client, own_write_reads
 
     with own_write_reads():
@@ -704,7 +707,8 @@ async def subjects_revoked(subjects: list[str], *, issued_at: int) -> bool:
 async def cutoffs(subjects: list[str], *, permanent: bool = False) -> dict[str, int | None]:
     """Each of `subjects` that is revoked, read from ClickHouse as `refresh`
     reads it: None when outright, else the cutoff (unix seconds) a token must
-    be issued at or after to live. `permanent` excludes temporary suspensions."""
+    be issued at or after to live. `permanent` excludes temporary suspensions.
+    `cutoffs_bounded` is its bounded twin; a fix to either goes to both."""
     if not subjects:
         return {}
     return _cutoff_rows(await _read_revocations(_keys_of(subjects)), permanent=permanent)

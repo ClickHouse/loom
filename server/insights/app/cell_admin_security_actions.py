@@ -179,7 +179,7 @@ async def subject_revoke(
             )
             if not result.outright or result.cutoff is not None:
                 raise BoundedReadError("The outright subject revocation was not confirmed")
-        except Exception as error:  # Confirmed partial facts must never become success.
+        except Exception as error:  # a recorded revocation must not answer as success
             if not progress["recorded"]:
                 raise
             raise HTTPException(
