@@ -32,7 +32,7 @@ from server.core.errors import (
 from server.core.errors import ValidationError as LoomValidationError
 from server.core.naming import named, present
 from server.identity.app.caller_home import home_namespace
-from server.observability import capture_consent, genai
+from server.observability import capture_consent, genai, invocation
 from server.observability.consumer import ASSISTANT_CONSUMER
 from server.observability.ledger import required_call_exit, run_id_of
 from server.operations.base import Operation
@@ -559,6 +559,7 @@ async def _resolve_tool(
                 "structuredContent": body,
             },
         )
+    invocation.name_call(op.name)
     return op
 
 

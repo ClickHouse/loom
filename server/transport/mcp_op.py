@@ -31,6 +31,7 @@ import re
 from collections.abc import Set
 from typing import Any
 
+from server.observability import invocation
 from server.operations.base import Operation
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
 from server.operations.toolsets import hidden_from_mcp, resolve_toolset
@@ -344,28 +345,6 @@ def _result(req_id: Any, body: dict[str, Any], *, error: bool = False) -> dict[s
     )
 
 
-def _visible_ops() -> dict[str, Operation]:
-    # hidden ops are left out, so a hidden name resolves to nothing
-    return {op.name: op for op in ALL_OPERATIONS if not is_hidden(op.name)}
-
-
-def _resolve(name: str, by_name: dict[str, Operation]) -> Operation | None:
-    return by_name.get(name) or by_name.get(name.replace("_", ".", 1))
-
-
-def target_label(arguments: Any) -> str:
-    """The span label of a `loom_op` call: the visible op its target names
-    (dispatched or refused), `loom_op.help` for the catalog, else `loom_op`."""
-    arguments = arguments or {}
-    if not isinstance(arguments, dict):
-        return LOOM_OP_TOOL_NAME
-    name = str(arguments.get("op") or "").strip()
-    if name.lower() in _HELP:
-        return "loom_op.help"
-    op = _resolve(name, _visible_ops())
-    return op.name if op else LOOM_OP_TOOL_NAME
-
-
 def route(
     req: Any, *, toolset: str | None, auth: Any, schema_profile: str | None = None
 ) -> tuple[Any, dict[str, Any] | None]:
@@ -387,9 +366,13 @@ def route(
         return req, None  # `_call_tool` refuses `loom_op` on the assistant toolset
     name = str(args.get("op") or "").strip()
     if name.lower() in _HELP:
+        invocation.name_call("loom_op.help")
         return req, _result(req.get("id"), catalog(str(args.get("query") or ""), toolset=toolset))
-    by_name = _visible_ops()
-    op = _resolve(name, by_name)
+    # a hidden op is not here, so its name gets hidden_refusal
+    by_name = {op.name: op for op in ALL_OPERATIONS if not is_hidden(op.name)}
+    op = by_name.get(name) or by_name.get(name.replace("_", ".", 1))
+    if op is not None:
+        invocation.name_call(op.name)
     writes = routes_writes(toolset)
     if op is None and (hidden := hidden_refusal(name, toolset, schema_profile)) is not None:
         emit_token_refusal(name, auth, error_code="OP_NOT_ON_MCP")

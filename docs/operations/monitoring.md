@@ -471,8 +471,8 @@ missing observation does not prove zero calls. `LOOM_OTEL_EXCLUDED_URLS` drops
 request spans but not call spans. Builds that do not set `loom.call.root` are
 not counted, so panels on it undercount while such a build still serves during
 a rolling upgrade. A call's `loom.operation` is its op, or one of these
-labels: `tools/call` for an unknown or hidden tool, `loom_op` for an invalid
-or hidden `loom_op` target, `loom_op.help` for the catalog, and
+labels: `tools/call` for a tool the connection does not serve, `loom_op` for
+an invalid or hidden `loom_op` target, `loom_op.help` for the catalog, and
 `loom_activate`.
 
 A call span covers the call's gates, its handler and the rows written after

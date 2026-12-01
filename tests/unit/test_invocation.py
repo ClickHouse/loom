@@ -198,10 +198,8 @@ def test_optional_ids_are_independent_and_reject_content():
 
 def test_broken_optional_tracer_does_not_prevent_the_call(monkeypatch):
     class BrokenTracer:
-        @contextmanager
-        def start_as_current_span(self, *args, **kwargs):
+        def start_span(self, *args, **kwargs):
             raise RuntimeError("tracing unavailable")
-            yield  # The SDK starts a span when entering its context manager.
 
     monkeypatch.setattr(trace, "get_tracer", lambda *args: BrokenTracer())
     reached = []
@@ -213,13 +211,25 @@ def test_broken_optional_tracer_does_not_prevent_the_call(monkeypatch):
 
 @pytest.mark.parametrize("handler_fails", [False, True])
 def test_broken_tracer_exit_preserves_the_handler_outcome(monkeypatch, handler_fails):
+    class BrokenSpan:
+        def is_recording(self):
+            return True
+
+        def get_span_context(self):
+            return trace.INVALID_SPAN_CONTEXT
+
+        def set_attribute(self, *args):
+            pass
+
+        def set_status(self, *args):
+            pass
+
+        def end(self):
+            raise RuntimeError("tracing unavailable")
+
     class BrokenTracer:
-        @contextmanager
-        def start_as_current_span(self, *args, **kwargs):
-            try:
-                yield None
-            finally:
-                raise RuntimeError("tracing unavailable")
+        def start_span(self, *args, **kwargs):
+            return BrokenSpan()
 
     monkeypatch.setattr(trace, "get_tracer", lambda *args: BrokenTracer())
     error = ValueError("handler failed")
@@ -529,7 +539,7 @@ def test_public_mcp_refuses_unsupported_protocol_before_routing_catalog(spans, m
     assert response.json()["error"]["code"] == UNSUPPORTED_PROTOCOL_VERSION
     roots = [span for span in spans.get_finished_spans() if span.attributes.get("loom.call.root")]
     assert len(roots) == 1
-    assert roots[0].attributes["loom.operation"] == "loom_op.help"
+    assert roots[0].attributes["loom.operation"] == "loom_op"
     assert roots[0].attributes["loom.call.outcome"] == "refusal"
 
 
@@ -1242,26 +1252,43 @@ def test_an_excluded_url_still_records_the_call_span(monkeypatch, client, captur
     assert [s.name for s in finished if s.attributes.get("loom.call.root")] == ["loom.http"]
 
 
-def test_a_hidden_loom_op_target_is_labelled_loom_op(monkeypatch, spans, mcp_client):
-    from server.transport import mcp_op
+def _hidden_op():
+    from server.operations.registry import ALL_OPERATIONS
+    from server.transport.mcp_op import is_hidden
 
-    monkeypatch.setattr(mcp_op, "is_hidden", lambda name: name == "memory.get")
-    params = {"name": "loom_op", "arguments": {"op": "memory.get"}}
+    return next(op for op in ALL_OPERATIONS if is_hidden(op.name))
+
+
+def _refused_root(spans, response):
+    assert response.json()["result"]["structuredContent"]["code"] == "OP_NOT_ON_MCP"
+    root = next(s for s in spans.get_finished_spans() if s.attributes.get("loom.call.root"))
+    assert root.attributes["loom.call.outcome"] == "refusal"
+    return root
+
+
+def test_a_hidden_loom_op_target_is_labelled_loom_op(spans, mcp_client):
+    params = {"name": "loom_op", "arguments": {"op": _hidden_op().name}}
     call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}
-    mcp_client.post("/mcp", json=call)
-    root = next(s for s in spans.get_finished_spans() if s.attributes.get("loom.call.root"))
+    root = _refused_root(spans, mcp_client.post("/mcp", json=call))
     assert root.attributes["loom.operation"] == "loom_op"
-    assert root.attributes["loom.call.outcome"] == "refusal"
 
 
-def test_a_hidden_tool_called_directly_is_labelled_tools_call(monkeypatch, spans, mcp_client):
-    from server.transport import mcp_op
-
-    monkeypatch.setattr(mcp_op, "is_hidden", lambda name: name == "memory.get")
-    monkeypatch.setattr("server.transport.mcp.is_hidden", mcp_op.is_hidden)
-    tool = mcp_op.OPERATIONS_BY_NAME["memory.get"].mcp_tool_name
-    call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool}}
-    mcp_client.post("/mcp", json=call)
-    root = next(s for s in spans.get_finished_spans() if s.attributes.get("loom.call.root"))
+def test_a_hidden_tool_called_directly_is_labelled_tools_call(spans, mcp_client):
+    params = {"name": _hidden_op().mcp_tool_name}
+    call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}
+    root = _refused_root(spans, mcp_client.post("/mcp", json=call))
     assert root.attributes["loom.operation"] == "tools/call"
-    assert root.attributes["loom.call.outcome"] == "refusal"
+
+
+def test_an_assistant_tool_is_named_after_its_op_even_when_refused(spans, mcp_client):
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.operations.toolsets import MCP_ASSISTANT_OPS
+    from server.transport.mcp_op import is_hidden
+
+    # Hidden from every other listing, the assistant toolset calls it directly.
+    op = OPERATIONS_BY_NAME[next(n for n in sorted(MCP_ASSISTANT_OPS) if is_hidden(n))]
+    call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": op.mcp_tool_name}}
+    mcp_client.post("/mcp?toolset=assistant", json=call)
+    root = next(s for s in spans.get_finished_spans() if s.attributes.get("loom.call.root"))
+    assert root.attributes["loom.call.outcome"] != "success"
+    assert root.attributes["loom.operation"] == op.name

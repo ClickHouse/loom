@@ -25,6 +25,9 @@ _current: contextvars.ContextVar[dict[str, str] | None] = contextvars.ContextVar
 _enclosing: contextvars.ContextVar[Any] = contextvars.ContextVar(
     "loom_invocation_enclosing", default=None
 )
+_active: contextvars.ContextVar[Any] = contextvars.ContextVar(
+    "loom_invocation_active", default=None
+)
 _ATTRIBUTES = {
     "origin": "loom.call.origin",
     "transport": "loom.call.transport",
@@ -53,7 +56,7 @@ def _identifier(value: Any) -> str:
 
 def parse(value: Any) -> dict[str, str]:
     """The caller metadata a request may declare, dropping anything malformed."""
-    source = value if isinstance(value, Mapping) else {}
+    source = value if isinstance(value, dict) else {}
     parsed = {key: _identifier(source.get(key)) for key in _DECLARED}
     caller = source.get("caller_type")
     if isinstance(caller, str) and caller in _CALLERS:
@@ -135,7 +138,8 @@ def stamp_token_identity(auth: Any, operation: str, request_id: str = "") -> Non
 
 
 def classify(code: Any, status: Any, category: Any = None) -> str:
-    """The outcome of a failed call, the same on every transport."""
+    """The outcome of a failed call, the same on every transport. A failure
+    that names no code, category or status counts as an error."""
     status = status if isinstance(status, int) and status else 500
     if code in TIMEOUT_CODES or status in (408, 504):
         return "timeout"
@@ -188,7 +192,7 @@ def _error_outcome(error: BaseException) -> str:
     detail = (
         error.to_detail() if isinstance(error, LoomServerError) else getattr(error, "detail", None)
     )
-    detail = detail if isinstance(detail, Mapping) else {}
+    detail = detail if isinstance(detail, dict) else {}
     return classify(detail.get("code"), getattr(error, "status_code", None), detail.get("category"))
 
 
@@ -205,27 +209,38 @@ def _call_span(
         if codes_only():
             yield None
             return
-        manager, span, outer = _start(name, carrier, attributes or {})
+        span, outer = _start(name, carrier, attributes or {})
+        enclosing, active = _enclosing.set(outer), _active.set(span)
         try:
-            if span is not None:
-                stamp(span)
-                span.set_attribute("loom.operation", operation)
-                span.set_attribute("langfuse.trace.name", operation)
-        except Exception:  # noqa: BLE001 — caller metadata must not fail a call
-            pass
-        token = _enclosing.set(outer)
-        try:
-            yield span
-        except BaseException as error:
-            # A client that hung up has no outcome to count.
-            if not isinstance(error, asyncio.CancelledError):
-                record_outcome(span, _error_outcome(error))
-            _end(manager, error)
-            raise
-        else:
-            _end(manager, None)
+            with _as_current(span):
+                try:
+                    if span is not None:
+                        stamp(span)
+                except Exception:  # noqa: BLE001 — caller metadata must not fail a call
+                    pass
+                name_call(operation)
+                try:
+                    yield span
+                except BaseException as error:
+                    # A client that hung up has no outcome to count.
+                    if not isinstance(error, asyncio.CancelledError):
+                        record_outcome(span, _error_outcome(error))
+                    raise
         finally:
-            _enclosing.reset(token)
+            _active.reset(active)
+            _enclosing.reset(enclosing)
+
+
+def name_call(operation: str) -> None:
+    """Name the current call's span after the operation it resolved to."""
+    span = _active.get()
+    if span is None:
+        return
+    try:
+        span.set_attribute("loom.operation", operation)
+        span.set_attribute("langfuse.trace.name", operation)
+    except Exception:  # noqa: BLE001 — span metadata must not fail a call
+        pass
 
 
 def _trace_context(*sources: Mapping[str, Any]) -> dict[str, str]:
@@ -241,15 +256,10 @@ def _trace_context(*sources: Mapping[str, Any]) -> dict[str, str]:
     return {}
 
 
-def _start(
-    name: str, carrier: Mapping[str, str], attributes: Mapping[str, str]
-) -> tuple[Any, Any, Any]:
-    """Enter a new root span linked to the caller's span and the span the call
-    runs under.
-
-    Returns the span's context manager, the span and the span it runs under;
-    all None when tracing is unavailable.
-    """
+def _start(name: str, carrier: Mapping[str, str], attributes: Mapping[str, str]) -> tuple[Any, Any]:
+    """Start a new root span linked to the caller's span and the span the call
+    runs under. Returns the span and the span it runs under; both None when
+    tracing is unavailable."""
     try:
         from opentelemetry import context, trace
         from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
@@ -262,31 +272,40 @@ def _start(
             span_attributes["langfuse.trace.metadata.loom_parent_trace_id"] = (
                 f"{upstream.trace_id:032x}"
             )
-        enclosing = outer if outer.is_recording() else None
-        manager = trace.get_tracer("loom.handlers").start_as_current_span(
+        span = trace.get_tracer("loom.handlers").start_span(
             name,
             context=context.Context(),
             links=[trace.Link(c) for c in (upstream, outer.get_span_context()) if c.is_valid],
-            record_exception=False,
-            set_status_on_exception=False,
             attributes=span_attributes,
         )
-        span = manager.__enter__()
     except Exception:  # noqa: BLE001 — optional tracing must not fail a call
-        return None, None, None
-    if enclosing is not None:
-        # Langfuse drops the span the call runs under: the call's trace replaces it.
-        enclosing.set_attribute("loom.call.enclosing", True)
-    return manager, span, enclosing
+        return None, None
+    if not outer.is_recording():
+        return span, None
+    # Langfuse drops the span the call runs under: the call's trace replaces it.
+    outer.set_attribute("loom.call.enclosing", True)
+    return span, outer
 
 
-def _end(manager: Any, error: BaseException | None) -> None:
-    if manager is None:
+@contextlib.contextmanager
+def _as_current(span: Any) -> Iterator[None]:
+    """Make `span` the current span for the block, then end it; a tracing
+    failure never reaches the call."""
+    if span is None:
+        yield
         return
     try:
-        if error is None:
-            manager.__exit__(None, None, None)
-        else:
-            manager.__exit__(type(error), error, error.__traceback__)
-    except Exception:  # noqa: BLE001 — closing telemetry must not fail a call
-        pass
+        from opentelemetry import context, trace
+
+        token = context.attach(trace.set_span_in_context(span))
+    except Exception:  # noqa: BLE001 — optional tracing must not fail a call
+        token = None
+    try:
+        yield
+    finally:
+        try:
+            if token is not None:
+                context.detach(token)
+            span.end()
+        except Exception:  # noqa: BLE001 — closing telemetry must not fail a call
+            pass

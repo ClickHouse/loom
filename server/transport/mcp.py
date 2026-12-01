@@ -88,7 +88,7 @@ from server.transport.mcp_identity import (
     _resolve_client_name,
     new_session_id,
 )
-from server.transport.mcp_op import LOOM_OP_TOOL_NAME, TOOLS_BY_NAME, is_hidden, target_label
+from server.transport.mcp_op import LOOM_OP_TOOL_NAME
 from server.transport.mcp_op import route as route_loom_op
 from server.transport.mcp_primer import (
     _emit_initialize_event,
@@ -140,15 +140,10 @@ def _listing_params(request: Any) -> dict[str, str | None]:
     }
 
 
-def _call_operation(params: dict[str, Any]) -> str:
-    """The operation a `tools/call` names, for its span; a `loom_op` call names its target."""
+def _call_label(params: dict[str, Any]) -> str:
+    """A `tools/call` span's label until the call resolves its op (`invocation.name_call`)."""
     name = params.get("name")
-    if name == _LOOM_ACTIVATE_TOOL_NAME:
-        return _LOOM_ACTIVATE_TOOL_NAME
-    if name != LOOM_OP_TOOL_NAME:
-        op = TOOLS_BY_NAME.get(name) if isinstance(name, str) else None
-        return op.name if op and not is_hidden(op.name) else "tools/call"
-    return target_label(params.get("arguments"))
+    return name if name in (_LOOM_ACTIVATE_TOOL_NAME, LOOM_OP_TOOL_NAME) else "tools/call"
 
 
 # JSON-RPC errors that refuse a malformed or unsupported request.
@@ -201,7 +196,7 @@ async def _gate_and_observe(
         return refusal if refusal is not None else await dispatch(payload)
     params = payload.get("params")
     params = params if isinstance(params, dict) else {}
-    operation = _call_operation(params)
+    operation = _call_label(params)
     with invocation.mcp_call(params, headers=headers, operation=operation) as span:
         invocation.stamp_token_identity(auth, operation)
         result = refusal if refusal is not None else await dispatch(payload)
