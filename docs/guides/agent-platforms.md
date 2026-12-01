@@ -121,7 +121,7 @@ and [keep the comparison fair](../getting-started/evaluate.md#keep-the-compariso
 for frozen inputs, fresh sessions, paired arms and uncertainty. For a platform, also:
 
 1. Grade whole tasks with the
-   [task sheet](../getting-started/evaluate.md#label-your-own-repository-before-querying),
+   [task sheet](../getting-started/evaluate.md#grade-whole-tasks-with-a-task-sheet),
    and include triage, design and implementation tasks and tasks that need no shared
    context.
 2. Apply the same cutoff to indexed source, Git, pull-request and tracker history, and

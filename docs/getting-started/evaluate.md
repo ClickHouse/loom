@@ -229,7 +229,7 @@ it defers MCP tool definitions. To run the harness on your own questions, pass a
 file with `--dataset <path>`; the row format and the gold each question type takes are in
 [code-plane QA cases](../benchmarks/adding-a-case.md#code-plane-qa-benchfixturescode_intel_qajsonl).
 
-#### Label your own repository before querying
+#### Grade whole tasks with a task sheet
 
 `--dataset` scores retrieval against the labels above. To grade whole tasks (answers,
 patches, refusals and cost), keep a task sheet for your own repository with these

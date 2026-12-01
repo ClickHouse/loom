@@ -133,10 +133,10 @@ callers skip their paid step:
 | request path | `memory.ask` and `code.ask` synthesis (retrieval still answers), `knowledge.synthesize`, the `expand` leg and pick call of `code.search`  |
 
 Callers not in the table do not check the cap, for example embeddings in direct
-`memory.set` and search requests, and transcript extraction. The guard defaults to **fail-open**: a failed spend
-read counts as under the cap. The conflict resolver, knowledge gaps, query history,
-document source sync and definition drafts pass `fail_open=False` and instead fail
-closed: a failed spend read skips that model work.
+`memory.set` and search requests, and transcript extraction. The guard defaults to
+**fail-open**: a failed spend read counts as under the cap. The conflict resolver,
+knowledge gaps, query history, document source sync and definition drafts pass
+`fail_open=False` and instead fail closed: a failed spend read skips that model work.
 
 The native assistant checks its own share of the cap (`LOOM_ASSISTANT_BUDGET_SHARE`)
 instead. It refuses a question with a retry hint when that share is spent or its spend
@@ -176,6 +176,10 @@ not grant access to marked work, models or outcomes.
 Updates and watch streams show only warnings inside the caller's user and session
 scope. A scope without the required identity receives no warnings. Other task events
 retain their shared inbox visibility.
+
+The $1 default bounds runaway guarded model work on a laptop. A production namespace
+that ingests heavily needs its own cap, or the guarded workers stop partway through the
+day.
 
 ## The coding agent's own spend
 

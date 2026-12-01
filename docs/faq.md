@@ -113,11 +113,11 @@ recovery. See [deployment](operations/deployment.md).
 
 Yes. The LLM provider can be OpenAI, Anthropic, Amazon Bedrock, Vertex AI, a local model
 server, or an inference gateway that serves the OpenAI Responses, Anthropic Messages or
-Chat Completions API. Embeddings can come from OpenAI, Gemini,
-Bedrock, an OpenAI-compatible endpoint or a local CPU model. Changing the embedding model
-changes the vector space, so run `loom reembed` afterwards. See
-[models and keys](getting-started/models-and-keys.md) and
-[LLM and embeddings](architecture/llm-architecture.md).
+Chat Completions API. Embeddings can come from OpenAI, Gemini, Bedrock, an
+OpenAI-compatible endpoint or a local CPU model. Changing the embedding model changes
+the vector space, so run `loom reembed` afterwards. See [models and
+keys](getting-started/models-and-keys.md) and [LLM and
+embeddings](architecture/llm-architecture.md).
 
 ### How do I give someone access?
 
@@ -134,10 +134,11 @@ namespace. See [tokens and grants](guides/tokens-and-grants.md).
 ### Why is an operation missing from my MCP tool list?
 
 The MCP listing depends on the toolset (`?toolset=` or `LOOM_MCP_TOOLSET`, default
-`core`); for some toolsets, code tools also depend on `LOOM_MCP_CODE_TOOLS`. Under `all`, an op
-that neither the core nor the atomic roster lists and that is marked `experimental` is
-left out. Every op is still callable by name through `loom_op` (reads only on
-`readonly`), over HTTP and from the SDKs. See [MCP toolsets](reference/mcp.md#toolsets).
+`core`); for some toolsets, code tools also depend on `LOOM_MCP_CODE_TOOLS`. Under
+`all`, an op that neither the core nor the atomic roster lists and that is marked
+`experimental` is left out. Every op is still callable by name through `loom_op` (reads
+only on `readonly`), over HTTP and from the SDKs. See [MCP
+toolsets](reference/mcp.md#toolsets).
 
 ### How good is the retrieval, and how do you know?
 

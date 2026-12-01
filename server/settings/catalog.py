@@ -68,7 +68,7 @@ class AssistantSettings(BaseModel):
     # Seconds one assistant answer may run, and how long its delegated token lives.
     assistant_answer_ttl_s: int = Field(default=600, ge=60, le=3600)
     # The share of a namespace's daily model cost cap the assistant may spend, so
-    # questions cannot spend what the other guarded callers need.
+    # questions cannot spend what the capped workers and request steps need.
     assistant_budget_share: float = Field(default=0.5, gt=0, le=1)
     # Answers one web process runs at once per namespace (a replica runs its web
     # workers' count times this); bounds how far answers that each passed the cap check
