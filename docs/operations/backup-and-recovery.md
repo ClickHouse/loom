@@ -266,10 +266,11 @@ row, from a session that does not mark itself. A logical restore into a cell is 
 session: with every process of the cell stopped, run it as one command with the marker,
 `PGOPTIONS='-c loom.tenancy_checked=on' pg_restore ...`, then run `loom cell restore`
 while it stays stopped. That command applies pending Postgres schema and verifies the
-triggers before reconciliation and startup. A data-only `pg_restore --disable-triggers` into
-an existing schema ends by enabling every trigger as an origin trigger, which leaves
-`loom.cell_first`'s two triggers off under `session_replication_role = replica`; `loom cell restore`
-sets them back to `ALWAYS`, and `loom doctor` names them until it does.
+triggers before reconciliation and startup. A data-only `pg_restore --disable-triggers`
+into an existing schema ends by enabling every trigger as an origin trigger, which leaves
+`loom.cell_first`'s two triggers off under `session_replication_role = replica`;
+`loom cell restore` sets them back to `ALWAYS`, and `loom doctor` names them until it
+does.
 
 On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
 
@@ -284,11 +285,29 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
    is on a build without `010_revision_delivered_at.sql`, first
    `helm upgrade ... --set image.tag=<a build that carries it>` (or `image.digest`, which
    wins when set) with step 2's new host and its three `--set` overrides, so no pod
-   starts, and keep that image in step 4. For a cell, first run `loom cell restore`
-   in a Job with the cell's configuration and router operator credential, and wait for
-   it to complete while every process stays stopped. Run the reconcile in a Job made
-   from the web pod's own spec, so it has the release's environment, Secret and Postgres CA, its own
-   component label (the NetworkPolicy selects it, the Service does not), and no probes:
+   starts, and keep that image in step 4. Run the reconcile in a Job made from the web
+   pod's own spec, so it has the release's environment, Secret and Postgres CA, its own
+   component label (the NetworkPolicy selects it, the Service does not), and no probes.
+   For a cell, first run `loom cell restore` in the same kind of Job, with the router
+   operator credential added from a Secret, while every process stays stopped:
+
+   ```bash
+   kubectl get deploy/loom -o json | jq '{apiVersion: "batch/v1", kind: "Job",
+     metadata: {name: "loom-cell-restore"}, spec: {backoffLimit: 0, template: {
+     metadata: {labels: (.spec.selector.matchLabels
+       | .["app.kubernetes.io/component"] = "reconcile")},
+     spec: (.spec.template.spec | .restartPolicy = "Never" | .containers |= [.[0]
+       | del(.livenessProbe, .readinessProbe, .startupProbe)
+       | .env += [{name: "LOOM_ROUTER_OPERATOR_TOKEN", valueFrom: {secretKeyRef:
+           {name: "<operator-secret>", key: "<key>"}}}]
+       | .command = ["loom", "cell", "restore", "--cell", "<cell>"]])}}}' \
+     | kubectl apply -f -
+   kubectl logs -f --pod-running-timeout=10m job/loom-cell-restore
+   kubectl wait --for=condition=complete --timeout=10s job/loom-cell-restore
+   ```
+
+   Follow and rerun it as the reconcile Job's notes below describe. Then run the
+   reconcile:
 
    ```bash
    kubectl get deploy/loom -o json | jq '{apiVersion: "batch/v1", kind: "Job",

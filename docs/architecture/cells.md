@@ -1453,11 +1453,11 @@ that the same backend still holds ATTACH. A COMMIT, rollback or ownership-check 
 never becomes a busy retry. After attempting the mode update, the diagnostic stays
 unknown until rollback plus ownership or COMMIT is acknowledged.
 
-Placement and cell control bind their cleanup owner synchronously inside the shared
-Postgres connector, before deployment or codec initialization can wait. A closed owner
-refuses initialization and closes a late session within its original deadline. Process
-admission, participant attribution and retirement seals still apply. Callers without an
-explicit owner retain connector cleanup until initialization finishes.
+Placement, cell control and restore bind their cleanup owner synchronously inside the
+shared Postgres connector, before deployment or codec initialization can wait. A closed
+owner refuses initialization and closes a late session within its original deadline.
+Process admission, participant attribution and retirement seals still apply. Callers
+without an explicit owner retain connector cleanup until initialization finishes.
 
 Directory control mutations supervise the complete callback transaction independently,
 including acquisition and COMMIT. One 131-second bound includes public close, child
@@ -1544,19 +1544,12 @@ that change and requires a new attempt; it never adopts another generation mid-r
 A lost claim acknowledgement or local session also ends the attempt.
 
 The single `--wait` deadline includes connection setup, every repair phase and cleanup.
-The raw connection belongs to its cleanup owner before deployment checks or codec
-initialization can wait. Cleanup sends public connection close before cancelling work;
-a second signal does not cancel that close early or extend the original deadline.
-A late connection cannot become usable after the attempt ends. A transport abort
-leaves an unknown outcome rather than proving that the backend released its locks.
-Restore, placement and cell control bind their cleanup owner synchronously inside the
-shared Postgres connector, before its deployment or codec waits. A closed owner refuses
-initialization and closes a late session within its original deadline. The connector
-still enforces process admission, participant attribution and retirement seals; callers
-without an explicit owner retain connector cleanup until initialization finishes.
-After verifying the ClickHouse authority, restore checks the first-cell write policy
-through that owned Postgres session before probes or repair. This preflight uses
-the command's existing deadline and close path.
+Restore's session owner follows the [control session rules](#control-mutation-fencing),
+and a second signal does not extend the deadline. A lost connection or an expired
+deadline leaves an unknown outcome: repeat the same command. A refusal the router
+answers names its reason and code; fix the cause and run the command again. After
+verifying the ClickHouse authority, restore checks the first-cell write policy before
+probes or repair, within the same deadline.
 
 Each directory page uses the shared callback session owner with its own seven-statement
 budget. The owner begins and commits one audited transaction, closes that proxy before
