@@ -152,8 +152,10 @@ def team_data(url_key="acme", key="ENG", archived=None, count=1):
     return {"organization": {"urlKey": url_key}, "teams": {"nodes": [node] * count}}
 
 
-def test_team_identity_matches_ignoring_case():
-    assert feed.team_identity("Acme/eng", team_data()) == (feed.folded_id("team", TEAM), TEAM)
+def test_team_identity_matches_the_workspace_ignoring_case_and_the_key_exactly():
+    assert feed.team_identity("Acme/ENG", team_data()) == (feed.folded_id("team", TEAM), TEAM)
+    with pytest.raises(feed.FeedInputError):
+        feed.team_identity("acme/eng", team_data())
 
 
 @pytest.mark.parametrize(

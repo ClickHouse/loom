@@ -54,7 +54,8 @@ def folded_id(kind: str, value: Any) -> int:
     """A 64-bit id for a UUID; two ids collide with odds near 2^-64 per pair, and the
     columns holding it are only compared for equality."""
     digest = hashlib.sha256(f"linear-{kind}:".encode() + uuid.UUID(_uuid(value)).bytes).digest()
-    return positive_id(int.from_bytes(digest[:8], "big") | 1)
+    # Zero is not an id; the one digest prefix that folds to it takes 1.
+    return positive_id(int.from_bytes(digest[:8], "big") or 1)
 
 
 def _number(value: Any) -> int:
@@ -89,7 +90,8 @@ def team_identity(repo: str, data: dict[str, Any]) -> tuple[int, str]:
         not isinstance(organization, dict)
         or not isinstance(team, dict)
         or str(organization.get("urlKey") or "").lower() != workspace.lower()
-        or str(team.get("key") or "").lower() != key.lower()
+        # Linear matched the key exactly (`eq`), so the answer carries the configured key.
+        or str(team.get("key") or "") != key
         or team.get("archivedAt") is not None
     ):
         raise FeedInputError("team identity or visibility is unverifiable")
@@ -129,7 +131,7 @@ def item_row(repo: str, data: dict[str, Any]) -> dict[str, Any]:
         source_id=source_id,
         number=number,
         # Built from the configured names; a response URL is never followed or stored.
-        url=f"https://linear.app/{workspace}/issue/{key.upper()}-{number}",
+        url=f"https://linear.app/{workspace}/issue/{key}-{number}",
         title=str(data.get("title") or "")[:1024],
         body=str(data.get("description") or "")[:65536],
         author=_display(data.get("creator")),
