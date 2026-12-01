@@ -192,12 +192,12 @@ if [[ "$BASE" != "--full" ]]; then
     filtered=$("$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" filter "${filter_args[@]}" -- "${PROJECTS[@]}")
     if [[ -n "$filtered" ]]; then
       mapfile -t PROJECTS <<<"$filtered"
-      if [[ ! -s "$WORK/changed.txt" && ! -s "$WORK/deleted.txt" ]]; then
-        # Shared config or other non-TS change selected members: index them
-        # and convert the full member indexes so resolution changes rebuild
-        # compiler rows instead of advancing the watermark with an empty delta.
-        CONFIG_ONLY_REBUILD=1
-      fi
+    fi
+    # A shared config or lockfile can change resolution in every selected
+    # member. Convert the full member indexes; keep TypeScript deletions
+    # so removed files still drop out of the compiler rows.
+    if "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" has-shared "${filter_args[@]}"; then
+      CONFIG_ONLY_REBUILD=1
     fi
   fi
   if [[ ! -s "$WORK/changed.txt" && ! -s "$WORK/deleted.txt" && "$CONFIG_ONLY_REBUILD" != "1" ]]; then
@@ -206,8 +206,15 @@ if [[ "$BASE" != "--full" ]]; then
     echo ">> advancing watermark via empty delta"
   fi
   if [[ "$CONFIG_ONLY_REBUILD" == "1" ]]; then
-    echo ">> config-only window — reindexing selected members"
+    if [[ -s "$WORK/changed.txt" || -s "$WORK/deleted.txt" ]]; then
+      echo ">> mixed window with shared config — converting full member indexes"
+    else
+      echo ">> config-only window — reindexing selected members"
+    fi
     CONVERT_ARGS+=(--base "$BASE")
+    if [[ -s "$WORK/deleted.txt" ]]; then
+      CONVERT_ARGS+=(--deleted-files "$WORK/deleted.txt")
+    fi
   else
     CONVERT_ARGS+=(--base "$BASE" --changed-files "$WORK/changed.txt" --deleted-files "$WORK/deleted.txt")
   fi

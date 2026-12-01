@@ -157,3 +157,21 @@ def test_merge_sibling_tsconfigs_keep_the_last_copy_of_an_overlapping_path(
     merged.ParseFromString(out.read_bytes())
     assert [d.relative_path for d in merged.documents] == ["packages/app/src/shared.ts"]
     assert merged.documents[0].text == "from-test"
+
+
+def test_merge_drops_unowned_references_when_the_owner_is_absent(tmp_path: Path) -> None:
+    """A subset rebuild must not keep documents from a package that was not indexed."""
+    dependent = tmp_path / "app.scip"
+    dependent.write_bytes(
+        _index_with_docs(
+            ["packages/app/src/a.ts", "packages/lib/src/b.ts"],
+            ["from-app", "from-app-ref"],
+        )
+    )
+    out = tmp_path / "merged.scip"
+    _MOD.merge_indexes([dependent], out, projects=["packages/app"])
+    scip_pb2 = _MOD._ensure_scip_pb2()
+    merged = scip_pb2.Index()
+    merged.ParseFromString(out.read_bytes())
+    docs = {d.relative_path: d.text for d in merged.documents}
+    assert docs == {"packages/app/src/a.ts": "from-app"}

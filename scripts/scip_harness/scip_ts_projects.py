@@ -226,9 +226,26 @@ def is_shared_change(relpath: str) -> bool:
     return name.startswith("tsconfig") and name.endswith(".json")
 
 
+def is_project_config_change(relpath: str) -> bool:
+    """A package manifest, lockfile, or tsconfig that can change resolution."""
+    name = Path(posix_path(relpath)).name
+    if name in LOCKFILE_NAMES or name in ROOT_SHARED_NAMES:
+        return True
+    return name.startswith("tsconfig") and name.endswith(".json")
+
+
+def is_index_trigger(relpath: str) -> bool:
+    """A path that should select its owning member for (re)indexing."""
+    return is_typescript_path(relpath) or is_project_config_change(relpath)
+
+
 def select_projects_for_delta(projects: list[str], changed_paths: list[str]) -> list[str]:
     """Projects to index for this window. Shared config/lockfile changes, or
-    any TypeScript path that no named project owns, keep the full set."""
+    any TypeScript path that no named project owns, keep the full set.
+
+    A non-TypeScript, non-config change inside a member (a README, for
+    example) does not select that member.
+    """
     if not projects:
         return []
     if any(is_shared_change(path) for path in changed_paths):
@@ -236,7 +253,7 @@ def select_projects_for_delta(projects: list[str], changed_paths: list[str]) -> 
     selected = [
         project
         for project in projects
-        if any(project_owns(project, path) for path in changed_paths)
+        if any(project_owns(project, path) and is_index_trigger(path) for path in changed_paths)
     ]
     unowned_ts = [
         path
@@ -266,9 +283,19 @@ def main(argv: list[str] | None = None) -> int:
     filt.add_argument("--deleted-file-list", type=Path)
     filt.add_argument("projects", nargs="*")
 
+    shared = sub.add_parser(
+        "has-shared",
+        help="exit 0 if the window contains a shared config or lockfile",
+    )
+    shared.add_argument("--changed-file-list", type=Path)
+    shared.add_argument("--deleted-file-list", type=Path)
+
     args = parser.parse_args(argv)
     if args.cmd == "discover":
         projects = discover_umbrella_projects(args.checkout)
+    elif args.cmd == "has-shared":
+        changed = _read_lines(args.changed_file_list) + _read_lines(args.deleted_file_list)
+        return 0 if any(is_shared_change(path) for path in changed) else 1
     else:
         changed = _read_lines(args.changed_file_list) + _read_lines(args.deleted_file_list)
         projects = select_projects_for_delta(list(args.projects), changed)

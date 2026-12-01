@@ -353,3 +353,53 @@ def test_delta_with_only_an_unrelated_non_ts_change_skips_the_indexer(
     log = _run(tmp_path, repo, base, head)
     assert _runs(log) == []
     assert not (tmp_path / "delta.json").exists()
+
+
+def _convert_args(log: str) -> list[str]:
+    convert_lines = [line for line in log.splitlines() if line.startswith("convert")]
+    assert convert_lines, log
+    return convert_lines[-1].split("\t")[1:]
+
+
+def test_mixed_window_converts_full_member_indexes_and_keeps_deletions(
+    tmp_path: Path,
+) -> None:
+    """A root package.json plus a TypeScript edit must not pass --changed-files.
+
+    Both members are indexed because resolution may have changed. The converter
+    still receives TypeScript deletions so those rows drop out.
+    """
+    repo = _repo(tmp_path)
+    (repo / "package.json").write_text('{"name": "root", "private": true}\n')
+    (repo / "packages/app/src/gone.ts").write_text("export const gone = 1;\n")
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "add package and gone")
+    base = _git(repo, "rev-parse", "HEAD")
+    (repo / "packages/app/src/a.ts").write_text("export const a = 2;\n")
+    (repo / "packages/app/src/gone.ts").unlink()
+    (repo / "package.json").write_text('{"name": "root", "private": true, "version": "1.0.0"}\n')
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "mixed window")
+    head = _git(repo, "rev-parse", "HEAD")
+    log = _run(tmp_path, repo, base, head)
+    assert _targets(_runs(log)) == ["packages/app", "packages/lib"]
+    convert_args = _convert_args(log)
+    assert "--changed-files" not in convert_args
+    assert "--base" in convert_args
+    assert "--deleted-files" in convert_args
+
+
+def test_member_readme_change_skips_the_indexer(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    readme = repo / "packages/app/README.md"
+    readme.write_text("hello\n")
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "add member readme")
+    base = _git(repo, "rev-parse", "HEAD")
+    readme.write_text("hello world\n")
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "edit member readme")
+    head = _git(repo, "rev-parse", "HEAD")
+    log = _run(tmp_path, repo, base, head)
+    assert _runs(log) == []
+    assert not (tmp_path / "delta.json").exists()

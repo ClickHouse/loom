@@ -86,6 +86,12 @@ def merge_indexes(paths: list[Path], output: Path, projects: list[str] | None = 
         for doc in idx.documents:
             rel = doc.relative_path
             if projects is not None and project is not None:
+                # Keep documents this member owns. Documents followed through
+                # TypeScript project references into another package are
+                # dropped even when that package is not in this merge, so a
+                # subset rebuild cannot overwrite the other package's rows.
+                if not project_owns(project, rel):
+                    continue
                 owner = _preferred_owner(projects, rel)
                 if owner is not None and owner != project:
                     continue

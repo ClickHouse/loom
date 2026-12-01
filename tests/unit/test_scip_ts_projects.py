@@ -169,3 +169,17 @@ def test_hidden_member_is_not_confused_with_an_unhidden_sibling() -> None:
         [".storybook", "storybook"],
         ["storybook/src/a.ts"],
     ) == ["storybook"]
+
+
+def test_member_readme_does_not_select_its_project() -> None:
+    projects = ["packages/app", "packages/lib"]
+    assert select_projects_for_delta(projects, ["packages/app/README.md"]) == []
+    assert select_projects_for_delta(
+        projects, ["packages/app/README.md", "packages/lib/src/b.ts"]
+    ) == ["packages/lib"]
+
+
+def test_member_package_json_still_selects_its_project() -> None:
+    projects = ["packages/app", "packages/lib"]
+    assert select_projects_for_delta(projects, ["packages/app/package.json"]) == ["packages/app"]
+    assert select_projects_for_delta(projects, ["packages/app/tsconfig.json"]) == ["packages/app"]
