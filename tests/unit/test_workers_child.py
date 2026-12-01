@@ -175,7 +175,10 @@ async def test_a_stop_cancelled_while_joining_the_watcher_kills_the_child(
                 with contextlib.suppress(asyncio.CancelledError):
                     await stopping
         finally:
-            await workers.stop_all(drain_timeout_s=0)
+            # A child still ignoring SIGTERM here would hold stop_all for STOP_TIMEOUT_S.
+            if workers._proc is not None and workers._proc.returncode is None:
+                workers._proc.kill()
+            await workers.stop_all()
 
 
 @pytest.mark.asyncio
