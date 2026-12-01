@@ -162,9 +162,9 @@ Paste into HyperDX → Dashboards → new chart → SQL panel.
 
 ### The two traps these queries avoid
 
-1. **A call can produce multiple spans.** Span-name prefixes match ASGI
-   send and receive spans, and provider children can also carry
-   `loom.operation`. For counts and durations, select call roots with
+1. **A call can produce multiple spans.** The HTTP request span is a
+   separate root, and provider children can also carry `loom.operation`.
+   For counts and durations, select call roots with
    `SpanAttributes['loom.call.root'] = 'true'`.
 
 2. **Both Loom metrics are CUMULATIVE** (`AggregationTemporality = 2`,
@@ -557,7 +557,11 @@ GROUP BY time, op
 ORDER BY time ASC
 ```
 
-Percentiles over exported call durations. For a mean from the
+Percentiles over call durations: the time from the call's admission to
+its handler's return, which is what op budgets measure. Response
+serialization and the request's tail writes are on the request span
+(`SpanAttributes['loom.call.enclosing'] = 'true'`), the latency a client
+sees. For a mean from the
 histogram instead, delta `Sum` and `Count` across buckets — do not
 `quantile()` them.
 
@@ -595,7 +599,7 @@ ORDER BY Duration DESC
 LIMIT 20
 ```
 
-Table panel. Click TraceId → drills into the trace waterfall (the child
+Table panel, by call duration. Click TraceId → drills into the trace waterfall (the child
 spans excluded above are exactly what the waterfall shows: `embed.compute`,
 `ch.insert.memory`, `ch.insert.memory_embeddings`, …).
 
@@ -666,7 +670,7 @@ vs clickstack.delete_user) is the long-tail of the cascade.
 | Name               | Query bar                                                                                                   |
 | ------------------ | ----------------------------------------------------------------------------------------------------------- |
 | Loom errors        | `SeverityText:ERROR service.name:loom`                                                                      |
-| Request spans only | `SpanAttributes['loom.call.root']:true`                                                                     |
+| Call spans only    | `SpanAttributes['loom.call.root']:true`                                                                     |
 | One tenant         | `SpanAttributes['loom.namespace']:eng-tooling`                                                              |
 | One user           | `enduser.id:<your-user-id>`                                                                                 |
 | Slow knowledge.add | `SpanAttributes['loom.call.root']:true SpanAttributes['loom.operation']:knowledge.add Duration:>1000000000` |

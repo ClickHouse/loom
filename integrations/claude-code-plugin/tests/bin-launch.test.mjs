@@ -100,7 +100,7 @@ test("loom-client-status: exit 1 without a token or a server, 0 when every check
 test("loom-mcp-headers: one JSON object on stdout in every case", async () => {
   const none = await launch("loom-mcp-headers.mjs", [], { LOOM_BASE_URL: UNREACHABLE });
   assert.equal(none.code, 0);
-  assert.deepEqual(JSON.parse(none.stdout), {});
+  assert.deepEqual(JSON.parse(none.stdout), { "X-Loom-Call-Origin": "tool", "X-Loom-Caller-Type": "agent" });
   const tok = await launch("loom-mcp-headers.mjs", [], { LOOM_BASE_URL: UNREACHABLE, LOOM_API_KEY: TOKEN });
   assert.equal(tok.code, 0);
   assert.deepEqual(JSON.parse(tok.stdout), {

@@ -84,6 +84,14 @@ async def resolve(org: str, namespace: str) -> str:
     return _level_for(override)
 
 
+async def resolve_or_off(org: str, namespace: str) -> str:
+    """`resolve`, failing closed to "off" when consent cannot be read."""
+    try:
+        return await resolve(org, namespace)
+    except Exception:  # noqa: BLE001 — fail closed, not open
+        return "off"
+
+
 # Least to most permissive: a read spanning several namespaces captures at the
 # first of these any one of them resolves to.
 _BY_RESTRICTION = ("off", "query", "all")

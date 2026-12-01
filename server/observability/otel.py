@@ -29,6 +29,7 @@ from typing import Any
 
 from server.core.ch_names import otel_table
 from server.core.diagnostics import public_only
+from server.observability import invocation
 from server.observability.otel_exporters import (
     _SPAN_SCHEDULE_DELAY_MS,
     _make_clickhouse_log_exporter,
@@ -547,8 +548,6 @@ def worker_pass_span(name: str) -> Any:
 
         @contextlib.contextmanager
         def _cm() -> Iterator[Any]:
-            from server.observability import invocation
-
             with invocation.bind({"origin": "worker", "caller_type": "worker"}):
                 with tracer.start_as_current_span(f"worker.{name}.pass") as span:
                     try:
@@ -576,7 +575,7 @@ def set_loom_attributes(
     session_id: str | None = None,
     capture_level: str = "",
 ) -> None:
-    """Set loom.* attributes on the currently-active span.
+    """Set loom.* attributes on the active span and the request span a call runs under.
 
     Called from `_make_endpoint` so every span carries enough identity
     to filter in HyperDX by tenant or op. No-op when no span is
@@ -608,8 +607,6 @@ def set_loom_attributes(
     try:
         from opentelemetry import trace
 
-        from server.observability import invocation
-
         # The request span a call runs under is stamped too, so per-span
         # erasure finds it by the same identity as the call's own trace.
         for span in (trace.get_current_span(), invocation.enclosing_span()):
@@ -633,11 +630,8 @@ def set_loom_attributes(
                 # agent, and per-conversation drill-down would be impossible.
                 span.set_attribute("langfuse.session.id", session_id)
             span.set_attribute("langfuse.trace.tags", [f"org:{org}", f"namespace:{namespace}"])
-            # Name the trace explicitly. Left implicit, Langfuse names it after the
-            # root span — which is the ASGI span (`POST /v1/memory.search`) and, when
-            # children arrive in an earlier batch than the root, nothing at all (a
-            # correct trace with an EMPTY name). The loom operation is both stable
-            # and more useful than the HTTP route.
+            # Name the trace explicitly: left implicit, a trace whose children
+            # arrive before its root gets an empty name.
             span.set_attribute("langfuse.trace.name", op_name)
             invocation.stamp(span)
     except Exception:  # noqa: BLE001 — trace attrs must never fail a request

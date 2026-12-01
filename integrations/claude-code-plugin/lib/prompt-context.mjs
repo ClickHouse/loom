@@ -6,9 +6,6 @@ const ID = /^[a-zA-Z0-9_.:-]{1,128}$/;
 const valid = (value) => typeof value === "string" && ID.test(value);
 const HOOK_CALL = { "x-loom-call-origin": "hook", "x-loom-caller-type": "plugin" };
 
-// The MCP entry's calls are the agent's own tool calls.
-export const TOOL_CALL_HEADERS = { "X-Loom-Call-Origin": "tool", "X-Loom-Caller-Type": "agent" };
-
 export function promptHeaders(payload = {}) {
   const headers = { ...HOOK_CALL };
   const { session_id: session, prompt_id: prompt, turn_id: turn } = payload;

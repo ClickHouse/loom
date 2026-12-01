@@ -204,7 +204,7 @@ def _version_refusal(payload: dict[str, Any]) -> dict[str, Any] | None:
     return unsupported_version_error(payload.get("id"), version)
 
 
-async def _observe_call(
+async def _gate_and_observe(
     payload: Any,
     *,
     headers: Mapping[str, str],
@@ -251,12 +251,14 @@ async def _handle_request(
     schema_profile: str | None = None,
     toolset: str | None = None,
 ) -> dict[str, Any] | None:
+    """One request outside the HTTP endpoint, gated and observed as the endpoint does."""
+
     async def dispatch(req: Any) -> dict[str, Any] | None:
         return await _dispatch_request(
             req, auth, client_name, mcp_session_id, schema_profile, toolset
         )
 
-    return await _observe_call(payload, headers={}, dispatch=dispatch, auth=auth)
+    return await _gate_and_observe(payload, headers={}, dispatch=dispatch, auth=auth)
 
 
 async def _dispatch_request(
@@ -564,7 +566,7 @@ def attach(app: FastAPI) -> None:
         async def _dispatch_one(req: Any) -> dict[str, Any] | None:
             nonlocal session_id
             if not isinstance(req, dict):
-                return await _handle_request(req)  # Invalid Request, per entry
+                return await _dispatch_request(req)  # Invalid Request, per entry
             method = req.get("method", "")
             # Capture the client's self-reported name from the initialize
             # handshake and cache it against this session so later
@@ -602,10 +604,11 @@ def attach(app: FastAPI) -> None:
             )
 
         _dispatch = partial(
-            _observe_call, headers=request.headers, dispatch=_dispatch_one, auth=auth
+            _gate_and_observe, headers=request.headers, dispatch=_dispatch_one, auth=auth
         )
 
         if isinstance(payload, list):
+            invocation.mark_batch_request(auth)
             responses = await _dispatch_batch(payload, _dispatch)
             return responses if responses else _accepted(response)
 

@@ -324,8 +324,8 @@ described in [ClickStack](../features/integrations/clickstack.md).
   tables (`deploy/clickstack_sources.sh` scripts that). Where no HyperDX install created
   them, apply `schemas/otel/clickstack_otel_tables.sql` once by hand; every statement is
   `IF NOT EXISTS`.
-- **Two traps the panels avoid.** A call can have ASGI child spans with similar names
-  and provider spans that also carry `loom.operation`. Filter request panels on
+- **Two traps the panels avoid.** The HTTP request span is a separate root, and
+  provider spans also carry `loom.operation`. Filter request panels on
   `SpanAttributes['loom.call.root'] = 'true'` so only exported call attempts count.
   Cumulative metrics need a per-series delta: `sum(Value)` over a window sums running
   totals.
@@ -425,7 +425,6 @@ records one span with `loom.call.root=true`. Its attributes:
 
 | Attribute                                              | Meaning                                                                 |
 | ------------------------------------------------------ | ----------------------------------------------------------------------- |
-| `loom.call.attempt_id`                                 | Unique per received attempt, retries included                           |
 | `loom.call.transport`                                  | `http` or `mcp`                                                         |
 | `loom.call.origin`                                     | Declared `tool`, `hook` or `unknown`; `worker` on a worker pass         |
 | `loom.call.caller_type`                                | Declared `agent`, `plugin`, `sdk` or `cli`; `worker` on a worker pass   |
@@ -454,12 +453,17 @@ take precedence over headers. The Claude Code and Codex plugins declare
 Each call starts its own trace, because erasure deletes whole traces and one
 MCP batch can hold calls for several namespaces. A supplied `traceparent`
 becomes a span link and the `loom_parent_trace_id` Langfuse metadata, not a
-parent. The HTTP request span the call runs under carries the same tenant
-identity, so erasure finds it, and is left out of Langfuse. `X-Trace-Id`
-names the call's trace, not the request span's.
+parent. The request span a call runs under carries the same tenant
+identity, so erasure finds it, and is left out of Langfuse. An MCP batch's
+request span carries only the token's org and subject, since its calls can
+name different namespaces. `X-Trace-Id` names the call's trace, not the
+request span's.
 
-Count calls with `loom.call.root=true`, not `ParentSpanId = ''`: the request
-span is a root too. Batch wrappers (`mcp.batch.entry`), `/v1/me/*` routes and
+Count calls with `loom.call.root=true`, one span per received attempt
+(`SpanId`), not `ParentSpanId = ''`: the request span is a root too. A call
+span's duration runs from admission to the handler's return, as op budgets
+measure it; the request span adds response serialization and the request's
+tail writes, which is what a client waits for. Batch wrappers (`mcp.batch.entry`), `/v1/me/*` routes and
 MCP methods other than `tools/call` are not calls. Sampling and span filters
 still apply, so a missing observation does not prove zero calls.
 `LOOM_OTEL_EXCLUDED_URLS` drops request spans but not call spans. A build

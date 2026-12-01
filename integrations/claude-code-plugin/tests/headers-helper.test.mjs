@@ -45,10 +45,10 @@ function run(env, box = sandbox()) {
   return { ...box, out, parsed: withoutCallHeaders(JSON.parse(out)) };
 }
 
-// An authenticated answer declares the agent's tool calls; the tests compare the rest.
+// Every answer declares the agent's tool calls; the tests compare the rest.
 function withoutCallHeaders(parsed) {
   const { "X-Loom-Call-Origin": origin, "X-Loom-Caller-Type": caller, ...rest } = parsed;
-  assert.deepEqual([origin, caller], parsed.Authorization ? ["tool", "agent"] : [undefined, undefined]);
+  assert.deepEqual([origin, caller], ["tool", "agent"]);
   return rest;
 }
 
@@ -79,7 +79,7 @@ test("~/.loom/token file when neither env nor config names one", () => {
   assert.deepEqual(run({}, box).parsed, { Authorization: "Bearer file.tok" });
 });
 
-test("no token anywhere and no server to sign up with → {} (the server's 401 challenge is the symptom, not an empty bearer)", () => {
+test("no token anywhere and no server to sign up with → no bearer (the server's 401 challenge is the symptom, not an empty bearer)", () => {
   const { parsed, out } = run({ LOOM_BASE_URL: "http://127.0.0.1:9" });
   assert.deepEqual(parsed, {});
   assert.equal(out.trim().split("\n").length, 1, "exactly one JSON line on stdout");

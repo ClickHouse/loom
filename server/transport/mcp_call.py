@@ -240,16 +240,13 @@ def _forbidden_result(
 
 
 async def _apply_capture_consent(span_identity: dict[str, Any]) -> None:
-    try:
-        from server.observability import capture_consent, otel
+    from server.observability import capture_consent, otel
 
-        capture_level = await capture_consent.resolve(
-            str(span_identity.get("org") or ""), str(span_identity.get("namespace") or "")
-        )
-        if capture_level != "off":
-            otel.set_loom_attributes(**span_identity, capture_level=capture_level)
-    except Exception:  # noqa: BLE001 — keep capture off if consent cannot be resolved
-        pass
+    capture_level = await capture_consent.resolve_or_off(
+        str(span_identity.get("org") or ""), str(span_identity.get("namespace") or "")
+    )
+    if capture_level != "off":
+        otel.set_loom_attributes(**span_identity, capture_level=capture_level)
 
 
 async def _call_tool(
@@ -265,7 +262,8 @@ async def _call_tool(
     resolve the tool → session-content admission → bind the caller's identity →
     stamp the session run's id → argument refusal + validation → authorization → admission (traffic
     class, policy, rate limit) → the session run begins → stamp admitted trace
-    identity → idempotency replay (only for an admitted caller) → the handler →
+    identity → idempotency replay (only for an admitted caller) → capture consent
+    (so a replay skips its lookup) → the handler →
     success telemetry → the response. Every phase
     that can end the call returns its response and this function returns it
     at once, so no gate runs after a refusal and none runs after the

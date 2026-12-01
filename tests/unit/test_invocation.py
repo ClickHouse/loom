@@ -415,7 +415,7 @@ def test_invocation_retry_identity_is_distinct_from_received_attempts(spans):
         ) as span:
             invocation.record_outcome(span, _call_outcome({"result": {}}))
     first, second = spans.get_finished_spans()
-    assert first.attributes["loom.call.attempt_id"] != second.attributes["loom.call.attempt_id"]
+    assert first.context.span_id != second.context.span_id
     assert (
         first.attributes["loom.prompt.tool_call_id"]
         == second.attributes["loom.prompt.tool_call_id"]
@@ -560,7 +560,7 @@ def test_mcp_http_batch_counts_only_calls_and_keeps_their_context_separate(spans
     roots = [span for span in finished if span.attributes.get("loom.call.root")]
     assert len(roots) == 2
     assert len({span.context.trace_id for span in roots}) == 2
-    assert len({span.attributes["loom.call.attempt_id"] for span in roots}) == 2
+    assert len({span.context.span_id for span in roots}) == 2
     assert all(span.parent is None for span in roots)
     by_outcome = {span.attributes["loom.call.outcome"]: span.attributes for span in roots}
     assert by_outcome["success"]["loom.call.origin"] == "tool"
@@ -725,9 +725,7 @@ def _assert_authenticated_replay_roots(roots):
         assert root.attributes["loom.request_id"]
         assert root.attributes["loom.prompt.tool_call_id"] == "logical-replay"
         assert root.attributes["loom.call.outcome"] == "success"
-    assert (
-        roots[0].attributes["loom.call.attempt_id"] != roots[1].attributes["loom.call.attempt_id"]
-    )
+    assert roots[0].context.span_id != roots[1].context.span_id
     assert roots[0].attributes["loom.request_id"] != roots[1].attributes["loom.request_id"]
 
 
@@ -896,30 +894,88 @@ def test_request_span_is_tagged_for_erasure_and_left_out_of_langfuse(
 
 
 @pytest.mark.parametrize(
-    "code, status, expected",
+    "detail, status, expected",
     [
-        ("PROJECTION_BEHIND", 503, "refusal"),
-        ("OVERLOADED", 503, "refusal"),
-        ("UPSTREAM_UNAVAILABLE", 503, "error"),
-        ("AUTH_INSUFFICIENT", 403, "refusal"),
-        ("BACKEND_TIMEOUT", 504, "timeout"),
+        ({"code": "PROJECTION_BEHIND"}, 503, "refusal"),
+        ({"code": "OVERLOADED"}, 503, "refusal"),
+        ({"code": "UPSTREAM_UNAVAILABLE"}, 503, "error"),
+        ({"code": "AUTH_INSUFFICIENT"}, 403, "refusal"),
+        # An authorization check that could not run classifies itself.
+        ({"code": "AUTH_INSUFFICIENT", "category": "dependency"}, 403, "error"),
+        ({"code": "BACKEND_TIMEOUT"}, 504, "timeout"),
     ],
 )
-def test_one_failure_has_the_same_outcome_on_http_and_mcp(spans, code, status, expected):
+def test_one_failure_has_the_same_outcome_on_http_and_mcp(spans, detail, status, expected):
     from fastapi import HTTPException
 
     from server.core.errors import classified
 
     with pytest.raises(HTTPException):
         with invocation.http_call({}, "memory.get"):
-            raise HTTPException(status, detail={"code": code})
-    detail = classified({"code": code}, status)
+            raise HTTPException(status, detail=detail)
     with invocation.mcp_call({}) as span:
-        result = {"result": {"isError": True, "structuredContent": detail}}
+        result = {"result": {"isError": True, "structuredContent": classified(detail, status)}}
         invocation.record_outcome(span, _call_outcome(result))
-    http_span, mcp_span = spans.get_finished_spans()
-    assert http_span.attributes["loom.call.outcome"] == expected
-    assert mcp_span.attributes["loom.call.outcome"] == expected
+    failed = expected in ("error", "timeout")
+    for span in spans.get_finished_spans():
+        assert span.attributes["loom.call.outcome"] == expected
+        assert (span.status.status_code is trace.StatusCode.ERROR) is failed
+
+
+def test_loom_server_error_keeps_its_own_category(spans):
+    from server.core.errors import LoomServerError
+
+    class Forbidden(LoomServerError):
+        code = "AUTH_INSUFFICIENT"
+        status_code = 403
+
+    for error in (Forbidden("denied"), Forbidden("unverified", category="dependency")):
+        with pytest.raises(LoomServerError):
+            with invocation.http_call({}, "memory.set"):
+                raise error
+    outcomes = [span.attributes["loom.call.outcome"] for span in spans.get_finished_spans()]
+    assert outcomes == ["refusal", "error"]
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_call_records_no_outcome(spans):
+    with pytest.raises(asyncio.CancelledError):
+        with invocation.http_call({}, "memory.get"):
+            raise asyncio.CancelledError
+    assert "loom.call.outcome" not in spans.get_finished_spans()[0].attributes
+
+
+@pytest.mark.parametrize("caller_type", [[], {}, 3])
+def test_malformed_caller_type_does_not_fail_the_call(spans, mcp_client, caller_type):
+    response = mcp_client.post(
+        "/mcp",
+        json={
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "loom_op",
+                "arguments": {"op": "help"},
+                "_meta": {"loom": {"caller_type": caller_type}},
+            },
+        },
+    )
+    assert response.status_code == 200
+    assert not response.json()["result"]["isError"]
+
+
+def test_batch_request_span_names_no_namespace_and_is_left_out_of_langfuse(monkeypatch, spans):
+    from server.observability import otel_langfuse
+
+    monkeypatch.setattr(otel_langfuse.settings, "langfuse_sample_rate", 1.0)
+    auth = SimpleNamespace(org="o", subject="alice")
+    with trace.get_tracer("test").start_as_current_span("POST /mcp"):
+        invocation.mark_batch_request(auth)
+    request = spans.get_finished_spans()[0]
+    assert request.attributes["loom.org"] == "o"
+    assert request.attributes["enduser.id"] == "alice"
+    assert "loom.namespace" not in request.attributes
+    assert not otel_langfuse._LangfuseSpanFilter().keep(request)
 
 
 def test_a_caller_cannot_claim_the_worker_origin():

@@ -7,16 +7,16 @@ call runs under gets the same identity, so per-span erasure still finds it.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import contextvars
 import re
-import uuid
 from collections.abc import Iterator, Mapping
 from typing import Any
 
-from server.core.errors import error_class
+from server.core.errors import LoomServerError, error_class
 
-_ID = re.compile(r"[a-zA-Z0-9_.:-]{1,128}\Z")
+_ID = re.compile(r"[a-zA-Z0-9_.:-]{1,128}")
 _current: contextvars.ContextVar[dict[str, str] | None] = contextvars.ContextVar(
     "loom_invocation", default=None
 )
@@ -53,7 +53,7 @@ def parse(value: Any) -> dict[str, str]:
     source = value if isinstance(value, Mapping) else {}
     parsed = {key: _identifier(source.get(key)) for key in _IDS}
     caller = source.get("caller_type")
-    if caller in _CALLERS:
+    if isinstance(caller, str) and caller in _CALLERS:
         parsed["caller_type"] = caller
     origin = source.get("origin")
     parsed["origin"] = origin if isinstance(origin, str) and origin in _ORIGINS else "unknown"
@@ -89,6 +89,25 @@ def stamp(span: Any) -> None:
 def enclosing_span() -> Any:
     """The request span the current call runs under, or None."""
     return _enclosing.get()
+
+
+def mark_batch_request(auth: Any) -> None:
+    """Mark the current span as an MCP batch's request span: Langfuse drops it,
+    and it carries the token's org and subject. Its calls may name different
+    namespaces, so it names none."""
+    try:
+        from opentelemetry import trace
+
+        span = trace.get_current_span()
+        if not span.is_recording():
+            return
+        span.set_attribute("loom.call.enclosing", True)
+        if auth is not None:
+            span.set_attribute("loom.org", auth.org)
+            span.set_attribute("loom.user_id", auth.subject)
+            span.set_attribute("enduser.id", auth.subject)
+    except Exception:  # noqa: BLE001 — request span metadata must not fail a batch
+        pass
 
 
 def stamp_token_identity(auth: Any, operation: str, request_id: str = "") -> None:
@@ -127,7 +146,8 @@ def record_outcome(span: Any, value: str) -> None:
 
         span.set_attribute("loom.call.outcome", value)
         span.set_attribute("langfuse.observation.metadata.loom_outcome", value)
-        if value != "success":
+        # A refusal is the caller's 4xx, not a server error.
+        if value in ("error", "timeout"):
             span.set_status(StatusCode.ERROR)
     except Exception:  # noqa: BLE001 — outcome telemetry must not fail a call
         pass
@@ -162,9 +182,11 @@ def http_call(headers: Mapping[str, str], operation: str) -> Iterator[Any]:
 def _error_outcome(error: BaseException) -> str:
     if isinstance(error, TimeoutError):
         return "timeout"
-    detail = getattr(error, "detail", None)
-    code = detail.get("code") if isinstance(detail, Mapping) else getattr(error, "code", None)
-    return classify(code, getattr(error, "status_code", None))
+    detail = (
+        error.to_detail() if isinstance(error, LoomServerError) else getattr(error, "detail", None)
+    )
+    detail = detail if isinstance(detail, Mapping) else {}
+    return classify(detail.get("code"), getattr(error, "status_code", None), detail.get("category"))
 
 
 @contextlib.contextmanager
@@ -188,7 +210,9 @@ def _call_span(name: str, carrier: Mapping[str, Any], operation: str) -> Iterato
         try:
             yield span
         except BaseException as error:
-            record_outcome(span, _error_outcome(error))
+            # A client that hung up has no outcome to count.
+            if not isinstance(error, asyncio.CancelledError):
+                record_outcome(span, _error_outcome(error))
             _end(manager, error)
             raise
         else:
@@ -217,7 +241,6 @@ def _start(name: str, meta: Mapping[str, Any]) -> tuple[Any, Any, Any]:
         outer = trace.get_current_span()
         attributes: dict[str, str | bool] = {
             "loom.call.root": True,
-            "loom.call.attempt_id": str(uuid.uuid4()),
             "langfuse.observation.type": "tool",
         }
         if upstream.is_valid:

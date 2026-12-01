@@ -49,6 +49,7 @@ from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from typing import Any, ParamSpec, TypeVar
 
+from server.observability import invocation
 from server.observability.capture_consent import global_default
 from server.settings import settings
 
@@ -398,8 +399,6 @@ def stamp_identity(span: Any) -> None:
     `loom.org`, so a span carrying the user without the org could be erased for
     another org's user of the same id.
     """
-    from server.observability import invocation
-
     ident = _identity.get()
     if not ident:
         invocation.stamp(span)

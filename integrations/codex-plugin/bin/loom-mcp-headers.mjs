@@ -36,7 +36,7 @@
 // session's token and server, to save that token or the first-session
 // credential; only then does it sign up itself, through the same locked
 // path, so one account results.
-// Sign-up off, refused or unreachable → `{}`: the server then answers 401
+// Sign-up off, refused or unreachable → no bearer: the server then answers 401
 // and Claude Code shows the connection as failed, which is the honest state.
 // Stdout is exactly one JSON object; nothing else is written.
 import { isAbsolute } from "node:path";
@@ -53,7 +53,6 @@ import {
   resolveServerUrl,
   resolveToken,
 } from "../lib/loom-client.mjs";
-import { TOOL_CALL_HEADERS } from "../lib/prompt-context.mjs";
 import { noteHeaderScope, readCache, resolveIndexedRepo, scopeHeader, scopeKey } from "../lib/repo-scope.mjs";
 
 /** Bound for the helper's own lookup when the cache is empty: Claude Code
@@ -61,6 +60,9 @@ import { noteHeaderScope, readCache, resolveIndexedRepo, scopeHeader, scopeKey }
  *  A miss costs only the header — the primer's scope line and the
  *  next shunt decision still carry the namespace. */
 export const HELPER_LOOKUP_MS = 2500;
+
+/** The entry's calls are the agent's own tool calls, with or without a token. */
+export const TOOL_CALL_HEADERS = { "X-Loom-Call-Origin": "tool", "X-Loom-Caller-Type": "agent" };
 
 export function headersFor(token, scope = null) {
   const t = String(token || "").trim();
@@ -167,8 +169,7 @@ async function main() {
   } catch {
     out = headersFor(token);
   }
-  const call = out.Authorization ? TOOL_CALL_HEADERS : {};
-  process.stdout.write(JSON.stringify({ ...out, ...loadingHeader(), ...call }) + "\n");
+  process.stdout.write(JSON.stringify({ ...out, ...loadingHeader(), ...TOOL_CALL_HEADERS }) + "\n");
 }
 
 if (process.env.LOOM_HOOK_NO_MAIN !== "1") main();

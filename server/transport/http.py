@@ -823,14 +823,11 @@ def _make_endpoint(op: Operation) -> Callable[[Request, Response], Awaitable[Any
         if replay.hit is not None:
             return replay.hit.body
 
-        try:
-            from server.observability import capture_consent
+        from server.observability import capture_consent
 
-            capture_level = await capture_consent.resolve(
-                call.identity["org"], call.identity["namespace"]
-            )
-        except Exception:  # noqa: BLE001 — fail closed, not open
-            capture_level = "off"
+        capture_level = await capture_consent.resolve_or_off(
+            call.identity["org"], call.identity["namespace"]
+        )
         if capture_level != "off":
             _start_telemetry(op, response, call, capture_level=capture_level)
 
