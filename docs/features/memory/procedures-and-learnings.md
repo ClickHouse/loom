@@ -150,14 +150,23 @@ a run (with an empty path) for any procedure key in `memories_used`; an agent th
 ### Revisions are gated
 
 `procedure.revise` takes a full `graph` and a `reason`, keeps the statistics of surviving
-node ids, and holds the prior graph as `pending_revision`. Later runs carry the new
-revision, and `procedure.evolve` compares them with the prior revision's:
+node ids, serves the new graph at once, and holds the last accepted graph as
+`pending_revision`. Later runs carry the new revision, and `procedure.evolve` compares them
+with the accepted revision's. A revision proposed while another is still under test
+replaces it (`superseded` in the history) and is judged against the same accepted
+revision. Proposing the accepted graph again withdraws the revision under test, even if
+that graph was once rejected. The reply's `outcome` is `opened`, `superseded` or
+`withdrawn`. After a withdrawal or a revert the accepted graph serves under a new revision
+number, and the gate judges the next revision on the accepted graph's runs under every
+number it served under, success and cost alike.
 
-| Gate                         | Parameters (defaults)                                                                                                                 |
-| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `gate_mode="sprt"` (default) | Sequential probability ratio test: `gate_min_drop` 0.15, `gate_alpha` 0.05, `gate_beta` 0.20, `gate_max_runs` 50, `gate_min_runs` 3.  |
-| `gate_mode="margin"`         | A fixed `gate_margin` on the success-rate difference.                                                                                 |
-| Cost                         | A revision whose successful runs cost more than `gate_cost_tolerance` (0.25) above the prior's is reverted (`gate_cost_min_samples`). |
+The gate:
+
+| Gate                         | Parameters (defaults)                                                                                                                                                                     |
+| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `gate_mode="sprt"` (default) | Sequential probability ratio test: `gate_min_drop` 0.15, `gate_alpha` 0.05, `gate_beta` 0.20, `gate_max_runs` 50, `gate_min_runs` 3.                                                      |
+| `gate_mode="margin"`         | A fixed `gate_margin` on the success-rate difference.                                                                                                                                     |
+| Cost                         | A revision whose successful runs cost more than `gate_cost_tolerance` (0.25) above the accepted graph's, pooled over every number it served under, is reverted (`gate_cost_min_samples`). |
 
 The sequential test decides as soon as the evidence is strong enough. A reverted revision
 goes into `rejected_revisions`, and `procedure.revise` refuses to re-propose it unless
