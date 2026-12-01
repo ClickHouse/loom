@@ -73,7 +73,7 @@ function ProbeResult({
         {!connected
           ? `${lead} ${probeCount(probe)}.`
           : probe.checked
-            ? `Access checked for ${probe.checked}${probe.sampled ? " sampled" : ""} items. This check does not import documents.`
+            ? `Access checked for ${probe.checked}${probe.sampled ? " sampled" : ""} ${probe.checked === 1 ? "item" : "items"}. This check does not import documents.`
             : // Another person's source: the server checks the connection, never its owner's items.
               "The owner's connection was accepted. Only the owner's own check reads their items."}
       </p>

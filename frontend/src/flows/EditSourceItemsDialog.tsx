@@ -59,11 +59,11 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
   const current = () => mounted.current && actor === actorScope(useStore.getState());
   const allowed =
     canManage &&
-    whoami?.org === org &&
-    (source.credential_mode !== "connected" || (!!whoami?.subject && source.owned_by_caller === true));
+    (source.credential_mode !== "connected" ||
+      (whoami?.org === org && !!whoami?.subject && source.owned_by_caller === true));
   const running = useRef(false);
-  const previewRequest = useRef<AbortController | null>(null);
-  useEffect(() => () => previewRequest.current?.abort(), []);
+  const request = useRef<AbortController | null>(null);
+  useEffect(() => () => request.current?.abort(), []);
   const [linksText, setLinksText] = useState("");
   const [items, setItems] = useState(source.items ?? []);
   const [removed, setRemoved] = useState<number[]>([]);
@@ -89,7 +89,7 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
     try {
       if (!save) {
         const controller = new AbortController();
-        previewRequest.current = controller;
+        request.current = controller;
         const parsed = links.length
           ? (await parseKnowledgeSourceLinks({ org, namespace }, links, { signal: controller.signal })).links
           : [];
@@ -130,7 +130,7 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
     setBusy("reload");
     setError(null);
     const controller = new AbortController();
-    previewRequest.current = controller;
+    request.current = controller;
     try {
       const result = await listKnowledgeSources({ org, namespace }, { signal: controller.signal });
       if (!current()) return;
@@ -246,9 +246,13 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
           <SourceLinkPreview links={review.links} expectedKind={source.kind} />
           {reviewed && (
             <p role="status" className="text-sm">
-              {links.length} {links.length === 1 ? "link" : "links"} to add · {selected.length}{" "}
-              {selected.length === 1 ? "item" : "items"} to remove. Link format reviewed. These changes have not been
-              saved.
+              {[
+                links.length > 0 && `${links.length} ${links.length === 1 ? "link" : "links"} to add`,
+                selected.length > 0 && `${selected.length} ${selected.length === 1 ? "item" : "items"} to remove`,
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+              .{links.length > 0 && " Link format reviewed."} These changes have not been saved.
             </p>
           )}
         </>

@@ -4590,7 +4590,6 @@ export interface KnowledgeSourceEntry {
   created_by?: string;
   created_at?: string;
   sync?: KnowledgeSourceSync;
-  /** Whether the caller may read their own connected source's details; false when ownership or access cannot be verified. */
   owned_by_caller?: boolean;
 }
 

@@ -126,13 +126,9 @@ class KnowledgeSourceEntry(BaseModel):
     created_at: str = ""
     # The source's sync state: a waiting request and the last pass.
     sync: KnowledgeSourceSync = Field(default_factory=KnowledgeSourceSync)
-    owned_by_caller: bool = Field(
-        default=False,
-        description=(
-            "Whether the caller may read their own connected source's details; "
-            "false when ownership or access cannot be verified."
-        ),
-    )
+    # Whether the caller may read this connected source's details; false when ownership
+    # or access cannot be verified.
+    owned_by_caller: bool = False
 
 
 class KnowledgeSourceListInput(BaseModel):

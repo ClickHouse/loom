@@ -87,6 +87,21 @@ async function review() {
 }
 
 describe("EditSourceItemsDialog", () => {
+  it("lets an org-wide admin edit a shared source", async () => {
+    useStore.setState({ whoami: { authenticated: true, subject: "operator", org: "*", roles: ["admin"] } });
+    open({ ...SOURCE, credential_mode: "shared", owned_by_caller: false, access: "namespace" });
+    expect(screen.queryByText(/no longer have access/)).toBeNull();
+    expect(screen.getByLabelText(/^Content links to add/)).toBeEnabled();
+  });
+
+  it("summarises a removal-only edit without a link count", async () => {
+    open();
+    await userEvent.click(screen.getByRole("checkbox", { name: "File keep-file" }));
+    await review();
+    const summary = await screen.findByText(/1 item to remove/);
+    expect(summary.textContent).not.toMatch(/link/);
+  });
+
   it("saves only the reviewed incremental selection with labels and no credential or access override", async () => {
     const callbacks = open();
     await userEvent.click(screen.getByRole("checkbox", { name: "Folder existing-folder (with subfolders)" }));
