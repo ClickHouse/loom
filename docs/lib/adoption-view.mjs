@@ -142,17 +142,21 @@ function openingActivity(days) {
 
 export function activityForRange(rows, filters, today) {
   const start = daysBefore(today, filters.days);
-  return rows
+  const selected = rows.filter(({ range_days }) => range_days === undefined || range_days === filters.days);
+  return selected
     .filter(({ period, period_end, grain }) => grain === filters.grain && period_end > start && period < today)
     .sort((left, right) => left.period.localeCompare(right.period))
     .map((row) => {
       const current = row.period_end > today;
       const opening = row.period < start;
-      if (opening) {
-        const daily = rows.filter(
+      if (opening && row.range_days === undefined) {
+        const daily = selected.filter(
           ({ period, grain }) => grain === "day" && period >= start && period < row.period_end && period < today,
         );
-        return { ...row, ...openingActivity(daily), estimate: null, current, opening };
+        return { ...row, ...openingActivity(daily), active: null, estimate: null, current, opening };
+      }
+      if (opening) {
+        return { ...row, selected_days_reported: row.days_reported, estimate: null, current, opening };
       }
       const elapsed = (Date.parse(today) - Date.parse(row.period)) / dayMs;
       const duration = (Date.parse(row.period_end) - Date.parse(row.period)) / dayMs;
@@ -181,15 +185,17 @@ export function firstDailyAccountReport(rows, start, end) {
 
 /**
  * @param {readonly string[] | null} names
- * @param {Record<string, {active_accounts: number | null, active_installations: number, successful_requests: number}>} metrics
+ * @param {Record<string, {active_accounts: number | null, account_reporting_installations: number, active_installations: number, successful_requests: number}>} metrics
  */
 export function domainOverviewStats(names, metrics = {}) {
   const number = new Intl.NumberFormat("en-US");
   const rows = (names ?? []).map((domain) => (Object.hasOwn(metrics, domain) ? metrics[domain] : undefined));
+  const installations = rows.reduce((total, row) => total + (row?.active_installations ?? 0), 0);
+  const reporting = rows.reduce((total, row) => total + (row?.account_reporting_installations ?? 0), 0);
   const counts = [
-    ["Active users", "active_accounts", "Latest measured day for each row"],
+    ["Active users", "active_accounts", "Each identity counts once per organization and installation"],
     ["Active installations", "active_installations", "Each installation counts once"],
-    ["Successful requests", "successful_requests", "Includes live activity reported today"],
+    ["Successful requests", "successful_requests", "Through the last complete UTC day"],
   ];
   return [
     {
@@ -206,9 +212,11 @@ export function domainOverviewStats(names, metrics = {}) {
         label,
         value: values.reduce((total, value) => total + value, 0),
         note:
-          values.length === rows.length
-            ? note
-            : `Counts available for ${number.format(values.length)} of ${number.format(rows.length)} rows`,
+          key === "active_accounts" && reporting < installations
+            ? `Counts available for ${number.format(reporting)} of ${number.format(installations)} installations`
+            : values.length === rows.length
+              ? note
+              : `Counts available for ${number.format(values.length)} of ${number.format(rows.length)} rows`,
       };
     }),
   ];
@@ -216,10 +224,24 @@ export function domainOverviewStats(names, metrics = {}) {
 
 export function adoptionGrowthForRange(rows, filters, today) {
   const start = daysBefore(today, filters.days);
-  return (rows ?? [])
+  const reported = rows ?? [];
+  return reported
     .filter(({ period, period_end, grain }) => grain === filters.grain && period_end > start && period < today)
     .sort((left, right) => left.period.localeCompare(right.period))
-    .map((row) => ({ ...row, current: row.period_end > today }));
+    .map((row) => ({
+      ...row,
+      first_active:
+        row.period < start
+          ? reported.reduce(
+              (total, day) =>
+                day.grain === "day" && day.period >= start && day.period < row.period_end
+                  ? total + day.first_active
+                  : total,
+              0,
+            )
+          : row.first_active,
+      current: row.period_end > today,
+    }));
 }
 
 /**

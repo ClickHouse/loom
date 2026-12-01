@@ -97,8 +97,7 @@ that send live snapshots. Publishing the site does not run the warehouse changes
 When a version 2 sender has already delivered the final window of a UTC day,
 version 3 measurements start with the next completed day.
 
-The Self-hosted summary includes today's completed reporting windows.
-Period comparisons use separate totals from complete UTC days.
+The Self-hosted overview and period comparisons use complete UTC days.
 Growth counts each installation once, at the first successful request in its
 retained reports through the latest complete UTC day. Activity groups request,
 feature, transport, model, and installation measures by day, week, and month
@@ -106,37 +105,37 @@ using the same complete-day cutoff.
 
 The first report date comes from the earliest eligible retained window.
 The software versions table counts installations with successful requests and
-uses the version pair from each installation's latest active day in the past
-30 complete UTC days.
+uses the version pair from each installation's latest active day in the
+selected window.
 Public metrics exclude internal installations and reports with the smoke test
 version in either software field.
 
 The directory groups installations with successful requests by their sole
 reported email domain, including personal providers. When several domains are
 reported, it uses the sole company domain if present. Installations with
-authentication off or without an unambiguous domain contribute to `—`. The overview adds the directory's request, installation, and
-user counts and counts only named domains. The one-year view uses the 90-day
-directory. Older reports contribute to usage totals without gaining a domain
-label. An installation stays unassigned while its window contains older activity.
+authentication off or without an unambiguous domain contribute to `—`. The
+overview adds the directory's request, installation, and user counts and counts
+only named domains. The overview and directory share the selected window of
+complete UTC days. An installation stays unassigned while its window contains
+activity reported without installation-wide attribution.
 
 The warehouse counts each installation once per period. It prefers completed
 daily request totals over overlapping snapshots. Earlier snapshots report only
 the requests attributed to namespaces and can supply a partial count while a day
 is in progress. Full snapshots supply installation-wide requests and active
-users. Snapshots stay eligible for two hours from observation. Each row uses its
-latest measured UTC day for active users and its latest active day for software
-versions and database hosting labels. The warehouse retains the installation
+users. Snapshots stay eligible for two hours from observation. The last complete
+day's report supplies distinct active user counts for each supported window. A
+row uses matching counts from its active installations and reports how many
+contributed. Software versions and database hosting labels use the row's
+latest active day in the window. The warehouse retains the installation
 identifier and date of an unassigned snapshot for 410 days so a later snapshot
 cannot relabel that day's activity. Account identifiers and serving process
 names stay on the installation.
 
-Rollout order. Deploy the site reader so it can display the `—` row. Apply the
-warehouse SQL to add the nullable columns and install the directory views, then
-deploy the collector. Upgrade reporting workers after the collector accepts the
-new fields. The saved Query API query reads the revised directory rows through its
-existing projection, including the period counts for the **Active domains**
-growth chart. Before rolling the collector back, downgrade reporting
-workers so they stop sending the new fields.
+Deploy the site reader, apply the warehouse SQL, then update the saved Query API
+query to return versions for every window. Deploy the collector before upgrading
+reporting workers. Before rolling the collector back, downgrade reporting workers
+so they stop sending window user counts.
 
 Grant the restricted `loom_adoption_top_domains_30d` view only to authorized
 analytics staff. Its rows contain reported contact domains and attributed counts.

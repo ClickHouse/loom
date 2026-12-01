@@ -49,17 +49,11 @@ const input = (name: string) => {
   return typeof value === "string" ? value : "";
 };
 
-const wideDirectory = days > 30;
-const requestedDirectoryDays = wideDirectory ? 90 : 30;
-const ranked = selfHosted.domainDirectories?.[requestedDirectoryDays];
-const fallback90 = selfHosted.domainDirectories?.[90] ?? selfHosted.domains;
-const directoryNames = ranked ?? fallback90;
-const directoryDays = ranked ? requestedDirectoryDays : 90;
-const directoryMetrics = selfHosted.domainAccounts?.[directoryDays];
-const directoryIsRanked = !!(ranked ?? selfHosted.domainDirectories?.[90]);
-const directoryFallback = ranked == null && requestedDirectoryDays === 30;
+const ranked = selfHosted.domainDirectories?.[days];
+const directoryNames = ranked ?? (days === 90 ? selfHosted.domains : null);
+const directoryMetrics = selfHosted.domainAccounts?.[days];
 const summary = selfHosted.totals?.find(
-  ({ range_days, comparison }) => range_days === days && comparison === "current",
+  ({ range_days, comparison }) => range_days === days && comparison === "current_complete",
 );
 const firstAccountDay = firstDailyAccountReport(selfHosted.activity, cutoff, today);
 const growthMetrics = [
@@ -70,14 +64,11 @@ const growthMetrics = [
 ] as const;
 const selectedGrowth = growthMetrics.find(({ value }) => value === input("growth"))?.value ?? "installations";
 
-const domainSeries = domainActivityForRange(selfHosted.companyTrends, grain, cutoff, today);
-const directoryCutoff = daysBefore(today, directoryDays);
-const activeDomainSeries = domainActivityForRange(
-  selfHosted.activeDomainTrends?.[directoryDays],
-  grain,
-  directoryCutoff,
-  today,
+const contactTrends = selfHosted.companyTrends?.filter(
+  ({ range_days, period }) => range_days === days || (range_days === undefined && period >= cutoff),
 );
+const domainSeries = domainActivityForRange(contactTrends, grain, cutoff, today);
+const activeDomainSeries = domainActivityForRange(selfHosted.activeDomainTrends?.[days], grain, cutoff, today);
 const growth = adoptionGrowthForRange(selfHosted.growth, filters, today);
 const observation = selfHosted.firstObservation;
 
@@ -92,7 +83,7 @@ const selectedUsage =
   usageOptions.find(usageHasValue) ??
   usageOptions[0];
 
-const versionRows = selfHosted.versions ?? [];
+const versionRows = (selfHosted.versions ?? []).filter(({ range_days = 30 }) => range_days === days);
 const hasOpeningPeriod =
   events.some(({ opening }) => opening) ||
   growth.some(({ period }) => period < cutoff) ||
@@ -160,17 +151,16 @@ const state = Object.fromEntries(
 );
 const directory = {
   names: directoryNames,
-  ranked: directoryIsRanked,
+  ranked: ranked != null,
   metrics: directoryMetrics,
-  days: directoryDays,
-  fallback: directoryFallback,
+  days,
   path,
   state,
 };
 ---
 
 {directoryRefresh ? <>
-  <AdoptionDomainOverview names={directoryNames} metrics={directoryMetrics} days={directoryDays} />
+  <AdoptionDomainOverview names={directoryNames} metrics={directoryMetrics} {days} />
   <AdoptionDomainDirectory {...directory} />
 </> : (
 <SiteFrame
@@ -195,13 +185,13 @@ const directory = {
       <div class="adoption-window">
         <Text size="sm" color="muted">{dateRange} UTC</Text>
         {tab === "self-hosted" && hasOpeningPeriod &&
-          <Text size="sm" color="muted">The first chart period starts before this date range.</Text>}
+          <Text size="sm" color="muted">The first chart period is a partial calendar week or month.</Text>}
       </div>
     </div>
 
     {tab === "self-hosted" ? <>
       <section aria-label="Self-hosted adoption overview" class="overview">
-        <AdoptionDomainOverview names={directoryNames} metrics={directoryMetrics} days={directoryDays} />
+        <AdoptionDomainOverview names={directoryNames} metrics={directoryMetrics} {days} />
         <div class="coverage">
           {observation && <Text size="sm" color="muted">Earliest retained report {showDay(observation.day)} UTC · Loom {observation.loom_version} · ClickHouse {observation.clickhouse_version}</Text>}
           <Link size="sm" href="/telemetry">Telemetry definitions</Link>
@@ -228,13 +218,12 @@ const directory = {
           : selectedGrowth === "domains"
             ? <AdoptionMetricPair
                 label="Active domains"
-                description={"Each assigned domain with a successful request counts once per period." +
-                  (directoryDays === days ? "" : ` Uses the ${directoryDays}-day directory.`)}
+                description="Each assigned domain with a successful request counts once per period."
                 rows={activeDomainSeries}
                 {grain}
                 kind="gauge"
                 observedLabel={"Active domains per " + grain}
-                axisStart={directoryCutoff}
+                axisStart={cutoff}
                 axisEnd={lastDay}
               />
             : <AdoptionActivity
@@ -316,7 +305,7 @@ const directory = {
       {versionRows.length > 0 && (
         <section class="adoption-section" aria-labelledby="versions-title" id="versions">
           <div class="section-heading"><Title type="h2" size="lg" id="versions-title">Software versions</Title></div>
-          <Text size="sm" color="muted">Active installations in the last 30 complete UTC days.</Text>
+          <Text size="sm" color="muted">Active installations in the last {days} complete UTC days.</Text>
           <Table
             size="sm"
             aria-label="Versions in use by active installations"
