@@ -27,6 +27,10 @@ from server.insights.app.admin_routes import require_admin
 from server.operations.base import Role
 from server.settings import settings
 
+# The time a token must have left when an action arrives: ACTION_TIMEOUT_S in
+# server/insights/app/cell_admin_routes.py, which imports this module, plus the round trip.
+TOKEN_FLOOR_S = 35  # not a setting: a coordinator dispatches only with this much left
+
 
 @dataclass(frozen=True)
 class AutomationBinding:
@@ -123,9 +127,9 @@ def _security_fresh(auth: AuthInfo) -> None:
     if (
         type(auth.issued_at) is not int
         or type(auth.expires_at) is not int
-        or not 0 < auth.expires_at - auth.issued_at <= 60
+        or not 0 < auth.expires_at - auth.issued_at <= machines.MIN_TOKEN_TTL
         or auth.issued_at > now + 30
-        or auth.expires_at - now < 35
+        or auth.expires_at - now < TOKEN_FLOOR_S
     ):
         raise _refuse("short_token_required")
 

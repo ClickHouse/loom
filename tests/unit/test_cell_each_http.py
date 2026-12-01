@@ -561,12 +561,16 @@ async def test_router_fields_a_newer_router_adds_are_left_out_of_the_target(
 
 
 def test_the_coordinators_envelope_mirrors_the_cells() -> None:
+    from server.auth.machines import MIN_TOKEN_TTL
     from server.insights.api.models_cell_admin import MAX_BODY_BYTES
+    from server.insights.app.cell_admin_auth import TOKEN_FLOOR_S
     from server.insights.app.cell_admin_routes import ACTION_TIMEOUT_S, MAX_RESPONSE_BYTES
 
     assert client._ACTION_LIMIT == MAX_RESPONSE_BYTES
     assert client._ACTION_TIMEOUT_S == ACTION_TIMEOUT_S
     assert client._BODY_LIMIT == MAX_BODY_BYTES
+    assert client._ACTION_WAIT_S == TOKEN_FLOOR_S == ACTION_TIMEOUT_S + 5
+    assert client.TOKEN_LIFETIME_S == MIN_TOKEN_TTL
 
 
 @pytest.mark.asyncio
@@ -689,3 +693,25 @@ async def test_a_run_near_its_deadline_leaves_the_next_cell_pending(
     assert await client._execute(state["router"], tmp_path, path, None, state) == 1
     assert "deadline; continue it with --resume" in capsys.readouterr().err
     assert history.read_state(path)["outcomes"]["alpha"]["status"] == "pending"
+
+
+@pytest.mark.asyncio
+async def test_a_run_reaching_its_deadline_during_preflight_leaves_the_cell_pending(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    state, path = _state(tmp_path)
+    _preflight(monkeypatch)
+
+    async def forbidden(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("an action needs an action's time left on the run")
+
+    monkeypatch.setattr(client, "request_json", forbidden)
+    manifest = {"keys": {("alpha", "deploy-alpha"): path.parent / "unused.pem"}}
+    # The run passed the loop's check, but preflight left less than an action's dispatch.
+    deadline = time.monotonic() + client.DISPATCH_NEEDS_S - 1
+    assert not await client._cell(
+        None, _target(), state, manifest, state["router"], "unit-root", path, deadline
+    )
+    assert "deadline; continue it with --resume" in capsys.readouterr().err
+    outcome = history.read_state(path)["outcomes"]["alpha"]
+    assert outcome == {"status": "pending", "attempt": 0, "code": "", "completion": None}

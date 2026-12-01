@@ -28,7 +28,8 @@ if TYPE_CHECKING:
 # The cell's envelope, mirrored here because the coordinator loads no server
 # configuration: MAX_RESPONSE_BYTES and ACTION_TIMEOUT_S in
 # server/insights/app/cell_admin_routes.py, MAX_BODY_BYTES in
-# server/insights/api/models_cell_admin.py.
+# server/insights/api/models_cell_admin.py, TOKEN_FLOOR_S in
+# server/insights/app/cell_admin_auth.py and MIN_TOKEN_TTL in server/auth/machines.py.
 _ACTION_LIMIT = 2 * 1024 * 1024  # not a setting: a cell reporting a larger one refuses
 _ACTION_TIMEOUT_S = 30  # not a setting: a cell reporting a larger one refuses
 _ACTION_WAIT_S = _ACTION_TIMEOUT_S + 5.0  # not a setting: the action's time and the round trip
@@ -627,6 +628,11 @@ def _mark(
     outcome.update(status=status, code=code, completion=completion)
 
 
+def _deadline_reached() -> None:
+    # The cell it stops before was not marked dispatching, so it stays pending for --resume.
+    print("The run reached its one-hour deadline; continue it with --resume", file=sys.stderr)
+
+
 async def _cell(
     client: httpx.AsyncClient,
     target: dict[str, Any],
@@ -643,7 +649,10 @@ async def _cell(
             client, target, manifest["keys"][(target["cell"], target["deployment_id"])], deadline
         )
         await _capability(client, target, token, state["command"]["action"], deadline)
-        if min(token_end, deadline) - time.monotonic() < DISPATCH_NEEDS_S:
+        if deadline - time.monotonic() < DISPATCH_NEEDS_S:
+            _deadline_reached()
+            return False
+        if token_end - time.monotonic() < DISPATCH_NEEDS_S:
             raise _refuse()
         preview = _context(target, state)
         preview["attempt"] += 1
@@ -721,10 +730,7 @@ async def _execute(
                 continue
             # A cell given less than an action's wait stays pending for --resume.
             if deadline - time.monotonic() < DISPATCH_NEEDS_S:
-                print(
-                    "The run reached its one-hour deadline; continue it with --resume",
-                    file=sys.stderr,
-                )
+                _deadline_reached()
                 return 1
             if not await _cell(
                 client, target, state, manifest, router, token, state_path, deadline
