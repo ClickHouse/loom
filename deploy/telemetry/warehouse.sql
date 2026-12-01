@@ -119,6 +119,16 @@ FROM loom_product_analytics.adoption_domain_snapshots
 WHERE if(isNull(auth_required), false, NOT auth_required OR successful_requests IS NULL)
     AND loom_version != '0.0.0-smoke' AND clickhouse_version != '0.0.0-smoke';
 
+-- The rule above records no snapshot that omits whether auth is required. Remove a day whose
+-- retained snapshots all omit it, so a day recorded under another rule does not stay unassigned.
+DELETE FROM loom_product_analytics.adoption_unassigned_snapshot_days
+WHERE (installation_id, day) IN (
+    SELECT installation_id, day
+    FROM loom_product_analytics.adoption_domain_snapshots
+    GROUP BY installation_id, day
+    HAVING countIf(isNotNull(auth_required)) = 0
+);
+
 INSERT INTO loom_product_analytics.adoption_unassigned_snapshot_days (installation_id, day)
 SELECT DISTINCT installation_id, day
 FROM loom_product_analytics.adoption_domain_snapshots
@@ -448,27 +458,20 @@ WITH
         FROM loom_product_analytics.loom_adoption_installation_domains AS activity
         WHERE activity.successful_requests > 0 AND (activity.domain = '-' OR activity.installation_scope)
     ),
-    -- Each installation's users in the window: the larger of its window count, taken from
-    -- one of the last two complete days so that it covers this window, and its peak daily
-    -- users on days with successful requests. A build that sends no window count, or whose
-    -- count read hit its limit, still sends daily users, and distinct users are at least
-    -- that many. One with neither stays unknown.
+    -- Each installation's distinct users in the window: its window count from the later of
+    -- the last two complete days, which tolerates a late final report. Without one the
+    -- count is unknown.
     measured AS (
         SELECT installation_id, range_days,
-               argMaxOrNullIf(window_accounts, day,
-                              isNotNull(window_accounts) AND day >= today_utc - 2) AS window_count,
-               maxOrNullIf(active_accounts, successful_requests > 0) AS daily_peak,
-               if(isNull(window_count), daily_peak,
-                  if(isNull(daily_peak), window_count, greatest(window_count, daily_peak))) AS period_accounts,
-               isNotNull(daily_peak) AND (isNull(window_count) OR window_count < daily_peak) AS is_floor  -- the count is a lower bound
+               argMaxOrNullIf(window_accounts, day, isNotNull(window_accounts)) AS period_accounts
         FROM (
-            SELECT installation_id, day, active_accounts, successful_requests, range_days,
+            SELECT installation_id, day, range_days,
                    multiIf(range_days = 30, active_accounts_30d,
                            range_days = 90, active_accounts_90d,
                            active_accounts_365d) AS window_accounts
             FROM loom_product_analytics.loom_external_adoption_daily
             ARRAY JOIN [30, 90, 365] AS range_days
-            WHERE day >= today_utc - range_days AND day < today_utc
+            WHERE day >= today_utc - 2 AND day < today_utc
         )
         GROUP BY installation_id, range_days
     )
@@ -478,7 +481,6 @@ SELECT
     sumOrNull(daily.active_accounts) AS active_accounts,
     if(isNull(active_accounts), NULL, today_utc - 1) AS day,
     sum(daily.account_reporting_installations) AS account_reporting_installations,
-    sum(daily.floor_installations) AS floor_installations,
     sumIf(daily.successful_requests, daily.in_window) AS successful_requests,
     uniqExactArrayIf(daily.active_installation_ids, daily.in_window) AS active_installations,
     argMaxOrNullIf(daily.loom_version, daily.day, daily.in_window) AS loom_version,
@@ -494,7 +496,6 @@ FROM (
         domain, range_days, scoped_activity.day AS day, in_window,
         sumOrNullIf(period_accounts, count_installation) AS active_accounts,
         countIf(count_installation AND isNotNull(period_accounts)) AS account_reporting_installations,
-        countIf(count_installation AND measured.is_floor) AS floor_installations,
         sum(scoped_activity.successful_requests) AS successful_requests,
         groupUniqArray(scoped_activity.installation_id) AS active_installation_ids,
         argMax(loom_version, tuple(reported_at, scoped_activity.installation_id)) AS loom_version,

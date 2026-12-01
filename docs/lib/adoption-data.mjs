@@ -81,7 +81,6 @@ function decodeDomainAccounts(encoded, directories) {
       range_days,
       domain,
       account_reporting_installations = 0,
-      floor_installations = 0,
       successful_requests,
       active_installations,
       loom_version,
@@ -97,7 +96,6 @@ function decodeDomainAccounts(encoded, directories) {
     if (day !== null && !isDay(day)) return null;
     if (![successful_requests, active_installations, account_reporting_installations].every(isCount)) return null;
     if (account_reporting_installations > active_installations) return null;
-    if (!isCount(floor_installations) || floor_installations > account_reporting_installations) return null;
     if ((account_reporting_installations === 0) !== (active_accounts === null)) return null;
     if (active_accounts !== null && !isCount(active_accounts)) return null;
     if ((day === null) !== (active_accounts === null)) return null;
@@ -114,7 +112,6 @@ function decodeDomainAccounts(encoded, directories) {
       day,
       active_accounts,
       account_reporting_installations,
-      floor_installations,
       successful_requests,
       active_installations,
       loom_version,
