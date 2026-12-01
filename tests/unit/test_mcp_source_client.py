@@ -635,11 +635,14 @@ async def test_deadline_preserves_timeout_category_and_cancels(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     conf = config(approved_resource_ids=(IDENTITY,), limits=source.MCPLimits(timeout_seconds=2))
-    async with synthetic_server(monkeypatch) as state, client(conf) as remote:
+    async with synthetic_server(monkeypatch) as state:
         state["hang"] = True
-        with pytest.raises(source.MCPSourceError) as error:
-            await remote.read(IDENTITY)
-        assert error.value.code == "timeout"
+        async with client(conf) as remote:
+            with pytest.raises(source.MCPSourceError) as error:
+                await remote.read(IDENTITY)
+            assert error.value.code == "timeout"
+        # The deadline also cancels the server's hung read, not just the caller's wait.
+        await asyncio.wait_for(state["read_cancelled"].wait(), timeout=2)
 
 
 @pytest.mark.asyncio
