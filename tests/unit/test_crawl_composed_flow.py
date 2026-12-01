@@ -241,6 +241,10 @@ def _input(world: _World) -> KnowledgeSourceAddInput:
     )
 
 
+def _reader_token() -> str:
+    return _token(session_protection=True, answer_mirrors=True)
+
+
 async def _register(world: _World) -> None:
     with acting_as(verify_token(_token())):
         result = await ops.handle_knowledge_source_add(_input(world))
@@ -275,7 +279,7 @@ async def test_registration_native_publication_and_indexed_reader_share_exact_ge
     candidate = {key: document[key] for key in ("namespace", "source_uri", "revision")}
     candidate["doc_version"] = document["version"]
     before = len(world.provider_calls), len(world.native_requests)
-    with acting_as(verify_token(_token())):
+    with acting_as(verify_token(_reader_token())):
         plan = await reads.prepare("team", ["shared-space"])
         assert plan.sources == {(_MIRROR, world.source.source_id): "shared-space"}, (
             world.unhandled_reads,
@@ -286,6 +290,27 @@ async def test_registration_native_publication_and_indexed_reader_share_exact_ge
         [admitted] = checked
         assert admitted.document == document and plan.current(admitted)
     assert (len(world.provider_calls), len(world.native_requests)) == before
+
+
+@pytest.mark.parametrize(
+    ("session_protection", "answer_mirrors"),
+    [(False, False), (False, True), (True, False)],
+)
+async def test_indexed_crawl_evidence_requires_private_session_opt_in(
+    world: _World, session_protection: bool, answer_mirrors: bool
+) -> None:
+    await _register(world)
+    assert (await _turn(world)).status == "ok"
+    [document] = world.document_writes
+    candidate = {key: document[key] for key in ("namespace", "source_uri", "revision")}
+    candidate["doc_version"] = document["version"]
+    token = _token(session_protection=session_protection, answer_mirrors=answer_mirrors)
+    with acting_as(verify_token(token)):
+        plan = await reads.prepare("team", ["shared-space"])
+        assert plan.sources == {(_MIRROR, world.source.source_id): "shared-space"}, (
+            world.unhandled_reads,
+        )
+        assert await plan.check([candidate], chunks=True) == []
 
 
 async def test_current_administrator_loss_during_registration_never_publishes_source(
@@ -321,7 +346,7 @@ async def test_indexed_evidence_is_removed_after_person_or_registration_fence_ch
     [document] = world.document_writes
     candidate = {key: document[key] for key in ("namespace", "source_uri", "revision")}
     candidate["doc_version"] = document["version"]
-    with acting_as(verify_token(_token())):
+    with acting_as(verify_token(_reader_token())):
         plan = await reads.prepare("team", ["shared-space"])
         assert plan.sources == {(_MIRROR, world.source.source_id): "shared-space"}, (
             world.unhandled_reads,
@@ -359,6 +384,7 @@ async def test_reapproved_generation_cannot_reuse_an_older_completed_listing(wor
             )
         )
         assert world.source.crawl_generation != before
+    with acting_as(verify_token(_reader_token())):
         plan = await reads.prepare("team", ["shared-space"])
         assert plan.sources == {} and await plan.check([candidate], chunks=True) == []
 
