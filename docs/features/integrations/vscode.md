@@ -14,6 +14,11 @@ There is no VS Code extension: the `loom_*` tools are the integration,
 with no session capture or code shunt; the [Claude Code](claude-code.md) and
 [Codex](codex.md) plugins have those.
 
+In VS Code, each chat picks a harness in its **Session Target** control. The
+Copilot harness reads its own MCP configuration, `mcp-config.json` (the file Copilot CLI
+uses), not the editor profile's `mcp.json`; VS Code forwards eligible editor-profile
+entries to it.
+
 The Copilot steps below follow the linked VS Code documentation. No Copilot session has
 been run against Loom, so the token expansion in its configuration file and whether the
 harness offers the tools to the model are untested;
@@ -129,8 +134,8 @@ that profile's editor-managed `mcp.json` (not the Copilot file), and add the ent
 
 Editor entries that use `${input:...}` prompts are not forwarded to the Copilot harness.
 For sessions that read the editor's `mcp.json` directly, such as the deprecated Local
-harness, this form keeps the token out of the file: VS Code prompts for it once and
-stores it.
+harness, this form keeps the token out of the file: VS Code prompts for it once and stores
+it.
 
 ```json
 {
@@ -152,10 +157,10 @@ stores it.
 In a chat with **Copilot** as the **Session Target**:
 
 1. Run **Chat: Open Customizations**, open **MCP Servers** and select the `loom` entry.
-   Check that the URL points to your Loom server, and use **Other Properties** to open the
-   entry's source JSON file and confirm it is the Copilot Global configuration
-   (`mcp-config.json` under `$COPILOT_HOME` or `~/.copilot`) or, for a forwarded entry,
-   the editor profile's `mcp.json`.
+   Check that the URL points to your Loom server and that the entry comes from the
+   intended file: for a Copilot Global entry, use **Other Properties** to open its source
+   JSON (`mcp-config.json` under `$COPILOT_HOME` or `~/.copilot`); a forwarded editor
+   entry appears as read-only JSON from the editor profile's `mcp.json`.
 2. Ask the agent to call `loom_activate` from that server. Expand the tool call and
    confirm which server answered and that it returned the Loom session primer. If the tool
    is missing, check the chat's **Session Target** and where you saved the entry. If the
