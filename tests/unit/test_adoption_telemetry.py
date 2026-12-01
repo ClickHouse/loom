@@ -1267,3 +1267,53 @@ def test_directory_marks_a_daily_peak_above_a_recent_window_count_as_a_lower_bou
     for range_days in (30, 90, 365):
         assert users[range_days, "grown.example"] == (30, 1)
         assert users[range_days, "covered.example"] == (30, 0)
+
+
+def test_directory_attributes_reports_that_do_not_say_whether_auth_is_required() -> None:
+    """A build from before `auth_required` reports NULL; its reported domain still names it.
+    An installation that says auth is off stays in the unassigned row."""
+    telemetry = ROOT / "deploy" / "telemetry"
+    today = datetime.now(UTC).date()
+    day = today - timedelta(days=2)
+    clock = f"toDateTime('{today} 01:30:00', 'UTC')"
+    warehouse = (telemetry / "warehouse.sql").read_text().strip().removesuffix(";")
+
+    def complete(installation: str, auth: str, domain: str) -> str:
+        return (
+            f"('{installation}', '{day} 12:00:00', '{day + timedelta(days=1)} 00:00:00', '{day}',"
+            f" 3, '1.3.0', 'oss', '26.1.0', 'cloud', '17.5', 9, 9, 9, {auth}, 2,"
+            f" [('{domain}', 2, 9)], [('{domain}', 2, 9, 1)], NULL, NULL, NULL)"
+        )
+
+    [report] = run(
+        [
+            warehouse.replace("now('UTC')", clock),
+            f"""
+            INSERT INTO loom_product_analytics.adoption_reports
+                (installation_id, window_start, window_end, day, schema_version,
+                 loom_version, clickhouse_hosting, clickhouse_version, postgres_hosting, postgres_version,
+                 requests, successful_requests,
+                 daily_successful_requests, auth_required, active_accounts, user_domains, domain_activity,
+                 active_accounts_30d, active_accounts_90d, active_accounts_365d)
+            VALUES {complete("legacy", "NULL", "legacy.example")},
+                   {complete("open", "false", "open.example")}
+            """,
+            f"""
+            INSERT INTO loom_product_analytics.adoption_domain_snapshots
+                (schema_version, installation_id, day, observed_at, loom_version,
+                 clickhouse_hosting, clickhouse_version, postgres_hosting, postgres_version,
+                 auth_required, successful_requests, active_accounts, domain_activity)
+            VALUES (4, 'legacy', '{day}', '{day} 23:50:00', '1.3.0', 'oss', '26.1.0', 'cloud', '17.5',
+                    NULL, NULL, NULL, [('legacy.example', 2, 9, 1)])
+            """,
+        ],
+        (telemetry / "public-adoption.sql").read_text(),
+    )
+    domains = {
+        (row["range_days"], row["domain"]): row["active_installations"]
+        for row in map(json.loads, report["domain_accounts"])
+    }
+    for range_days in (30, 90, 365):
+        assert domains[range_days, "legacy.example"] == 1
+        assert domains[range_days, "-"] == 1
+        assert (range_days, "open.example") not in domains
