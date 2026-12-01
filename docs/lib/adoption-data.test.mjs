@@ -252,7 +252,7 @@ test("reads the names-only directory and retained deployment growth from the agg
   assert.equal(fallback.growthCoverage, null);
 });
 
-test("reads measured company activity and excludes smoke versions and private fields", async (t) => {
+test("reads selected-window domain counts and excludes smoke versions and private fields", async (t) => {
   const day = "2026-11-09";
   const period = { grain: "day", period: day, period_end: "2026-11-10" };
   const total = { range_days: 30, comparison: "current", reporting: 6 };
@@ -263,6 +263,7 @@ test("reads measured company activity and excludes smoke versions and private fi
   const measurements = {
     day,
     active_accounts: 0,
+    account_reporting_installations: 2,
     successful_requests: 13,
     active_installations: 2,
     loom_version: "1.2.3",
@@ -284,6 +285,7 @@ test("reads measured company activity and excludes smoke versions and private fi
     ...measurements,
     day: null,
     active_accounts: null,
+    account_reporting_installations: 0,
     ...databaseVersions,
   };
   const activity = { ...period, active_accounts: 0, accounts_days_reported: 1, account_reporting_installations: 2 };
@@ -306,6 +308,7 @@ test("reads measured company activity and excludes smoke versions and private fi
         active_domain_trends: [JSON.stringify({ ...activeDomainTrend, installation_id: "private" })],
       },
       { range_days: 90, domains: ["measured.example", "earlier.example"] },
+      { range_days: 365, domains: ["measured.example"] },
     ],
     domain_accounts: [
       {
@@ -320,6 +323,7 @@ test("reads measured company activity and excludes smoke versions and private fi
       { range_days: 30, domain: "earlier.example", ...measurements },
       { range_days: 90, domain: "earlier.example", ...measurements },
       { range_days: 90, domain: "private.example", ...measurements },
+      { range_days: 365, domain: "measured.example", ...measurements, active_accounts: 7 },
     ],
     first_observation: [{ ...firstObservation, installation_id: "private" }],
     company_trends: [{ ...companyTrend, domains: ["private.example"] }],
@@ -345,10 +349,16 @@ test("reads measured company activity and excludes smoke versions and private fi
   assert.deepEqual(selfHosted.domainAccounts, {
     30: { "measured.example": { ...measurements, ...databaseVersions }, "names-only.example": namesOnly },
     90: { "earlier.example": { ...measurements, clickhouse_versions: [], postgres_versions: [] } },
+    365: {
+      "measured.example": { ...measurements, active_accounts: 7, clickhouse_versions: [], postgres_versions: [] },
+    },
   });
   assert.deepEqual(selfHosted.firstObservation, firstObservation);
   assert.deepEqual(selfHosted.companyTrends, [companyTrend]);
-  assert.deepEqual(selfHosted.activeDomainTrends, { 30: [activeDomainTrend], 90: null });
+  assert.deepEqual(selfHosted.activeDomainTrends, { 30: [activeDomainTrend], 90: null, 365: null });
+
+  delete rows.domain_accounts[0].account_reporting_installations;
+  assert.equal((await read()).selfHosted.domainAccounts[30]["measured.example"].active_accounts, null);
 
   rows.domain_accounts[0].clickhouse_versions = [["custom.example", "26.1"]];
   rows.company_trends[0].period_end = day;

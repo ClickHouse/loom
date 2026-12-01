@@ -9,9 +9,9 @@ import AdoptionState from "./AdoptionState.astro";
 
 interface DomainActivity {
   active_accounts: number | null;
+  account_reporting_installations: number;
   successful_requests: number;
   active_installations: number;
-  day: string | null;
   loom_version: string | null;
   clickhouse_versions?: [string, string][];
   postgres_versions?: [string, string][];
@@ -24,12 +24,11 @@ interface Props {
   ranked: boolean;
   metrics?: Record<string, DomainActivity>;
   days: number;
-  fallback: boolean;
   path: string;
   state: Record<string, string | number>;
 }
 
-const { names, ranked, metrics = {}, days, fallback, path, state } = Astro.props;
+const { names, ranked, metrics = {}, days, path, state } = Astro.props;
 const pageSize = 12;
 const query = String(state.domain_q ?? "");
 const byName = state.domain_sort === "name";
@@ -79,7 +78,7 @@ const headers = [
   data-refresh-url={path} data-refresh-params={refreshParams.toString()} data-directory-available={String(names !== null)}>
   <div class="directory-heading">
     <Title type="h2" size="lg" id="domains-title">Domains using Loom</Title>
-    {names !== null && <Text size="sm" color="muted">{days}-day directory{fallback && " · latest available"}</Text>}
+    {names !== null && <Text size="sm" color="muted">{days}-day directory</Text>}
   </div>
   {names === null ? (
     <Text size="sm" color="muted">Domain reporting is unavailable for this period.</Text>
@@ -87,7 +86,7 @@ const headers = [
     <Text size="sm" color="muted">No installations reported activity in this period.</Text>
   ) : (
     <Panel className="directory-panel" orientation="vertical" alignItems="start" padding="md" gap="md" hasBorder fillWidth>
-      <Text size="sm" color="muted">Each installation counts under one reported domain, including personal email domains. Installations with one company domain alongside personal addresses count under the company domain. The — row contains unassigned activity. Requests include live activity reported today. User counts and versions use the latest measured or active UTC day for each row.</Text>
+      <Text size="sm" color="muted">Each installation counts under one reported domain, including personal email domains. Installations with one company domain alongside personal addresses count under the company domain. The — row contains unassigned activity. Activity covers the selected window through the last complete UTC day. An asterisk marks user counts from some of the active installations. Versions use the latest active day.</Text>
       <div class="directory-controls">
         <form class="directory-search" method="post" action={action} role="search" aria-label="Reported domains">
           <AdoptionState state={state} omit={["domain_q", "domain_page"]} />
@@ -110,12 +109,17 @@ const headers = [
           headers={headers}
           rows={displayed.map((domain) => {
             const row = Object.hasOwn(metrics, domain) ? metrics[domain] : undefined;
+            const partial = row?.active_accounts != null &&
+              row.account_reporting_installations < row.active_installations;
             return {
               id: domain,
               items: [
                 { label: domain === "-" ? "—" : domain, title: domain === "-" ? "No company domain" : undefined, dir: "ltr" },
                 { label: formatted(row?.successful_requests), title: formatted(row?.successful_requests) },
-                { label: formatted(row?.active_accounts), ...(row?.day && { title: day(row.day) + " UTC" }) },
+                {
+                  label: formatted(row?.active_accounts) + (partial ? "*" : ""),
+                  ...(partial && { title: `${formatted(row.account_reporting_installations)} of ${formatted(row.active_installations)} installations` }),
+                },
                 { label: formatted(row?.active_installations) },
                 { label: row?.loom_version ?? "—" },
                 { label: databaseVersions(row?.clickhouse_versions) },
