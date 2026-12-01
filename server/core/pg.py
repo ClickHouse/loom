@@ -986,6 +986,11 @@ async def fence_lock(conn: Any, org: str) -> None:
 # documents alone, so no commit lands between the erasure's read and its delete.
 KNOWLEDGE_LOCK_KEY = "hashtextextended('loom.knowledge/' || $1::text || '/' || $2::text, 0)"
 
+# The advisory lock of a namespace's source registry (`$1` the org, `$2` the namespace):
+# a source write holds it for the length of `sources_lease`, and a live source frame
+# holds it shared, so no source change commits while a frame is handed off.
+SOURCES_LOCK_KEY = "hashtextextended('loom.sources/' || $1::text || '/' || $2::text, 0)"
+
 # The advisory lock of a policy scope (`k.org`, `k.scope`), one key per scope.
 POLICY_LOCK_KEY = "hashtextextended('loom.policy/' || k.org || '/' || k.scope, 0)"
 

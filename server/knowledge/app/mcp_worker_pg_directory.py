@@ -64,8 +64,11 @@ async def _account_space(
     return account.resource_space
 
 
-async def fence_live_delivery(scope: WorkerReadScope, deliver: Deliver, deadline: float) -> None:
-    """Keep revocation and erasure fenced until this frame has been handed off."""
+async def fence_live_delivery(
+    scope: WorkerReadScope, deliver: Deliver, deadline: float, recheck_source: Deliver
+) -> None:
+    """Keep revocation, erasure and source changes fenced until this frame has been
+    handed off. `recheck_source` reads the source again under the source lock."""
     owner = scope.source_owner
     if (
         owner is None
@@ -74,7 +77,11 @@ async def fence_live_delivery(scope: WorkerReadScope, deliver: Deliver, deadline
     ):
         raise WorkerReadRefused("denied")
     key = approvals.ApprovalKey(scope.org, scope.namespace, scope.worker_id, scope.profile_digest)
-    async with asyncio.timeout_at(deadline), approvals.scope_transaction(key) as conn:
+    async with (
+        asyncio.timeout_at(deadline),
+        approvals.scope_transaction(key, sources=True) as conn,
+    ):
+        await recheck_source()
         approval = await approvals.current_on(conn, key, lock=True)
         team = owner.owner != scope.requester
         if (

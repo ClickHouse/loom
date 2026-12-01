@@ -29,15 +29,21 @@ _SCOPE = WorkerReadScope(
 )
 
 
+async def recheck() -> None:
+    """The source is still the one the frame checked."""
+
+
 @pytest.fixture
 def authority(monkeypatch):
     conn = object()
     open_transaction = False
 
     @asynccontextmanager
-    async def transaction(key):
+    async def transaction(key, *, sources=False):
         nonlocal open_transaction
         assert key == directory.approvals.ApprovalKey("org", "team", _WORKER, _PROFILE)
+        # A live frame holds the source lock with the knowledge lock.
+        assert sources
         open_transaction = True
         try:
             yield conn
@@ -65,7 +71,9 @@ def authority(monkeypatch):
 @pytest.mark.asyncio
 async def test_protected_send_uses_current_locked_approval_link_and_exact_accounts(authority):
     conn, approve, link, account, deliver = authority
-    await directory.fence_live_delivery(_SCOPE, deliver, asyncio.get_running_loop().time() + 2)
+    await directory.fence_live_delivery(
+        _SCOPE, deliver, asyncio.get_running_loop().time() + 2, recheck
+    )
     approve.assert_awaited_once_with(
         conn, directory.approvals.ApprovalKey("org", "team", _WORKER, _PROFILE), lock=True
     )
@@ -78,6 +86,19 @@ async def test_protected_send_uses_current_locked_approval_link_and_exact_accoun
     ]
     assert all(c.kwargs == {"lock": True} for c in account.await_args_list)
     deliver.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_source_change_seen_under_the_source_lock_withholds_the_frame(authority):
+    _, approve, _, _, deliver = authority
+    changed = AsyncMock(side_effect=WorkerReadRefused("denied"))
+    with pytest.raises(WorkerReadRefused, match="^denied$"):
+        await directory.fence_live_delivery(
+            _SCOPE, deliver, asyncio.get_running_loop().time() + 2, changed
+        )
+    changed.assert_awaited_once()
+    approve.assert_not_awaited()
+    deliver.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -94,7 +115,9 @@ async def test_final_send_is_refused_after_prior_authority_changes(authority, re
             (_PROFILE, directory.accounts.AccountState(4, True, "different realm")),
         ]
     with pytest.raises(WorkerReadRefused, match="^denied$"):
-        await directory.fence_live_delivery(_SCOPE, deliver, asyncio.get_running_loop().time() + 2)
+        await directory.fence_live_delivery(
+            _SCOPE, deliver, asyncio.get_running_loop().time() + 2, recheck
+        )
     deliver.assert_not_awaited()
 
 
@@ -109,47 +132,38 @@ async def test_large_live_body_fits_the_publication_budget_without_repeat_lookup
 
     from server.core import request_tail
     from server.knowledge.app import mcp_worker_protected as protected
-    from server.knowledge.app import sources
 
     body = b"x" * (16 * 1024 * 1024)
     sent = 0
     elapsed_ms = 0
-    locked_checks = 0
-    unlocked_checks = 0
+    checks = 0
     transactions = 0
     source_locked = False
 
-    @asynccontextmanager
-    async def lease(org, namespace, *, wait_s):
-        nonlocal source_locked
-        assert (org, namespace) == (_SCOPE.org, _SCOPE.namespace)
-        source_locked = True
-        try:
-            yield
-        finally:
-            source_locked = False
-
     async def check():
-        nonlocal elapsed_ms, locked_checks, unlocked_checks
+        nonlocal elapsed_ms, checks
         # Simulate the elapsed budget without waiting for a wall clock.
         elapsed_ms += 20
         if elapsed_ms >= 2000:
             raise TimeoutError
-        if source_locked:
-            locked_checks += 1
-        else:
-            unlocked_checks += 1
+        assert not source_locked
+        checks += 1
         if revoked and sent:
             raise WorkerReadRefused("denied")
 
-    async def fence(scope, deliver, deadline):
-        nonlocal elapsed_ms, transactions
-        assert scope == _SCOPE and source_locked
+    async def fence(scope, deliver, deadline, recheck_source):
+        nonlocal elapsed_ms, transactions, source_locked
+        assert scope == _SCOPE
         elapsed_ms += 10
         if elapsed_ms >= 2000:
             raise TimeoutError
-        transactions += 1
-        await deliver()
+        # The fence transaction holds the source lock shared while it sends.
+        source_locked = True
+        try:
+            transactions += 1
+            await deliver()
+        finally:
+            source_locked = False
 
     async def live_read(*, resolve, worker, retain, deadline):
         await check()  # The read already verifies current authority before retention.
@@ -181,15 +195,13 @@ async def test_large_live_body_fits_the_publication_budget_without_repeat_lookup
     monkeypatch.setattr(protected, "read_selected_live", live_read)
     monkeypatch.setattr(protected.request_work, "mark_mirrored", lambda: True)
     monkeypatch.setattr(protected.session_admission, "require", AsyncMock())
-    monkeypatch.setattr(sources, "sources_lease", lease)
     response = request_tail.RequestTailMiddleware(app)({"type": "http"}, None, send)
     if revoked:
         with pytest.raises(request_tail.RequiredTailError):
             await response
         assert 0 < sent < len(body)
-        assert locked_checks == transactions + 1
+        assert checks == transactions + 2
     else:
         await response
         assert sent == len(body)
-        assert locked_checks == transactions
-    assert unlocked_checks == 1
+        assert checks == transactions + 1

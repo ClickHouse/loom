@@ -179,7 +179,7 @@ async def _assert_publication_order(pg_conn: Connection, case: _Case, revocation
                 "SELECT cardinality(pg_blocking_pids($1)) > 0", revoker_pid
             )
 
-        tasks.create_task(fence_live_delivery(case.scope, deliver, loop.time() + 5))
+        tasks.create_task(fence_live_delivery(case.scope, deliver, loop.time() + 5, _current))
         await frame_entered.wait()
         await eventually(
             revoker_blocked,
@@ -191,8 +191,61 @@ async def _assert_publication_order(pg_conn: Connection, case: _Case, revocation
     assert order == ["frame", "revoked"]
     await _assert_revoked(pg_conn, case, revocation)
     with pytest.raises(WorkerReadRefused, match="^denied$"):
-        await fence_live_delivery(case.scope, deliver, loop.time() + 5)
+        await fence_live_delivery(case.scope, deliver, loop.time() + 5, _current)
     assert order == ["frame", "revoked"]
+
+
+async def _current() -> None:
+    """The source row is unchanged; these tests change Postgres authority alone."""
+
+
+async def _assert_writer_waits_for_running_frames_only(pg_conn: Connection, case: _Case) -> None:
+    from server.knowledge.app.mcp_worker_pg_directory import fence_live_delivery
+    from server.knowledge.store import pg_source_lock
+
+    loop = asyncio.get_running_loop()
+    first_entered, release_first = asyncio.Event(), asyncio.Event()
+    order: list[str] = []
+
+    async def first() -> None:
+        first_entered.set()
+        await release_first.wait()
+        order.append("first frame")
+
+    async def later() -> None:
+        order.append("later frame")
+
+    async def write() -> None:
+        async with pg_source_lock.exclusive(case.scope.org, case.scope.namespace, wait_s=5):
+            order.append("write")
+
+    async def waiting(count: int) -> bool:
+        # Waiters on this namespace's source lock alone (a bigint advisory key).
+        return await pg_conn.fetchval(
+            "WITH k AS (SELECT hashtextextended('loom.sources/' || $1 || '/' || $2, 0) AS key) "
+            "SELECT count(*) = $3 FROM pg_locks, k WHERE locktype = 'advisory' "
+            "AND NOT granted AND objsubid = 1 "
+            "AND classid::bigint = (k.key >> 32) & 4294967295 "
+            "AND objid::bigint = k.key & 4294967295",
+            case.scope.org,
+            case.scope.namespace,
+            count,
+        )
+
+    async with asyncio.TaskGroup() as tasks:
+        tasks.create_task(fence_live_delivery(case.scope, first, loop.time() + 5, _current))
+        await first_entered.wait()
+        tasks.create_task(write())
+        await eventually(
+            lambda: waiting(1), max_wait=1, interval=0.01, description="the write waits"
+        )
+        # A frame that starts after the write queued waits behind it, not ahead of it.
+        tasks.create_task(fence_live_delivery(case.scope, later, loop.time() + 5, _current))
+        await eventually(
+            lambda: waiting(2), max_wait=1, interval=0.01, description="the later frame waits"
+        )
+        release_first.set()
+    assert order == ["first frame", "write", "later frame"]
 
 
 async def _cleanup(pg_conn: Connection, org: str) -> None:
@@ -221,5 +274,15 @@ async def test_live_delivery_serializes_with_revocation(
     try:
         async with asyncio.timeout(15):
             await _assert_publication_order(pg_conn, await _seed_source(org), revocation)
+    finally:
+        await _cleanup(pg_conn, org)
+
+
+@pytest.mark.asyncio
+async def test_source_write_waits_for_running_frames_only(pg_conn: Connection) -> None:
+    org = unique_org("worker-pg-source-lock")
+    try:
+        async with asyncio.timeout(15):
+            await _assert_writer_waits_for_running_frames_only(pg_conn, await _seed_source(org))
     finally:
         await _cleanup(pg_conn, org)

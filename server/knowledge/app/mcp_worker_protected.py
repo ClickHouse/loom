@@ -25,11 +25,12 @@ from server.knowledge.app.mcp_worker_authority import (
 )
 from server.knowledge.app.mcp_worker_live import LiveDocument, ResolveWorker, read_selected_live
 from server.knowledge.app.mcp_worker_read import WorkerReadRefused, WorkerReadScope
+from server.knowledge.domain.mcp_worker_source import WorkerSourceRefused, decode_worker_source
 from server.operations.base import Role
 from server.settings import settings
 
 Deliver = Callable[[], Awaitable[None]]
-FenceDelivery = Callable[[WorkerReadScope, Deliver, float], Awaitable[None]]
+FenceDelivery = Callable[[WorkerReadScope, Deliver, float, Deliver], Awaitable[None]]
 
 
 @dataclass(frozen=True, repr=False)
@@ -119,12 +120,23 @@ async def protected_live_read(
                 + settings.knowledge_source_worker_publication_timeout_s
             )
 
+            async def recheck_source() -> None:
+                source = await directory.source(request.org, request.namespace, request.source_name)
+                try:
+                    config, _ = decode_worker_source(source) if source else (None, ())
+                except WorkerSourceRefused:
+                    config = None
+                if (
+                    source is None
+                    or config is None
+                    or config.paused
+                    or source.source_id != str(scope.source_id)
+                    or config.selection_generation != scope.selection_generation
+                ):
+                    raise WorkerReadRefused("denied")
+
             async def fence(deliver: Deliver) -> None:
                 _require_context(scope.org, auth)
-                from server.knowledge.app.sources import sources_lease
-
-                # Source retirement holds this lease. Take it before the Postgres
-                # fence so the source cannot change between validation and handoff.
                 with private_work():
                     start = loop.time()
                     end = min(
@@ -132,13 +144,13 @@ async def protected_live_read(
                     )
                     if start >= end:
                         raise WorkerReadRefused("timeout")
-                    async with (
-                        asyncio.timeout_at(end),
-                        sources_lease(scope.org, scope.namespace, wait_s=end - start),
-                    ):
+                    async with asyncio.timeout_at(end):
                         with sequential_reads():
                             await check()
-                        await fence_delivery(scope, deliver, end)
+                        # The fence rereads the source under the source lock that
+                        # source writes hold exclusively, so a change committed after
+                        # this check still stops the frame.
+                        await fence_delivery(scope, deliver, end, recheck_source)
 
             await _retain(auth, fence, retain_until)
 

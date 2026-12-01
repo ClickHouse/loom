@@ -1,0 +1,35 @@
+"""The Postgres reader/writer lock of a namespace's source registry (`pg.SOURCES_LOCK_KEY`).
+
+Source writes hold it exclusively for as long as they hold `sources_lease`; a live
+source frame holds it shared in its fence transaction while it rereads the source and
+hands off its bytes. Postgres queues a new shared request behind a waiting exclusive
+one, so a writer waits for the frames already running, never for a stream of new ones.
+"""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+import asyncpg
+
+from server.core import pg
+from server.core.errors import OverloadedError
+
+
+@asynccontextmanager
+async def exclusive(org: str, namespace: str, *, wait_s: float) -> AsyncIterator[None]:
+    """Hold the lock on one pooled connection for the block. Releasing the connection
+    ends it: the pool's reset unlocks every advisory lock and resets `lock_timeout`, so
+    a cancelled block leaves nothing held."""
+    async with pg.connection() as conn:
+        await conn.execute(
+            "SELECT set_config('lock_timeout', $1, false)", f"{max(1, int(wait_s * 1000))}ms"
+        )
+        try:
+            await conn.execute(f"SELECT pg_advisory_lock({pg.SOURCES_LOCK_KEY})", org, namespace)
+        except asyncpg.LockNotAvailableError:
+            raise OverloadedError(
+                f"another change to the document sources of {namespace!r} is running; retry"
+            ) from None
+        yield

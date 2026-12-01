@@ -3,7 +3,6 @@ import hashlib
 import json
 import time
 import unittest
-from contextlib import asynccontextmanager
 from dataclasses import asdict, replace
 from uuid import UUID, uuid4
 
@@ -355,23 +354,8 @@ class TestCurrentRead(unittest.IsolatedAsyncioTestCase):
         body = False
         first_body = asyncio.Event()
         second_claim = asyncio.Event()
-        lease = asyncio.Lock()
-
-        @asynccontextmanager
-        async def source_lease(org, namespace, *, wait_s):
-            from server.core.errors import OverloadedError
-
-            assert (org, namespace) == ("org", "collection")
-            if body and retire_during_body:
-                # Retirement commits under the same lease before publication acquires it.
-                async with lease:
-                    self.row = None
-            if lease.locked():
-                second_claim.set()
-                if not wait_s:
-                    raise OverloadedError("source lease busy")
-            async with lease:
-                yield
+        # Frames inside the fence's shared source lock.
+        readers = 0
 
         async def connection(org, owner, worker_id, connection_id):
             record = await self._connection(org, owner, worker_id, connection_id)
@@ -380,9 +364,22 @@ class TestCurrentRead(unittest.IsolatedAsyncioTestCase):
                 self.bob_enrollment = None
             return record
 
-        async def fence_delivery(scope, deliver, deadline) -> None:
-            assert lease.locked()
+        async def fence_delivery(scope, deliver, deadline, recheck_source) -> None:
+            nonlocal readers
             assert scope.requester == "bob"
+            if body and retire_during_body:
+                # Retirement commits under the exclusive lock before this frame takes it.
+                self.row = None
+            if readers:
+                second_claim.set()
+            readers += 1
+            try:
+                await recheck_source()
+                await fenced(scope, deliver, deadline)
+            finally:
+                readers -= 1
+
+        async def fenced(scope, deliver, deadline) -> None:
             assert deadline > asyncio.get_running_loop().time()
             link = await self._enrollment(
                 scope.org, scope.namespace, scope.source_id, scope.requester
@@ -454,7 +451,7 @@ class TestCurrentRead(unittest.IsolatedAsyncioTestCase):
 
         async def send(message) -> None:
             if message["type"] == "http.response.body" and retire_during_delivery:
-                self.assertTrue(lease.locked())
+                self.assertTrue(readers)
             if concurrent_publication and message["type"] == "http.response.body":
                 if not first_body.is_set():
                     first_body.set()
@@ -470,7 +467,6 @@ class TestCurrentRead(unittest.IsolatedAsyncioTestCase):
         with (
             patch.object(type(protected.settings), "auth_actually_required", return_value=True),
             patch.object(protected.settings, "knowledge_mirrored_sources_enabled", True),
-            patch("server.knowledge.app.sources.sources_lease", source_lease),
             patch.object(protected, "_retain", mark_retention),
             patch.object(protected.session_admission, "require", check_session),
             patch.object(protected.authz, "row_in_scope", AsyncMock(return_value=True)),

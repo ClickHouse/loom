@@ -67,10 +67,16 @@ realm before the reader can request access to the selected identity.
 
 The worker validates the current connection before upstream use and before
 return. Loom checks current source, selection, connection and reader standing
-again before delivering a result. During each frame handoff, Loom holds the same
-lease used to retire or update the source and locks the exact approval, account
-and team link rows. Retirement or revocation that commits before the handoff
-withholds the frame. No upstream call happens while these locks are held.
+again before delivering a result. During each frame handoff, Loom holds the
+namespace's Postgres source lock shared, rereads the source, and locks the exact
+approval, account and team link rows. Every source write holds that lock
+exclusively alongside its source lease, so a retirement or update that commits
+before the handoff withholds the frame. Live reads of one collection share the
+lock, and Postgres queues a new frame behind a waiting write, so a write waits only
+for the frames already running. No upstream call happens while these locks are
+held. A build without the lock takes only the source lease when it writes, so during
+a rolling upgrade a retirement from such a replica can let the one frame already
+past its reread through; the next frame's reread stops the response.
 
 `knowledge.source.live` is experimental. It requires a protected session with a
 namespace-scoped token, an approved route, and a current source selection. It
@@ -84,8 +90,8 @@ document with its escaped MCP text copy to 16 MiB. A document beyond either limi
 returns `unsupported` with no document. Delivery rechecks authority for each 512 KiB
 chunk within the publication deadline. When that deadline passes during delivery, the
 client gets a truncated response after the status line, not `timeout`. A slow client,
-slow authority reads, another live read of the same collection holding the source
-lease, or a revocation between chunks can each cause it. The
+slow authority reads, a source write holding the source lock, or a revocation between
+chunks can each cause it. The
 transports also reject echoed argument names and MCP request IDs that exceed their
 size limits or cannot be encoded as UTF-8. Loom returns ignored argument names to
 the caller without logging or caching them. Denial, reconnect, saturation,
