@@ -103,9 +103,10 @@ def test_impact_hands_the_read_its_paths_seeds_first_then_sorted() -> None:
     assert out[0] == "src/zzz_seed.cpp" and len(out) == 81 and out[1:] == sorted(out[1:])
 
 
-def test_impacted_tests_follow_the_read_order_on_a_tie(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The handler keeps the page as the read ordered it (no re-sort, no set),
-    so a total order in SQL is a total order on the wire."""
+def test_impacted_tests_are_in_a_total_order_on_a_tie(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The handler lists the test map's rows under the gate's order (evidence kind,
+    confidence, test path), which is total: tied rows are the same page on every
+    process, whatever order the read returned them in."""
     from server.code.api.models_symbol import CodeImpactInput
     from server.code.app.symbol import impact as h
 
@@ -140,9 +141,9 @@ def test_impacted_tests_follow_the_read_order_on_a_tie(monkeypatch: pytest.Monke
     monkeypatch.setattr(h, "_declined_safe", _zero)
     with patch.object(h, "CodeRepo", return_value=Repo()):
         out = asyncio.run(h.handle_code_impact(CodeImpactInput(name="DB::A::f")))
-    assert [t["test_path"] for t in out.impacted_tests] == [
-        "tests/queries/0_stateless/2.sql",
-        "tests/queries/0_stateless/1.sql",
+    assert [(t["test_path"], t["why"], t["src_path"]) for t in out.impacted_tests] == [
+        ("tests/queries/0_stateless/1.sql", "test_map", "src/A.cpp"),
+        ("tests/queries/0_stateless/2.sql", "test_map", "src/A.cpp"),
     ]
     (paths,) = Repo.seen
     assert paths == sorted(paths) and paths[0] == "src/A.cpp"

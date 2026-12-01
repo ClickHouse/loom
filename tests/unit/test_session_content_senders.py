@@ -36,10 +36,12 @@ FLOOR = frozenset(
         "namespace.validate",
         "code.test_gate",
         "code.symbol",
+        "code.outline",
         "code.enclosing",
         "tracker.duplicate_check",
         "memory.search",
         "memory.set",
+        "memory.append_batch",
         "memory.bulk_set",
         "knowledge.search",
     }

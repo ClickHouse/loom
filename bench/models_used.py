@@ -29,6 +29,7 @@ OFF_WHEN_EMPTY = frozenset(
         "memory_extract_verify_models",
         "code_search_hyde_model",
         "code_search_concept_expand_model",
+        "code_search_pick_model",
     }
 )
 

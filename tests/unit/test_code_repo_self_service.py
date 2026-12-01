@@ -571,14 +571,12 @@ async def test_platform_admin_only_passes_a_call_without_a_principal_where_auth_
 
 
 @pytest.mark.asyncio
-async def test_platform_admin_only_refuses_an_mcp_call_without_a_principal_where_auth_is_on(
+async def test_platform_admin_only_refuses_a_call_without_a_principal_where_auth_is_on(
     plane, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """An MCP endpoint in `open` mode runs a call that sent no bearer with no
-    principal, on a deployment whose auth is on. Such a caller is no platform admin:
-    each of the three ops answers the authorization error before the sandbox probe
-    and any remote job, as it does to a member."""
-    import server.transport.mcp_call as mcp_call
+    """A call that reaches a handler with no principal, on a deployment whose auth is
+    on, is no platform admin's: each of the three ops answers the authorization error
+    before the sandbox probe and any remote job, as it does to a member."""
     from server.code.app.index import sandbox
     from server.settings import settings
 
@@ -590,25 +588,26 @@ async def test_platform_admin_only_refuses_an_mcp_call_without_a_principal_where
 
     monkeypatch.setattr(settings, "auth_required", True)
     monkeypatch.setattr(settings, "identity_provider", "")
-    monkeypatch.setattr(settings, "mcp_auth_mode", "open")
     monkeypatch.setattr(settings, "code_self_service_platform_admin_only", True)
     monkeypatch.setattr(sandbox, "sandbox_available", no_probe)
     monkeypatch.setattr(reg, "remote_has_branch", no_remote_job)
     monkeypatch.setattr(reg, "remote_branches", no_remote_job)
-    calls = {
-        "loom_code_repo_remote_branches": {"org": ORG, "repo": "acme/widgets"},
-        "loom_code_repo_add": {"org": ORG, "repo": "acme/widgets", "branch": "main"},
-        "loom_code_repo_add_branch": {
-            "org": ORG,
-            "namespace": "code-clickhouse",
-            "branch": "26.8",
-        },
-    }
-    for tool, arguments in calls.items():
-        answer = (await mcp_call._call_tool(1, {"name": tool, "arguments": arguments}))["result"]
-        refusal = answer["structuredContent"]
-        assert answer["isError"] is True and refusal["code"] == "AUTH_INSUFFICIENT", tool
-        assert "LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY" in refusal["message"]
+    set_current_auth(None)
+    calls = [
+        (
+            admin.handle_code_repo_remote_branches,
+            CodeRepoRemoteBranchesInput(org=ORG, repo="acme/widgets"),
+        ),
+        (admin.handle_code_repo_add, CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main")),
+        (
+            admin.handle_code_repo_add_branch,
+            CodeRepoAddBranchInput(org=ORG, namespace="code-clickhouse", branch="26.8"),
+        ),
+    ]
+    for handler, request in calls:
+        with pytest.raises(AuthInsufficientError) as ei:
+            await handler(request)
+        assert "LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY" in ei.value.to_detail()["message"]
     assert not [t for t, _ in plane.ch.inserted if t in ("loom.code_repos", "loom.namespaces")]
 
 

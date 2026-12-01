@@ -9,6 +9,9 @@ import { afterEach } from "vitest";
 // observe anyway.
 if (typeof globalThis.ResizeObserver === "undefined") {
   class ResizeObserverStub implements ResizeObserver {
+    constructor(_callback: ResizeObserverCallback) {
+      /* no layout in jsdom */
+    }
     observe(): void {
       /* no layout in jsdom */
     }
