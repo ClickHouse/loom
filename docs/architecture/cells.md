@@ -637,16 +637,17 @@ admits at most 4096 registered cells including the new cell, 4 MiB of selected r
 JSON and `keys_fp` values, and 64 KiB per value. An exceeded bound or an unreadable stored
 reservation refuses registration rather than omitting a cell.
 
-Later prepare requires the exact stored pair in the registration response, and the full row
-its fresh control claim returns, before it writes the cell's own row. It still counts the
-live processes a second time, and writes the cell's rows only if they are unchanged since it
-read them. A rerun cannot fill a blank directory pair or change a reservation; it refuses
-and keeps state. Until first attach publishes its pair, first-cell updates stay local. Later
-registration also records the root-secret fingerprint (`keys_fp`) of prepare's own settings,
-so `loom cell update` on a prepared later cell takes the directory path from then on; a
-rerun with another one refuses ([preparing a cell](#preparing-a-cell)). Prepare creates
-neither placements nor tenancy. A prepared later cell stays `attaching` in `enforced` mode:
-its reserved issuers are not routed and it places no org.
+Later prepare reads the registered row back and requires its origin, identity and exact
+pair, then the same full row from its fresh control claim, before it writes the cell's own
+row. It still counts the live processes a second time, and writes the cell's rows only if
+they are unchanged since it read them. A rerun cannot fill a blank directory pair or change
+a reservation; it refuses and keeps state. Until first attach publishes its pair, first-cell
+updates stay local. Later registration also records the root-secret fingerprint (`keys_fp`)
+of prepare's own settings, so `loom cell update` on a prepared later cell takes the
+directory path from then on; a rerun with another one refuses
+([preparing a cell](#preparing-a-cell)). Prepare creates neither placements nor tenancy. A
+prepared later cell stays `attaching` in `enforced` mode: its reserved issuers are not
+routed and it places no org.
 
 A change to what a cell accepts goes through `loom cell update --config <file>`
 ([operator procedure](../operations/cell-update.md)). The nonsecret settings file

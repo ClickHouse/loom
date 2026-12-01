@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import argparse
 import asyncio
 import hashlib
 from types import SimpleNamespace
@@ -102,43 +101,6 @@ def test_prepare_rejects_an_explicit_invalid_origin_before_native_admission(monk
     assert "--upstream-url" in cell_prepare._args_problem(
         _args(probe_url=PROBE, upstream_url=origin)
     )
-
-
-@pytest.mark.parametrize(
-    "change",
-    [
-        {"upstream_url": None},
-        {"upstream_url": PROBE},
-        {"deployment_id": "another"},
-        {"is_first": True},
-    ],
-)
-@pytest.mark.asyncio
-async def test_old_or_wrong_later_reply_stops_without_an_action_retry(monkeypatch, change):
-    monkeypatch.setattr(settings, "router_operator_token", OPERATOR)
-    asked = []
-    answer = {
-        "cell": "eu-2",
-        "is_first": False,
-        "state": "attaching",
-        "mode": "enforced",
-        "deployment_id": "dep-1",
-        "upstream_url": ORIGIN,
-        **change,
-    }
-
-    def response(request):
-        asked.append(request)
-        return httpx.Response(200, json=answer)
-
-    with pytest.raises(cell_prepare.Refused, match="did not confirm"):
-        await cell_prepare._register(
-            argparse.Namespace(cell="eu-2", wait=0),
-            httpx.URL("http://router.internal"),
-            {"deployment_id": "dep-1", "upstream_url": ORIGIN},
-            httpx.MockTransport(response),
-        )
-    assert len(asked) == 1
 
 
 @pytest.mark.parametrize("unknown", [False, True], ids=["acknowledged", "unknown-commit"])

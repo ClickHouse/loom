@@ -370,16 +370,6 @@ async def _register(
                     f"{cell_cli.not_the_router(r)}; run {command} again once the router answers"
                 )
             if r.status_code == 200:
-                if command == "prepare" and "upstream_url" in body:
-                    if (
-                        answer.get("upstream_url") != body["upstream_url"]
-                        or answer.get("deployment_id") != body["deployment_id"]
-                        or answer.get("is_first") is not False
-                    ):
-                        raise Refused(
-                            "the router did not confirm the later upstream; upgrade all routers"
-                        )
-                    _check_published_pair(answer, body)
                 break
             code = answer.get("code")
             if code == "BACKEND_UNAVAILABLE":
@@ -625,9 +615,11 @@ async def _prepare_locked(
         or snapshot.get("is_first") is not False
     ):
         raise Refused("the registered later upstream or identity changed; stop and rerun prepare")
-    snapshot = await cell_control.claim(conn, call, snapshot)
     if args.upstream_url is not None:
         _check_published_pair(snapshot, body)
+    # The claim refuses unless its row equals this snapshot on every control field, the
+    # pair included.
+    snapshot = await cell_control.claim(conn, call, snapshot)
     # A queued earlier controller may have committed before this claim. Its returned
     # row, including the highest mode, supersedes the registration response.
     answer = {**answer, **snapshot}
