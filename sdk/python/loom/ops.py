@@ -53,6 +53,7 @@ OpName = Literal[
     "code.backport_gaps",
     "code.bisect_candidates",
     "code.blame_range",
+    "code.branch.diff",
     "code.calibrate",
     "code.callees",
     "code.callers",
@@ -435,6 +436,7 @@ OP_NAMES: tuple[str, ...] = (
     "code.backport_gaps",
     "code.bisect_candidates",
     "code.blame_range",
+    "code.branch.diff",
     "code.calibrate",
     "code.callees",
     "code.callers",
@@ -968,6 +970,18 @@ OPS: dict[str, OpSpec] = {
         "viewer",
         "experimental",
         6000,
+        False,
+        True,
+    ),
+    "code.branch.diff": OpSpec(
+        "code.branch.diff",
+        "CodeBranchDiffInput",
+        "CodeBranchDiffBody",
+        "CodeBranchDiffOutput",
+        True,
+        "viewer",
+        "experimental",
+        3000,
         False,
         True,
     ),
@@ -5940,6 +5954,86 @@ class CodeBlameRangeOutput(TypedDict, total=False):
     tracker_namespace: NotRequired[str]
     tracker_unavailable: NotRequired[bool]
     trace_run_id: NotRequired[str]
+
+
+class CodeBranchDiffInput(TypedDict, total=False):
+    "The files, then the definitions, that `namespace` has and `against` lacks or holds"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    agent: NotRequired[str]
+    user_id: NotRequired[str]
+    consumer: NotRequired[str]
+    against: Required[str]
+    path_prefix: NotRequired[str]
+    overlaps: NotRequired[bool]
+    limit: NotRequired[int]
+
+
+class CodeBranchDiffBody(TypedDict, total=False):
+    "The files, then the definitions, that `namespace` has and `against` lacks or holds"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    agent: NotRequired[str]
+    user_id: NotRequired[str]
+    consumer: NotRequired[str]
+    against: Required[str]
+    path_prefix: NotRequired[str]
+    overlaps: NotRequired[bool]
+    limit: NotRequired[int]
+
+
+class CodeBranchDiffOutput(TypedDict, total=False):
+    compares: NotRequired[str]
+    head: NotRequired[Optional["BranchDiffSide"]]
+    base: NotRequired[Optional["BranchDiffSide"]]
+    heads_stable: NotRequired[bool]
+    files_added: NotRequired[list[str]]
+    files_removed: NotRequired[list[str]]
+    files_changed: NotRequired[list[str]]
+    files_added_total: NotRequired[int]
+    files_removed_total: NotRequired[int]
+    files_changed_total: NotRequired[int]
+    definitions: NotRequired[list["BranchDiffDefinition"]]
+    definitions_total: NotRequired[int]
+    definitions_moved: NotRequired[int]
+    definitions_complete: NotRequired[bool]
+    truncated: NotRequired[bool]
+    overlaps: NotRequired[list["BranchDiffOverlap"]]
+    overlaps_skipped: NotRequired[list[dict[str, str]]]
+    as_of: NotRequired[dict[str, Any]]
+    against_as_of: NotRequired[dict[str, Any]]
+
+
+class BranchDiffSide(TypedDict, total=False):
+    namespace: Required[str]
+    git_branch: NotRequired[str]
+    git_head: Required[str]
+
+
+class BranchDiffDefinition(TypedDict, total=False):
+    path: Required[str]
+    qualified_name: Required[str]
+    kind: Required[str]
+    change: Required[str]
+    reasons: NotRequired[list[str]]
+    start_line: NotRequired[int]
+    end_line: NotRequired[int]
+    signature: NotRequired[str]
+    base_start_line: NotRequired[int]
+    base_end_line: NotRequired[int]
+    base_signature: NotRequired[str]
+
+
+class BranchDiffOverlap(TypedDict, total=False):
+    "One other namespace of the repository that changes some of the same definitions."
+
+    namespace: Required[str]
+    git_branch: NotRequired[str]
+    git_head: Required[str]
+    definitions: NotRequired[list[dict[str, Any]]]
+    definitions_total: NotRequired[int]
 
 
 class CodeCalibrateInput(TypedDict, total=False):

@@ -401,6 +401,45 @@ class FilesMixin(CodeRepoBase):
             out.append((str(r["path"]), _hex(r.get("c")), _hex(r.get("b"))))
         return out
 
+    async def file_manifest(
+        self,
+        org: str,
+        ns: str,
+        *,
+        prefix: str = "",
+        paths: list[str] | None = None,
+        limit: int = 0,
+    ) -> dict[str, tuple[str, str]]:
+        """path -> (blob_sha, content_hash) of the live files under `prefix` (a range
+        of the (org, namespace, path) key), or of exactly `paths` when given. The
+        manifest a branch comparison judges by blob; either hash is '' on a row older
+        than its column. At most `limit` rows when it is positive."""
+        out: dict[str, tuple[str, str]] = {}
+        batches = _batched(sorted(set(paths)), 500) if paths is not None else [None]
+        limit_sql = "LIMIT {limit:UInt64}" if limit > 0 else ""
+        for batch in batches:
+            paths_sql = "AND path IN {paths:Array(String)}" if batch is not None else ""
+            rows = await self._ch.query_all(
+                f"""
+                SELECT path, blob_sha, content_hash FROM loom.code_files FINAL
+                WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                  AND startsWith(path, {{prefix:String}}) AND tombstoned_at IS NULL
+                  {paths_sql}
+                ORDER BY path
+                {limit_sql}
+                """,
+                {
+                    "org": org,
+                    "ns": ns,
+                    "prefix": prefix,
+                    **({"paths": batch} if batch is not None else {}),
+                    **({"limit": int(limit)} if limit > 0 else {}),
+                },
+            )
+            for r in rows:
+                out[str(r["path"])] = (_hex(r.get("blob_sha")), _hex(r.get("content_hash")))
+        return out
+
     async def file_rows_for_paths(
         self, org: str, ns: str, paths: list[str]
     ) -> dict[str, dict[str, Any]]:

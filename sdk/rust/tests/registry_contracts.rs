@@ -9832,6 +9832,111 @@ fn code_blame_range() {
     );
 }
 #[test]
+fn code_branch_diff() {
+    let value: clickhouse_loom::CodeBranchDiffInput =
+        serde_json::from_str("{\"against\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::CodeBranchDiffOutput = serde_json::from_str("{}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["compares"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "code.branch.diff:compares"
+    );
+    assert_eq!(
+        encoded["head"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "code.branch.diff:head"
+    );
+    assert_eq!(
+        encoded["base"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "code.branch.diff:base"
+    );
+    assert_eq!(
+        encoded["heads_stable"],
+        serde_json::from_str::<serde_json::Value>("true").unwrap(),
+        "code.branch.diff:heads_stable"
+    );
+    assert_eq!(
+        encoded["files_added"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.branch.diff:files_added"
+    );
+    assert_eq!(
+        encoded["files_removed"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.branch.diff:files_removed"
+    );
+    assert_eq!(
+        encoded["files_changed"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.branch.diff:files_changed"
+    );
+    assert_eq!(
+        encoded["files_added_total"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "code.branch.diff:files_added_total"
+    );
+    assert_eq!(
+        encoded["files_removed_total"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "code.branch.diff:files_removed_total"
+    );
+    assert_eq!(
+        encoded["files_changed_total"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "code.branch.diff:files_changed_total"
+    );
+    assert_eq!(
+        encoded["definitions"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.branch.diff:definitions"
+    );
+    assert_eq!(
+        encoded["definitions_total"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "code.branch.diff:definitions_total"
+    );
+    assert_eq!(
+        encoded["definitions_moved"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "code.branch.diff:definitions_moved"
+    );
+    assert_eq!(
+        encoded["definitions_complete"],
+        serde_json::from_str::<serde_json::Value>("true").unwrap(),
+        "code.branch.diff:definitions_complete"
+    );
+    assert_eq!(
+        encoded["truncated"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "code.branch.diff:truncated"
+    );
+    assert_eq!(
+        encoded["overlaps"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.branch.diff:overlaps"
+    );
+    assert_eq!(
+        encoded["overlaps_skipped"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.branch.diff:overlaps_skipped"
+    );
+    assert_eq!(
+        encoded["as_of"],
+        serde_json::from_str::<serde_json::Value>("{}").unwrap(),
+        "code.branch.diff:as_of"
+    );
+    assert_eq!(
+        encoded["against_as_of"],
+        serde_json::from_str::<serde_json::Value>("{}").unwrap(),
+        "code.branch.diff:against_as_of"
+    );
+}
+#[test]
 fn code_setting_facts() {
     let value: clickhouse_loom::CodeSettingFactsInput =
         serde_json::from_str("{\"name\":\"sample\"}").unwrap();

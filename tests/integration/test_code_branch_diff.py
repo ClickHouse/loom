@@ -1,0 +1,246 @@
+"""code.branch.diff over a real git repository indexed into three namespaces (a trunk and
+two branches), against a live ClickHouse: the files, the definitions and the overlaps the
+op reads from the two namespaces' `code_files` and `code_symbols` rows.
+
+Skips without LOOM_CH_HOST (house rule).
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from tests.integration._resources import unique_org
+
+pytestmark = pytest.mark.asyncio
+
+ORG = unique_org("branchdiff")
+
+_LIB = """def keep():
+    return 1
+
+
+def grow():
+    return 2
+
+
+def gone():
+    return 3
+
+
+def retype(a):
+    return a
+"""
+_LIB_FEATURE = """def keep():
+    return 1
+
+
+def grow():
+    first = 2
+    second = first + 1
+    third = second + 1
+    return third
+
+
+def retype(a, b):
+    return a
+
+
+def fresh():
+    return 4
+"""
+_LIB_OTHER = """def keep():
+    return 1
+
+
+def grow():
+    value = 2
+    for step in range(3):
+        value += step
+    return value
+
+
+def gone():
+    return 3
+
+
+def retype(a):
+    return a
+"""
+_OLD = "def legacy():\n    return 9\n"
+_SAME = "def same():\n    return 0\n"
+_NEW = "def brand_new():\n    return 5\n"
+_ELSEWHERE = "def elsewhere():\n    return 6\n"
+
+
+def _git(root: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", *args], cwd=root, check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+def _commit(root: Path, files: dict[str, str | None]) -> str:
+    for path, text in files.items():
+        if text is None:
+            _git(root, "rm", "-q", path)
+            continue
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        (root / path).write_text(text)
+        _git(root, "add", path)
+    _git(root, "commit", "-q", "-m", "change")
+    return _git(root, "rev-parse", "HEAD")
+
+
+async def _backfill(monkeypatch: Any, cfg: Any, commit: str) -> int:
+    from server.cli import code_backfill
+
+    async def _nothing(*_a: object, **_k: object) -> None:
+        return None
+
+    monkeypatch.setattr(code_backfill, "_repo_cfg", lambda _args: cfg)
+    monkeypatch.setattr(code_backfill, "connect_code_plane", _nothing)
+    monkeypatch.setattr(code_backfill, "_record_manual_pass", _nothing)
+    args = argparse.Namespace(
+        org=cfg.org,
+        namespace=cfg.namespace,
+        phase="index",
+        embed=False,
+        commit=commit,
+        no_fetch=True,
+        paths_file="",
+        limit=0,
+        concurrency=2,
+        workers=1,
+        edges_second_pass=False,
+        no_edges_second_pass=False,
+        dialect_folder_pass=False,
+        embedding_model_suffix="",
+    )
+    return await code_backfill._backfill(args)
+
+
+def _name(qualified: str) -> str:
+    return re.split(r"[.:#/]+", qualified)[-1]
+
+
+async def test_two_branches_of_one_repository_compared_tip_to_tip(
+    ch_client, tmp_path, monkeypatch
+) -> None:
+    from server.auth import authz
+    from server.code.api.models_branch import CodeBranchDiffInput
+    from server.code.app.branch_diff import handle_code_branch_diff
+    from server.code.domain.index import repos as repos_mod
+    from server.code.domain.index.repos import RepoConfig
+    from server.code.store.index import CodeRepo
+    from server.core.ch import get_client
+    from server.core.errors import AuthInsufficientError
+
+    await get_client().connect()
+    root = tmp_path / "widgets"
+    root.mkdir()
+    _git(root, "init", "-q", "-b", "main")
+    _git(root, "config", "user.email", "it@example.com")
+    _git(root, "config", "user.name", "it")
+    trunk_commit = _commit(
+        root, {"src/lib.py": _LIB, "src/old.py": _OLD, "src/same.py": _SAME}
+    )
+    _git(root, "checkout", "-q", "-b", "feature")
+    feature_commit = _commit(
+        root, {"src/lib.py": _LIB_FEATURE, "src/old.py": None, "src/new.py": _NEW}
+    )
+    _git(root, "checkout", "-q", "main")
+    _git(root, "checkout", "-q", "-b", "other")
+    other_commit = _commit(root, {"src/lib.py": _LIB_OTHER, "src/elsewhere.py": _ELSEWHERE})
+
+    tag = os.urandom(3).hex()
+    ns = {"main": f"code-bd-main-{tag}", "feature": f"code-bd-feat-{tag}", "other": f"code-bd-oth-{tag}"}
+    commits = {"main": trunk_commit, "feature": feature_commit, "other": other_commit}
+
+    def entry(branch: str) -> RepoConfig:
+        return RepoConfig(
+            org=ORG,
+            namespace=ns[branch],
+            repo="acme/widgets",
+            git_dir=str(root / ".git"),
+            git_remote="https://github.com/acme/widgets.git",
+            git_branch=branch,
+            path_prefixes=("",),
+            github_token="",
+        )
+
+    entries = [entry(b) for b in ns]
+    monkeypatch.setattr(repos_mod, "configured_repos", lambda: entries)
+    for branch, cfg in zip(ns, entries, strict=True):
+        assert await _backfill(monkeypatch, cfg, commits[branch]) == 0
+    repo = CodeRepo()
+    for branch in ns:
+        assert await repo.get_state(ORG, ns[branch], "git_head") == commits[branch]
+
+    out = await handle_code_branch_diff(
+        CodeBranchDiffInput(org=ORG, namespace=ns["feature"], against=ns["main"], overlaps=True)
+    )
+    assert out.head.git_head == feature_commit and out.base.git_head == trunk_commit
+    assert out.head.git_branch == "feature" and out.base.git_branch == "main"
+    assert "tip to tip" in out.compares and out.heads_stable
+    assert out.files_added == ["src/new.py"]
+    assert out.files_removed == ["src/old.py"]
+    assert out.files_changed == ["src/lib.py"]
+    got = {(d.path, _name(d.qualified_name)): d for d in out.definitions}
+    assert {k: d.change for k, d in got.items()} == {
+        ("src/lib.py", "grow"): "changed",
+        ("src/lib.py", "retype"): "changed",
+        ("src/lib.py", "gone"): "removed",
+        ("src/lib.py", "fresh"): "added",
+        ("src/new.py", "brand_new"): "added",
+        ("src/old.py", "legacy"): "removed",
+    }
+    assert got[("src/lib.py", "grow")].reasons == ["size"]
+    assert got[("src/lib.py", "retype")].reasons == ["signature"]
+    assert got[("src/lib.py", "grow")].base_end_line < got[("src/lib.py", "grow")].end_line
+    # `keep` is unchanged and sits above every edit: not listed, not moved
+    assert ("src/lib.py", "keep") not in got
+    # the other branch changes `grow` and the files `feature` does not touch; it shares
+    # one definition with `feature`
+    [overlap] = out.overlaps
+    assert overlap.namespace == ns["other"] and overlap.git_head == other_commit
+    assert [(d["path"], _name(d["qualified_name"])) for d in overlap.definitions] == [
+        ("src/lib.py", "grow")
+    ]
+    assert overlap.definitions[0]["change"] == overlap.definitions[0]["change_there"] == "changed"
+
+    # the reverse direction swaps added and removed
+    back = await handle_code_branch_diff(
+        CodeBranchDiffInput(org=ORG, namespace=ns["main"], against=ns["feature"])
+    )
+    assert back.files_added == ["src/old.py"] and back.files_removed == ["src/new.py"]
+
+    # a prefix narrows both reads
+    narrowed = await handle_code_branch_diff(
+        CodeBranchDiffInput(
+            org=ORG, namespace=ns["feature"], against=ns["main"], path_prefix="src/n"
+        )
+    )
+    assert narrowed.files_added == ["src/new.py"] and narrowed.files_changed == []
+    assert [_name(d.qualified_name) for d in narrowed.definitions] == ["brand_new"]
+
+    # limits cut each list and say so
+    cut = await handle_code_branch_diff(
+        CodeBranchDiffInput(org=ORG, namespace=ns["feature"], against=ns["main"], limit=2)
+    )
+    assert cut.truncated and len(cut.definitions) == 2 and cut.definitions_total == 6
+
+    # fail closed: an unreadable `against` refuses the call, whichever side it is
+    async def only(org: str, namespace: str, role: object, *, hides_answer: bool = True) -> bool:
+        return namespace == ns["feature"]
+
+    monkeypatch.setattr(authz, "row_in_scope", only)
+    with pytest.raises(AuthInsufficientError):
+        await handle_code_branch_diff(
+            CodeBranchDiffInput(org=ORG, namespace=ns["feature"], against=ns["main"])
+        )

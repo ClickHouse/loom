@@ -5,6 +5,7 @@ The only module here that imports handlers; the model modules stay free of them.
 
 from __future__ import annotations
 
+from server.code.api.models_branch import CodeBranchDiffInput, CodeBranchDiffOutput
 from server.code.api.models_context import (
     CodeContextPackInput,
     CodeContextPackOutput,
@@ -136,6 +137,7 @@ from server.code.app.backport import handle_code_backport_gap
 from server.code.app.backport_gaps import handle_code_backport_gaps
 from server.code.app.bisect import handle_code_bisect_candidates
 from server.code.app.blame import handle_code_blame_range
+from server.code.app.branch_diff import handle_code_branch_diff
 from server.code.app.citations import handle_code_verify_citations
 from server.code.app.context import (
     handle_code_context_pack,
@@ -311,6 +313,15 @@ OPERATIONS: list[Operation] = [
         input_model=CodeBlameRangeInput,
         output_model=CodeBlameRangeOutput,
         handler=handle_code_blame_range,
+        idempotent=True,
+        required_role=Role.VIEWER,
+    ),
+    Operation(
+        name="code.branch.diff",
+        maturity="experimental",
+        input_model=CodeBranchDiffInput,
+        output_model=CodeBranchDiffOutput,
+        handler=handle_code_branch_diff,
         idempotent=True,
         required_role=Role.VIEWER,
     ),

@@ -5218,6 +5218,24 @@ impl crate::Client {
     ) -> Result<crate::CallResult<crate::CodeBlameRangeOutput>, crate::CallFailure> {
         self.call("code.blame_range", &request, options).await
     }
+    /// Call `code.branch.diff`.
+    pub async fn code_branch_diff(
+        &self,
+        request: crate::CodeBranchDiffInput,
+    ) -> Result<crate::CodeBranchDiffOutput, crate::Error> {
+        self.code_branch_diff_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `code.branch.diff` with per-request options and metadata.
+    pub async fn code_branch_diff_with_options(
+        &self,
+        request: crate::CodeBranchDiffInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::CodeBranchDiffOutput>, crate::CallFailure> {
+        self.call("code.branch.diff", &request, options).await
+    }
     /// Call `code.setting_facts`.
     pub async fn code_setting_facts(
         &self,

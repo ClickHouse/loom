@@ -1,0 +1,150 @@
+"""The comparison behind code.branch.diff: two files manifests and two symbol sets, pure.
+
+Both sides are one branch's indexed rows, so nothing here knows a namespace: the handler
+reads, this module decides what differs.
+"""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from dataclasses import dataclass
+from typing import Any
+
+# path -> (git blob sha, content sha256); either may be '' on a row older than its column.
+Manifest = dict[str, tuple[str, str]]
+
+
+@dataclass(frozen=True)
+class FileDiff:
+    added: list[str]
+    removed: list[str]
+    changed: list[str]
+
+    @property
+    def paths(self) -> list[str]:
+        return sorted({*self.added, *self.removed, *self.changed})
+
+
+@dataclass(frozen=True)
+class DefinitionChange:
+    path: str
+    qualified_name: str
+    kind: str
+    change: str  # added | removed | changed
+    reasons: tuple[str, ...]
+    head: dict[str, Any] | None
+    base: dict[str, Any] | None
+
+
+def same_blob(a: tuple[str, str], b: tuple[str, str]) -> bool:
+    """One file on both sides is unchanged when the git blobs match; a row with no blob
+    sha is judged by its content hash, and a row with neither differs."""
+    if a[0] and b[0]:
+        return a[0] == b[0]
+    return bool(a[1]) and a[1] == b[1]
+
+
+def diff_files(head: Manifest, base: Manifest) -> FileDiff:
+    """The paths `head` has and `base` lacks, the reverse, and those both have with another
+    blob, each sorted."""
+    added = sorted(p for p in head if p not in base)
+    removed = sorted(p for p in base if p not in head)
+    changed = sorted(p for p in head if p in base and not same_blob(head[p], base[p]))
+    return FileDiff(added, removed, changed)
+
+
+def _span_size(row: dict[str, Any]) -> int:
+    return int(row.get("end_line") or 0) - int(row.get("start_line") or 0)
+
+
+def _pair_group(
+    head: list[dict[str, Any]], base: list[dict[str, Any]]
+) -> list[tuple[dict[str, Any] | None, dict[str, Any] | None]]:
+    """Pair the definitions of one (path, name, kind): equal signatures first, then the
+    rest in line order, so an overload added above another does not make both look changed."""
+    head = sorted(
+        head, key=lambda r: (int(r.get("start_line") or 0), str(r.get("symbol_id") or ""))
+    )
+    base = sorted(
+        base, key=lambda r: (int(r.get("start_line") or 0), str(r.get("symbol_id") or ""))
+    )
+    pairs: list[tuple[dict[str, Any] | None, dict[str, Any] | None]] = []
+    unmatched_base = list(base)
+    left: list[dict[str, Any]] = []
+    for h in head:
+        match = next(
+            (
+                b
+                for b in unmatched_base
+                if str(b.get("signature") or "") == str(h.get("signature") or "")
+            ),
+            None,
+        )
+        if match is None:
+            left.append(h)
+        else:
+            unmatched_base.remove(match)
+            pairs.append((h, match))
+    for h in left:
+        pairs.append((h, unmatched_base.pop(0) if unmatched_base else None))
+    pairs.extend((None, b) for b in unmatched_base)
+    return pairs
+
+
+def diff_definitions(
+    head: dict[str, list[dict[str, Any]]], base: dict[str, list[dict[str, Any]]]
+) -> tuple[list[DefinitionChange], int]:
+    """The definitions one side has and the other lacks or holds with another signature or
+    span length, by path then line, and how many only moved (same signature and length,
+    another start line). `head` and `base` map a path to its live symbol rows."""
+    out: list[DefinitionChange] = []
+    moved = 0
+    for path in sorted({*head, *base}):
+        groups: dict[tuple[str, str], tuple[list[dict[str, Any]], list[dict[str, Any]]]] = (
+            defaultdict(lambda: ([], []))
+        )
+        for r in head.get(path, []):
+            groups[(str(r.get("qualified_name") or ""), str(r.get("kind") or ""))][0].append(r)
+        for r in base.get(path, []):
+            groups[(str(r.get("qualified_name") or ""), str(r.get("kind") or ""))][1].append(r)
+        for (name, kind), (hs, bs) in groups.items():
+            for h, b in _pair_group(hs, bs):
+                if h is None or b is None:
+                    out.append(
+                        DefinitionChange(
+                            path, name, kind, "added" if b is None else "removed", (), h, b
+                        )
+                    )
+                    continue
+                reasons = tuple(
+                    reason
+                    for reason, differs in (
+                        (
+                            "signature",
+                            str(h.get("signature") or "") != str(b.get("signature") or ""),
+                        ),
+                        ("size", _span_size(h) != _span_size(b)),
+                    )
+                    if differs
+                )
+                if reasons:
+                    out.append(DefinitionChange(path, name, kind, "changed", reasons, h, b))
+                elif int(h.get("start_line") or 0) != int(b.get("start_line") or 0):
+                    moved += 1
+    out.sort(
+        key=lambda c: (
+            c.path,
+            int((c.head or c.base or {}).get("start_line") or 0),
+            c.qualified_name,
+            c.kind,
+        )
+    )
+    return out, moved
+
+
+def shared_changes(
+    here: list[DefinitionChange], there: list[DefinitionChange]
+) -> list[tuple[DefinitionChange, DefinitionChange]]:
+    """The definitions both lists change, matched by path, name and kind, in `here`'s order."""
+    by_key = {(c.path, c.qualified_name, c.kind): c for c in there}
+    return [(c, by_key[k]) for c in here if (k := (c.path, c.qualified_name, c.kind)) in by_key]

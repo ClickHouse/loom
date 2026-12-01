@@ -1,0 +1,415 @@
+"""code.branch.diff: the comparison, the two-sided authorization and the answer's limits.
+
+The handler runs against an in-memory stand-in for the two namespaces' rows: files by blob,
+tree-sitter definitions by path. The same handler runs against ClickHouse in
+tests/integration/test_code_branch_diff.py.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from server.code.api.models_branch import CodeBranchDiffInput
+from server.code.app import branch_diff
+from server.code.domain.index import repos as repos_mod
+from server.code.domain.index.branch_diff import diff_definitions, diff_files, same_blob
+from server.code.domain.index.repos import RepoConfig
+from server.core.errors import AuthInsufficientError, PreconditionFailedError, ValidationError
+
+ORG = "acme"
+TRUNK, FEATURE, OTHER, THIRD = "code-w-main", "code-w-feature", "code-w-other", "code-w-third"
+H = {TRUNK: "a" * 40, FEATURE: "b" * 40, OTHER: "c" * 40, THIRD: "d" * 40}
+
+
+def sym(path: str, name: str, start: int, end: int, sig: str = "", kind: str = "function") -> dict:
+    return {
+        "path": path,
+        "qualified_name": name,
+        "kind": kind,
+        "start_line": start,
+        "end_line": end,
+        "signature": sig or f"def {name}()",
+        "symbol_id": f"{path}:{name}:{sig}",
+    }
+
+
+class FakeRepo:
+    """Files as path -> (blob, content hash), symbols as path -> rows, per namespace."""
+
+    def __init__(self, files: dict[str, dict[str, Any]], symbols: dict[str, dict[str, list]]):
+        self.heads = dict(H)
+        self.files = files
+        self.symbols = symbols
+        self.reads: list[str] = []
+
+    async def get_state(self, org: str, ns: str, key: str) -> str:
+        assert key == "git_head"
+        self.reads.append(f"state:{ns}")
+        return self.heads.get(ns, "")
+
+    async def file_manifest(self, org, ns, *, prefix="", paths=None, limit=0):
+        self.reads.append(f"files:{ns}")
+        rows = {
+            p: v
+            for p, v in sorted(self.files.get(ns, {}).items())
+            if p.startswith(prefix) and (paths is None or p in paths)
+        }
+        return dict(list(rows.items())[:limit]) if limit else rows
+
+    async def live_symbols_for_paths(self, org, ns, paths, tier):
+        assert tier == "treesitter"
+        self.reads.append(f"symbols:{ns}")
+        return {p: list(self.symbols.get(ns, {}).get(p, [])) for p in paths}
+
+
+def blob(tag: str) -> tuple[str, str]:
+    return (tag.ljust(40, "0"), tag.ljust(64, "1"))
+
+
+def fixture() -> tuple[dict, dict]:
+    """TRUNK is the base. FEATURE edits `lib.py`, adds `new.py`, drops `old.py`.
+    OTHER also changes `lib.py:keep` and `lib.py:grow`, plus `other.py`."""
+    files = {
+        TRUNK: {
+            "lib.py": blob("lib0"),
+            "old.py": blob("old0"),
+            "same.py": blob("same"),
+            "other.py": blob("oth0"),
+            "pkg/a.py": blob("a0"),
+        },
+        FEATURE: {
+            "lib.py": blob("lib1"),
+            "new.py": blob("new1"),
+            "same.py": blob("same"),
+            "other.py": blob("oth0"),
+            "pkg/a.py": blob("a0"),
+        },
+        OTHER: {
+            "lib.py": blob("lib2"),
+            "old.py": blob("old0"),
+            "same.py": blob("same"),
+            "other.py": blob("oth2"),
+            "pkg/a.py": blob("a0"),
+        },
+        THIRD: {
+            "lib.py": blob("lib0"),
+            "old.py": blob("old0"),
+            "same.py": blob("same"),
+            "other.py": blob("oth0"),
+            "pkg/a.py": blob("a0"),
+        },
+    }
+    symbols = {
+        TRUNK: {
+            "lib.py": [
+                sym("lib.py", "keep", 1, 5),
+                sym("lib.py", "grow", 7, 10),
+                sym("lib.py", "gone", 12, 15),
+                sym("lib.py", "retype", 17, 20, "def retype(a)"),
+            ],
+            "old.py": [sym("old.py", "legacy", 1, 3)],
+            "other.py": [sym("other.py", "elsewhere", 1, 2)],
+        },
+        FEATURE: {
+            "lib.py": [
+                sym("lib.py", "keep", 3, 7),  # moved down two lines, otherwise equal
+                sym("lib.py", "grow", 9, 16),  # grew
+                sym("lib.py", "retype", 19, 22, "def retype(a, b)"),  # signature
+                sym("lib.py", "fresh", 24, 26),
+            ],
+            "new.py": [sym("new.py", "brand_new", 1, 4)],
+            "other.py": [sym("other.py", "elsewhere", 1, 2)],
+        },
+        OTHER: {
+            "lib.py": [
+                sym("lib.py", "keep", 1, 5),
+                sym("lib.py", "grow", 7, 30),  # grew too
+                sym("lib.py", "gone", 12, 15),
+                sym("lib.py", "retype", 17, 20, "def retype(a)"),
+            ],
+            "old.py": [sym("old.py", "legacy", 1, 3)],
+            "other.py": [sym("other.py", "elsewhere", 1, 9)],
+        },
+        THIRD: {
+            "lib.py": [
+                sym("lib.py", "keep", 1, 5),
+                sym("lib.py", "grow", 7, 10),
+                sym("lib.py", "gone", 12, 15),
+                sym("lib.py", "retype", 17, 20, "def retype(a)"),
+            ],
+            "old.py": [sym("old.py", "legacy", 1, 3)],
+            "other.py": [sym("other.py", "elsewhere", 1, 2)],
+        },
+    }
+    return files, symbols
+
+
+@pytest.fixture
+def world(monkeypatch: pytest.MonkeyPatch):
+    from server.auth import authz
+
+    files, symbols = fixture()
+    fake = FakeRepo(files, symbols)
+    readable = {TRUNK, FEATURE, OTHER, THIRD}
+
+    async def row_in_scope(org, ns, role, *, hides_answer=True) -> bool:
+        return ns in readable
+
+    monkeypatch.setattr(authz, "row_in_scope", row_in_scope)
+    monkeypatch.setattr(branch_diff, "CodeRepo", lambda: fake)
+    entries = [
+        RepoConfig(
+            org=ORG,
+            namespace=ns,
+            repo="acme/w",
+            git_dir="/x/w.git",
+            git_remote="https://github.com/acme/w.git",
+            git_branch=branch,
+            path_prefixes=("",),
+            github_token="",
+        )
+        for ns, branch in (
+            (TRUNK, "main"),
+            (FEATURE, "feature"),
+            (OTHER, "other"),
+            (THIRD, "third"),
+        )
+    ]
+    entries.append(
+        RepoConfig(
+            org=ORG,
+            namespace="code-elsewhere",
+            repo="acme/other-repo",
+            git_dir="/x/o.git",
+            git_remote="https://github.com/acme/other-repo.git",
+            git_branch="main",
+            path_prefixes=("",),
+            github_token="",
+        )
+    )
+    monkeypatch.setattr(repos_mod, "configured_repos", lambda: entries)
+    readable_set = readable
+    return fake, readable_set
+
+
+def call(**kw: Any) -> CodeBranchDiffInput:
+    return CodeBranchDiffInput(org=ORG, namespace=FEATURE, against=TRUNK, **kw)
+
+
+# ---- the pure comparison -----------------------------------------------------
+
+
+def test_files_are_judged_by_blob_and_fall_back_to_the_content_hash() -> None:
+    assert same_blob(("b" * 40, "x"), ("b" * 40, "y"))
+    assert not same_blob(("b" * 40, "x"), ("c" * 40, "x"))
+    assert same_blob(("", "h"), ("b" * 40, "h"))
+    assert not same_blob(("", ""), ("", ""))
+    head = {"a": blob("a1"), "b": blob("b0"), "n": blob("n")}
+    base = {"a": blob("a0"), "b": blob("b0"), "r": blob("r")}
+    d = diff_files(head, base)
+    assert (d.added, d.removed, d.changed) == (["n"], ["r"], ["a"])
+
+
+def test_a_definition_that_only_moved_is_counted_not_listed() -> None:
+    head = {"f.py": [sym("f.py", "a", 5, 9), sym("f.py", "b", 11, 12)]}
+    base = {"f.py": [sym("f.py", "a", 1, 5), sym("f.py", "b", 7, 9), sym("f.py", "c", 20, 21)]}
+    changes, moved = diff_definitions(head, base)
+    assert [(c.qualified_name, c.change, c.reasons) for c in changes] == [
+        ("b", "changed", ("size",)),
+        ("c", "removed", ()),
+    ]
+    assert moved == 1
+
+
+def test_an_overload_added_above_another_does_not_change_both() -> None:
+    old = sym("f.py", "run", 1, 3, "run(int)")
+    head = {"f.py": [sym("f.py", "run", 1, 3, "run(str)"), sym("f.py", "run", 5, 7, "run(int)")]}
+    changes, moved = diff_definitions(head, {"f.py": [old]})
+    assert [(c.change, c.head["signature"]) for c in changes] == [("added", "run(str)")]
+    assert moved == 1
+
+
+# ---- the handler --------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_files_and_definitions_of_the_two_heads(world) -> None:
+    out = await branch_diff.handle_code_branch_diff(call())
+    assert out.files_added == ["new.py"]
+    assert out.files_removed == ["old.py"]
+    assert out.files_changed == ["lib.py"]
+    by_name = {(d.qualified_name): d for d in out.definitions}
+    assert {n: d.change for n, d in by_name.items()} == {
+        "grow": "changed",
+        "retype": "changed",
+        "gone": "removed",
+        "fresh": "added",
+        "brand_new": "added",
+        "legacy": "removed",
+    }
+    assert by_name["grow"].reasons == ["size"]
+    assert by_name["retype"].reasons == ["signature"]
+    assert (by_name["grow"].start_line, by_name["grow"].end_line) == (9, 16)
+    assert (by_name["grow"].base_start_line, by_name["grow"].base_end_line) == (7, 10)
+    assert by_name["retype"].base_signature == "def retype(a)"
+    assert by_name["gone"].start_line == 0 and by_name["gone"].base_start_line == 12
+    # `keep` shifted two lines and is neither listed nor an overlap candidate
+    assert "keep" not in by_name and out.definitions_moved == 1
+    assert out.definitions_total == 6 and not out.truncated and out.definitions_complete
+
+
+@pytest.mark.asyncio
+async def test_the_answer_pins_both_heads_and_says_tip_to_tip(world) -> None:
+    out = await branch_diff.handle_code_branch_diff(call())
+    assert out.head.namespace == FEATURE and out.head.git_head == H[FEATURE]
+    assert out.base.namespace == TRUNK and out.base.git_head == H[TRUNK]
+    assert out.head.git_branch == "feature" and out.base.git_branch == "main"
+    assert "tip to tip" in out.compares and "not a merge-base" in out.compares
+    assert out.heads_stable
+
+
+@pytest.mark.asyncio
+async def test_a_head_that_moves_during_the_read_is_flagged(world) -> None:
+    fake, _ = world
+    original = fake.live_symbols_for_paths
+
+    async def moving(org, ns, paths, tier):
+        fake.heads[FEATURE] = "e" * 40
+        return await original(org, ns, paths, tier)
+
+    fake.live_symbols_for_paths = moving
+    out = await branch_diff.handle_code_branch_diff(call())
+    assert out.head.git_head == H[FEATURE] and not out.heads_stable
+
+
+@pytest.mark.asyncio
+async def test_path_prefix_narrows_both_sides(world) -> None:
+    out = await branch_diff.handle_code_branch_diff(call(path_prefix="pkg/"))
+    assert (out.files_added, out.files_removed, out.files_changed) == ([], [], [])
+    assert out.definitions == []
+
+
+@pytest.mark.asyncio
+async def test_each_list_is_cut_at_the_limit_with_its_total(world) -> None:
+    out = await branch_diff.handle_code_branch_diff(call(limit=2))
+    assert out.truncated
+    assert len(out.definitions) == 2 and out.definitions_total == 6
+    assert (out.files_added_total, out.files_removed_total, out.files_changed_total) == (1, 1, 1)
+
+
+@pytest.mark.asyncio
+async def test_the_definition_read_stops_at_its_path_cap_and_says_so(world, monkeypatch) -> None:
+    monkeypatch.setattr(branch_diff, "MAX_DEFINITION_PATHS", 1)
+    out = await branch_diff.handle_code_branch_diff(call())
+    assert not out.definitions_complete
+    assert {d.path for d in out.definitions} == {"lib.py"}
+    assert out.files_added_total == 1 and out.files_removed_total == 1
+
+
+@pytest.mark.asyncio
+async def test_a_manifest_over_its_cap_asks_for_a_narrower_prefix(world, monkeypatch) -> None:
+    monkeypatch.setattr(branch_diff, "MAX_MANIFEST_FILES", 3)
+    with pytest.raises(ValidationError, match="path_prefix"):
+        await branch_diff.handle_code_branch_diff(call())
+
+
+@pytest.mark.asyncio
+async def test_overlaps_name_the_other_branches_that_change_the_same_definitions(world) -> None:
+    out = await branch_diff.handle_code_branch_diff(call(overlaps=True))
+    names = [o.namespace for o in out.overlaps]
+    # OTHER changes `grow` (and `other.py`, which FEATURE does not touch); THIRD changes
+    # nothing; the other repository is never a candidate
+    assert names == [OTHER]
+    [overlap] = out.overlaps
+    assert overlap.git_head == H[OTHER] and overlap.git_branch == "other"
+    assert overlap.definitions == [
+        {
+            "path": "lib.py",
+            "qualified_name": "grow",
+            "kind": "function",
+            "change": "changed",
+            "change_there": "changed",
+        }
+    ]
+    assert overlap.definitions_total == 1
+    assert out.overlaps_skipped == []
+
+
+@pytest.mark.asyncio
+async def test_overlaps_are_off_unless_asked(world) -> None:
+    fake, _ = world
+    out = await branch_diff.handle_code_branch_diff(call())
+    assert out.overlaps == [] and out.overlaps_skipped == []
+    assert not any(r.endswith(OTHER) for r in fake.reads)
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_sibling_is_skipped_and_disclosed(world) -> None:
+    _, readable = world
+    readable.discard(OTHER)
+    out = await branch_diff.handle_code_branch_diff(call(overlaps=True))
+    assert out.overlaps == []
+    assert {"namespace": OTHER, "reason": "not_readable"} in out.overlaps_skipped
+
+
+@pytest.mark.asyncio
+async def test_a_sibling_without_an_index_is_disclosed(world) -> None:
+    fake, _ = world
+    del fake.heads[OTHER]
+    out = await branch_diff.handle_code_branch_diff(call(overlaps=True))
+    assert {"namespace": OTHER, "reason": "not_indexed"} in out.overlaps_skipped
+
+
+@pytest.mark.asyncio
+async def test_siblings_beyond_the_cap_are_disclosed(world, monkeypatch) -> None:
+    monkeypatch.setattr(branch_diff, "MAX_OVERLAP_NAMESPACES", 1)
+    out = await branch_diff.handle_code_branch_diff(call(overlaps=True))
+    assert {"namespace": THIRD, "reason": "over_cap"} in out.overlaps_skipped
+    assert [o.namespace for o in out.overlaps] == [OTHER]
+
+
+# ---- fail closed ----------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_against_refuses_before_any_read(world) -> None:
+    fake, readable = world
+    readable.discard(TRUNK)
+    with pytest.raises(AuthInsufficientError):
+        await branch_diff.handle_code_branch_diff(call())
+    assert fake.reads == []
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_namespace_refuses_before_any_read(world) -> None:
+    fake, readable = world
+    readable.discard(FEATURE)
+    with pytest.raises(AuthInsufficientError):
+        await branch_diff.handle_code_branch_diff(call())
+    assert fake.reads == []
+
+
+@pytest.mark.asyncio
+async def test_unreadable_overlap_candidates_never_refuse_the_pair(world) -> None:
+    _, readable = world
+    readable.difference_update({OTHER, THIRD})
+    out = await branch_diff.handle_code_branch_diff(call(overlaps=True))
+    assert out.files_changed == ["lib.py"]
+
+
+@pytest.mark.asyncio
+async def test_against_must_be_another_namespace(world) -> None:
+    with pytest.raises(ValidationError):
+        await branch_diff.handle_code_branch_diff(
+            CodeBranchDiffInput(org=ORG, namespace=FEATURE, against=FEATURE)
+        )
+
+
+@pytest.mark.asyncio
+async def test_a_side_without_an_indexed_head_refuses(world) -> None:
+    fake, _ = world
+    del fake.heads[TRUNK]
+    with pytest.raises(PreconditionFailedError, match=TRUNK):
+        await branch_diff.handle_code_branch_diff(call())

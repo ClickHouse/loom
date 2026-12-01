@@ -116,6 +116,15 @@ type BlacklistSweepInput = wire.BlacklistSweepInput
 // BlacklistSweepOutput is the response from blacklist.sweep.
 type BlacklistSweepOutput = wire.BlacklistSweepOutput
 
+// BranchDiffDefinition is a model used by Loom operations.
+type BranchDiffDefinition = wire.BranchDiffDefinition
+
+// BranchDiffOverlap is a model used by Loom operations.
+type BranchDiffOverlap = wire.BranchDiffOverlap
+
+// BranchDiffSide is a model used by Loom operations.
+type BranchDiffSide = wire.BranchDiffSide
+
 // BriefCheckout is a model used by Loom operations.
 type BriefCheckout = wire.BriefCheckout
 
@@ -226,6 +235,12 @@ type CodeBlameRangeInput = wire.CodeBlameRangeInput
 
 // CodeBlameRangeOutput is the response from code.blame_range.
 type CodeBlameRangeOutput = wire.CodeBlameRangeOutput
+
+// CodeBranchDiffInput is the request to code.branch.diff.
+type CodeBranchDiffInput = wire.CodeBranchDiffInput
+
+// CodeBranchDiffOutput is the response from code.branch.diff.
+type CodeBranchDiffOutput = wire.CodeBranchDiffOutput
 
 // CodeCalibrateInput is the request to code.calibrate.
 type CodeCalibrateInput = wire.CodeCalibrateInput
@@ -3638,6 +3653,23 @@ func (s CodeService) BlameRange(ctx context.Context, in CodeBlameRangeInput) (*C
 		in.Org = Ptr(s.client.identity.Org)
 	}
 	return callOperation[CodeBlameRangeOutput](s.client, ctx, "code.blame_range", in)
+}
+
+// BranchDiff calls code.branch.diff.
+// Use WithInput to supply additional request fields.
+func (s CodeService) BranchDiff(ctx context.Context, against string, opts ...Option[CodeBranchDiffInput]) (*CodeBranchDiffOutput, error) {
+	in := applyOptions(opts)
+	in.Against = against
+	if in.Agent == nil && s.client.identity.Agent != "" {
+		in.Agent = Ptr(s.client.identity.Agent)
+	}
+	if in.Namespace == nil && s.client.identity.Namespace != "" {
+		in.Namespace = Ptr(s.client.identity.Namespace)
+	}
+	if in.Org == nil && s.client.identity.Org != "" {
+		in.Org = Ptr(s.client.identity.Org)
+	}
+	return callOperation[CodeBranchDiffOutput](s.client, ctx, "code.branch.diff", in)
 }
 
 // Calibrate calls code.calibrate.

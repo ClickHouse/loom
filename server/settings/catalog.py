@@ -6305,6 +6305,10 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # (≤400 lines, 5 s cap, cached 10 min) beside one rev-list and two
     # ledger reads, gathered; optional bounded tracker reads
     "code.blame_range": 6000,
+    # two keyed manifest reads (one row per file, ~40k on the largest index), then two
+    # symbol reads over the differing paths (≤ 2000, 100 per statement); `overlaps` adds
+    # one manifest and one symbol read per sibling namespace (≤ 16), gathered
+    "code.branch.diff": 3000,
     # Probes the live embedder over the whole corpus: slow by design.
     "code.calibrate": 30000,
     "code.callees": 400,
