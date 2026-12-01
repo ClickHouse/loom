@@ -547,6 +547,14 @@ describe("SourcesList", () => {
       .mockResolvedValueOnce({ enabled: true, sources: [initial] })
       .mockRejectedValueOnce(new ApiError({ status: 401, code: "UNAUTHENTICATED", message: "session ended" }))
       .mockResolvedValue({ enabled: true, sources: [initial] });
+    // The manual refresh after the failed read is held open.
+    let finish!: (value: KnowledgeSourceList) => void;
+    sources.listKnowledgeSources.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
     sources.updateKnowledgeSource.mockReset().mockRejectedValueOnce(new TypeError("Failed to fetch"));
     render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} connectedManageable />);
     await userEvent.click(await screen.findByRole("button", { name: "Actions for own-selection" }));
@@ -562,9 +570,15 @@ describe("SourcesList", () => {
     expect(within(menu).getByRole("menuitem", { name: "Edit items" })).toHaveAttribute("aria-disabled", "true");
     expect(within(menu).getByText("Refresh sources to load the current items.")).toBeInTheDocument();
     await userEvent.keyboard("{Escape}");
-    // A read that succeeds offers it again.
+    // While that refresh runs, the item says so; a read that succeeds offers it again.
     await userEvent.click(screen.getByRole("button", { name: "Refresh sources" }));
     await waitFor(() => expect(sources.listKnowledgeSources).toHaveBeenCalledTimes(3));
+    await userEvent.click(await screen.findByRole("button", { name: "Actions for own-selection" }));
+    const reading = await screen.findByRole("menu", { name: "Actions for own-selection" });
+    expect(within(reading).getByRole("menuitem", { name: "Edit items" })).toHaveAttribute("aria-disabled", "true");
+    expect(within(reading).getByText("Loading the current items.")).toBeInTheDocument();
+    await userEvent.keyboard("{Escape}");
+    await act(async () => finish({ enabled: true, sources: [initial] }));
     await userEvent.click(await screen.findByRole("button", { name: "Actions for own-selection" }));
     expect(await screen.findByRole("menuitem", { name: "Edit items" })).not.toHaveAttribute("aria-disabled", "true");
   });

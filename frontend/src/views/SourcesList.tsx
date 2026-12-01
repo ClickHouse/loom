@@ -251,8 +251,8 @@ function ScopedSourcesList({
     const retire: RowMenuItem = { label: "Retire", icon: "trash", danger: true, onSelect: act("retire") };
     // A place that takes no new source refuses a sync and a rotation: Check and Retire remain.
     const closed = state.kind === "ready" && !state.accepts;
-    // An ended session gives every item a reason, which keeps each focusable; otherwise a
-    // running read disables them.
+    // An ended session gives every item a reason, which keeps each focusable; otherwise
+    // another change on the page, or the read after an item editor closes, disables them.
     const disable = (items: RowMenuItem[]) =>
       items.map((item) => ({
         ...item,
