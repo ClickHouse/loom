@@ -143,12 +143,11 @@ async function main() {
     // Codex's fixed entry has no session-project file: its checkout is the cwd.
     const fixed = entryIsFixed();
     token = resolveToken() || (await hookToken()) || (await signedUpToken());
-    const code = planeEnabled("code");
     // Wait only where SessionStart publishes a context: elsewhere waiting only delays the connection.
     const project = sessionContextOn() ? await sessionProject() : null;
-    const scope = code ? await checkoutScope(fixed ? process.cwd() : project?.cwd || "", { token }) : null;
+    const scope = await checkoutScope(fixed ? process.cwd() : project?.cwd || "", { token });
     out = headersFor(token, scope);
-    if (project && scope && claudeEntryInUse()) {
+    if (project && scope) {
       const endpoint = claudeEndpoint().url;
       const connected = process.env.CLAUDE_CODE_MCP_SERVER_URL;
       if (!connected || connected === endpoint) noteHeaderScope(projectReceiptKey(project, endpoint), scope);

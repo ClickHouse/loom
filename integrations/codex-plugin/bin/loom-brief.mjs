@@ -23,9 +23,9 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-import { git as gitIn, postBounded, resolveScope, resolveToken } from "../lib/loom-client.mjs";
+import { git as gitIn, postBounded, resolveScope, resolveServerUrl, resolveToken } from "../lib/loom-client.mjs";
 import { EndpointError } from "../lib/mcp-endpoint.mjs";
-import { hooksServerUrl } from "../lib/plugin-options.mjs";
+import { useHooksServer } from "../lib/plugin-options.mjs";
 import { ago, autoBriefKey, briefCheckout } from "../lib/session-brief.mjs";
 import { recalledDataBlock } from "../lib/prompt-recall.mjs";
 
@@ -199,23 +199,24 @@ export function parseHandoffLink(link, serverUrl, org) {
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
-  const token = resolveToken();
-  if (!token) {
-    process.stdout.write("No Loom token found (run the loom-status skill).\n");
-    return;
-  }
-  const scope = resolveScope(process.cwd());
   // The server the hooks save briefs on: under Claude Code's plugin the endpoint
-  // the last SessionStart saved, which this shell's variables do not carry.
-  let serverUrl;
+  // the last SessionStart saved, which this shell's variables do not carry. Set
+  // first, so an agent's token is exchanged there too.
   try {
-    serverUrl = hooksServerUrl();
+    useHooksServer();
   } catch (error) {
     if (!(error instanceof EndpointError)) throw error;
     process.stdout.write(`${error.message}\n`);
     process.exitCode = 1;
     return;
   }
+  const token = resolveToken();
+  if (!token) {
+    process.stdout.write("No Loom token found (run the loom-status skill).\n");
+    return;
+  }
+  const scope = resolveScope(process.cwd());
+  const serverUrl = resolveServerUrl();
   const handoff = args.handoff === undefined ? null : parseHandoffLink(args.handoff, serverUrl, scope.org);
   if (
     args.handoff !== undefined &&
