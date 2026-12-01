@@ -586,8 +586,7 @@ async def _prepare_locked(
     beats = await _read_beats(ch)
     every = _beat_fields(beats, rows)
     if later:
-        if _keys_fp(beats, registered=True) != body["keys_fp"]:  # the registered value
-            raise Refused("this command's root-secret fingerprint changed during prepare; rerun it")
+        _keys_fp(beats, registered=True)  # refuses a live process on another root secret
     if problem := _answer_problem(rows, answer, beats):
         raise Refused(problem)
     current, nxt = _own_rows(rows, answer, every)
