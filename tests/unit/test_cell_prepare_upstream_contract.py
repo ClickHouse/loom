@@ -74,8 +74,7 @@ def test_later_response_confirms_canonical_verified_origin_without_sending_crede
         cell="eu-2",
     )
     assert result.status_code == 200
-    assert result.json()["upstream_url"] == calls[0].upstream_url == ORIGIN
-    assert result.json()["deployment_id"] == "dep-1"
+    assert calls[0].upstream_url == ORIGIN
     assert listener.asked == [PROBE + "/v1/health/deployment"]
 
 
@@ -218,7 +217,10 @@ async def test_changed_registered_address_stops_before_local_claim_or_acknowledg
     monkeypatch.setattr(cell_control, "claim", claim)
     monkeypatch.setattr(cell_prepare, "_write_rows", write)
     args = _args(cell="eu-2", host="eu-2.loom.example", probe_url=PROBE, upstream_url=ORIGIN)
-    with pytest.raises(cell_prepare.Refused, match="registered later upstream or identity changed"):
+    with pytest.raises(
+        cell_prepare.Refused,
+        match="registered later upstream, identity or fingerprint pair changed",
+    ):
         await cell_prepare._prepare_locked(
             None, args, httpx.URL("http://router.internal"), None, owner
         )

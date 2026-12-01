@@ -699,14 +699,6 @@ class Router:
                 # Later prepare publishes the pair; first attach publishes its pair.
                 "current_fp": row.current_fp,
                 "next_fp": row.next_fp,
-                **(
-                    {
-                        "upstream_url": reg.upstream_url,
-                        "deployment_id": row.deployment_id,
-                    }
-                    if not row.is_first
-                    else {}
-                ),
             }
         )
 

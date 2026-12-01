@@ -319,18 +319,6 @@ def _register_timeout() -> httpx.Timeout:
     return httpx.Timeout(REGISTER_ANSWER_MAX_S + 10.0, connect=5.0)
 
 
-def _check_published_pair(answer: dict[str, Any], body: dict[str, Any]) -> None:
-    """Refused unless the router answers exactly the submitted pair."""
-    answered = (answer.get("current_fp"), answer.get("next_fp"))
-    if json.dumps(answered, sort_keys=True) != json.dumps(
-        (body["current_fp"], body["next_fp"]), sort_keys=True
-    ):
-        raise Refused(
-            "the router did not confirm the submitted later fingerprint pair; "
-            "stop and rerun prepare"
-        )
-
-
 async def _register(
     args: argparse.Namespace,
     router: httpx.URL,
@@ -613,10 +601,13 @@ async def _prepare_locked(
         or snapshot.get("bucket") != body["bucket"]
         or snapshot.get("bucket_prefix") != body["bucket_prefix"]
         or snapshot.get("is_first") is not False
+        or json.dumps((snapshot.get("current_fp"), snapshot.get("next_fp")), sort_keys=True)
+        != json.dumps((body["current_fp"], body["next_fp"]), sort_keys=True)
     ):
-        raise Refused("the registered later upstream or identity changed; stop and rerun prepare")
-    if args.upstream_url is not None:
-        _check_published_pair(snapshot, body)
+        raise Refused(
+            "the registered later upstream, identity or fingerprint pair changed; "
+            "stop and rerun prepare"
+        )
     # The claim refuses unless its row equals this snapshot on every control field, the
     # pair included.
     snapshot = await cell_control.claim(conn, call, snapshot)
