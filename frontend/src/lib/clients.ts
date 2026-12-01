@@ -69,6 +69,9 @@ export function withToolset(mcpUrl: string, toolset: string): string {
   return `${mcpUrl}${mcpUrl.includes("?") ? "&" : "?"}toolset=${toolset}`;
 }
 
+/** The complete endpoint Claude Code's plugin takes as `server_url`: the MCP URL
+ *  with the coding toolset and the plugin schema profile, keeping a `toolset` or
+ *  `schema_profile` the URL already names. */
 export function claudePluginEndpoint(mcpUrl: string): string {
   const endpoint = withToolset(mcpUrl, CODING_TOOLSET);
   return /[?&]schema_profile=/.test(endpoint) ? endpoint : `${endpoint}&schema_profile=plugin`;

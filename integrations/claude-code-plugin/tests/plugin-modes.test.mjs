@@ -224,8 +224,13 @@ test("in a checkout no index holds, a session at the default sends the code requ
   assert.deepEqual([...new Set(codeRequests(off).map((r) => r.op))], ["code.repos"]);
   // The default adds no request to those. How many lookups each sends depends on
   // timing: the headers helper starts beside SessionStart, and whichever of the
-  // two asks first fills the cache the other reads.
-  assert.deepEqual([...new Set(codeRequests(auto).map((r) => r.op))], ["code.repos"]);
+  // two asks first fills the cache the other reads, so at most both ask.
+  const lookupsOnly = (s) => {
+    const ops = codeRequests(s).map((r) => r.op);
+    assert.deepEqual([...new Set(ops)], ["code.repos"]);
+    assert.ok(ops.length <= 2, `${ops.length} lookups`);
+  };
+  lookupsOnly(auto);
   // A lookup names the hook that asks and the checkout's remote, and holds none of the prompt.
   for (const { raw } of codeRequests(auto)) {
     const { consumer, repos, ...rest } = JSON.parse(raw);
@@ -242,9 +247,8 @@ test("in a checkout no index holds, a session at the default sends the code requ
       [],
     );
   }
-  // `on` sends no search there either: its hook reads the same answer. (The
-  // number of lookups depends on whether the hook or the headers helper asks first.)
-  assert.deepEqual([...new Set(codeRequests(on).map((r) => r.op))], ["code.repos"]);
+  // `on` sends no search there either: its hook reads the same answer.
+  lookupsOnly(on);
   // Memory mode asks the code index nothing, not the lookup either.
   assert.deepEqual(codeRequests(memory), []);
 });

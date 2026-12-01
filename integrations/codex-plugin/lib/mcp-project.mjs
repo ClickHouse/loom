@@ -13,7 +13,10 @@ const SHELLS = new Set(["sh", "dash", "bash", "zsh", "busybox", "cmd.exe", "powe
 const MAX_ANCESTORS = 3;
 const LOOKUP_MS = 1500;
 
-/** One bounded OS query. An unavailable identity supplies no implicit scope. */
+/** One bounded OS query: the process's identity, `{pid, gone: true}` when the OS
+ *  answers that no such process runs (Linux has no /proc entry, macOS `ps` exits
+ *  1 with no output, the Windows helper exits 2), or null when the query fails
+ *  otherwise. Neither of the last two has a `born`, so neither supplies a scope. */
 export function processIdentity(
   pid,
   { platform = process.platform, run = execFileSync, read = fs.readFileSync, env = process.env } = {},
@@ -21,7 +24,12 @@ export function processIdentity(
   if (!Number.isSafeInteger(pid) || pid < 2) return null;
   try {
     if (platform === "linux") {
-      const stat = read(`/proc/${pid}/stat`, "utf8");
+      let stat;
+      try {
+        stat = read(`/proc/${pid}/stat`, "utf8");
+      } catch (error) {
+        return error?.code === "ENOENT" ? { pid, gone: true } : null;
+      }
       const fields = stat
         .slice(stat.lastIndexOf(") ") + 2)
         .trim()
@@ -63,39 +71,12 @@ export function processIdentity(
       const name = decodeURIComponent(match[1]);
       return name ? { pid, parent, born: match[3], name } : null;
     }
-  } catch {
-    // Missing OS tooling or an exited process must not select another session.
+  } catch (error) {
+    // Missing OS tooling or a timeout must not select another session.
+    if (platform === "darwin" && error?.status === 1 && !String(error.stdout || "").trim()) return { pid, gone: true };
+    if (platform === "win32" && error?.status === 2) return { pid, gone: true };
   }
   return null;
-}
-
-/** Whether the OS answers that `pid` runs no process: Linux has no /proc
- *  entry, macOS `ps` exits 1 with no output, the Windows helper exits 2. A
- *  query that fails any other way (a timeout, missing tooling) is no answer. */
-export function processGone(
-  pid,
-  { platform = process.platform, run = execFileSync, exists = fs.existsSync, env = process.env } = {},
-) {
-  if (!Number.isSafeInteger(pid) || pid < 2) return false;
-  if (platform === "linux") return !exists(`/proc/${pid}`);
-  const opts = { encoding: "utf8", timeout: 1000, windowsHide: true, maxBuffer: 16384, env: { ...env, LC_ALL: "C" } };
-  try {
-    if (platform === "darwin") run("ps", ["-p", String(pid), "-o", "pid="], opts);
-    else if (platform === "win32") {
-      const root = env.SystemRoot;
-      if (typeof root !== "string" || !/^[A-Za-z]:[\\/]/.test(root)) return false;
-      const helper = fileURLToPath(new URL("../assets/mcp-project-win32.js", import.meta.url));
-      run(
-        path.win32.join(root, "System32", "cscript.exe"),
-        ["//nologo", "//E:JScript", "//B", helper, String(pid)],
-        opts,
-      );
-    }
-    return false;
-  } catch (error) {
-    if (platform === "darwin") return error?.status === 1 && !String(error.stdout || "").trim();
-    return platform === "win32" && error?.status === 2;
-  }
 }
 
 function contextPath(identity, tmp) {
@@ -117,7 +98,6 @@ export function projectReceiptKey(project, endpoint) {
 export function removeExitedProjects({
   tmp = os.tmpdir(),
   identity = processIdentity,
-  gone = processGone,
   now = Date.now(),
   limit = 3,
 } = {}) {
@@ -145,10 +125,10 @@ export function removeExitedProjects({
     }
     const answer = identity(client.pid);
     if (answer?.born === client.born) touchPrivateFile(file);
-    // A process that answers with another creation marker reused the PID, and
-    // `processGone` is the OS saying none runs. A query that fails otherwise (a
-    // `ps` or WMI timeout) leaves the file for the next start.
-    else if (answer || gone(client.pid)) removeFile(file);
+    // Another creation marker is a reused PID, and `gone` the OS saying none
+    // runs. A query that failed (null: a `ps` or WMI timeout) leaves the file
+    // for the next start.
+    else if (answer) removeFile(file);
   }
 }
 

@@ -22,14 +22,15 @@
 // rest. LOOM_INJECT_CONTEXT=false turns the primer off.
 
 import {
+  claudeEntryInUse,
   envNumber,
   envSwitch,
   git,
   gitToplevel,
   hookClient,
   planeEnabled,
-  probeHealth,
   postBounded,
+  probeHealth,
   promptPointersSetting,
   readStdinJson,
   recordRoundTrip,
@@ -61,7 +62,6 @@ import {
   matchNoteLine,
   notIndexedLine,
   opensConversation,
-  ownsMcpEntry,
   staleMirrorLine,
   startPackBody,
 } from "../lib/session-start.mjs";
@@ -145,7 +145,8 @@ async function main() {
   // The model must not log turns itself: the Stop hook does when the owner's
   // Record conversations switch is on. The plugin's own entry says it only
   // where its toolset lists the tools that would.
-  const endpoint = ownsMcpEntry() && !entryIsFixed() ? claudeEndpoint() : null;
+  // The endpoint the hooks themselves use (`claudeEntryInUse`).
+  const endpoint = claudeEntryInUse() ? claudeEndpoint() : null;
   const memory = planeEnabled("memory");
   const code = planeEnabled("code");
   // An unnamed toolset is the server's default, which may be `all`: an extra

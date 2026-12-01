@@ -719,8 +719,9 @@ main() {
   if [ -z "$skip_agents" ] && [ "${LOOM_CONNECT:-}" != none ]; then
     server_url=http://localhost:$port
     [ "$host" = 127.0.0.1 ] || server_url=http://$host:$port
-    # The plugins' own server URL, which a plugin installed before keeps.
+    # The complete MCP endpoint Claude Code's plugin takes as its server_url.
     claude_endpoint="$server_url/mcp?toolset=coding&schema_profile=plugin"
+    # The plugins' own server URL, which a plugin installed before keeps.
     default_url=http://localhost:7777
     if considered claude-code && command -v claude >/dev/null 2>&1; then
       claude_config="${CLAUDE_CONFIG_DIR:-${HOME:-}}/.claude.json"

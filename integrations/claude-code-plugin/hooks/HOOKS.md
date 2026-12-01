@@ -441,7 +441,8 @@ in.
   checkout. When memory is on and scope is unverified, the primer tells the
   model to pass the repository tag on saves: the server adds it only on a
   bound connection. An owned entry shows the recording line only when its
-  roster is `all` and memory is on. Other wiring (Codex, whose hooks
+  roster is `all` or one the URL leaves to the server (whose default may be
+  `all`), and memory is on. Other wiring (Codex, whose hooks
   name their client, or a hand-wired client) mounts an entry the hook cannot
   read, so its primer keeps the full scope line, the arbitration rules, the
   full repository tag line and the recording line where their planes are on.

@@ -8,7 +8,6 @@ import path from "node:path";
 import vm from "node:vm";
 import { fileURLToPath } from "node:url";
 import {
-  processGone,
   processIdentity,
   projectReceiptKey,
   publishProject,
@@ -85,35 +84,42 @@ test("an exited client's old context file is removed, a live one's refreshed, a 
     queried = 0;
     removeExitedProjects({ tmp, identity: counted });
     assert.equal(queried, 0);
-    // A query that fails (null) leaves the file unless the OS answers that no
-    // such process runs.
+    // A query that fails (null) leaves the file; the OS saying the process is gone removes it.
     for (const name of files()) fs.utimesSync(path.join(tmp, name), dayAgo, dayAgo);
-    removeExitedProjects({ tmp, identity: () => null, gone: () => false });
+    removeExitedProjects({ tmp, identity: () => null });
     assert.equal(files().length, 1);
-    removeExitedProjects({ tmp, identity: () => null, gone: () => true });
+    removeExitedProjects({ tmp, identity: (pid) => ({ pid, gone: true }) });
     assert.equal(files().length, 0);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
 
-test("processGone reads each platform's own answer that no such process runs", () => {
+test("processIdentity tells a process the OS says is gone from a query that failed", () => {
   const failing =
     (status, stdout = "") =>
     () => {
       throw Object.assign(new Error("exit"), { status, stdout });
     };
+  const missing = () => {
+    throw Object.assign(new Error("missing"), { code: "ENOENT" });
+  };
   const env = { SystemRoot: "C:\\Windows" };
-  assert.equal(processGone(42, { platform: "linux", exists: () => false }), true);
-  assert.equal(processGone(42, { platform: "linux", exists: () => true }), false);
-  assert.equal(processGone(42, { platform: "darwin", run: failing(1) }), true);
-  assert.equal(processGone(42, { platform: "darwin", run: failing(1, "  42\n") }), false);
-  assert.equal(processGone(42, { platform: "darwin", run: failing(null) }), false, "a timeout is no answer");
-  assert.equal(processGone(42, { platform: "darwin", run: () => "  42\n" }), false);
-  assert.equal(processGone(42, { platform: "win32", env, run: failing(2) }), true);
-  assert.equal(processGone(42, { platform: "win32", env, run: failing(1) }), false);
-  assert.equal(processGone(42, { platform: "win32", env: {}, run: failing(2) }), false);
-  assert.equal(processGone(1, { platform: "linux", exists: () => false }), false);
+  const gone = { pid: 42, gone: true };
+  assert.deepEqual(processIdentity(42, { platform: "linux", read: missing }), gone);
+  assert.equal(
+    processIdentity(42, {
+      platform: "linux",
+      read: () => {
+        throw Object.assign(new Error("denied"), { code: "EACCES" });
+      },
+    }),
+    null,
+  );
+  assert.deepEqual(processIdentity(42, { platform: "darwin", run: failing(1) }), gone);
+  assert.equal(processIdentity(42, { platform: "darwin", run: failing(null) }), null, "a timeout is no answer");
+  assert.deepEqual(processIdentity(42, { platform: "win32", env, run: failing(2) }), gone);
+  assert.equal(processIdentity(42, { platform: "win32", env, run: failing(1) }), null);
 });
 
 test("the native platform supplies this live process's creation identity", () => {
