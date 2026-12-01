@@ -35,12 +35,13 @@ a different server, credential or connection.
 
 The supported profile is Streamable HTTP with an explicitly supplied upstream bearer
 credential, or an explicitly anonymous endpoint. Interactive authorization, credential
-refresh, legacy HTTP with SSE and local
-stdio commands are outside this profile. The client launches no external command. An
-expired or refused credential ends the operation; no native connector or broader
-credential substitutes for it. Transport and token binding follow the
-[MCP HTTP transport](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)
-and [authorization contract](https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization).
+refresh, legacy HTTP with SSE and local stdio commands are outside this profile. The
+client launches no external command. An expired or refused credential ends the operation;
+no native connector or broader credential substitutes for it. Transport and token binding
+follow the [MCP HTTP
+transport](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports) and
+[authorization
+contract](https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization).
 
 ## Read operations and capabilities
 
@@ -93,32 +94,30 @@ Discovery, pagination, results, content and HTTP responses have finite limits. A
 has an overall deadline, including idle time, as well as request bounds. The SDK context
 managers live in one task per open client. A failed or cancelled operation makes its
 client terminal and closes and joins that task before returning, including when an SDK
-request deadline expires while HTTP response data is still arriving. Another client's
-SDK scope remains independent. A known background transport failure or an expired
-deadline refuses discovery and result publication, including cached discovery.
-Unexpected HTTP status or response media types are terminal before protocol handoff.
-A JSON-RPC request expects HTTP 200; a notification or response expects HTTP 202.
-Optional GET and DELETE responses with status 405 remain supported.
-Cancellation publishes no partial read evidence.
-The transport retains cleanup ownership while checking authority after response headers
-arrive and before handing the response to the protocol client. The owner drains SDK
-requests before it sends a session DELETE through the same checked transport. A caller
+request deadline expires while HTTP response data is still arriving. Another client's SDK
+scope remains independent. A known background transport failure or an expired deadline
+refuses discovery and result publication, including cached discovery. Unexpected HTTP
+status or response media types are terminal before protocol handoff. A JSON-RPC request
+expects HTTP 200; a notification or response expects HTTP 202. Optional GET and DELETE
+responses with status 405 remain supported. Cancellation publishes no partial read
+evidence. The transport retains cleanup ownership while checking authority after response
+headers arrive and before handing the response to the protocol client. The owner drains
+SDK requests before it sends a session DELETE through the same checked transport. A caller
 that arrives after teardown has started waits for the pool to close. Closing a request
-does not prove that remote processing has stopped. Errors expose bounded codes rather
-than upstream content, endpoints or credentials.
+does not prove that remote processing has stopped. Errors expose bounded codes rather than
+upstream content, endpoints or credentials.
 
-Only an omitted optional mapped cursor ends that listing. Every present mapped cursor
-must be a nonempty bounded string; an explicit null is refused. Issued cursors are bound
-to their operation and query, so a cursor from one query cannot authorize another. Each
+Only an omitted optional mapped cursor ends that listing. Every present mapped cursor must
+be a nonempty bounded string; an explicit null is refused. Issued cursors are bound to
+their operation and query, so a cursor from one query cannot authorize another. Each
 listing or search from its first page is a run: a cursor continues the run that last
 issued it and can be used once, and a run that issues the same cursor twice ends the
 session with `protocol`. A restarted listing may receive the cursors a server issued
-before, as servers with offset cursors do; a run that takes over the cursor of a
-partial run is partial too.
-A successful final page closes that listing operation. It does not establish a deletion
-history, complete reader permissions, revision support or a subscription contract.
-Partial pages, errors, refused access and notifications are never deletion evidence.
-The client has no retirement or erasure authority.
+before, as servers with offset cursors do; a run that takes over the cursor of a partial
+run is partial too. A successful final page closes that listing operation. It does not
+establish a deletion history, complete reader permissions, revision support or a
+subscription contract. Partial pages, errors, refused access and notifications are never
+deletion evidence. The client has no retirement or erasure authority.
 
 ## Storage and publication
 
