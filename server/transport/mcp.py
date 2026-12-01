@@ -243,24 +243,6 @@ def _capabilities(
     return {"tools": {}, **lists, **mcp_skills.declared(params, toolset, schema_profile)}
 
 
-async def _handle_request(
-    payload: dict[str, Any],
-    auth: Any = None,
-    client_name: str | None = None,
-    mcp_session_id: str = "",
-    schema_profile: str | None = None,
-    toolset: str | None = None,
-) -> dict[str, Any] | None:
-    """One request outside the HTTP endpoint, gated and observed as the endpoint does."""
-
-    async def dispatch(req: Any) -> dict[str, Any] | None:
-        return await _dispatch_request(
-            req, auth, client_name, mcp_session_id, schema_profile, toolset
-        )
-
-    return await _gate_and_observe(payload, headers={}, dispatch=dispatch, auth=auth)
-
-
 async def _dispatch_request(
     payload: dict[str, Any],
     auth: Any = None,

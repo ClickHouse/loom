@@ -460,15 +460,21 @@ name different namespaces. `X-Trace-Id` names the call's trace, not the
 request span's.
 
 Count calls with `loom.call.root=true`, one span per received attempt
-(`SpanId`), not `ParentSpanId = ''`: the request span is a root too. A call
-span's duration runs from admission to the handler's return, as op budgets
-measure it; the request span adds response serialization and the request's
-tail writes, which is what a client waits for. Batch wrappers (`mcp.batch.entry`), `/v1/me/*` routes and
-MCP methods other than `tools/call` are not calls. Sampling and span filters
-still apply, so a missing observation does not prove zero calls.
-`LOOM_OTEL_EXCLUDED_URLS` drops request spans but not call spans. A build
-before this one records no `loom.call.root`, so during a rolling upgrade, and
-for any window before it, panels on it undercount.
+(`SpanId`), not `ParentSpanId = ''`: the request span is a root too. Batch
+wrappers (`mcp.batch.entry`), `/v1/me/*` routes and MCP methods other than
+`tools/call` are not calls. Sampling and span filters still apply, so a
+missing observation does not prove zero calls. `LOOM_OTEL_EXCLUDED_URLS`
+drops request spans but not call spans. Builds that do not set
+`loom.call.root` are not counted, so panels on it undercount while such a
+build still serves during a rolling upgrade.
+
+A call span runs from the token check through the rows written after the
+handler; op budgets measure the handler alone. The request span adds response
+serialization and the request's tail writes, which is what a client waits
+for. A call that fails with `error` or `timeout` sets the span status to
+`Error`. A `refusal` (bad input, auth, or capacity such as `OVERLOADED`) does
+not, so the error-rate panel leaves out load shedding. Count refusals by
+`loom.call.outcome`.
 
 Provider and retrieval stages are children of the call span and keep their
 own measured usage; missing usage or price stays unknown.

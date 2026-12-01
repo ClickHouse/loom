@@ -31,6 +31,7 @@ from server.settings import settings
 from server.transport import mcp_skills
 from server.transport.mcp_config import INVALID_PARAMS, METHOD_NOT_FOUND
 from server.transport.mcp_skills import SKILLS_EXTENSION
+from tests.unit._mcp_request import handle_request
 
 ROOT = Path(__file__).resolve().parents[2]
 PRIMITIVES = {"tools": {}, "prompts": {}, "resources": {}}
@@ -63,7 +64,7 @@ def _rpc(
 ) -> dict[str, Any]:
     payload = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}}
     resp = asyncio.run(
-        mcp._handle_request(payload, auth=None, toolset=toolset, schema_profile=schema_profile)
+        handle_request(payload, auth=None, toolset=toolset, schema_profile=schema_profile)
     )
     assert resp is not None
     return resp

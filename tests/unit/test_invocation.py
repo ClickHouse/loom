@@ -14,6 +14,7 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 
 from server.observability import genai, invocation
 from server.transport.mcp import _call_outcome
+from tests.unit._mcp_request import handle_request
 from tests.unit.test_http_idempotency_after_auth import client as client
 from tests.unit.test_mcp_idempotency_replay_conflict import gated as gated
 from tests.unit.test_mcp_idempotency_replay_conflict import probe as probe
@@ -229,7 +230,7 @@ async def test_dispatch_error_has_prompt_context_and_does_not_leak_to_the_next_c
         return {"jsonrpc": "2.0", "id": 1, "error": {"code": -32602, "message": "invalid"}}
 
     monkeypatch.setattr(mcp, "_call_tool", refuse)
-    result = await mcp._handle_request(
+    result = await handle_request(
         {
             "jsonrpc": "2.0",
             "id": 1,
@@ -333,11 +334,8 @@ def test_invocation_metadata_is_structured_and_does_not_copy_usage(spans):
 
 @pytest.mark.asyncio
 async def test_invocation_mcp_protocol_refusal_has_one_attempt_span(spans):
-    from server.transport import mcp
 
-    result = await mcp._handle_request(
-        {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": []}
-    )
+    result = await handle_request({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": []})
     assert "error" in result
     roots = [s for s in spans.get_finished_spans() if s.attributes.get("loom.call.root")]
     assert len(roots) == 1
@@ -604,13 +602,13 @@ def test_loom_op_refusal_names_the_normalized_target(spans, target, mcp_client):
 
 @pytest.mark.asyncio
 async def test_activation_names_its_operation(monkeypatch, spans):
-    from server.transport import mcp, mcp_call
+    from server.transport import mcp_call
 
     async def primer(*args):
         return "primer"
 
     monkeypatch.setattr(mcp_call, "_render_primer_and_emit", primer)
-    response = await mcp._handle_request(
+    response = await handle_request(
         {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "loom_activate"}}
     )
     assert response["result"]["isError"] is False
@@ -623,10 +621,9 @@ async def test_activation_names_its_operation(monkeypatch, spans):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("version", ["2026-07-28", "2025-11-25"])
 async def test_unsupported_protocol_version_is_a_refusal(monkeypatch, spans, version):
-    from server.transport import mcp
     from server.transport.mcp_config import META_PROTOCOL_VERSION, UNSUPPORTED_PROTOCOL_VERSION
 
-    response = await mcp._handle_request(
+    response = await handle_request(
         {
             "jsonrpc": "2.0",
             "id": 1,
@@ -813,7 +810,7 @@ async def test_mcp_replay_keeps_the_tenant_identity(monkeypatch, gated, spans, c
 
     from pydantic import BaseModel
 
-    from server.transport import mcp, mcp_call
+    from server.transport import mcp_call
     from tests.unit.test_mcp_idempotency_replay_conflict import TOOL, _principal
 
     class ScopedInput(BaseModel):
@@ -827,7 +824,7 @@ async def test_mcp_replay_keeps_the_tenant_identity(monkeypatch, gated, spans, c
     results = []
     for req_id in (1, 2):
         results.append(
-            await mcp._handle_request(
+            await handle_request(
                 {
                     "jsonrpc": "2.0",
                     "id": req_id,
@@ -903,6 +900,7 @@ def test_request_span_is_tagged_for_erasure_and_left_out_of_langfuse(
         # An authorization check that could not run classifies itself.
         ({"code": "AUTH_INSUFFICIENT", "category": "dependency"}, 403, "error"),
         ({"code": "BACKEND_TIMEOUT"}, 504, "timeout"),
+        ({"code": "SCHEMA_PENDING"}, 503, "error"),
     ],
 )
 def test_one_failure_has_the_same_outcome_on_http_and_mcp(spans, detail, status, expected):
@@ -964,18 +962,45 @@ def test_malformed_caller_type_does_not_fail_the_call(spans, mcp_client, caller_
     assert not response.json()["result"]["isError"]
 
 
-def test_batch_request_span_names_no_namespace_and_is_left_out_of_langfuse(monkeypatch, spans):
-    from server.observability import otel_langfuse
+def test_batch_request_span_names_no_namespace_and_is_left_out_of_langfuse(monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 
+    from server.observability import otel_langfuse
+    from server.settings import settings
+    from server.transport import mcp
+
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    monkeypatch.setattr(trace, "get_tracer", provider.get_tracer)
     monkeypatch.setattr(otel_langfuse.settings, "langfuse_sample_rate", 1.0)
-    auth = SimpleNamespace(org="o", subject="alice")
-    with trace.get_tracer("test").start_as_current_span("POST /mcp"):
-        invocation.mark_batch_request(auth)
-    request = spans.get_finished_spans()[0]
-    assert request.attributes["loom.org"] == "o"
-    assert request.attributes["enduser.id"] == "alice"
+    monkeypatch.setattr(settings, "identity_provider", "single-user")
+    app = FastAPI()
+    mcp.attach(app)
+    FastAPIInstrumentor.instrument_app(app, tracer_provider=provider)
+    call = {"name": "loom_op", "arguments": {"op": "help"}}
+    batch = [
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": call},
+        {"jsonrpc": "2.0", "id": 2, "method": "ping"},
+        {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": call},
+    ]
+    try:
+        with TestClient(app) as client:
+            assert client.post("/mcp", json=batch).status_code == 200
+    finally:
+        FastAPIInstrumentor.uninstrument_app(app)
+    finished = exporter.get_finished_spans()
+    request = next(s for s in finished if s.kind is trace.SpanKind.SERVER)
+    calls = [s for s in finished if s.attributes.get("loom.call.root")]
+    assert len(calls) == 2
+    assert request.attributes["loom.call.enclosing"] is True
     assert "loom.namespace" not in request.attributes
-    assert not otel_langfuse._LangfuseSpanFilter().keep(request)
+    keep = otel_langfuse._LangfuseSpanFilter().keep
+    exported = [s for s in finished if keep(s)]
+    assert sorted(s.name for s in exported) == ["mcp.tool", "mcp.tool"]
+    provider.shutdown()
 
 
 def test_a_caller_cannot_claim_the_worker_origin():

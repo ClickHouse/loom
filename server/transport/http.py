@@ -40,6 +40,7 @@ from server.core.errors import (
     unverified_class,
 )
 from server.core.naming import present
+from server.observability import invocation
 from server.observability.consumer import (
     bind_current_consumer,
     explicit_consumer,
@@ -793,10 +794,9 @@ def _make_endpoint(op: Operation) -> Callable[[Request, Response], Awaitable[Any
         # Bound before the body is read, as MCP binds it before validation:
         # a refusal's ledger row reads the token's org and pins from it.
         from server.auth.context import set_current_auth
-        from server.observability.invocation import stamp_token_identity
 
         set_current_auth(auth)
-        stamp_token_identity(auth, op.name, request_id)
+        invocation.stamp_token_identity(auth, op.name, request_id)
         bind_claimed_class(auth)
         await gates.session_content(op, auth)
         body = await _read_body(op, request, request_id, auth)
@@ -846,14 +846,9 @@ def _make_endpoint(op: Operation) -> Callable[[Request, Response], Awaitable[Any
             )
 
     async def observed(request: Request, response: Response) -> Any:
-        from server.observability import invocation
-
         with invocation.http_call(request.headers, op.name) as span:
             result = await endpoint(request, response)
-            status = response.status_code or 200
-            invocation.record_outcome(
-                span, "success" if status < 400 else invocation.classify(None, status)
-            )
+            invocation.record_outcome(span, "success")
             return result
 
     return _with_error_headers(observed)

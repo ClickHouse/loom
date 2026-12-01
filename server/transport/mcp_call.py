@@ -263,11 +263,10 @@ async def _call_tool(
     stamp the session run's id → argument refusal + validation → authorization → admission (traffic
     class, policy, rate limit) → the session run begins → stamp admitted trace
     identity → idempotency replay (only for an admitted caller) → capture consent
-    (so a replay skips its lookup) → the handler →
-    success telemetry → the response. Every phase
-    that can end the call returns its response and this function returns it
-    at once, so no gate runs after a refusal and none runs after the
-    handler."""
+    (so a replay skips its lookup) → the handler → success telemetry → the
+    response. Every phase that can end the call returns its response and this
+    function returns it at once, so no gate runs after a refusal and none runs
+    after the handler."""
     name, arguments = params.get("name"), params.get("arguments") or {}
 
     if not name or not isinstance(name, str):
@@ -339,8 +338,8 @@ async def _call_tool(
 
     await _bind_session_run(op, defaults, mcp_session_id, run_caller)
 
-    # Replays need the admitted tenant's tags for trace discovery and erasure.
-    # Provider children also read this identity before the handler returns.
+    # Set before the replay gate and the handler: a replay's span needs the
+    # tenant's tags for erasure, and the handler's provider spans read this identity.
     try:
         from server.observability import otel as _otel_pre
 

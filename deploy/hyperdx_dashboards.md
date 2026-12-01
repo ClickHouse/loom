@@ -557,12 +557,11 @@ GROUP BY time, op
 ORDER BY time ASC
 ```
 
-Percentiles over call durations: the time from the call's admission to
-its handler's return, which is what op budgets measure. Response
-serialization and the request's tail writes are on the request span
-(`SpanAttributes['loom.call.enclosing'] = 'true'`), the latency a client
-sees. For a mean from the
-histogram instead, delta `Sum` and `Count` across buckets — do not
+Percentiles over call durations: from the token check through the rows
+written after the handler. The request span
+(`SpanAttributes['loom.call.enclosing'] = 'true'`) adds response
+serialization and tail writes, the latency a client sees. For a mean from
+the histogram instead, delta `Sum` and `Count` across buckets — do not
 `quantile()` them.
 
 ---
@@ -580,6 +579,9 @@ WHERE Timestamp > now() - INTERVAL 1 HOUR
 GROUP BY time, op
 ORDER BY time ASC
 ```
+
+Errors and timeouts only. Refusals, including capacity refusals such as
+`OVERLOADED`, are counted by `SpanAttributes['loom.call.outcome']`.
 
 ---
 

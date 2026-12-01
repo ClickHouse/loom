@@ -40,7 +40,8 @@ _IDS = tuple(key for key in _ATTRIBUTES if key not in ("origin", "transport", "c
 # A caller cannot claim to be a worker: the server binds that origin itself.
 _ORIGINS = {"tool", "hook", "unknown"}
 _CALLERS = {"plugin", "sdk", "cli", "agent"}
-_REFUSALS = {"input", "auth", "capacity", "configuration"}
+# Requests Loom declined; a deployment that cannot serve (`configuration`) is an error.
+_REFUSALS = {"input", "auth", "capacity"}
 _TIMEOUT_CODES = {"BACKEND_TIMEOUT", "EMBED_TIMEOUT", "TIMEOUT"}
 
 
@@ -146,7 +147,7 @@ def record_outcome(span: Any, value: str) -> None:
 
         span.set_attribute("loom.call.outcome", value)
         span.set_attribute("langfuse.observation.metadata.loom_outcome", value)
-        # A refusal is the caller's 4xx, not a server error.
+        # A refusal is a request Loom declined, not a failure to serve it.
         if value in ("error", "timeout"):
             span.set_status(StatusCode.ERROR)
     except Exception:  # noqa: BLE001 — outcome telemetry must not fail a call
@@ -166,16 +167,15 @@ def mcp_call(
     supplied = meta.get("loom")
     if isinstance(supplied, Mapping):
         values.update(supplied)
-    carrier = {**(headers or {}), **meta}
     with bind({**parse(values), "transport": "mcp"}):
-        with _call_span("mcp.tool", carrier, operation) as span:
+        with _call_span("mcp.tool", _trace_context(headers or {}, meta), operation) as span:
             yield span
 
 
 @contextlib.contextmanager
 def http_call(headers: Mapping[str, str], operation: str) -> Iterator[Any]:
     with bind({**from_headers(headers), "transport": "http"}):
-        with _call_span("loom.http", headers, operation) as span:
+        with _call_span("loom.http", _trace_context(headers), operation) as span:
             yield span
 
 
@@ -221,7 +221,18 @@ def _call_span(name: str, carrier: Mapping[str, Any], operation: str) -> Iterato
             _enclosing.reset(token)
 
 
-def _start(name: str, meta: Mapping[str, Any]) -> tuple[Any, Any, Any]:
+def _trace_context(*sources: Mapping[str, Any]) -> dict[str, str]:
+    """The W3C trace context a call links to; a later source wins."""
+    context: dict[str, str] = {}
+    for source in sources:
+        for key in ("traceparent", "tracestate"):
+            value = source.get(key)
+            if isinstance(value, str) and len(value) <= 512:
+                context[key] = value
+    return context
+
+
+def _start(name: str, carrier: Mapping[str, str]) -> tuple[Any, Any, Any]:
     """Enter a new root span linked to the caller's trace.
 
     Returns the span's context manager, the span and the enclosing request
@@ -231,11 +242,6 @@ def _start(name: str, meta: Mapping[str, Any]) -> tuple[Any, Any, Any]:
         from opentelemetry import context, trace
         from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 
-        carrier = {
-            key: meta[key]
-            for key in ("traceparent", "tracestate")
-            if isinstance(meta.get(key), str) and len(meta[key]) <= 512
-        }
         remote = TraceContextTextMapPropagator().extract(carrier)
         upstream = trace.get_current_span(remote).get_span_context()
         outer = trace.get_current_span()
