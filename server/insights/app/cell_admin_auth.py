@@ -128,7 +128,7 @@ def _security_fresh(auth: AuthInfo) -> None:
         type(auth.issued_at) is not int
         or type(auth.expires_at) is not int
         or not 0 < auth.expires_at - auth.issued_at <= machines.MIN_TOKEN_TTL
-        or auth.issued_at > now + 30
+        or auth.issued_at > now + settings.jwt_leeway_seconds  # the verify's clock-skew allowance
         or auth.expires_at - now < TOKEN_FLOOR_S
     ):
         raise _refuse("short_token_required")
