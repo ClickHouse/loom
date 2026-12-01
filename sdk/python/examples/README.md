@@ -380,36 +380,6 @@ the result memory, then checks that the memory is missing. The inbox and task
 history remain; there is no inbox-delete operation. A failed check or API call
 raises an error.
 
-## issue_code_pointers.py
-
-One `code.search` request before a coding agent starts on an issue, and the block of
-file and line pointers to put at the top of its task prompt. Requires an existing code
-index and a token with read access; it creates no namespace or memory and calls no
-agent model.
-
-```bash
-LOOM_BASE_URL=https://loom.example LOOM_API_KEY=… python issue_code_pointers.py \
-  --org acme --code-namespace code-repo --checkout-prefix repo/ issue.md
-```
-
-The command prints the issue with the block above it, or the issue alone when the index
-abstains, does not label its answer low-risk, or returns no definition. `--help` sends
-no requests. In a pipeline, import `pointer_block` and `with_pointers`:
-
-```python
-block = await pointer_block(bot, "code-repo", issue_text)
-prompt = with_pointers(task_prompt, block)
-```
-
-Loom answers the request from its index: it embeds the query once with the deployment's
-embedding model and makes no text-generation call. The request turns the reranker and
-the model-backed search legs off (`rerank: "none"`, `llm_legs: "none"`), so this holds
-on a deployment that configures them. A unit test runs the example against the
-`code.search` op over a small in-memory index and asserts both counts; no live result
-or performance claim is attached to this example. See the
-[code pointers guide](https://loom.clickhouse.com/docs/guides/issue-code-pointers/) for
-the request's fields, the block's format, the cost and the limits.
-
 ## code_lookup.py
 
 An explicit code lookup through the same `AgentTools` dispatcher used by a model's

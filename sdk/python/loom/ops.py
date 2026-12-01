@@ -7844,6 +7844,7 @@ class CodeSearchInput(TypedDict, total=False):
     user_id: NotRequired[str]
     consumer: NotRequired[str]
     query: Required[str]
+    report: NotRequired[str]
     top_k: NotRequired[int]
     token_budget: NotRequired[Optional[int]]
     path_prefix: NotRequired[str]
@@ -7885,6 +7886,7 @@ class CodeSearchBody(TypedDict, total=False):
     user_id: NotRequired[str]
     consumer: NotRequired[str]
     query: Required[str]
+    report: NotRequired[str]
     top_k: NotRequired[int]
     token_budget: NotRequired[Optional[int]]
     path_prefix: NotRequired[str]
@@ -18985,6 +18987,7 @@ class ProcedureReviseOutput(TypedDict, total=False):
     prior_revision: Required[int]
     digest: Required[str]
     steps: NotRequired[list[str]]
+    outcome: NotRequired[Literal["opened", "superseded", "withdrawn"]]
 
 
 class ProfileActivityInput(TypedDict, total=False):

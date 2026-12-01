@@ -16,8 +16,8 @@ import pytest
 
 import server.code.app.review_brief as h
 from server.code.api.models_review import CodeReviewBriefInput, CodeReviewBriefOutput
+from server.code.app.index import commit_coverage, review_brief_build, review_brief_sources
 from server.code.app.index import review_brief as rb
-from server.code.app.index import review_brief_build, review_brief_sources
 from server.settings import settings
 from tests.unit.test_code_review_brief_sections import (
     DIFF,
@@ -231,12 +231,13 @@ class _LedgerlessRepo:
     def __init__(self) -> None:
         self.reads: list[tuple[int, str]] = []
         self.inserted: list[tuple[str, list[dict[str, Any]]]] = []
+        self.stored: dict[str, Any] | None = None
 
     async def review_brief(
         self, org: str, ns: str, *, pr_number: int = 0, merge_sha: str = ""
     ) -> dict[str, Any] | None:
         self.reads.append((pr_number, merge_sha))
-        return None
+        return self.stored
 
     async def pr_merge_facts(
         self, org: str, ns: str, *, pr_number: int = 0, merge_sha: str = ""
@@ -264,6 +265,8 @@ def wired(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     state: dict[str, Any] = {
         "repo": _LedgerlessRepo(),
         "mirror": [],
+        # commits the mirror holds that the indexed head (`get_state`) does not contain
+        "outside_head": set(),
         "tracker": (
             "served",
             {
@@ -319,9 +322,14 @@ def wired(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
             return PARENT + "\n"
         return DIFF
 
+    async def _is_ancestor(git_dir: str, ancestor: str, descendant: str, **kw: Any) -> bool:
+        return ancestor not in state["outside_head"]
+
     import server.code.app.index.gitrepo as gitrepo_mod
 
     monkeypatch.setattr(gitrepo_mod, "run", _git_run)
+    monkeypatch.setattr(gitrepo_mod, "is_ancestor", _is_ancestor)
+    commit_coverage.reset()  # the ancestry answers are remembered per (mirror, commit, head)
     import server.code.app.index.packs as packs_mod
 
     monkeypatch.setattr(packs_mod, "tracker_section_rows", _tracker_not_bound)
@@ -446,6 +454,69 @@ async def test_mirror_miss_flag_off_and_git_failure_are_missing(
     monkeypatch.setattr(review_brief_sources, "mirror_merge_facts", _boom)
     out = await h.handle_code_review_brief(CodeReviewBriefInput(pr_number=74989, consumer="eval-x"))
     assert out.source == "missing" and wired["repo"].inserted == []
+
+
+def _answer(out: CodeReviewBriefOutput) -> dict[str, Any]:
+    return out.model_dump(exclude={"trace_run_id", "pr_number", "merge_sha"})
+
+
+@pytest.mark.asyncio
+async def test_a_merge_the_indexed_head_does_not_contain_answers_as_an_unknown_pr(
+    wired: dict[str, Any],
+) -> None:
+    """The mirror's branch runs ahead of an index of an older commit. A PR merged after
+    the indexed head is found on the mirror and answered as a PR nobody knows, by its
+    number and by its merge commit; nothing of it is built or stored."""
+    unknown = await h.handle_code_review_brief(CodeReviewBriefInput(pr_number=1, tier="full"))
+    wired["outside_head"].add(MIRROR_SHA)
+    by_number = await h.handle_code_review_brief(CodeReviewBriefInput(pr_number=74989, tier="full"))
+    by_sha = await h.handle_code_review_brief(
+        CodeReviewBriefInput(merge_sha=MIRROR_SHA, tier="full")
+    )
+    assert wired["mirror"][-2:] == [
+        ("/nonexistent/mirror.git", "master", 74989),
+        ("/nonexistent/mirror.git", "sha", MIRROR_SHA),
+    ]
+    assert by_number.source == by_sha.source == "missing"
+    assert _answer(by_number) == _answer(by_sha) == _answer(unknown)
+    assert (by_number.pr_number, by_number.merge_sha) == (74989, "")
+    assert (by_sha.pr_number, by_sha.merge_sha) == (0, MIRROR_SHA)
+    assert wired["repo"].inserted == []
+    assert wired["traces"][-1]["abstain"] is True and wired["traces"][-1]["returned_ids"] == []
+
+
+@pytest.mark.asyncio
+async def test_a_stored_mirror_brief_is_served_only_while_the_head_holds_its_merge(
+    wired: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A brief built from the mirror has no ledger row for the point read's bound to
+    place, so its merge commit is asked of the mirror. Stored while the head held the
+    merge, it is not served once the namespace indexes an older commit."""
+    built = await h.handle_code_review_brief(CodeReviewBriefInput(pr_number=74989, tier="full"))
+    assert built.source == "built_from_mirror" and built.stored
+    [(_table, [row])] = wired["repo"].inserted
+    wired["repo"].stored = row
+
+    async def _on_this_host(cfg: Any) -> str:
+        return "/nonexistent/mirror.git"
+
+    monkeypatch.setattr(h, "present_dir", _on_this_host)
+    served = await h.handle_code_review_brief(CodeReviewBriefInput(pr_number=74989, tier="full"))
+    assert served.source == "precomputed" and served.ledger == "absent"
+    assert served.sections == built.sections
+
+    wired["outside_head"].add(MIRROR_SHA)
+    commit_coverage.reset()
+    gone = await h.handle_code_review_brief(CodeReviewBriefInput(pr_number=74989, tier="full"))
+    assert gone.source == "missing" and gone.sections == {} and gone.merge_sha == ""
+
+    async def _no_mirror_here(cfg: Any) -> str:
+        return ""
+
+    # A host without the mirror cannot ask: it serves what the bounded point read returned.
+    monkeypatch.setattr(h, "present_dir", _no_mirror_here)
+    kept = await h.handle_code_review_brief(CodeReviewBriefInput(pr_number=74989, tier="full"))
+    assert kept.source == "precomputed"
 
 
 # ---- the ledger path is byte-identical to the base brief ---------------------

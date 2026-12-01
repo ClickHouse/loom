@@ -20,6 +20,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from loom.pointers import DEFAULT_POINTERS, block_for, search_request
+
 if TYPE_CHECKING:
     from loom.agent import Agent
 
@@ -101,6 +103,37 @@ class CodeClient:
         if not include_lessons:
             body["include_lessons"] = False
         return await self._agent.transport.post("/v1/code.search", body)
+
+    async def pointer_block(
+        self,
+        prompt: str,
+        *,
+        namespace: str,
+        top_k: int = DEFAULT_POINTERS,
+        checkout_prefix: str = "",
+        org: str = "",
+    ) -> str:
+        """The code pointer block for a task prompt, to put above it before a
+        coding agent starts: the block the coding-agent plugins' prompt hook
+        builds for the same prompt and indexed commit, or "" when the index
+        does not stand behind its answer (it abstains, or does not label the
+        answer low risk), the answer holds no place to edit, or the prompt is
+        one the hook sends no pointer search for (`loom.pointers`).
+
+        One `code.search` on the code namespace `namespace` (`org` empty = this
+        Agent's) with no source, no reranker and no model-backed leg: the query
+        embedding is its one model call. It sends at most 2,000 characters of
+        the request inside the prompt, with credentials replaced;
+        `loom.pointers.search_request(prompt)` is the body. `top_k` is the most
+        pointers listed (1 to 5); `checkout_prefix` is written before each path
+        (`repo/`) for an agent whose working directory is above the checkout.
+        A failed request raises: start the agent with no block."""
+        request = search_request(prompt, top_k=top_k)
+        if request is None:
+            return ""
+        body = {"org": org or self._agent.org, "namespace": namespace, **request}
+        reply = await self._agent.transport.post("/v1/code.search", body)
+        return block_for(prompt, request, reply, checkout_prefix=checkout_prefix)
 
     async def grep(
         self,

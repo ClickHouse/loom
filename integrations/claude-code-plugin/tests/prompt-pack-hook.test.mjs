@@ -592,6 +592,60 @@ test("a prompt that names a pointer's definition carries the one test named afte
   assert.equal(JSON.parse((await edit("three")).out).hookSpecificOutput.additionalContext, testLine(dir));
 });
 
+test("the test line runs pytest the way the checkout does: its options and its -n form", async (t) => {
+  const { ask, dir, env, replies } = await contractFixture(t, structuredClone(REPLIES));
+  // The repository sets pytest's options and tells its contributors to run it in parallel.
+  parserCheckout(dir, {
+    files: {
+      "pyproject.toml": '[tool.pytest.ini_options]\naddopts = ["--strict-markers"]\n',
+      "CLAUDE.md": "uv run pytest tests -n auto  # All tests in parallel\n",
+    },
+  });
+  // pytest-xdist is installed in the checkout's virtualenv.
+  const venv = path.join(dir, ".venv");
+  const packages =
+    process.platform === "win32"
+      ? path.join(venv, "Lib", "site-packages")
+      : path.join(venv, "lib", "python3.12", "site-packages");
+  fs.mkdirSync(path.join(packages, "xdist"), { recursive: true });
+  fs.writeFileSync(path.join(packages, "xdist", "__init__.py"), "");
+  fs.writeFileSync(path.join(venv, "pyvenv.cfg"), "");
+  const python = path.relative(dir, venvPython(venv)).split(path.sep).join("/");
+  // With the prompt: no output flag on top of the repository's options, and its own -n form.
+  assert.equal(
+    context(await ask(NAMES_IT, "one")),
+    `${POINTERS}\nLoom test for src/parser.py: ${python} -m pytest -n auto tests/test_parser.py\n` +
+      "It is the one test file named for that file. CLAUDE.md runs pytest with -n auto.",
+  );
+  // At edit time the same command: a row that names one test of the file still runs the file.
+  replies["code.test_gate"] = {
+    obligations: true,
+    tests: [
+      {
+        test_path: "tests/test_parser.py",
+        why: "static_call",
+        named_for: "src/parser.py",
+        hop: 1,
+        callers: 1,
+        evidence: "tests.test_parser::test_parse_record reaches the change in 1 hop(s)",
+        run: "pytest tests/test_parser.py",
+      },
+    ],
+  };
+  fs.appendFileSync(path.join(dir, "src/parser.py"), "def parse_all(values):\n    return values\n");
+  const edited = await run(
+    { session_id: "two", cwd: dir, tool_name: "Bash", tool_input: { command: "sed -i s/a/b/ src/parser.py" } },
+    env,
+    path.join(path.dirname(HOOK), "loom-test-gate.mjs"),
+    "PostToolUse",
+  );
+  assert.equal(
+    JSON.parse(edited.out).hookSpecificOutput.additionalContext,
+    `Loom test for src/parser.py: ${python} -m pytest -n auto tests/test_parser.py\n` +
+      "It is the one test file named for that file. CLAUDE.md runs pytest with -n auto.",
+  );
+});
+
 test("a prompt carries no test line where the checkout shows no single test or no pytest", async (t) => {
   for (const [why, shape] of [
     ["no pytest configuration", { files: { "setup.cfg": "[flake8]\nexclude = build\n" } }],

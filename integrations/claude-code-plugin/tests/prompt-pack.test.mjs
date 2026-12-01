@@ -10,6 +10,7 @@ import {
   LONG_QUERY_LEXEMES,
   LONG_RANGE_LINES,
   PICK,
+  REPORT_MAX_CHARS,
   TEST_WORDS,
   accept,
   asksForDocs,
@@ -21,6 +22,7 @@ import {
   memoryRequested,
   pickHolds,
   places,
+  pointerBlock,
   renderPack,
   searchBody,
   searchQuery,
@@ -31,6 +33,10 @@ import {
 // What the hook's rule shares with the index, checked against the server by
 // tests/unit/test_plugin_code_query_contract.py.
 const INTENT = JSON.parse(readFileSync(new URL("./fixtures/search-intent.json", import.meta.url), "utf8"));
+// The pointer block's rule, which the Python and TypeScript SDKs follow too:
+// tests/unit/test_sdk_pointer_block.py and sdk/typescript/src/pointers.test.ts
+// run the same cases.
+const BLOCKS = JSON.parse(readFileSync(new URL("./fixtures/pointer-block.json", import.meta.url), "utf8"));
 
 const RES = {
   abstain: false,
@@ -723,6 +729,64 @@ test("searchBody sends the prompt redacted: code.search keeps its query in code_
   assert.equal(body.top_k, 2);
   assert.equal(body.namespace, "code-x");
   assert.equal(body.include_lessons, false); // the hook renders pointers only
+});
+
+test("the hook sends the shared request and builds the shared block for every case", () => {
+  const repo = { org: "o", namespace: "code-x" };
+  assert.ok(BLOCKS.cases.length > 50);
+  for (const c of BLOCKS.cases) {
+    const prompt = c.prompt + (c.pad ? c.pad[0].repeat(c.pad[1]) : "") + (c.tail ?? "");
+    const topK = c.top_k ?? BLOCKS.request.top_k;
+    const lookup = codeLookup(prompt, "");
+    if (c.query === null) {
+      // No pointer search: nothing at all, or one of the hook's named lookups.
+      assert.notEqual(lookup?.op, "code.search", c.name);
+      continue;
+    }
+    assert.equal(lookup?.op, "code.search", c.name);
+    const body = lookupBody(repo, lookup, { topK, token: "" });
+    // No `rerank` and no `llm_legs`: the hook's search runs what the deployment configures.
+    const sent = { ...repo, ...BLOCKS.request, query: c.query, top_k: topK, consumer: "claude-code-prompt-pack" };
+    // The request with its lines is the hook's alone (the next test).
+    if ("report" in body) sent.report = body.report;
+    assert.deepEqual(body, sent, c.name);
+    assert.ok(body.query.length <= 2000, c.name);
+    const reply =
+      typeof c.reply?.results === "string" ? { ...c.reply, results: BLOCKS.results[c.reply.results] } : c.reply;
+    assert.equal(pointerBlock(body, reply, prompt, { topK }).text, c.block, c.name);
+  }
+});
+
+test("the request goes with its lines beside a query that is not all of it", () => {
+  const repo = { org: "o", namespace: "code-x" };
+  const { prompt, query, max_chars: maxChars } = INTENT.report;
+  // the search reads one line; the index reads the traceback's frames by their lines
+  const body = searchBody(repo, prompt, { token: "" });
+  assert.equal(body.query, query);
+  assert.equal(body.report, prompt);
+  // a request of one line the query holds whole sends nothing more, however its words are spaced
+  for (const gap of [" ", "  ", "\t"]) {
+    const oneLine = searchBody(repo, `why does login fail${gap}on an empty bucket name`, { token: "" });
+    assert.equal("report" in oneLine, false);
+  }
+  // the query stops at 2,000 characters and the report at the server's own bound
+  assert.equal(REPORT_MAX_CHARS, maxChars);
+  const frame = '  File "/venv/lib/python3.12/site-packages/pkg/query.py", line 88, in combine\n';
+  const long = searchBody(repo, `combine() drops the alias\n${frame.repeat(400)}`, { token: "" });
+  assert.equal(long.query.length, 2000);
+  assert.equal(long.report.length, maxChars);
+  assert.equal(
+    searchBody(repo, `combine() drops the alias ${"word ".repeat(600)}`, { token: "" }).report.length > 2000,
+    true,
+  );
+  // the request of a wrapper, without the sentences that tell the agent how to work, and redacted
+  const wrapped = searchBody(
+    repo,
+    "Do not edit any file.\n<question>\nwhy does login fail\nwith password=hunter2 here? Do not run tests.\n</question>",
+    { token: "" },
+  );
+  assert.equal(wrapped.query, "why does login fail with password=[redacted] here?");
+  assert.equal(wrapped.report, "why does login fail\nwith password=[redacted] here?");
 });
 
 test("the hook reads a bug report as the search does", () => {

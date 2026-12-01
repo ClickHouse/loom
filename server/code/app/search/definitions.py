@@ -1,8 +1,10 @@
 """The definition leg: the definitions a query names, served directly after the first
 unit of the ranking. They are the functions of the innermost stack frames of a pasted
-Python traceback, read by file and name, and the definitions of the first name the
-rest of the query spells out as code, read from the symbol table. The lexical leg
-scores a chunk that defines a name like any chunk that calls it."""
+Python traceback, read by file and name, and the definitions of the names the rest of
+the query spells out as code, read from the symbol table: each name written with its
+owner, then the first other name. The lexical leg scores a chunk that defines a name
+like any chunk that calls it. A caller that searches with the opening of a longer
+text hands the leg the whole text (`report`)."""
 
 from __future__ import annotations
 
@@ -34,7 +36,7 @@ _SYMBOLS_PER_NAME = 32
 # definition served takes one place after the first unit. The value is a judgement: no
 # measurement separates it from one or two.
 _MAX_DEFINITIONS_PER_NAME = 3  # not a setting: what an ambiguous name is, not a capacity
-# The places after the first unit, shared by the frames and the name: they come out of
+# The places after the first unit, shared by the frames and the names: they come out of
 # the page the ranking fills.
 _MAX_PLACES = _MAX_DEFINITIONS_PER_NAME
 # A traceback is printed outermost frame first and the fix is most often in its last
@@ -148,12 +150,25 @@ def _definitions_by_span(
     return out
 
 
+def _frame_chunk(frame: dict[str, Any], chunks: list[dict[str, Any]]) -> dict[str, Any]:
+    """The chunk of a definition a frame points into: the one that holds the source line
+    printed under the frame, by its line number where several hold it, and the first
+    chunk when none does. A function over the chunk size is several chunks, and the
+    first is its signature and docstring."""
+    held = [r for r in chunks if frame["code"] and frame["code"] in str(r["content"])]
+    if len(held) > 1:
+        held = [
+            r for r in held if int(r["start_line"]) <= frame["line"] <= int(r["end_line"])
+        ] or held
+    return (held or chunks)[0]
+
+
 def frame_definitions(
     traces: list[list[dict[str, Any]]], chunks: list[dict[str, Any]], *, asks_tests: bool
 ) -> list[dict[str, Any]]:
-    """The first chunk of each of the first `_MAX_FRAME_DEFINITIONS` definitions the
-    frames of one traceback name, innermost frame first: the first of `traces` with a
-    frame that names one. A frame names the function of its name in its file: the
+    """One chunk of each of the first `_MAX_FRAME_DEFINITIONS` definitions the frames
+    of one traceback name (`_frame_chunk`), innermost frame first: the first of `traces`
+    with a frame that names one. A frame names the function of its name in its file: the
     longest tail of its printed path among the paths of `chunks`, the files that hold
     a function named like a frame of the query. Where the file defines the name more
     than once, the class the frame prints decides, then the source line printed
@@ -176,7 +191,7 @@ def frame_definitions(
                     d for d in named if d[2] <= frame["line"] <= int(by_def[d][-1]["end_line"])
                 ]
             if len(named) == 1:
-                found.setdefault(named[0], by_def[named[0]][0])
+                found.setdefault(named[0], _frame_chunk(frame, by_def[named[0]]))
         if found:
             return list(found.values())[:_MAX_FRAME_DEFINITIONS]
     return []
@@ -226,10 +241,12 @@ async def _name_leg(
     path_prefix: str,
     scope: SearchScope | None,
 ) -> list[dict[str, Any]]:
-    """The chunks that define the first of `names` that has one (a field or a constant
-    has a symbol row and no chunk of its own). One name, because the order of mention
-    ranks nothing and each definition takes a place from the legs' answers. Two keyed
-    reads; `scope` filters the chunks after the names are counted."""
+    """The chunks that define the names of `names`: every name spelled with its owner
+    (`Query.clone`), which says which definition is meant, then the first other name
+    that has one (a field or a constant has a symbol row and no chunk of its own). One
+    bare name, because the order of mention ranks nothing among them and each
+    definition takes a place from the legs' answers. Two keyed reads; `scope` filters
+    the chunks after the names are counted."""
     if not names:
         return []
     symbols = await repo.symbols_named(
@@ -239,13 +256,24 @@ async def _name_leg(
         qualified=sorted({".".join(name) for name in names if len(name) > 1}),
         per_name=_SYMBOLS_PER_NAME,
     )
-    wanted = named_definitions(names, symbols, path_prefix=path_prefix, asks_tests=asks_tests)
+
+    def wanted(spelled: list[tuple[str, ...]]) -> list[list[tuple[str, str]]]:
+        return named_definitions(spelled, symbols, path_prefix=path_prefix, asks_tests=asks_tests)
+
+    owned = wanted([name for name in names if len(name) > 1])
+    bare = wanted([name for name in names if len(name) == 1])
     found = await repo.definition_chunks(
-        org, ns, model, [d for name in wanted for d in name], scope=scope
+        org, ns, model, [d for name in owned + bare for d in name], scope=scope
     )
     chunk = {(str(r["path"]), str(r["scope"])): r for r in found}
-    hits = ([chunk[d] for d in name if d in chunk] for name in wanted)
-    return next((hit for hit in hits if hit), [])
+
+    def hits(wanted_names: list[list[tuple[str, str]]]) -> list[list[dict[str, Any]]]:
+        return [[chunk[d] for d in name if d in chunk] for name in wanted_names]
+
+    rows = [row for hit in hits(owned) for row in hit]
+    rows += next((hit for hit in hits(bare) if hit), [])
+    # two spellings of one definition (`save_base`, `Model.save_base`) take one place
+    return list({str(row["chunk_id"]): row for row in rows}.values())
 
 
 async def _or_nothing(lookup: str, read: Awaitable[list[dict[str, Any]]]) -> list[dict[str, Any]]:
@@ -265,21 +293,24 @@ async def _definition_leg(
     model: str,
     *,
     query: str,
+    report: str = "",
     run: bool,
     work: dict[str, int],
     path_prefix: str,
     scope: SearchScope | None,
 ) -> list[dict[str, Any]]:
-    """The definition leg: the chunks of the definitions `query` names, at most
-    `_MAX_PLACES`. The frames of a pasted traceback come first, then the first name
-    spelled out as code that has a definition; the name is read outside the traceback,
-    whose first code-shaped name is its outermost frame. That holds whether or not a
-    frame resolved: a traceback whose frames name nothing in the index adds no name of
-    its own. Keyed reads, no embedding; `scope` is the constraint's predicate, None
-    when unconstrained."""
+    """The definition leg: the chunks of the definitions a text names, at most
+    `_MAX_PLACES`. The text is `report` when the request sends one, else `query`. The
+    frames of a pasted traceback come first, then the names spelled out as code
+    (`_name_leg`); a name is read outside the traceback, whose first code-shaped name
+    is its outermost frame. That holds whether or not a frame resolved: a traceback
+    whose frames name nothing in the index adds no name of its own. Whether tests are
+    asked for is read from `query`, as the ranking reads it: a place must not undo the
+    noise penalty. Keyed reads, no embedding; `scope` is the constraint's predicate,
+    None when unconstrained."""
     if not run:
         return []
-    traces, prose = _traces(query)
+    traces, prose = _traces(report or query)
     names = spelled_names(prose, _MAX_NAMES)
     if not names and not traces:
         return []

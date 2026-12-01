@@ -14,7 +14,7 @@ cargo add clickhouse-loom
 ```
 
 Import it as `clickhouse_loom`. Use the current stable Rust toolchain for
-crates.io installation. The SDK source supports Rust 1.84+, but resolved
+crates.io installation. The SDK source supports Rust 1.85+, but resolved
 dependencies can require a newer toolchain. The library leaves dependency locking
 to the application; commit your application's `Cargo.lock`.
 

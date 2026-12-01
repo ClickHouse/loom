@@ -39,7 +39,7 @@ clickhouse-loom = { path = "../loom/sdk/rust" }
 Adjust the path to your checkout.
 
 Use the current stable Rust and Cargo toolchain for installation from crates.io.
-The SDK source supports Rust 1.84+, but resolved dependencies may require a newer
+The SDK source supports Rust 1.85+, but resolved dependencies may require a newer
 toolchain.
 
 `cargo install` installs executables. This SDK is a library added to your
@@ -636,7 +636,7 @@ RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps --features blocking
 cargo package --locked --features blocking
 ```
 
-CI runs both feature configurations on Rust 1.84.1 and stable and compares the packaged license
+CI runs both feature configurations on Rust 1.85.1 and stable and compares the packaged license
 with the repository license. Unit and HTTP fixture tests cover response compatibility
 without requiring Loom or a database.
 Generated contract tests decode every operation's request and response and compare

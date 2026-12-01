@@ -103,9 +103,11 @@ async def test_map_header_obeys_a_tiny_explicit_cap(monkeypatch):
     monkeypatch.setattr(embedder, "get_embedder", lambda: SimpleNamespace(model_name="test"))
     monkeypatch.setattr(context, "_call_graph_hubs", AsyncMock(return_value=([], {})))
     monkeypatch.setattr(fan_in, "top_under", AsyncMock(return_value=[]))
-    repo = SimpleNamespace(top_summaries=AsyncMock(return_value=[]))
-    assert await context._render_map(repo, "org", "code", "", 1) == ""
-    assert await context._render_map(repo, "org", "code", "", 0)
+    repo = SimpleNamespace(
+        top_summaries=AsyncMock(return_value=[]), get_state=AsyncMock(return_value="abc123")
+    )
+    assert (await context._render_map(repo, "org", "code", "", 1)).text == ""
+    assert (await context._render_map(repo, "org", "code", "", 0)).text
 
 
 @pytest.mark.asyncio

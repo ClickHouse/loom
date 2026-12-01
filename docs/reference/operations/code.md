@@ -145,7 +145,7 @@ Rank PRs that may have introduced a bug; Loom does not test or reproduce it.
 | `bad_version` | `str` | `''` | The first release on which the caller or an upstream test observed the bug (`26.3`, or a full version cut to its minor); Loom does not test it, and the value wins over the issue's `reproduces_on`. "" = from the issue. |
 | `before` | `str` | `''` | The inclusive upper bound of an approximate merge-time investigation window when release observations are unavailable; it narrows candidate history and does not mean Loom reproduced the bug. |
 | `after` | `str` | `''` | Optional lower bound of the merge-time window (ISO-8601); must be earlier than `before`. |
-| `bad_sha` | `str` | `''` | A commit (hex) whose commit time on the code mirror becomes `before` when `before` is unset; a sha the mirror lacks is refused with `BAD_SHA`. |
+| `bad_sha` | `str` | `''` | A commit (hex) whose commit time on the code mirror becomes `before` when `before` is unset; a sha the mirror lacks, or holds past the namespace's indexed head, is refused with `BAD_SHA`. |
 | `good_version` | `str` | `''` | The newest release that the caller or an upstream test observed as clean; Loom does not test it, and the value wins over the issue's `clean_on`. "" = from the issue, or a lookback from `bad_version`. |
 | `widen_to_directories` | `bool` | `True` | widen the candidate set from the frames' files to their directories when frames or patterns can rank within it |
 | `wideners` | `list[str]` | *(computed)* | What may bound the scan when no frame resolves to a file — `patterns` (the window's diffs carrying the issue's rarest identifiers), `component` (the directories the issue's component touches), `fix_candidate` (the fix's own files: the… |
@@ -505,7 +505,7 @@ Cancel a coverage watch on a commit.
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
 | `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
 | `consumer` | `str` | `''` | trace attribution: which integration is calling (clickgap\|claude-code\|…) |
-| `commit` | `str` | required | The watched commit: a full 40-hex SHA, or a 7..39-hex abbreviation the mirror resolves. |
+| `commit` | `str` | required | The watched commit: a full 40-hex SHA, or a 7..39-hex abbreviation of a commit the index has reached. |
 | `inbox` | `str` | required | The inbox the watch posts to; the caller must be a writer on its owner namespace. |
 
 | Output field | Type | Meaning |
@@ -1234,7 +1234,7 @@ Operator repair: move the git watermark (e.g. back N commits after a bad pass, o
 
 Add a repository's branch as a new read-only index.
 
-`POST /v1/code.repo.add` · MCP `loom_code_repo_add` · role `viewer` · write · audited
+`POST /v1/code.repo.add` · MCP `loom_code_repo_add` · role `viewer` · write · audited · not listed under the MCP `all` toolset
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -1271,7 +1271,7 @@ Add a repository's branch as a new read-only index.
 
 Index another branch of a repository the caller maintains.
 
-`POST /v1/code.repo.add_branch` · MCP `loom_code_repo_add_branch` · role `admin` · write · audited
+`POST /v1/code.repo.add_branch` · MCP `loom_code_repo_add_branch` · role `admin` · write · audited · not listed under the MCP `all` toolset
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -1299,7 +1299,7 @@ Index another branch of a repository the caller maintains.
 
 What a Git remote shows before anything is written — every branch with its head, the default branch, the ones that look like release branches, and the ones indexed here already — so the add dialog…
 
-`POST /v1/code.repo.remote_branches` · MCP `loom_code_repo_remote_branches` · role `viewer` · read
+`POST /v1/code.repo.remote_branches` · MCP `loom_code_repo_remote_branches` · role `viewer` · read · not listed under the MCP `all` toolset
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -1538,6 +1538,7 @@ Find implementations by question, behavior or identifier using `query`.
 | `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
 | `consumer` | `str` | `''` | trace attribution: which integration is calling (clickgap\|claude-code\|…) |
 | `query` | `str` | required | Issue, task, behavior question or identifier to locate in indexed code. |
+| `report` | `str` | `''` | The whole text, with its line breaks, when `query` is only its opening (a bug report the caller cut to search with). |
 | `top_k` | `int` | `5` | At most this many results per page (1-25). |
 | `token_budget` | `int \| None` | `None` | Response budget in tokens; 0 = unlimited, omitted = LOOM_CODE_SEARCH_TOKEN_BUDGET (default 0). |
 | `path_prefix` | `str` | `''` | Keep only units whose path starts with this prefix; "" = the whole namespace. |

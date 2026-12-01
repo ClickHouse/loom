@@ -251,7 +251,8 @@ record: the run and its usage counters.
 
 Two lookups can answer a prompt before the model reads it. Each sends the
 first 2,000 characters of the prompt, secrets redacted, to the server and
-adds what comes back to the request. Three install options decide which run;
+adds what comes back to the request; the code pointers' search also sends a
+prompt of more lines or characters with its lines, to 20,000 characters. Three install options decide which run;
 a variable of the same meaning outranks its option, and a wiring with no
 install option (Codex, a hand-wired client) sets the variable.
 
@@ -403,13 +404,21 @@ word (`off`, `false`, `no`, `0`) turns the recall off, and the status check
   words, so the list sits inside the recalled-data block. Silent with no
   collection, or when the server does not answer.
 - **loom-session-start, setup line.** In a checkout whose instruction file
-  (CLAUDE.md, at the root or under `.claude/`; AGENTS.md under Codex, or
-  where CLAUDE.md imports it) lacks the block the `loom-setup` skill writes
+  (CLAUDE.md, at the root or under `.claude/`; AGENTS.md under Codex,
+  where CLAUDE.md imports it, or where Claude Code finds no CLAUDE.md)
+  lacks the block the `loom-setup` skill writes
   for the install's setting of the prompt's code pointers (`prompt_pack`,
   whatever `prompt_context` says), or holds the one
   for the other setting, one `Loom:` line says so and names the command, at most once a day for
   each instruction file (a marker among the tmp state files, which the daily
-  sweep removes). The block names a code tool, so the line is printed only
+  sweep removes). Under the same limit the line names a CLAUDE.md that holds
+  only the block beside an AGENTS.md with text of its own: Claude Code reads
+  AGENTS.md only where it finds no CLAUDE.md, so the repository's own
+  instructions reach no session until setup moves the block into AGENTS.md.
+  It also names a current block in an AGENTS.md that Claude Code leaves
+  unread on this machine, for a CLAUDE.local.md or a CLAUDE.md above the
+  checkout: setup adds the CLAUDE.md that imports it.
+  The block names a code tool, so the line is printed only
   when this session's own repository lookup found the checkout in an index:
   silent in memory mode and with `LOOM_CODE_MAP=false` (no lookup runs), in a
   checkout with no git remote or that no index holds, when the lookup did not
@@ -622,16 +631,24 @@ word (`off`, `false`, `no`, `0`) turns the recall off, and the status check
   sends no request. On, it sends a prompt of an indexed checkout to the index
   and a prompt of a checkout no hook has looked up in the last ten minutes to
   the repository lookup first (`code.repos`, which carries the remotes' owner
-  and name and no prompt text). They are opt-in because the hook has only the
-  prompt's text to search with: no rule it can apply tells a list that names
-  the code a task changes from one that does not.
+  and name, the host of one on github.com, and no prompt text). They are
+  opt-in because the hook has only the prompt's text to search with: no rule
+  it can apply tells a list that names the code a task changes from one that
+  does not.
   Per prompt in an indexed checkout, one code.search for the request (a
   `<question>`-style wrapper's contents, without sentences that only tell the
   agent how to work or answer; top 3, no bodies) and up to 3 unseen pointers,
   only when the index is not abstaining and labels its own answer low-risk
   (`retrieval_risk`, banded by the deployment's settings); with
   `LOOM_PROMPT_PACK_MIN_CONF` set, when retrieval_confidence is at least that
-  value instead. Under either gate each unit of the answer is held to the
+  value instead. The search reads the request as one line, cut at 2,000
+  characters. A request of more lines or characters goes beside it with its
+  lines, redacted the same way and cut at 20,000 characters (`report`): the
+  index reads the definitions a request names from that text, the innermost
+  frames of a pasted Python traceback, which are printed last and one to a
+  line, and the names spelled as code. A server that does not know the field
+  reads the query alone and names the field in `ignored_args`. Under either
+  gate each unit of the answer is held to the
   place test on its own, and only the units that pass, the answer's places to
   edit, are sent, one pointer per place, because the model re-reads the
   pointers on every later request: a unit that is not a place is not carried
@@ -715,8 +732,11 @@ word (`off`, `false`, `no`, `0`) turns the recall off, and the status check
   pytest for that test, an interpreter was found, the command is at most
   200 characters, and the prompt does not end by saying not to run tests
   (`promptCheck` in lib/test-gate.mjs). It adds no request: one
-  `git ls-files` and the reads of pytest's settings files, inside the
-  prompt's bound. The same prompt at the same commit gets the same bytes.
+  `git ls-files`, the reads of pytest's settings files and, at the
+  session's first line, of how the repository runs pytest (**A pytest
+  command is the checkout's**, below), inside the prompt's bound. The same
+  prompt gets the same bytes for the same commit, interpreter and options
+  read; a session reads its `-n` form once.
   A session is given a test once: the hook notes it in the test gate's
   session state, so neither a later prompt nor the edit of the file names
   it again. The line is the test gate's: LOOM_TEST_GATE=off or block sends
@@ -797,7 +817,8 @@ word (`off`, `false`, `no`, `0`) turns the recall off, and the status check
   asked about). For a file whose answer holds a test that passes every
   check below it prints two lines as additionalContext on that tool
   result: `Loom test for <file>: <command>`, then what the index knows of
-  the test and, for a pytest command, what its output ends with. A file
+  the test and, for a pytest command, what the checkout proves of the
+  command. A file
   with no such test gets nothing: no list of other tests the index
   reaches, no test named by path without a command, and no changed
   definition named as having no linked test. The checks:
@@ -820,23 +841,60 @@ word (`off`, `false`, `no`, `0`) turns the recall off, and the status check
     folder or one above it, up to the checkout's root.
   - **The command can be copied.** An interpreter was found for a pytest
     command (`checkoutPython`), and the command is at most 200 characters.
-    `pytest <path>` is printed as `<python> -m pytest -q -rf <path>`: with
-    those flags the output ends with one `FAILED <file>::<test>` line per
-    failing test and the totals, which the line says.
   - **The person did not rule the run out.** The latest prompt does not end
     by saying not to run tests (`declinesTests`); the transcript is read
     for that only when there is a line to send. The file then stays
     unasked, so its next change after a prompt that takes that back gets
     the line.
 
+  **A pytest command is the checkout's.** `pytest <path>` is printed as
+  `<python> -m pytest <options> <path>`, each part read from the file
+  system with nothing started (`pytestOptions`). A read that
+  finds nothing leaves `<python> -m pytest -q -rf <path>`.
+  - `-q -rf`, with which the output ends in one
+    `FAILED <file>::<test>` line per failing test and the totals (the
+    line says so), only where the settings file pytest reads for the test
+    sets no `addopts` (`pytestAddopts`: the first of pytest.toml,
+    .pytest.toml, pytest.ini, .pytest.ini, pyproject.toml, tox.ini and
+    setup.cfg, with its section, in the test's folder or one above it;
+    a TOML list or string and an ini value over several lines are read).
+    Where the repository set options the line adds none to them.
+  - the repository's `-n` form, where pytest-xdist is installed for the
+    interpreter and `addopts` does not set the workers itself. Installed
+    (`hasXdist`): `xdist/__init__.py` is in the `site-packages` of the
+    virtualenv that holds the interpreter (`pyvenv.cfg` two folders above
+    it), or of the installation the interpreter's file resolves to. The
+    form (`parallelForm`): the first pytest command with `-n auto` or
+    `-n logical` (or `--numprocesses`) in CLAUDE.md,
+    AGENTS.md, CONTRIBUTING.md, CONTRIBUTING.rst, README.md, README.rst,
+    Makefile, tox.ini, noxfile.py and pyproject.toml at the root, then in
+    at most 20 files of .github/workflows by name, each read 256 KB deep.
+    A number of workers is not copied: it is the count of the machine the
+    command was written for. The `-n` has to be the pytest command's own:
+    the words between `pytest` and it are options, their values and
+    paths, so the `-n` of another program on the same line is not read
+    (`workers`). A command the repository does not run is passed over:
+    one with a comment marker before it on its line (`#`, `<!--`, a
+    leading `..` or `;`), and one a sentence rules out with `not`,
+    `never`, `no`, `avoid`, `without` or a word in `n't`, before the
+    command on its line or in what it says of the command after its code
+    span, up to the next clause (``Never use `pytest -n auto` ``,
+    `` `pytest -n auto` is not safe here``). The line names the file:
+    `CLAUDE.md runs pytest with -n auto.` Both are read at the session's
+    first line for the checkout and kept in the test gate's session state.
+
   A file is asked about at its first change only, so a function
   changed later in it is not named; one the server gave no answer for is
   asked about once more. A test is named once per session, at edit time or
   with a prompt (**loom-prompt-pack**, above), and not when
-  the call's own command runs it in this checkout as a whole command,
-  with or without options before the path (`runsHere`: `pytest -q -rf
-<path>` runs `pytest <path>`; `pytest -k name <path>` runs a part of
-  it). The line costs no model request.
+  the call's own command runs it in this checkout (`runsHere`): a pytest
+  command that names the file, whatever its other options and wherever
+  they stand (`pytest -n auto <path>`, `pytest <path> -x`), does; a run of
+  a part of the file (`pytest <path>::test_one`, or one with `-k`, `-m`,
+  `--lf`, `--last-failed`, `--sw`, `--stepwise`, `--deselect`, `--co` or
+  `--collect-only`), a path that is the value of `--ignore`, a run in a
+  container and a command that only prints do not. The line costs no model
+  request.
   A shell command that only reads wrote no file, so it starts no git
   process and asks nothing (`readsOnly` in lib/shell-command.mjs: every
   part of it, across `;`, `&&`, `||`, `|` and line ends, starts a program
