@@ -121,6 +121,32 @@ describe("SourcesList", () => {
     expect(screen.getByRole("button", { name: "Refresh sources" })).toBeEnabled();
   });
 
+  it("offers a writer no Add where the deployment turned self-service off", async () => {
+    writer();
+    sources.listKnowledgeSources.mockResolvedValue({ enabled: true, self_service: false, sources: [] });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} connectedManageable />);
+    expect(await screen.findByText("Adding document sources is turned off on this deployment.")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Add a source" })).toBeNull();
+  });
+
+  it("keeps a writer's own connected source manageable while self-service is off", async () => {
+    writer();
+    sources.listKnowledgeSources.mockResolvedValue({
+      enabled: true,
+      self_service: false,
+      sources: [connectedSource("own-files", "alice")],
+    });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} connectedManageable />);
+    await userEvent.click(await screen.findByRole("button", { name: "Actions for own-files" }));
+    const menu = await screen.findByRole("menu", { name: "Actions for own-files" });
+    expect(
+      within(menu)
+        .getAllByRole("menuitem")
+        .map((item) => item.textContent),
+    ).toEqual(["Check", "Edit items", "Manage connection", "Sync now", "Retire"]);
+    expect(screen.queryByRole("button", { name: "Add a source" })).toBeNull();
+  });
+
   it("keeps refresh focused and rows visible while ignoring repeated presses until the read settles", async () => {
     let finish!: (value: KnowledgeSourceList) => void;
     sources.listKnowledgeSources
@@ -272,7 +298,7 @@ describe("SourcesList", () => {
     await userEvent.click(within(menu).getByRole("menuitem", { name: "Manage connection" }));
     expect(await screen.findByRole("link", { name: /Manage your connection/ })).toHaveAttribute(
       "href",
-      "/settings/connected-accounts?kind=notion&from=source",
+      "/settings/connected-accounts?kind=notion",
     );
     expect(screen.getByText("Return here after connecting, then check the source again.")).toBeInTheDocument();
     expect(screen.queryByLabelText(/password|integration token|service account key/i)).not.toBeInTheDocument();

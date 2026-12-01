@@ -2,9 +2,11 @@ import { useEffect, useRef, useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import {
+  canCallOwnConnections,
   CONNECTION_KINDS,
   disconnectConnection,
   listConnections,
+  PROVIDER_LABELS,
   startConnection,
   type ConnectionEntry,
   type ConnectionKind,
@@ -17,12 +19,9 @@ import { ListState } from "../components/ui/ListState";
 import { SectionHeading } from "../components/ui/SectionHeading";
 import { Unavailable } from "../components/ui/Unavailable";
 import { PageContainer } from "../layout/PageContainer";
-import { canCallOwnConnections } from "../lib/canCall";
 import { useAbortableEffect, useMounted } from "../lib/hooks";
 import { goToConnectionConsent } from "../lib/navigation";
 import { urlParam, useStore } from "../lib/state";
-
-const LABELS: Record<ConnectionKind, string> = { gdrive: "Google Drive", notion: "Notion", linear: "Linear" };
 
 export function ConnectedAccounts() {
   const whoami = useStore((s) => s.whoami);
@@ -45,11 +44,6 @@ export function ConnectedAccounts() {
       <p className="max-w-2xl text-sm text-text-muted mb-5">
         Connect your own account to use it with document sources. These connections belong to you in this organization.
       </p>
-      {urlParam("from") === "source" && (
-        <p className="max-w-2xl text-sm text-text-muted mb-5">
-          After connecting, return to the tab where you are adding a source.
-        </p>
-      )}
       {available && whoami?.subject ? (
         <OwnConnections key={JSON.stringify([org, whoami.subject])} org={org} subject={whoami.subject} />
       ) : (
@@ -122,7 +116,7 @@ function OwnConnections({ org, subject }: { org: string; subject: string }) {
     try {
       if (disconnect) {
         const confirmed = await confirmAction({
-          title: `Disconnect ${LABELS[entry.kind]}?`,
+          title: `Disconnect ${PROVIDER_LABELS[entry.kind]}?`,
           message: "This stops your document sources that use this connection.",
           confirmLabel: "Disconnect",
           danger: true,
@@ -138,7 +132,7 @@ function OwnConnections({ org, subject }: { org: string; subject: string }) {
                 row.kind === entry.kind ? { ...row, connected: false, account_email: null, scopes: [] } : row,
               ) ?? null,
           );
-          toast(`${LABELS[entry.kind]} disconnected`, "ok");
+          toast(`${PROVIDER_LABELS[entry.kind]} disconnected`, "ok");
         }
         setReload((n) => n + 1);
       } else {
@@ -176,12 +170,12 @@ function OwnConnections({ org, subject }: { org: string; subject: string }) {
             const entry = connections.find((row) => row.kind === kind);
             const unavailable =
               entry?.connect_available === false
-                ? `An operator must configure ${LABELS[kind]} connections before you can connect your account.`
+                ? `An operator must configure ${PROVIDER_LABELS[kind]} connections before you can connect your account.`
                 : null;
             return (
               <li key={kind} className="flex flex-wrap items-center gap-3 py-4">
                 <div className="min-w-0 flex-1 basis-40">
-                  <SectionHeading id={`connection-${kind}`} label={LABELS[kind]} level={2} focusable />
+                  <SectionHeading id={`connection-${kind}`} label={PROVIDER_LABELS[kind]} level={2} focusable />
                   {entry?.connected && entry.account_email && (
                     <p className="m-0 break-all text-sm text-text-muted">{entry.account_email}</p>
                   )}
@@ -200,7 +194,7 @@ function OwnConnections({ org, subject }: { org: string; subject: string }) {
                         htmlType="button"
                         disabled={reading || busy !== null}
                         loading={busy?.kind === kind && !busy.disconnect}
-                        aria-label={`${entry.connected ? "Reconnect" : "Connect"} ${LABELS[kind]}`}
+                        aria-label={`${entry.connected ? "Reconnect" : "Connect"} ${PROVIDER_LABELS[kind]}`}
                         onClick={() => void act(entry, false)}
                       >
                         {entry.connected ? "Reconnect" : "Connect"}
@@ -212,7 +206,7 @@ function OwnConnections({ org, subject }: { org: string; subject: string }) {
                         htmlType="button"
                         disabled={reading || busy !== null}
                         loading={busy?.kind === kind && busy.disconnect}
-                        aria-label={`Disconnect ${LABELS[kind]}`}
+                        aria-label={`Disconnect ${PROVIDER_LABELS[kind]}`}
                         onClick={() => void act(entry, true)}
                       >
                         Disconnect

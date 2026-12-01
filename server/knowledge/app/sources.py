@@ -59,9 +59,9 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceCheckInput,
     KnowledgeSourceCheckOutput,
     KnowledgeSourceDocument,
+    KnowledgeSourceEntry,
     KnowledgeSourceInspectInput,
     KnowledgeSourceInspectOutput,
-    KnowledgeSourceListEntry,
     KnowledgeSourceListInput,
     KnowledgeSourceListOutput,
     KnowledgeSourceParsedLink,
@@ -444,7 +444,7 @@ async def handle_knowledge_source_list(
     for s in found:
         details = await _details_allowed(s)
         entries.append(
-            KnowledgeSourceListEntry(
+            KnowledgeSourceEntry(
                 name=s.name,
                 kind=s.kind,
                 credential_mode=s.credential_mode,

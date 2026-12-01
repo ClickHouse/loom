@@ -92,7 +92,7 @@ describe("EditSourceItemsDialog", () => {
     addLink();
     expect(screen.getByRole("button", { name: "Save changes" })).toBeDisabled();
     await review();
-    expect(await screen.findByText(/1 links to add · 1 items to remove/)).toBeInTheDocument();
+    expect(await screen.findByText(/1 link to add · 1 item to remove/)).toBeInTheDocument();
     expect(parseKnowledgeSourceLinks).toHaveBeenCalledWith(NS, [LINK], { signal: expect.any(AbortSignal) });
     expect(await axeViolations(document.body)).toEqual([]);
     expect(unlabeledControls(document.body)).toEqual([]);

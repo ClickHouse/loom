@@ -1,15 +1,5 @@
 import type { KnowledgeSourceParsedLink } from "../api/knowledgeSources";
-import { KIND_OPTIONS } from "../lib/knowledgeSources";
-
-const ITEM_LABELS: Record<string, string> = {
-  folder: "Folder",
-  file: "File",
-  shared_drive: "Shared drive",
-  filter: "Files matching a filter",
-  page: "Page",
-  database: "Database",
-  project: "Project",
-};
+import { ITEM_LABELS, KIND_OPTIONS } from "../lib/knowledgeSources";
 
 function providerLabel(kind: string): string {
   return KIND_OPTIONS.find((option) => option.value === kind)?.label ?? "another provider";

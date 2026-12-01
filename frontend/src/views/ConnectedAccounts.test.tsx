@@ -6,7 +6,7 @@ import { axeViolations } from "../test/axe";
 import * as api from "../api/connections";
 import { confirmAction } from "../components/ConfirmDialog";
 import { toast, toastError } from "../components/Toast";
-import { canCallOwnConnections } from "../lib/canCall";
+import { canCallOwnConnections } from "../api/connections";
 import { goToConnectionConsent } from "../lib/navigation";
 import { navigationHref, pathnameView, useStore } from "../lib/state";
 import { ConnectedAccounts } from "./ConnectedAccounts";
@@ -81,7 +81,7 @@ describe("Connected accounts", () => {
     expect(useStore.getState().view).toBe("setup");
   });
 
-  it("keeps source return guidance through boot while dropping unrelated query keys", async () => {
+  it("keeps the provider through boot while dropping unrelated query keys", async () => {
     useStore.setState({ identity: { org: "acme", namespace: "team", agent: "loom-ui" } });
     history.replaceState(
       null,
@@ -90,11 +90,10 @@ describe("Connected accounts", () => {
     );
     act(() => useStore.getState().bootView("connected-accounts"));
     expect(window.location.pathname + window.location.search).toBe(
-      "/settings/connected-accounts?namespace=team&kind=notion&from=source",
+      "/settings/connected-accounts?namespace=team&kind=notion",
     );
     render(<ConnectedAccounts />);
     await screen.findByText("reader@example.com");
-    expect(screen.getByText("After connecting, return to the tab where you are adding a source.")).toBeVisible();
     await waitFor(() => expect(screen.getByRole("heading", { name: "Notion" })).toHaveFocus());
     expect(api.startConnection).not.toHaveBeenCalled();
   });
@@ -143,23 +142,16 @@ describe("Connected accounts", () => {
     expect(api.startConnection).not.toHaveBeenCalled();
   });
 
-  it("explains returning to the source tab without starting consent or storing a draft", async () => {
-    history.replaceState(null, "", "/settings/connected-accounts?kind=notion&from=source");
+  it("opens on a provider without starting consent or storing a draft", async () => {
+    history.replaceState(null, "", "/settings/connected-accounts?kind=notion");
     const localBefore = JSON.stringify(localStorage);
     const sessionBefore = JSON.stringify(sessionStorage);
     render(<ConnectedAccounts />);
-    expect(screen.getByText("After connecting, return to the tab where you are adding a source.")).toBeInTheDocument();
     await screen.findByRole("button", { name: "Connect Notion" });
     expect(api.startConnection).not.toHaveBeenCalled();
     expect(goToConnectionConsent).not.toHaveBeenCalled();
     expect(JSON.stringify(localStorage)).toBe(localBefore);
     expect(JSON.stringify(sessionStorage)).toBe(sessionBefore);
-  });
-
-  it("omits source-tab instructions for an ordinary settings visit", async () => {
-    render(<ConnectedAccounts />);
-    await screen.findByRole("button", { name: "Connect Notion" });
-    expect(screen.queryByText("After connecting, return to the tab where you are adding a source.")).toBeNull();
   });
 
   it("reads a personal viewer's connections without a namespace and refuses other known identities", () => {

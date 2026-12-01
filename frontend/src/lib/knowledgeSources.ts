@@ -4,6 +4,9 @@
  * shapes, the last sync in plain words, and the add form. Pure: no I/O, no React.
  */
 
+import { PROVIDER_LABELS } from "../api/connections";
+import type { AppState } from "./state";
+
 /** A source's sync state: a request waiting for the worker, and what its last turn did. */
 export interface KnowledgeSourceSync {
   /** When `sync_now` asked for a pass the worker has not run yet; "" = none waiting. */
@@ -124,7 +127,8 @@ export function kindLabel(kind: string): string {
   return KIND_LABEL[kind] ?? kind;
 }
 
-const ITEM_LABELS: Record<string, string> = {
+/** A source item's type and filter fields, in the words the forms and lists use. */
+export const ITEM_LABELS: Record<string, string> = {
   folder: "Folder",
   file: "File",
   shared_drive: "Shared drive",
@@ -286,7 +290,7 @@ export const KIND_FORM: Record<SourceKind, { about: string; reads: string; noCre
 
 /** Add choices name the active stores; stored recordings keep their generic kind label. */
 export const KIND_OPTIONS = SOURCE_KINDS.map((k) => {
-  const label = { gdrive: "Google Drive", notion: "Notion", linear: "Linear", recording: "Zoom transcripts" }[k];
+  const label = { ...PROVIDER_LABELS, recording: "Zoom transcripts" }[k];
   return { value: k, label: label.charAt(0).toUpperCase() + label.slice(1) };
 });
 
@@ -580,4 +584,18 @@ export function retiredMessage(
 /** "40 documents" / "1000+ documents". */
 export function probeCount(p: KnowledgeSourceProbe): string {
   return `${p.documents}${p.more ? "+" : ""} ${p.documents === 1 && !p.more ? "document" : "documents"}`;
+}
+
+/** The signed-in caller as one comparable string: a source view or dialog keyed by it
+ *  resets, and a reply that lands under another caller is dropped. */
+export function actorScope(s: Pick<AppState, "identity" | "whoami" | "authed" | "sessionExpired">): string {
+  return JSON.stringify([
+    s.identity?.org,
+    s.whoami?.org,
+    s.whoami?.subject,
+    s.whoami?.roles,
+    s.whoami?.is_service_account,
+    s.authed,
+    s.sessionExpired,
+  ]);
 }

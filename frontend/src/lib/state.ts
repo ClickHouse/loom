@@ -100,7 +100,7 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   tasks: ["inbox", "task"],
   // Settings carries its open tab (`?tab=memory|system`).
   setup: ["tab"],
-  "connected-accounts": ["kind", "from"],
+  "connected-accounts": ["kind"],
   // The object open on a page rides its URL, so a deep link, a reload and Back reopen it:
   // the memory in the drawer, the document in the preview, the thread in the replay.
   memories: ["memory"],
@@ -361,7 +361,7 @@ export interface AdminBadges {
   newAgents: number;
 }
 
-interface AppState {
+export interface AppState {
   authed: boolean;
   whoami: WhoAmI | null;
   identity: Identity | null;

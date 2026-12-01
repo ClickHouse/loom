@@ -12099,13 +12099,13 @@ class KnowledgeSourceListBody(TypedDict, total=False):
 
 
 class KnowledgeSourceListOutput(TypedDict, total=False):
-    sources: NotRequired[list["KnowledgeSourceListEntry"]]
+    sources: NotRequired[list["KnowledgeSourceEntry"]]
     enabled: NotRequired[bool]
     accepts_sources: NotRequired[bool]
     self_service: NotRequired[bool]
 
 
-class KnowledgeSourceListEntry(TypedDict, total=False):
+class KnowledgeSourceEntry(TypedDict, total=False):
     name: Required[str]
     kind: Required[str]
     credential_mode: NotRequired[str]

@@ -59,7 +59,8 @@ import {
 import { RecordSourceDetails } from "./TrackerSources";
 import { RepoDocsList } from "./RepoDocs";
 import { oneOf } from "../lib/oneOf";
-import { canCallOn, canCallOwnConnections } from "../lib/canCall";
+import { canCallOwnConnections } from "../api/connections";
+import { canCallOn } from "../lib/canCall";
 import { useStore } from "../lib/state";
 
 // Loaded with an opened card: the Library loads it too, so it is a chunk of its own.

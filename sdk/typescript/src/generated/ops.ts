@@ -4577,7 +4577,7 @@ export interface KnowledgeSourceListInput {
   namespace: string;
 }
 
-export interface KnowledgeSourceListEntry {
+export interface KnowledgeSourceEntry {
   name: string;
   kind: string;
   credential_mode?: string;
@@ -4594,7 +4594,7 @@ export interface KnowledgeSourceListEntry {
 }
 
 export interface KnowledgeSourceListOutput {
-  sources?: KnowledgeSourceListEntry[];
+  sources?: KnowledgeSourceEntry[];
   enabled?: boolean;
   accepts_sources?: boolean;
   self_service?: boolean;

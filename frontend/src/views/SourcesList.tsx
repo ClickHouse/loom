@@ -2,8 +2,8 @@
  * A namespace's document sources: the shared folders, project document stores, page
  * stores' pages and meeting transcripts its documents are pulled from, each with its
  * last sync. Shown on a repository's card (for its docs namespace) and on the Library
- * (for the namespace in view): a reader sees them and an admin manages them: Add a
- * source, Check, Sync now, Rotate credential, Retire.
+ * (for the namespace in view): a reader sees them. An admin manages the shared-credential
+ * sources, and a writer manages the sources they added from their own connected account.
  * Read once when the card is opened (a folded card asks nothing) or the Library's place
  * view opens, the read deciding whether its button shows; the dialogs load on first
  * use. The counts are information only: nothing waits for a person to confirm a row.
@@ -19,6 +19,7 @@ import { ExternalLink } from "../components/ui/ExternalLink";
 import { ApiError } from "../lib/errors";
 import { useAbortableEffect } from "../lib/hooks";
 import {
+  actorScope,
   kindLabel,
   SYNC_OFF,
   syncBadge,
@@ -126,8 +127,9 @@ interface SourcesListProps {
   /** The namespace the sources live in. */
   namespace: string;
   place: SourcesPlace;
-  /** The caller may call the source ops on the namespace: every verb. */
+  /** The caller is the namespace's admin: they add and manage shared-credential sources. */
   manageable: boolean;
+  /** The caller may add a source from their own connected account and manage the ones they own. */
   connectedManageable?: boolean;
   /** Another change on the page is running: Add waits for it. */
   busy?: boolean;
@@ -141,17 +143,7 @@ interface SourcesListProps {
 }
 
 export function SourcesList(props: SourcesListProps) {
-  const scope = useStore((s) =>
-    JSON.stringify([
-      s.identity?.org,
-      s.whoami?.org,
-      s.whoami?.subject,
-      s.whoami?.roles,
-      s.whoami?.is_service_account,
-      s.authed,
-      s.sessionExpired,
-    ]),
-  );
+  const scope = useStore(actorScope);
   return (
     <ScopedSourcesList
       key={JSON.stringify([props.org, props.namespace, props.manageable, props.connectedManageable, scope])}
@@ -239,7 +231,7 @@ function ScopedSourcesList({
     const rotates = state.kind === "ready" && state.selfService && s.credential_mode !== "connected";
     const items = closed ? [check, retire] : [check, sync, ...(rotates ? [rotate] : []), retire];
     if (!closed && ["gdrive", "notion", "linear"].includes(s.kind))
-      items.splice(1, 0, { label: "Edit items", onSelect: act("edit") });
+      items.splice(1, 0, { label: "Edit items", icon: "pencil", onSelect: act("edit") });
     if (!closed && owned)
       items.splice(2, 0, {
         label: "Manage connection",
@@ -295,7 +287,7 @@ function ScopedSourcesList({
           No document sources.{" "}
           {canAdd
             ? `Add a source and Loom keeps the ${place.noun}'s documents in step with it.`
-            : `Anyone with admin on the ${place.noun} adds them.`}
+            : `The ${place.noun}'s writers and admins add them.`}
         </p>
       )}
       {state.kind === "ready" && state.sources.length > 0 && (
@@ -341,7 +333,7 @@ function ScopedSourcesList({
       )}
       {connectionKind && (
         <div role="status" className="text-sm">
-          <ExternalLink href={`/settings/connected-accounts?kind=${connectionKind}&from=source`}>
+          <ExternalLink href={`/settings/connected-accounts?kind=${connectionKind}`}>
             Manage your connection
           </ExternalLink>{" "}
           Return here after connecting, then check the source again.

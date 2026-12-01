@@ -10,7 +10,7 @@ import {
 } from "../api/knowledgeSources";
 import { committedAnyway, humanizeError } from "../lib/errorWords";
 import { useMounted } from "../lib/hooks";
-import { sourceItemText, sourceLinks, type KnowledgeSource } from "../lib/knowledgeSources";
+import { actorScope, sourceItemText, sourceLinks, type KnowledgeSource } from "../lib/knowledgeSources";
 import { useStore } from "../lib/state";
 import { CancelButton, DialogFrame, ErrorNote } from "./TaskDialogFrame";
 import { SourceLinkPreview, validateSourceLinkPreview } from "./SourceLinkPreview";
@@ -25,21 +25,8 @@ interface Props {
   onCloseAutoFocus?: (event: Event) => void;
 }
 
-function actorScope() {
-  const s = useStore.getState();
-  return JSON.stringify([
-    s.identity?.org,
-    s.whoami?.org,
-    s.whoami?.subject,
-    s.whoami?.roles,
-    s.whoami?.is_service_account,
-    s.authed,
-    s.sessionExpired,
-  ]);
-}
-
 export function EditSourceItemsDialog(props: Props) {
-  const scope = useStore(() => actorScope());
+  const scope = useStore(actorScope);
   const initial = useRef(scope);
   // The source's ownership projection belongs to the identity that loaded it.
   if (scope !== initial.current) return null;
@@ -54,8 +41,8 @@ export function EditSourceItemsDialog(props: Props) {
 function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated, onCloseAutoFocus }: Props) {
   const mounted = useMounted();
   const whoami = useStore((s) => s.whoami);
-  const actor = actorScope();
-  const current = () => mounted.current && actor === actorScope();
+  const actor = actorScope(useStore.getState());
+  const current = () => mounted.current && actor === actorScope(useStore.getState());
   const allowed =
     canManage &&
     whoami?.org === org &&
@@ -88,7 +75,7 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
       }
     })
   )
-    problems.push("Use a complete HTTPS link for each item.");
+    problems.push("Use complete https links, one per line.");
 
   const run = async (save: boolean) => {
     if (!current() || !allowed || needsReload || running.current || !changed || problems.length || (save && !reviewed))
@@ -256,8 +243,9 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
           <SourceLinkPreview links={review.links} expectedKind={source.kind} />
           {reviewed && (
             <p role="status" className="text-sm">
-              {links.length} links to add · {selected.length} items to remove. Link format reviewed. These changes have
-              not been saved.
+              {links.length} {links.length === 1 ? "link" : "links"} to add · {selected.length}{" "}
+              {selected.length === 1 ? "item" : "items"} to remove. Link format reviewed. These changes have not been
+              saved.
             </p>
           )}
         </>

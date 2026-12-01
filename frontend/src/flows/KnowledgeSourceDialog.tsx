@@ -22,13 +22,14 @@ import {
   type KnowledgeSourceParsedLink,
 } from "../api/knowledgeSources";
 import { committedAnyway, humanizeError } from "../lib/errorWords";
-import { canCallOwnConnections } from "../lib/canCall";
+import { canCallOwnConnections } from "../api/connections";
 import { useStore } from "../lib/state";
 import { useAbortableEffect, useMounted } from "../lib/hooks";
 import { useSourceAccount } from "./SourceAccountField";
 import { SourceRegistrationFields, type SetField } from "./SourceRegistrationFields";
 import { SourceLinkPreview, validateSourceLinkPreview } from "./SourceLinkPreview";
 import {
+  actorScope,
   credentialLabel,
   emptySourceForm,
   KIND_FORM,
@@ -90,17 +91,7 @@ function ProbeResult({
 type AddSourceProps = DialogProps & { label: string; onAdded: (name: string) => void; allowShared?: boolean };
 
 export function AddSourceDialog(props: AddSourceProps) {
-  const scope = useStore((s) =>
-    JSON.stringify([
-      s.identity?.org,
-      s.whoami?.org,
-      s.whoami?.subject,
-      s.whoami?.roles,
-      s.whoami?.is_service_account,
-      s.authed,
-      s.sessionExpired,
-    ]),
-  );
+  const scope = useStore(actorScope);
   return <SourceRegistration key={JSON.stringify([props.org, props.namespace, props.allowShared, scope])} {...props} />;
 }
 
@@ -115,31 +106,8 @@ function SourceRegistration({
 }: AddSourceProps) {
   const whoami = useStore((s) => s.whoami);
   const mounted = useMounted();
-  const actor = JSON.stringify([
-    useStore.getState().identity?.org,
-    whoami?.org,
-    whoami?.subject,
-    whoami?.roles,
-    whoami?.is_service_account,
-    useStore.getState().authed,
-    useStore.getState().sessionExpired,
-  ]);
-  const current = () => {
-    const s = useStore.getState();
-    return (
-      mounted.current &&
-      actor ===
-        JSON.stringify([
-          s.identity?.org,
-          s.whoami?.org,
-          s.whoami?.subject,
-          s.whoami?.roles,
-          s.whoami?.is_service_account,
-          s.authed,
-          s.sessionExpired,
-        ])
-    );
-  };
+  const actor = actorScope(useStore.getState());
+  const current = () => mounted.current && actor === actorScope(useStore.getState());
   const running = useRef(false);
   const previewRequest = useRef<AbortController | null>(null);
   useEffect(() => () => previewRequest.current?.abort(), []);
@@ -152,6 +120,8 @@ function SourceRegistration({
   const connected = form.credentialMode === "connected";
   const account = useSourceAccount(org, form.kind === "recording" ? null : form.kind, connected);
   const [checked, setChecked] = useState<{ fingerprint: string; probe: KnowledgeSourceProbe } | null>(null);
+  // A Check whose form or account changed before it answered is dropped, and says so.
+  const [dropped, setDropped] = useState(false);
   const [preview, setPreview] = useState<{
     fingerprint: string;
     links: KnowledgeSourceParsedLink[];
@@ -171,13 +141,8 @@ function SourceRegistration({
     }));
   };
   const problems = sourceFormProblems(form);
-  const fingerprint = JSON.stringify([
-    org,
-    namespace,
-    whoami?.subject,
-    sourceFormFingerprint(form),
-    connected ? account.stamp : "shared",
-  ]);
+  // The dialog's key resets it for another caller or place; this covers the form and account.
+  const fingerprint = JSON.stringify([sourceFormFingerprint(form), connected ? account.stamp : "shared"]);
   const accountReady = !connected || account.ready;
   const currentFingerprint = useRef(fingerprint);
   currentFingerprint.current = fingerprint;
@@ -190,6 +155,7 @@ function SourceRegistration({
     running.current = true;
     setBusy(dryRun ? "check" : "add");
     setError(null);
+    setDropped(false);
     const controller = new AbortController();
     if (dryRun) {
       setChecked(null);
@@ -200,7 +166,11 @@ function SourceRegistration({
         const selected = sourceLinks(form.links);
         previewRequest.current = controller;
         const parsed = await parseKnowledgeSourceLinks({ org, namespace }, selected, { signal: controller.signal });
-        if (!current() || currentFingerprint.current !== fingerprint) return;
+        if (!current()) return;
+        if (currentFingerprint.current !== fingerprint) {
+          setDropped(true);
+          return;
+        }
         const { matches, problems } = validateSourceLinkPreview(parsed.links, form.kind, selected);
         if (matches) setPreview({ fingerprint, links: parsed.links, valid: problems.length === 0 });
         if (problems.length) {
@@ -209,14 +179,22 @@ function SourceRegistration({
         }
       }
       const out = await addKnowledgeSource({ org, namespace }, form, dryRun);
-      if (!current() || (dryRun && currentFingerprint.current !== fingerprint)) return;
+      if (!current()) return;
+      if (dryRun && currentFingerprint.current !== fingerprint) {
+        setDropped(true);
+        return;
+      }
       if (dryRun) setChecked({ fingerprint, probe: out.probe });
       else {
         onAdded(out.name);
         onOpenChange(false);
       }
     } catch (e) {
-      if (!current() || (dryRun && currentFingerprint.current !== fingerprint)) return;
+      if (!current()) return;
+      if (dryRun && currentFingerprint.current !== fingerprint) {
+        setDropped(true);
+        return;
+      }
       if (!dryRun && committedAnyway("Add source", e)) {
         onAdded(normalisedName(form.name));
         onOpenChange(false);
@@ -287,7 +265,9 @@ function SourceRegistration({
           lead={`${KIND_FORM[form.kind].reads}: ${normalisedName(form.name)} lists`}
         />
       )}
-      {checked && !passed && <p className="text-xs text-text-muted">The form changed since the check: check again.</p>}
+      {((checked && !passed) || (dropped && !checked)) && (
+        <p className="text-xs text-text-muted">The form changed since the check: check again.</p>
+      )}
       {preview?.fingerprint === fingerprint && <SourceLinkPreview links={preview.links} expectedKind={form.kind} />}
       {error && <ErrorNote>{error}</ErrorNote>}
     </DialogFrame>

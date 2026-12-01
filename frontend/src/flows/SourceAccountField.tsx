@@ -1,17 +1,22 @@
 import { useEffect, useRef, useState } from "react";
 import { BusyButton } from "../components/ui/BusyButton";
-import { listConnections, type ConnectionEntry, type ConnectionKind } from "../api/connections";
+import {
+  canCallOwnConnections,
+  listConnections,
+  PROVIDER_LABELS,
+  type ConnectionEntry,
+  type ConnectionKind,
+} from "../api/connections";
 import { Alert } from "../components/ui/Alert";
 import { ExternalLink } from "../components/ui/ExternalLink";
 import { Loading } from "../components/ui/Loading";
-import { canCallOwnConnections } from "../lib/canCall";
 import { humanizeError } from "../lib/errorWords";
 import { useAbortableEffect } from "../lib/hooks";
 import { useStore } from "../lib/state";
 
-const LABELS: Record<ConnectionKind, string> = { gdrive: "Google Drive", notion: "Notion", linear: "Linear" };
-
-/** A refresh invalidates a prior probe even when consent returns the same display email. */
+/** Refresh renews the stamp, and so invalidates a prior probe, even when consent returns
+ *  the same display email. A re-read on window focus renews it only when the entry differs
+ *  or the read fails, so switching windows keeps a Check that still holds. */
 export function useSourceAccount(org: string, kind: ConnectionKind | null, enabled: boolean) {
   const whoami = useStore((s) => s.whoami);
   const identityOrg = useStore((s) => s.identity?.org);
@@ -22,6 +27,7 @@ export function useSourceAccount(org: string, kind: ConnectionKind | null, enabl
   const currentScope = useRef(scope);
   currentScope.current = scope;
   const sequence = useRef(0);
+  const forced = useRef(false);
   const [nonce, setNonce] = useState(0);
   const [state, setState] = useState<{
     scope: string;
@@ -30,7 +36,12 @@ export function useSourceAccount(org: string, kind: ConnectionKind | null, enabl
     reading: boolean;
     version: number;
   }>({ scope: "", reading: true, version: 0 });
-  const reload = () => setNonce((n) => n + 1);
+  const latest = useRef(state);
+  latest.current = state;
+  const reload = () => {
+    forced.current = true;
+    setNonce((n) => n + 1);
+  };
   useEffect(() => {
     if (!enabled || !allowed) return;
     const refresh = () => setNonce((n) => n + 1);
@@ -40,14 +51,20 @@ export function useSourceAccount(org: string, kind: ConnectionKind | null, enabl
   useAbortableEffect(
     async (signal, live) => {
       if (!enabled || !allowed || !kind) return;
-      const version = ++sequence.current;
-      setState({ scope, reading: true, version });
+      const prior = latest.current;
+      const quiet = !forced.current && prior.scope === scope && !prior.reading && !prior.error;
+      forced.current = false;
+      const version = quiet ? prior.version : ++sequence.current;
+      if (!quiet) setState({ scope, reading: true, version });
       try {
         const result = await listConnections(org, { signal });
-        if (live() && currentScope.current === scope)
-          setState({ scope, entry: result.connections.find((entry) => entry.kind === kind), reading: false, version });
+        if (!live() || currentScope.current !== scope) return;
+        const entry = result.connections.find((e) => e.kind === kind);
+        if (quiet && JSON.stringify(entry) === JSON.stringify(prior.entry)) return;
+        setState({ scope, entry, reading: false, version: quiet ? ++sequence.current : version });
       } catch (error) {
-        if (live() && currentScope.current === scope) setState({ scope, error, reading: false, version });
+        if (live() && currentScope.current === scope)
+          setState({ scope, error, reading: false, version: quiet ? ++sequence.current : version });
       }
     },
     [scope, nonce],
@@ -75,7 +92,7 @@ export function SourceAccountField({
   account: ReturnType<typeof useSourceAccount>;
   busy: boolean;
 }) {
-  const label = LABELS[kind];
+  const label = PROVIDER_LABELS[kind];
   if (!account.allowed) return <p role="status">Sign in with a personal account to choose your connected account.</p>;
   return (
     <section aria-label="Source account" aria-busy={account.reading} className="space-y-2 text-sm">
@@ -92,7 +109,7 @@ export function SourceAccountField({
       )}
       {account.entry?.connect_available !== false && (
         <div>
-          <ExternalLink href={`/settings/connected-accounts?kind=${kind}&from=source`}>
+          <ExternalLink href={`/settings/connected-accounts?kind=${kind}`}>
             {account.entry?.connected ? `Manage ${label} connection` : `Connect ${label}`}
           </ExternalLink>
         </div>

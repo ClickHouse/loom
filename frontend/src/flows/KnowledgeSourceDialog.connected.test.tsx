@@ -242,7 +242,7 @@ describe("connected account to document source", () => {
     expect(addKnowledgeSource).not.toHaveBeenCalled();
   });
 
-  it("does not reuse a late preview after account refresh invalidates the check", async () => {
+  it("does not reuse a late preview after the account changes during the check", async () => {
     let resolve!: (value: ReturnType<typeof parsedLinks>) => void;
     vi.mocked(parseKnowledgeSourceLinks).mockImplementationOnce(
       () =>
@@ -254,14 +254,40 @@ describe("connected account to document source", () => {
     await fill();
     fireEvent.click(screen.getByRole("button", { name: "Check" }));
     await waitFor(() => expect(parseKnowledgeSourceLinks).toHaveBeenCalledTimes(1));
+    const other = connections();
+    other.connections[0].account_email = "other@example.com";
+    vi.mocked(listConnections).mockResolvedValue(other);
     fireEvent(window, new Event("focus"));
-    await waitFor(() => expect(listConnections).toHaveBeenCalledTimes(2));
-    await screen.findByText("Using reader@example.com.");
+    await screen.findByText("Using other@example.com.");
     await act(async () => resolve(parsedLinks([LINK, OTHER])));
     expect(screen.queryByRole("region", { name: "Content link preview" })).toBeNull();
+    expect(screen.getByText("The form changed since the check: check again.")).toBeVisible();
     expect(screen.getByLabelText(/^Content links/)).toHaveValue(`${LINK}\n${OTHER}`);
     expect(screen.getByRole("button", { name: "Add source" })).toBeDisabled();
     expect(addKnowledgeSource).not.toHaveBeenCalled();
+  });
+
+  it("keeps a check across a window focus that finds the same account", async () => {
+    open();
+    await fill();
+    await check();
+    fireEvent(window, new Event("focus"));
+    await waitFor(() => expect(listConnections).toHaveBeenCalledTimes(2));
+    expect(screen.getByText(/Access checked for 2 items/)).toBeVisible();
+    expect(screen.getByRole("button", { name: "Add source" })).toBeEnabled();
+  });
+
+  it("drops a check when a window focus finds another account", async () => {
+    open();
+    await fill();
+    await check();
+    const other = connections();
+    other.connections[0].account_email = "other@example.com";
+    vi.mocked(listConnections).mockResolvedValue(other);
+    fireEvent(window, new Event("focus"));
+    await screen.findByText("Using other@example.com.");
+    expect(screen.getByText("The form changed since the check: check again.")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Add source" })).toBeDisabled();
   });
 
   it.each([
@@ -337,7 +363,7 @@ describe("connected account to document source", () => {
     const link = await screen.findByRole("link", { name: /Connect Google Drive/ });
     expect(link).toHaveAttribute("target", "_blank");
     expect(link).toHaveAttribute("rel", "noreferrer");
-    expect(link).toHaveAttribute("href", "/settings/connected-accounts?kind=gdrive&from=source");
+    expect(link).toHaveAttribute("href", "/settings/connected-accounts?kind=gdrive");
     fireEvent.input(screen.getByLabelText(/^Content links/), { target: { value: LINK } });
     expect(`${location.href}${JSON.stringify(localStorage)}${JSON.stringify(sessionStorage)}`).not.toContain(LINK);
     expect(addKnowledgeSource).not.toHaveBeenCalled();
