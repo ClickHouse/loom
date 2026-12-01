@@ -435,7 +435,7 @@ const UNANSWERED = [
   ],
   [
     "a lookup went unanswered and that entry lapsed",
-    { cached: { indexed: false, unresolved: true, by: "claude-code-prompt-pack" }, age: UNRESOLVED_TTL_MS + 1000 },
+    { cached: { indexed: false, unresolved: true, by: "claude-code-prompt-pack" }, age: CACHE_TTL_MS + 1000 },
   ],
 ];
 
@@ -477,12 +477,16 @@ test("auto: a lookup the server does not answer in time sends nothing, and is no
   }
 });
 
-test("auto: an unanswered lookup of a hook that runs mid-session is not asked again by the prompt until it lapses", async (t) => {
-  // A server that is away: the read's lookup a moment ago went unanswered, as the prompt's own would.
+test("auto: an unanswered lookup of a hook that runs mid-session is not asked again by the prompt for ten minutes", async (t) => {
+  // A server that is away, or one that refuses the lookup: a read's lookup went
+  // unanswered, as the prompt's own would, a moment ago or minutes ago.
   for (const by of ["claude-code-shunt", "claude-code-file-context", "claude-code-prompt-pack", undefined]) {
-    const { seen, ask } = await listening(t, { cached: { indexed: false, unresolved: true, by }, repos: [LISTED] });
-    assert.deepEqual(await ask({}), SILENT, String(by));
-    assert.deepEqual(seen, [], String(by));
+    for (const age of [0, UNRESOLVED_TTL_MS + 1000, CACHE_TTL_MS - 5000]) {
+      const cached = { indexed: false, unresolved: true, by };
+      const { seen, ask } = await listening(t, { cached, age, repos: [LISTED] });
+      assert.deepEqual(await ask({}), SILENT, `${by} ${age}`);
+      assert.deepEqual(seen, [], `${by} ${age}`);
+    }
   }
 });
 

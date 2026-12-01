@@ -23,7 +23,6 @@ import {
   loomTokenPath,
   normalizeUrl,
   pluginDefaults,
-  promptContextOn,
   promptPointersSetting,
   readConfigFile,
   resolveServerUrl,
@@ -83,8 +82,8 @@ const installStatePath = (tmp) => tmpStatePath("install", PLUGIN_ROOT, { tmp });
 /** The SessionStart hook saves, for the status and setup scripts, what the
  *  agent's shell does not carry: the install options' URL and mode, the
  *  setting of the prompt's code pointers (`prompt_pack` alone: a session
- *  that turns the prompt's context off leaves the answer as it is), whether
- *  the prompt's context is on, the `prompt_recall` option as written, and
+ *  that turns the prompt's context off leaves the answer as it is), the
+ *  `prompt_context` and `prompt_recall` options as written, and
  *  whether Claude Code ran the hook as its plugin's. A session with neither a
  *  URL nor the plugin removes a stale file. */
 export function saveInstall(env = process.env, { tmp } = {}) {
@@ -93,7 +92,7 @@ export function saveInstall(env = process.env, { tmp } = {}) {
     plugin: Boolean(env.CLAUDE_PLUGIN_ROOT),
     mode: String(env.CLAUDE_PLUGIN_OPTION_MODE || ""),
     pointers: promptPointersSetting(env),
-    context: promptContextOn(env),
+    context: String(env.CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT || ""),
     recall: String(env.CLAUDE_PLUGIN_OPTION_PROMPT_RECALL || ""),
   };
   if (state.url || state.plugin) writeJsonFile(installStatePath(tmp), state);
@@ -117,11 +116,11 @@ export function installPointers({ tmp } = {}) {
   return ["auto", "on", "off"].includes(saved) ? saved : undefined;
 }
 
-/** Whether the last session's prompts got anything added (`prompt_context`,
- *  LOOM_PROMPT_CONTEXT); undefined when no session saved it. */
+/** The saved `prompt_context` option, "" when no session saved one. The
+ *  option alone: a session's LOOM_PROMPT_CONTEXT is that session's, and the
+ *  status script's shell has its own. */
 export function installContext({ tmp } = {}) {
-  const saved = readJsonFile(installStatePath(tmp), {}).context;
-  return typeof saved === "boolean" ? saved : undefined;
+  return String(readJsonFile(installStatePath(tmp), {}).context || "");
 }
 
 /** The saved `prompt_recall` option, "" when no session saved one. */

@@ -293,9 +293,9 @@ in.
 - **The lookup carries no prompt text**, and the hook makes it only where no
   lookup has answered: none ran, or SessionStart's ran out of time. It then
   asks once (`code.repos`, with the remotes' owner and name), so the one
-  prompt of a headless run still gets its pointers; a lookup of its own that
-  went unanswered is not repeated until that entry lapses, and a failed one
-  sends nothing. Where the last lookup answered that the server holds no
+  prompt of a headless run still gets its pointers; any other lookup that
+  went unanswered, its own included, is not repeated by the prompt hook for
+  ten minutes, and a failed one sends nothing. Where the last lookup answered that the server holds no
   index of the checkout's own repository, the hook sends no request at all,
   at any age of that answer: a checkout that becomes indexed gets pointers
   from the first prompt after a hook that keeps the entry renews it.
@@ -322,9 +322,12 @@ in.
   It is the pointers text under `on`, and under `auto` where the last
   repository lookup found the checkout's own repository in an index (where
   its prompts get pointers); otherwise the search text. SessionStart saves the setting (the option, or `LOOM_PROMPT_PACK`),
-  for the setup and status scripts, whose shell gets no option. A block
+  for the setup and status scripts, whose shell gets no option. Under `on` and `off` a block
   with the other text reads as outdated: the setup line and `loom-status`
-  say so, and `loom-setup` replaces it. `prompt_context` off changes
+  say so, and `loom-setup` replaces it. Under `auto` a current block of
+  either text is left alone by both: the text follows each checkout's index,
+  and the file is one a clone of the repository and a clone of a fork of it
+  share. `prompt_context` off changes
   neither the saved answer nor the block: the block is a committed file,
   and a session that silences its prompts leaves it as the repository holds
   it.
@@ -457,7 +460,7 @@ in.
   lacks the block the `loom-setup` skill writes
   for what this session's prompts get (the pointers text under `on`, and
   under `auto` where the index is the checkout's own repository's, whatever
-  `prompt_context` says), or holds the other text, one `Loom:` line says so and names the command, at most once a day for
+  `prompt_context` says), or under `on` or `off` holds the other text, one `Loom:` line says so and names the command, at most once a day for
   each instruction file (a marker among the tmp state files, which the daily
   sweep removes). Under the same limit the line names a CLAUDE.md that holds
   only the block beside an AGENTS.md with text of its own: Claude Code reads

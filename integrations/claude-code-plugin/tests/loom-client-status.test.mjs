@@ -10,6 +10,7 @@ import { hostEnv } from "./host-env.mjs";
 import { execFileSync } from "node:child_process";
 import http from "node:http";
 import { TEST_QUERY, pointersStatus } from "../lib/pointers-status.mjs";
+import { cachePathFor } from "../lib/repo-scope.mjs";
 
 process.env.LOOM_HOOK_NO_MAIN = "1";
 const { clientStatus } = await import("../bin/loom-client-status.mjs");
@@ -345,8 +346,11 @@ async function pointersFixture(t, { remotes = { origin: "git@github.com:x/y.git"
 }
 
 test("pointers: the checkout's own repository in a ready index passes, with one test search and its risk", async (t) => {
-  const { check, requests, ops } = await pointersFixture(t);
+  const { check, requests, ops, root, tmp, serverUrl } = await pointersFixture(t);
   const { grade, detail, section } = await check();
+  // The check's lookup leaves the entry the hooks share alone: its shell may
+  // lack the `code_repo` option, and its answer would then not be theirs.
+  assert.equal(fs.existsSync(cachePathFor(root, tmp, { serverUrl, token: "t" })), false);
   assert.equal(grade, "PASS");
   assert.match(
     detail,
@@ -555,7 +559,7 @@ test("pointers: a lookup or a search the server does not answer warns, and no to
   const unchecked = await none.check({ token: "" });
   assert.deepEqual(
     [unchecked.grade, unchecked.detail],
-    ["WARN", "not checked: no Loom token that passes the check above"],
+    ["WARN", "not checked: the server, token and auth checks above must pass first"],
   );
   assert.deepEqual(none.ops(), []);
 });
@@ -584,6 +588,19 @@ test("the status result holds the pointers check after the instruction line, and
   // Without it the result is the one before: no check and no section.
   const bare = await clientStatus({ serverUrl, token: token(), scope, now, fetchImpl: responses().fetchImpl });
   assert.equal("pointers" in bare, false);
+  // Nor does a token the server rejects: the cause is the auth line's to name.
+  const rejected = await clientStatus({
+    serverUrl,
+    token: token(),
+    scope,
+    now,
+    fetchImpl: responses(401).fetchImpl,
+    pointers: { ...pointers, setting: "auto" },
+  });
+  assert.equal(
+    rejected.checks.find((c) => c.name === "pointers").detail,
+    "not checked: the server, token and auth checks above must pass first",
+  );
   // A token that fails its own check asks the code index nothing.
   const expired = await clientStatus({
     serverUrl,
@@ -595,7 +612,7 @@ test("the status result holds the pointers check after the instruction line, and
   });
   assert.equal(
     expired.checks.find((c) => c.name === "pointers").detail,
-    "not checked: no Loom token that passes the check above",
+    "not checked: the server, token and auth checks above must pass first",
   );
 });
 

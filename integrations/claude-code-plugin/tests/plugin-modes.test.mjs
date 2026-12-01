@@ -113,7 +113,7 @@ test("the pointers setting is prompt_pack, auto unless set; prompt_context stops
     assert.equal(promptPointersSetting(env), "auto", JSON.stringify(env));
     assert.equal(promptPointersMode(env), "auto", JSON.stringify(env));
   }
-  // An install that set the option when it was a switch keeps what it set: Claude
+  // `true` and `false`, as a switch is set, read as `on` and `off`: Claude
   // Code exports `true` and `false`, and every on-word reads as on.
   for (const v of ["on", "ON", "true", "True", "1", "yes"]) {
     assert.equal(promptPointersSetting(option(v)), "on", v);

@@ -263,11 +263,15 @@ export function noBlockReason(dir, mode, asked = {}) {
  *  (`blockState`), "alone" for a CLAUDE.md that holds only the block beside
  *  the repository's AGENTS.md (`blockOnlyClaude`), or "unread" for a current
  *  block in an AGENTS.md that Claude Code reads on this machine only through
- *  a CLAUDE.md that imports it (`missingImport`). */
-export function instructionStatus(root, client, pointers = false) {
+ *  a CLAUDE.md that imports it (`missingImport`). With `either`, the block
+ *  of the other text is current too: under `auto` the text follows each
+ *  checkout's index, and the file is one the repository's checkouts share (a
+ *  clone of it and a clone of a fork of it). */
+export function instructionStatus(root, client, pointers = false, either = false) {
   const file = instructionFile(root, client);
   if (blockOnlyClaude(root, client)) return { file, state: "alone", client };
   const state = blockState(read(file), pointers);
+  if (either && state === "outdated") return instructionStatus(root, client, !pointers);
   return { file, state: state === "current" && missingImport(root, client) ? "unread" : state, client };
 }
 
@@ -335,9 +339,9 @@ export function missingBlockMessage(file, state, client) {
  *  daily sweep removes), so a client that reads another file of the checkout
  *  still hears about its own; "" when the block is current. The hook writes
  *  nothing to the repository: the person runs the skill. */
-export function setupNotice(root, { client, tmp, pointers = false } = {}) {
+export function setupNotice(root, { client, tmp, pointers = false, either = false } = {}) {
   if (!root) return "";
-  const { file, state } = instructionStatus(root, client, pointers);
+  const { file, state } = instructionStatus(root, client, pointers, either);
   if (state === "current") return "";
   const marker = tmpStatePath("setup-notice", file, { tmp });
   if (readJsonFile(marker, null)) return "";

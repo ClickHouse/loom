@@ -906,12 +906,9 @@ test("a checkout without the instruction block hears so once, and the hook write
     /^Loom: [^\n]*AGENTS\.md holds a Loom instruction block from an older plugin, for the other state of the prompt's code pointers or with edits; `\$loom-setup` updates it\. Tell the user once\.\n/,
   );
   // The block follows the prompt's code pointers: one written without them is named
-  // as one to update in a session whose prompts get them, which in this indexed
-  // checkout is one with the setting on or at its default, and the reverse.
+  // as one to update in a session whose setting turns them on, and the reverse.
   for (const [written, session] of [
     [false, { LOOM_PROMPT_PACK: "on" }],
-    [false, {}],
-    [false, { LOOM_PROMPT_PACK: "auto" }],
     [true, { LOOM_PROMPT_PACK: "off" }],
   ]) {
     const other = checkout(t, "x/y", false);
@@ -923,6 +920,26 @@ test("a checkout without the instruction block hears so once, and the hook write
     const quiet = await startSession(loom.url, same.dir, same.home, { client: "codex", env: session });
     assert.doesNotMatch(quiet, /instruction block/);
   }
+  // At the default the text follows each checkout's index, and the file is one the
+  // repository's checkouts share: a current block of either text is not called outdated.
+  for (const written of [true, false]) {
+    for (const session of [{}, { LOOM_PROMPT_PACK: "auto" }]) {
+      const shared = checkout(t, "x/y", false);
+      fs.writeFileSync(path.join(shared.dir, "AGENTS.md"), `${instructionBlock(written)}\n`);
+      const quiet = await startSession(loom.url, shared.dir, shared.home, { client: "codex", env: session });
+      assert.doesNotMatch(quiet, /instruction block/, `${written} ${JSON.stringify(session)}`);
+    }
+  }
+  // An edited block is still one to update, and a missing one to write.
+  const edited = checkout(t, "x/y", false);
+  fs.writeFileSync(
+    path.join(edited.dir, "AGENTS.md"),
+    `${instructionBlock(true).replace("## Loom", "## Loom (mine)")}\n`,
+  );
+  assert.match(
+    await startSession(loom.url, edited.dir, edited.home, { client: "codex" }),
+    /AGENTS\.md holds a Loom instruction block from [^\n]*`\$loom-setup` updates it\./,
+  );
 });
 
 test("a session that turns the prompt's context off is not told the pointers block is for the other setting", async (t) => {
@@ -1118,7 +1135,7 @@ test("a session hears the real reason its checkout's index is not read, the same
   );
 });
 
-test("under auto the setup line holds the block to the search text where the index is another repository's", async (t) => {
+test("in a checkout whose index is another repository's, auto calls neither block text outdated and on asks for the pointers one", async (t) => {
   // The checkout's origin is a fork; the server lists the repository it was forked from.
   const loom = await fakeLoom({
     repos: { repos: [{ ...REPOS.repos[0], matched_via: "fork_of", checkout_slug: "me/y" }] },
@@ -1129,11 +1146,9 @@ test("under auto the setup line holds the block to the search text where the ind
     fs.writeFileSync(path.join(dir, "AGENTS.md"), `${instructionBlock(pointersBlock)}\n`);
     return startSession(loom.url, dir, home, { client: "codex", env });
   };
-  // Its prompts get no pointers under auto: the pointers block is the outdated one.
-  assert.match(
-    await start(true, {}),
-    /AGENTS\.md holds a Loom instruction block from [^\n]*`\$loom-setup` updates it\./,
-  );
+  // Its prompts get no pointers under auto. The repository it was forked from may have
+  // committed the pointers text for its own checkouts: neither text is called outdated.
+  assert.doesNotMatch(await start(true, {}), /instruction block/);
   assert.doesNotMatch(await start(false, {}), /instruction block/);
   // `on` searches that index, so there the search block is the outdated one.
   assert.doesNotMatch(await start(true, { LOOM_PROMPT_PACK: "on" }), /instruction block/);

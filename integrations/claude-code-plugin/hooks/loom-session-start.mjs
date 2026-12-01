@@ -165,12 +165,14 @@ async function main() {
   // remote or in no index, a lookup the server did not answer. The block it
   // is held to is the one for what this session's prompts get here: the
   // pointers under `on`, and under `auto` where the index is the checkout's
-  // own repository's.
+  // own repository's. Under `auto` the other text is current too: the file is
+  // shared by checkouts whose index differs.
   const setup =
     ["claude-code", "codex"].includes(client) && envSwitch("LOOM_SETUP_LINE", true) && codeIndex?.indexed
       ? setupNotice(gitToplevel(checkoutDir(payload)), {
           client,
           pointers: blockPointers(promptPointersSetting(), codeIndex.own),
+          either: promptPointersSetting() === "auto",
         })
       : "";
   process.stdout.write(

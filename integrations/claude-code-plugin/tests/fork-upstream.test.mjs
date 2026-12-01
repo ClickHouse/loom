@@ -430,6 +430,10 @@ test("a remote's host and path are one string for every form of its URL", () => 
   assert.equal(remoteAt("ssh://git@altssh.gitlab.com:443/group/app.git"), "gitlab.com/group/app");
   assert.equal(remoteAt("https://www.bitbucket.org/team/app"), "bitbucket.org/team/app");
   assert.equal(remoteAt("ssh://git@altssh.bitbucket.org:443/team/app.git"), "bitbucket.org/team/app");
+  // The scp form with no user.
+  assert.equal(remoteAt("github.com:Acme/App.git"), "github.com/acme/app");
+  // A Windows path is no remote with a host.
+  for (const local of ["C:/repo/app", "C:\\repo\\app"]) assert.equal(remoteAt(local), "", local);
   // An alias of the SSH configuration is the host the URL spells: not the repository's.
   assert.equal(remoteAt("git@work:acme/app.git"), "work/acme/app");
   // A local path, a file URL and a bare name are at no host.

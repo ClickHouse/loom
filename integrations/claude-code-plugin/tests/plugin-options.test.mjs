@@ -306,7 +306,7 @@ test("the hook saves the setting of the prompt's code pointers, for the setup sc
     assert.equal(installPointers(state), "auto", "auto by default");
     saveInstall({ CLAUDE_PLUGIN_ROOT: "/plugin", CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "auto" }, state);
     assert.equal(installPointers(state), "auto");
-    // An install that set the option before it had three values keeps what it set.
+    // `true` and `false` read as `on` and `off`.
     saveInstall({ CLAUDE_PLUGIN_ROOT: "/plugin", CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "false" }, state);
     assert.equal(installPointers(state), "off");
     saveInstall({ CLAUDE_PLUGIN_ROOT: "/plugin", CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "true" }, state);
@@ -331,25 +331,21 @@ test("the hook saves the setting of the prompt's code pointers, for the setup sc
   }
 });
 
-test("the hook saves whether a prompt gets anything added, for the status script's pointers check", () => {
+test("the hook saves the prompt_context option as written, for the status script's pointers check", () => {
   const state = { tmp: tmp() };
   try {
-    assert.equal(installContext(state), undefined, "no session saved an install");
+    assert.equal(installContext(state), "", "no session saved an install");
     saveInstall({ CLAUDE_PLUGIN_ROOT: "/plugin" }, state);
-    assert.equal(installContext(state), true, "on by default");
-    for (const silenced of [{ CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT: "false" }, { LOOM_PROMPT_CONTEXT: "off" }]) {
-      saveInstall({ CLAUDE_PLUGIN_ROOT: "/plugin", ...silenced }, state);
-      assert.equal(installContext(state), false);
-    }
-    // the variable outranks the option, as for the hooks
-    saveInstall(
-      { CLAUDE_PLUGIN_ROOT: "/plugin", CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT: "false", LOOM_PROMPT_CONTEXT: "on" },
-      state,
-    );
-    assert.equal(installContext(state), true);
+    assert.equal(installContext(state), "");
+    saveInstall({ CLAUDE_PLUGIN_ROOT: "/plugin", CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT: "false" }, state);
+    assert.equal(installContext(state), "false");
+    // The option, not the variable: one session's LOOM_PROMPT_CONTEXT is not another's,
+    // and the status script's shell has its own.
+    saveInstall({ CLAUDE_PLUGIN_ROOT: "/plugin", LOOM_PROMPT_CONTEXT: "off" }, state);
+    assert.equal(installContext(state), "");
     // a hand-wired hook saves nothing: the script reads the environment itself
     saveInstall({ LOOM_PROMPT_CONTEXT: "off" }, state);
-    assert.equal(installContext(state), undefined);
+    assert.equal(installContext(state), "");
   } finally {
     fs.rmSync(state.tmp, { recursive: true, force: true });
   }

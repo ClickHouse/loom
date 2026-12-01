@@ -191,9 +191,11 @@ export async function clientStatus({
     else add("instructions", "WARN", missingBlockMessage(file, state, client));
   }
   // Why a prompt here gets code pointers or does not, with the facts by name
-  // in the result's `pointers`. A token that failed its check asks nothing:
-  // its lookup would read as one the server did not answer.
-  const usable = checks.find((c) => c.name === "token")?.grade === "PASS" ? token : "";
+  // in the result's `pointers`. It asks the server only after the server,
+  // the token and its acceptance passed: a rejected token's lookup would read
+  // as one the server did not answer.
+  const passed = (name) => checks.find((c) => c.name === name)?.grade === "PASS";
+  const usable = ["server", "token", "auth"].every(passed) ? token : "";
   const arriving = pointers ? await pointersStatus({ ...pointers, token: usable }) : null;
   if (arriving) add("pointers", arriving.grade, arriving.detail);
   if (unknownRecall) {
@@ -240,12 +242,16 @@ if (process.env.LOOM_HOOK_NO_MAIN !== "1") {
             root,
             fixed ? "codex" : "claude-code",
             blockPointers(setting, ownIndexed(lastLookup(root, undefined, asked))),
+            setting === "auto",
           )
         : undefined,
     pointers: {
       setting,
       // The option reaches hooks alone: what the last SessionStart saved stands in.
-      contextOn: installContext() ?? promptContextOn(),
+      contextOn: promptContextOn({
+        LOOM_PROMPT_CONTEXT: process.env.LOOM_PROMPT_CONTEXT,
+        CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT: process.env.CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT || installContext(),
+      }),
       codePlane: planeEnabled("code", { LOOM_MODE: mode }),
       root,
       serverUrl: asked.serverUrl,

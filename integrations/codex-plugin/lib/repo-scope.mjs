@@ -84,7 +84,8 @@ const HOST_ALIASES = {
  *  path and for anything that names no host. */
 export function remoteAt(remoteUrl) {
   const url = String(remoteUrl || "").trim();
-  const scp = url.includes("://") ? null : url.match(/^[^@/\s]+@([^:/\s]+):([^\s]+)$/);
+  // `[user@]host:path`; a host of one letter is a Windows drive.
+  const scp = url.includes("://") ? null : url.match(/^(?:[^@/\s]+@)?([^:/@\s]{2,}):([^\s]+)$/);
   let host = scp ? scp[1] : "";
   let at = scp ? scp[2] : "";
   if (!scp) {
@@ -570,7 +571,10 @@ async function awaitedEntry(key, { since, deadline, tmp, asked }) {
  * It takes no entry cached before the call, except a hit of the last few
  * seconds (RECENT_HIT_MS). While another process is asking about the same
  * checkout it waits for that answer instead of asking again, no longer than
- * its own bound, and asks when none came.
+ * its own bound, and asks when none came. `cache: false` asks the server and
+ * neither reads nor writes the shared cache: for a caller whose candidates
+ * may differ from the hooks' (the status script, whose shell lacks the
+ * `code_repo` option).
  */
 export async function lookupIndexedRepo(root, opts = {}) {
   const { env = process.env, tmp = os.tmpdir() } = opts;
@@ -579,7 +583,7 @@ export async function lookupIndexedRepo(root, opts = {}) {
   const bearer = opts.token === undefined ? resolveToken() : opts.token;
   const asked = { serverUrl: opts.serverUrl, token: bearer };
   // Without a candidate or a token nothing is asked, so there is nothing to share.
-  if (!key || !remotes.length || !bearer) return askIndexedRepo(root, remotes, bearer, opts);
+  if (!key || !remotes.length || !bearer || opts.cache === false) return askIndexedRepo(root, remotes, bearer, opts);
   const since = Date.now();
   const recent = readCache(key, since, tmp, asked);
   if (recent?.indexed && since - recent.ts < RECENT_HIT_MS) {
@@ -613,6 +617,7 @@ async function askIndexedRepo(
     serverUrl = undefined,
     post = postBounded,
     timeoutMs = undefined,
+    cache = true,
   } = {},
 ) {
   const slugs = remotes.map((r) => r.slug);
@@ -655,7 +660,7 @@ async function askIndexedRepo(
     }
   }
   const key = scopeKey(root, env);
-  if (key) writeCache(key, entry, tmp, { serverUrl, token: bearer });
+  if (key && cache) writeCache(key, entry, tmp, { serverUrl, token: bearer });
   return { entry, status: entry.status || null, remotes };
 }
 

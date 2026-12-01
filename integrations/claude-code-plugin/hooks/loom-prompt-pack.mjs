@@ -71,7 +71,7 @@ import {
   runHookMain,
   scheduleExit,
 } from "../lib/loom-client.mjs";
-import { lastLookup, lookupIndexedRepo, ownIndexed, resolveIndexedRepo } from "../lib/repo-scope.mjs";
+import { CACHE_TTL_MS, lastLookup, lookupIndexedRepo, ownIndexed, resolveIndexedRepo } from "../lib/repo-scope.mjs";
 import {
   checkPointer,
   codeLookup,
@@ -115,18 +115,17 @@ const START_LOOKUPS = new Set(["claude-code-session-start", "claude-code-mcp-hea
  *  the entry renew it. Where no lookup has answered (none ran, or the
  *  session's own at its start ran out of time) the hook asks once itself, so
  *  the one prompt of a headless run is not left without pointers. Any other
- *  unanswered lookup, its own included, is not repeated until that entry
- *  lapses: a server that is away costs a prompt no second bound. A lookup
- *  that fails leaves the prompt unsent. */
+ *  unanswered lookup, its own included, is not repeated for ten minutes: a
+ *  server that is away, or one that refuses the lookup, costs the prompts of
+ *  that time no second bound. A lookup that fails leaves the prompt unsent. */
 async function indexedRepo(root) {
   const lookup = { consumer: CONSUMER, timeoutMs: TIMEOUT_MS };
   if (POINTERS === "on") return resolveIndexedRepo(root, lookup);
   const last = lastLookup(root);
   if (last && !last.unresolved && !ownIndexed(last)) return { indexed: false };
-  const entry =
-    last?.unresolved && START_LOOKUPS.has(last.by)
-      ? (await lookupIndexedRepo(root, lookup)).entry
-      : await resolveIndexedRepo(root, lookup);
+  const unanswered = last?.unresolved === true;
+  if (unanswered && !START_LOOKUPS.has(last.by) && Date.now() - last.ts < CACHE_TTL_MS) return { indexed: false };
+  const entry = unanswered ? (await lookupIndexedRepo(root, lookup)).entry : await resolveIndexedRepo(root, lookup);
   return ownIndexed(entry) ? entry : { indexed: false };
 }
 

@@ -82,9 +82,11 @@ export async function pointersStatus({ setting, contextOn = true, codePlane = tr
   if (!contextOn) return done("PASS", "off: `prompt_context` is off, which stops everything added to a prompt");
   if (setting === "off") return done("PASS", "off: `prompt_pack` is off");
   if (!root) return done("PASS", "no pointers here: this folder is not inside a git checkout");
-  if (!token) return done("WARN", "not checked: no Loom token that passes the check above");
+  if (!token) return done("WARN", "not checked: the server, token and auth checks above must pass first");
 
-  const asked = { token, serverUrl, consumer: CONSUMER, timeoutMs: LOOKUP_TIMEOUT_MS, tmp };
+  // The shell may lack the `code_repo` option the hooks have, so this lookup
+  // leaves the entry the hooks share as they wrote it.
+  const asked = { token, serverUrl, consumer: CONSUMER, timeoutMs: LOOKUP_TIMEOUT_MS, tmp, cache: false };
   const { entry, remotes } = await lookupIndexedRepo(root, asked);
   const origin = remotes.find((r) => r.via === "origin");
   const repository = origin?.name || "";

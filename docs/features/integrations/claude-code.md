@@ -323,12 +323,12 @@ writes the pointers text. Under `auto`, the default, it writes the pointers text
 the hooks' last repository lookup found the checkout's own repository in an index of the
 Loom they talk to, which is where its prompts get pointers, and the search text
 anywhere else; it calls no server itself. Under `off` it writes the
-search text. A block with the other text counts as outdated: the SessionStart line and
-`/loom:loom-status` say so, and `/loom:loom-setup` replaces it in place. The SessionStart
-line compares the block with what that session's prompts get, so it appears only in an
-indexed checkout whose block is the other text: under `auto`, the pointers text in a
-checkout whose index is another repository's (a fork's parent's, say) is the other text. The block is a file of the repository,
-so teammates share one text: commit the one for the setting most of them use.
+search text. Under `on` and `off` a block with the other text counts as outdated: the
+SessionStart line and `/loom:loom-status` say so, and `/loom:loom-setup` replaces it in
+place. Under `auto` a current block of either text is left alone by both: the text
+follows each checkout's index, and the block is a file of the repository that a clone
+of it and a clone of a fork of it share. Commit the one for the checkouts most of the
+team works in.
 
 [`prompt_context`](#what-a-prompt-gets) does not change the block. A session that turns
 its prompt context off reads the block the repository holds, hears at SessionStart what
@@ -970,8 +970,8 @@ and set the variable.
     hook asks once itself, so the one prompt of a headless run still gets its pointers.
     The lookup is one `code.repos` naming the checkout's remotes (owner and name) and,
     for a repository it lists, one `code.index_status` naming its namespace; neither
-    carries prompt text. A lookup that fails sends nothing, and is not repeated for the
-    next prompt until its entry lapses.
+    carries prompt text. A lookup that fails sends nothing, and the prompt hook asks
+    again no sooner than ten minutes later.
   - **A repository that becomes indexed** gets pointers from the first prompt after one
     of those hooks renews the entry, at the latest in the next session.
 - **The lookup's answer is kept per server and per token.** Which repositories a Loom
