@@ -28,7 +28,8 @@ authority without erasing a copy or moving it to another account.
 The operator mounts a worker routes file and sets
 `LOOM_KNOWLEDGE_SOURCE_WORKER_ROUTES_FILE` to its path. An empty setting leaves the
 worker directory disabled. Live reads and worker metadata also require Postgres
-knowledge authority so the store that serves the metadata erases it. Version 1 of the JSON file contains a `workers` list.
+knowledge authority so the store that serves the metadata erases it. Version 1 of
+the JSON file contains a `workers` list.
 Each entry names a `worker_id`, HTTPS `origin`, grant `issuer`, and a `profiles`
 map from exact organization names to profile entries. Each entry lists a `digest`,
 approved `modes`, and optional `team_access`. A collection approval cannot add
@@ -44,8 +45,8 @@ not put upstream credentials or upstream endpoint configuration in this file.
 A worker source uses the existing source registry. Its versioned configuration
 contains opaque identifiers and generations. The items hold exact selected
 resource identities. No new ClickHouse table or upstream credential is needed.
-A worker source has mirrored access and an empty legacy kind, so a reader that
-only understands legacy source configurations cannot serve it. The release must
+A worker source has kind `mcp`, which is not one of the native kinds, and mirrored
+access; a build that serves only shared namespace-access sources skips it. The release must
 qualify mixed builds before enabling worker registration or copy writes.
 
 ## Binding a live read
@@ -80,15 +81,17 @@ admission limit from refresh work, a bounded delivery budget after the read,
 and no durable payload queue. Loom checks the size of the document before
 publication. Document text is limited to 4,000,000 UTF-8 bytes, and the encoded
 document with its escaped MCP text copy to 16 MiB. A document beyond either limit
-returns `unsupported` with no document. The
+returns `unsupported` with no document. Delivery rechecks authority for each 512 KiB
+chunk within the publication deadline; a client too slow to receive a large body
+before it passes gets a truncated response after the status line, not `timeout`. The
 transports also reject echoed argument names and MCP request IDs that exceed their
 size limits or cannot be encoded as UTF-8. Loom returns ignored argument names to
 the caller without logging or caching them. Denial, reconnect, saturation,
 unavailable and timeout remain distinct outcomes. Team
 viewers without current source enrollment see the same denial for selected and
 unselected IDs. An authorized stored copy can be offered after timeout or worker
-outage with its own age and provenance. Denial never falls back to a stored result.
-The initial live read returns the explicit error without a stored substitute.
+outage with its own age and provenance. Denial never falls back to a stored result, and the live read returns the explicit
+error without a stored substitute.
 
 Each worker resolves approved profiles to its own endpoint and read mappings.
 Resource reads and validated tool reads share the same bounds. Caller input and

@@ -17,6 +17,7 @@ from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import Any
 
+from server.core.operation_privacy import retains_no_payload
 from server.observability.event_args import redact_args
 from server.observability.events import AgentEvent, get_emitter
 
@@ -156,7 +157,6 @@ def _event_payload(
     result: Any,
     error: BaseException | str | None,
 ) -> tuple[dict[str, Any] | None, Any, BaseException | str | None]:
-    from server.core.operation_privacy import retains_no_payload
 
     if retains_no_payload(operation):
         return None, None, None

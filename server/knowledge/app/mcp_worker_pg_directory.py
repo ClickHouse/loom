@@ -74,8 +74,7 @@ async def fence_live_delivery(scope: WorkerReadScope, deliver: Deliver, deadline
     ):
         raise WorkerReadRefused("denied")
     key = approvals.ApprovalKey(scope.org, scope.namespace, scope.worker_id, scope.profile_digest)
-    end = min(deadline, asyncio.get_running_loop().time() + 1)
-    async with asyncio.timeout_at(end), approvals.scope_transaction(key) as conn:
+    async with asyncio.timeout_at(deadline), approvals.scope_transaction(key) as conn:
         approval = await approvals.current_on(conn, key, lock=True)
         team = owner.owner != scope.requester
         if (
@@ -115,7 +114,7 @@ async def fence_live_delivery(scope: WorkerReadScope, deliver: Deliver, deadline
             )
         ):
             raise WorkerReadRefused("denied")
-        if asyncio.get_running_loop().time() >= end:
+        if asyncio.get_running_loop().time() >= deadline:
             raise WorkerReadRefused("denied")
         await deliver()
 

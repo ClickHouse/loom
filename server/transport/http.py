@@ -40,7 +40,7 @@ from server.core.errors import (
     unverified_class,
 )
 from server.core.naming import present
-from server.core.operation_privacy import KNOWLEDGE_SOURCE_LIVE
+from server.core.operation_privacy import KNOWLEDGE_SOURCE_LIVE, retains_no_payload
 from server.observability.consumer import (
     bind_current_consumer,
     explicit_consumer,
@@ -578,7 +578,6 @@ async def _start_telemetry(op: Operation, response: Response, call: _HttpCall) -
     # here, once, from a 60s cache — never inside the provider call, which
     # would put a ClickHouse round trip on every generation.
     try:
-        from server.core.operation_privacy import retains_no_payload
         from server.observability import capture_consent as _consent
 
         _capture_level = (

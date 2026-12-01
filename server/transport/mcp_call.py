@@ -31,7 +31,7 @@ from server.core.errors import (
 )
 from server.core.errors import ValidationError as LoomValidationError
 from server.core.naming import named, present
-from server.core.operation_privacy import KNOWLEDGE_SOURCE_LIVE
+from server.core.operation_privacy import KNOWLEDGE_SOURCE_LIVE, retains_no_payload
 from server.identity.app.caller_home import home_namespace
 from server.observability import genai
 from server.observability.consumer import ASSISTANT_CONSUMER
@@ -246,7 +246,6 @@ def _forbidden_result(
 
 
 async def _capture_level(operation: str, identity: dict[str, Any]) -> str:
-    from server.core.operation_privacy import retains_no_payload
     from server.observability import capture_consent
 
     if retains_no_payload(operation):
