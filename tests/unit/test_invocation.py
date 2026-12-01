@@ -447,11 +447,10 @@ def test_invocation_private_export_boundary_still_drops_call_metadata(monkeypatc
         )
     )
     monkeypatch.setattr(trace, "get_tracer", provider.get_tracer)
-    with tool_call({"_meta": {"loom": {"origin": "tool"}}}) as span:
-        with private_work():
+    with private_work():
+        with tool_call({"_meta": {"loom": {"origin": "tool"}}}):
             with trace.get_tracer("test").start_as_current_span("private.child"):
                 pass
-            span.end()
     assert exporter.get_finished_spans() == ()
     provider.shutdown()
 
@@ -1193,3 +1192,16 @@ def test_x_trace_id_names_the_call_trace_also_for_a_refusal(monkeypatch, client,
         assert answer.headers["X-Trace-Id"] == f"{call.context.trace_id:032x}"
         assert answer.headers["X-Trace-Id"] != f"{request.context.trace_id:032x}"
     provider.shutdown()
+
+
+def test_a_supplied_parent_and_the_request_span_are_both_links(spans):
+    supplied = "00-11111111111111111111111111111111-2222222222222222-01"
+    with trace.get_tracer("test").start_as_current_span("request") as request:
+        with tool_call({"_meta": {"traceparent": supplied}}):
+            pass
+    call = next(s for s in spans.get_finished_spans() if s.attributes.get("loom.call.root"))
+    assert call.parent is None
+    assert {link.context.span_id for link in call.links} == {
+        int("2" * 16, 16),
+        request.get_span_context().span_id,
+    }

@@ -452,13 +452,14 @@ take precedence over headers. The Claude Code and Codex plugins declare
 `tool` for the agent's MCP calls and `hook` for their hooks.
 
 Each call starts its own trace, because erasure deletes whole traces and one
-MCP batch can hold calls for several namespaces. A supplied `traceparent`
-becomes a span link and the `loom_parent_trace_id` Langfuse metadata, not a
-parent. The request span a call runs under carries the same tenant
-identity, so erasure finds it, and is left out of Langfuse. An MCP batch's
-request span carries only the token's org and subject, since its calls can
-name different namespaces. `X-Trace-Id` names the call's trace, not the
-request span's.
+MCP batch can hold calls for several namespaces. The call span is no span's
+child: it links to the request span it runs under and to a supplied
+`traceparent`, which Langfuse also gets as `loom_parent_trace_id` metadata.
+Over HTTP the request span itself stays a child of the caller's `traceparent`.
+The request span a call runs under carries the same tenant identity, so
+erasure finds it, and is left out of Langfuse. An MCP batch's request span
+carries only the token's org and subject, since its calls can name different
+namespaces. `X-Trace-Id` names the call's trace, not the request span's.
 
 Count calls with `loom.call.root=true`, one span per received attempt
 (`SpanId`), not `ParentSpanId = ''`: the request span is a root too. Batch

@@ -308,7 +308,7 @@ What a client gets with and without a plugin is in
   run stores no call count: its calls are the `agent_events` rows with its
   `run_id`. See [Runs](../features/runs.md).
 - **Call metadata.** A `tools/call` may carry optional caller metadata (origin,
-  caller type, conversation, prompt, tool call, benchmark ids) in
+  caller type, hook, conversation, prompt, tool call, benchmark ids) in
   `params._meta.loom`; it labels the call's trace and changes no identity or
   access. See [Loom call observations](../operations/monitoring.md#loom-call-observations).
 

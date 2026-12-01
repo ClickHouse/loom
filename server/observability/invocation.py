@@ -257,13 +257,13 @@ def _start(
             span_attributes["langfuse.trace.metadata.loom_parent_trace_id"] = (
                 f"{upstream.trace_id:032x}"
             )
-        else:
-            upstream = outer.get_span_context()
+        # Link the caller's span and the request span this call runs under.
+        linked = {c.span_id: c for c in (upstream, outer.get_span_context()) if c.is_valid}
         enclosing = outer if outer.is_recording() else None
         manager = trace.get_tracer("loom.handlers").start_as_current_span(
             name,
             context=context.Context(),
-            links=[trace.Link(upstream)] if upstream.is_valid else [],
+            links=[trace.Link(c) for c in linked.values()],
             record_exception=False,
             set_status_on_exception=False,
             attributes=span_attributes,
