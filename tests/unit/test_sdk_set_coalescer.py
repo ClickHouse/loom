@@ -546,8 +546,7 @@ async def test_close_flushes_before_the_pool_closes(
             if not task.done():
                 task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
-        if not t.closed:
-            await asyncio.wait_for(agent.close(), 1)
+        await asyncio.wait_for(agent.close(), 1)
 
 
 async def test_a_batch_is_capped_at_the_verdict_cap(agent: Agent, monkeypatch: Any) -> None:
