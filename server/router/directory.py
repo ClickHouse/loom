@@ -1312,6 +1312,23 @@ async def configuration_placements(
     return await _attach_change(cell_name, expected, read)
 
 
+def _later_configuration_refusal(
+    found: Attaching,
+    expected: Control,
+    current: dict[str, Any],
+    pending: dict[str, Any] | None,
+) -> str:
+    """A later cell's pair keeps registration's bound, so a prepare rerun's body can
+    carry it, and, until the cell serves, one configured-org set; checked before the
+    placements read, as `loom cell update` checks it first."""
+    if json_exceeds((current, pending), MAX_PAIR_BYTES):
+        return f"a later cell's configuration pair exceeds {MAX_PAIR_BYTES // 1024} KiB"
+    if found.row.state == "serving":
+        return ""
+    held = (expected.values["current_fp"], expected.values["next_fp"])
+    return fingerprints.org_change_refusal([*held, current, pending])
+
+
 async def update_configuration(
     cell_name: str,
     target: dict[str, Any],
@@ -1381,16 +1398,10 @@ async def update_configuration(
             ]
             if reason := fingerprints.reservation_refusal(accepted, reserved):
                 raise OperatorRefused(f"cell {other['cell']!r}: {reason}")
-        # Registration's pair bound, so a prepare rerun's body can carry this pair.
-        if not found.row.is_first and json_exceeds((current, pending), MAX_PAIR_BYTES):
-            raise OperatorRefused(
-                f"a later cell's configuration pair exceeds {MAX_PAIR_BYTES // 1024} KiB"
-            )
-        # Before the placements read: `loom cell update` gives this refusal first too.
-        if not found.row.is_first and found.row.state != "serving":
-            held = (expected.values["current_fp"], expected.values["next_fp"])
-            if reason := fingerprints.org_change_refusal([*held, current, pending]):
-                raise OperatorRefused(reason)
+        if not found.row.is_first and (
+            reason := _later_configuration_refusal(found, expected, current, pending)
+        ):
+            raise OperatorRefused(reason)
         await conn.execute("SELECT pg_logical_emit_message(true, 'loom.control', '')")
         placed = await conn.fetch(
             "SELECT org, cell FROM loom_router.placements WHERE org=ANY($1::text[]) ORDER BY org",

@@ -519,6 +519,32 @@ def _add_registration_pair(
         raise Refused(reason)
 
 
+def _refuse_changed_later_row(
+    snapshot: dict[str, Any], body: dict[str, Any], deployment_id: str, probe_url: str
+) -> None:
+    """Refuse unless the registered later row still carries what this run registered."""
+    expected = {
+        "upstream_url": body["upstream_url"],
+        "deployment_id": deployment_id,
+        "host": body["host"],
+        "probe_url": routing.cell_address(probe_url),
+        "bucket": body["bucket"],
+        "bucket_prefix": body["bucket_prefix"],
+        "is_first": False,
+        "current_fp": body["current_fp"],
+        "next_fp": body["next_fp"],
+    }
+    changed = [
+        name
+        for name, value in expected.items()
+        if json.dumps(snapshot.get(name), sort_keys=True) != json.dumps(value, sort_keys=True)
+    ]
+    if changed:
+        raise Refused(
+            f"the registered later cell's {', '.join(changed)} changed; stop and rerun prepare"
+        )
+
+
 async def _prepare_locked(
     ch: Any,
     args: argparse.Namespace,
@@ -588,26 +614,7 @@ async def _prepare_locked(
 
     snapshot = await cell_control.request(router, args.cell, transport, "", method="GET")
     if later:
-        expected = {
-            "upstream_url": body["upstream_url"],
-            "deployment_id": rows.deployment_id,
-            "host": body["host"],
-            "probe_url": routing.cell_address(args.probe_url),
-            "bucket": body["bucket"],
-            "bucket_prefix": body["bucket_prefix"],
-            "is_first": False,
-            "current_fp": body["current_fp"],
-            "next_fp": body["next_fp"],
-        }
-        changed = [
-            name
-            for name, value in expected.items()
-            if json.dumps(snapshot.get(name), sort_keys=True) != json.dumps(value, sort_keys=True)
-        ]
-        if changed:
-            raise Refused(
-                f"the registered later cell's {', '.join(changed)} changed; stop and rerun prepare"
-            )
+        _refuse_changed_later_row(snapshot, body, rows.deployment_id, args.probe_url)
     # The claim refuses unless its row equals this snapshot on every control field, the
     # pair included.
     snapshot = await cell_control.claim(conn, call, snapshot)
