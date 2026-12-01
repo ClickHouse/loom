@@ -144,7 +144,8 @@ async function main() {
     const fixed = entryIsFixed();
     token = resolveToken() || (await hookToken()) || (await signedUpToken());
     const code = planeEnabled("code");
-    const project = code && !fixed ? await sessionProject() : null;
+    // SessionStart writes no context with the scope off: waiting for one would only delay the connection.
+    const project = code && !fixed && envSwitch("LOOM_MCP_CODE_SCOPE", true) ? await sessionProject() : null;
     const scope = code ? await checkoutScope(fixed ? process.cwd() : project?.cwd || "", { token }) : null;
     out = headersFor(token, scope);
     if (project && scope && claudeEntryInUse()) {

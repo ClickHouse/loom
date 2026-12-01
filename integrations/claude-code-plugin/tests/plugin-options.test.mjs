@@ -350,7 +350,7 @@ test("the hook saves the setting of the prompt's code pointers, for the setup sc
   }
 });
 
-test("the token mismatch notice names both literal bases, and a trailing slash is no other server", () => {
+test("the token mismatch notice names the saved base without its trailing slash, and a trailing slash is no other server", () => {
   const dir = tmp();
   const configPath = path.join(dir, "config.json");
   try {
@@ -369,8 +369,9 @@ test("the token mismatch notice names both literal bases, and a trailing slash i
         assert.equal(notice, "", `${saved} ${configured}`);
         continue;
       }
-      assert.ok(notice.includes(`saved for ${saved},`), notice);
+      assert.ok(notice.includes(`saved for ${saved.replace(/\/+$/, "")},`), notice);
       assert.ok(notice.includes(`send to ${configured}.`), notice);
+      assert.ok(!notice.includes("//mcp"), notice);
     }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

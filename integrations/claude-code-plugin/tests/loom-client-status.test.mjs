@@ -134,7 +134,7 @@ test("the source line sits between token and auth, names the lookup, and warns w
   const warn = await run("config", "https://elsewhere/");
   const line = warn.checks.find((c) => c.name === "source");
   assert.equal(line.grade, "WARN");
-  assert.match(line.detail, /names https:\/\/elsewhere\/; this check uses https:\/\/loom\.test/);
+  assert.match(line.detail, /names https:\/\/elsewhere; this check uses https:\/\/loom\.test/);
   assert.ok(line.detail.includes(loomConfigPath()));
   assert.equal(warn.ok, true); // a WARN never fails the check
   assert.equal((await run("config", serverUrl)).checks[2].grade, "PASS");
@@ -153,7 +153,7 @@ test("the source line sits between token and auth, names the lookup, and warns w
   );
 });
 
-test("the source line names both literal bases, and a trailing slash is no other server", async () => {
+test("the source line names the saved base without its trailing slash, and a trailing slash is no other server", async () => {
   for (const [configUrl, serverUrl, warns] of [
     ["https://loom.test/proxy/", "https://loom.test/proxy", false],
     ["https://loom.test/proxy", "https://loom.test/proxy/", false],
@@ -172,7 +172,7 @@ test("the source line names both literal bases, and a trailing slash is no other
     const line = result.checks.find((c) => c.name === "source");
     assert.equal(line.grade, warns ? "WARN" : "PASS", `${configUrl} ${serverUrl}`);
     if (warns) {
-      assert.ok(line.detail.includes(`names ${configUrl};`), line.detail);
+      assert.ok(line.detail.includes(`names ${configUrl.replace(/\/+$/, "")};`), line.detail);
       assert.ok(line.detail.includes(`uses ${serverUrl}`), line.detail);
     }
   }

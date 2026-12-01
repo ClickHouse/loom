@@ -582,6 +582,7 @@ test("mergedAnswer: the gates that hold a stop as one block, each reason on its 
   assert.equal(mergedAnswer("Stop", [null, undefined, null]), null);
 });
 
+/** The install option that turns the prompt's code pointers on. */
 const POINTERS = { CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "true" };
 
 test("a prompt's hook prints what both lookups found and waits for neither the run's open nor the audit", async () => {

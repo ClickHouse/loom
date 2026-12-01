@@ -203,6 +203,23 @@ test("the helper uses private session context instead of the plugin checkout", (
   assert.deepEqual(run({ ...env, CLAUDE_CODE_MCP_SERVER_URL: "http://127.0.0.1:9/invalid" }, box).parsed, {});
 });
 
+test("with the scope off the helper does not wait for a session context SessionStart never writes", () => {
+  const box = sandbox();
+  const started = Date.now();
+  const { parsed } = run(
+    {
+      LOOM_API_KEY: "env.tok",
+      LOOM_MCP_CODE_SCOPE: "off",
+      CLAUDE_PLUGIN_ROOT: "/plugin",
+      CLAUDE_CODE_MCP_SERVER_URL: "http://127.0.0.1:9/mcp?toolset=coding",
+    },
+    box,
+  );
+  assert.deepEqual(parsed, { Authorization: "Bearer env.tok" });
+  // The context wait is 1.5 s; a process start alone stays well under it.
+  assert.ok(Date.now() - started < 1200, `took ${Date.now() - started} ms`);
+});
+
 test("loadingHeader defers tools for the code-enabled plugin endpoint without a checkout", () => {
   const endpoint = "http://127.0.0.1:9/mcp?toolset=coding";
   const plugin = `${endpoint}&schema_profile=plugin`;

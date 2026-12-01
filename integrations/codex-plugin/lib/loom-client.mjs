@@ -444,8 +444,6 @@ export function claudeEntryInUse(env = process.env) {
   );
 }
 
-/** Claude's endpoint selects its control-plane base. Other clients keep the
- *  environment/config/default base-URL contract. */
 /** The base a `server_url` option names for a client that reads it as a base
  *  URL: a complete MCP endpoint's base (Claude Code's plugin under another
  *  client name), else the value as given. */
@@ -459,6 +457,8 @@ export function optionBase(value) {
   }
 }
 
+/** Claude's endpoint selects its control-plane base. Other clients keep the
+ *  environment/config/default base-URL contract. */
 export function resolveServerUrl() {
   if (claudeEntryInUse()) return claudeEndpoint().base;
   return normalizeUrl(

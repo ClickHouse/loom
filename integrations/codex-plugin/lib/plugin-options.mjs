@@ -236,9 +236,11 @@ export function planMaterialize(env, { configExists, configToken, fileToken, key
   return { write: true, url, reason: configExists ? "config lacks a token" : "no config" };
 }
 
-/** A saved control-plane base safe to display, or "" when invalid. */
+/** A saved control-plane base safe to display, without a trailing slash, so
+ *  the endpoint the notice suggests from it has no empty path segment; "" when
+ *  invalid. */
 export function savedServerLabel(value) {
-  const saved = String(value || "").trim();
+  const saved = normalizeUrl(value);
   try {
     if (!saved || saved.includes("?") || saved.includes("#")) throw new EndpointError();
     parseEndpoint(`${saved}/mcp`);
