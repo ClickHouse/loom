@@ -130,10 +130,10 @@ callers skip their paid step:
 | Where        | Gated                                                                                                                                     |
 | ------------ | ----------------------------------------------------------------------------------------------------------------------------------------- |
 | workers      | entity extractor, code summarizer, code ingest, conflict resolver, knowledge gaps, query history, document source sync, definition drafts |
-| request path | `memory.ask` and `code.ask` synthesis (retrieval still answers), `knowledge.synthesize`, the `expand` leg of `code.search`                |
+| request path | `memory.ask` and `code.ask` synthesis (retrieval still answers), `knowledge.synthesize`, the `expand` leg and pick call of `code.search`  |
 
-Embeddings in direct `memory.set` and search requests, and inline and queued transcript
-extraction, do not check these caps. The guard defaults to **fail-open**: a failed spend
+Callers not in the table do not check the cap, for example embeddings in direct
+`memory.set` and search requests, and transcript extraction. The guard defaults to **fail-open**: a failed spend
 read counts as under the cap. The conflict resolver, knowledge gaps, query history,
 document source sync and definition drafts pass `fail_open=False` and instead fail
 closed: a failed spend read skips that model work.

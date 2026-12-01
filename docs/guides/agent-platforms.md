@@ -72,16 +72,16 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
-This application call runs without asking a model to select a tool. Inspect the returned
-hits or `abstain` before adding evidence to the prompt; an abstention is an expected
-outcome when no memory qualifies. Authentication or transport errors need their own
-handling. `namespace_scope="this"` limits the search to `team-context` regardless of the
+This application call runs without asking a model to select a tool. Inspect `results` or
+`abstain` before adding evidence to the prompt; an abstention is an expected outcome
+when no memory qualifies. Authentication or transport errors need their own handling.
+`namespace_scope="this"` limits the search to `team-context` regardless of the
 deployment default. `agent="*"` searches across writers there without widening the
-token's [read
-scope](../concepts/identities-and-namespaces.md#read-scope-inside-a-namespace). The
-[memory operation reference](../reference/operations/memory.md#memorysearch) defines the
-response. Use `call_with_meta` when recording the request ID and timings ([request
-correlation](../features/integrations/index.md#joining-a-request-across-systems)).
+token's
+[read scope](../concepts/identities-and-namespaces.md#read-scope-inside-a-namespace).
+The [memory operation reference](../reference/operations/memory.md#memorysearch) defines
+the response. Use `call_with_meta` when recording the request ID and timings
+([request correlation](../features/integrations/index.md#joining-a-request-across-systems)).
 
 For code investigation, use the Python and TypeScript
 [`loom_code_lookup` examples](code-tools.md). The application fixes the code namespace;

@@ -183,16 +183,15 @@ LOOM_EMBEDDING_API_KEY=<your embedding provider API key>
 LOOM_EMBEDDING_SEND_DIMENSIONS=false
 ```
 
-The base URL is the API root; Loom appends `/embeddings`. Use HTTPS for remote
-services. HTTP is supported for private self-hosted endpoints, but transmits the
-key and content unencrypted. Compatibility requires indexed float-array responses
-with the configured width; a provider using a different API needs its own adapter.
-[Rebuild existing embeddings](../architecture/llm-architecture.md#changing-the-embedder)
-when changing the embedding space. If a replacement
-endpoint serves different weights under the same model ID, configure it to expose
-a distinct model ID and use that ID for the rebuild. The re-embed command skips rows
-already labeled with the configured model ID; changing only the endpoint does not
-rewrite those rows, even if the vectors differ at the same width.
+The base URL is the API root; Loom appends `/embeddings`. Use HTTPS for remote services.
+HTTP is supported for private self-hosted endpoints, but transmits the key and content
+unencrypted. Compatibility requires indexed float-array responses with the configured
+width; a provider using a different API needs its own adapter. [Rebuild existing
+embeddings](../architecture/llm-architecture.md#changing-the-embedder) when changing the
+embedding space. If a replacement endpoint serves different weights under the same model
+ID, configure it to expose a distinct model ID and use that ID for the rebuild. The
+re-embed command skips rows already labeled with the configured model ID; changing only
+the endpoint does not rewrite those rows, even if the vectors differ at the same width.
 
 ### Amazon Bedrock
 
