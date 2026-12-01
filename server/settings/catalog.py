@@ -877,6 +877,10 @@ class CodeSettings(BaseModel):
     # retirement (code.repo.remove), which only deletes.
     code_intel_enabled: bool = True
 
+    # Maximum render attempts for code.map and orientation context packs when
+    # the indexed head advances; at least 1. Exhaustion returns a retryable overload.
+    code_map_render_attempts: int = Field(default=3, ge=1)
+
     # code.test_gate run recipes (LOOM_CODE_TEST_GATE_RUN_TEMPLATES): JSON list of
     # {"pattern": <regex over the repo-relative test path>, "run": <template>},
     # tried before the built-ins. Templates may use {path} {dir} {stem} {name}
@@ -1179,6 +1183,9 @@ class CodeSettings(BaseModel):
     # REST calls go anonymously (60 requests/h per IP, public repos only; one
     # warning) and the issue mirror is skipped.
     code_github_token: str = ""
+    # code.repos asks GitHub whether a remote the request names on github.com is a
+    # fork, to answer with its parent's index. False: it asks about no remote.
+    code_fork_upstream_lookup_enabled: bool = True
     # Per-merge fast tier: git-poll → diff → re-chunk/re-embed changed files →
     # tree-sitter symbols/edges → context pack → advance watermark. It polls every
     # configured repository; False = nothing polls, and `code.refresh` is the only trigger.

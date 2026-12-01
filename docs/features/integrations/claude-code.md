@@ -27,15 +27,17 @@ end of this section are the exceptions. The plugin sends:
 - whatever the agent passes to a Loom MCP tool: memories it saves, search and code
   queries;
 - the repository's identity. The owner and name of each git remote go to `code.repos`
-  to find its code index. The owner and name of the matched remote go with every
+  to find its code index, with the host of a remote on github.com;
+  [the MCP entry](#the-mcp-entry-and-its-header-helper) says which of them the server
+  names to GitHub. The owner and name of the matched remote go with every
   observation, run record and session brief; the branch and `HEAD` commit go with each
   brief, and the absolute working directory with the run record. Observations and session
   memory are tagged with the checkout's directory name and a hash of the repository, and
   observations also carry the working subdirectory;
 - prompts: the first 2,000 characters (20,000 to the code index), to fetch recalled memories for them
   (`context.pack`) and, where the install turns the code pointers on, to search the code
-  index (`code.search`); `LOOM_PROMPT_CONTEXT=off` stops both
-  ([what a prompt gets](#what-a-prompt-gets));
+  index (`code.search`); `LOOM_PROMPT_CONTEXT=off` stops both, and the server keeps the
+  text of a code-index search for 180 days ([what a prompt gets](#what-a-prompt-gets));
 - each tool call's input, output or error (`observe.record`), and the paths of files read
   or edited, for the code shunt, file rules and blast radius; a symbol name taken from a
   redirected grep pattern (`code.symbol`); and the search query of a `gh` issue search the
@@ -752,11 +754,27 @@ sends:
   front. An entry in memory mode, which loads none up front, sends no such header.
 
 The checkout's repository is found from its remotes (`origin`, then `upstream`, then the
-rest) through `code.repos`. A GitHub fork with no index of its own resolves to its
-parent's index when you can read it. `LOOM_CODE_REPO=<owner>/<name>` or a bare name (or
-the `code_repo` option, or `code_repo` in `~/.loom/config.json`) is the fallback candidate
-after the remotes: it serves a session outside any git checkout, or a checkout with no
-index, and gives it that repository's index and scope header. The helper's own lookup is bounded at 2.5 s; a miss costs only the header.
+rest) through `code.repos`. The plugin names a remote on github.com as
+`github.com/<owner>/<name>` and any other by owner and name alone. The server looks the
+names up among the repositories it indexes. When none has an index you can read, it asks
+GitHub whether a remote named on github.com is a fork, so a GitHub fork with no index of
+its own resolves to its parent's index when you can read that one;
+`LOOM_CODE_FORK_UPSTREAM_LOOKUP_ENABLED=false` on the server stops that request. The
+server names a remote on any other host to no outside service, so a fork there gets its
+parent's index through an `upstream` remote that names the parent, or through
+`LOOM_CODE_REPO`. So does a GitHub fork whose remote does not spell the host, such as an
+SSH host alias (`git@github-work:<owner>/<name>`). An older server asks GitHub about the
+first three remotes whatever their host. A plugin older than 1.2.123 names every remote by
+owner and name alone, so with this server a GitHub fork with no `upstream` remote reads
+as not indexed until the plugin is updated.
+
+`LOOM_CODE_REPO=<owner>/<name>` or a bare name (or the `code_repo` option, or `code_repo`
+in `~/.loom/config.json`) is the fallback candidate after the remotes: it serves a session
+outside any git checkout, or a checkout with no index, and gives it that repository's
+index and scope header. Name the indexed repository there: the server does not ask
+GitHub about a fork named as `<owner>/<name>`, which reads as not indexed, and resolves
+one named by its URL (`https://github.com/<owner>/<name>`) to its parent's index, as it
+does a remote. The helper's own lookup is bounded at 2.5 s; a miss costs only the header.
 See [code index overview](../code-index/overview.md) and the
 [MCP reference](../../reference/mcp.md) for how the server uses the scope.
 
@@ -888,6 +906,15 @@ and set the variable.
   the prompt's text to search with, and no rule it can apply tells a list that names the
   code a task changes from one that does not. Turn the pointers on for a repository
   where they do name it.
+- **A searched prompt is kept for 180 days.** With `prompt_pack` on, the server stores
+  the search text of each prompt (at most 2,000 characters, after the plugin's redaction)
+  as the `query` of a row in `loom.code_search_trace`, under the repository's code
+  namespace, with the ids and paths of the results. The plugin's search names no user,
+  so the row's `user_id` is `-`. For a restricted repository the row holds a digest of the
+  text and no path. The row is deleted after 180 days or when the namespace is erased; a
+  `user_id` erasure deletes the rows a caller wrote under that user id, so it does not
+  reach the plugin's. A server with `LOOM_CODE_TRACE_LOG_ENABLED=false` stores no code
+  search trace ([retention and erasure](../memory/retention-and-erasure.md)).
 - **`prompt_recall` is free text at install.** `true`, `yes` and `1` read as `on`, like
   every other switch. Any other value that is not `first` or an off word (`off`,
   `false`, `no`, `0`) turns the recall off, and `/loom:loom-status` names it in a
