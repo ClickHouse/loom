@@ -25,7 +25,7 @@ from server.knowledge.app.mcp_worker_authority import (
 )
 from server.knowledge.app.mcp_worker_live import LiveDocument, ResolveWorker, read_selected_live
 from server.knowledge.app.mcp_worker_read import WorkerReadRefused, WorkerReadScope
-from server.knowledge.domain.mcp_worker_source import WorkerSourceRefused, decode_worker_source
+from server.knowledge.domain.sources import KnowledgeSource
 from server.operations.base import Role
 from server.settings import settings
 
@@ -102,10 +102,18 @@ async def protected_live_read(
             org, subject = await connected_accounts.own_subject(auth)
             return ReaderStanding(org, subject, target.namespace)
 
+        # The source row the latest authority check saw, which the fence compares.
+        checked_source: list[KnowledgeSource | None] = []
+
+        async def source(org: str, namespace: str, name: str) -> KnowledgeSource | None:
+            row = await directory.source(org, namespace, name)
+            checked_source[:] = [row]
+            return row
+
         current = CurrentRead(
             request,
             standing,
-            directory.source,
+            source,
             directory.connection,
             directory.enrollment,
             directory.worker_approval,
@@ -121,18 +129,13 @@ async def protected_live_read(
             )
 
             async def recheck_source() -> None:
-                source = await directory.source(request.org, request.namespace, request.source_name)
-                try:
-                    config, _ = decode_worker_source(source) if source else (None, ())
-                except WorkerSourceRefused:
-                    config = None
-                if (
-                    source is None
-                    or config is None
-                    or config.paused
-                    or source.source_id != str(scope.source_id)
-                    or config.selection_generation != scope.selection_generation
-                ):
+                # Any change to the row since this frame's check, a rewrite included,
+                # withholds the frame; the read must see every replica's commits.
+                with sequential_reads():
+                    row = await directory.source(
+                        request.org, request.namespace, request.source_name
+                    )
+                if row is None or checked_source != [row]:
                     raise WorkerReadRefused("denied")
 
             async def fence(deliver: Deliver) -> None:

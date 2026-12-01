@@ -219,10 +219,12 @@ async def _assert_writer_waits_for_running_frames_only(pg_conn: Connection, case
         async with pg_source_lock.exclusive(case.scope.org, case.scope.namespace, wait_s=5):
             order.append("write")
 
+    from server.core import pg
+
     async def waiting(count: int) -> bool:
         # Waiters on this namespace's source lock alone (a bigint advisory key).
         return await pg_conn.fetchval(
-            "WITH k AS (SELECT hashtextextended('loom.sources/' || $1 || '/' || $2, 0) AS key) "
+            f"WITH k AS (SELECT {pg.SOURCES_LOCK_KEY} AS key) "
             "SELECT count(*) = $3 FROM pg_locks, k WHERE locktype = 'advisory' "
             "AND NOT granted AND objsubid = 1 "
             "AND classid::bigint = (k.key >> 32) & 4294967295 "

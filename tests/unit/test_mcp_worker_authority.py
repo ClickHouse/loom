@@ -4,6 +4,7 @@ import json
 import time
 import unittest
 from dataclasses import asdict, replace
+from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
 import httpx
@@ -60,6 +61,7 @@ class TestCurrentRead(unittest.IsolatedAsyncioTestCase):
         )
         self.approval: int | None = 3
         self.approval_reads = []
+        self.sequential_source_reads: list[bool] = []
         self.connection_reads: list[str] = []
         self.bob_enrollment: ReaderEnrollment | None = ReaderEnrollment(
             self.request.org,
@@ -76,6 +78,9 @@ class TestCurrentRead(unittest.IsolatedAsyncioTestCase):
         return self.standing
 
     async def _source(self, org: str, namespace: str, name: str) -> KnowledgeSource | None:
+        from server.core.ch import sequential_reads_active
+
+        self.sequential_source_reads.append(sequential_reads_active())
         return self.row
 
     async def _connection(
@@ -287,6 +292,7 @@ class TestCurrentRead(unittest.IsolatedAsyncioTestCase):
         revoke_for_publication: bool = False,
         unlink_during_body: bool = False,
         retire_during_body: bool = False,
+        rewrite_during_body: bool = False,
         retire_during_delivery: bool = False,
         concurrent_publication: bool = False,
         settle_past_read_deadline: bool = False,
@@ -370,6 +376,9 @@ class TestCurrentRead(unittest.IsolatedAsyncioTestCase):
             if body and retire_during_body:
                 # Retirement commits under the exclusive lock before this frame takes it.
                 self.row = None
+            if body and rewrite_during_body and self.row is not None:
+                # A source write that changes no checked field still rewrites the row.
+                self.row = replace(self.row, updated_at=datetime.now(UTC))
             if readers:
                 second_claim.set()
             readers += 1
@@ -474,7 +483,12 @@ class TestCurrentRead(unittest.IsolatedAsyncioTestCase):
                 protected.connected_accounts, "own_subject", AsyncMock(return_value=("org", "bob"))
             ),
         ):
-            if revoke_for_publication or unlink_during_body or retire_during_body:
+            if (
+                revoke_for_publication
+                or unlink_during_body
+                or retire_during_body
+                or rewrite_during_body
+            ):
                 with self.assertRaises(request_tail.RequiredTailError):
                     await publish()
             elif concurrent_publication:
@@ -522,6 +536,16 @@ class TestCurrentRead(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(attempts), 1)
         self.assertIsNone(self.row)
         self.assertEqual([frame["type"] for frame in published], ["http.response.start"])
+
+    async def test_a_source_rewrite_after_the_frame_check_withholds_the_frame(self) -> None:
+        attempts, published = await self._live_publication(rewrite_during_body=True)
+        self.assertEqual(len(attempts), 1)
+        self.assertEqual([frame["type"] for frame in published], ["http.response.start"])
+
+    async def test_the_fenced_source_reread_sees_every_replica(self) -> None:
+        await self._live_publication()
+        # The reread under the source lock is the last source read of the response.
+        self.assertTrue(self.sequential_source_reads[-1])
 
     async def test_live_document_remains_deliverable_after_read_budget_ends(self) -> None:
         attempts, published = await self._live_publication(settle_past_read_deadline=True)

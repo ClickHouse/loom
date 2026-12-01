@@ -65,18 +65,22 @@ selection. A different connection for the same endpoint or profile cannot
 stand in for it. The owner and reader connections must share a verified resource
 realm before the reader can request access to the selected identity.
 
-The worker validates the current connection before upstream use and before
-return. Loom checks current source, selection, connection and reader standing
-again before delivering a result. During each frame handoff, Loom holds the
-namespace's Postgres source lock shared, rereads the source, and locks the exact
-approval, account and team link rows. Every source write holds that lock
-exclusively alongside its source lease, so a retirement or update that commits
-before the handoff withholds the frame. Live reads of one collection share the
-lock, and Postgres queues a new frame behind a waiting write, so a write waits only
-for the frames already running. No upstream call happens while these locks are
-held. A build without the lock takes only the source lease when it writes, so during
-a rolling upgrade a retirement from such a replica can let the one frame already
-past its reread through; the next frame's reread stops the response.
+The worker validates the current connection before upstream use and before return.
+Loom checks current source, selection, connection and reader standing again before
+delivering a result. During each frame handoff, Loom holds the namespace's Postgres
+source lock shared, rereads the source row with sequential consistency and refuses the
+frame if it differs at all from the row the frame's authority check read, and locks
+the exact approval, account and team link rows. Every source write holds that lock
+exclusively alongside its source lease, so a retirement or update that commits before
+the handoff withholds the frame. Live reads of one collection share the lock, and
+Postgres queues a new frame behind a waiting write, so a write waits only for the
+frames already running. No upstream call happens while these locks are held. A frame
+holds one pooled Postgres connection while it waits for the shared lock and sends, and
+a source write holds one for as long as its source lease, so a burst of live reads
+behind a write can use up to the replica's pool for at most the frame deadline. A
+build without the lock takes only the source lease when it writes, so during a rolling
+upgrade a retirement from such a replica can let the one frame already past its reread
+through; the next frame's reread stops the response.
 
 `knowledge.source.live` is experimental. It requires a protected session with a
 namespace-scoped token, an approved route, and a current source selection. It

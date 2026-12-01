@@ -604,6 +604,7 @@ async def sources_lease(
     (LeaseUnavailable), never writes unlocked."""
     # The TTL outlives the few reads and inserts of one write with room to spare (a
     # holder that dies is taken over after it).
+    end = time.monotonic() + wait_s
     async with leases.holding(
         _sources_lease_name(org, namespace), ttl_s=60.0, wait_s=wait_s, ch=ch
     ) as held:
@@ -615,7 +616,9 @@ async def sources_lease(
             yield
             return
         # Live source frames hold this lock shared while they hand off a source's bytes.
-        async with pg_source_lock.exclusive(org, namespace, wait_s=wait_s):
+        # One wait_s covers both waits.
+        remaining = max(0.0, end - time.monotonic())
+        async with pg_source_lock.exclusive(org, namespace, wait_s=remaining):
             yield
 
 

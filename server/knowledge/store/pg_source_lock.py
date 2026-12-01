@@ -22,9 +22,14 @@ async def exclusive(org: str, namespace: str, *, wait_s: float) -> AsyncIterator
     """Hold the lock on one pooled connection for the block. Releasing the connection
     ends it: the pool's reset unlocks every advisory lock and resets `lock_timeout`, so
     a cancelled block leaves nothing held."""
+    wait_ms = max(1, int(wait_s * 1000))
     async with pg.connection() as conn:
+        # The pool's statement timeout must not end the wait before lock_timeout does.
         await conn.execute(
-            "SELECT set_config('lock_timeout', $1, false)", f"{max(1, int(wait_s * 1000))}ms"
+            "SELECT set_config('lock_timeout', $1, false), "
+            "set_config('statement_timeout', $2, false)",
+            f"{wait_ms}ms",
+            f"{wait_ms + 1000}ms",
         )
         try:
             await conn.execute(f"SELECT pg_advisory_lock({pg.SOURCES_LOCK_KEY})", org, namespace)
