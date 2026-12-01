@@ -464,10 +464,12 @@ Count calls with `loom.call.root=true`, one span per received attempt
 (`SpanId`), not `ParentSpanId = ''`: the request span is a root too. Batch
 wrappers (`mcp.batch.entry`), `/v1/me/*` routes and MCP methods other than
 `tools/call` are not calls. Sampling and span filters still apply, so a
-missing observation does not prove zero calls. `LOOM_OTEL_EXCLUDED_URLS`
-drops request spans but not call spans. Builds that do not set
-`loom.call.root` are not counted, so panels on it undercount while such a
-build still serves during a rolling upgrade.
+missing observation does not prove zero calls. `LOOM_OTEL_EXCLUDED_URLS` drops
+request spans but not call spans. Builds that do not set `loom.call.root` are
+not counted, so panels on it undercount while such a build still serves during
+a rolling upgrade. A call's `loom.operation` is its op, or one of these
+labels: `tools/call` for an unknown tool, `loom_op` for an invalid or hidden
+`loom_op` target, `loom_op.help` for the catalog, and `loom_activate`.
 
 A call span covers the call's gates, its handler and the rows written after
 it; op budgets measure the handler alone. The request span adds response

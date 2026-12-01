@@ -54,7 +54,7 @@ def metadata(prompt="prompt-a"):
     return {
         "conversation_id": "conversation",
         "prompt_id": prompt,
-        "origin": "model",
+        "origin": "tool",
         "tool_call_id": "call-a",
     }
 
@@ -1124,3 +1124,42 @@ def test_in_open_mode_a_bad_bearer_still_records_the_mcp_call(spans, mcp_client)
     assert len(roots) == 1
     assert roots[0].attributes["loom.operation"] == "loom_op.help"
     assert roots[0].attributes["loom.call.outcome"] == "success"
+
+
+def test_authenticated_batch_request_span_carries_the_token_identity(
+    monkeypatch, client, capture_lookups
+):
+    from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
+
+    from server.auth import bearer, jwt
+    from server.observability import otel_langfuse
+    from server.transport import mcp
+
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    monkeypatch.setattr(trace, "get_tracer", provider.get_tracer)
+    monkeypatch.setattr(otel_langfuse.settings, "langfuse_sample_rate", 1.0)
+    monkeypatch.setattr(jwt, "authenticate_token", bearer.authenticate_token)
+    http_client, _rows, _ran = client
+    mcp.attach(http_client.app)
+    FastAPIInstrumentor.instrument_app(http_client.app, tracer_provider=provider)
+    call = {"name": "loom_op", "arguments": {"op": "help"}}
+    batch = [
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": call},
+        {"jsonrpc": "2.0", "id": 2, "method": "ping"},
+    ]
+    try:
+        response = http_client.post("/mcp", json=batch, headers={"Authorization": "Bearer alice"})
+    finally:
+        FastAPIInstrumentor.uninstrument_app(http_client.app)
+    assert response.status_code == 200
+    finished = exporter.get_finished_spans()
+    request = next(s for s in finished if s.kind is trace.SpanKind.SERVER)
+    assert request.attributes["loom.org"] == "o"
+    assert request.attributes["loom.user_id"] == "alice"
+    assert request.attributes["enduser.id"] == "alice"
+    assert "loom.namespace" not in request.attributes
+    keep = otel_langfuse._LangfuseSpanFilter().keep
+    assert [s.name for s in finished if keep(s)] == ["mcp.tool"]
+    provider.shutdown()

@@ -233,6 +233,12 @@ def _begin_request(op: Operation, request: Request, response: Response) -> str:
     request_id = request_id_from(request.headers.get("X-Request-Id"))
     response.headers["X-Request-Id"] = request_id
     response.headers["X-Schema-Version"] = SCHEMA_VERSION
+    # The call's trace id, refusals included. It is the same 32-char hex
+    # Langfuse uses as its `traceId` and ClickStack stores as `TraceId`, so a
+    # client can go straight from "this call" to "this trace".
+    trace_id = current_trace_id()  # never raises
+    if trace_id:
+        response.headers["X-Trace-Id"] = trace_id
     bind_request(op.name, request_id)
 
     # Fresh per-op cost accumulator so one op's spend doesn't leak into
@@ -545,8 +551,8 @@ def _record_failure(
         pass
 
 
-def _start_telemetry(op: Operation, response: Response, call: _HttpCall) -> None:
-    """Set the OTel span's Loom attributes and the X-Trace-Id header."""
+def _start_telemetry(op: Operation, call: _HttpCall) -> None:
+    """Set the OTel span's Loom attributes for the authorized tenant."""
     request_id, auth, identity = call.request_id, call.auth, call.identity
     # Tag the OTel span with Loom-specific attributes for tenant/op
     # filtering; no-op when OTel is disabled. Prefer the payload's
@@ -573,14 +579,6 @@ def _start_telemetry(op: Operation, response: Response, call: _HttpCall) -> None
         session_id=span_session_id,
         capture_level="off",
     )
-
-    # Hand the caller its trace id. It is the same 32-char hex Langfuse uses
-    # as its `traceId` and ClickStack stores as `TraceId`, so a client — a
-    # bench harness, a support engineer, an SDK — can go straight from "this
-    # call" to "this trace" instead of searching by timestamp and hoping.
-    trace_id = current_trace_id()  # never raises
-    if trace_id:
-        response.headers["X-Trace-Id"] = trace_id
 
 
 async def _run_handler(op: Operation, payload: Any, call: _HttpCall) -> tuple[Any, int]:
@@ -816,7 +814,7 @@ def _make_endpoint(op: Operation) -> Callable[[Request, Response], Awaitable[Any
         payload = gates.with_target(op, payload, target)
         payload = await _bind_context_and_policy(op, request, call, target, payload)
         _rate_limit(op, response, call, target)
-        _start_telemetry(op, response, call)
+        _start_telemetry(op, call)
         replay = await _idempotency_gate(op, request, response, call, target, payload)
         if replay.hit is not None:
             return replay.hit.body

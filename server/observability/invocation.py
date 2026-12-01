@@ -14,7 +14,8 @@ import re
 from collections.abc import Iterator, Mapping
 from typing import Any
 
-from server.core.errors import LoomServerError, error_class
+from server.core.diagnostics import codes_only
+from server.core.errors import TIMEOUT_CODES, LoomServerError, error_class
 
 _ID = re.compile(r"[a-zA-Z0-9_.:-]{1,128}")
 _current: contextvars.ContextVar[dict[str, str] | None] = contextvars.ContextVar(
@@ -42,7 +43,6 @@ _ORIGINS = {"tool", "hook", "unknown"}
 _CALLERS = {"plugin", "sdk", "cli", "agent"}
 # Requests Loom declined; a deployment that cannot serve (`configuration`) is an error.
 _REFUSALS = {"input", "auth", "capacity"}
-_TIMEOUT_CODES = {"BACKEND_TIMEOUT", "EMBED_TIMEOUT"}
 _TOOL_OBSERVATION = {"langfuse.observation.type": "tool"}
 
 
@@ -133,7 +133,7 @@ def stamp_token_identity(auth: Any, operation: str, request_id: str = "") -> Non
 def classify(code: Any, status: Any, category: Any = None) -> str:
     """The outcome of a failed call, the same on every transport."""
     status = status if isinstance(status, int) and status else 500
-    if code in _TIMEOUT_CODES or status in (408, 504):
+    if code in TIMEOUT_CODES or status in (408, 504):
         return "timeout"
     if category is None:
         category, _ = error_class(code if isinstance(code, str) else "", status)
@@ -195,7 +195,6 @@ def _call_span(
     operation: str,
     attributes: Mapping[str, str] | None = None,
 ) -> Iterator[Any]:
-    from server.core.diagnostics import codes_only
     from server.observability import genai
 
     with genai.cleared_identity():
@@ -258,6 +257,7 @@ def _start(
             )
         else:
             upstream = outer.get_span_context()
+        enclosing = outer if outer.is_recording() else None
         manager = trace.get_tracer("loom.handlers").start_as_current_span(
             name,
             context=context.Context(),
@@ -267,13 +267,12 @@ def _start(
             attributes=span_attributes,
         )
         span = manager.__enter__()
-        if not outer.is_recording():
-            return manager, span, None
-        # Langfuse drops the request span: the call's own trace replaces it there.
-        outer.set_attribute("loom.call.enclosing", True)
-        return manager, span, outer
     except Exception:  # noqa: BLE001 — optional tracing must not fail a call
         return None, None, None
+    if enclosing is not None:
+        # Langfuse drops the request span: the call's own trace replaces it there.
+        enclosing.set_attribute("loom.call.enclosing", True)
+    return manager, span, enclosing
 
 
 def _end(manager: Any, error: BaseException | None) -> None:
