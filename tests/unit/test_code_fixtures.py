@@ -26,7 +26,7 @@ def test_untraced_leaves_the_collector_as_it_found_it() -> None:
 
 
 def test_each_judged_call_runs_without_the_collector_or_the_tracer() -> None:
-    seen = []
+    seen: list[tuple[bool, object]] = []
 
     def cost(size: int) -> float:
         seen.append((gc.isenabled(), sys.gettrace()))
