@@ -638,24 +638,43 @@ Find more projects using AG2 in [Build with AG2](https://github.com/ag2ai/build-
 takes in `context_providers=[...]`: before each run it adds the Loom memories that match
 the user's input to the run's instructions, and after the run it sends the turn's text to
 Loom, which extracts the facts. Install with
-`pip install 'clickhouse-loom[agent-framework]==1.3.0'`
-(`agent-framework-core` 1.26.x). Agent Framework succeeds AutoGen; a new project
+`pip install 'clickhouse-loom[agent-framework]'`. Agent Framework succeeds AutoGen; a new project
 uses this provider, and the [AutoGen](#autogen) memory stays for AutoGen projects.
 
+Configure the [Loom SDK connection](../../reference/python-sdk.md#construction) and
+replace `acme` and `support` with your organization and namespace. Await
+`run_first_turn` with your configured Agent Framework chat client, the conversation's
+`SessionProtection`, the authenticated user's ID, and the user's message.
+
 ```python
-from agent_framework import Agent
+from agent_framework import Agent, SupportsChatGetResponse
 from loom import Agent as LoomAgent
 from loom.integrations.agent_framework import LoomContextProvider
+from loom.session_protection import SessionProtection
 
-async with LoomAgent(org="acme", namespace="support") as loom_agent:
-    agent = Agent(
-        client=chat_client,
-        instructions="You are a helpful assistant.",
-        context_providers=[LoomContextProvider(loom_agent, user_id="alice")],
-    )
-    session = agent.create_session()
-    await agent.run("I prefer aisle seats", session=session)
+
+async def run_first_turn(
+    chat_client: SupportsChatGetResponse,
+    protection: SessionProtection,
+    user_id: str,
+    message: str,
+) -> str:
+    if not user_id or user_id == "-" or user_id != user_id.strip():
+        raise ValueError("The memory provider needs an authenticated user ID")
+
+    async with LoomAgent(org="acme", namespace="support", session_protection=protection) as loom_agent:
+        agent = Agent(
+            client=chat_client,
+            instructions="You are a helpful assistant.",
+            context_providers=[LoomContextProvider(loom_agent, user_id=user_id)],
+        )
+        session = agent.create_session()
+        result = await agent.run(message, session=session)
+        return result.text
 ```
+
+For more turns in the same conversation, call `agent.run` inside the same `async with`
+block and pass the existing `session` each time.
 
 The agent keeps its own conversation history: for a run given a session, with no history
 provider configured and a client that does not store the conversation itself, it adds its
