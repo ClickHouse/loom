@@ -17,9 +17,11 @@ from server.knowledge.app.mcp_worker_authority import RequestedResource
 from server.knowledge.app.mcp_worker_live import _display_link, read_selected_live
 from server.knowledge.app.mcp_worker_protected import LiveSourceDirectory, protected_live_read
 from server.knowledge.app.mcp_worker_read import (
+    _CLOCK_SKEW_S,
     WorkerReadChannel,
     WorkerReadRefused,
     WorkerReadScope,
+    live_grant_seconds,
 )
 
 
@@ -346,3 +348,13 @@ class TestWorkerReadChannel(unittest.IsolatedAsyncioTestCase):
         tls.check_hostname = False
         with self.assertRaisesRegex(ValueError, "TLS verification is required"):
             self._channel(tls=tls)
+
+
+class TestLiveGrantLifetime(unittest.TestCase):
+    def test_a_live_grant_outlasts_the_read_across_a_second_boundary(self) -> None:
+        # A grant issued at 10.9 s is stamped 10; the read may run until 10.9 + timeout and
+        # the worker may stamp its fetch a second ahead of Loom's clock.
+        for timeout in (1.0, 2.5, 8.0):
+            with self.subTest(timeout=timeout):
+                expires_at = 10 + live_grant_seconds(timeout)
+                self.assertLess(10.9 + timeout + _CLOCK_SKEW_S, expires_at)

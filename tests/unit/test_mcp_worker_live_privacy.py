@@ -326,3 +326,4 @@ def test_live_ledger_classifies_a_fail_closed_refusal_as_the_servers(monkeypatch
     # The payload is dropped, yet the outage still counts against the server.
     assert event.status_class == "server"
     assert "grant read failed" not in str(event.args)
+    assert "error_class" not in event.args and "error" not in event.args

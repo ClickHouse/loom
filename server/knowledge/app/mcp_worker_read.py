@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import math
 import ssl
 import time
 from collections.abc import Awaitable, Callable
@@ -29,6 +30,15 @@ _MAX_ENROLLMENT_BODY = 8192 + 64
 _ENROLLMENT_CAPACITY = 2
 # not a setting: worker and Loom clocks count whole seconds and may differ by one.
 _CLOCK_SKEW_S = 1
+
+
+def live_grant_seconds(live_timeout_s: float) -> int:
+    """A grant lifetime that outlasts a live read of `live_timeout_s`: the grant is
+    stamped in whole seconds, which can cost up to one, and the worker's clock may be
+    `_CLOCK_SKEW_S` ahead."""
+    return math.ceil(live_timeout_s) + 1 + _CLOCK_SKEW_S
+
+
 _Paths: dict[WorkerOperation, str] = {"live": "/v1/live", "check_access": "/v1/check-access"}
 _Statuses: dict[int, WorkerFailure] = {
     401: "denied",

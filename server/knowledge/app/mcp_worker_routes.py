@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 import re
 import ssl
 from contextlib import AsyncExitStack, asynccontextmanager
@@ -11,7 +10,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 from server.knowledge.app.mcp_worker_enrollment_flow import EnrollmentRoute
-from server.knowledge.app.mcp_worker_read import WorkerReadChannel
+from server.knowledge.app.mcp_worker_read import WorkerReadChannel, live_grant_seconds
 from server.settings import settings
 
 if TYPE_CHECKING:
@@ -155,8 +154,7 @@ async def open_worker_routes(routes: tuple[WorkerRoute, ...]) -> AsyncIterator[W
                 origin=route.tls_origin,
                 issuer=route.issuer,
                 signing_key=route.grant_key,
-                # The grant lives as long as the live read may wait for it.
-                grant_seconds=max(1, math.ceil(settings.knowledge_source_worker_live_timeout_s)),
+                grant_seconds=live_grant_seconds(settings.knowledge_source_worker_live_timeout_s),
                 max_response_bytes=_MAX_WORKER_RESPONSE_BYTES,
                 max_inflight=route.max_live_requests,
                 tls=route.tls,
