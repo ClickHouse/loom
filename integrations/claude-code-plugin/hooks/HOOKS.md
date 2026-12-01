@@ -717,7 +717,9 @@ word (`off`, `false`, `no`, `0`) turns the recall off, and the status check
   (`promptCheck` in lib/test-gate.mjs). It adds no request: one
   `git ls-files`, the reads of pytest's settings files and, at the
   session's first line, of how the repository runs pytest (**A pytest
-  command is the checkout's**, below), inside the prompt's bound. The same prompt at the same commit gets the same bytes.
+  command is the checkout's**, below), inside the prompt's bound. The same
+  prompt gets the same bytes for the same commit, interpreter and options
+  read; a session reads its `-n` form once.
   A session is given a test once: the hook notes it in the test gate's
   session state, so neither a later prompt nor the edit of the file names
   it again. The line is the test gate's: LOOM_TEST_GATE=off or block sends
@@ -822,40 +824,47 @@ word (`off`, `false`, `no`, `0`) turns the recall off, and the status check
     folder or one above it, up to the checkout's root.
   - **The command can be copied.** An interpreter was found for a pytest
     command (`checkoutPython`), and the command is at most 200 characters.
-  - **A pytest command is the checkout's.** `pytest <path>` is printed as
-    `<python> -m pytest <options> <path>`, each part read from the file
-    system with nothing started (`pytestOptions`). A read that
-    finds nothing leaves `<python> -m pytest -q -rf <path>`.
-    - `-q -rf`, with which the output ends in one
-      `FAILED <file>::<test>` line per failing test and the totals (the
-      line says so), only where the settings file pytest reads for the test
-      sets no `addopts` (`pytestAddopts`: the first of pytest.toml,
-      .pytest.toml, pytest.ini, .pytest.ini, pyproject.toml, tox.ini and
-      setup.cfg, with its section, in the test's folder or one above it;
-      a TOML list or string and an ini value over several lines are read).
-      Where the repository set options the line adds none to them.
-    - the repository's `-n` form, where pytest-xdist is installed for the
-      interpreter and `addopts` does not set the workers itself. Installed
-      (`hasXdist`): `xdist/__init__.py` is in the `site-packages` of the
-      virtualenv that holds the interpreter (`pyvenv.cfg` two folders above
-      it), or of the installation the interpreter's file resolves to. The
-      form (`parallelForm`): the first pytest command with `-n auto` or
-      `-n logical` (or `--numprocesses`) in CLAUDE.md,
-      AGENTS.md, CONTRIBUTING.md, CONTRIBUTING.rst, README.md, README.rst,
-      Makefile, tox.ini, noxfile.py and pyproject.toml at the root, then in
-      at most 20 files of .github/workflows by name, each read 256 KB deep.
-      A number of workers is not copied: it is the count of the machine the
-      command was written for. The `-n` has to be the pytest command's own:
-      the words between `pytest` and it are options, their values and
-      paths, so the `-n` of another program on the same line is not read
-      (`workers`). The line names the file:
-      `CLAUDE.md runs pytest with -n auto.` Both are read at the session's
-      first line for the checkout and kept in the test gate's session state.
   - **The person did not rule the run out.** The latest prompt does not end
     by saying not to run tests (`declinesTests`); the transcript is read
     for that only when there is a line to send. The file then stays
     unasked, so its next change after a prompt that takes that back gets
     the line.
+
+  **A pytest command is the checkout's.** `pytest <path>` is printed as
+  `<python> -m pytest <options> <path>`, each part read from the file
+  system with nothing started (`pytestOptions`). A read that
+  finds nothing leaves `<python> -m pytest -q -rf <path>`.
+  - `-q -rf`, with which the output ends in one
+    `FAILED <file>::<test>` line per failing test and the totals (the
+    line says so), only where the settings file pytest reads for the test
+    sets no `addopts` (`pytestAddopts`: the first of pytest.toml,
+    .pytest.toml, pytest.ini, .pytest.ini, pyproject.toml, tox.ini and
+    setup.cfg, with its section, in the test's folder or one above it;
+    a TOML list or string and an ini value over several lines are read).
+    Where the repository set options the line adds none to them.
+  - the repository's `-n` form, where pytest-xdist is installed for the
+    interpreter and `addopts` does not set the workers itself. Installed
+    (`hasXdist`): `xdist/__init__.py` is in the `site-packages` of the
+    virtualenv that holds the interpreter (`pyvenv.cfg` two folders above
+    it), or of the installation the interpreter's file resolves to. The
+    form (`parallelForm`): the first pytest command with `-n auto` or
+    `-n logical` (or `--numprocesses`) in CLAUDE.md,
+    AGENTS.md, CONTRIBUTING.md, CONTRIBUTING.rst, README.md, README.rst,
+    Makefile, tox.ini, noxfile.py and pyproject.toml at the root, then in
+    at most 20 files of .github/workflows by name, each read 256 KB deep.
+    A number of workers is not copied: it is the count of the machine the
+    command was written for. The `-n` has to be the pytest command's own:
+    the words between `pytest` and it are options, their values and
+    paths, so the `-n` of another program on the same line is not read
+    (`workers`). A command the repository does not run is passed over:
+    one with a comment marker before it on its line (`#`, `<!--`, a
+    leading `..` or `;`), and one a sentence rules out with `not`,
+    `never`, `no`, `avoid`, `without` or a word in `n't`, before the
+    command on its line or in what it says of the command after its code
+    span, up to the next clause (``Never use `pytest -n auto` ``,
+    `` `pytest -n auto` is not safe here``). The line names the file:
+    `CLAUDE.md runs pytest with -n auto.` Both are read at the session's
+    first line for the checkout and kept in the test gate's session state.
 
   A file is asked about at its first change only, so a function
   changed later in it is not named; one the server gave no answer for is
@@ -864,8 +873,9 @@ word (`off`, `false`, `no`, `0`) turns the recall off, and the status check
   the call's own command runs it in this checkout (`runsHere`): a pytest
   command that names the file, whatever its other options and wherever
   they stand (`pytest -n auto <path>`, `pytest <path> -x`), does; a run of
-  a part of the file (`pytest <path>::test_one`, `pytest -k name <path>`),
-  a path that is the value of `--ignore` or `--deselect`, a run in a
+  a part of the file (`pytest <path>::test_one`, or one with `-k`, `-m`,
+  `--lf`, `--last-failed`, `--sw`, `--stepwise`, `--deselect`, `--co` or
+  `--collect-only`), a path that is the value of `--ignore`, a run in a
   container and a command that only prints do not. The line costs no model
   request.
   A shell command that only reads wrote no file, so it starts no git

@@ -420,6 +420,16 @@ test("the -n form is the first one the repository's own instructions run pytest 
     put("AGENTS.md", "Run pytest then sometool log -n auto\nRun pytest tests/ and sometool -n auto\n");
     put("CLAUDE.md", "Run `pytest` first; `git log -n 5` shows what changed. pytest -x so sometool -n auto\n");
     assert.deepEqual(parallelForm(root), { parallel: "" });
+    // Nor a command the repository does not run: one its line comments out, or one a
+    // sentence rules out before the command or in what it says of it after.
+    put("Makefile", "test:\n#\tpytest -n auto tests\n\tpytest tests  # pytest -n auto is faster\n");
+    put("tox.ini", "[testenv]\n# commands = pytest -n auto tests\n; commands = pytest -n logical\n");
+    put("README.md", "<!-- pytest -n auto tests -->\nAvoid `pytest -n auto`.\nNo pytest -n auto on CI.\n");
+    put("README.rst", ".. pytest -n auto tests\n\n``pytest -n auto`` does not work with one database.\n");
+    put("CONTRIBUTING.md", "Don't run `pytest -n auto`; the tests share a port.\nDo not run pytest -n auto here\n");
+    put("AGENTS.md", "Run the tests without `pytest -n auto`.\n`pytest -n auto` isn’t safe here.\n");
+    put("CLAUDE.md", "Never use `pytest -n auto`: the tests share one database.\n");
+    assert.deepEqual(parallelForm(root), { parallel: "" });
     // Each place a repository says how its tests run, the later-read one first.
     for (const [file, text, parallel] of [
       [".github/workflows/z.yaml", "      - run: pytest --numprocesses=auto tests\n", "-n auto"],
@@ -428,11 +438,15 @@ test("the -n form is the first one the repository's own instructions run pytest 
       ["noxfile.py", 'session.run("pytest", "tests")\nsession.run("sh", "-c", "pytest -nauto tests")\n', "-n auto"],
       ["tox.ini", "[testenv]\ncommands = pytest tests {posargs} -n logical\n", "-n logical"],
       ["Makefile", "test:\n\t.venv/bin/py.test -n 4 unit\n\t$(PYTHON) -m pytest $(ARGS) -n auto\n", "-n auto"],
+      // A word that rules out something else is none: an option's, a later clause's.
+      ["Makefile", "t:\n\tcd .. && tool --no-site -m pytest -p no:randomly -n auto || echo not ok\n", "-n auto"],
       ["README.rst", "Run ``pytest tests -n logical``.\n", "-n logical"],
       ["README.md", 'Run `uv run pytest tests/unit tests/api -m "not slow" -n auto`.\n', "-n auto"],
       ["CONTRIBUTING.rst", "    $ pytest --numprocesses logical\n", "-n logical"],
       ["CONTRIBUTING.md", "    pytest -k 'fast and not net' --cov=pkg -n auto\n", "-n auto"],
+      ["AGENTS.md", "Run `pytest -n logical`, not plain `pytest`; never push without it.\n", "-n logical"],
       ["AGENTS.md", "pixi run -e test -- python -m pytest pkg -n auto  # All tests in parallel\n", "-n auto"],
+      ["CLAUDE.md", "Run `pytest -n auto pkg` (it does not need a database).\n", "-n auto"],
       ["CLAUDE.md", "uv run pytest pkg -n logical  # All tests in parallel\n", "-n logical"],
     ]) {
       put(file, text);
@@ -520,6 +534,7 @@ test("a command runs a file's test when a pytest run of it names the file", () =
     "python -m pytest tests/test_a.py tests/test_b.py -q -x -n 4 2>&1 | tail -5",
     "uv run pytest tests/test_b.py tests/test_a.py -n auto -q",
     "sed -i s/1/2/ src/a.py && timeout 60 .venv/bin/pytest --tb=short tests/test_a.py; echo done",
+    "python -m pytest --cov=pkg --color=yes --maxfail 1 -p no:cacheprovider tests/test_a.py",
     "cat > /tmp/t.py <<'E'\nimport pytest\nE\npython /tmp/t.py; python -m pytest tests/test_a.py -q",
   ]) {
     assert.equal(runsHere(command, run), true, command);
@@ -536,6 +551,16 @@ test("a command runs a file's test when a pytest run of it names the file", () =
     "pytest -q -rf tests/test_a.py::TestA::test_one -x",
     "pytest -k name tests/test_a.py",
     "pytest -n auto tests/test_a.py -k name",
+    "sed -i s/1/2/ src/a.py && pytest -m smoke tests/test_a.py",
+    "pytest -mslow tests/test_a.py",
+    "pytest --lf tests/test_a.py",
+    "pytest tests/test_a.py --last-failed",
+    "pytest --sw tests/test_a.py",
+    "pytest --stepwise-skip tests/test_a.py",
+    "pytest --deselect tests/test_a.py::test_one tests/test_a.py",
+    "pytest --deselect=tests/test_a.py::test_one tests/test_a.py",
+    "pytest --co -q tests/test_a.py",
+    "pytest tests/test_a.py --collect-only",
     "pytest tests --ignore=tests/test_a.py",
     'echo "pytest tests/test_a.py"',
     "docker exec app pytest tests/test_a.py",

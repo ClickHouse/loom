@@ -577,6 +577,15 @@ const PYTEST_RUN = /(?<![\w.-])py\.?test(?![\w.-])(?=([^\n;|&#`]{0,256}))/g;
 // expression is not one to copy.
 const WORKERS = /^(?:-n|--numprocesses(?:=|$))(.*)$/;
 const ANY_MACHINE = /^(auto|logical)(?![\w.-])/;
+// A word that rules a command out: "Never use `pytest -n auto`". The `no` of
+// an option is none (`--no-cov`, `-p no:cacheprovider`).
+const RULED_OUT = String.raw`(?<![\w-])(?:not|never|no|avoid|without|\w+n['’]t)(?![\w:-])`;
+// What stands before a pytest command on its line when the repository does
+// not run it: a comment marker of the files read, or one of those words.
+const NOT_RUN = new RegExp(String.raw`#|<!--|^\s*(?:\.\.(?:\s|$)|;)|${RULED_OUT}`, "i");
+// The same word in what a sentence says of the command after its code span,
+// up to the next clause: "`pytest -n auto` is not safe here".
+const THEN_RULED_OUT = new RegExp(`^\`[^\\n,;:.()|]*${RULED_OUT}`, "i");
 
 /** The worker count `args`, the text after `pytest` in one command, runs
  *  pytest with: `auto` or `logical`, "" for any other count or none. The
@@ -602,7 +611,10 @@ function workers(args) {
  *  source }`: the first pytest command with `-n auto` or `-n logical`
  *  (`workers`) in `RUN_FILES` at the root, then in at most `MAX_WORKFLOWS`
  *  workflow files by name, each read `FILE_HEAD` bytes deep; `source` is the
- *  file. `{ parallel: "" }` when none has one. */
+ *  file. A command the repository does not run is passed over: one its line
+ *  comments out or rules out before it (`NOT_RUN`), or rules out after its
+ *  code span (`THEN_RULED_OUT`), each read at most 256 characters far.
+ *  `{ parallel: "" }` when none has one. */
 export function parallelForm(root) {
   let workflows = [];
   try {
@@ -616,9 +628,14 @@ export function parallelForm(root) {
     // No workflows.
   }
   for (const source of [...RUN_FILES, ...workflows]) {
-    for (const run of readRange(path.join(root, source), 0, FILE_HEAD).toString().matchAll(PYTEST_RUN)) {
+    const text = readRange(path.join(root, source), 0, FILE_HEAD).toString();
+    for (const run of text.matchAll(PYTEST_RUN)) {
       const count = workers(run[1]);
-      if (count) return { parallel: `-n ${count}`, source };
+      const end = run.index + run[0].length + run[1].length;
+      const before = text.slice(Math.max(0, run.index - 256), run.index);
+      const line = before.slice(before.lastIndexOf("\n") + 1);
+      if (!count || NOT_RUN.test(line) || THEN_RULED_OUT.test(text.slice(end, end + 256))) continue;
+      return { parallel: `-n ${count}`, source };
     }
   }
   return { parallel: "" };
@@ -993,6 +1010,10 @@ const PYTEST = /(?<=^|[\s/])(?<!import\s)py\.?test(?=\s|$)([^\n;|&)]*)/g;
 // handed to one of ELSEWHERE (`ssh host 'cd repo; pytest tests'`).
 const LAUNCHER = /^\s*(?:(?:env|-u\s+\w+|\w+=\S*|timeout\s+\S+|(?:uv|poetry)\s+run)\s+)*(?:\S+\s+-m\s+|\S*\/)?$/;
 const ELSEWHERE = /\b(?:ssh|docker|podman|kubectl)\s/;
+// The options with which pytest runs a part of what its paths name, or
+// none of it: a name or mark expression, the tests that failed last, a
+// stepwise run, a deselected test, a collection only.
+const PARTIAL = /^(?:-[km]|--(?:lf|last-failed|sw|stepwise|deselect|co|collect-only)\b)/;
 /** True when `head`, a command's text up to a pytest run, shows the run
  *  started in this checkout. */
 const ranHere = (head) => !ELSEWHERE.test(head) && LAUNCHER.test(head.split(/[;&|(\n]/).pop());
@@ -1002,10 +1023,9 @@ const ranHere = (head) => !ELSEWHERE.test(head) && LAUNCHER.test(head.split(/[;&
  *  that names the path, whatever its other options and wherever they stand:
  *  `pytest -q -rf <path>`, `pytest -n auto <path>`, `pytest <path> -x`, the
  *  forms the line itself gives among them. A run of a part of the file is
- *  not a run of it (`pytest <path>::test_one`, `pytest -k name <path>`), and
- *  a path that is the value of `--ignore` or `--deselect` is left out, not
- *  run. Any other runner's command is run when it stands in `command`
- *  whole. */
+ *  not a run of it (`pytest <path>::test_one`, a run with one of `PARTIAL`),
+ *  and a path that is the value of `--ignore` is left out, not run. Any
+ *  other runner's command is run when it stands in `command` whole. */
 export function runsHere(command, run) {
   const plain = PLAIN_PYTEST.exec(run);
   if (!plain) {
@@ -1016,8 +1036,8 @@ export function runsHere(command, run) {
     const words = found[1].trim().split(/\s+/);
     return (
       ranHere(command.slice(0, found.index)) &&
-      !words.some((word) => word.startsWith("-k")) &&
-      words.some((word, i) => word === plain[1] && !/^--(?:ignore|deselect)$/.test(words[i - 1] || ""))
+      !words.some((word) => PARTIAL.test(word)) &&
+      words.some((word, i) => word === plain[1] && words[i - 1] !== "--ignore")
     );
   });
 }

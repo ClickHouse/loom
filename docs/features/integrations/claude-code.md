@@ -1039,6 +1039,8 @@ It is the one test file named for that file. With -q -rf the last lines are one 
     `CLAUDE.md`, `AGENTS.md`, `CONTRIBUTING`, `README`, `Makefile`, `tox.ini`,
     `noxfile.py` and `pyproject.toml` at the root, then the CI workflows. A number of
     workers is not copied: it is the count of the machine the command was written for.
+    Neither is a command its line comments out, or one a sentence rules out
+    (``Never use `pytest -n auto` ``, `` `pytest -n auto` is not safe here``).
     The line names the file it read, here in a checkout that sets its own `addopts`:
 
     ```text
@@ -1065,8 +1067,9 @@ It is the one test file named for that file. With -q -rf the last lines are one 
   or shell command that changed the file. It costs no model request. A file is asked about at
   its first change only, so a function changed later in the same file is not named. A
   test that shell command itself runs is not named on its own result: any pytest run in
-  the checkout that names the file counts, whatever its other options; a run of one test
-  of it (`<path>::<test>`, `-k <name>`) does not. A shell command
+  the checkout that names the file counts, whatever its other options; a run of a part
+  of it (`<path>::<test>`, `-k <name>`, `-m <mark>`, `--lf`, `--sw`, `--deselect`,
+  `--collect-only`) does not. A shell command
   that only reads wrote no file, so the session waits for no git call and no request
   after it; a file changed out of the hooks' sight, by a formatter run that names no
   file, is named at the next command that names it and may have written.
