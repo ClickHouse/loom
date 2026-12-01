@@ -1590,10 +1590,11 @@ client can speak for several agents.
 - **An AutoGen turn fails when Loom is unreachable.** `AssistantAgent` calls
   `update_context` once per turn, before its first model call, and does not catch its
   errors.
-- **A refused tool call reaches the model, and the run goes on.** The OpenAI Agents SDK tools
-  return Loom's error to the model as the call's result; the Pydantic AI, Mastra and AI SDK
-  tools return it as a failed tool result (Mastra answers a call outside Loom's schema with
-  its own validation message first), and the AG2 tools as a tool error.
+- **A refused tool call reaches the model, and the run goes on.** The stock `loom_tools`
+  and `loomTools` adapters for the OpenAI Agents SDK return Loom's error as the call's result.
+  The custom Python recall example uses the SDK's default generic tool error. The Pydantic AI,
+  Mastra and AI SDK tools return Loom's error as a failed tool result (Mastra answers a call
+  outside Loom's schema with its own validation message first), and the AG2 tools as a tool error.
 - **Write verdicts are hidden by the framework interface.** A `put` or `add` that lands as
   `conflicted` or `duplicate` returns normally; read the namespace's conflicts in the
   dashboard or with `conflicts.list` ([conflicts and refusal](../memory/conflicts-and-refusal.md)).
