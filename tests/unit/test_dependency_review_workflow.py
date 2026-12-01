@@ -203,6 +203,7 @@ class DependencyReviewTests(unittest.TestCase):
             ".cargo/config.toml",
             "sdk/rust/src/lib.rs",
             ".github/scripts/rust-dependency-snapshot.py",
+            ".github/scripts/test_rust_dependency_snapshot.py",
             ".github/workflows/maven-dependency-graph.yml",
         ):
             with self.subTest(path=path), self.assertRaises(POLICY.ReviewError):
