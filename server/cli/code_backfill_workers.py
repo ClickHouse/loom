@@ -164,16 +164,21 @@ def _groups(batches: list[tuple[int, list[str]]]) -> list[tuple[str, list[tuple[
     return [(g, part) for g, part in (("headers", headers), ("sources", sources)) if part]
 
 
-def sized(files: int, *, hosted: bool) -> int:
+def sized(files: int, *, hosted: bool, local: bool) -> int:
     """The worker processes of a run that names no count.
 
     One for every two CPUs the process may use: a worker extracts at about one core,
-    and the other is left to the embedder's threads, to ClickHouse and to whatever
-    else the host serves. One per GiB of memory still free, one in all where free
-    memory cannot be read, and at most `web_workers.MAX_WORKERS`. One per 50 files:
-    a smaller run stays in this process, which starts nothing. Each worker's local
-    model then embeds on at least two one-thread streams, its share of the CPUs among
-    the workers started.
+    and the other is left to ClickHouse and to whatever else the host serves. One per
+    GiB of memory still free, one in all where free memory cannot be read, and at most
+    `web_workers.MAX_WORKERS`. One per 50 files: a smaller run stays in this process,
+    which starts nothing.
+
+    One for every eight CPUs when a local model embeds the run's chunks inline
+    (`local`). Embedding is then nearly all of the work, and one process's model
+    already runs it on every CPU, as one-thread streams. A worker adds one core of
+    extraction and divides those streams, and a worker's share idles whenever its batch
+    has less to embed than another's: on eight CPUs one process is faster than two,
+    and two than four. So each worker started has at least eight streams.
 
     One when a hosted embedder embeds inline (`hosted`): each worker sends its own
     provider calls and nothing bounds them across processes, so N workers would send
@@ -182,8 +187,8 @@ def sized(files: int, *, hosted: bool) -> int:
 
     if hosted:
         return 1
-    host = min(web_workers.default_workers(free=True), web_workers.cpu_limit() // 2)
-    return max(1, min(host, files // 50))
+    cpus = web_workers.cpu_limit() // (8 if local else 2)
+    return max(1, min(web_workers.default_workers(free=True), cpus, files // 50))
 
 
 def side_by_side(batches: list[tuple[int, list[str]]]) -> bool:

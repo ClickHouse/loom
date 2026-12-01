@@ -306,7 +306,15 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
 - Without `--workers` the count is `LOOM_CODE_BACKFILL_WORKERS`, and when that is 0 (the
   default) the command sizes it: one worker for every two CPUs it may use, one per GiB
   of memory still free on the host and under the container's limit, at most 8, and one
-  per 50 files. It stays at one where free memory cannot be read (no `/proc/meminfo` and
+  per 50 files. With `--embed` and a local model the CPU share is one worker for every
+  eight CPUs, so the run stays in the command's own process below 16 CPUs: embedding is
+  then nearly all of the work, one process already runs it on every CPU, and workers
+  divide those streams into shares that idle whenever a worker's batch has less to
+  embed than another's. An entry with `embed_reuse_from` embeds only the chunks that
+  namespace lacks and keeps one worker for every two CPUs, as does a run without
+  `--embed`; where that namespace holds few of the entry's chunks, name the count
+  (`--workers N`, one for every eight CPUs).
+  It stays at one where free memory cannot be read (no `/proc/meminfo` and
   no cgroup memory limit, as on a host that is not Linux): nothing there says a second
   worker fits, so `--workers N` or the setting names the count. It stays at one when a
   hosted embedder embeds inline: each worker sends

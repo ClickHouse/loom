@@ -321,9 +321,14 @@ def _workers_for(
     return contextlib.nullcontext(None)
 
 
-def _worker_count(args: argparse.Namespace, files: int, embedder: Any, *, edge_pass: bool) -> int:
+def _worker_count(
+    args: argparse.Namespace, files: int, embedder: Any, *, edge_pass: bool, reused: bool
+) -> int:
     """The run's worker processes: `--workers`, else `code_backfill_workers`, else
-    sized from the host and the run's `files` (`code_backfill_workers.sized`).
+    sized from the host, the run's `files` and what embeds its chunks inline
+    (`code_backfill_workers.sized`). An entry that copies its vectors from another
+    namespace (`reused`) embeds only the chunks that namespace lacks, so its local
+    model is not counted as embedding the run.
 
     A run that names no count starts workers only when it runs the edge pass anyway
     (`edge_pass`): batches written side by side owe that pass, and a run that declined
@@ -336,8 +341,12 @@ def _worker_count(args: argparse.Namespace, files: int, embedder: Any, *, edge_p
         return int(asked)
     if not edge_pass:
         return 1
-    in_process = embedder is None or provider_for(embedder.model_name) in ("local", "fake")
-    n = code_backfill_workers.sized(files, hosted=not in_process)
+    provider = "" if embedder is None else provider_for(embedder.model_name)
+    n = code_backfill_workers.sized(
+        files,
+        hosted=provider not in ("", "local", "fake"),
+        local=provider == "local" and not reused,
+    )
     if n > 1:
         print(f"workers: {n}, sized from this host (--workers N sets the count)")
     return n
@@ -465,7 +474,13 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
     done_upto = "" if paths_file else await repo.get_state(org, ns, cursor_key)
     recorded = "" if paths_file else await repo.get_state(org, ns, owed_key)
     owed_in_one_process = _edge_pass(args, done_upto, recorded, side_by_side=False)
-    args.workers = _worker_count(args, len(paths), embedder, edge_pass=bool(owed_in_one_process))
+    args.workers = _worker_count(
+        args,
+        len(paths),
+        embedder,
+        edge_pass=bool(owed_in_one_process),
+        reused=cfg.embed_reuse_from not in ("", ns),  # as the ingest reads it
+    )
     size = _batch_files(len(paths), args.workers)
     run = await _Run.open(repo, cfg, args, head, org=org, ns=ns, embedder=embedder)
     model_name = run.model_name
