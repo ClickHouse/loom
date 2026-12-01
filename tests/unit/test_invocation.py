@@ -1304,13 +1304,14 @@ def test_an_assistant_tool_is_named_after_its_op_even_when_refused(monkeypatch, 
 def test_a_screen_refusal_is_named_after_its_op(monkeypatch, client, spans, capture_lookups):
     from server.auth import bearer, jwt
     from server.transport import mcp
-    from server.transport.mcp_op import OPERATIONS_BY_NAME
+    from server.transport.mcp_op import OPERATIONS_BY_NAME, is_hidden
 
     http_client, _rows, _ran = client
     monkeypatch.setattr(jwt, "authenticate_token", bearer.authenticate_token)
     mcp.attach(http_client.app)
     # A hidden op is refused by the screen first here, and named the same way.
     hidden = OPERATIONS_BY_NAME["memory.bulk_set"]
+    assert is_hidden(hidden.name)
     for op in (OPERATIONS_BY_NAME["memory.get"], hidden):
         arguments = {"namespace": "not-granted", "memory_key": "k"}
         params = {"name": op.mcp_tool_name, "arguments": arguments}
@@ -1352,3 +1353,12 @@ def test_a_repeated_refusal_in_a_batch_names_every_entry(spans, mcp_client):
     mcp_client.post("/mcp", json=[{**entry, "id": 1}, {**entry, "id": 2}])
     roots = [s for s in spans.get_finished_spans() if s.attributes.get("loom.call.root")]
     assert [s.attributes["loom.operation"] for s in roots] == [op.name, op.name]
+
+
+def test_a_routed_loom_op_call_refused_after_routing_is_named_after_its_op(spans, mcp_client):
+    params = {"name": "loom_op", "arguments": {"op": "memory.get", "arguments": {}}}
+    call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}
+    response = mcp_client.post("/mcp", json=call)
+    assert response.json()["result"]["structuredContent"]["code"] == "VALIDATION_FAILED"
+    root = next(s for s in spans.get_finished_spans() if s.attributes.get("loom.call.root"))
+    assert root.attributes["loom.operation"] == "memory.get"
