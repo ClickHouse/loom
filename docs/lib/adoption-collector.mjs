@@ -33,7 +33,14 @@ const countFields = [
   "output_tokens",
   "embedding_tokens",
 ];
-const dailyActivityFields = ["daily_successful_requests", "active_accounts", "serving_processes", "domain_activity"];
+const periodAccountFields = ["active_accounts_30d", "active_accounts_90d", "active_accounts_365d"];
+const dailyActivityFields = [
+  "daily_successful_requests",
+  "active_accounts",
+  "serving_processes",
+  "domain_activity",
+  ...periodAccountFields,
+];
 const databaseFields = ["clickhouse_hosting", "postgres_hosting", "postgres_version"];
 const snapshotFields = new Set([
   "schema_version",
@@ -140,6 +147,10 @@ function hasValidDailyActivity(report, domains) {
   const { active_accounts: accounts, serving_processes: processes, domain_activity: rows = [] } = report;
   if (report.schema_version < 3) {
     return dailyActivityFields.every((name) => !Object.hasOwn(report, name));
+  }
+  if (periodAccountFields.some((name) => Object.hasOwn(report, name))) {
+    const [month, quarter, year] = periodAccountFields.map((name) => report[name]);
+    if (![month, quarter, year].every(isCount) || month > quarter || quarter > year) return false;
   }
   if (!Array.isArray(rows) || rows.length > domains.size) return false;
   if (accounts === undefined || accounts === null)

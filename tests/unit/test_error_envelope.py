@@ -458,8 +458,16 @@ def test_a_named_5xx_over_mcp_is_retryable_only_for_an_idempotent_op(
         rl_ns=None,
         elapsed_ms=1,
     )
-    data = classify_tool_errors(out)["error"]["data"]
+    rpc = classify_tool_errors(out)["error"]
+    data = rpc["data"]
     assert (data["code"], data["category"], data["retryable"]) == (code, category, retryable)
+    assert data["op"] == "memory.set" and "memory.set" in rpc["message"]
+    assert code in rpc["message"] and "request_id=rid" in rpc["message"]
+    wait = data.get("retry_after_s")
+    hint = " (retry later)" if wait is None else f" (retry after {wait} s)"
+    assert (hint in rpc["message"]) is retryable
+    if code == "BACKEND_UNAVAILABLE":
+        assert data["operation"] == "probe"
 
 
 @pytest.mark.parametrize(

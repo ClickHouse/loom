@@ -197,24 +197,24 @@ def _handler_failed(
     result carrying its structured body, recorded under its own code. A 5xx the
     server named (a LoomServerError such as OVERLOADED or BACKEND_TIMEOUT, or an
     HTTPException whose detail has a code) stays a JSON-RPC error that carries
-    HTTP's body and is recorded under its code; any other exception is one that
-    says only "internal error" and is logged with its traceback."""
-    from server.core.errors import handler_failure_detail
+    HTTP's body and is recorded under its code. An unexpected exception is
+    logged with its traceback and returns guidance tied to the request id."""
+    from server.core.errors import classified, handler_failure_detail
     from server.core.request_work import flag_response
     from server.transport.mcp_refusals import refusal_body, refusal_text, server_failure
 
     refused = refusal_body(e)
     failure = server_failure(e) if refused is None else None
     if failure is not None:
-        failure = handler_failure_detail(failure, failure["status"], op.idempotent)
+        status = failure["status"]
+        failure = handler_failure_detail(classified(failure, status), status, op.idempotent)
     if refused is not None:
         refused = flag_response(refused)
         log.info("mcp.refused %s request_id=%s: %s", op.name, request_id, refused.get("code"))
     elif failure is not None:  # the raiser logged its cause; no traceback for a named 5xx
         log.warning("mcp.unavailable %s request_id=%s: %s", op.name, request_id, failure["code"])
     else:
-        # Full traceback at ERROR — the JSON-RPC error carries only the
-        # request id, so this line is the only place the cause is visible.
+        # The exception can include SQL or credentials. Keep it in the server log.
         log.exception("mcp.internal_error %s request_id=%s: %s", op.name, request_id, e)
     error_code = str((refused or failure or {}).get("code") or "INTERNAL_ERROR")
     _emit_mcp_event(
@@ -266,22 +266,25 @@ def _handler_failed(
                 },
             )
         )
-    if failure is not None:  # HTTP's 503/504 body, as the error's message and data
-        return flag_response(
-            _err(
-                req_id,
-                TOOL_EXEC_FAILED,
-                f"tool execution failed: {refusal_text(failure)}; request_id={request_id}",
-                data=flag_response({**failure, "tool": name, "request_id": request_id}),
-            )
-        )
-    # The exception's text (ClickHouse / SQL) stays in the log line above.
+    if failure is None:
+        guidance = "Share this request ID with your Loom administrator."
+        failure = {"code": "INTERNAL_ERROR"}
+        if not op.read_only:
+            guidance = f"Check the saved state before retrying. {guidance}"
+            failure["outcome_unknown"] = True
+        failure["next"] = guidance
+        message = f"Loom hit an internal error while running {op.name}. {guidance}"
+    else:
+        message = f"{op.name} failed. {refusal_text(failure)}"
+        if failure["retryable"] and not (failure.get("next") or failure.get("instead")):
+            wait = failure.get("retry_after_s")
+            message += " (retry later)" if wait is None else f" (retry after {wait} s)"
     return flag_response(
         _err(
             req_id,
             TOOL_EXEC_FAILED,
-            f"tool execution failed: internal error; request_id={request_id}",
-            data=flag_response({"code": "INTERNAL_ERROR", "tool": name, "request_id": request_id}),
+            f"{message} (request_id={request_id})",
+            data=flag_response({**failure, "op": op.name, "tool": name, "request_id": request_id}),
         )
     )
 

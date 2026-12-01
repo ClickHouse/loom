@@ -349,30 +349,48 @@ pip install 'clickhouse-loom[openai-agents]==1.3.0'
 ```
 
 Pass a connected [Loom agent](../../reference/python-sdk.md#construction), a model already
-configured by your application and the authenticated user's stable ID. The model can
-recall that user's preference, but it has no Loom write tool and cannot book anything.
+configured by your application and the authenticated user's stable ID. Store seat preferences
+as `preference` memories for that agent and user. The read-only tool searches those memories
+in the connected namespace, not shared definitions. Loom can return matches even when it
+abstains. The tool discards those matches and skips hits below the confidence threshold.
 
 ```python
 from agents import Agent as OpenAIAgent, Runner
-from agents import Model, RunResult
+from agents import Model, RunResult, function_tool
 from loom import Agent
-from loom.integrations.openai_agents import loom_tools
 
 
 async def answer_seat_question(loom_agent: Agent, model: Model, user_id: str) -> RunResult:
     if not user_id or user_id in {"-", "*"} or user_id != user_id.strip():
         raise ValueError("An authenticated user ID is required")
 
+    @function_tool
+    async def recall_seat_preference(query: str) -> str:
+        """Look up the authenticated user's seat preference."""
+        matches = await loom_agent.memory.search(
+            query,
+            memory_type="preference",
+            user_id=user_id,
+            agent_id=loom_agent.agent,
+            namespace_scope="this",
+            auto_touch=False,
+        )
+        if not matches.abstain:
+            for match in matches:
+                if not match.below_threshold and match.content_excerpt:
+                    return match.content_excerpt
+        return "No reliable seat preference found."
+
     assistant = OpenAIAgent(
         name="assistant",
         model=model,
-        instructions="Use loom_recall for seat preferences. Say if none are recorded.",
-        tools=loom_tools(loom_agent, user_id=user_id, only=["loom_recall"]),
+        instructions="Use recall_seat_preference. If it finds no reliable preference, say so.",
+        tools=[recall_seat_preference],
     )
     return await Runner.run(assistant, "What type of seat do I usually prefer?")
 ```
 
-The tools are Loom's `AgentTools`
+The stock `loom_tools` adapter exposes Loom's `AgentTools`
 ([sessions and tools](../../reference/python-sdk.md#sessions-and-tools)): `loom_remember`
 (`memory.set`), `loom_recall` (`memory.search`), `loom_ask` (`memory.ask`), `loom_offload`
 and `loom_fetch` (`context.offload`, `context.fetch`) and `loom_note`
@@ -462,26 +480,69 @@ established beyond its history, give the model `loom_remember`, or send the turn
 | `key_prefix`           | `openai-agents` | the items' key prefix                                           |
 | `session_settings`     | the SDK's       | `limit`: the default number of latest items `get_items` returns |
 
-For the TypeScript tools without `LoomSession`, install the published SDK and its
-supported peer in your application:
+For a TypeScript tool without `LoomSession`, install the published SDK, the
+supported OpenAI Agents SDK peer and Zod:
 
 ```bash
-npm install @clickhouse/loom@1.3.0 '@openai/agents@>=0.22.0 <0.23.0'
+npm install @clickhouse/loom@1.3.0 '@openai/agents@>=0.22.0 <0.23.0' zod@4
 ```
 
-In TypeScript, `loomTools(agent, scope)` from `@clickhouse/loom/integrations/openai-agents`
-returns the same tools built with `tool()` from `@openai/agents`, an optional peer
-dependency:
+`loomTools(agent, scope)` from `@clickhouse/loom/integrations/openai-agents` exposes
+the stock tools described above. The read-only tool below instead searches only
+preferences for the connected agent and authenticated user, and does not pass
+abstaining or below-threshold matches to the model.
 
 ```ts
-import { Agent as OpenAIAgent, run } from "@openai/agents";
-import { loomTools } from "@clickhouse/loom/integrations/openai-agents";
+import type { Agent as LoomAgent } from "@clickhouse/loom";
+import { Agent as OpenAIAgent, type Model, tool } from "@openai/agents";
+import { z } from "zod";
 
-const assistant = new OpenAIAgent({
-  name: "assistant",
-  tools: loomTools(agent, { userId: "alice" }),
-});
-const result = await run(assistant, "Book my usual seat to Lisbon");
+function createSeatAssistant(loomAgent: LoomAgent, model: Model, userId: string) {
+  const edgeWhitespace = /^[\s\u0085\u001c-\u001f]|[\s\u0085\u001c-\u001f]$/u;
+  if (!userId || userId === "-" || userId === "*" || edgeWhitespace.test(userId)) {
+    throw new Error("An authenticated user ID is required");
+  }
+
+  const recallSeatPreference = tool({
+    name: "recall_seat_preference",
+    description: "Look up the authenticated user's seat preference.",
+    parameters: z.object({ query: z.string() }),
+    async execute({ query }) {
+      const { abstain, results } = await loomAgent.call(
+        "memory.search",
+        {
+          query,
+          memory_type: "preference",
+          scope: "private",
+          namespace_scope: "this",
+          read_scope: "own_user",
+          auto_touch: false,
+        },
+        { userId },
+      );
+      const match = abstain
+        ? undefined
+        : results.find((hit) => !hit.below_threshold && hit.content_excerpt);
+      return match?.content_excerpt ?? "No reliable seat preference found.";
+    },
+  });
+
+  return new OpenAIAgent({
+    name: "assistant",
+    model,
+    instructions: "Use recall_seat_preference. If it finds no reliable preference, say so.",
+    tools: [recallSeatPreference],
+  });
+}
+```
+
+Pass your connected Loom agent, configured model and authenticated user ID:
+
+```ts
+import { run } from "@openai/agents";
+
+const assistant = createSeatAssistant(agent, model, userId);
+const result = await run(assistant, "What type of seat do I usually prefer?");
 ```
 
 For the TypeScript session example, build and install the SDK from the same checkout as
@@ -494,8 +555,8 @@ their bytes and media information when stored and read back:
 ```ts
 import { LoomSession } from "@clickhouse/loom/integrations/openai-agents";
 
-const session = new LoomSession(agent, "trip-42", { userId: "alice" });
-const result = await run(assistant, "Book my usual seat to Lisbon", { session });
+const session = new LoomSession(agent, "trip-42", { userId });
+const result = await run(assistant, "What type of seat do I usually prefer?", { session });
 ```
 
 ## CrewAI
@@ -1579,10 +1640,11 @@ client can speak for several agents.
 - **An AutoGen turn fails when Loom is unreachable.** `AssistantAgent` calls
   `update_context` once per turn, before its first model call, and does not catch its
   errors.
-- **A refused tool call reaches the model, and the run goes on.** The OpenAI Agents SDK tools
-  return Loom's error to the model as the call's result; the Pydantic AI, Mastra and AI SDK
-  tools return it as a failed tool result (Mastra answers a call outside Loom's schema with
-  its own validation message first), and the AG2 tools as a tool error.
+- **A refused tool call reaches the model, and the run goes on.** The stock `loom_tools`
+  and `loomTools` adapters for the OpenAI Agents SDK return Loom's error as the call's result.
+  The custom Python recall example uses the SDK's default generic tool error. The Pydantic AI,
+  Mastra and AI SDK tools return Loom's error as a failed tool result (Mastra answers a call
+  outside Loom's schema with its own validation message first), and the AG2 tools as a tool error.
 - **Write verdicts are hidden by the framework interface.** A `put` or `add` that lands as
   `conflicted` or `duplicate` returns normally; read the namespace's conflicts in the
   dashboard or with `conflicts.list` ([conflicts and refusal](../memory/conflicts-and-refusal.md)).
