@@ -151,20 +151,20 @@ def _backfill(**kw: Any) -> int:
     return asyncio.run(code_backfill._backfill(argparse.Namespace(**base)))
 
 
-_PATHS = [f"f{i}.py" for i in range(450)]
+_PATHS = [f"f{i}.py" for i in range(450)]  # one process cuts them every 113 files
 
 
 def test_a_first_backfill_interrupted_in_its_index_phase_gets_its_edge_pass_on_resume(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any
 ) -> None:
     store, plan = _harness(monkeypatch, tmp_path, _PATHS)
-    plan["fail_batch"] = "f200.py"
+    plan["fail_batch"] = "f113.py"
     with pytest.raises(_Interrupted):
         _backfill()
-    assert store.state["backfill_cursor:index"] == "200"
+    assert store.state["backfill_cursor:index"] == "113"
     plan["fail_batch"] = None
-    assert _backfill() == 0  # resumed at 200
-    assert plan["batches"] == ["f0.py", "f200.py", "f400.py"]
+    assert _backfill() == 0  # resumed at 113
+    assert plan["batches"] == ["f0.py", "f113.py", "f226.py", "f339.py"]
     assert plan["edges"] == 1
     assert store.state["backfill_edges_owed:index"] == ""
     assert store.state["git_head"] == "f" * 40
@@ -189,7 +189,7 @@ def test_declining_the_pass_clears_what_an_earlier_run_owed(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any
 ) -> None:
     store, plan = _harness(monkeypatch, tmp_path, _PATHS)
-    plan["fail_batch"] = "f200.py"
+    plan["fail_batch"] = "f113.py"
     with pytest.raises(_Interrupted):
         _backfill()
     plan["fail_batch"] = None
@@ -225,22 +225,23 @@ def test_a_failed_index_write_stops_the_run_at_its_batch_and_names_the_rows(
     too, and that batch never starts."""
     store, plan = _harness(monkeypatch, tmp_path, _PATHS)
     plan["unwritten"] = {
-        "f200.py": {"code_edges": 5, "code_files": 2},
-        "f400.py": {"code_edges": 9},
+        "f113.py": {"code_edges": 5, "code_files": 2},
+        "f226.py": {"code_edges": 9},
     }
     assert _backfill() == 1
-    assert plan["batches"] == ["f0.py", "f200.py"] and plan["edges"] == 0
+    assert plan["batches"] == ["f0.py", "f113.py"] and plan["edges"] == 0
     assert capsys.readouterr().err.splitlines() == [
-        "backfill stopped at 200/450: a write failed",
+        "backfill stopped at 113/450: a write failed",
         _REPORT + "7 rows out of the index (index phase: code_edges 5, code_files 2)",
         _RERUN + _COMMAND,
     ]
     # the run ends as a held one does: no watermark, the cursor before that batch
     assert "git_head" not in store.state
-    assert store.state["backfill_cursor:index"] == "200"
+    assert store.state["backfill_cursor:index"] == "113"
     plan["unwritten"] = {}
     assert _backfill() == 0
-    assert plan["batches"] == ["f0.py", "f200.py", "f200.py", "f400.py"] and plan["edges"] == 1
+    assert plan["batches"] == ["f0.py", "f113.py", "f113.py", "f226.py", "f339.py"]
+    assert plan["edges"] == 1
     assert store.state["git_head"] == "f" * 40
     assert capsys.readouterr().err == ""
 
@@ -261,7 +262,7 @@ def test_a_failed_edge_pass_write_stops_the_run_and_leaves_the_pass_owed(
     assert store.state["backfill_edges_owed:index"] == "first-backfill"
     plan["edge_unwritten"] = {}
     assert _backfill() == 0
-    assert plan["batches"] == ["f0.py", "f200.py", "f400.py"] and plan["edges"] == 2
+    assert plan["batches"] == ["f0.py", "f113.py", "f226.py", "f339.py"] and plan["edges"] == 2
     assert store.state["backfill_edges_owed:index"] == ""
     assert store.state["git_head"] == "f" * 40
 

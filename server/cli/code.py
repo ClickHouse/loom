@@ -201,9 +201,11 @@ def _add_backfill_parser(csub: argparse._SubParsersAction[argparse.ArgumentParse
     p_bf.add_argument(
         "--workers",
         type=_positive_int,
-        default=1,
+        default=None,
         help="--phase index: processes that index the cursor batches and run the edge "
-        "pass, each with its own connection and --concurrency (1: this process)",
+        "pass, each with its own connection and --concurrency (1: this process; "
+        "default: LOOM_CODE_BACKFILL_WORKERS, else sized from the host's CPUs and free "
+        "memory and from the number of files)",
     )
     _add_backfill_pass_flags(p_bf)
     p_bf.set_defaults(func=_cmd_backfill)

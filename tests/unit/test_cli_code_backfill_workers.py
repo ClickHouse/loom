@@ -8,7 +8,8 @@ stubbed stores: a worker runs its batches under the same bindings as the command
 batch, it stops inside its batch and then retires when the command, its workers or
 their whole process group is signalled or killed, and a worker that cannot start or
 retire fails the command. They need no ClickHouse and no server, so they are unit
-tests; each starts three interpreters and takes a few seconds."""
+tests; each starts three interpreters and takes a few seconds. Two workers cut 1000
+files every 125 and 600 every 75; one process cuts them every 200 and 150."""
 
 from __future__ import annotations
 
@@ -449,7 +450,7 @@ def test_a_worker_runs_its_batches_under_the_bindings_the_command_s_own_batch_ru
     assert (one.exitcode, two.exitcode) == (0, 0)
     [command] = [e["probe"] for e in _events(one_log) if e["event"] == "batch"]
     in_workers = [e for e in _events(two_log) if e["event"] == "batch"]
-    assert {e["role"] for e in in_workers} == {"worker"} and len(in_workers) == 5
+    assert {e["role"] for e in in_workers} == {"worker"} and len(in_workers) == 8
     assert len({e["pid"] for e in in_workers}) == 2
     for e in in_workers:
         assert e["probe"] == command
@@ -470,14 +471,14 @@ def test_a_worker_runs_its_batches_under_the_bindings_the_command_s_own_batch_ru
 def test_a_held_batch_on_real_workers_starts_nothing_more_and_what_ran_beside_it_is_counted(
     tmp_path: Path,
 ) -> None:
-    proc, log = _spawn(tmp_path, 2, slow="f0.py", held="f200.py")
+    proc, log = _spawn(tmp_path, 2, slow="f0.py", held="f125.py")
     proc.join(120)
     assert proc.exitcode == 1
     events = _events(log)
-    assert sorted(e["first"] for e in events if e["event"] == "batch") == ["f0.py", "f200.py"]
+    assert sorted(e["first"] for e in events if e["event"] == "batch") == ["f0.py", "f125.py"]
     cursor = [e["value"] for e in events if e.get("key") == "backfill_cursor:index"]
-    assert cursor == ["200"]
-    assert [e["files"] for e in events if e["event"] == "closed"] == [200]
+    assert cursor == ["125"]
+    assert [e["files"] for e in events if e["event"] == "closed"] == [125]
     # the held run republishes once, after its last state write
     written = [e["event"] for e in events if e["event"] in ("state", "republished")]
     assert written[-1] == "republished" and written.count("republished") == 1
@@ -493,7 +494,7 @@ def test_an_edge_batch_that_fails_a_write_stops_the_run_and_a_resume_runs_the_pa
     third batch is handed out, and the run exits 1 naming the rows the worker counted,
     with no watermark, its cursor at the end of the index phase and the pass owed. A
     resume with one process runs the pass, and only that clean pass clears the record."""
-    first, first_log = _spawn(tmp_path, 2, files=600, slow="f200.py", edge_fails="f0.py")
+    first, first_log = _spawn(tmp_path, 2, files=600, slow="f75.py", edge_fails="f0.py")
     first.join(120)
     assert first.exitcode == 1  # one failed file in 600 would not fail the run; the rows do
     assert (
@@ -501,7 +502,7 @@ def test_an_edge_batch_that_fails_a_write_stops_the_run_and_a_resume_runs_the_pa
         in capfd.readouterr().err
     )
     events = _events(first_log)
-    assert sorted(e["first"] for e in events if e["event"] == "edges") == ["f0.py", "f200.py"]
+    assert sorted(e["first"] for e in events if e["event"] == "edges") == ["f0.py", "f75.py"]
     state = {e["key"]: e["value"] for e in events if e["event"] == "state"}
     assert state == {"backfill_edges_owed:index": "workers", "backfill_cursor:index": "600"}
     resume, resume_log = _spawn(tmp_path, 1, files=600)
@@ -509,9 +510,30 @@ def test_an_edge_batch_that_fails_a_write_stops_the_run_and_a_resume_runs_the_pa
     assert resume.exitcode == 0
     events = _events(resume_log)
     assert [e["first"] for e in events if e["event"] == "batch"] == []
-    assert [e["first"] for e in events if e["event"] == "edges"] == ["f0.py", "f200.py", "f400.py"]
+    firsts = [e["first"] for e in events if e["event"] == "edges"]
+    assert firsts == ["f0.py", "f150.py", "f300.py", "f450.py"]
     owed = [e["value"] for e in events if e.get("key") == "backfill_edges_owed:index"]
     assert owed == [""]  # cleared once the pass ran without errors
+
+
+def test_a_run_with_another_worker_count_resumes_at_the_cursor(tmp_path: Path) -> None:
+    """Two workers cut 1000 files every 125 and stop at the batch held at 250, one
+    batch running beside it. One process, which cuts every 200, resumes at 250: it
+    indexes every file from there once and none before it."""
+    first, first_log = _spawn(tmp_path, 2, held="f250.py")
+    first.join(120)
+    assert first.exitcode == 1
+    cursor = [e["value"] for e in _events(first_log) if e.get("key") == "backfill_cursor:index"]
+    assert cursor == ["125", "250"]
+    resume, resume_log = _spawn(tmp_path, 1)
+    resume.join(120)
+    assert resume.exitcode == 0
+    events = _events(resume_log)
+    firsts = [e["first"] for e in events if e["event"] == "batch"]
+    assert firsts == ["f250.py", "f400.py", "f600.py", "f800.py"]
+    cursor = [e["value"] for e in events if e.get("key") == "backfill_cursor:index"]
+    assert cursor == ["400", "600", "800", "1000", ""]
+    assert [e["files"] for e in events if e["event"] == "closed"] == [750]
 
 
 @pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGKILL])
@@ -691,6 +713,83 @@ def test_a_run_starts_no_more_workers_than_either_pass_has_batches() -> None:
     args = argparse.Namespace(workers=4)
     assert isinstance(_workers_for(args, "h", 1, 1), contextlib.nullcontext)
     assert isinstance(_workers_for(args, "h", 0, 0), contextlib.nullcontext)
+
+
+def _host(monkeypatch: pytest.MonkeyPatch, *, cpus: int, free_gib: int) -> None:
+    """A host with `cpus` CPUs and room for `free_gib` processes in its free memory."""
+    from server.core import web_workers
+
+    def _default_workers(*, free: bool) -> int:
+        assert free  # the memory still free, not the limit
+        return min(cpus, free_gib, web_workers.MAX_WORKERS)
+
+    monkeypatch.setattr(web_workers, "default_workers", _default_workers)
+    monkeypatch.setattr(web_workers, "cpu_limit", lambda: cpus)
+
+
+@pytest.mark.parametrize(
+    ("cpus", "free_gib", "files", "workers"),
+    [
+        (32, 60, 50_000, 8),  # at most 8
+        (8, 60, 50_000, 4),  # one per two CPUs
+        (2, 60, 50_000, 1),
+        (1, 60, 50_000, 1),
+        (32, 3, 50_000, 3),  # one per GiB of free memory
+        (32, 0, 50_000, 1),
+        (32, 60, 99, 1),  # a small repair stays in this process
+        (32, 60, 120, 2),  # one per 50 files
+        (32, 60, 0, 1),
+    ],
+)
+def test_a_run_that_names_no_count_is_sized_from_the_host_and_its_files(
+    monkeypatch: pytest.MonkeyPatch, cpus: int, free_gib: int, files: int, workers: int
+) -> None:
+    _host(monkeypatch, cpus=cpus, free_gib=free_gib)
+    assert pool.sized(files, hosted=False) == workers
+    assert pool.sized(files, hosted=True) == 1  # workers would multiply provider calls
+
+
+@pytest.mark.parametrize(
+    ("flag", "setting", "model", "workers"),
+    [
+        (None, 0, "local:bge-small", 8),  # sized from the host
+        (None, 0, None, 8),  # no inline embedding: no provider call to multiply
+        (None, 0, "text-embedding-3-small", 1),  # a hosted embedder
+        (None, 3, "local:bge-small", 3),  # the operator's setting
+        (None, 3, "text-embedding-3-small", 3),
+        (2, 3, "local:bge-small", 2),  # the flag wins
+        (1, 3, "local:bge-small", 1),
+        (12, 0, "text-embedding-3-small", 12),
+    ],
+)
+def test_the_flag_then_the_setting_then_the_host_set_the_worker_count(
+    monkeypatch: pytest.MonkeyPatch,
+    flag: int | None,
+    setting: int,
+    model: str | None,
+    workers: int,
+) -> None:
+    import argparse
+
+    from server.cli.code_backfill import _worker_count
+    from server.settings import settings
+
+    _host(monkeypatch, cpus=32, free_gib=60)
+    monkeypatch.setattr(settings, "code_backfill_workers", setting)
+    monkeypatch.setattr(settings, "embedding_provider", "")
+    embedder = SimpleNamespace(model_name=model) if model else None
+    assert _worker_count(argparse.Namespace(workers=flag), 50_000, embedder) == workers
+
+
+def test_the_command_names_no_worker_count_by_default() -> None:
+    import argparse
+
+    from server.cli.code import register_code_cli
+
+    parser = argparse.ArgumentParser()
+    register_code_cli(parser.add_subparsers(dest="cmd"))
+    assert parser.parse_args(["code", "backfill"]).workers is None
+    assert parser.parse_args(["code", "backfill", "--workers", "3"]).workers == 3
 
 
 def test_a_worker_killed_by_a_signal_is_named_so_not_sent_to_an_error_that_is_not_there() -> None:

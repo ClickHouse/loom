@@ -270,7 +270,7 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   the tree (and implies `--no-fetch`); `--concurrency N` parallelises files; `--limit N`
   indexes a sample.
 - One process parses and extracts at about one core. `--workers N` runs the index
-  phase's batches of 200 files and the edge pass in N more processes. Each worker is the
+  phase's batches and the edge pass in N more processes. Each worker is the
   same command, started with the same arguments, so it runs as the command does: as
   `background` traffic, under the command's query tag and operation, enrolled and
   admitted for model work, with its own connection and `--concurrency`, its own
@@ -293,6 +293,16 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   group) or killing it stops every worker inside its batch before the worker retires,
   and a worker that fails, its retirement included, fails the command with its batch
   named, after the command has written its own end of the run.
+- Without `--workers` the count is `LOOM_CODE_BACKFILL_WORKERS`, and when that is 0 (the
+  default) the command sizes it: one worker for every two CPUs it may use, one per GiB
+  of memory still free on the host and under the container's limit, at most 8, and one
+  per 50 files, so a small `--paths-file` repair stays in one process. It stays at one
+  when a hosted embedder embeds inline: each worker sends its own provider calls, and
+  nothing bounds them across processes. `--workers 1` keeps any run in the command's
+  own process; on a host the backfill shares with a busy server, set the flag or the
+  setting. The run cuts its files into about four batches per worker, from 25 to 200
+  files each, so no worker waits while another finishes the heaviest batch. The cursor
+  is an index into the file list, so a run resumes at it under any worker count.
 - The first full backfill of a namespace also re-derives every file's edges after the
   name table is complete, so cross-file references bind (`--no-edges-second-pass` skips
   it). The run records that it owes the pass before its first batch and clears the record

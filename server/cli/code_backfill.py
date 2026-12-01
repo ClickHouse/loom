@@ -8,6 +8,7 @@ import asyncio
 import contextlib
 import itertools
 import logging
+import math
 import os
 import pathlib
 import shlex
@@ -56,15 +57,23 @@ def _edge_source(
     return _source
 
 
-def _cursor_batches(paths: list[str], start: int = 0) -> list[tuple[int, list[str]]]:
-    """The paths from `start` in cursor batches of 200, each with its first index. The
-    headers `headers_first` put first end their own batch, so no batch holds both a
-    header and a source: every header can be written before any source batch starts."""
+def _batch_files(files: int, workers: int) -> int:
+    """Files in a cursor batch: about four batches per worker, so a worker that draws
+    the heaviest batch does not leave the others without one, and from 25 (one round)
+    to 200 files."""
+    return min(200, max(25, math.ceil(files / (4 * workers))))
+
+
+def _cursor_batches(paths: list[str], start: int = 0, *, size: int) -> list[tuple[int, list[str]]]:
+    """The paths from `start` in cursor batches of `size`, each with its first index.
+    The cursor is an index into `paths`, so a run resumes at it whatever size the run
+    that wrote it cut by. The headers `headers_first` put first end their own batch, so
+    no batch holds both a header and a source: every header can be written before any
+    source batch starts."""
     from server.code.app.index.ingest_headers import HEADER_EXTS
 
-    batch = 200
     split = next((i for i, p in enumerate(paths) if not p.endswith(HEADER_EXTS)), len(paths))
-    cuts = {*range(0, split, batch), *range(split, len(paths), batch), start, len(paths)}
+    cuts = {*range(0, split, size), *range(split, len(paths), size), start, len(paths)}
     return [(a, paths[a:b]) for a, b in itertools.pairwise(sorted(c for c in cuts if c >= start))]
 
 
@@ -301,6 +310,22 @@ def _workers_for(
     return contextlib.nullcontext(None)
 
 
+def _worker_count(args: argparse.Namespace, files: int, embedder: Any) -> int:
+    """The run's worker processes: `--workers`, else `code_backfill_workers`, else
+    sized from the host and the run's `files` (`code_backfill_workers.sized`)."""
+    from server.embedding.embedder import provider_for
+    from server.settings import settings
+
+    asked = args.workers or settings.code_backfill_workers
+    if asked:
+        return int(asked)
+    in_process = embedder is None or provider_for(embedder.model_name) in ("local", "fake")
+    n = code_backfill_workers.sized(files, hosted=not in_process)
+    if n > 1:
+        print(f"workers: {n}, sized from this host (--workers N sets the count)")
+    return n
+
+
 async def _index_batches(
     run: _Run, batches: list[tuple[int, list[str]]], workers: code_backfill_workers.Workers | None
 ) -> AsyncGenerator[tuple[int, list[str], dict[str, int], str], None]:
@@ -369,7 +394,7 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
     from server.core.ch import get_client
 
     if args.phase == "embed":
-        if args.workers > 1:
+        if (args.workers or 1) > 1:
             print("--workers applies to --phase index", file=sys.stderr)
             return 2
         return await _backfill_embed(CodeRepo(), *_identity(args), args)
@@ -416,6 +441,8 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
         print(f"chunks stored as dim=0 stubs for model {model}; run --phase embed after")
 
     suffix = str(getattr(args, "embedding_model_suffix", "") or "")
+    args.workers = _worker_count(args, len(paths), embedder)
+    size = _batch_files(len(paths), args.workers)
     run = await _Run.open(repo, cfg, args, head, org=org, ns=ns, embedder=embedder)
     model_name = run.model_name
     if suffix:
@@ -425,7 +452,7 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
     mode = "repair" if paths_file else "twin" if suffix else "backfill"
     done_upto = "" if paths_file else await repo.get_state(org, ns, cursor_key)
     start_idx = int(done_upto) if done_upto.isdigit() else 0
-    batches = _cursor_batches(paths, start_idx)
+    batches = _cursor_batches(paths, start_idx, size=size)
     owed, recorded = await _record_edge_pass(
         repo,
         org,
@@ -438,7 +465,7 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
     started = time.monotonic()
     counters = index_counters()
     second: dict[str, int] | None = None
-    edge_batches = len(_cursor_batches(paths)) if owed else 0
+    edge_batches = len(_cursor_batches(paths, size=size)) if owed else 0
     workers = await stack.enter_async_context(_workers_for(args, head, len(batches), edge_batches))
     held = await _index_phase(
         run, paths, batches, workers, counters=counters, cursor_key=cursor_key, started=started
@@ -641,7 +668,7 @@ async def _second_edge_pass(
     forget_index_reads()
     started = time.monotonic()
     counters = run.edges
-    batches = _cursor_batches(paths)
+    batches = _cursor_batches(paths, size=_batch_files(len(paths), run.args.workers))
     print(f"second edge pass: {len(paths)} files against the finished name table")
     if workers is None:
         for _b, chunk in batches:

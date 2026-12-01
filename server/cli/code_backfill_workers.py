@@ -162,6 +162,26 @@ def _groups(batches: list[tuple[int, list[str]]]) -> list[tuple[str, list[tuple[
     return [(g, part) for g, part in (("headers", headers), ("sources", sources)) if part]
 
 
+def sized(files: int, *, hosted: bool) -> int:
+    """The worker processes of a run that names no count.
+
+    One for every two CPUs the process may use: a worker extracts at about one core,
+    and the other is left to the embedder's threads, to ClickHouse and to whatever
+    else the host serves. One per GiB of memory still free, and at most
+    `web_workers.MAX_WORKERS`. One per 50 files: a smaller run stays in this process,
+    which starts nothing and owes no edge pass for batches written side by side.
+
+    One when a hosted embedder embeds inline (`hosted`): each worker sends its own
+    provider calls and nothing bounds them across processes, so N workers would send
+    N times the calls of one."""
+    from server.core import web_workers
+
+    if hosted:
+        return 1
+    host = min(web_workers.default_workers(free=True), web_workers.cpu_limit() // 2)
+    return max(1, min(host, files // 50))
+
+
 def side_by_side(batches: list[tuple[int, list[str]]]) -> bool:
     """Whether N workers would write any of `batches` beside another of its group."""
     return any(len(part) > 1 for _g, part in _groups(batches))
