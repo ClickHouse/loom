@@ -277,7 +277,7 @@ class Restore:
             self.recorded = await self.budget.call(stores.identity(ch, self.conn))
             await self.budget.call(stores.stopped_and_schema(ch))
             first = await self.page(None, None)
-            stores.descriptor(first["descriptor"], self.recorded)
+            stores.check_descriptor(first["descriptor"], self.recorded)
             await self.budget.call(local.checked(self.conn, first["descriptor"], self.recorded))
             await self.budget.call(self.control(first["descriptor"], claim=True))
             await self.budget.call(_migrate(self.conn))
@@ -339,7 +339,7 @@ class Restore:
                     protocol.compare(descriptor, first["descriptor"])
                 except protocol.SnapshotChanged:
                     pass
-                stores.descriptor(first["descriptor"], self.recorded)
+                stores.check_descriptor(first["descriptor"], self.recorded)
                 await self.budget.call(self.control(first["descriptor"]))
 
     async def copy(self, first: dict[str, Any]) -> None:

@@ -345,7 +345,7 @@ async def request(
         reason = "a router replica is not upgraded for cell control fencing"
         raise RouterRefused([Refusal("cell control", reason)])
     if response.status_code != 200 and answer.get("code") == "BACKEND_UNAVAILABLE":
-        raise refused(f"router reply unknown ({path or 'the read'}, 503): stop and rerun")
+        raise refused(f"the directory is unavailable ({path or 'the read'}, 503): stop and rerun")
     if response.status_code != 200:
         code = f" {answer['code']}" if isinstance(answer.get("code"), str) else ""
         reason = (

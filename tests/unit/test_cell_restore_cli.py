@@ -263,7 +263,7 @@ def _restore_through_control(monkeypatch, operator, *, schema=None, migrate=None
     monkeypatch.setattr(apg, "take_lock", AsyncMock())
     monkeypatch.setattr(stores, "identity", AsyncMock(return_value={"deployment_id": "dep-first"}))
     monkeypatch.setattr(stores, "stopped_and_schema", AsyncMock(side_effect=schema))
-    monkeypatch.setattr(stores, "descriptor", lambda value, recorded: None)
+    monkeypatch.setattr(stores, "check_descriptor", lambda value, recorded: None)
     monkeypatch.setattr(local, "checked", AsyncMock())
     monkeypatch.setattr(cell_control, "check_lock", AsyncMock())
     monkeypatch.setattr(cell_control, "paired", AsyncMock())
@@ -292,6 +292,14 @@ def test_operator_refusal_is_reported_as_definite(monkeypatch, capsys, operator,
     err = capsys.readouterr().err
     assert f"router refused {said}: operator refused; the cell is not restored" in err
     assert "outcome may be unknown" not in err
+
+
+def test_unavailable_directory_before_the_claim_is_reported_as_definite(monkeypatch, capsys):
+    operator = _refuse(503, "BACKEND_UNAVAILABLE", claim=False)
+    assert _restore_through_control(monkeypatch, operator) == 1
+    err = capsys.readouterr().err
+    assert "the directory is unavailable (the read, 503)" in err
+    assert "the cell is not restored" in err and "outcome may be unknown" not in err
 
 
 def test_local_refusal_before_the_claim_is_reported_as_definite(monkeypatch, capsys):
@@ -344,7 +352,7 @@ def test_unavailable_directory_after_the_claim_keeps_the_unknown_outcome(monkeyp
     operator = _refuse(503, "BACKEND_UNAVAILABLE", claim=True)
     assert _restore_through_control(monkeypatch, operator) == 1
     err = capsys.readouterr().err
-    assert "router reply unknown (/claim, 503)" in err
+    assert "the directory is unavailable (/claim, 503)" in err
     assert "outcome may be unknown; rerun the same command" in err
     assert "not restored" not in err
 
@@ -371,7 +379,7 @@ def test_directory_fingerprint_uses_full_configured_org_reader(monkeypatch):
     value["current_fp"] = cell.as_value(
         {**cell.fingerprint("dep-first"), "configured_orgs": ["repo-only"]}
     )
-    stores.descriptor(value, {"deployment_id": "dep-first"})
+    stores.check_descriptor(value, {"deployment_id": "dep-first"})
     assert "repo-only" in cell.fingerprint("dep-first")["configured_orgs"]
 
 

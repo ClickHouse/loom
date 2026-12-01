@@ -19,7 +19,7 @@ async def identity(ch: Any, conn: Any) -> dict[str, Any]:
     return held
 
 
-def descriptor(value: dict[str, Any], recorded: dict[str, Any]) -> None:
+def check_descriptor(value: dict[str, Any], recorded: dict[str, Any]) -> None:
     from server.code.domain.index import repos
 
     if value["cell"] != settings.cell or value["deployment_id"] != recorded["deployment_id"]:
