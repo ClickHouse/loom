@@ -172,7 +172,8 @@ async def _migrate(conn: Any, seconds: float) -> None:
 
     # Each migration statement gets the rest of --wait, and the server cancels it once
     # the client's connection closes, so none outlives the restore.
-    await conn.execute(f"SET statement_timeout = {max(1, int(seconds * 1000))}")
+    # Postgres takes at most 2**31 - 1 ms; a longer --wait is that bound.
+    await conn.execute(f"SET statement_timeout = {min(max(1, int(seconds * 1000)), 2**31 - 1)}")
     await conn.execute("SET client_connection_check_interval = '1s'")
     await pg_migrate.migrate_borrowed(conn)
     await conn.execute("RESET statement_timeout")

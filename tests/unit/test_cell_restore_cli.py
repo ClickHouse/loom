@@ -652,3 +652,20 @@ async def test_a_failing_migration_closes_the_session_it_ran_on(monkeypatch):
     with pytest.raises(RuntimeError, match="migration failed"):
         await budget.call(cell_restore._migrate(conn, budget.left()))
     assert budget.closed and owner.closed is conn
+
+
+@pytest.mark.asyncio
+async def test_a_wait_past_postgres_timeout_range_sets_its_largest_value(monkeypatch):
+    from server.core.schema import pg_migrate
+
+    calls = []
+
+    class Connection:
+        async def execute(self, sql):
+            calls.append(sql)
+
+    monkeypatch.setattr(pg_migrate, "migrate_borrowed", AsyncMock())
+    monkeypatch.setattr(cell_restore.local, "schema_current", AsyncMock(return_value=True))
+    monkeypatch.setattr(cell_restore.local, "transaction", AsyncMock())
+    await cell_restore._migrate(Connection(), 3_000_000.0)
+    assert calls[0] == f"SET statement_timeout = {2**31 - 1}"

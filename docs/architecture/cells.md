@@ -1562,13 +1562,13 @@ Pages have fixed row and byte bounds and use the directory's `(cell, org)` index
 placement added during the scan restarts it; a configuration change refuses the run. Close
 an open cell for the restore with `loom cell limit --cell <cell> --closed`, so new
 placements cannot restart the scan, and reopen it with `--open` after reconciliation; when
-restore reported `resume_attach`, reopen it once attach reaches `serving`. An attaching first
-cell that is not the directory's sole cell reports no `resume_attach`: attach refuses while
-another row exists, so remove that row and resume attach before reopening. There is no
-maximum number of orgs. Select a longer `--wait` for a larger cell. Every completed batch,
-including a no-op retry, acknowledges new WAL before success. A failure or interrupted
-commit can leave completed batches in place: repeat the same command while the cell stays
-stopped.
+restore reported `resume_attach`, reopen it once attach reaches `serving`. An attaching
+first cell that is not the directory's sole cell reports no `resume_attach`: attach refuses
+while another row exists, so remove that row and resume attach before reopening. There is no
+maximum number of orgs. Select a longer `--wait` for a larger cell, and for pending Postgres
+migrations: they run within it. Every completed batch, including a no-op retry, acknowledges
+new WAL before success. A failure or interrupted commit can leave completed batches in
+place: repeat the same command while the cell stays stopped.
 
 Mode rises from `recording` to `enforced` when either store record requires it. The
 immutable first row must match the directory. After attach records fingerprints, the
