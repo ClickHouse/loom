@@ -736,6 +736,13 @@ class Router:
             )
         try:
             answer = await directory.administration_identity(name, presented)
+        except cell_admin.Unprovisioned:
+            # Not an outage: the cell answers automation_unprovisioned, never a retry.
+            return _refused(
+                404,
+                "this cell has no administration identities; run `loom cell automation`",
+                code="ADMINISTRATION_UNPROVISIONED",
+            )
         except (directory.DirectoryUnavailable, cell_admin.InvalidAdministration):
             return _refused(503, "cell administration identity is unavailable")
         if answer is None:

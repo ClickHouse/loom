@@ -220,6 +220,10 @@ Each code below is an anchor: `errors.md#<code in lowercase>` is the address an 
 
 Raised in `server/memory/app/profile.py`.
 
+#### `ADMINISTRATION_UNPROVISIONED`
+
+Raised in `server/router/app.py`. Category `configuration`, retryable: no.
+
 #### `ADMISSION_CONTENDED`
 
 HTTP 503, raised as `server.memory.store.pg_memory.AdmissionContendedError`. 503 — commits kept landing in this write's scope faster than it could re-check against them. Category `capacity`, retryable: yes for an idempotent op, no for another op once it ran.

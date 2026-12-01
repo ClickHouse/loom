@@ -275,3 +275,17 @@ def test_a_point_read_of_a_cell_the_directory_does_not_hold_is_no_such_cell(
     )
     assert response.status_code == 404
     assert response.json()["code"] == "NO_SUCH_CELL"
+
+
+def test_an_unprovisioned_cell_is_told_so_not_to_retry(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = _identity_client(monkeypatch, [])
+
+    async def unprovisioned(name: str, presented: str) -> dict[str, Any]:
+        return cell_admin.identity(_row(administration="[]"))
+
+    monkeypatch.setattr(directory, "administration_identity", unprovisioned)
+    answer = client.get(
+        "/cells/v1/cells/alpha/administration", headers={"Authorization": "Bearer lcr_alpha"}
+    )
+    assert answer.status_code == 404
+    assert answer.json()["code"] == "ADMINISTRATION_UNPROVISIONED"

@@ -10,6 +10,11 @@ module ClickHouse
       CODE = "ACTIVITY_UNAVAILABLE"
     end
 
+    # `ADMINISTRATION_UNPROVISIONED`: Server code
+    class AdministrationUnprovisioned < Error
+      CODE = "ADMINISTRATION_UNPROVISIONED"
+    end
+
     # `ADMISSION_CONTENDED`: HTTP 503. 503 — commits kept landing in this write's scope faster than it could re-check against them.
     class AdmissionContended < Error
       CODE = "ADMISSION_CONTENDED"
@@ -970,10 +975,11 @@ module ClickHouse
       CODE = "WRONG_CELL"
     end
 
-    # The Error subclass for each server code (193 codes); a code not
+    # The Error subclass for each server code (194 codes); a code not
     # listed raises Error itself.
     ERROR_CLASSES = {
       "ACTIVITY_UNAVAILABLE" => ActivityUnavailable,
+      "ADMINISTRATION_UNPROVISIONED" => AdministrationUnprovisioned,
       "ADMISSION_CONTENDED" => AdmissionContended,
       "AMBIGUOUS_KEY" => AmbiguousKey,
       "ANALYSIS_UNAVAILABLE" => AnalysisUnavailable,

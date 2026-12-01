@@ -19,6 +19,10 @@ class InvalidAdministration(ValueError):
     """The directory does not hold a complete supported administration identity."""
 
 
+class Unprovisioned(InvalidAdministration):
+    """The cell's row holds no administration identities yet (`loom cell automation`)."""
+
+
 def _text(value: Any, maximum: int) -> str:
     if not is_text(value, maximum):
         raise InvalidAdministration("Invalid administration identity")
@@ -32,6 +36,8 @@ def public_pair(raw: str) -> dict[str, dict[str, str]]:
         entries = decode_json(raw)
     except ValueError as error:
         raise InvalidAdministration("Invalid administration metadata") from error
+    if entries == []:
+        raise Unprovisioned("No administration identities are registered")
     if type(entries) is not list or len(entries) != 2:
         raise InvalidAdministration("Two administration identities are required")
     answer: dict[str, dict[str, str]] = {}
