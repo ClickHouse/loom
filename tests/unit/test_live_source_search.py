@@ -408,8 +408,8 @@ async def test_live_search_dynamic_quota_and_fault_tolerance(native, indexed, mo
     assert seen_top_k == [("original-source", 2), ("second-source", 3)]
     assert [h.id for h in output.live.hits] == ["hit-1", "hit-2-0", "hit-2-1", "hit-2-2"]
 
-    # Now verify that if the second source hits the shared deadline, the first hit is preserved.
-    monkeypatch.setattr(settings, "knowledge_live_search_timeout_seconds", 0.05)
+    # Now verify that if the second source hits the search cutoff, the first hit is preserved and published.
+    monkeypatch.setattr(settings, "knowledge_live_search_timeout_s", 0.05)
 
     async def timeout_on_second(source, access, query, *, top_k, deadline):
         if source.source_id == "original-source":
