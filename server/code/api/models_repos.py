@@ -186,10 +186,10 @@ class CodeRepoAddInput(BaseModel):
     # `@generated` marker, the repository's `.gitattributes` linguist rules) — on unless
     # the maintainer says otherwise
     exclude_generated: bool = True
-    # The compiler tier's producer; "" infers it from the tree's manifests (go.mod,
-    # package.json, CMakeLists.txt, pyproject). "jvm" is explicit only: a root pom.xml
-    # in a mixed-language repository claims nothing.
-    scip_producer: Literal["", "go", "typescript", "clang", "python", "jvm"] = ""
+    # The compiler tier's producer; "" infers it from the tree's manifests (go.mod → go,
+    # tsconfig / package.json → typescript, a root CMakeLists.txt → clang, pyproject →
+    # python)
+    scip_producer: Literal["", "go", "typescript", "clang", "python"] = ""
     # More branches chosen at add time, each its own index sharing the mirror and
     # inheriting rule, token, git proxy identity and paths; per-branch refusals come
     # back in `skipped`, never undoing the ones registered.

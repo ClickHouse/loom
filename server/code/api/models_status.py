@@ -159,7 +159,7 @@ class CodeIndexStatusOutput(BaseModel):
     # The scip-python watermark by name, whatever the entry's primary tier; '' when unset.
     scip_commit_py: str = ""
     # The primary compiler tier's producer (clang | typescript | go | python); '' when no tier
-    # has a watermark. A jvm entry reports '' until the tier table carries its spec.
+    # has a watermark.
     scip_producer: str = ""
     # Every compiler tier with a watermark or configured for the entry, the primary first.
     compiler_tiers: list[CodeCompilerTier] = Field(default_factory=list)
