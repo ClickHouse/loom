@@ -367,7 +367,9 @@ async def answer_seat_question(loom_agent: Agent, model: Model, user_id: str) ->
     @function_tool
     async def recall_seat_preference(query: str) -> str:
         """Look up the authenticated user's seat preference."""
-        matches = await loom_agent.memory.search(query, user_id=user_id, auto_touch=False)
+        matches = await loom_agent.memory.search(
+            query, user_id=user_id, agent_id=loom_agent.agent, auto_touch=False
+        )
         if not matches.abstain:
             for match in matches:
                 if not match.below_threshold and match.content_excerpt:
