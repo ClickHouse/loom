@@ -154,7 +154,7 @@ def task_inputs(protocol, task_id, *, binding=None):
 
 
 def agent_workspace(workspace, mirror, commit):
-    """Check out the task base with no host path or account under .git."""
+    """Check out the task base with no host path or account name under .git."""
     workspace.mkdir(parents=True)
     git(workspace, "init", "--quiet")
     git(workspace, "fetch", "--quiet", "--depth=1", str(mirror), commit)

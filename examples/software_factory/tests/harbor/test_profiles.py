@@ -74,7 +74,7 @@ class ProfileContracts(unittest.TestCase):
                 ),
                 patch.object(profile, "HistoricalGrader", return_value=historical),
                 patch.object(profile, "agent_workspace") as checkout,
-                patch.object(profile, "git", return_value=(task.base_commit + "\n").encode()),
+                patch.object(profile, "git"),
             ):
                 spec, images = profile.stage_task(
                     {"visible_test_call_limit": None},
