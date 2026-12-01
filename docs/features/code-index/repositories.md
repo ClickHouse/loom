@@ -38,7 +38,8 @@ tier and no compiler tier
 
 Each org holds at most `LOOM_CODE_SELF_SERVICE_MAX_REPOS` (20) entries.
 
-Any signed-in member of an org can add a repository and becomes its first maintainer.
+Any signed-in member of an org can add a repository and becomes its first maintainer:
+a sign-in carries the `writer` role, which `code.repo.add` asks of the token itself.
 With `LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY=true` only a platform admin can (see
 the rules below).
 The remote can be `owner/name` (GitHub shorthand), an HTTPS URL, or an SSH/scp-style
@@ -68,7 +69,7 @@ chunks carry a vector; until then `code.search` answers lexically
 | Op                          | Role   | Does                                                                                                                                                      |
 | --------------------------- | ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `code.repo.remote_branches` | viewer | what the Git remote shows before anything is written: provider, branches and heads, default branch, release-shaped branches, quota and readiness warnings |
-| `code.repo.add`             | viewer | add `repo@branch` (blank discovers the remote default), optionally more `branches`; access, filters, `scip_producer`, `access_token`                      |
+| `code.repo.add`             | writer | add `repo@branch` (blank discovers the remote default), optionally more `branches`; access, filters, `scip_producer`, `access_token`                      |
 | `code.repo.add_branch`      | admin  | index another branch of a repository you maintain; it inherits remote, token, prefixes and access                                                         |
 | `code.repo.set_access`      | admin  | set `classification` (`standard` / `restricted`) and `join_policy` (`open` / `approval` / `closed`)                                                       |
 | `code.repo.set_source`      | admin  | link the tracker namespaces this repository reads, primary first ([tracker overview](../tracker/overview.md#linking-a-tracker-to-a-repository))           |
@@ -80,9 +81,15 @@ Arguments are in the [operations reference](../../reference/operations.md#code).
 `code.repo.set_access` are not callable over MCP: a call answers `OP_NOT_ON_MCP`. Adding
 a repository clones it, stores and embeds its files and can run its build code, and its
 access setting decides who reads it. The four stay on HTTP with the roles above, for the
-dashboard, `loom call` and the SDKs; a session whose agent has a shell and a token can
-still call them there. `LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY=true` (below) leaves
-adding to platform admins on every transport.
+dashboard, `loom call` and the SDKs.
+
+`code.repo.add` names no namespace, so the token's own role decides and no grant raises
+it. A token whose role is `viewer` adds no repository on any transport, so a coding-agent
+session given a read-only token cannot add one. A session that runs on a member's own
+sign-in, or on any other `writer` token, can still add one from a shell: the server
+cannot tell the agent's call from the member's.
+`LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY=true` (below) leaves adding to platform
+admins on every transport.
 
 Rules:
 

@@ -63,6 +63,7 @@ _HTTP_FIELDS = {
 _IDENTITY_FIELDS = {"org", "namespace", "agent"}
 # These namespaces name the object being managed, not the caller's scope.
 _EXPLICIT_NAMESPACE_OPS = {
+    "collection.budget_set",
     "collection.delete",
     "collection.move",
     "namespace.cancel_request",

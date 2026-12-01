@@ -52,15 +52,52 @@ nothing that says the change exists. Two checks decide, one per source.
   counts when it is the indexed head or an ancestor of it. The mirror answers with
   `git merge-base --is-ancestor`, remembered per commit and head.
 
-| Reads                                                                                                                                                                                                                                                                                                     | Bound                                                                                                             |
-| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| the history leg and history section of `code.search`, `code.history`, `code.symbol_history`, `code.impact`, `code.context_pack`, co-change, churn, the test map's co-change rows, review comments on a path                                                                                               | the indexed head                                                                                                  |
-| a merged PR by number or merge commit: `code.review_brief`, `code.history` (`numbers`), `code.conventions` (`pr_number`), `code.backport_gap`, `code.first_build`, `code.context_pack` and `code.context_packs` (`pr_number`), `code.verify_citations` (`pr_number`), `code.bisect_candidates` (`fix_pr`) | the indexed head                                                                                                  |
-| a commit: `code.verify_citations` (`at_commit`), `code.bisect_candidates` (`bad_sha`), `code.first_build` (`sha`)                                                                                                                                                                                         | the indexed head                                                                                                  |
-| a window: `code.blame_range`, the scan of `code.bisect_candidates`, `code.backport_gaps`                                                                                                                                                                                                                  | the indexed head, for the window's ends and for the changes inside it                                             |
-| `code.index_status` with `commit`, `code.coverage.watch`                                                                                                                                                                                                                                                  | `ready` turns true when the index reaches the commit; until then the commit reads as one the mirror does not hold |
-| `code.pr_check`                                                                                                                                                                                                                                                                                           | none: a later duplicate is a duplicate                                                                            |
-| an unmerged change: `open: true` on `code.review_brief`, the post-image of `pr_number` on `code.symbol`, `code.callers` and `code.impact`, `head_sha` or `files` and `diff` on `code.conventions`                                                                                                         | none: the change is outside the head by definition, and is read against it                                        |
+The issue and PR mirror (`code_gh_items`) follows the forge as the ledger does. A PR it
+records as merged after `history_until` is not read by its number: `code.history`
+(`numbers`), `code.verify_citations` (a `#N` citation) and the number lookups of memory
+grounding answer as for a number nobody recorded. An issue is not a change and an
+unmerged PR is outside every head, so both are read whole. One read takes the whole
+mirror: the `as_of` gate of memory grounding
+(`LOOM_MEMORY_ASK_PR_TEMPORAL_GATE`) asks when a number was opened, which is the
+forge's fact at any head, so a memory citing a PR opened after the anchor is dropped
+whether or not the index holds its merge.
+
+| Reads                                                                                                                                                                                                                                                                                                     | Bound                                                                                                                                        |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| the history leg and history section of `code.search`, `code.history`, `code.symbol_history`, `code.impact`, `code.context_pack`, co-change, churn, the test map's co-change rows, review comments on a path                                                                                               | the indexed head                                                                                                                             |
+| a merged PR by number or merge commit: `code.review_brief`, `code.history` (`numbers`), `code.conventions` (`pr_number`), `code.backport_gap`, `code.first_build`, `code.context_pack` and `code.context_packs` (`pr_number`), `code.verify_citations` (`pr_number`), `code.bisect_candidates` (`fix_pr`) | the indexed head                                                                                                                             |
+| a commit: `code.verify_citations` (`at_commit`), `code.bisect_candidates` (`bad_sha`), `code.first_build` (`sha`)                                                                                                                                                                                         | the indexed head                                                                                                                             |
+| a window: `code.blame_range`, the scan of `code.bisect_candidates`, `code.backport_gaps`                                                                                                                                                                                                                  | the indexed head, for the window's ends and for the changes inside it                                                                        |
+| `code.index_status` with `commit`, `code.coverage.watch`                                                                                                                                                                                                                                                  | `ready` turns true when the index reaches the commit; until then the commit reads as one the mirror does not hold                            |
+| `code.pr_check`                                                                                                                                                                                                                                                                                           | none: a later duplicate is a duplicate                                                                                                       |
+| an unmerged change in the mirror: `open: true` on `code.review_brief`, the post-image of `pr_number` on `code.symbol`, `code.callers`, `code.callees` and `code.impact`, `head_sha` on `code.conventions`                                                                                                 | read against the indexed head while the change is unmerged or merged inside it; one merged after it reads as a head the mirror lacks (below) |
+| a change the caller sends: `pr_files` and `pr_diff` on those reads, `files` and `diff` on `code.conventions`                                                                                                                                                                                              | none: it is the caller's own, read as sent against the indexed head                                                                          |
+
+The mirror keeps a PR's `refs/pull/N/head` after the merge, so a read of an unmerged
+change by `pr_number` first asks whether the PR was merged after the indexed head. It
+was when its head is on the namespace's branch outside the indexed head, or when the
+ledger or the issue and PR mirror records its merge after `history_until` (a squash or a
+rebase leaves the head off the branch). Such a PR answers as one whose head the mirror
+lacks (`head_not_in_mirror`), on `code.review_brief` with `open: true` and on the
+post-image of `code.symbol`, `code.callers`, `code.callees` and `code.impact`.
+`code.conventions` places a `head_sha` the same way, with the `pr_number` sent beside
+it: a commit on the branch outside the indexed head, or the head of a PR recorded as
+merged after it, is read as a commit the mirror lacks. A post-image the caller sends
+(`pr_files`, `pr_diff`) is the caller's own and is read as sent; its brief takes a title
+and an author from the issue and PR mirror only for a PR that mirror does not record as
+merged after `history_until`.
+
+A read of the state or the records that fails places nothing, so the head is not read,
+and the server logs the failure as a warning. A read by `pr_number` then answers
+`head_not_in_mirror`. `code.conventions` answers with its diff-dependent rules `unknown`
+and the note `head_sha not placed`, and does not read the ledger's merge commit in the
+head's stead.
+
+Each such read places its head again, ahead of any cached post-image. One git process
+reads the PR head and the branch tip, and the mirror answers an ancestry question once
+per pair of commits, so a head, a branch tip and an indexed head that stand still cost
+that one process. The indexed head and the merge records are read every time, since
+either changes while the mirror stands still.
 
 `code.blame_range` and `code.first_build` also answer across the branches of one
 repository. For them a commit counts when the indexed head of the addressed namespace
@@ -394,10 +431,15 @@ tracker-only parts as missing.
 - **History stops at the indexed head.** A change merged after the newest one the
   indexed commit contains is left out of ranking and linking, and reads as unknown by
   its number or its merge commit ([the bound](#history-stays-inside-the-indexed-head)).
-  Three things follow the forge or the branch and are not bounded: the issue and PR
-  mirror (a number's kind, title, state and dates, with no files), the tracker's
-  records, and the lag and `clone_head` of `code.index_status`, which say how far the
-  branch is ahead of the index. A review brief stored while the head held its merge is
+  These follow the forge or the branch and are not bounded: an issue and an unmerged
+  PR in the issue and PR mirror (kind, title, state and dates, with no files), the
+  tracker's records other than the builds `code.first_build` reads, and the lag and
+  `clone_head` of `code.index_status`, which say how far the branch is ahead of the
+  index. An open PR that branched from a commit after the indexed head is read against
+  the index like any other, so a definition its base has and the index lacks reads as
+  one the PR adds. A PR merged by squash or rebase after the head that neither the
+  ledger nor the issue and PR mirror holds reads as an open one while its
+  `refs/pull/N/head` is on the mirror. A review brief stored while the head held its merge is
   served by a host without the mirror when the ledger has no row for its PR. A test-map
   row mined from a later change stays until the next `code_graph_stats` pass
   (`LOOM_CODE_GRAPH_STATS_INTERVAL_SECONDS`, a week) retires it, and is not retired in

@@ -13,6 +13,7 @@ import path from "node:path";
 import { execFileSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { cachePathFor } from "../lib/repo-scope.mjs";
+import { placeCache, seedCache } from "./seeded-cache.mjs";
 import { hostEnv } from "./host-env.mjs";
 
 const HOOKS = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "hooks");
@@ -40,14 +41,12 @@ function freshTmp() {
 }
 
 function seedIndexed(root, tmp) {
-  fs.writeFileSync(
-    cachePathFor(root, tmp),
-    JSON.stringify({ ts: Date.now(), indexed: true, org: "o", namespace: "code-x", repo: "x/y", prefixes: [] }),
-  );
+  seedCache(root, tmp, { ts: Date.now(), indexed: true, org: "o", namespace: "code-x", repo: "x/y", prefixes: [] });
 }
 
 /** Run one hook; `stdin` is a string (sent as is) or an object (JSON). */
 function run(hook, stdin, { tmp, url = REFUSED, token = "t", env = {}, event = "X" }) {
+  placeCache(tmp, url, token);
   return new Promise((resolve) => {
     const started = Date.now();
     const child = spawn(process.execPath, [path.join(HOOKS, hook), event], {
@@ -199,7 +198,7 @@ test("shunt: a refused connection with no cached entry passes and is retried soo
   );
   assert.equal(r.code, 0);
   assert.equal(r.out, "");
-  const entry = JSON.parse(fs.readFileSync(cachePathFor(dir, tmp), "utf8"));
+  const entry = JSON.parse(fs.readFileSync(cachePathFor(dir, tmp, { serverUrl: REFUSED, token: "t" }), "utf8"));
   assert.equal(entry.indexed, false);
   assert.equal(entry.unresolved, true);
 });
@@ -216,7 +215,8 @@ test("shunt: a 401 from the repository lookup passes the call and records it unr
     assert.equal(r.code, 0);
     assert.equal(r.out, "");
     assert.deepEqual(seen, ["/v1/code.repos"]);
-    assert.equal(JSON.parse(fs.readFileSync(cachePathFor(dir, tmp), "utf8")).unresolved, true);
+    const cache = cachePathFor(dir, tmp, { serverUrl: url, token: "t" });
+    assert.equal(JSON.parse(fs.readFileSync(cache, "utf8")).unresolved, true);
   });
 });
 

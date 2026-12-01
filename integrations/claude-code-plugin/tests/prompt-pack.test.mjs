@@ -20,6 +20,7 @@ import {
   issueShaped,
   lookupBody,
   memoryRequested,
+  pickAsked,
   pickHolds,
   places,
   pointerBlock,
@@ -745,7 +746,7 @@ test("the hook sends the shared request and builds the shared block for every ca
     }
     assert.equal(lookup?.op, "code.search", c.name);
     const body = lookupBody(repo, lookup, { topK, token: "" });
-    // No `rerank` and no `llm_legs`: the hook's search runs what the deployment configures.
+    // `rerank` and `llm_legs` are "none", as the SDKs send them: the search starts no model call.
     const sent = { ...repo, ...BLOCKS.request, query: c.query, top_k: topK, consumer: "claude-code-prompt-pack" };
     // The request with its lines is the hook's alone (the next test).
     if ("report" in body) sent.report = body.report;
@@ -799,13 +800,17 @@ test("the pick is asked for a bug report with the option on, and its answer is h
   const repo = { org: "o", namespace: "code-x" };
   const report = "why does the upload crash on an empty bucket name";
   const plain = searchBody(repo, report, { token: "" });
-  // off, the request is the one sent without the option
-  assert.equal("rerank" in plain, false);
+  // off, the request names no reranker and no model-backed leg, whatever the deployment's defaults
+  assert.equal(plain.rerank, "none");
+  assert.equal(plain.llm_legs, "none");
   assert.deepEqual(lookupBody(repo, { op: "code.search", prompt: report }, { token: "" }), plain);
   const asked = lookupBody(repo, { op: "code.search", prompt: report }, { token: "", pick: true });
+  // the pick is the one model call the option asks for: still no model-backed leg
   assert.deepEqual(asked, { ...plain, rerank: PICK });
+  assert.equal(pickAsked(asked), true);
+  assert.equal(pickAsked(plain), false);
   // a question is not a bug report: the server would not pick for it
-  assert.equal("rerank" in searchBody(repo, "where do we retry s3 uploads", { token: "", pick: true }), false);
+  assert.equal(searchBody(repo, "where do we retry s3 uploads", { token: "", pick: true }).rerank, "none");
   // a typed lookup has no pick
   const typed = lookupBody(repo, { op: "code.callers", name: "upload" }, { token: "", pick: true });
   assert.equal("rerank" in typed, false);
