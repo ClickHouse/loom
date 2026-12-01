@@ -1469,7 +1469,7 @@
            "nargs": null,
            "type": "builtins:int",
            "required": false,
-           "help": "stop after this many PRs",
+           "help": "stop after this many PRs; checked between days, so the last day's PRs are all written and can take the total past it",
            "metavar": null
           }
          ]
@@ -1751,7 +1751,7 @@
            "nargs": null,
            "type": "builtins:int",
            "required": false,
-           "help": "files read and described at once (default: 8)",
+           "help": "limit on concurrent file reads and, separately, on concurrent chunk descriptions (default: 8)",
            "metavar": null
           }
          ]

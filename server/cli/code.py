@@ -306,7 +306,11 @@ def _add_describe_parser(csub: argparse._SubParsersAction[argparse.ArgumentParse
         "move conceptual retrieval; headers dominate PageRank)",
     )
     p_desc.add_argument(
-        "--concurrency", type=int, default=8, help="files read and described at once (default: 8)"
+        "--concurrency",
+        type=int,
+        default=8,
+        help="limit on concurrent file reads and, separately, on concurrent chunk "
+        "descriptions (default: 8)",
     )
     p_desc.set_defaults(func=_cmd_describe)
 
@@ -548,7 +552,13 @@ def _register_backfill_prs(csub: argparse._SubParsersAction[argparse.ArgumentPar
         help="how many months back to fetch merged PRs (default: the code_pr_backfill_months "
         "setting)",
     )
-    p_prs.add_argument("--max-prs", type=int, default=100000, help="stop after this many PRs")
+    p_prs.add_argument(
+        "--max-prs",
+        type=int,
+        default=100000,
+        help="stop after this many PRs; checked between days, so the last day's PRs are "
+        "all written and can take the total past it",
+    )
     p_prs.set_defaults(func=_cmd_backfill_prs)
 
 

@@ -48,7 +48,7 @@
  ],
  "loom code backfill-prs": [
   "usage: loom code backfill-prs [-h] [--org ORG] [--namespace NAMESPACE] [--months MONTHS] [--max-prs MAX_PRS]",
-  "options: -h, --help show this help message and exit --org ORG default: LOOM_CODE_ORG --namespace NAMESPACE default: LOOM_CODE_NAMESPACE --months MONTHS how many months back to fetch merged PRs (default: the code_pr_backfill_months setting) --max-prs MAX_PRS stop after this many PRs"
+  "options: -h, --help show this help message and exit --org ORG default: LOOM_CODE_ORG --namespace NAMESPACE default: LOOM_CODE_NAMESPACE --months MONTHS how many months back to fetch merged PRs (default: the code_pr_backfill_months setting) --max-prs MAX_PRS stop after this many PRs; checked between days, so the last day's PRs are all written and can take the total past it"
  ],
  "loom code repack": [
   "usage: loom code repack [-h] [--org ORG] [--namespace NAMESPACE] [--days DAYS] [--limit LIMIT] [--dry-run]",
@@ -56,7 +56,7 @@
  ],
  "loom code describe": [
   "usage: loom code describe [-h] [--org ORG] [--namespace NAMESPACE] [--top-pct TOP_PCT] [--limit LIMIT] [--max-usd MAX_USD] [--suffix SUFFIX] [--concurrency CONCURRENCY]",
-  "options: -h, --help show this help message and exit --org ORG default: LOOM_CODE_ORG --namespace NAMESPACE default: LOOM_CODE_NAMESPACE --top-pct TOP_PCT percent of files, ranked by PageRank, whose chunks are described (default: 20) --limit LIMIT most chunks this run describes (0 = all in pct); a rerun skips described chunks --max-usd MAX_USD stop before a description that would take this run's provider spend past this many dollars (0 = no cap); needs a price for the description model and for an embedding model that reports usage --suffix SUFFIX only files with this suffix (e.g. .cpp — implementation files move conceptual retrieval; headers dominate PageRank) --concurrency CONCURRENCY files read and described at once (default: 8)"
+  "options: -h, --help show this help message and exit --org ORG default: LOOM_CODE_ORG --namespace NAMESPACE default: LOOM_CODE_NAMESPACE --top-pct TOP_PCT percent of files, ranked by PageRank, whose chunks are described (default: 20) --limit LIMIT most chunks this run describes (0 = all in pct); a rerun skips described chunks --max-usd MAX_USD stop before a description that would take this run's provider spend past this many dollars (0 = no cap); needs a price for the description model and for an embedding model that reports usage --suffix SUFFIX only files with this suffix (e.g. .cpp — implementation files move conceptual retrieval; headers dominate PageRank) --concurrency CONCURRENCY limit on concurrent file reads and, separately, on concurrent chunk descriptions (default: 8)"
  ],
  "loom code answers-purge": [
   "usage: loom code answers-purge [-h] [--llm-model LLM_MODEL] [--all] [--apply | --dry-run] [--org ORG] [--namespace NAMESPACE]",
