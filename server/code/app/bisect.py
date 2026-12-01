@@ -322,7 +322,11 @@ async def _attach_merge_shas(repo: CodeRepo, org: str, ns: str, ranked: list[bi.
     # no mirror here yet: the ledger's shas alone (history_dir starts the clone)
     git_dir = (await history_dir(cfg))[0] if cfg is not None else default_git_dir()
     branch = (cfg.git_branch if cfg is not None else "") or settings.code_git_branch
-    ref = await cb._namespace_head(repo, org, ns) or (f"refs/heads/{branch}" if branch else "")
+    try:
+        ref = await cb.indexed_head(repo, org, ns) or (f"refs/heads/{branch}" if branch else "")
+    except Exception as e:  # noqa: BLE001 — the head is unknown: no search past it
+        logger.info("bisect: indexed head unread, mirror search skipped (%s)", e)
+        ref = ""
     since = min((br.unix_of(c.merged_at) for c in ranked), default=0)
     got = await merge_shas.resolve(git_dir, ref, numbers, stored, since_unix=since)
     for c in ranked:
@@ -954,9 +958,9 @@ async def _time_window(input: Any, org: str, ns: str) -> tuple[datetime | None, 
             raise ValidationError(f"{gap}; pass `before` as a time instead", code="BAD_SHA")
         try:
             epoch = await gitrepo.commit_time(git_dir, sha)
-            head = await cb._namespace_head(CodeRepo(), org, ns)
+            head = await cb.indexed_head(CodeRepo(), org, ns)
             held = await history_bound.contains(git_dir, head, sha)
-        except Exception:  # noqa: BLE001 — unknown sha, git error
+        except Exception:  # noqa: BLE001 — unknown sha, git error, head unread
             held = False
         if not held:
             raise ValidationError(

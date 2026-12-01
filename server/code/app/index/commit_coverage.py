@@ -142,9 +142,10 @@ async def commit_coverage(
         out["waiting_on"] = ["invalid commit"]
         return out
     fast = await covered(git_dir, commit, git_head)
-    # Outside the indexed head: every tier answers as for a commit the mirror lacks,
-    # a compiler tier that runs ahead of the fast tier included.
-    outside = fast is False
+    # Not known to be inside the indexed head (outside it, or the mirror did not answer):
+    # every tier answers as for a commit the mirror lacks, a compiler tier that runs
+    # ahead of the fast tier included.
+    outside = bool(git_head) and fast is not True
     if outside:
         fast = None
     out["fast"] = fast

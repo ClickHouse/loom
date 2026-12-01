@@ -503,6 +503,14 @@ async def test_a_commit_the_indexed_head_does_not_contain_is_a_sha_nobody_knows(
         )
         assert out.sha == inside and out.mirror_known and out.containing_branches == ["master"]
 
+    async def _unread(org, ns):
+        raise RuntimeError("state read failed")
+
+    # A head that cannot be read is not "nothing indexed": the read fails, unanswered.
+    monkeypatch.setattr(repo, "all_state", _unread)
+    with pytest.raises(RuntimeError, match="state read failed"):
+        await h.handle_code_first_build(CodeFirstBuildInput(org=ORG, namespace=NS, sha=NEXT))
+
 
 @pytest.mark.asyncio
 async def test_a_commit_of_another_branch_is_known_through_a_namespace_the_caller_reads(

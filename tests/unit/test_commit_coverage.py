@@ -82,6 +82,27 @@ async def test_a_commit_ahead_of_the_fast_tier_reads_as_one_the_mirror_lacks(
 
 
 @pytest.mark.asyncio
+async def test_a_tier_at_the_commit_says_nothing_while_the_fast_tier_is_unplaced(
+    repo: tuple[str, list[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The mirror did not answer for the fast tier (a timeout, a git error). A compiler
+    tier whose watermark is the commit itself needs no git to say it covers it; it is
+    not asked, since the commit is not known to be inside the indexed head."""
+    from server.code.app.index import gitrepo
+
+    git_dir, (_a, _b, c, d) = repo
+
+    async def _no_answer(git_dir: str, ancestor: str, descendant: str, **_kw: object) -> None:
+        return None
+
+    monkeypatch.setattr(gitrepo, "is_ancestor", _no_answer)
+    got = await cc.commit_coverage(git_dir, d, c, _tiers(d, d))
+    assert got["fast"] is None and not got["in_mirror"] and not got["ready"]
+    assert [t["covered"] for t in got["tiers"]] == [None, None]
+    assert got["waiting_on"] == ["commit not in the index's mirror yet"]
+
+
+@pytest.mark.asyncio
 async def test_unknown_or_malformed_commits_are_never_ready(repo: tuple[str, list[str]]) -> None:
     git_dir, (a, b, c, d) = repo
     got = await cc.commit_coverage(git_dir, "f" * 40, d, _tiers(c, b))

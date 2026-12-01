@@ -137,6 +137,15 @@ async def test_a_bad_sha_past_the_indexed_head_is_not_on_the_mirror(wired, monke
     assert detail["code"] == "BAD_SHA" and "is not on the" in detail["message"]
     assert len(src.pr_calls) == calls, "no scan ran"
 
+    async def _unread(org: str, ns: str) -> dict[str, dict[str, str]]:
+        raise RuntimeError("state read failed")
+
+    # A head that cannot be read is not "nothing indexed": the commit is refused.
+    monkeypatch.setattr(repo, "all_state", _unread, raising=False)
+    with pytest.raises(ValidationError) as ei:
+        await h.handle_code_bisect_candidates(_inp(bad_sha=inside))
+    assert ei.value.to_detail()["code"] == "BAD_SHA"
+
 
 @pytest.mark.asyncio
 async def test_release_versions_still_win_over_a_time_window(wired) -> None:
