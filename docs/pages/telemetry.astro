@@ -24,8 +24,9 @@ import SiteFrame from "../components/SiteFrame.astro";
       <Text color="muted">
         Every completed 12-hour window can produce one report with an installation identifier,
         software versions, database hosting labels, the authentication requirement, and counts of requests, feature usage, namespaces, agents, and sessions.
-        The second report of the day includes daily counts of active users and serving processes
-        and distinct active user counts for the last 30, 90, and 365 complete UTC days.
+        The second report of the day includes daily counts of active users and serving processes,
+        distinct active user counts for the last 30, 90, and 365 complete UTC days, and the
+        number of signed-up users: people whose active account names a contact address.
         An active user is an authenticated identity, including a service identity, that made
         at least one retained eligible successful request in the window. Serving processes are the server processes that handled successful requests.
         Loom also sends installation-wide totals and aggregate activity for eligible contact domains every five minutes.

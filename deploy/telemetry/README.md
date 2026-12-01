@@ -125,10 +125,12 @@ daily request totals over overlapping snapshots. Earlier snapshots report only
 the requests attributed to namespaces and can supply a partial count while a day
 is in progress. Full snapshots supply installation-wide requests and active
 users. Snapshots stay eligible for two hours from observation. Each active
-installation contributes the distinct active user count for the window from the
-later of its last two complete days that reports one. An installation with no such count
-contributes none. A row adds these counts and reports how many installations
-contributed (`account_reporting_installations`). Software versions and database
+installation contributes its users: its signed-up users (`registered_users`)
+from its latest complete day in the window that reports them, else the distinct
+contact addresses (the sum of `user_count` over `user_domains`) from its latest
+complete day in the window that names a domain. An installation with neither
+contributes none. A row adds these counts in its `active_accounts` column and
+reports how many installations contributed (`account_reporting_installations`). Software versions and database
 hosting labels use the row's latest active day in the window. The warehouse
 retains the installation identifier and date of an unassigned snapshot for 410
 days so a later snapshot cannot relabel that day's activity. Account identifiers
@@ -137,7 +139,7 @@ and serving process names stay on the installation.
 Deploy the site reader, apply the warehouse SQL, then update the saved Query API
 query to return versions for every window. Deploy the collector before upgrading
 reporting workers. Before rolling the collector back, downgrade reporting workers
-so they stop sending window user counts.
+so they stop sending window and signed-up user counts.
 
 Grant the restricted `loom_adoption_top_domains_30d` view only to authorized
 analytics staff. Its rows contain reported contact domains and attributed counts.

@@ -176,6 +176,36 @@ test("stores only complete, ordered window user counts on a completed daily repo
   }
 });
 
+test("stores a signed-up user count only as a non-negative integer on a completed daily report", async () => {
+  const settings = { env, now: dailyReportNow };
+  for (const registered_users of [0, 12]) {
+    const packet = { ...dailyReport, registered_users };
+    const response = await handleAdoption(request(JSON.stringify(packet)), {
+      ...settings,
+      fetcher: (_url, options) => {
+        assert.deepEqual(JSON.parse(options.body), packet);
+        return Promise.resolve(new Response());
+      },
+    });
+    assert.equal(response.status, 200);
+  }
+
+  const invalid = [
+    { ...report, schema_version: 2, registered_users: 3 },
+    { ...dailyReport, registered_users: -1 },
+    { ...dailyReport, registered_users: 1.5 },
+    { ...dailyReport, registered_users: "3" },
+    { ...dailyReport, registered_users: null },
+  ];
+  for (const value of invalid) {
+    const result = await handleAdoption(request(JSON.stringify(value)), {
+      ...settings,
+      fetcher: () => assert.fail("invalid report reached storage"),
+    });
+    assert.equal(result.status, 400);
+  }
+});
+
 test("accepts daily activity only for a complete UTC day and shared domain names", async () => {
   const settings = { env, now: dailyReportNow, fetcher: () => assert.fail("invalid report reached storage") };
   const [domain] = dailyReport.domain_activity;

@@ -39,6 +39,7 @@ CREATE TABLE IF NOT EXISTS loom_product_analytics.adoption_reports
     active_accounts_30d Nullable(UInt64),
     active_accounts_90d Nullable(UInt64),
     active_accounts_365d Nullable(UInt64),
+    registered_users Nullable(UInt64),
     serving_processes Nullable(UInt64),
     daily_successful_requests Nullable(UInt64),
     domain_activity Array(Tuple(domain String, active_accounts UInt64, successful_requests UInt64, serving_processes Nullable(UInt64))),
@@ -59,6 +60,7 @@ ALTER TABLE loom_product_analytics.adoption_reports
     ADD COLUMN IF NOT EXISTS active_accounts_30d Nullable(UInt64),
     ADD COLUMN IF NOT EXISTS active_accounts_90d Nullable(UInt64),
     ADD COLUMN IF NOT EXISTS active_accounts_365d Nullable(UInt64),
+    ADD COLUMN IF NOT EXISTS registered_users Nullable(UInt64),
     ADD COLUMN IF NOT EXISTS serving_processes Nullable(UInt64),
     ADD COLUMN IF NOT EXISTS daily_successful_requests Nullable(UInt64),
     ADD COLUMN IF NOT EXISTS domain_activity Array(Tuple(domain String, active_accounts UInt64, successful_requests UInt64, serving_processes Nullable(UInt64)));
@@ -213,6 +215,11 @@ SELECT
     maxOrNullIf(active_accounts_30d, complete_day) AS active_accounts_30d,
     maxOrNullIf(active_accounts_90d, complete_day) AS active_accounts_90d,
     maxOrNullIf(active_accounts_365d, complete_day) AS active_accounts_365d,
+    maxOrNullIf(registered_users, complete_day) AS registered_users,
+    -- Each contact address has one domain, so the domain counts add up to distinct contacts.
+    -- A report without domains names no contacts, which is not a count of zero.
+    maxOrNullIf(if(empty(user_domains), NULL, arraySum(item -> item.user_count, user_domains)),
+                complete_day) AS contact_users,
     maxOrNullIf(serving_processes, complete_day) AS serving_processes
 FROM loom_product_analytics.loom_completed_adoption_windows AS report
 GROUP BY installation_id, day;
@@ -435,7 +442,7 @@ LEFT JOIN (
     )
 ) AS candidate USING (installation_id, range_days);
 
--- Sum each installation's users in the window (`measured`) on its last active day.
+-- Sum each installation's users (`measured`) on its last active day in the window.
 -- `day` is the last complete UTC day of the window.
 CREATE OR REPLACE VIEW loom_product_analytics.public_adoption_domain_accounts
 SQL SECURITY DEFINER AS
@@ -448,21 +455,16 @@ WITH
         FROM loom_product_analytics.loom_adoption_installation_domains AS activity
         WHERE activity.successful_requests > 0 AND (activity.domain = '-' OR activity.installation_scope)
     ),
-    -- Each installation's distinct users in the window: its window count from the later of
-    -- the last two complete days, which tolerates a late final report. Without one the
-    -- count is unknown.
+    -- Each installation's users: its signed-up users from its latest complete day in the
+    -- window that reports them, else its distinct contact addresses from its latest complete
+    -- day that reports any. Without either the count is unknown.
     measured AS (
         SELECT installation_id, range_days,
-               argMaxOrNullIf(window_accounts, day, isNotNull(window_accounts)) AS period_accounts
-        FROM (
-            SELECT installation_id, day, range_days,
-                   multiIf(range_days = 30, active_accounts_30d,
-                           range_days = 90, active_accounts_90d,
-                           active_accounts_365d) AS window_accounts
-            FROM loom_product_analytics.loom_external_adoption_daily
-            ARRAY JOIN [30, 90, 365] AS range_days
-            WHERE day >= today_utc - 2 AND day < today_utc
-        )
+               coalesce(argMaxOrNullIf(registered_users, day, isNotNull(registered_users)),
+                        argMaxOrNullIf(contact_users, day, isNotNull(contact_users))) AS installation_users
+        FROM loom_product_analytics.loom_external_adoption_daily
+        ARRAY JOIN [30, 90, 365] AS range_days
+        WHERE day >= today_utc - range_days AND day < today_utc
         GROUP BY installation_id, range_days
     )
 SELECT
@@ -481,11 +483,11 @@ SELECT
 FROM (
     WITH
         scoped_activity.in_window AND scoped_activity.day = last_active_day AS count_installation,
-        measured.period_accounts AS period_accounts
+        measured.installation_users AS installation_users
     SELECT
         domain, range_days, scoped_activity.day AS day, in_window,
-        sumOrNullIf(period_accounts, count_installation) AS active_accounts,
-        countIf(count_installation AND isNotNull(period_accounts)) AS account_reporting_installations,
+        sumOrNullIf(installation_users, count_installation) AS active_accounts,
+        countIf(count_installation AND isNotNull(installation_users)) AS account_reporting_installations,
         sum(scoped_activity.successful_requests) AS successful_requests,
         groupUniqArray(scoped_activity.installation_id) AS active_installation_ids,
         argMax(loom_version, tuple(reported_at, scoped_activity.installation_id)) AS loom_version,

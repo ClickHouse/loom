@@ -175,30 +175,35 @@ FROM (
     GROUP BY org, subject
 )
 """
-_PERIOD_ACCOUNTS_READ_LIMITS = {
+# Signed-up people: password and SSO accounts name a contact address on their account row.
+# Agent and service identities, and personal or default namespaces, carry none.
+_REGISTERED_USERS_SQL = f"""
+SELECT uniqExact(org, owner_email) AS registered_users
+FROM loom.namespaces FINAL
+WHERE active = 1 AND contact_email != '' AND owner_email != '' AND {not_mirror_sql()}
+SETTINGS optimize_move_to_prewhere_if_final = 0
+"""
+_BOUNDED_COUNT_LIMITS = {
     "max_execution_time": 20,
     "max_memory_usage": 256 * 1024**2,
     "timeout_overflow_mode": "throw",
     "read_overflow_mode": "throw",
 }
-_PERIOD_ACCOUNTS_LIMIT_CODES = (
+_BOUNDED_COUNT_LIMIT_CODES = (
     *_READ_LIMIT_CODES,
     159,
     241,
 )  # TIMEOUT_EXCEEDED, MEMORY_LIMIT_EXCEEDED
 
 
-async def _period_accounts(end: datetime, ch: CHClient) -> dict[str, Any]:
+async def _bounded_counts(sql: str, params: dict[str, Any], ch: CHClient) -> dict[str, Any]:
+    """The counts `sql` returns, or none when it exceeds its limits: the report goes without."""
     try:
-        rows = await ch.query_all(
-            _PERIOD_ACCOUNTS_SQL,
-            {"start": end - timedelta(days=365), "end": end},
-            settings=_PERIOD_ACCOUNTS_READ_LIMITS,
-        )
+        rows = await ch.query_all(sql, params, settings=_BOUNDED_COUNT_LIMITS)
     except BackendTimeoutError:
         return {}
     except DatabaseError as exc:
-        if error_code(exc) in _PERIOD_ACCOUNTS_LIMIT_CODES:
+        if error_code(exc) in _BOUNDED_COUNT_LIMIT_CODES:
             return {}
         raise
     return rows[0] if rows else {}
@@ -274,7 +279,9 @@ async def window_report(
         # Read totals last so late ledger rows can only increase the total.
         report = await ch.query_one(ADOPTION_SQL, params)
         if complete_day and report is not None:
-            report.update(await _period_accounts(end, ch))
+            period = {"start": end - timedelta(days=365), "end": end}
+            report.update(await _bounded_counts(_PERIOD_ACCOUNTS_SQL, period, ch))
+            report.update(await _bounded_counts(_REGISTERED_USERS_SQL, {}, ch))
     if report is None:
         raise RuntimeError("adoption aggregation returned no row")
     if complete_day:

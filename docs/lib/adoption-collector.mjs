@@ -39,6 +39,7 @@ const dailyActivityFields = [
   "active_accounts",
   "serving_processes",
   "domain_activity",
+  "registered_users",
   ...periodAccountFields,
 ];
 const databaseFields = ["clickhouse_hosting", "postgres_hosting", "postgres_version"];
@@ -148,6 +149,7 @@ function hasValidDailyActivity(report, domains) {
   if (report.schema_version < 3) {
     return dailyActivityFields.every((name) => !Object.hasOwn(report, name));
   }
+  if (Object.hasOwn(report, "registered_users") && !isCount(report.registered_users)) return false;
   if (periodAccountFields.some((name) => Object.hasOwn(report, name))) {
     const [month, quarter, year] = periodAccountFields.map((name) => report[name]);
     if (![month, quarter, year].every(isCount) || month > quarter || quarter > year) return false;
