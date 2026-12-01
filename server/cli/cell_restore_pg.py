@@ -38,6 +38,15 @@ async def checked(conn: Any, descriptor: dict[str, Any], recorded: dict[str, Any
     pg.same_deployment(await identity(conn, descriptor), recorded)
 
 
+async def schema_current(conn: Any) -> bool:
+    """Whether every Postgres migration this build ships is applied, unchanged."""
+    from server.core.schema import pg_migrate
+
+    rows = await conn.fetch("SELECT filename, checksum FROM loom.pg_migrations")
+    recorded = {r["filename"]: r["checksum"] for r in rows}
+    return not pg_migrate.plan(recorded, pg_migrate.migration_files())
+
+
 async def nothing() -> None:
     """An empty batch: `transaction(conn, nothing)` only acknowledges fresh WAL."""
 

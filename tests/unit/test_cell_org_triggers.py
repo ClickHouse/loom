@@ -775,4 +775,12 @@ async def test_expected_first_reads_the_temporary_probe_as_postgres_prints_it():
 
     expected = await cell_triggers._expected_first(Probe())
     assert set(expected) == set(cell_triggers.CELL_FIRST_TRIGGERS)
-    assert all(" ON loom.cell_first " in definition for definition in expected.values())
+    stored = (
+        "CREATE TRIGGER {} BEFORE {} ON loom.cell_first "
+        "FOR EACH STATEMENT EXECUTE FUNCTION loom.{}()"
+    )
+    for name in cell_triggers.CELL_FIRST_TRIGGERS:
+        shape = cell_triggers.definition_shape
+        assert shape(stored.format(name, "TRUNCATE", "cell_first_immutable")) == expected[name]
+        assert shape(stored.format(name, "UPDATE", "cell_first_immutable")) != expected[name]
+        assert shape(stored.format(name, "TRUNCATE", "other")) != expected[name]

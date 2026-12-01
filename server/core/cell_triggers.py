@@ -125,13 +125,13 @@ def _when(event: str) -> str:
     return f"({_UNMARKED})"
 
 
-_ON_TABLE = re.compile(r" ON \S+ FOR EACH ROW ")
+_ON_TABLE = re.compile(r" ON \S+ FOR EACH ")
 
 
 def definition_shape(definition: str) -> str:
     """A trigger's definition as `pg_get_triggerdef` prints it, its table left out: its
     timing, events (with any column list), level, WHEN and function."""
-    return _ON_TABLE.sub(" ON - FOR EACH ROW ", definition, count=1)
+    return _ON_TABLE.sub(" ON - FOR EACH ", definition, count=1)
 
 
 async def expected_definitions(conn: Any, names: tuple[str, ...]) -> dict[str, str]:
@@ -174,10 +174,7 @@ async def _expected_first(conn: Any) -> dict[str, str]:
                 "WHERE tgrelid='loom_first_probe'::regclass AND tgname=$1",
                 name,
             )
-            # The default form qualifies a temporary table as pg_temp.
-            out[name] = definition.replace(
-                " ON pg_temp.loom_first_probe ", " ON loom.cell_first "
-            ).replace(" ON loom_first_probe ", " ON loom.cell_first ")
+            out[name] = definition_shape(definition)
         return out
     finally:
         await tx.rollback()
@@ -196,17 +193,19 @@ def expected_functions(function: str) -> list[tuple[str, list[str]]]:
         found = pattern.search(f.read_text())
         if found is None:  # a file that does not define it, or only alters or drops it
             continue
-        out.append((found["body"], [f"search_path={found['path'].strip()}"]))
+        path = found["path"]
+        out.append((found["body"], [f"search_path={path.strip()}"] if path else []))
     if not out:
         raise RuntimeError(f"no migration defines {function}()")
     return out
 
 
 def _function_sql(function: str) -> re.Pattern[str]:
-    """A function's definition in a migration file: its search_path and $$-quoted body."""
+    """A function's definition in a migration file: its search_path, if it sets one, and
+    $$-quoted body."""
     return re.compile(
         rf"CREATE OR REPLACE FUNCTION {re.escape(function)}\(\)[^$]*?"
-        r"SET search_path = (?P<path>[^\n]+)\s+AS \$\$(?P<body>.*?)\$\$",
+        r"(?:SET search_path = (?P<path>[^\n]+)\s+)?AS \$\$(?P<body>.*?)\$\$",
         re.S,
     )
 
@@ -321,10 +320,9 @@ async def ensure_restore_missing_own_table(
     *,
     cell_name: str,
     is_first: bool,
-    mode: str,
 ) -> Outcome:
     """A stopped restore adds backstops without inventing an absent own approval. The
-    restore's state repair has already written `mode` (a later cell's as `enforced`)."""
+    restore's state repair has already written the mode (a later cell's as `enforced`)."""
     row = await conn.fetchrow(cell.STATE_READ)
     if (
         row["cell"] != cell_name
@@ -332,7 +330,7 @@ async def ensure_restore_missing_own_table(
         or row["has_own"]
         or cell.state(
             first=(is_first, cell_name),
-            mode=mode,
+            mode=row["mode"],
             has_own=False,
             has_tenancy=bool(row["has_tenancy"]),
         )
@@ -553,7 +551,7 @@ async def first_missing(conn: Any) -> list[Defect]:
                 "loom.cell_first: immutable function is absent or has unsafe attributes",
             )
         )
-    if fn is not None and fn["body"] not in _first_bodies():
+    if fn is not None and (fn["body"], []) not in expected_functions(function):
         found.append(
             Defect("cell_first", "loom.cell_first: immutable function has an unrecognized body")
         )
@@ -568,25 +566,14 @@ async def first_missing(conn: Any) -> list[Defect]:
     for name in CELL_FIRST_TRIGGERS:
         row = first.get(("cell_first", name))
         if row is not None and (
-            fn is None or row["function_oid"] != fn["oid"] or row["definition"] != expected[name]
+            fn is None
+            or row["function_oid"] != fn["oid"]
+            or definition_shape(row["definition"]) != expected[name]
         ):
             found.append(
                 Defect("cell_first", f"loom.cell_first: {name} has another definition or function")
             )
     return found
-
-
-def _first_bodies() -> list[str]:
-    from server.core.schema import pg_migrate
-
-    pattern = re.compile(
-        r"CREATE OR REPLACE FUNCTION loom\.cell_first_immutable\(\)[^$]*AS \$\$(.*?)\$\$", re.S
-    )
-    return [
-        match[1]
-        for path in pg_migrate.migration_files()
-        if (match := pattern.search(path.read_text()))
-    ]
 
 
 def _function_defects(function: str, fn: Any) -> list[Defect]:

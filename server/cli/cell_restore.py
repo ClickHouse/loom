@@ -171,8 +171,7 @@ async def _migrate(conn: Any) -> None:
     from server.core.schema import pg_migrate
 
     await pg_migrate.migrate_borrowed(conn)
-    rows = await conn.fetch("SELECT filename, checksum FROM loom.pg_migrations")
-    if pg_migrate.plan({r["filename"]: r["checksum"] for r in rows}, pg_migrate.migration_files()):
+    if not await local.schema_current(conn):
         raise ValueError("Postgres migrations remain pending")
     await local.transaction(conn, local.nothing)
 
