@@ -846,7 +846,7 @@ async def connected_source_residue(
     ch: _CHClient | None = None,
 ) -> int:
     """Canonical-owner deletion includes historical bindings, without matching user_id."""
-    predicate, binding = source_account_match(kind, include_damaged=True)
+    predicate, binding = source_account_match(kind)
     row = await (ch or _default_client()).query_one(
         "SELECT count() AS n FROM loom.knowledge_sources "
         "WHERE org = {org:String} AND namespace = {ns:String} "

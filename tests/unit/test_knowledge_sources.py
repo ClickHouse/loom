@@ -1018,9 +1018,9 @@ def test_native_sync_refuses_a_worker_marker_without_writing(fake, monkeypatch, 
         return next(selected)
 
     monkeypatch.setattr(app, "_source_or_404", load)
+    object_auth = object()
     monkeypatch.setattr(connected_sources, "current_auth", lambda: object_auth)
     monkeypatch.setattr(connected_sources.request_work, "mark_mirrored", lambda: True)
-    object_auth = object()
     before = dict(fake.states)
     body = KnowledgeSourceSyncNowInput(org=ORG, namespace=NS, name=name, full=True)
     assert _code(app.handle_knowledge_source_sync_now(body)) == "SOURCE_NOT_SERVED"

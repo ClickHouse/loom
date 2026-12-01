@@ -81,7 +81,7 @@ def test_namespace_retirement_queues_mirrors_before_inactivation(
 
 @pytest.mark.parametrize("namespace_cleanup", [False, True])
 @pytest.mark.parametrize("legacy_only", [False, True])
-def test_native_retirement_refuses_worker_registration_without_writing(
+def test_worker_registration_is_never_cleaned_as_a_native_source(
     fake: Any, monkeypatch: pytest.MonkeyPatch, namespace_cleanup: bool, legacy_only: bool
 ) -> None:
     asyncio.run(sources.handle_knowledge_source_add(_add()))
@@ -104,17 +104,19 @@ def test_native_retirement_refuses_worker_registration_without_writing(
         raise AssertionError("native retirement cannot queue worker cleanup")
 
     monkeypatch.setattr(sources, "_queue_retirement", forbidden)
-    request = (
-        sources.deactivate_namespace_sources(ORG, NS)
-        if namespace_cleanup
-        else sources.handle_knowledge_source_remove(
-            KnowledgeSourceRemoveInput(
-                org=ORG, namespace=NS, name=worker_key[2], confirm=worker_key[2]
-            )
-        )
+    if namespace_cleanup:
+        # A namespace that goes away retires its worker row in place, so erasure proceeds.
+        retired = asyncio.run(sources.deactivate_namespace_sources(ORG, NS))
+        assert retired == sorted([native_key[2], worker_key[2]])
+        worker = fake.rows[worker_key]
+        assert not worker.active and not fake.rows[native_key].active
+        assert worker.worker_history == before[worker_key].worker_history
+        return
+    remove = sources.handle_knowledge_source_remove(
+        KnowledgeSourceRemoveInput(org=ORG, namespace=NS, name=worker_key[2], confirm=worker_key[2])
     )
     with pytest.raises(ValidationError, match="worker source, which this build does not manage"):
-        asyncio.run(request)
+        asyncio.run(remove)
     assert fake.rows == before
 
 

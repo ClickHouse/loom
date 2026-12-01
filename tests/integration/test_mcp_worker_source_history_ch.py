@@ -14,7 +14,6 @@ from server.core.ch import CHClient, set_query_tag
 from server.core.errors import OverloadedError
 from server.erasure.app.connected_accounts import require_sources_erased
 from server.knowledge.app.connected_accounts import account_lease
-from server.knowledge.app.connected_restore import _metadata
 from server.knowledge.app.sources import sources_lease
 from server.knowledge.domain.sources import mirror_synced, served
 from server.knowledge.store import source_access, sources
@@ -121,16 +120,10 @@ async def registry() -> AsyncIterator[Registry]:
             await ch.disconnect()
 
 
-async def test_worker_source_payload_and_slot_erasure(registry: Registry) -> None:
+async def test_worker_source_payload_survives_native_owner_erasure(registry: Registry) -> None:
     set_query_tag("test.mcp-worker-source-history")
-    source_id, slot, connection = await registry.seed("target", worker=True)
-    await registry.seed("worker-neighbor", worker=True)
+    source_id, slot, _ = await registry.seed("target", worker=True)
     await registry.seed("native-neighbor", worker=False)
-    neighbors = ["worker-neighbor", "native-neighbor"]
-    snapshots = [await registry.raw(name) for name in neighbors]
-    assert all(snapshot is not None for snapshot in snapshots)
-    owner = (registry.org, OWNER, slot)
-    args = (registry.org, NAMESPACE, OWNER, slot)
 
     async with registry.locked(slot):
         source = await sources.latest_source(registry.org, NAMESPACE, "target", ch=registry.ch)
@@ -141,36 +134,28 @@ async def test_worker_source_payload_and_slot_erasure(registry: Registry) -> Non
         assert raw is not None
         assert (raw["config_json"], raw["items_json"]) == (RAW_CONFIG, RAW_ITEMS)
         assert not raw["credential_enc"] and not raw["secret_enc"] and not raw["active"]
-        assert await sources.connected_owner_namespaces(*owner, ch=registry.ch) == [NAMESPACE]
-        keys, history = await _metadata(registry.ch, owner=owner)
-        assert keys == [(*owner, connection)]
-        assert [item.source_id for item in history] == [source_id]
+
+    native = (registry.org, NAMESPACE, OWNER, "notion")
+    async with registry.locked("notion"):
         with pytest.raises(OverloadedError, match="cleanup is incomplete"):
-            await require_sources_erased(*args, ch=registry.ch)
-        await sources.erase_connected_owner(*args, ch=registry.ch)
-        await require_sources_erased(*args, ch=registry.ch)
+            await require_sources_erased(*native, ch=registry.ch)
+        await sources.erase_connected_owner(*native, ch=registry.ch)
+        await require_sources_erased(*native, ch=registry.ch)
+    assert await registry.raw("native-neighbor") is None
+    assert await registry.raw("target") == raw
 
-    assert await registry.raw("target") is None
-    assert [await registry.raw(name) for name in neighbors] == snapshots
 
-
-async def test_damaged_only_namespace_keeps_worker_cleanup_incomplete(registry: Registry) -> None:
+async def test_native_owner_erasure_leaves_damaged_worker_history(registry: Registry) -> None:
     set_query_tag("test.mcp-worker-source-history.damaged")
-    source_id, slot, connection = await registry.seed("clean", worker=True)
+    _, _, connection = await registry.seed("clean", worker=True)
     damaged = "damaged-only"
-    damaged_id, _, _ = await registry.seed(
+    await registry.seed(
         "legacy-marker",
         worker=True,
         namespace=damaged,
         connection_id=connection,
         legacy_only=True,
     )
-    await registry.seed("other-connection", worker=True, namespace="unrelated")
-    owner = (registry.org, OWNER, slot)
-    assert await sources.connected_owner_namespaces(*owner, ch=registry.ch) == [damaged, NAMESPACE]
-    _, history = await _metadata(registry.ch, owner=owner)
-    assert {item.source_id for item in history} == {source_id, damaged_id}
-
     before = await registry.raw("legacy-marker", damaged)
     assert before is not None
     async with registry.locked("notion", damaged):
@@ -180,11 +165,7 @@ async def test_damaged_only_namespace_keeps_worker_cleanup_incomplete(registry: 
             == []
         )
         await sources.erase_connected_owner(*native, ch=registry.ch)
-    async with registry.locked(slot, damaged):
-        args = (registry.org, damaged, OWNER, slot)
-        await sources.erase_connected_owner(*args, ch=registry.ch)
-        with pytest.raises(OverloadedError, match="cleanup is incomplete"):
-            await require_sources_erased(*args, ch=registry.ch)
+        await require_sources_erased(*native, ch=registry.ch)
     assert await registry.raw("legacy-marker", damaged) == before
 
 

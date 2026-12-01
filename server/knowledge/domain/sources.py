@@ -19,7 +19,6 @@ import re
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import Any
-from uuid import UUID
 
 from server.core.errors import BadConfigError
 from server.tracker.domain.sources import SOURCE_NAME_RE
@@ -575,17 +574,6 @@ def options_in(kind: str, config: dict[str, Any]) -> dict[str, Any]:
     return {"include": include_in(config)} if kind == "gdrive" else {}
 
 
-def worker_connection_id(slot: str) -> str | None:
-    """Resolve a worker slot to the canonical UUID already stored on its source row."""
-    if slot != "mcp" and not slot.startswith("mcp:"):
-        return None
-    if re.fullmatch(r"mcp:[0-9a-f]{32}", slot):
-        connection = UUID(hex=slot[4:])
-        if connection.int != 0:
-            return str(connection)
-    raise ValueError("Invalid worker source slot")
-
-
 def worker_source_marker(kind: str, mode: str) -> bool:
     """Recognize either marker; a partially written worker row is never native."""
     return kind == "mcp" or mode == "worker"
@@ -741,6 +729,5 @@ __all__ = [
     "unknown_keys",
     "unread_file_note",
     "valid_name",
-    "worker_connection_id",
     "worker_source_marker",
 ]

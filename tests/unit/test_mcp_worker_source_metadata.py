@@ -7,7 +7,7 @@ import pytest
 
 from server.core.ch import query_settings
 from server.core.errors import OverloadedError
-from server.erasure.app.connected_accounts import require_restore_erased, require_sources_erased
+from server.erasure.app.connected_accounts import require_restore_erased
 from server.knowledge.app.connected_restore import _metadata
 from server.knowledge.domain.sources import mirror_synced, served
 from server.knowledge.store import sources
@@ -15,7 +15,6 @@ from tests.unit.ch_fake import RecordingCH
 
 CONNECTION = UUID("abcd0000-1234-4abc-8000-0000ffffffff")
 SOURCE = UUID("dcba0000-1234-4abc-8000-0000ffffffff")
-SLOT = f"mcp:{CONNECTION.hex}"
 RAW_CONFIG = ' {"opaque-config": '
 RAW_ITEMS = '[{"opaque-items": 1}, '
 
@@ -140,35 +139,13 @@ async def test_partial_worker_marker_is_never_native(kind, mode):
     assert not mirror_synced(replace(source, access="mirrored"))
 
 
-async def test_slot_history_and_erasure_bind_same_owner_and_canonical_connection():
-    owner = ("tenant", "reader", SLOT)
+async def test_native_owner_erasure_never_matches_a_worker_row():
     ch = RecordingCH()
-    ch.on("SELECT DISTINCT org, namespace", [_row()])
-    ch.on("SELECT DISTINCT namespace", [{"namespace": "docs"}])
-    ch.on("SELECT count()", [{"n": 1}], times=1)
-    ch.on("SELECT count()", [{"n": 0}])
-    assert await sources.connected_owner_namespaces(*owner, ch=ch) == ["docs"]
-    keys, [source] = await _metadata(ch, owner=owner)
-    assert keys == [(*owner, str(CONNECTION))]
-    assert source.source_id == str(SOURCE)
-    assert source.credential_mode == "worker"
-
-    args = ("tenant", "docs", "reader", SLOT)
-    with pytest.raises(OverloadedError, match="cleanup is incomplete"):
-        await require_sources_erased(*args, ch=ch)
+    args = ("tenant", "docs", "reader", "notion")
     await sources.erase_connected_owner(*args, ch=ch)
-    await require_sources_erased(*args, ch=ch)
-
-    orgs, history, before, delete, after = ch.calls
-    assert history.params["owner"] == ("tenant", "reader", str(CONNECTION))
-    for call in (orgs, before, delete, after):
-        assert call.params["org"] == "tenant" and call.params["owner"] == "reader"
-        assert call.params["kind"] == str(CONNECTION)
-        assert "connection_id = {kind:String}" in call.sql and "FINAL" not in call.sql
-    assert "source_kind = 'mcp' AND credential_mode = 'worker'" in delete.sql
-    for call in (orgs, history, before, after):
-        assert "(source_kind = 'mcp' OR kind = 'mcp' OR credential_mode = 'worker')" in call.sql
-    assert before.params["ns"] == delete.params["ns"] == after.params["ns"] == "docs"
+    [delete] = ch.calls
+    assert "NOT (source_kind = 'mcp' OR kind = 'mcp' OR credential_mode = 'worker')" in delete.sql
+    assert delete.params["kind"] == "notion" and delete.params["owner"] == "reader"
 
 
 async def test_deployment_restore_refuses_worker_history_before_native_inventory():
@@ -194,14 +171,6 @@ async def test_deployment_restore_census_refuses_worker_history_on_a_lagging_rep
     )
     with pytest.raises(OverloadedError, match="restore cleanup is incomplete"):
         await require_restore_erased(ch=ch)
-
-
-@pytest.mark.parametrize("slot", ["mcp", "mcp:wrong", "mcp:" + "0" * 32])
-async def test_invalid_worker_slot_never_runs_a_native_erase(slot):
-    ch = RecordingCH()
-    with pytest.raises(ValueError, match="Invalid worker source slot"):
-        await sources.erase_connected_owner("tenant", "docs", "reader", slot, ch=ch)
-    assert not ch.calls
 
 
 async def test_native_connected_inventory_excludes_any_worker_marker():

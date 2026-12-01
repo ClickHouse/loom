@@ -1188,16 +1188,17 @@ async def _update_state(
 async def deactivate_namespace_sources(org: str, namespace: str) -> list[str]:
     """Retire every active source of a namespace that is going away (its repository
     removed, the namespace deleted or erased): an inactive row with the credential
-    cleared, so nothing reads or opens it again. The caller holds `sources_lease`.
-    The names retired."""
+    cleared, so nothing reads or opens it again. A worker source goes inactive with its
+    stored bytes and nothing queued, since this build has no worker cleanup. The caller
+    holds `sources_lease`. The names retired."""
     with sequential_reads():
         found = await store.list_sources(org, namespace)
-    for src in found:
-        if domain.is_worker_source(src):
-            raise _worker_managed(src)
     from server.knowledge.app.source_push import retire
 
     for src in found:
+        if domain.is_worker_source(src):
+            await store.insert_source(dataclasses.replace(src, active=False))
+            continue
         pending = await _queue_retirement(src) if src.access == domain.MIRRORED_ACCESS else False
         await retire(src)
         await store.insert_source(

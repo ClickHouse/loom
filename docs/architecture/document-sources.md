@@ -39,9 +39,9 @@ A source ends with its namespace: `code.repo.remove`, `namespace.delete`,
 `collection.delete` and a namespace erasure each retire the namespace's sources under
 its source lease, clearing their credentials, as `code.repo.remove` does today, so no
 source outlives its namespace with a sealed credential or writes back what an erasure
-took. While the namespace holds an active worker source registration, these
-retirements and `knowledge.source.remove` refuse with `SOURCE_NOT_SERVED`: this build
-does not manage worker sources, and the refusal does not clear on retry.
+took. A worker source registration goes inactive with its stored bytes and no queued
+cleanup, since this build has no worker cleanup. `knowledge.source.remove` refuses a
+worker source with `SOURCE_NOT_SERVED`, which does not clear on retry.
 
 A source's sync state is keyed by its namespace and name, as today, and a mirrored
 source's by its mirror and source id, so the namespace's erasure covers it and a later
@@ -1252,6 +1252,10 @@ statements and census keys against these, and its tests pin each one:
   mean an end-user principal and never guesses a sign-in subject from an id or email.
   Source retirement remains queued until the existing mirror retirement worker finishes;
   account cleanup alone does not certify that every source copy or crawl entry is erased.
+  Native account cleanup and its census match native connected rows only, never a row
+  carrying a worker marker (`source_kind`, legacy `kind` = `mcp` or `credential_mode` =
+  `worker`): such a row belongs to a worker connection, not to the native account. This
+  build writes no worker rows; the build that does adds their account cleanup and census.
 - `erasure.request` refuses an `acl-` scope for every caller but a platform admin with
   auth on, and `erasure.export` refuses one for every caller (an export would read the
   mirror's chunks with no permission check); with auth off both refuse it for everyone.

@@ -43,7 +43,6 @@ from server.knowledge.domain.sources import (
     options_in,
     state_key,
     stored_config,
-    worker_connection_id,
     worker_source_marker,
 )
 from server.settings import settings
@@ -270,7 +269,7 @@ async def connected_owner_namespaces(
 ) -> list[str]:
     """Include historical bindings hidden by a newer source of a different owner."""
     maximum = settings.knowledge_connected_registry_scan_limit
-    predicate, binding = source_account_match(kind, include_damaged=True)
+    predicate, binding = source_account_match(kind)
     rows = await (ch or _default_client()).query_all(
         f"SELECT DISTINCT namespace FROM {TABLE} "
         "WHERE org = {org:String} AND owner_subject = {owner:String} "
@@ -554,6 +553,7 @@ __all__ = [
     "source_documents",
     "source_revisions",
     "sources_in",
+    "worker_history_exists",
     "write_state",
 ]
 
@@ -572,23 +572,15 @@ async def connected_history(
 ) -> list[KnowledgeSource]:
     """Metadata of every historical connected source id, including replaced names."""
     where = f"credential_mode = 'connected' AND NOT {WORKER_HISTORY}"
-    mode = "connected"
-    binding = owner or ("", "", "")
-    if owner is not None:
-        owner_columns = "(org, owner_subject, source_kind)"
-        if connection := worker_connection_id(owner[2]):
-            where = WORKER_HISTORY
-            owner_columns = "(org, owner_subject, connection_id)"
-            binding = (owner[0], owner[1], connection)
-            mode = "worker"
-        where += f" AND {owner_columns} = {{owner:Tuple(String, String, String)}}"
+    if owner:
+        where += " AND (org, owner_subject, source_kind) = {owner:Tuple(String, String, String)}"
     maximum = settings.knowledge_connected_registry_scan_limit
     rows = await (ch or _default_client()).query_all(
         "SELECT DISTINCT org, namespace, name, source_id, source_kind, owner_subject, "
         f"connection_id FROM {TABLE} WHERE {where} "
         "ORDER BY org, owner_subject, source_kind, namespace, name, source_id, connection_id "
         "LIMIT {limit:UInt64}",
-        params={"owner": binding, "limit": maximum + 1},
+        params={"owner": owner or ("", "", ""), "limit": maximum + 1},
     )
     if len(rows) > maximum:
         raise RuntimeError("connected_restore_inventory_bound")
@@ -601,7 +593,7 @@ async def connected_history(
             source_id=str(row["source_id"]),
             owner_subject=row["owner_subject"],
             connection_id=row["connection_id"],
-            credential_mode=mode,
+            credential_mode="connected",
             access="mirrored",
         )
         for row in rows
