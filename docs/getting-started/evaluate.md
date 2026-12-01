@@ -250,10 +250,9 @@ an incomplete graph should not be graded as an exhaustive caller set, and change
 missing watermarks leave a freshness comparison unverified. Keep stale, failed and
 permission-denied requests visible alongside successful retrieval.
 
-For task-level comparisons and a decision scorecard, use the
-[paired agent-platform evaluation](../guides/agent-platforms.md#evaluate-loom-on-your-own-tasks).
-It includes application, hook and model-selected calls, zero-call tasks, citation checks,
-objective tests, construction cost and uncertainty.
+For an agent platform, add the
+[platform-specific steps](../guides/agent-platforms.md#evaluate-loom-on-your-own-tasks):
+call paths, zero-call tasks and integration cost.
 
 ### Keep the comparison fair
 

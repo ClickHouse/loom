@@ -133,14 +133,9 @@ for frozen inputs, fresh sessions, paired arms and uncertainty. For a platform, 
 4. Count tool-definition overhead, Loom's provider work, and indexing and operating cost.
    Mark unavailable usage or prices as unknown; an absent cost field is not zero.
 
-Report a short scorecard with links to the task records:
-
-| Question                                 | Evidence to retain                                                                              |
-| ---------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| Are answers or completed tasks better?   | Baseline and treatment outputs, objective test results, valid citations, misses and uncertainty |
-| Did agents use the intended integration? | Per-task calls and evidence receipt, including zero-call tasks and unusable results             |
-| Does the gain cover its cost?            | Task latency and model cost, construction cost, operating cost and expected workload volume     |
-| Can the team operate it?                 | Allowed and denied reads, provider failures, recovery, retention, erasure and upgrade checks    |
+Report the results in the
+[software factory pilot scorecard](software-factory-tools.md#software-factory-pilot-scorecard),
+and add the per-task integration use from step 3.
 
 Set acceptance thresholds before running the protocol. The protocol is a proposed
 evaluation, not a measured result.

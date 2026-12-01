@@ -477,7 +477,7 @@ def register_code_cli(sub: argparse._SubParsersAction[argparse.ArgumentParser]) 
         help="Pre-seed the code.ask answer cache from a question list (one "
         "question per line, or JSONL with a 'question' field). Each miss "
         "pays one synthesis; every future asker fleet-wide gets the "
-        "cached answer. Safe to re-run: hits are free.",
+        "cached answer. Safe to re-run: a hit skips synthesis.",
     )
     p_warm.add_argument("file", help="questions file (text lines or JSONL)")
     _add_common(p_warm)

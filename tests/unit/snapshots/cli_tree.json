@@ -3368,7 +3368,7 @@
         },
         {
          "dest": "warm",
-         "help": "Pre-seed the code.ask answer cache from a question list (one question per line, or JSONL with a 'question' field). Each miss pays one synthesis; every future asker fleet-wide gets the cached answer. Safe to re-run: hits are free.",
+         "help": "Pre-seed the code.ask answer cache from a question list (one question per line, or JSONL with a 'question' field). Each miss pays one synthesis; every future asker fleet-wide gets the cached answer. Safe to re-run: a hit skips synthesis.",
          "metavar": "warm"
         },
         {
