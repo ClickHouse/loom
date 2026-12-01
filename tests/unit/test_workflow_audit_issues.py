@@ -204,9 +204,16 @@ class WorkflowAuditIssues(unittest.TestCase):
         # A line added to or removed from the finding changes the state, so the issue updates.
         states = {AUDIT.state_hash(next(iter(marking(n).values()))) for n in (1, 2, 3)}
         self.assertEqual(len(states), 3)
+        # A one-line finding builds the group it built before, so open issues keep their state.
         self.assertEqual(
             AUDIT.state_hash(next(iter(marking(1).values()))),
-            AUDIT.state_hash(next(iter(AUDIT.public_findings([finding()]).values()))),
+            AUDIT.state_hash(
+                {
+                    "rule": "undocumented-permissions",
+                    "path": ".github/workflows/example.yml",
+                    "observations": [("Low", "High")],
+                }
+            ),
         )
 
     def test_invalid_paths_and_report_shape_fail_before_api(self):
