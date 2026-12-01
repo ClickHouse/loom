@@ -139,8 +139,8 @@ knowledge gaps, query history, document source sync and definition drafts pass
 `fail_open=False` and instead fail closed: a failed spend read skips that model work.
 
 The native assistant checks its own share of the cap (`LOOM_ASSISTANT_BUDGET_SHARE`)
-instead. It refuses a question with a retry hint when that share is spent or its spend
-cannot be read.
+instead. It refuses a question with a retry hint once its share or the namespace's whole
+cap is spent, or when its spend cannot be read.
 
 `cost.budget_status` reports the same computation:
 

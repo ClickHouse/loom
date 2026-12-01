@@ -37,12 +37,14 @@ For an agent framework, the [framework adapters](../features/integrations/framew
 expose Loom as that framework's tools, for example the
 [OpenAI Agents SDK](../features/integrations/frameworks.md#openai-agents-sdk). The
 [Claude Agent SDK](headless-bots.md) loads Loom as an MCP server; that page lists the
-ways a session can load it. To call an operation directly from application code:
+ways a session can load it. To call an operation directly from application code, use
+the SDK.
 
 Install the [Python SDK](../reference/python-sdk.md) and set `LOOM_BASE_URL` to the
 deployment and `LOOM_API_KEY` to a token with namespace-wide read access to
 `team-context`. Replace the example organization and namespace with scopes that token
-permits. For a user- or session-scoped integration, supply the required identity:
+permits. A user- or session-scoped integration also passes `user_id=` and `session_id=`
+to `call`.
 
 ```python
 import asyncio
