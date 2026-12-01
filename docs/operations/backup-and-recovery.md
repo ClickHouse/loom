@@ -249,13 +249,15 @@ says. Once a clearing pass has run, run step 4's `loom reconcile` with a build t
 1. Stop every server and worker of the deployment.
 2. Restore the store from its backup, and note the backup's time from the backup's own
    metadata (for ClickHouse, the start of `BACKUP`; for Postgres, the recovery target).
-3. For a cell, run `loom cell restore --cell <cell>` with its configuration and the router
-   operator credential, keeping every process stopped. It repairs cell metadata and pending
-   cell Postgres schema before reconciliation
+3. For a cell, close it to new orgs with `loom cell limit --cell <cell> --closed`, then run
+   `loom cell restore --cell <cell>` with its configuration and the router operator
+   credential, keeping every process stopped. It repairs cell metadata and pending cell
+   Postgres schema before reconciliation
    ([cell restore](../architecture/cells.md#restoring-a-cell)).
 4. Run `loom reconcile --restored clickhouse --point <time>` (or `--restored postgres`),
    which prints what it would run again; then the same with `--apply`.
-5. Start the deployment.
+5. Start the deployment. For a cell, reopen it with `loom cell limit --cell <cell> --open`;
+   when restore reported `resume_attach`, reopen it once attach reaches `serving`.
 6. After a ClickHouse restore, run each `loom rechunk` the reconcile printed, and upload and
    ingest again each source it names under "to ingest again": a knowledge document's chunks
    and a dataset's rows live in ClickHouse alone.
@@ -287,8 +289,8 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
    and keep that image in step 4. Run the reconcile in a Job made from the web pod's own
    spec, so it has the release's environment, Secret and Postgres CA, its own component
    label (the NetworkPolicy selects it, the Service does not), and no probes. For a cell,
-   first run `loom cell restore` in the same kind of Job, with the router operator
-   credential added from a Secret, while every process stays stopped:
+   first close it as in step 3, then run `loom cell restore` in the same kind of Job, with
+   the router operator credential added from a Secret, while every process stays stopped:
 
    ```bash
    kubectl get deploy/loom -o json | jq '{apiVersion: "batch/v1", kind: "Job",
