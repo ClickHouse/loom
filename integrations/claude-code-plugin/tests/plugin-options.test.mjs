@@ -593,31 +593,29 @@ test("the primer says when LOOM_MODE does not change a Claude Code install's pla
   );
 });
 
-test("a command in the agent's shell takes the hooks' saved server as LOOM_BASE_URL", () => {
+test("a command in the agent's shell takes the hooks' saved server and mode", () => {
   const state = { tmp: tmp() };
-  const saved = { base: process.env.LOOM_BASE_URL, option: process.env.CLAUDE_PLUGIN_OPTION_SERVER_URL };
+  const names = ["LOOM_BASE_URL", "CLAUDE_PLUGIN_OPTION_SERVER_URL", "LOOM_MODE"];
+  const saved = Object.fromEntries(names.map((name) => [name, process.env[name]]));
   try {
     delete process.env.CLAUDE_PLUGIN_OPTION_SERVER_URL;
     process.env.LOOM_BASE_URL = "https://env.example";
-    // Nothing saved (a hand-wired client): the variable stays.
+    process.env.LOOM_MODE = "both";
+    // Nothing saved (a hand-wired client): the variables stay.
     useHooksServer(state);
-    assert.equal(process.env.LOOM_BASE_URL, "https://env.example");
-    saveInstall(
-      { ...ENDPOINT_ENV, CLAUDE_PLUGIN_OPTION_SERVER_URL: "https://h.example/proxy/mcp?toolset=coding" },
-      state,
-    );
+    assert.deepEqual([process.env.LOOM_BASE_URL, process.env.LOOM_MODE], ["https://env.example", "both"]);
+    const endpoint = "https://h.example/proxy/mcp?toolset=coding&schema_profile=plugin&mode=code";
+    saveInstall({ ...ENDPOINT_ENV, CLAUDE_PLUGIN_OPTION_SERVER_URL: endpoint }, state);
     useHooksServer(state);
-    assert.equal(process.env.LOOM_BASE_URL, "https://h.example/proxy");
+    // The saved mode too: a replay in a code-mode install captures no memory.
+    assert.deepEqual([process.env.LOOM_BASE_URL, process.env.LOOM_MODE], ["https://h.example/proxy", "code"]);
     // A saved invalid endpoint refuses.
     assert.throws(() => saveInstall({ ...ENDPOINT_ENV, CLAUDE_PLUGIN_OPTION_SERVER_URL: "https://h.example" }, state));
     assert.throws(() => useHooksServer(state), { name: "EndpointError" });
   } finally {
-    for (const [name, value] of [
-      ["LOOM_BASE_URL", saved.base],
-      ["CLAUDE_PLUGIN_OPTION_SERVER_URL", saved.option],
-    ]) {
-      if (value === undefined) delete process.env[name];
-      else process.env[name] = value;
+    for (const name of names) {
+      if (saved[name] === undefined) delete process.env[name];
+      else process.env[name] = saved[name];
     }
     fs.rmSync(state.tmp, { recursive: true, force: true });
   }

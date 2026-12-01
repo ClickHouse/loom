@@ -216,15 +216,18 @@ export function hooksServerUrl({ tmp } = {}) {
 }
 
 /** For a command run from the agent's shell under Claude Code's plugin (a job
- *  replay, the status script): set LOOM_BASE_URL to the base the last
- *  SessionStart saved, so every lookup in this process, `resolveServerUrl`
- *  included, reaches the hooks' server. A no-op where the entry is in use (the
+ *  replay, the status script): set LOOM_BASE_URL and LOOM_MODE to the base and
+ *  mode the last SessionStart saved, so every lookup in this process,
+ *  `resolveServerUrl` and `planeEnabled` included, reaches the hooks' server
+ *  and runs their planes: a replay in a code-mode install captures no memory. A no-op where the entry is in use (the
  *  hooks' own copies) and with nothing saved (a hand-wired client); throws
  *  EndpointError for a saved invalid endpoint. */
 export function useHooksServer({ tmp } = {}) {
   if (claudeEntryInUse() || !claudeCodeHooks()) return;
   const saved = installServerUrl({ tmp });
-  if (saved) process.env.LOOM_BASE_URL = saved;
+  if (!saved) return;
+  process.env.LOOM_BASE_URL = saved;
+  process.env.LOOM_MODE = installMode(process.env, { tmp });
 }
 
 /** The server the status script checks under Claude Code: the one the MCP

@@ -32,8 +32,8 @@ It prints one line. Relay it, then tell the user what applies:
   file held only the block and kept AGENTS.md unread. The added one imports
   AGENTS.md, which the user's own CLAUDE.md above the checkout, or
   CLAUDE.local.md, kept unread. Both changes are theirs to commit.
-- **Nothing written:** the install runs in memory mode, or no index holds
-  this checkout. Once the repository is indexed, run it again.
+- **Nothing written:** memory mode, an unindexed checkout (rerun once
+  indexed), or an invalid `server_url` (see `/loom:loom-status`).
 - **A marker without its pair:** setup left the file alone. The user deletes
   the stray marker line; do not edit their file unasked.
 

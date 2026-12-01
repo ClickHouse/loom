@@ -163,7 +163,10 @@ command lines or environments. The header helper checks at most three ancestors,
 through known shells to the nearest client, and waits nominally 1.5 seconds for its
 checkout context; one process query can finish after that interval. SessionStart's
 cleanup queries the client of a context file over 12 hours old, at most three per start
-and each file at most twice a day. Codex's fixed MCP entry skips these process queries.
+and each file at most twice a day. A `node` launcher that starts Node as a child process instead of replacing itself
+puts a process the walk does not know between the client and the hooks; the context
+then matches nothing, and the connection gets no implicit code scope. Codex's fixed MCP
+entry skips these process queries.
 
 Two skills reach other services, each only when you ask for it. The `loom-status` skill
 can install Node.js from NodeSource through apt, dnf or yum, or from apk or Homebrew, and
