@@ -13,7 +13,7 @@ import contextlib
 import contextvars
 import re
 from collections.abc import Iterator, Mapping
-from typing import Any
+from typing import Any, NamedTuple
 
 from server.core.diagnostics import codes_only
 from server.core.errors import TIMEOUT_CODES, LoomServerError, error_class
@@ -22,9 +22,16 @@ _ID = re.compile(r"[a-zA-Z0-9_.:-]{1,128}")
 _current: contextvars.ContextVar[dict[str, str] | None] = contextvars.ContextVar(
     "loom_invocation", default=None
 )
-# The active call's span and the span it runs under.
-_active: contextvars.ContextVar[tuple[Any, Any]] = contextvars.ContextVar(
-    "loom_invocation_active", default=(None, None)
+
+
+class _Active(NamedTuple):
+    call: Any  # the call's own span
+    enclosing: Any  # the span it runs under, or None
+
+
+_NO_CALL = _Active(None, None)
+_active: contextvars.ContextVar[_Active] = contextvars.ContextVar(
+    "loom_invocation_active", default=_NO_CALL
 )
 _ATTRIBUTES = {
     "origin": "loom.call.origin",
@@ -95,7 +102,7 @@ def stamp(span: Any) -> None:
 def enclosing_span() -> Any:
     """The span the current call runs under (the request span, or the batch
     entry span in a batch), or None."""
-    return _active.get()[1]
+    return _active.get().enclosing
 
 
 def mark_batch_request(auth: Any) -> None:
@@ -115,24 +122,6 @@ def mark_batch_request(auth: Any) -> None:
             span.set_attribute("enduser.id", auth.subject)
     except Exception:  # noqa: BLE001 — request span metadata must not fail a batch
         pass
-
-
-def stamp_token_identity(auth: Any, operation: str, request_id: str = "") -> None:
-    """Make an early refusal findable by the token's org and subject; the
-    requested namespace is not trusted yet."""
-    if auth is None:
-        return
-    from server.observability.otel import set_loom_attributes
-
-    set_loom_attributes(
-        op_name=operation,
-        org=auth.org,
-        namespace="-",
-        agent="-",
-        user_id=auth.subject,
-        request_id=request_id,
-        capture_level="off",
-    )
 
 
 def classify(code: Any, status: Any, category: Any = None) -> str:
@@ -201,21 +190,18 @@ def _call_span(
     operation: str,
     attributes: Mapping[str, str] | None = None,
 ) -> Iterator[Any]:
-    from server.observability import genai
+    from server.observability import genai  # genai imports this module
 
     with genai.cleared_identity():
         if codes_only():
             yield None
             return
         span, outer = _start(name, carrier, attributes or {})
-        active = _active.set((span, outer))
+        active = _active.set(_Active(span, outer))
         try:
             with _as_current(span):
-                try:
-                    if span is not None:
-                        stamp(span)
-                except Exception:  # noqa: BLE001 — caller metadata must not fail a call
-                    pass
+                if span is not None:
+                    stamp(span)
                 name_call(operation)
                 try:
                     yield span
@@ -230,7 +216,7 @@ def _call_span(
 
 def name_call(operation: str) -> None:
     """Name the current call's span after the operation it resolved to."""
-    span = _active.get()[0]
+    span = _active.get().call
     if span is None:
         return
     try:
@@ -279,7 +265,7 @@ def _start(name: str, carrier: Mapping[str, str], attributes: Mapping[str, str])
         return None, None
     # No request span to mark: none is recording, or the current span is the
     # outer call's own (a nested call on an uninstrumented or excluded path).
-    if not outer.is_recording() or outer is _active.get()[0]:
+    if not outer.is_recording() or outer is _active.get().call:
         return span, None
     # Langfuse drops the span the call runs under: the call's trace replaces it.
     outer.set_attribute("loom.call.enclosing", True)

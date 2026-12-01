@@ -40,7 +40,7 @@ from server.core.errors import (
     unverified_class,
 )
 from server.core.naming import present
-from server.observability import capture_consent, genai, invocation
+from server.observability import capture_consent, genai, invocation, otel
 from server.observability.consumer import (
     bind_current_consumer,
     explicit_consumer,
@@ -233,9 +233,7 @@ def _begin_request(op: Operation, request: Request, response: Response) -> str:
     request_id = request_id_from(request.headers.get("X-Request-Id"))
     response.headers["X-Request-Id"] = request_id
     response.headers["X-Schema-Version"] = SCHEMA_VERSION
-    # The call's trace id, refusals included. It is the same 32-char hex
-    # Langfuse uses as its `traceId` and ClickStack stores as `TraceId`, so a
-    # client can go straight from "this call" to "this trace".
+    # The call's trace id (Langfuse traceId, ClickStack TraceId), refusals included.
     trace_id = current_trace_id()  # never raises
     if trace_id:
         response.headers["X-Trace-Id"] = trace_id
@@ -792,7 +790,7 @@ def _make_endpoint(op: Operation) -> Callable[[Request, Response], Awaitable[Any
         from server.auth.context import set_current_auth
 
         set_current_auth(auth)
-        invocation.stamp_token_identity(auth, op.name, request_id)
+        otel.stamp_token_identity(auth, op.name, request_id)
         bind_claimed_class(auth)
         await gates.session_content(op, auth)
         body = await _read_body(op, request, request_id, auth)

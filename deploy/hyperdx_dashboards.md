@@ -586,7 +586,7 @@ Errors and timeouts only. Refusals, including capacity refusals such as
 
 ---
 
-### 4. Slowest requests (last hour)
+### 4. Slowest calls (last hour)
 
 ```sql
 SELECT
@@ -619,7 +619,7 @@ SELECT
 FROM default.otel_traces
 WHERE Timestamp > now() - INTERVAL 1 HOUR
   AND SpanAttributes['loom.call.root'] = 'true'
-  AND SpanAttributes['loom.namespace'] != ''
+  AND SpanAttributes['loom.namespace'] NOT IN ('', '-')
 GROUP BY namespace, op
 ORDER BY calls DESC
 LIMIT 50

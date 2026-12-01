@@ -43,7 +43,7 @@ from fastapi import APIRouter, FastAPI, Request, Response
 from server.core import request_tail, request_work
 from server.core.errors import classified
 from server.identity.app.caller_home import caller_org
-from server.observability import invocation
+from server.observability import invocation, otel
 from server.observability.consumer import ASSISTANT_CONSUMER
 from server.observability.run_context import clean_run_id
 from server.transport import gates, mcp_skills
@@ -198,7 +198,7 @@ async def _gate_and_observe(
     params = params if isinstance(params, dict) else {}
     operation = _call_label(params)
     with invocation.mcp_call(params, headers=headers, operation=operation) as span:
-        invocation.stamp_token_identity(auth, operation)
+        otel.stamp_token_identity(auth, operation)
         result = refusal if refusal is not None else await dispatch(payload)
         if result is not None:
             invocation.record_outcome(span, _call_outcome(result))

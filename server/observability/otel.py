@@ -638,6 +638,22 @@ def set_loom_attributes(
         pass
 
 
+def stamp_token_identity(auth: Any, operation: str, request_id: str = "") -> None:
+    """Make an early refusal findable by the token's org and subject; the
+    requested namespace is not trusted yet."""
+    if auth is None:
+        return
+    set_loom_attributes(
+        op_name=operation,
+        org=auth.org,
+        namespace="-",
+        agent="-",
+        user_id=auth.subject,
+        request_id=request_id,
+        capture_level="off",
+    )
+
+
 def _quality_histogram_views() -> list[Any]:
     """Explicit bucket boundaries for the retrieval-quality histograms.
 

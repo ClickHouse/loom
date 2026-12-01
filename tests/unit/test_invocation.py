@@ -64,6 +64,10 @@ def instrumented(monkeypatch, app, **options):
         provider.shutdown()
 
 
+def call_roots(exporter):
+    return [s for s in exporter.get_finished_spans() if s.attributes.get("loom.call.root")]
+
+
 def tool_call(params):
     return invocation.mcp_call(params, {}, "tools/call")
 
@@ -366,7 +370,7 @@ def test_metadata_is_structured_and_does_not_copy_usage(spans):
 async def test_mcp_protocol_refusal_has_one_attempt_span(spans):
     result = await handle_request({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": []})
     assert "error" in result
-    roots = [s for s in spans.get_finished_spans() if s.attributes.get("loom.call.root")]
+    roots = call_roots(spans)
     assert len(roots) == 1
     assert roots[0].attributes["loom.call.outcome"] == "refusal"
     assert roots[0].attributes["loom.call.origin"] == "unknown"
@@ -393,7 +397,7 @@ async def test_http_early_refusal_has_operation_and_outcome(monkeypatch, spans):
     )
     with pytest.raises(HTTPException):
         await endpoint(request, Response())
-    roots = [s for s in spans.get_finished_spans() if s.attributes.get("loom.call.root")]
+    roots = call_roots(spans)
     assert len(roots) == 1
     attrs = roots[0].attributes
     assert attrs["loom.operation"] == "memory.get"
@@ -511,7 +515,7 @@ def test_catalog_and_unknown_tool_each_have_one_received_attempt(spans, mcp_clie
     assert catalog.status_code == unknown.status_code == 200
     assert not catalog.json()["result"]["isError"]
     assert unknown.json()["result"]["isError"]
-    roots = [s for s in spans.get_finished_spans() if s.attributes.get("loom.call.root")]
+    roots = call_roots(spans)
     assert len(roots) == 2
     assert roots[0].attributes["loom.operation"] == "loom_op.help"
     assert roots[0].attributes["loom.benchmark.case_id"] == "catalog"
@@ -537,7 +541,7 @@ def test_public_mcp_refuses_unsupported_protocol_before_routing_catalog(spans, m
     )
     assert response.status_code == 200
     assert response.json()["error"]["code"] == UNSUPPORTED_PROTOCOL_VERSION
-    roots = [span for span in spans.get_finished_spans() if span.attributes.get("loom.call.root")]
+    roots = call_roots(spans)
     assert len(roots) == 1
     assert roots[0].attributes["loom.operation"] == "loom_op"
     assert roots[0].attributes["loom.call.outcome"] == "refusal"
@@ -626,7 +630,7 @@ def test_loom_op_refusal_names_the_normalized_target(spans, target, mcp_client):
         },
     )
     assert response.json()["result"]["isError"] is True
-    roots = [s for s in spans.get_finished_spans() if s.attributes.get("loom.call.root")]
+    roots = call_roots(spans)
     assert len(roots) == 1
     assert roots[0].attributes["loom.operation"] == "memory.set"
     assert roots[0].attributes["loom.call.outcome"] == "refusal"
@@ -644,7 +648,7 @@ async def test_activation_names_its_operation(monkeypatch, spans):
         {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "loom_activate"}}
     )
     assert response["result"]["isError"] is False
-    roots = [s for s in spans.get_finished_spans() if s.attributes.get("loom.call.root")]
+    roots = call_roots(spans)
     assert len(roots) == 1
     assert roots[0].attributes["loom.operation"] == "loom_activate"
     assert roots[0].attributes["loom.call.outcome"] == "success"
@@ -660,7 +664,7 @@ async def _unknown_tool_at(version):
 
 
 def _one_refusal(spans):
-    roots = [s for s in spans.get_finished_spans() if s.attributes.get("loom.call.root")]
+    roots = call_roots(spans)
     assert len(roots) == 1
     assert roots[0].attributes["loom.call.outcome"] == "refusal"
 
@@ -706,7 +710,7 @@ def test_loom_op_label_tells_help_from_invalid_targets(
     )
     body = response.json()
     assert bool(body.get("error") or body.get("result", {}).get("isError")) is failed
-    roots = [s for s in spans.get_finished_spans() if s.attributes.get("loom.call.root")]
+    roots = call_roots(spans)
     assert len(roots) == 1
     assert roots[0].attributes["loom.operation"] == operation
     assert roots[0].attributes["loom.call.outcome"] == ("refusal" if failed else "success")
@@ -775,7 +779,7 @@ def test_a_bad_bearer_records_a_call_span_on_http_but_not_on_mcp(monkeypatch, cl
     assert http_client.post("/v1/memory.unlock", json={}, headers=headers).status_code == 401
     call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "loom_op"}}
     assert http_client.post("/mcp", json=call, headers=headers).status_code == 401
-    roots = [s for s in spans.get_finished_spans() if s.attributes.get("loom.call.root")]
+    roots = call_roots(spans)
     assert [s.attributes["loom.call.transport"] for s in roots] == ["http"]
     assert roots[0].attributes["loom.call.outcome"] == "refusal"
 
@@ -811,7 +815,7 @@ def test_early_refusal_carries_the_token_identity(monkeypatch, client, spans, tr
         )
         assert result.json().get("error") or result.json().get("result", {}).get("isError")
     assert not rows and not ran
-    roots = [s for s in spans.get_finished_spans() if s.attributes.get("loom.call.root")]
+    roots = call_roots(spans)
     assert len(roots) == 1
     attributes = roots[0].attributes
     assert attributes["loom.org"] == "o"
@@ -883,9 +887,7 @@ def test_http_replay_keeps_the_tenant_identity(client, spans, capture_lookups):
     assert replay.headers["X-Idempotent-Replay"] == "true"
     assert ran == ["k"] and len(rows) == 1
     assert capture_lookups == [("o", "n")]
-    _assert_authenticated_replay_roots(
-        [s for s in spans.get_finished_spans() if s.attributes.get("loom.call.root")]
-    )
+    _assert_authenticated_replay_roots(call_roots(spans))
 
 
 @pytest.mark.asyncio
@@ -921,9 +923,7 @@ async def test_mcp_replay_keeps_the_tenant_identity(monkeypatch, gated, spans, c
     store, ran = gated
     assert ran == ["safe fixture"] and len(store.rows) == 1
     assert capture_lookups == [("o", "n")]
-    _assert_authenticated_replay_roots(
-        [s for s in spans.get_finished_spans() if s.attributes.get("loom.call.root")]
-    )
+    _assert_authenticated_replay_roots(call_roots(spans))
 
 
 def test_request_span_is_tagged_for_erasure_and_left_out_of_langfuse(
@@ -1136,7 +1136,7 @@ def test_in_open_mode_a_bad_bearer_still_records_the_mcp_call(spans, mcp_client)
     }
     response = mcp_client.post("/mcp", json=call, headers={"Authorization": "Bearer not-a-token"})
     assert response.status_code == 200
-    roots = [s for s in spans.get_finished_spans() if s.attributes.get("loom.call.root")]
+    roots = call_roots(spans)
     assert len(roots) == 1
     assert roots[0].attributes["loom.operation"] == "loom_op.help"
     assert roots[0].attributes["loom.call.outcome"] == "success"
@@ -1199,7 +1199,7 @@ def test_a_supplied_parent_and_the_request_span_are_both_links(spans):
     with trace.get_tracer("test").start_as_current_span("request") as request:
         with tool_call({"_meta": {"traceparent": supplied}}):
             pass
-    call = next(s for s in spans.get_finished_spans() if s.attributes.get("loom.call.root"))
+    call = call_roots(spans)[0]
     assert call.parent is None
     assert {link.context.span_id for link in call.links} == {
         int("2" * 16, 16),
@@ -1237,7 +1237,7 @@ def test_a_meta_parent_never_takes_a_header_trace_state(spans, mcp_client):
     params = {"name": "loom_op", "arguments": {"op": "help"}, "_meta": {"traceparent": meta_parent}}
     call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}
     assert mcp_client.post("/mcp", json=call, headers=headers).status_code == 200
-    root = next(s for s in spans.get_finished_spans() if s.attributes.get("loom.call.root"))
+    root = call_roots(spans)[0]
     link = next(link for link in root.links if link.context.span_id == int("4" * 16, 16))
     assert not link.context.trace_state
 
@@ -1261,7 +1261,7 @@ def _hidden_op():
 
 def _refused_root(spans, response):
     assert response.json()["result"]["structuredContent"]["code"] == "OP_NOT_ON_MCP"
-    root = next(s for s in spans.get_finished_spans() if s.attributes.get("loom.call.root"))
+    root = call_roots(spans)[0]
     assert root.attributes["loom.call.outcome"] == "refusal"
     return root
 
@@ -1296,7 +1296,7 @@ def test_an_assistant_tool_is_named_after_its_op_even_when_refused(monkeypatch, 
     response = mcp_client.post("/mcp?toolset=assistant", json=call)
     # The tool resolves, then its argument check refuses the empty call.
     assert response.json()["result"]["structuredContent"]["code"] == "VALIDATION_FAILED"
-    root = next(s for s in spans.get_finished_spans() if s.attributes.get("loom.call.root"))
+    root = call_roots(spans)[0]
     assert root.attributes["loom.call.outcome"] == "refusal"
     assert root.attributes["loom.operation"] == op.name
 
@@ -1318,7 +1318,7 @@ def test_a_screen_refusal_is_named_after_its_op(monkeypatch, client, spans, capt
         call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}
         response = http_client.post("/mcp", json=call, headers={"Authorization": "Bearer alice"})
         assert response.json()["result"]["structuredContent"]["code"] == "NAMESPACE_NOT_ACCESSIBLE"
-    roots = [s for s in spans.get_finished_spans() if s.attributes.get("loom.call.root")]
+    roots = call_roots(spans)
     assert [s.attributes["loom.operation"] for s in roots] == ["memory.get", "memory.bulk_set"]
     assert {s.attributes["loom.call.outcome"] for s in roots} == {"refusal"}
 
@@ -1351,7 +1351,7 @@ def test_a_repeated_refusal_in_a_batch_names_every_entry(spans, mcp_client):
     op = _hidden_op()
     entry = {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": op.mcp_tool_name}}
     mcp_client.post("/mcp", json=[{**entry, "id": 1}, {**entry, "id": 2}])
-    roots = [s for s in spans.get_finished_spans() if s.attributes.get("loom.call.root")]
+    roots = call_roots(spans)
     assert [s.attributes["loom.operation"] for s in roots] == [op.name, op.name]
 
 
@@ -1360,5 +1360,23 @@ def test_a_routed_loom_op_call_refused_after_routing_is_named_after_its_op(spans
     call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}
     response = mcp_client.post("/mcp", json=call)
     assert response.json()["result"]["structuredContent"]["code"] == "VALIDATION_FAILED"
-    root = next(s for s in spans.get_finished_spans() if s.attributes.get("loom.call.root"))
+    root = call_roots(spans)[0]
     assert root.attributes["loom.operation"] == "memory.get"
+    assert root.attributes["loom.call.outcome"] == "refusal"
+
+
+def test_a_handler_timeout_through_the_endpoint_is_a_timeout(monkeypatch, client, spans):
+    from fastapi import HTTPException
+
+    from server.transport import http
+
+    async def times_out(*args):
+        raise HTTPException(504, detail={"code": "BACKEND_TIMEOUT", "message": "slow"})
+
+    monkeypatch.setattr(http, "_run_handler", times_out)
+    http_client, _rows, _ran = client
+    answer = http_client.post(
+        "/v1/memory.unlock", json=BODY, headers={"Authorization": "Bearer alice"}
+    )
+    assert answer.status_code == 504
+    assert [s.attributes["loom.call.outcome"] for s in call_roots(spans)] == ["timeout"]

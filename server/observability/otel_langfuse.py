@@ -89,7 +89,8 @@ class _LangfuseSpanFilter:
         if self._denylist and name.startswith(self._denylist):
             return False
         # Every MCP batch entry: its batch request span is dropped, so an entry
-        # would arrive rootless.
+        # would arrive rootless. A non-call entry that opened spans of its own
+        # would need the same rule for them.
         if name == "mcp.batch.entry":
             return False
         if (getattr(span, "attributes", None) or {}).get("loom.call.enclosing"):
