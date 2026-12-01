@@ -447,10 +447,10 @@ def loads_on_demand(schema_profile: str | None) -> bool:
 def plugin_profile(requested: str | None, mode: str | None) -> str | None:
     """The URL's `?schema_profile=` with a plugin connection's `?mode=` folded in, so
     every reader of the profile sees one value: `memory` and `code` name the profile
-    that lists that plane alone, read as the plugin's hooks read the endpoint's
-    `mode`: trimmed, in any case. Any other mode (`both`, a typo, none) and any other
-    profile leave the value as the URL gave it. The one-plane names are not the URL's to give, so a
-    plane has one spelling: a URL that gives one names no profile."""
+    that lists that plane alone, read as the plugin's hooks read the endpoint's `mode`:
+    trimmed, in any case. Any other mode (`both`, a typo, none) and any other profile
+    leave the value as the URL gave it. The one-plane names are not the URL's to give,
+    so a plane has one spelling: a URL that gives one names no profile."""
     profile = str(requested or "").lower()
     if profile in PLUGIN_PLANE_PROFILES.values():
         return None

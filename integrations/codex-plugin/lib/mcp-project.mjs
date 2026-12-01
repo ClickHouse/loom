@@ -9,7 +9,27 @@ import { readJsonFile, removeFile, tmpStatePath, touchPrivateFile, writeJsonFile
 
 const CHECK_AFTER_MS = 12 * 60 * 60 * 1000;
 
-const SHELLS = new Set(["sh", "dash", "bash", "zsh", "busybox", "cmd.exe", "powershell.exe", "pwsh.exe", "pwsh"]);
+// Compared without a `.exe` suffix: WMI names a Windows process with it.
+const SHELLS = new Set([
+  "sh",
+  "ash",
+  "dash",
+  "bash",
+  "zsh",
+  "ksh",
+  "mksh",
+  "fish",
+  "busybox",
+  "cmd",
+  "powershell",
+  "pwsh",
+]);
+const isShell = (name) =>
+  SHELLS.has(
+    String(name || "")
+      .toLowerCase()
+      .replace(/\.exe$/, ""),
+  );
 const MAX_ANCESTORS = 3;
 const LOOKUP_MS = 1500;
 
@@ -150,7 +170,7 @@ export async function sessionProject({ pid = process.ppid, identity = processIde
   for (let n = 0; n < MAX_ANCESTORS && pid > 1; n++) {
     const current = identity(pid);
     if (!current?.born || !Number.isSafeInteger(current.parent) || current.parent === current.pid) break;
-    if (!SHELLS.has(String(current.name || "").toLowerCase())) {
+    if (!isShell(current.name)) {
       client = current;
       break;
     }

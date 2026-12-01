@@ -122,6 +122,19 @@ test("processIdentity tells a process the OS says is gone from a query that fail
   assert.equal(processIdentity(42, { platform: "win32", env, run: failing(1) }), null);
 });
 
+test("the helper walks past a Windows shell named with .exe to its client", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "loom-project-test-"));
+  const client = { pid: 10, parent: 1, born: "client", name: "claude.exe" };
+  const shell = { pid: 20, parent: 10, born: "shell", name: "bash.exe" };
+  const identity = (pid) => (pid === 10 ? client : pid === 20 ? shell : null);
+  try {
+    publishProject({ cwd: tmp, session_id: "s" }, { pid: 10, identity, tmp });
+    assert.equal((await sessionProject({ pid: 20, identity, tmp, waitMs: 0 }))?.session, "s");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 test("the native platform supplies this live process's creation identity", () => {
   const failures = [];
   const run = (...args) => {

@@ -39,6 +39,7 @@ import {
   sameServer,
   savedServerLabel,
   statusServerUrl,
+  useHooksServer,
 } from "../lib/plugin-options.mjs";
 import { pointersStatus } from "../lib/pointers-status.mjs";
 import { lastLookup, ownIndexed } from "../lib/repo-scope.mjs";
@@ -79,7 +80,8 @@ export async function clientStatus({
   // token. Unset where the `source` line compares nothing.
   mcpToken,
   configUrl = "",
-  // The server an agent's exchange went to: the hooks' server, which may
+  // The server an agent's exchange went to: the hooks' server (under Claude
+  // Code's plugin the endpoint's base, which `useHooksServer` set), which may
   // differ from the MCP entry's checked here.
   exchangeUrl = serverUrl,
   // Where the checkout's instruction block stands (`instructionStatus`);
@@ -224,6 +226,8 @@ if (process.env.LOOM_HOOK_NO_MAIN !== "1") {
     // helper lacks LOOM_API_KEY, which the SessionStart hook recorded: this
     // shell has no CLAUDE_PLUGIN_ROOT.
     const fixed = entryIsFixed();
+    // The agent token's exchange and every hooks' lookup here use the hooks' server.
+    useHooksServer();
     const exchangeUrl = resolveServerUrl();
     const serverUrl = fixed ? exchangeUrl : statusServerUrl();
     const envHidden = helperEnvHidden(process.env, ranAsPlugin());

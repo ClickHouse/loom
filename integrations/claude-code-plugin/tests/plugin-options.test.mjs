@@ -11,6 +11,7 @@ import {
   applyPluginOptions,
   helperEnvHidden,
   endpointModeNotice,
+  useHooksServer,
   hooksServerUrl,
   installContext,
   installMode,
@@ -590,4 +591,34 @@ test("the primer says when LOOM_MODE does not change a Claude Code install's pla
     }),
     "",
   );
+});
+
+test("a command in the agent's shell takes the hooks' saved server as LOOM_BASE_URL", () => {
+  const state = { tmp: tmp() };
+  const saved = { base: process.env.LOOM_BASE_URL, option: process.env.CLAUDE_PLUGIN_OPTION_SERVER_URL };
+  try {
+    delete process.env.CLAUDE_PLUGIN_OPTION_SERVER_URL;
+    process.env.LOOM_BASE_URL = "https://env.example";
+    // Nothing saved (a hand-wired client): the variable stays.
+    useHooksServer(state);
+    assert.equal(process.env.LOOM_BASE_URL, "https://env.example");
+    saveInstall(
+      { ...ENDPOINT_ENV, CLAUDE_PLUGIN_OPTION_SERVER_URL: "https://h.example/proxy/mcp?toolset=coding" },
+      state,
+    );
+    useHooksServer(state);
+    assert.equal(process.env.LOOM_BASE_URL, "https://h.example/proxy");
+    // A saved invalid endpoint refuses.
+    assert.throws(() => saveInstall({ ...ENDPOINT_ENV, CLAUDE_PLUGIN_OPTION_SERVER_URL: "https://h.example" }, state));
+    assert.throws(() => useHooksServer(state), { name: "EndpointError" });
+  } finally {
+    for (const [name, value] of [
+      ["LOOM_BASE_URL", saved.base],
+      ["CLAUDE_PLUGIN_OPTION_SERVER_URL", saved.option],
+    ]) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    fs.rmSync(state.tmp, { recursive: true, force: true });
+  }
 });

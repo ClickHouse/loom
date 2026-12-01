@@ -215,6 +215,18 @@ export function hooksServerUrl({ tmp } = {}) {
   return installServerUrl({ tmp }) || resolveServerUrl();
 }
 
+/** For a command run from the agent's shell under Claude Code's plugin (a job
+ *  replay, the status script): set LOOM_BASE_URL to the base the last
+ *  SessionStart saved, so every lookup in this process, `resolveServerUrl`
+ *  included, reaches the hooks' server. A no-op where the entry is in use (the
+ *  hooks' own copies) and with nothing saved (a hand-wired client); throws
+ *  EndpointError for a saved invalid endpoint. */
+export function useHooksServer({ tmp } = {}) {
+  if (claudeEntryInUse() || !claudeCodeHooks()) return;
+  const saved = installServerUrl({ tmp });
+  if (saved) process.env.LOOM_BASE_URL = saved;
+}
+
 /** The server the status script checks under Claude Code: the one the MCP
  *  entry calls, with the saved install URL standing in for the option the
  *  agent's shell lacks. (Under Codex the script checks the hooks' server,

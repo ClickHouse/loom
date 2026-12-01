@@ -77,6 +77,7 @@ import {
 } from "../lib/loom-client.mjs";
 import { keepRunBegin, runLedgerEnabled } from "../lib/run-hook.mjs";
 import { readsOnly } from "../lib/shell-command.mjs";
+import { useHooksServer } from "../lib/plugin-options.mjs";
 import { readPrivateFile, removeFile } from "../lib/tmp-state.mjs";
 
 /** The scripts each event records with, in the order they start. At
@@ -233,6 +234,8 @@ async function hook(script, event, client) {
 }
 
 async function replay(event, jobPath) {
+  // A replay from the agent's shell goes to the hooks' server.
+  useHooksServer();
   let raw = null;
   try {
     raw = readPrivateFile(jobPath);
