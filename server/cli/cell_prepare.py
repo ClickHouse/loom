@@ -104,10 +104,10 @@ def _args_problem(args: argparse.Namespace) -> str:
             "--credential-sha256 takes the cell credential's sha256 (64 lowercase hex), never "
             "the credential: `loom cell credential new` prints both"
         )
-    if args.upstream_url is not None and (
-        not args.probe_url or routing.cell_address(args.upstream_url) is None
-    ):
-        return "--upstream-url names a later cell's main-port origin, with --probe-url"
+    if args.upstream_url is not None and not args.probe_url:
+        return "a later cell names --probe-url with --upstream-url"
+    if args.upstream_url is not None and routing.cell_address(args.upstream_url) is None:
+        return "--upstream-url is an http(s)://host[:port] origin with no path, query or userinfo"
     if args.probe_url and args.upstream_url is None:
         return "a later cell names --upstream-url with --probe-url"
     if not 0 <= args.wait <= _WAIT_MAX_S:
@@ -212,10 +212,9 @@ def _keys_fp() -> str:
     return deployment_config.fingerprints(settings)["keys_fp"]
 
 
-def _refuse_other_keys_fp(beats: list[_Beat], remedy: str) -> None:
+def _refuse_other_keys_fp(beats: list[_Beat], keys_fp: str, remedy: str) -> None:
     """Refused naming the live processes that report another root-secret fingerprint."""
-    mine = _keys_fp()
-    other = [b.instance_id for b in beats if b.keys_fp != mine]
+    other = [b.instance_id for b in beats if b.keys_fp != keys_fp]
     if other:
         raise Refused(
             f"live process(es) {', '.join(other[:5])} report another root-secret fingerprint "
@@ -564,8 +563,8 @@ async def _prepare_locked(
     if later:
         body["upstream_url"] = routing.cell_address(args.upstream_url)
         # The row records it; `loom cell update` is checked against it.
-        _refuse_other_keys_fp(beats, "finish the root-secret rollout first")
         body["keys_fp"] = _keys_fp()
+        _refuse_other_keys_fp(beats, body["keys_fp"], "finish the root-secret rollout first")
         _add_registration_pair(body, rows, every, args.cell)
     body["nonces"] = _new_nonces()
     if later and json_exceeds(body, MAX_BODY_BYTES):
@@ -584,7 +583,9 @@ async def _prepare_locked(
     every = _beat_fields(beats, rows)
     if later:
         _refuse_other_keys_fp(
-            beats, "run every process on the root secret the cell was registered with"
+            beats,
+            body["keys_fp"],
+            "run every process on the root secret the cell was registered with",
         )
     if problem := _answer_problem(rows, answer, beats):
         raise Refused(problem)

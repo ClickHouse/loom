@@ -647,10 +647,6 @@ class Router:
         self._table_gen += 1
         self._table_at = None
 
-    def _registration_changed(self) -> None:
-        self._forget_credentials()
-        self._forget_routing()
-
     async def register(self, request: Request) -> JSONResponse:
         """`loom cell prepare`: register the cell once its probe address shows the stores
         prepare wrote its nonces to are the ones the cell serves from. The first cell
@@ -688,7 +684,8 @@ class Router:
         except directory.DirectoryUnavailable as e:
             return _refused(503, e.reason, code="BACKEND_UNAVAILABLE")
         finally:
-            self._registration_changed()
+            self._forget_credentials()
+            self._forget_routing()
         return JSONResponse(
             {
                 "cell": row.cell,

@@ -231,8 +231,9 @@ async def test_changed_registered_address_stops_before_local_claim_or_acknowledg
 @pytest.mark.parametrize("other", ["", "keys-old"])
 @pytest.mark.asyncio
 async def test_later_prepare_refuses_a_live_process_on_another_keys_fp(monkeypatch, other):
-    """The directory records one root-secret fingerprint for a later cell, as attach
-    requires: a live process reporting another stops prepare before any nonce or call."""
+    """The directory records one root-secret fingerprint for a later cell, which `loom cell
+    update` and a rerun are checked against: a live process reporting another stops prepare
+    before any nonce or call."""
     monkeypatch.setattr(settings, "cell", "eu-2")
     monkeypatch.setattr(settings, "document_s3_bucket", "")
     monkeypatch.setattr(settings, "public_base_url", "https://eu-2.loom.example")
