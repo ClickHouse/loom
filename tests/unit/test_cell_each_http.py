@@ -597,12 +597,12 @@ async def test_a_completion_echoing_a_newer_context_field_is_saved_and_resumed_c
     assert outcome["completion"]["context"] == client._context(_target(), state)
 
 
-def _access_answer(issued_at: int, lifetime: int) -> dict[str, Any]:
+def _access_answer(issued_at: int, lifetime: int, expires_in: int = 60) -> dict[str, Any]:
     import jwt
 
     claims = {"sub": "sa:automation-alpha", "iat": issued_at, "exp": issued_at + lifetime}
     token = jwt.encode(claims, "unit-signing-secret-of-thirty-two-bytes", algorithm="HS256")
-    return {"access_token": token, "token_type": "Bearer", "expires_in": 60}
+    return {"access_token": token, "token_type": "Bearer", "expires_in": expires_in}
 
 
 @pytest.mark.parametrize("skew", [-5, 5])
@@ -618,11 +618,22 @@ def test_a_token_is_judged_by_its_own_lifetime_not_the_local_clock(
     assert end == issued + 60
 
 
-@pytest.mark.parametrize("lifetime", [10, 120])
-def test_a_token_with_a_lifetime_outside_the_window_is_refused(lifetime: int) -> None:
-    answer = _access_answer(int(time.time()), lifetime)
+@pytest.mark.parametrize(
+    ("lifetime", "expires_in"), [(10, 60), (39, 60), (61, 60), (60, 39), (60, 61)]
+)
+def test_a_token_with_a_lifetime_outside_the_window_is_refused(
+    lifetime: int, expires_in: int
+) -> None:
+    answer = _access_answer(int(time.time()), lifetime, expires_in)
     with pytest.raises(ValueError):
         client.bot_access(answer, "automation-alpha", time.monotonic())
+
+
+def test_a_token_answered_a_little_after_its_issue_time_is_kept() -> None:
+    # The server answers the seconds left when it replies, which can be under the lifetime.
+    issued = time.monotonic()
+    _, end = client.bot_access(_access_answer(int(time.time()), 60, 58), "automation-alpha", issued)
+    assert end == issued + 58
 
 
 @pytest.mark.asyncio
@@ -647,3 +658,34 @@ async def test_a_token_without_the_dispatch_margin_left_is_not_sent(
     )
     outcome = history.read_state(path)["outcomes"]["alpha"]
     assert outcome["status"] == "known-no-action" and outcome["code"] == "PREFLIGHT_REFUSED"
+
+
+@pytest.mark.asyncio
+async def test_a_run_near_its_deadline_leaves_the_next_cell_pending(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import ssl
+    from types import SimpleNamespace
+
+    state, path = _state(tmp_path)
+    offset = [0.0]
+
+    async def census(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        # The census returns with less than an action's dispatch left of the hour.
+        offset[0] = 3600 - client.DISPATCH_NEEDS_S + 1
+        return [_target()]
+
+    async def forbidden(*args: Any, **kwargs: Any) -> bool:
+        raise AssertionError("a cell is not started without an action's time left")
+
+    clock = SimpleNamespace(monotonic=lambda: time.monotonic() + offset[0], time=time.time)
+    monkeypatch.setattr(client, "time", clock)
+    monkeypatch.setattr(client, "_manifest", lambda path: {"keys": {("alpha", "deploy-alpha"): 0}})
+    monkeypatch.setattr(client, "_router_token", lambda manifest: "unit-root")
+    monkeypatch.setattr(client, "tls_context", lambda manifest: ssl.create_default_context())
+    monkeypatch.setattr(client, "_census", census)
+    monkeypatch.setattr(client, "_adopt", lambda *args: state)
+    monkeypatch.setattr(client, "_cell", forbidden)
+    assert await client._execute(state["router"], tmp_path, path, None, state) == 1
+    assert "deadline; continue it with --resume" in capsys.readouterr().err
+    assert history.read_state(path)["outcomes"]["alpha"]["status"] == "pending"

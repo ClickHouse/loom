@@ -117,13 +117,15 @@ def _security_fresh(auth: AuthInfo) -> None:
         )
     ):
         raise _refuse("security_unavailable", 503)
+    # The lifetime is capped, not the time left: a replica whose clock is behind the
+    # minting one's sees more than the lifetime left.
     now = time.time()
     if (
         type(auth.issued_at) is not int
         or type(auth.expires_at) is not int
         or not 0 < auth.expires_at - auth.issued_at <= 60
         or auth.issued_at > now + 30
-        or not 35 <= auth.expires_at - now <= 60
+        or auth.expires_at - now < 35
     ):
         raise _refuse("short_token_required")
 

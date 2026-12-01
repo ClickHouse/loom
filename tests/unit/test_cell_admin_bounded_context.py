@@ -241,3 +241,31 @@ async def test_settings_are_listed_from_the_ordinary_rows(monkeypatch: pytest.Mo
     assert shown["value"].startswith('{"text":"yyy') and len(shown["value"]) == 2048
     assert shown["value_truncated"] is True
     assert shown["previous"] == 0.25 and shown["previous_truncated"] is False
+
+
+@pytest.mark.parametrize(
+    ("behind", "lifetime", "accepted"), [(1, 60, True), (20, 60, True), (0, 61, False)]
+)
+def test_a_cell_caps_the_token_lifetime_not_the_time_left(
+    monkeypatch: pytest.MonkeyPatch, behind: int, lifetime: int, accepted: bool
+) -> None:
+    import time
+
+    from fastapi import HTTPException
+
+    from server.auth import keyring, revocation
+    from server.insights.app import cell_admin_auth
+
+    minted = int(time.time())
+    auth = SimpleNamespace(issued_at=minted, expires_at=minted + lifetime)
+    for module in (keyring, revocation):
+        monkeypatch.setattr(module, "loaded", lambda: True)
+        monkeypatch.setattr(module, "snapshot_age_seconds", lambda: 0.0)
+    # This replica's clock is behind the minting replica's.
+    monkeypatch.setattr(time, "time", lambda: minted - behind)
+    if accepted:
+        cell_admin_auth._security_fresh(auth)  # type: ignore[arg-type]
+    else:
+        with pytest.raises(HTTPException) as refused:
+            cell_admin_auth._security_fresh(auth)  # type: ignore[arg-type]
+        assert refused.value.detail == {"code": "short_token_required"}

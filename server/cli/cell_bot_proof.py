@@ -103,7 +103,7 @@ def _whoami(answer: dict[str, Any], name: str) -> str:
         or not cell_identity.is_text(answer["kid"], 256)
         or type(expires) is not int
         or type(issued) is not int
-        or not 35 <= expires - issued <= 60
+        or not transport.DISPATCH_NEEDS_S <= expires - issued <= transport.TOKEN_LIFETIME_S
     ):
         raise _refuse()
     org: str = answer["org"]
@@ -155,7 +155,7 @@ async def _one(
             "client_id": bot.name,
             "client_assertion_type": "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
             "client_assertion": assertion,
-            "expires_in": "60",
+            "expires_in": str(transport.TOKEN_LIFETIME_S),
         },
     )
     if status != 200:

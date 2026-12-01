@@ -35,6 +35,11 @@ _ACTION_WAIT_S = _ACTION_TIMEOUT_S + 5.0  # not a setting: the action's time and
 # The cell refuses a token with less than _ACTION_WAIT_S left when the action arrives, so
 # the coordinator dispatches only with this much more left, for the request's travel.
 _DISPATCH_MARGIN_S = 5.0  # not a setting: a fixed allowance for the request to arrive
+# The time an action needs left when it is dispatched, on its token and on the run.
+DISPATCH_NEEDS_S = _ACTION_WAIT_S + _DISPATCH_MARGIN_S  # not a setting: derived from both
+# The lifetime a bot's token request asks for: MIN_TOKEN_TTL in server/auth/machines.py,
+# which a cell's bot, allowed at least that, is issued in full.
+TOKEN_LIFETIME_S = 60  # not a setting: the shortest lifetime the server issues
 _BODY_LIMIT = 65536  # not a setting: a cell reporting a smaller one refuses
 _CAPABILITIES_LIMIT = 65536  # not a setting: a capabilities answer is far smaller
 # Read rows print only when they carry these fields; newer cells may add more.
@@ -383,7 +388,7 @@ def bot_access(answer: dict[str, Any], name: str, issued: float) -> tuple[str, f
         or any(ord(char) < 33 or ord(char) > 126 for char in token)
         or answer["token_type"] != "Bearer"
         or type(lifetime) is not int
-        or not 30 <= lifetime <= 60
+        or not DISPATCH_NEEDS_S <= lifetime <= TOKEN_LIFETIME_S
     ):
         raise _refuse()
     try:
@@ -397,12 +402,12 @@ def bot_access(answer: dict[str, Any], name: str, issued: float) -> tuple[str, f
     if (
         type(expires) is not int
         or type(starts) is not int
-        or not 30 <= expires - starts <= 60
+        or not DISPATCH_NEEDS_S <= expires - starts <= TOKEN_LIFETIME_S
         or claims.get("sub") != "sa:" + name
     ):
         raise _refuse()
     end = issued + min(lifetime, expires - starts)
-    if end - time.monotonic() < 30:
+    if end - time.monotonic() < DISPATCH_NEEDS_S:
         raise _refuse()
     return token, end
 
@@ -442,7 +447,7 @@ async def _token(
             "client_id": target["automation"]["name"],
             "client_assertion_type": "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
             "client_assertion": assertion,
-            "expires_in": "60",
+            "expires_in": str(TOKEN_LIFETIME_S),
         },
     )
     if status != 200:
@@ -638,7 +643,7 @@ async def _cell(
             client, target, manifest["keys"][(target["cell"], target["deployment_id"])], deadline
         )
         await _capability(client, target, token, state["command"]["action"], deadline)
-        if min(token_end, deadline) - time.monotonic() < _ACTION_WAIT_S + _DISPATCH_MARGIN_S:
+        if min(token_end, deadline) - time.monotonic() < DISPATCH_NEEDS_S:
             raise _refuse()
         preview = _context(target, state)
         preview["attempt"] += 1
@@ -714,7 +719,8 @@ async def _execute(
         for target in targets:
             if state["outcomes"][target["cell"]]["status"] == "completed":
                 continue
-            if time.monotonic() >= deadline:
+            # A cell given less than an action's wait stays pending for --resume.
+            if deadline - time.monotonic() < DISPATCH_NEEDS_S:
                 print(
                     "The run reached its one-hour deadline; continue it with --resume",
                     file=sys.stderr,
