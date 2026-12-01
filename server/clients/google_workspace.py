@@ -289,11 +289,10 @@ def _user(value: dict[str, Any]) -> DirectoryUser:
     ):
         raise PersonUnavailable("directory person unavailable")
     # Domain-alias addresses are the person's too: SCIM may key the person on one.
-    aliases = [*value.get("aliases", []), *value.get("nonEditableAliases", [])]
-    if not isinstance(value.get("aliases", []), list) or not isinstance(
-        value.get("nonEditableAliases", []), list
-    ):
+    editable, domain = value.get("aliases", []), value.get("nonEditableAliases", [])
+    if not isinstance(editable, list) or not isinstance(domain, list):
         raise VendorError("invalid directory response")
+    aliases = [*editable, *domain]
     email = _email(value.get("primaryEmail"))
     resolved_aliases = tuple(_email(alias) for alias in aliases)
     return DirectoryUser(

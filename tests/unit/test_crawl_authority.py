@@ -95,10 +95,15 @@ class _World(_AuthorityWorld):
             assert params == {"org": "team"}
             return {"pending": 1} if self.person_erasure_pending else None
         assert params is not None
-        if query.startswith("SELECT 1 AS x FROM loom.scim_users FINAL"):
+        if query.startswith("SELECT 1 AS x FROM loom.scim_users FINAL WHERE id = {id:String}"):
             assert set(params) == {"id"}
             ended = self.ended_people | ({"person@example.com"} if self.scim_ended else set())
             return {"x": 1} if params["id"] in {scim.user_id(email) for email in ended} else None
+        if query.startswith("SELECT 1 AS x FROM loom.scim_users FINAL WHERE id IN"):
+            assert set(params) == {"ids"}
+            ended = self.ended_people | ({"person@example.com"} if self.scim_ended else set())
+            ids = {scim.user_id(email) for email in ended}
+            return {"x": 1} if ids.intersection(params["ids"]) else None
         if query.startswith("SELECT greatest(") and any(
             f"FROM {table} " in query for table in (exclusion_store.KEYS, exclusion_store.REFUSALS)
         ):
@@ -113,10 +118,6 @@ class _World(_AuthorityWorld):
         return await super().query_one(query, params, **kwargs)
 
     async def query_all(self, query: str, params: dict[str, Any], **kwargs: Any):
-        if query.startswith("SELECT id FROM loom.scim_users FINAL WHERE id IN"):
-            ended = self.ended_people | ({"person@example.com"} if self.scim_ended else set())
-            ids = {scim.user_id(email) for email in ended}
-            return [{"id": uid} for uid in params["ids"] if uid in ids]
         if query.startswith("SELECT digest, excluded FROM loom.knowledge_crawl_exclusions FINAL"):
             return [
                 {"digest": d, "excluded": self.exclusion_rows[params["org"], d]}

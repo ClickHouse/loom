@@ -1279,23 +1279,26 @@ statements and census keys against these, and its tests pin each one:
   mean an end-user principal and never guesses a sign-in subject from an id or email.
   Source retirement remains queued until the existing mirror retirement worker finishes;
   account cleanup alone does not certify that every source copy or crawl entry is erased.
-- Canonical-person deletion captures verified sign-in subject aliases and contact
-  ties before removing them. A bounded Directory lookup separately proves Workspace
-  customer and provider user ids; neither an email nor an end-user `user_id` is a
-  canonical subject. A required cleanup capsule fences the crawls of the orgs it names
-  (all of them until they are known) until raw document ACL, group membership, source
-  selector, approval and capsule histories have been scrubbed and their censuses pass.
-  Only a workspace with an active, approved crawl source is read for the proof: a
-  removed source's copies are retired with it, and a lapsed approval serves none and
-  expands again with the person excluded when renewed. An address the Directory has no
-  active person for (suspended, deleted or external) holds no provider id to clean.
-  SCIM deactivates the person first and writes the deletion's tombstone only once the
-  capture is prepared, so a retried DELETE can still prove the person and finish it. A
-  reactivation before the capture is prepared ends that DELETE; a prepared capture's
-  erasure goes on. Other writers' content and the registering
-  administrator's service-account key remain intact. The capsule is physically erased;
-  only keyed refusal intent survives until explicit readmission. Reactivation cannot
-  clear it.
+- Canonical-person deletion captures verified sign-in subject aliases and contact ties
+  before removing them. A bounded Directory lookup separately proves Workspace customer
+  and provider user ids; neither an email nor an end-user `user_id` is a canonical
+  subject. A required cleanup capsule fences the crawls of the orgs it names (all of
+  them until they are known) until raw document ACL, group membership, source selector,
+  approval and capsule histories have been scrubbed and their censuses pass. Only a
+  workspace with an active, approved crawl source is read for the proof: a removed
+  source's copies are retired with it, and a lapsed approval serves none and expands
+  again with the person excluded when renewed. An address the Directory has no active
+  person for (suspended, deleted or external) holds no provider id to clean. SCIM
+  deactivates the person first and writes the deletion's tombstone only once the capture
+  is prepared, so a retried DELETE can still prove the person and finish it. A retry
+  that finds the identity changed takes the fresh capture: the person was not yet
+  deleted. A reactivation before the capture is prepared ends that DELETE; a prepared
+  capture's erasure goes on and finishes from the reactivation. The scrub is keyed by
+  the person's contact emails across every crawl source the org has registered, and
+  finalization redacts every capsule the row has held. Other writers' content and the
+  registering administrator's service-account key remain intact. The capsule is
+  physically erased; only keyed refusal intent survives until explicit readmission.
+  Reactivation cannot clear it.
 - The canonical-person control registry is cross-namespace and uses its real identity
   axes rather than inventing a namespace or memory `user_id`. SCIM capsules have an
   identity-lease-protected history reseal; exclusion keys and pending manifests reseal

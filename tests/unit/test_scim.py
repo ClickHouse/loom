@@ -970,8 +970,8 @@ async def test_a_delete_whose_capture_failed_deactivates_and_its_retry_finishes(
     # Deactivated and fenced, but no tombstone yet: the retry can still prove the person.
     assert row is not None and not row["active"] and not row["deleted"]
     assert row["crawl_erasure_required"] and not row["crawl_erasure_done"]
-    # Every org's crawls wait until the capture names the person's orgs.
-    assert row["crawl_erasure_orgs"] == ["*"] and not row["crawl_erasure_enc"]
+    # Only the orgs the person signs in to wait for the capture.
+    assert row["crawl_erasure_orgs"] == ["acme"] and not row["crawl_erasure_enc"]
     assert await world.keeps_out("lee")
     await scim.delete(uid)
     row = world.table.newest(uid)

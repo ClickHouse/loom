@@ -247,15 +247,13 @@ class Index:
         await self.version()
         return bool(found)
 
-    async def excluded_people(self, people: tuple[Person, ...]) -> frozenset[str]:
-        """The provider ids of `people` the registry excludes, in one read."""
+    async def any_excluded(self, people: tuple[Person, ...]) -> bool:
+        """Whether the registry excludes any of `people`, in one read."""
         await self.version()
-        digests = {person.id: self.person_digests(person) for person in people}
-        found = await store.excluded(
-            self.org, [d for values in digests.values() for d in values], ch=self._ch
-        )
+        digests = [d for person in people for d in self.person_digests(person)]
+        found = await store.excluded(self.org, digests, ch=self._ch)
         await self.version()
-        return frozenset(pid for pid, values in digests.items() if found.intersection(values))
+        return bool(found)
 
     async def excluded_addresses(self, addresses: tuple[str, ...]) -> frozenset[str]:
         await self.version()

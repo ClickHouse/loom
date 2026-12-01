@@ -18,7 +18,9 @@ from server.knowledge.store import sources as source_store
 from server.settings import settings
 
 
-async def _inventory(org: str, allowed_customers: set[str], ch: Any) -> dict[str, str]:
+async def _inventory(org: str, ch: Any) -> dict[str, str]:
+    """Every crawl source the org ever registered. The scrub is keyed by the person's
+    contact emails, so a workspace the capture could not read is scrubbed too."""
     history = await source_store.crawl_history(
         org, maximum=settings.knowledge_crawl_registry_scan_limit, ch=ch
     )
@@ -28,7 +30,6 @@ async def _inventory(org: str, allowed_customers: set[str], ch: Any) -> dict[str
             source.org != org
             or not source.namespace
             or not source.source_id
-            or source.crawl_customer_id not in allowed_customers
             or source.source_id in found
             and found[source.source_id] != source.namespace
         ):
@@ -56,14 +57,13 @@ async def _cleanup(
     pending: person_erasure.Pending,
     person: person_erasure.Person,
     contacts: frozenset[str],
-    customers: set[str],
     ch: Any,
 ) -> None:
-    before = await _inventory(person.org, customers, ch)
+    before = await _inventory(person.org, ch)
     for source_id, namespace in sorted(before.items()):
         await _clean_source(pending, person, namespace, source_id, contacts, ch)
     await pending.validate(person.org)
-    if await _inventory(person.org, customers, ch) != before:
+    if await _inventory(person.org, ch) != before:
         raise CredentialRefused("crawl person registrations changed during cleanup")
 
 
@@ -81,9 +81,7 @@ def _people(
 async def _exclude(pending: person_erasure.Pending, person: person_erasure.Person, ch: Any) -> None:
     people = _people(pending.captured, person)
     contacts = frozenset({*person.emails, *(e for p in people for e in p.addresses)})
-    cleanup = functools.partial(
-        _cleanup, pending, person, contacts, {p.customer for p in people}, ch
-    )
+    cleanup = functools.partial(_cleanup, pending, person, contacts, ch)
     kwargs = {
         "ttl_s": settings.knowledge_crawl_lease_ttl_s,
         "wait_s": settings.knowledge_crawl_lease_wait_s,

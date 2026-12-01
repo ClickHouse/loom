@@ -203,20 +203,20 @@ async def deactivated(email: str) -> bool:
     return row is not None
 
 
-async def deactivated_among(emails: list[str]) -> frozenset[str]:
-    """Which of `emails` SCIM has deactivated, in one read; raises as `deactivated` does."""
-    ids = {user_id(email): email for email in emails}
-    if not ids:
-        return frozenset()
+async def any_deactivated(emails: list[str]) -> bool:
+    """Whether SCIM has deactivated any of `emails`, in one read; raises as `deactivated`."""
+    if not emails:
+        return False
     try:
-        with own_write_reads():
-            rows = await get_client().query_all(
-                f"SELECT id FROM {TABLE} FINAL WHERE id IN {{ids:Array(String)}} AND active = 0",
-                params={"ids": sorted(ids)},
+        with own_write_reads():  # a deactivation may have landed a moment ago elsewhere
+            row = await get_client().query_one(
+                f"SELECT 1 AS x FROM {TABLE} FINAL WHERE id IN {{ids:Array(String)}} "
+                "AND active = 0 LIMIT 1",
+                params={"ids": sorted({user_id(email) for email in emails})},
             )
     except Exception as e:  # a read that failed or ran out of time: retryable
         raise login.SignInUnavailable from e
-    return frozenset(ids[str(row["id"])] for row in rows)
+    return row is not None
 
 
 async def create(
@@ -266,6 +266,8 @@ async def create(
         raise
     if not row["active"]:  # a retry too: it finishes what a failed try left
         await _revoke_tokens(row, previous_subjects=previous_subjects)
+    else:
+        await _finish_reactivated(row)
     await _wait_out(cutoff)
     if exists:
         raise Exists
@@ -314,6 +316,8 @@ async def update(
         raise
     if not new["active"]:  # a retry too: it finishes what a failed try left
         await _revoke_tokens(new, previous_subjects=previous_subjects)
+    else:
+        await _finish_reactivated(new)
     await _wait_out(cutoff)
     return new
 
@@ -356,8 +360,7 @@ async def delete(uid: str) -> bool:
             uncaptured = deleted and not row.get("crawl_erasure_required", False)
             if not uncaptured:
                 if not row.get("crawl_erasure_enc") and not row.get("crawl_erasure_orgs"):
-                    # Until a capture names the person's orgs, its fence holds every org's.
-                    row["crawl_erasure_orgs"] = ["*"]
+                    row["crawl_erasure_orgs"] = await _capture_orgs(row["email"])
                 # Deactivate before the capture's Directory proof, fencing the person's crawls.
                 row, _ = await _set_active(row, False, crawl_erasure_required=True)
                 row = await _capture_person_erasure(row)
@@ -809,6 +812,22 @@ async def _held_by_another_inactive(uid: str, subject: str) -> bool:
             params={"id": uid, "s": subject},
         )
     return row is not None
+
+
+async def _capture_orgs(email: str) -> list[str]:
+    """The orgs a capture of `email` will name, so a fence held before it lands covers only
+    them; every org's (`*`) when the ties cannot be read."""
+    try:
+        ties = await _subjects(email)
+    except Exception:  # noqa: BLE001 — an unread tie fences every org's crawls, never none
+        return ["*"]
+    return sorted({org for orgs in ties.values() for org in orgs})
+
+
+async def _finish_reactivated(row: dict[str, Any]) -> None:
+    """A reactivation keeps a prepared capture's erasure; finish it so its fence lifts."""
+    if row.get("crawl_erasure_required", False) and _prepared(row):
+        await _finish_person_erasure(row)
 
 
 def _prepared(row: dict[str, Any]) -> bool:

@@ -72,29 +72,11 @@ async def finalize(pending: person_erasure.Pending) -> None:
     """The SCIM caller holds its user lease after all exact-person cleanup succeeded."""
     set_query_tag("erasure.crawl_person.capture")
     await pending.validate()
+    # Every capsule this row ever held is redacted with it: an earlier one is this
+    # deletion's own earlier try, or a capture replaced before any tombstone.
     history = await crawl_controls.capsule_history(pending.captured.id)
     if pending.encoded not in history:
         raise CredentialRefused("crawl person capture history unavailable")
-    for encoded in history:
-        previous = person_erasure.load(pending.captured.id, encoded)
-        if any(
-            not any(
-                (old.org, old.subject) == (new.org, new.subject)
-                and set(old.emails).issubset(new.emails)
-                and set(old.spellings).issubset(new.spellings)
-                for new in pending.captured.people
-            )
-            for old in previous.people
-        ) or any(
-            not any(
-                (old.org, old.subject, old.customer, old.user)
-                == (new.org, new.subject, new.customer, new.user)
-                and set(old.emails).issubset(new.emails)
-                for new in pending.captured.workspaces
-            )
-            for old in previous.workspaces
-        ):
-            raise CredentialRefused("historical crawl person capture requires verified repair")
     await pending.validate()
     await crawl_controls.capsules(pending.captured.id)
 

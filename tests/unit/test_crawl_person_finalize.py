@@ -130,7 +130,7 @@ async def test_done_mutation_status_does_not_override_nonzero_raw_capsule_residu
     )
 
 
-async def test_uncovered_historical_canonical_person_is_not_silently_destroyed(finalizing):
+async def test_a_capture_superseded_before_the_tombstone_is_redacted_with_the_rest(finalizing):
     world, _canonical, prepared = finalizing
     foreign = seal(
         erasure.PURPOSE,
@@ -152,9 +152,8 @@ async def test_uncovered_historical_canonical_person_is_not_silently_destroyed(f
         ),
     )
     world.history_caps.append({"id": "scim-person-id", "crawl_erasure_enc": foreign, "done": False})
-    with pytest.raises(CredentialRefused, match="verified repair"):
-        await erasure.finalize("scim-person-id", prepared)
-    assert world.capsule_mutations == 0 and not world.pending["crawl_erasure_done"]
+    await erasure.finalize("scim-person-id", prepared)
+    assert world.capsule_mutations == 1 and world.pending["crawl_erasure_done"]
 
 
 async def test_replaced_current_capture_cannot_finalize_old_cleanup(finalizing):

@@ -321,9 +321,9 @@ class Authority:
         """Local standing, on every use: listed this turn, not excluded, not deactivated.
         Batched, so a turn-wide checkout costs a few reads, not a few per person."""
         self._listed(people)
-        if await self.exclusions.excluded_people(people):
+        if await self.exclusions.any_excluded(people):
             raise CredentialRefused("crawl person unavailable")
-        if await scim.deactivated_among(sorted({a for p in people for a in p.addresses})):
+        if await scim.any_deactivated(sorted({a for p in people for a in p.addresses})):
             raise CredentialRefused("crawl person unavailable")
 
     async def _directory(self, person: Person) -> None:

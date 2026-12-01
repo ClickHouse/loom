@@ -147,8 +147,10 @@ async def _current_sources(org: str) -> list[KnowledgeSource]:
 
 
 async def _approved(source: KnowledgeSource) -> bool:
-    """A source whose approval has lapsed runs no crawl and serves no copy; its renewal
-    expands again with the person excluded, so its key is not used for the proof."""
+    """Whether the source's approval holds now. A refused one, lapsed or only for now (a
+    gate, the registrant's standing), runs no crawl turn and serves no copy while refused,
+    and is checked again every turn, so its key is not used for the proof; the person's
+    contact emails are scrubbed and excluded either way."""
     approval = source_registration.load(
         source.approval_enc, crawl_authority.scope(source), registrant=source.registrant_subject
     )

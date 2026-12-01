@@ -228,3 +228,35 @@ async def test_inactive_person_can_prepare_but_deleted_or_replaced_capsule_canno
     with pytest.raises(BackendUnavailableError):
         await erasure.prepare("scim-person-id", encoded)
     assert len(world.provider_calls) == before and not world.native_requests
+
+
+async def test_a_suspended_workspace_person_prepares_with_no_provider_id(
+    captured_world, monkeypatch: pytest.MonkeyPatch
+):
+    world, encoded = captured_world
+    handle = world.handle
+
+    async def suspended(request: httpx.Request):
+        response = await handle(request)
+        if request.url.path.endswith("/person@example.com"):
+            return httpx.Response(200, json={**response.json(), "suspended": True})
+        return response
+
+    monkeypatch.setattr(world, "handle", suspended)
+    prepared = erasure.load("scim-person-id", await erasure.prepare("scim-person-id", encoded))
+    assert prepared.prepared and prepared.workspaces == ()
+
+
+async def test_a_lapsed_approval_is_not_used_for_the_proof(
+    captured_world, monkeypatch: pytest.MonkeyPatch
+):
+    world, encoded = captured_world
+
+    async def lapsed(_source: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(crawl_capture, "_approved", lapsed)
+    before = len(world.provider_calls)
+    prepared = erasure.load("scim-person-id", await erasure.prepare("scim-person-id", encoded))
+    assert prepared.prepared and prepared.workspaces == ()
+    assert len(world.provider_calls) == before
