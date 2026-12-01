@@ -1,21 +1,61 @@
 #!/usr/bin/env node
-// loom-prompt-pack — UserPromptSubmit. On by default; LOOM_PROMPT_PACK=off turns it off.
+// loom-prompt-pack — UserPromptSubmit. Off by default: LOOM_PROMPT_PACK=on or
+// the install option `prompt_pack` turns it on, and LOOM_PROMPT_CONTEXT=off
+// (the option `prompt_context`) keeps it off. Off, it sends no request, not
+// the repository lookup either.
 //
 // Select one bounded lookup for a qualifying indexed-code question: symbol,
 // callers or impact for a clear named target, otherwise search. Self-contained
 // and local-only tasks skip it. Render the actual evidence without a cross-turn
-// cache; later prompts may follow working-tree or index changes.
+// cache; later prompts may follow working-tree or index changes. Each unit of
+// a search answer is held to the place test on its own (`places` in
+// lib/prompt-pack.mjs). In Python, C and C++, TypeScript and JavaScript, Go,
+// Rust and Java source a definition passes, and leading comments, imports
+// and module-level code do not; a unit of any other file passes whatever its
+// kind. A test passes when the prompt asks for tests or names its file, a
+// document when the prompt asks for documentation or names its file, and a
+// numbered Python migration, a top-level `extern` or `release` directory and
+// a packaging script only when the prompt names the file. A class and its
+// own methods send one pointer, a range over 200 lines gives way to a
+// definition the answer holds inside it, and is otherwise sent as its first
+// line and its length. An answer with no unit that passes sends nothing. The
+// test does not say a pointer is where the fix is made: an answer that holds
+// only other places is sent too.
 //
-//   LOOM_PROMPT_PACK=off            disable
-//   LOOM_PROMPT_PACK_MIN_CONF=0.4   skip below this retrieval_confidence
+// Below the pointers of a search answer goes one test line, when the first
+// pointer sent whose definition the prompt names is a Python file with exactly one
+// tracked test file named after it, in a checkout that configures pytest
+// (`promptCheck` in lib/test-gate.mjs): that test's command, written the way
+// the checkout runs pytest. It costs no request, a session gets a test once,
+// and the test gate does not name it again at edit time. Otherwise nothing
+// is said about tests, and nothing where LOOM_TEST_GATE says off or block:
+// the line is the test gate's.
+//
+//   LOOM_PROMPT_PACK=on             enable
+//   LOOM_PROMPT_PACK_MIN_CONF=0.7   skip below this retrieval_confidence; unset, skip
+//                                   unless the index labels its answer low-risk (from
+//                                   0.7 by default). A search with no semantic leg
+//                                   reads 0.5: 0.5 or lower sends its pointers too
 //   LOOM_PROMPT_PACK_TOP_K=3        pointers per prompt
-//   LOOM_PROMPT_PACK_TIMEOUT_MS=2500 the search's bound: the prompt waits on it
+//   LOOM_PROMPT_PACK_TIMEOUT_MS=2500 what the prompt waits for the pointers at most: the
+//                                   repository lookup and the answer share it
+//   LOOM_PROMPT_PACK_PICK=on        off by default (the install option `prompt_pack_pick`
+//                                   does the same): for a prompt that reads as a bug
+//                                   report, ask the server's pick model to choose the
+//                                   pointers, and send at most 3 only when it says it is
+//                                   confident of the first; a server with no pick model
+//                                   sends none for such a prompt
+//   LOOM_PROMPT_PACK_PICK_TIMEOUT_MS=6000 the bound of a prompt the pick is asked for:
+//                                   the answer waits for a model call
 
 import {
   envNumber,
   envSwitch,
+  gateAdvises,
   gitToplevel,
+  planeEnabled,
   postBounded,
+  promptPointersOn,
   readStdinJson,
   resolveServerUrl,
   resolveToken,
@@ -23,16 +63,23 @@ import {
   scheduleExit,
 } from "../lib/loom-client.mjs";
 import { resolveIndexedRepo } from "../lib/repo-scope.mjs";
-import { accept, codeLookup, lookupBody, packPayload, renderPack } from "../lib/prompt-pack.mjs";
+import { checkPointer, codeLookup, lookupBody, packPayload, pointerBlock, renderPack } from "../lib/prompt-pack.mjs";
 import { symbolAnswerText } from "../lib/code-shunt.mjs";
 import { renderBlast } from "../lib/blast-radius.mjs";
 import { recalledDataBlock } from "../lib/prompt-recall.mjs";
 
-const ENABLED = envSwitch("LOOM_PROMPT_PACK", true);
-// The user's prompt waits on this search; pointers that arrive later help no one.
+const ENABLED = planeEnabled("code") && promptPointersOn();
+// The user's prompt waits on this lookup; pointers that arrive later help no one.
 const TIMEOUT_MS = Math.round(envNumber("LOOM_PROMPT_PACK_TIMEOUT_MS", 2500, { min: 200 }));
-const MIN_CONF = envNumber("LOOM_PROMPT_PACK_MIN_CONF", 0.4, { min: 0, max: 1 });
+// Unset, the gate is the index's own low-risk label.
+const MIN_CONF = envNumber("LOOM_PROMPT_PACK_MIN_CONF", null, { min: 0, max: 1 });
 const TOP_K = Math.round(envNumber("LOOM_PROMPT_PACK_TOP_K", 3, { min: 1, max: 5 }));
+// The listwise pick, off unless the environment or the install option turns it on.
+const PICK_ON = envSwitch("LOOM_PROMPT_PACK_PICK", envSwitch("CLAUDE_PLUGIN_OPTION_PROMPT_PACK_PICK", false));
+// A picked answer waits for the server's model call.
+const PICK_TIMEOUT_MS = Math.round(envNumber("LOOM_PROMPT_PACK_PICK_TIMEOUT_MS", 6000, { min: 200 }));
+// The test line is the test gate's: sent in the modes that name a test at edit time.
+const TEST_LINE = gateAdvises();
 
 /** The checkout's indexed repository: the resolver every hook shares
  *  (lib/repo-scope.mjs — its cache, its candidates). */
@@ -47,9 +94,8 @@ function requestLookup(op, body, options) {
   return postBounded("code.search", body, options);
 }
 
-function renderLookup(lookup, response, repo) {
+function renderLookup(lookup, body, response, repo) {
   if (!response || response.abstain || response.ambiguous) return "";
-  if (lookup.op === "code.search") return accept(response, MIN_CONF) ? renderPack(response, { cap: TOP_K }).text : "";
   if (lookup.op === "code.symbol") {
     const text = symbolAnswerText(response, { asOf: repo.asOf, namespace: repo.namespace });
     const definition = response.definitions?.[0];
@@ -81,6 +127,21 @@ function renderLookup(lookup, response, repo) {
   ).text;
 }
 
+/** The test line for the pointers of a search answer that were sent, or "":
+ *  for the file `checkPointer` reads from them, inside what is left of the
+ *  prompt's bound. The test gate's library is loaded only for a prompt that has
+ *  such a file, and the test is noted so the gate does not name it again. */
+async function testLine(pointers, body, prompt, root, payload, started) {
+  const rel = checkPointer(pointers, prompt);
+  const left = started + (body.rerank ? PICK_TIMEOUT_MS : TIMEOUT_MS) - Date.now();
+  if (!rel || left <= 0) return "";
+  const { promptCheck, remember } = await import("../lib/test-gate.mjs");
+  const check = promptCheck(root, rel, prompt, { sessionId: payload.session_id, timeoutMs: Math.min(left, 2000) });
+  if (!check) return "";
+  remember(payload.session_id, "named", [check.test]);
+  return check.text;
+}
+
 async function main() {
   if (!ENABLED) {
     scheduleExit(0);
@@ -92,6 +153,8 @@ async function main() {
     return;
   }
   const payload = await readStdinJson();
+  // One bound for the pointers: the repository lookup and the answer share it.
+  const started = Date.now();
   const prompt = String(payload.prompt || "");
   const lookup = codeLookup(prompt, token);
   if (!lookup) {
@@ -111,16 +174,25 @@ async function main() {
     return;
   }
 
-  const body = lookupBody(repo, lookup, { topK: TOP_K, token });
-  if (!body) return;
+  const body = lookupBody(repo, lookup, { topK: TOP_K, token, pick: PICK_ON });
+  const left = started + (body?.rerank ? PICK_TIMEOUT_MS : TIMEOUT_MS) - Date.now();
+  // The repository lookup used the bound up: the prompt goes on without pointers.
+  if (!body || left <= 0) {
+    scheduleExit(0);
+    return;
+  }
   const res = await requestLookup(lookup.op, body, {
     token,
     serverUrl: resolveServerUrl(),
-    timeoutMs: TIMEOUT_MS,
+    timeoutMs: left,
   });
-  const text = renderLookup(lookup, res, repo);
-  if (text) process.stdout.write(JSON.stringify(packPayload(text)) + "\n");
+  // A search answer sends its places to edit, and the test line reads the same ones.
+  const sent =
+    lookup.op === "code.search" ? pointerBlock(body, res, prompt, { topK: TOP_K, minConfidence: MIN_CONF }) : null;
+  const text = sent ? sent.text : renderLookup(lookup, body, res, repo);
+  const check = TEST_LINE && text && sent ? await testLine(sent.pointers, body, prompt, root, payload, started) : "";
   scheduleExit(0);
+  return text ? packPayload(check ? `${text}\n${check}` : text) : undefined;
 }
 
 runHookMain(main);

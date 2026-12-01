@@ -190,7 +190,9 @@ flowchart LR
 2. **Re-indexes exactly the changed files** of each commit (`ingest_file` in
    `code/app/index/ingest.py`): parse, chunk, symbols, edges, call guards, the file
    row, and a context pack and review brief for the merged PR the commit names. Then it
-   advances `git_head`. A crash re-runs from the last complete commit.
+   advances `git_head`. A crash re-runs from the last complete commit. Across entries
+   the pass takes one commit per entry per round, so a long backlog never holds another
+   entry's new commits; a round the budget ends resumes next pass at the entry (org and namespace) it missed.
 3. **Walks** with the share `LOOM_CODE_INGEST_WALK_BUDGET_SHARE` leaves: reconciliation
    heals and extractor re-chunks (below).
 
@@ -209,6 +211,13 @@ Lanes help because a lane waits on ClickHouse round trips, not CPU.
 (`code/app/index/denylist.py`, `LOOM_CODE_INGEST_EXCLUDE`,
 `LOOM_CODE_INGEST_IGNORE_FILE`), is binary, or exceeds `LOOM_CODE_INGEST_MAX_FILE_BYTES`.
 So `coverage_floor: true` on a grep means every admitted chunk, not every byte.
+A path the entry's `embed_exclude` globs name (`LOOM_CODE_EMBED_EXCLUDE` for the scalar
+entry) is admitted, chunked and mapped, but its chunks are neither described nor embedded:
+they carry the `unembedded by design` marker, which every writer of a vector or a
+description honours and the coverage counts skip, the `code_summary` pass writes no card
+for them, and code.search reaches them through the lexical leg only. A changed glob
+applies to chunks written after it, in both directions (the operations guide's
+`embed_exclude` notes name the repair).
 
 ### Choosing a parser
 
@@ -489,8 +498,13 @@ reports the count.
 ## Watermarks and coverage
 
 `code_index_state` (`ReplacingMergeTree(version)`, keyed `(org, namespace, state_key)`)
-holds `git_head`, the per-producer SCIP watermarks, the extractor stamps, cursors and
-`dependents_pending`. The `as_of` block on every answer and
+holds `git_head`, the per-producer SCIP watermarks, the extractor stamps, cursors,
+`dependents_pending` and `history_until`, where `git_head` sits in the merged-PR
+ledger's clock ([the bound](../features/code-index/history-and-prs.md#history-stays-inside-the-indexed-head)).
+A read that names a change stays inside `git_head`: a ledger read compares `merged_at`
+with `history_until` (`_head_bound` in `code/store/index/sql.py`), and a read of the
+mirror asks whether the head contains the commit (`history_bound.contains`).
+The `as_of` block on every answer and
 `loom.code.tier_lag_seconds{tier}` are computed from these rows and the mirror, not from
 a producer's log. Per-commit coverage (`code/app/index/commit_coverage.py`) is one
 `git merge-base --is-ancestor` per tier on the mirror, never a watermark comparison.
@@ -551,6 +565,7 @@ after one on N. Other processes keep the rows they read for up to
 | `code_edges`                                                   | RMT(`version`), `(org, namespace, tier, to_symbol_id, edge_kind, from_symbol_id, path, line)`          | Callers are a key range; projections `by_from` (callees) and `by_path`.                       |
 | `code_call_sites_unresolved`, `code_caller_guards`             | RMT(`version`)                                                                                         | Declined call sites by callee name; guards around each caller's call sites.                   |
 | `code_term_freq`, `code_doc_stats`                             | AMT, RMT; filled by `code_term_freq_mv`, `code_doc_stats_mv`                                           | BM25 statistics for the lexical leg.                                                          |
+| `code_term_df`                                                 | MT, `(org, namespace, term)`; replaced whole by `code_term_df_refresh`                                 | The same statistics as plain numbers; rebuilt within an hour of a change to those tables.     |
 | `code_unit_signal`                                             | `SummingMergeTree((positive, negative))`                                                               | Outcome counters per unit from `code.outcome`.                                                |
 | `code_search_trace`, `code_search_outcome`, `code_search_memo` | MT with 180-day TTL; RMT with 60-minute TTL                                                            | Per-query traces and outcomes; a short-lived memo of served `code.search` responses.          |
 
@@ -560,11 +575,13 @@ Every column is in the generated [schema reference](../reference/schema.md).
 
 A file-qualified symbol request (`src/module.py:Type.method` or
 `src/Type.cpp:Namespace::Type::method`) keeps the filename as a hard constraint.
-Candidate discovery reads that file's symbol rows; the authoritative live read
-checks the filename again before ranking and limiting. It never retries the name
-against other files. `resolved_by: file_symbol` discloses the binding; stored
-symbol names and ids stay intact. The shared resolver applies this spelling to
-structural code operations.
+The exact indexed path takes precedence even when it lacks the requested symbol.
+If it is absent, an unanchored relative path with two or more components can match
+the complete suffix of one live indexed file in the namespace. A `./` or absolute
+path keeps the lookup exact. Both symbol reads use the selected path before ranking
+and limiting. The response includes `resolved_by: file_symbol`, the canonical
+indexed path, and the stored symbol name and id. The shared resolver applies this
+spelling to structural code operations.
 
 Python import spellings use the bounded short-name candidate read after an exact
 symbol miss. Read-side matching preserves dotted module scopes and treats a package's
@@ -578,18 +595,84 @@ in `pkg/json/__init__.py`; its stored qualified name remains intact. Constructor
 names remain explicit, and ambiguous matches stay unlinked unless the memory's
 file scope selects one definition.
 
-| Op                               | Path                          | How                                                                                                                                                                                                                                                                                                                                                                                                |
-| -------------------------------- | ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `code.search`                    | `code/app/search/pipeline.py` | Routes first (pattern, path, history question), then runs legs under the deadline (`gather.py`): lexical (idf-weighted token count), vector (a scan with no vector index, or twin shortlist), PR history, fuzzy symbol vote. `fusion.py` fuses by reciprocal rank (k = 60); `serve.py` pages into the token budget or abstains. A repeat within the memo window is one read of `code_search_memo`. |
-| `code.grep`                      | `code/store/index/grep.py`    | The 3-gram index narrows granules; `position()` or `match()` decides; each hit joins its enclosing unit. `mode=presence` spans up to eight branch namespaces.                                                                                                                                                                                                                                      |
-| `code.symbol`                    | `code/app/symbol/`            | A qualified name is a key-prefix read of `code_symbols`; a short name goes through `code_symbol_names`; several definitions rank by `near_paths` or the PR under review.                                                                                                                                                                                                                           |
-| `code.callers`, `code.impact`    | `code/store/index/edges.py`   | Callers are the `to_symbol_id` range of `code_edges`, compiler rows preferred, with the unresolved count. `code.impact` maps diff hunks to seed symbols and walks outward; an empty walk answers `no_indexed_paths`, `no_seeds_in_hunks` or `no_static_callers`.                                                                                                                                   |
-| `code.outline`, `code.enclosing` | —                             | Per-path reads of `code_symbols` and `code_chunks` spans.                                                                                                                                                                                                                                                                                                                                          |
+| Op                               | Path                          | How                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| -------------------------------- | ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `code.search`                    | `code/app/search/pipeline.py` | Routes first (pattern, path, history question), then runs legs under the deadline (`gather.py`): lexical (idf-weighted token count), vector (a scan with no vector index, or twin shortlist), PR history, the definitions the query names (`definitions.py`: the functions of the innermost two frames inside the repository of a pasted Python traceback, read by file and name and each served as the chunk that holds the frame's source line, then the names the rest of the text spells out as code, each one written with its owner and after them the first other name, three definitions in all; a traceback whose frames name nothing in the index adds no name of its own; the text is the request's `report` when it sends one, the whole of a report it searches with the opening of), fuzzy symbol vote. `fusion.py` fuses by reciprocal rank (k = 60); `rank.py` applies the priors and then serves the named definitions directly after the first unit, at its score; `serve.py` pages into the token budget or abstains. A repeat within the memo window is one read of `code_search_memo`. |
+| `code.grep`                      | `code/store/index/grep.py`    | The 3-gram index narrows granules; `position()` or `match()` decides; each hit joins its enclosing unit. `mode=presence` spans up to eight branch namespaces.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `code.symbol`                    | `code/app/symbol/`            | A qualified name is a key-prefix read of `code_symbols`; a short name goes through `code_symbol_names`; several definitions rank by `near_paths` or the PR under review.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `code.callers`, `code.impact`    | `code/store/index/edges.py`   | Callers are the `to_symbol_id` range of `code_edges`, compiler rows preferred, with the unresolved count. `code.impact` maps diff hunks to seed symbols and walks outward; an empty walk answers `no_indexed_paths`, `no_seeds_in_hunks` or `no_static_callers`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `code.outline`, `code.enclosing` | —                             | Per-path reads of `code_symbols` and `code_chunks` spans.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `code.trace`                     | `code/app/symbol/trace.py`    | Reads the frames of the text: qualified `a::b` names, C/C++ `dir/file.cpp:N` locations, and Python frames in the interpreter, notebook and test-runner forms, which `frames` returns as `path:line in function`. A name resolves through the symbol table and a location to the innermost symbol that holds its line. A Python frame resolves to the definition of its function in the file under the longest tail of its printed path, as written or under `src/` or `lib/`; its line chooses only among several definitions of the name. Over `max_frames` a native backtrace keeps its first frames and a Python traceback its last.                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 
 The lexical text-index gate tokenizes the query with `splitByNonAlpha`, matching the
 index tokenizer. The score counts only whole app lexemes and rejects partial matches
 from the gate. Underscore-only lexemes use the exact score within the same tenant,
 model and path scope because the text index has no token for them.
+
+ClickHouse returns rows that are equal in a sort in the order it read them, which
+changes with the parts of the table and the threads of the read. So that the same
+request gets the same answer, every ranked read of the search ends its order in keys
+that identify the row:
+
+- **Chunks:** the path, the start line and the chunk id, so the earlier lines of a file
+  come first. The lexical leg, the definition leg, the chunks a history or card vote
+  brings, the exact rescore of a shortlist and `track_path` close their order this way.
+- **Pull requests:** the newer merge, then the higher number.
+- **Symbols:** the path, the start line and the symbol id after the ranking keys.
+- **The vector leg and the card leg:** the statement sorts on the distance alone, the
+  one sort the codes-first read takes, and the rows it returns are put in the chunk
+  order (the path, for a card) afterwards. Chunks with one text have one vector, so
+  equal distances are common. Which of the rows at the read's last distance come back
+  is still ClickHouse's choice, as is the shortlist the codes-first read rescores.
+
+Fusion and the stages after it sort stably, so they keep the legs' order among equal
+scores.
+
+`retrieval_confidence` says whether the index holds an answer at all. It is the vector
+leg's best cosine, read on the embedder's calibrated scale before any prior reorders
+the rows (`code/domain/index/search_confidence.py`, `code/app/search/calibrate.py`):
+
+- **The scale.** 0 at the midpoint between the abstain threshold and the cosine of a
+  confident hit (`rerank_skip_above` in the namespace's calibration, else in the
+  embedder's boot calibration, else `LOOM_LLM_RERANK_SKIP_ABOVE`), 1 at that cosine.
+  An absolute cosine is not comparable across embedding models: one scores unrelated
+  text 0.2, another 0.7. The boot calibration's probes are prose, so a namespace
+  `code.calibrate` has not seeded reads its code on a prose scale: where the model
+  scores a right code hit lower than a right prose answer, an answerable search reads
+  `medium` or `high`
+  ([seed each code namespace](../operations/code-index-operations.md#first-index)).
+- **What it separates.** A question the index can answer usually scores near 1, and
+  one about another repository or another subject usually scores lower. It is a
+  tendency, not a rule: measured on issue prompts with one embedding model, the median
+  prompt sent to another repository's index scored 0.30 and about one in five still
+  read `low`.
+- **What it does not separate.** Among questions the index can answer, a result that
+  holds the file to change and one that does not score alike. A high confidence is
+  not evidence that the first result is the right one.
+- **No cosine.** A search with no vector leg (no embedder, a lexical-only request, a
+  failed leg), or one whose vector leg returned no row, reads 0.5, which never bands
+  `low`.
+- **No scale.** A confident-hit cosine that is not above the abstain threshold leaves
+  no range to read a cosine on: a calibration whose question-to-answer cosines fall
+  into its distractor range, or, with no calibration,
+  `LOOM_MEMORY_SEARCH_ABSTAIN_THRESHOLD` set at or over `LOOM_LLM_RERANK_SKIP_ABOVE`.
+  The search reads 0.5 then too, and `calibration_explanation` says so.
+- **No results.** An abstain that returns no result reads 0.0.
+- **A second vector model.** The scale is the served embedder's. A request's
+  `vector_model` with no shortlist ranks on its own cosines, which are read on that
+  scale all the same, as its abstention is.
+- **No vector leg to read.** An exact symbol match reads a fixed 0.95 and the history
+  route 0.5.
+- **Not abstention.** Abstention is decided apart from the confidence, on the fused
+  list: its top cosine under the abstain threshold (`below_threshold`), or a
+  route-aware score (that cosine, its margin over the second hit, route agreement and
+  the pool size) under `LOOM_CODE_SEARCH_ABSTAIN_CONFIDENCE_BELOW`
+  (`low_calibrated_confidence`).
+
+`retrieval_risk` bands the confidence of a result the search does not abstain on:
+`high` below `LOOM_CODE_SEARCH_MEDIUM_RISK_FROM` (0.35), `medium` from it, `low` from
+`LOOM_CODE_SEARCH_LOW_RISK_FROM` (0.70). It reads `abstain` when the search abstains.
+`route_agreement` is reported beside the confidence and is not part of it.
 
 After relevance ranking, per-file saturation spreads broad search results across
 files. It is skipped for an explicit path, a symbol route, test intent, or a
@@ -598,6 +681,150 @@ component in the relevance window. This keeps related definitions together for
 questions about a named identifier. An unmatched identifier does not disable
 saturation. Per-symbol deduplication still removes repeated chunks of one definition,
 and continuation pages retain the final served order.
+
+A reranker (`rerank` in the request, or `LOOM_CODE_SEARCH_RERANK_DEFAULT`) orders the
+units it reads and leaves their scores as they were, so the scores of a reranked page
+do not descend. The reply serves those units in the reranker's order, apart from the
+named definitions:
+
+- **The personal tie-break** runs before the reranker, on the fused order, and stands
+  only for the units the reranker did not order. A swap it made on a reranked page
+  reads `user_tiebreak=before_rerank` in `score_explanation`.
+- **Named definitions** are served directly after the reranker's first unit, as they
+  are after the first unit without a reranker, whether or not the reranker read them.
+- **Per-file saturation** spreads only the units after the last one the reranker
+  ordered, and counts the files of the units before them. `score_explanation` then
+  reads `saturation=<decay>(below_reranked)`, or `saturation=skipped(reranked)` when no
+  unit is after it.
+
+History anchors and `sort_by: "fan_in"` apply after the reranker, as they do after
+every relevance stage, and saturation leaves every unit up to the last one the
+reranker ordered where they put it.
+
+`rerank: "builtin:pick"` is the listwise pick, a reranker for a query that reads as a
+bug report: twelve words or more, or the vocabulary of a failure. One call of the
+deployment's pick model reads the report, cut at 4,000 characters, against one line for
+each of the first 100 distinct units of the ranking (`path:lines symbol — declaration`,
+no body), and answers with at most 8 of them, the most likely to change first, and one
+word for how sure it is:
+
+- **The picks are served first**, in the model's order. The named definitions are
+  placed before the call, so the model reads them as candidates, and the picks go ahead
+  of them. Saturation spreads the units after the last pick.
+- **`pick_confidence`** in the reply is the model's word: `high` when it is confident
+  its first pick is a definition the fix changes, `medium` when one of its picks
+  probably is, `low` when probably none is. A caller that sends the results on only
+  when the word is `high` sends fewer lists and fewer wrong ones. The word is of the
+  ranking the pick handed on, its first pick first: a reply whose first result is
+  another unit (a history anchor, or a request's `exclude_unit_ids`, `min_fan_in` or
+  `sort_by: "fan_in"`) carries none, with or without a pick, and neither does a later
+  page of a cursor.
+- **It is off unless the deployment names a model.** `LOOM_CODE_SEARCH_PICK_MODEL` is
+  empty by default, and the request then gets the ranking as it is, as does a query
+  that does not read as a bug report and an LLM-free read. The deployment's default
+  reranker never names the pick, and a search of several namespaces makes no pick call:
+  each namespace is searched as with `rerank: "none"`.
+- **A failed call keeps the ranking.** `retrieval_work.pick_failed` is `1` when the call
+  failed or its reply was not the object asked for, and that answer is not memoized. A
+  reply whose word has no candidate to be about is such a reply: `high` when its first
+  number is not on the list, `high` or `medium` when none of its numbers is.
+- **It costs a model call**: about 7,000 input and 250 output tokens for 100 lines, and
+  two to three seconds on a provider's smallest model. Under `deadline_ms` it is skipped
+  when less than 2.5 seconds are left, the floor of the search's other model calls, and
+  cut at the deadline otherwise. A namespace over its LLM cost cap makes no pick call
+  and gets the answer of `rerank: "none"`. A cursor whose stored ranking is gone is
+  searched again, with a second pick call.
+
+The pick was measured on bug reports of public repositories that a model may know.
+About three quarters of its gain was on reports where the model could name the changed
+function with no index at all, so the gain on private code is unconfirmed.
+
+For a question about the implementation, ranking multiplies the score of a test,
+example, fuzzer or benchmark path by 0.35 and the score of a prose file by
+`LOOM_CODE_SEARCH_PROSE_PENALTY`: such a file is ranked lower, never dropped. The prose
+penalty is off for a search constrained to paths and for a symbol lookup.
+
+A question asks for tests when it holds a test word (`test`, `pytest`, `fixture`,
+`ci`), and for documentation when it holds a documentation word (`docs`, `changelog`,
+`tutorial`). Test intent turns off the test-path penalty, the fan-in prior, the kind
+prior and per-file saturation, and lets the definition leg return a definition on a
+test path; documentation intent turns off the prose penalty. A
+question with more lexemes than `LOOM_CODE_SEARCH_QUERY_MAX_TOKENS` is an issue body,
+where such a word names where a fault showed: a traceback path, a version listing, a
+link. Only its first 16 lexemes are read for intent, which hold the title of a report
+or the request a long prompt opens with. They are counted in the question as sent, so a
+template's headings before the title are among them. A long prompt that states its
+request after that opening is ranked as a report.
+
+Under the `functions_first` kind prior (`LOOM_CODE_SEARCH_KIND_PRIOR`, or `kind_prior`
+on a request) a question that long is ranked functions first: the fix of a report most
+often edits a function, and a class skeleton or a module-level chunk that repeats the
+report's words otherwise outscores it by more than a bounded factor takes back. Only
+the length is read, so a design question or a task prompt past the cap is ranked the
+same way. The default stays `flat`, which ranks every question by its bounded table:
+functions first gains places on the first page for a changed function and gives up
+reach for a changed class or module-level chunk (see Cost).
+
+- **Order.** Every unit takes the table's score; the factors are those of `flat`. The
+  other kinds of a file that holds function chunks (its class skeletons, module-level
+  chunks, comment blocks and header) are then moved behind the functions among the
+  first 25 units: one factor puts the best of them level with the lowest of those
+  functions, never above it. They follow those functions and are served among the
+  functions that score below. When the first 25 units hold no function, nothing is
+  moved: a first page without one says the answer is not a function. 25 is the largest
+  page a request can ask for, so the anchor is the same for every `top_k`.
+  `score_explanation` reads `kind_prior=functions_first:moved` when a unit was moved,
+  and `kind_prior=functions_first` when none was. Three later stages read those
+  scores:
+  - The outcome signal. A function it scales down is served after the moved units it
+    then scores below. A moved unit that it scales up, by at most 35%, is served ahead
+    of the functions it then outscores, the last ones of those 25 units.
+  - The personal tie-break. It serves the best moved unit ahead of the function it is
+    level with when, of the two, only that unit is in a directory of the caller's
+    recent work.
+  - Per-file saturation, which sorts by score. It keeps a file's best function ahead
+    of the moved units; a file's later function that the decay takes below their score
+    is served after them. A moved unit that follows a function of its own file takes
+    the decay too.
+- **These files keep the table's order.** SQL, a config file (YAML, JSON, TOML, XML,
+  INI), a document (Markdown, reStructuredText, MDX, HTML), a style sheet, a Prisma
+  schema, a FlatBuffers schema, an Angular component template, a file of Terraform
+  values (`.tfvars`), a file with no extension, and a language with no parser (Kotlin,
+  Swift, C#, Ruby, PHP). A unit of such a file has no function of its own file to
+  follow, so it stays where the table scores it, among the functions. A namespace
+  whose main language has no parser is therefore ranked as for a shorter question. A
+  CMake file is among them as a config file, although its functions and macros are
+  function chunks: its target outlines are not moved. The path's extension is all that
+  is read.
+- **Named definitions keep their places.** A class the report names is what it asks
+  about: its skeleton is served directly after the first unit, as on every page.
+- **A kind word or the name of a file does not change it.** In a pasted report they
+  say where the fault showed, so they neither skip the prior nor boost a kind.
+- **Unchanged.** These are not ranked functions first:
+  - a long question whose opening asks for tests, which skips the prior, or for
+    documentation, which keeps the bounded table. Under that table a kind word boosts
+    its kind only when the opening holds it;
+  - a search with a reranker to call, which orders the first units itself, the
+    skeletons among them. The listwise pick is one where it has a call to make: it
+    reads the bounded order. The path of a shorter question stays when that call is
+    then skipped under a request budget, cut at the deadline or fails open;
+  - every question under `flat`, `default` or `structural`, where the name of a file
+    skips the prior and a kind word boosts its kind wherever the question holds it.
+- **Cost.** A changed class skeleton or module-level chunk of a file that holds
+  function chunks, when it scores among the first 25 units, is served after the
+  functions among them, unless a definition place holds it. It can leave the first
+  page for a later one, which the `cursor` of a continuation serves up to the 100th
+  unit, or leave those 100 units. A unit that keeps the table's order and scored
+  between the best moved unit and the lowest of those functions is served ahead of
+  the moved units it scored below: a config or document window can pass a class
+  skeleton that outscored it. The definition places hold at most three chunks: the
+  frames of a pasted traceback first, then the names spelled as code outside it that
+  have a definition, those written with their owner and then the first other one. A
+  module-level chunk has no name to spell. Another table
+  serves such a unit where the fusion scored it. Through MCP, whose compact tool
+  schema omits `kind_prior`, a deployment set to `functions_first` serves it at that
+  place for a shorter question; the `cursor` of a continuation reaches it at its
+  moved place on a later page.
 
 ### Symbol bodies
 

@@ -36,8 +36,10 @@ class CodeReposInput(_CodeIdentity):
     # The checkout's remotes as ordered candidates (origin, upstream, then the rest;
     # each owner/name or a URL, as `repo`). The first candidate with an indexed entry
     # the caller reads wins; when none has one, a candidate that is a GitHub fork is
-    # retried as its parent, then its source. The answer rows then say how they matched
-    # (`matched_via`).
+    # retried as its parent, then its source. GitHub is asked only about a candidate
+    # that names it (a github.com URL or `github.com/owner/name`, not a bare owner/name),
+    # and only with LOOM_CODE_FORK_UPSTREAM_LOOKUP_ENABLED on. The answer rows then say
+    # how they matched (`matched_via`).
     repos: list[str] = Field(default_factory=list, max_length=8)
     # The output fields the caller reads (a whitelist resolved against the row model; an
     # unknown name is a 422); unset, every field. `namespace` and `tier_health` are always
@@ -60,7 +62,7 @@ class CodeRepoSummary(ProjectedRow):
     git_head: str = ""
     clone_head: str = ""
     clone_fetched_at: str = ""  # The mirror's last fetch
-    fetch_overdue: bool = False  # Older than code_fetch_stale_after_seconds
+    fetch_overdue: bool = False  # As code.index_status reports it
     fast_tier_lag: int = -1
     scip_lag: int = -1  # the entry's own compiler tier
     scip_py_lag: int = -1

@@ -257,3 +257,202 @@ async fn blocking_probe_refuses_calls_inside_tokio() {
     assert!(matches!(failure.error, Error::Configuration(_)));
     assert!(failure.metadata.is_none());
 }
+
+fn served(role: &str, name: &str) -> Value {
+    let mut op = capability(name, &[]);
+    op["required_role"] = json!(role);
+    op
+}
+
+fn served_roles() -> Value {
+    json!({
+        "build_commit": "build",
+        "schema_version": "schema",
+        "ops": [
+            served("writer", "memory.set"),
+            served("Viewer", "memory.get"),
+            served("org_admin", "namespace.delete"),
+            served("Reader", "future.op"),
+            served("", "future.blank")
+        ]
+    })
+}
+
+/// A JWT whose payload names org `acme` and one scoped role, `viewer` on `eng`.
+const TOKEN: &str = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJzYTpib3QiLCJvcmciOiJhY21lIiwibmFtZXNwYWNlcyI6WyJlbmciLCJvcHMiXSwicm9sZXMiOlsiV1JJVEVSIiwiV3JpdGVyIl0sIm5zX3JvbGVzIjp7ImVuZyI6IlZpZXdlciJ9LCJleHAiOjQxMDI0NDQ4MDB9.c2lnbmF0dXJl";
+
+fn with_token(server: &Server, token: &str) -> Client {
+    Client::builder("acme", "eng", "bot")
+        .base_url(&server.url)
+        .api_key(token)
+        .build()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn can_call_compares_the_served_role_with_the_token() {
+    let server = Server::new(vec![
+        response(200, served_roles(), ""),
+        response(200, served_roles(), ""),
+        response(200, "{}", ""),
+    ]);
+    let client = with_token(&server, TOKEN);
+    assert_eq!(
+        client.token_claims().map(|claims| claims.org.as_deref()),
+        Some(Some("acme"))
+    );
+    let clone = client.clone();
+    let (write, read) = tokio::join!(client.can_call("memory.set"), clone.can_call("memory.get"));
+    assert_eq!(write.unwrap(), Some(false));
+    assert_eq!(read.unwrap(), Some(true));
+    assert_eq!(client.can_call("namespace.delete").await.unwrap(), None);
+    for unknown in ["future.op", "future.blank", "memory.search"] {
+        assert_eq!(client.can_call(unknown).await.unwrap(), None, "{unknown}");
+    }
+    // One fetch answered every question for a minute.
+    assert!(server.request().await.line.contains("ops.capabilities"));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(300), server.request())
+            .await
+            .is_err()
+    );
+
+    // A zero age fetches again; the snapshot keeps what the server said.
+    let caps = client.permissions(Duration::ZERO).await.unwrap();
+    assert!(server.request().await.line.contains("ops.capabilities"));
+    assert_eq!(caps.build_commit, "build");
+    assert_eq!(caps.schema_version, "schema");
+    assert!(caps.has("memory.set") && !caps.has("memory.search"));
+    assert_eq!(caps.ops()["memory.set"].required_role, "writer");
+    assert_eq!(caps.required_role("future.op"), Some("reader"));
+    assert_eq!(caps.required_role("future.blank"), None);
+    assert_eq!(caps.required_role("memory.search"), None);
+    assert_eq!(caps.role(Some("eng")), Some("viewer"));
+    assert_eq!(caps.role(Some("ops")), None);
+    assert_eq!(caps.role(None), None);
+    assert_eq!(caps.callable(Some("eng")), ["memory.get"]);
+    assert_eq!(caps.can_call("memory.set", None), None);
+}
+
+#[tokio::test]
+async fn namespace_write_scope_is_not_used_for_org_authorized_operations() {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+
+    let payload =
+        br#"{"org":"acme","namespaces":["eng","ops"],"roles":["org_admin"],"ns_write":["ops"]}"#;
+    let token = format!("header.{}.signature", URL_SAFE_NO_PAD.encode(payload));
+    let server = Server::new(vec![
+        response(
+            200,
+            json!({
+                "ops": [
+                    served("org_admin", "extraction_policy.get"),
+                    served("viewer", "mentor.guide"),
+                    served("viewer", "future.op"),
+                    served("writer", "memory.set"),
+                    served("viewer", "memory.get")
+                ]
+            }),
+            "",
+        ),
+        response(200, "{}", ""),
+    ]);
+    let client = with_token(&server, &token);
+    assert_eq!(
+        client.can_call("extraction_policy.get").await.unwrap(),
+        None
+    );
+    assert_eq!(client.can_call("memory.set").await.unwrap(), Some(false));
+    assert_eq!(client.can_call("memory.get").await.unwrap(), Some(true));
+    let caps = client.permissions(Duration::from_secs(60)).await.unwrap();
+    assert_eq!(caps.can_call("extraction_policy.get", Some("eng")), None);
+    assert_eq!(caps.can_call("extraction_policy.get", Some("ops")), None);
+    assert_eq!(caps.callable(Some("eng")), ["memory.get"]);
+    assert_eq!(caps.callable(Some("ops")), ["memory.get", "memory.set"]);
+}
+
+#[tokio::test]
+async fn can_call_does_not_apply_claims_to_another_org_or_namespace() {
+    let server = Server::new(vec![response(200, served_roles(), "")]);
+    for (org, namespace) in [("other", "eng"), ("", "eng"), ("acme", "ops")] {
+        let client = Client::builder(org, namespace, "bot")
+            .base_url(&server.url)
+            .api_key(TOKEN)
+            .build()
+            .unwrap();
+        assert_eq!(client.can_call("memory.get").await.unwrap(), None);
+    }
+    assert!(
+        tokio::time::timeout(Duration::from_millis(300), server.request())
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn a_token_that_is_not_a_jwt_cannot_tell() {
+    let server = Server::new(vec![
+        response(200, served_roles(), ""),
+        response(200, served_roles(), ""),
+        response(200, "{}", ""),
+    ]);
+    let client = with_token(&server, "opaque-secret");
+    assert!(client.token_claims().is_none());
+    assert_eq!(client.can_call("memory.set").await.unwrap(), None);
+    let caps = client.permissions(Duration::ZERO).await.unwrap();
+    assert!(caps.claims.is_none());
+    assert_eq!(caps.callable(None), Vec::<String>::new());
+    assert!(caps.has("memory.set"));
+
+    let server = Server::new(vec![response(200, served_roles(), "")]);
+    let client = Client::builder("org", "eng", "bot")
+        .base_url(&server.url)
+        .api_key("")
+        .build()
+        .unwrap();
+    assert!(client.token_claims().is_none());
+    assert_eq!(client.can_call("memory.get").await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn a_failed_fetch_is_an_error_and_is_not_cached() {
+    let server = Server::new(vec![
+        response(503, json!({"detail": {"code": "OVERLOADED"}}), ""),
+        response(200, served_roles(), ""),
+        response(200, "{}", ""),
+    ]);
+    let client = Client::builder("acme", "eng", "bot")
+        .base_url(&server.url)
+        .api_key(TOKEN)
+        .retry(RetryPolicy::disabled())
+        .build()
+        .unwrap();
+    assert!(matches!(
+        client.permissions(Duration::ZERO).await.unwrap_err(),
+        Error::Api(ref error) if error.status == 503
+    ));
+    assert_eq!(client.can_call("memory.get").await.unwrap(), Some(true));
+}
+
+#[cfg(feature = "blocking")]
+#[test]
+fn blocking_permissions_follow_the_async_rules() {
+    let server = Server::new(vec![
+        response(200, served_roles(), ""),
+        response(200, served_roles(), ""),
+        response(200, "{}", ""),
+    ]);
+    let client = clickhouse_loom::blocking::Client::builder("acme", "eng", "bot")
+        .base_url(&server.url)
+        .api_key(TOKEN)
+        .build()
+        .unwrap();
+    assert_eq!(
+        client.token_claims().and_then(|c| c.org.as_deref()),
+        Some("acme")
+    );
+    assert_eq!(client.can_call("memory.set").unwrap(), Some(false));
+    let caps = client.permissions(Duration::ZERO).unwrap();
+    assert_eq!(caps.callable(Some("eng")), ["memory.get"]);
+    assert_eq!(client.can_call("memory.get").unwrap(), Some(true));
+}

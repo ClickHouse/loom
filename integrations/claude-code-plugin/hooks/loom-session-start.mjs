@@ -3,23 +3,34 @@
 // printed to stdout, which the host injects as context. Never per turn.
 //
 // The block is `context.pack` (a curated, sectioned primer: pinned slots,
-// profile, relevant memories, procedures, recent runs), plus the code-index
-// orientation for an indexed checkout, the task inbox line, the recording
-// line and first-session notices. Before any of it the hook materializes an
-// install-time token (lib/plugin-options.mjs) and, with no credential at all,
-// signs the machine up (lib/first-session.mjs).
+// profile, relevant memories, procedures, recent runs), plus the checkout's
+// line (its code namespace and memory tag), the task inbox line, the recording
+// line for a wiring whose MCP entry may list the conversation tools, and
+// first-session notices. Each part is one plane's (`planeEnabled`): the code
+// namespace and the repo map are code, every other part memory, so an install
+// in one mode asks for and prints that plane's parts alone; the health probe
+// and the notices run in every mode. Where the code plane runs, a checkout
+// with no index is told why none was looked up, and an indexed one is told
+// its namespace and tag unless the MCP connection carries them (`headerMay`
+// in lib/session-start.mjs): the plugin's session in an indexed checkout,
+// with no memory to prime, prints nothing.
+// Before any of it the hook saves the token
+// it was given for the MCP header helper (lib/plugin-options.mjs) and, with no
+// credential at all, signs the machine up (lib/first-session.mjs).
 //
 // A hung server degrades to no primer; the unref'd exit timer bounds the
 // rest. LOOM_INJECT_CONTEXT=false turns the primer off.
 
 import {
-  agentMode,
   envNumber,
   envSwitch,
+  git,
   gitToplevel,
   hookClient,
+  planeEnabled,
   probeHealth,
   postBounded,
+  promptPointersAsked,
   readStdinJson,
   recordRoundTrip,
   requestTimeoutMs,
@@ -29,44 +40,49 @@ import {
   runHookMain,
   scheduleExit,
 } from "../lib/loom-client.mjs";
-import { createHash } from "node:crypto";
 import { ensureCredential, renderFirstSessionNotice } from "../lib/first-session.mjs";
 import { duplicateNotice } from "../lib/mcp-duplicate.mjs";
 import { localFirstOn } from "../lib/code-shunt.mjs";
 import { sessionRunId } from "../lib/run-hook.mjs";
 import { serverVersionLine } from "../lib/server-version.mjs";
 import {
+  bookmarkBranch,
   checkoutDir,
   codeArbitration,
   codeScopeLine,
+  headerMay,
   indexStatusBody,
   localFirstBlock,
   renderPrimer,
   matchNoteLine,
   notIndexedLine,
+  opensConversation,
+  ownsMcpEntry,
+  staleMirrorLine,
   startPackBody,
 } from "../lib/session-start.mjs";
-import { checkoutRemotes, lookupIndexedRepo } from "../lib/repo-scope.mjs";
+import { awaitHeaderCarries, checkoutRemotes, lookupIndexedRepo, scopeKey, writeCache } from "../lib/repo-scope.mjs";
+import { setupNotice } from "../lib/agent-instructions.mjs";
 import { readRecording, recordingFromNamespace, recordingPrimerLine, writeRecording } from "../lib/recording.mjs";
 import { teamRulesLine } from "../lib/file-context.mjs";
-import { applyPluginOptions, installTokenNotice, saveInstallServerUrl } from "../lib/plugin-options.mjs";
+import { applyPluginOptions, helperEnvHidden, installTokenNotice, saveInstall } from "../lib/plugin-options.mjs";
 import { cacheIsFresh, countsBody, renderTaskLine, summarizeCounts } from "../lib/task-inbox.mjs";
-import { listBody, renderCollectionsLine, toolsetAllows } from "../lib/collections-line.mjs";
+import { listBody, renderCollectionsLine } from "../lib/collections-line.mjs";
 import { briefPrimerEnabled, primerLine } from "../lib/session-brief.mjs";
 import { readJsonFile, sweepStaleStateFiles, tmpStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
 
 async function main() {
-  // A token given at `claude plugin install --config token=…`
-  // reaches the hooks as an environment variable but never the MCP header
-  // helper; write it once to ~/.loom/config.json, where the helper (and the
-  // CLI, the SDK) read it. Before the token check below, so this very
-  // session's hooks use it too.
-  const optionPlan = applyPluginOptions();
-  // The notice is about Claude Code's MCP entry (Codex's is fixed in its
-  // plugin). An agent signs in as itself, so the config token is not what
-  // its tools send.
-  const optionNotice = hookClient() === "claude-code" && !agentMode() ? installTokenNotice(optionPlan) : "";
-  saveInstallServerUrl();
+  // A token in LOOM_API_KEY, in the file LOOM_API_KEY_FILE names or given at
+  // `claude plugin install --config token=…` reaches the hooks but never the
+  // MCP header helper of Claude Code's plugin; write it once to
+  // ~/.loom/config.json, where the helper (and the CLI, the SDK) read it.
+  // Before the token check below, so this very session's hooks use it too.
+  // Where `helperEnvHidden` is false (a hand-wired client, Codex, an agent)
+  // the two variables are not saved and no notice is printed.
+  const envHidden = helperEnvHidden();
+  const optionPlan = applyPluginOptions(process.env, {}, { envHidden });
+  const optionNotice = envHidden ? installTokenNotice(optionPlan) : "";
+  saveInstall();
   sweepStaleStateFiles();
   // Default ON; opt out with LOOM_INJECT_CONTEXT=false (see header).
   if (!envSwitch("LOOM_INJECT_CONTEXT", true)) {
@@ -106,40 +122,79 @@ async function main() {
     })
     .catch(() => "");
 
+  const memory = planeEnabled("memory");
+  const code = planeEnabled("code");
+  // The model must not log turns itself: the Stop hook does when the owner's
+  // Record conversations switch is on. The plugin's own entry lists no tool
+  // that would, so only another wiring's session is told.
+  const conversationTools = memory && !ownsMcpEntry();
+
   // The primer's parts are independent bounded reads: run them side by side,
-  // so a hung server costs the session one request bound, not one per part.
-  const [versionLine, result, codeBlock, taskLine, briefsLine, recording, collectionsText] = await Promise.all([
+  // so a hung server costs the session one request bound, not one per part
+  // (two where the pack is asked again: startPack).
+  const [versionLine, result, codeIndex, taskLine, briefsLine, recording, collectionsText] = await Promise.all([
     health,
-    postBounded(
-      "context.pack",
-      startPackBody(scope, payload, { tokenBudget, runId: sessionRunId(payload.session_id) || "" }),
-      { token, serverUrl },
-    ),
+    memory ? startPack(scope, payload, { tokenBudget, token, serverUrl }) : null,
     // Code-plane orientation for an indexed checkout (LOOM_CODE_MAP=false
     // drops it; the map's budget is additive to the primer's).
-    envSwitch("LOOM_CODE_MAP", true) ? buildCodeBlock(scope, token, checkoutDir(payload)) : "",
-    envSwitch("LOOM_TASK_INBOX_LINE", true) ? taskInboxLine(scope, token) : "",
-    briefPrimerEnabled() ? savedBriefsLine(scope, token) : "",
-    recordingState(scope, token),
-    envSwitch("LOOM_COLLECTIONS_LINE", true) ? collectionsLine(scope, token) : "",
+    code && envSwitch("LOOM_CODE_MAP", true)
+      ? buildCodeBlock(scope, token, checkoutDir(payload), headerMay(payload))
+      : null,
+    memory && envSwitch("LOOM_TASK_INBOX_LINE", true) ? taskInboxLine(scope, token) : "",
+    memory && briefPrimerEnabled() ? savedBriefsLine(scope, token) : "",
+    conversationTools ? recordingState(scope, token) : null,
+    memory && envSwitch("LOOM_COLLECTIONS_LINE", true) ? collectionsLine(scope, token) : "",
   ]);
 
   // A user-scope MCP entry duplicating this plugin's mount.
-  const dup = hookClient() === "claude-code" ? duplicateNotice({ serverUrl }) : "";
+  const client = hookClient();
+  const dup = client === "claude-code" ? duplicateNotice({ serverUrl }) : "";
+  // A checkout whose instruction file lacks the block that makes the agent
+  // call the code index (LOOM_SETUP_LINE=false drops the line). Only where
+  // this session's own lookup found the checkout in an index, so the line
+  // stays out where setup writes no block and where the session cannot tell:
+  // memory mode and LOOM_CODE_MAP=false (no lookup), a checkout with no
+  // remote or in no index, a lookup the server did not answer.
+  const setup =
+    ["claude-code", "codex"].includes(client) && envSwitch("LOOM_SETUP_LINE", true) && codeIndex?.indexed
+      ? setupNotice(gitToplevel(checkoutDir(payload)), { client, pointers: promptPointersAsked() })
+      : "";
   process.stdout.write(
     renderPrimer({
-      notices: [firstSessionNotice, versionLine, dup, optionNotice],
+      notices: [firstSessionNotice, versionLine, dup, optionNotice, setup],
       project: scope.project,
-      repo: scope.repo,
+      // The tag is for a memory save: a session that lists no memory tool is not told
+      // it, nor one whose connection the header binds, where the server adds it.
+      repo: memory && !codeIndex?.bound ? scope.repo : null,
       rendered: result && typeof result.rendered === "string" ? result.rendered : "",
-      codeBlock,
+      codeBlock: codeIndex?.text || "",
       lines: [taskLine, briefsLine, collectionsText],
-      // The model must not log turns itself: the Stop hook does when the owner's
-      // Record conversations switch is on. Always said, even with no primer.
-      recordingLine: recordingPrimerLine(recording, scope.namespace),
+      recordingLine: conversationTools ? recordingPrimerLine(recording, scope.namespace) : "",
+      ownEntry: ownsMcpEntry(),
     }),
   );
   scheduleExit(0);
+}
+
+/** The session-start pack. A new or cleared conversation in a checkout on
+ *  another branch than the project's bookmark names is not that note's
+ *  session: the pack is asked again without it, and the first answer stands
+ *  when the second fails. */
+async function startPack(scope, payload, { tokenBudget, token, serverUrl }) {
+  const ask = (bookmark) =>
+    postBounded(
+      "context.pack",
+      startPackBody(scope, payload, { tokenBudget, runId: sessionRunId(payload.session_id) || "", bookmark }),
+      { token, serverUrl },
+    );
+  const result = await ask(true);
+  const noted = opensConversation(payload) ? bookmarkBranch(result, scope.project) : "";
+  // symbolic-ref reads HEAD alone and names nothing when it is detached. The
+  // full ref, as `git status` reads it for the note: the short form of a
+  // branch that shares its name with a tag is `heads/<name>`.
+  const ref = noted ? git(["symbolic-ref", "-q", "HEAD"], checkoutDir(payload)) : "";
+  const here = ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : "";
+  return here && here !== noted ? (await ask(false)) || result : result;
 }
 
 /** The Record conversations switch for this scope: the flusher's cached
@@ -177,34 +232,16 @@ async function taskInboxLine(scope, token) {
   return line;
 }
 
-/** A few lines naming the collections this token can read (`collection.list`), so an agent
- *  can write into one or say where a hit came from without being told the names. Cached a
- *  minute per (server, org, token, toolset), the failures too; "" when there are none or on any error. */
+/** Ask the server each session so the line reflects the caller's current collection access. */
 async function collectionsLine(scope, token) {
-  // A read-only toolset routes no write, and the assistant toolset neither tool the line names.
-  const allows = toolsetAllows(process.env.CLAUDE_PLUGIN_OPTION_TOOLSET);
-  if (!scope || !scope.org || !allows) return "";
-  // The answer is the token's own (its grants in the org): two agents sharing this home with
-  // their own tokens never read each other's line. tmpStatePath hashes the key again.
-  const tokenId = createHash("sha256")
-    .update(String(token || ""))
-    .digest("hex")
-    .slice(0, 16);
-  const cp = tmpStatePath(
-    "collections",
-    `${resolveServerUrl()}|${scope.org}|${tokenId}|${process.env.CLAUDE_PLUGIN_OPTION_TOOLSET || ""}`,
-  );
-  const cached = readJsonFile(cp, null);
-  if (cacheIsFresh(cached)) return cached.line;
+  if (!scope || !scope.org) return "";
   const result = await postBounded("collection.list", listBody(scope), { token, serverUrl: resolveServerUrl() });
-  let line = "";
   try {
-    line = renderCollectionsLine(result, allows);
+    return renderCollectionsLine(result);
   } catch {
     // A Node built without Intl: the primer goes on without the lines.
+    return "";
   }
-  writeJsonFile(cp, { ts: Date.now(), line });
-  return line;
 }
 
 /** This project's saved session briefs, so a session that starts after a
@@ -224,7 +261,10 @@ async function savedBriefsLine(scope, token) {
   return primerLine(result && Array.isArray(result.briefs) ? result.briefs : []);
 }
 
-async function buildCodeBlock(scope, token, cwd) {
+/** The primer's code block as {text, indexed, bound}: `indexed` is true when
+ *  this hook's lookup found the checkout in an index, `bound` when the MCP
+ *  connection carries that repository (`may`: `headerMay`). */
+async function buildCodeBlock(scope, token, cwd, may) {
   const serverUrl = resolveServerUrl();
   // `cwd` is the payload's checkout (checkoutDir), never this process's own
   // directory: the hook's process.cwd() is the plugin's, not the project's.
@@ -239,10 +279,14 @@ async function buildCodeBlock(scope, token, cwd) {
   // for the checkout's remotes, and works outside any checkout.
   const remotes = checkoutRemotes(root);
   if (!remotes.length) {
-    return root
+    // No index can hold a checkout without a remote: the entry every other
+    // hook's lookup would write, so setup writes no block here either.
+    if (root) writeCache(root, { ts: Date.now(), indexed: false });
+    const text = root
       ? "# Loom code index: this checkout has no git remote, so no index was looked up.\n\n"
       : "# Loom code index: not inside a git checkout; set LOOM_CODE_REPO=<owner>/<name> " +
-          "(or the plugin's code_repo option, or code_repo in ~/.loom/config.json) to use a repository's index.\n\n";
+        "(or the plugin's code_repo option, or code_repo in ~/.loom/config.json) to use a repository's index.\n\n";
+    return { text, indexed: false };
   }
   const post = (op, body, o) => postBounded(op, body, { ...o, serverUrl });
   const { entry, status } = await lookupIndexedRepo(root, {
@@ -251,13 +295,22 @@ async function buildCodeBlock(scope, token, cwd) {
     consumer: "claude-code-session-start",
     timeoutMs: requestTimeoutMs(),
   });
+  // Whether the headers helper gave the session's connection this repository.
+  const key = may && entry.indexed ? scopeKey(root) : null;
+  const bound = key ? await awaitHeaderCarries(key, entry) : false;
   if (entry.unresolved) {
-    return (
+    const text =
       "# Loom code index: the repository lookup did not answer within the hook's bound; " +
-      "loom_code_* tools still work — pass namespace explicitly.\n\n"
-    );
+      "loom_code_* tools still work — pass namespace explicitly.\n\n";
+    return { text, indexed: false };
   }
-  if (!entry.indexed) return notIndexedLine(remotes);
+  if (!entry.indexed) return { text: notIndexedLine(remotes), indexed: false };
+  return { text: await indexedBlock(scope, token, { entry, status, remotes, bound }), indexed: true, bound };
+}
+
+/** The code block of a checkout the lookup found in an index. */
+async function indexedBlock(scope, token, { entry, status, remotes, bound }) {
+  const serverUrl = resolveServerUrl();
   const hit = {
     org: entry.org,
     namespace: entry.namespace,
@@ -267,16 +320,28 @@ async function buildCodeBlock(scope, token, cwd) {
   };
   // The scope line rides whenever the checkout matched a readable repository,
   // even if index_status is unreachable: the namespace is the fact the model
-  // needs on every direct loom_code_* call.
-  // A match through anything but origin says so first.
-  const matchNote = matchNoteLine(entry, remotes);
-  const scopeLine = [matchNote, codeScopeLine(hit), teamRulesLine(hit)].filter(Boolean).join("\n");
+  // needs on a direct loom_code_* call no header bound.
+  // A match through anything but origin says so first. A connection the
+  // header binds needs neither line; a stalled mirror is still said, after
+  // the line it reads with.
+  const ownEntry = ownsMcpEntry();
+  const quiet = bound && status?.fetch_overdue !== true;
+  const scopeLines = (...after) =>
+    [
+      quiet ? "" : matchNoteLine(entry, remotes),
+      [quiet ? "" : codeScopeLine(hit, { ownEntry }), ...after].filter(Boolean).join(" "),
+      // Team rules are memory the pre-edit lookup delivers.
+      planeEnabled("memory") ? teamRulesLine(hit) : "",
+    ]
+      .filter(Boolean)
+      .join("\n");
+  const scopeLine = scopeLines();
   const repo = status && typeof status.repo === "string" ? status.repo : "";
-  if (!repo || !status.git_head) return scopeLine ? `${scopeLine}\n\n` : "";
+  if (!repo || !status.git_head) return scopeLine;
   // Local-first mode names the situation and
   // skips the map — the working tree is what this user wants searched, and
   // the guard stands down whatever the commits.
-  if (localFirstOn()) return localFirstBlock(status.git_head, scopeLine) + "\n";
+  if (localFirstOn()) return localFirstBlock(status.git_head, scopeLine);
   const repoName = repo.split("/").pop().toLowerCase();
   // Match on the project directory name OR the matched repository's basename
   // (a fork or an upstream remote matched it).
@@ -285,7 +350,7 @@ async function buildCodeBlock(scope, token, cwd) {
     .pop()
     .toLowerCase();
   const project = (scope.project || "").toLowerCase();
-  if (remoteName !== repoName && project !== repoName) return scopeLine ? `${scopeLine}\n\n` : "";
+  if (remoteName !== repoName && project !== repoName) return scopeLine;
   // The repo map is off unless LOOM_CODE_MAP_TOKEN_BUDGET names a budget (100 or more):
   // the primer is re-read on every turn of the session, and an agent locates code with
   // code.search, not with a hub list.
@@ -296,10 +361,12 @@ async function buildCodeBlock(scope, token, cwd) {
       ? await postBounded("code.map", { token_budget: budget, ...indexStatusBody(hit) }, { token, serverUrl })
       : null;
   const mapText = map && typeof map.map === "string" ? map.map.trim() : "";
-  const arbitration = codeArbitration(status); // Says so when the mirror stalled
-  const head = scopeLine ? `${scopeLine}\n\n${arbitration}` : arbitration;
-  if (!mapText) return head + "\n";
-  return `${head}\n${mapText}\n\n`;
+  // The plugin's own entry says how to route a lookup, so its primer names the
+  // checkout and says when the mirror stalled; another wiring gets the routing here.
+  const head = ownEntry
+    ? scopeLines(staleMirrorLine(status))
+    : [scopeLine, codeArbitration(status).trim()].filter(Boolean).join("\n\n");
+  return mapText ? `${head}\n\n${mapText}` : head;
 }
 
 runHookMain(main);

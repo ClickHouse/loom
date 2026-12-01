@@ -172,7 +172,7 @@ async def resolve_source(repo: CodeRepo, org: str, ns: str, cfg: Any | None, inp
         src.files = list(dict.fromkeys([*inp.files, *src.diff.files]))
         src.statuses = {path: fd.status for path, fd in src.diff.files.items()}
         if git_dir and inp.diff:
-            # no post-image in the mirror: file reads use the branch tip as pre-image
+            # no post-image in the mirror: file reads use the indexed head as pre-image
             src.notes.append("supplied diff: file reads use the indexed branch tip as pre-image")
         return src
     if not git_dir:
@@ -205,6 +205,13 @@ async def resolve_source(repo: CodeRepo, org: str, ns: str, cfg: Any | None, inp
 
 
 # ---------------------------------------------------------------- reads per rule
+
+
+async def _pre_image(repo: CodeRepo, org: str, ns: str, git_dir: str, branch: str) -> str:
+    """The commit a change with no post-image in the mirror is read against: the
+    namespace's indexed head, which the mirror's branch may run ahead of; the branch's
+    tip while nothing is indexed."""
+    return await repo.get_state(org, ns, "git_head") or await gitrepo.head_sha(git_dir, branch)
 
 
 async def _docs_mentions(git_dir: str, tip: str, names: list[str]) -> dict[str, list[str] | None]:
@@ -247,7 +254,7 @@ async def _externs(
     rev = post_sha
     if git_dir and not rev:
         try:
-            rev = await gitrepo.head_sha(git_dir, branch)
+            rev = await _pre_image(repo, org, ns, git_dir, branch)
         except gitrepo.GitError:
             rev = ""
 
@@ -471,7 +478,7 @@ async def _gather(
         tip = src.post_sha
         if not tip:
             try:
-                tip = await gitrepo.head_sha(git_dir, branch)
+                tip = await _pre_image(repo, org, ns, git_dir, branch)
             except gitrepo.GitError:
                 return {c.name: None for c in rd.changes}
         return await _docs_mentions(git_dir, tip, [c.name for c in rd.changes])
