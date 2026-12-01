@@ -959,6 +959,26 @@
               "body",
               "options"
             ],
+            "reports_evidence": [
+              "body",
+              "options"
+            ],
+            "reports_get": [
+              "body",
+              "options"
+            ],
+            "reports_list": [
+              "body",
+              "options"
+            ],
+            "reports_submit": [
+              "body",
+              "options"
+            ],
+            "reports_update": [
+              "body",
+              "options"
+            ],
             "restore": [
               "body",
               "options"
