@@ -874,7 +874,7 @@ class _Mirror:
         return {r: out[r] for r in refs if r in out}
 
     async def merge_base(self, git_dir: str, head: str, ref: str) -> str:
-        return self.bases[ref]  # asked for the tip's sha
+        return self.bases[self.tips.get(ref.removeprefix("refs/heads/"), ref)]
 
     async def run(self, git_dir: str, *args: str) -> str:
         return self.diffs[args[-2]]
@@ -959,6 +959,25 @@ def test_an_index_that_moved_is_not_served_what_the_old_one_classified(
     repo.head, repo.defines = "idx2", True
     new = _load(repo)
     assert _shape(new) == ON_MASTER
+
+
+def test_a_mirrored_overlay_hit_reads_the_indexed_commit_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _Mirror(monkeypatch)
+
+    class Counting(_MovingIndex):
+        reads = 0
+
+        async def get_state(self, org: str, ns: str, key: str) -> str:
+            self.reads += 1
+            return await super().get_state(org, ns, key)
+
+    repo = Counting()
+    first = _load(repo)
+    assert repo.reads == 1  # placing the head and keying the overlay share the read
+    assert _load(repo) is first
+    assert repo.reads == 2  # a hit costs that one read
 
 
 def test_a_pr_read_under_another_path_scope_is_not_served_the_first_scope_overlay(

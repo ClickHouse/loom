@@ -374,7 +374,8 @@ def parsable_paths(
 # that classifies the functions and binds the calls; the scope and the cut fix which files
 # and how much of the diff is read. A posted post-image keys on
 #   ("posted:<org>/<ns>", PR, content digest, head, base, indexed commit, path scope, diff cut)
-# An overlay whose indexed commit did not read is not kept.
+# A posted overlay whose indexed commit did not read is not kept; a mirror read whose
+# indexed commit does not read is not placed (`history_bound.placed`).
 _CACHE: TtlCache[tuple[Any, ...], PrOverlay] = TtlCache(
     lambda: settings.code_pr_overlay_cache_ttl_s, maxsize=_CACHE_MAX
 )
@@ -414,28 +415,25 @@ async def load_pr_overlay(
         ov.reason = NO_REPO
         return ov
     try:
-        head, tip = await history_bound.pull_tips(repo, org, ns, git_dir, branch, pr_number)
+        head, tip, index_head = await history_bound.pull_tips(
+            repo, org, ns, git_dir, branch, pr_number
+        )
     except Exception as e:  # noqa: BLE001 — a head the mirror or the store cannot place is not read
         logger.warning("pr_overlay: head of PR %s not placed: %s", pr_number, e)
-        head, tip = "", ""
+        head, tip, index_head = "", "", ""
     if not head:
         ov.reason = HEAD_NOT_IN_MIRROR
         return ov
-    index_head = await _index_head(repo, org, ns)
     key = (
-        (
-            f"{org}/{ns}@{git_dir}",
-            int(pr_number),
-            head,
-            tip,
-            index_head,
-            path_prefixes,
-            diff_max_bytes,
-        )
-        if index_head is not None
-        else None
+        f"{org}/{ns}@{git_dir}",
+        int(pr_number),
+        head,
+        tip,
+        index_head,
+        path_prefixes,
+        diff_max_bytes,
     )
-    hit = _CACHE.get(key) if key else None
+    hit = _CACHE.get(key)
     if hit is not None:
         return hit
     ov.head_sha = head
@@ -465,7 +463,7 @@ async def load_pr_overlay(
     await _parse_post_image(
         repo, org, ns, ov, read=from_mirror, path_prefixes=path_prefixes, index_head=index_head
     )
-    if key and not ov.unreached:  # the next request finishes a partial one
+    if not ov.unreached:  # the next request finishes a partial one
         _CACHE.put(key, ov)
     return ov
 
