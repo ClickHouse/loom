@@ -531,8 +531,8 @@ with the token in it. Then:
 
 `loom install --client <name>` writes the MCP entry for Claude Desktop, Claude Code,
 Codex, Cursor, the VS Code editor profile, Cline, Windsurf, Zed, Gemini CLI, OpenCode and
-Kiro; with no flag it configures every client it finds. For the Copilot harness, use the
-[Copilot configuration file](../features/integrations/vscode.md#remote-or-authenticated-server).
+Kiro; with no flag it configures every client it finds. For the Copilot harness, first
+[check for an existing entry](../features/integrations/vscode.md#check-for-an-existing-entry).
 [Connect a coding agent](connect-a-coding-agent.md) covers Codex and Cursor.
 
 Start a new session and say _"Remember that I never deploy on Friday."_ The agent calls
