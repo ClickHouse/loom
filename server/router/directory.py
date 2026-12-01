@@ -34,7 +34,7 @@ from server.core import cell as cell_state
 from server.core import pg
 from server.core.paths import ROUTER_MIGRATIONS_DIR
 from server.router import fingerprints
-from server.router.limits import MAX_BODY_BYTES, MAX_CELLS, MAX_CENSUS_BYTES
+from server.router.limits import MAX_BODY_BYTES, MAX_CELLS, MAX_RESERVATION_BYTES
 from server.settings import settings
 
 # The directory's own migration lock: never the memory authority's.
@@ -751,7 +751,7 @@ async def _refuse_registration(conn: Any, reg: Registration) -> None:
             _REGISTRATION_RESERVATIONS,
             MAX_CELLS + 1,
             MAX_CELLS,
-            MAX_CENSUS_BYTES,
+            MAX_RESERVATION_BYTES,
             MAX_BODY_BYTES,
         )
         if any(row["fits"] is not True for row in reservations):

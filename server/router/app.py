@@ -672,7 +672,7 @@ class Router:
             refusal := await _upstream_check(
                 reg,
                 self._probe_transport,
-                names=_REGISTERING if reg.is_first else ("upstream_url", "probe_url"),
+                names=_REGISTERING if reg.is_first else _LATER_REGISTERING,
             )
         ):
             return refusal
@@ -1517,6 +1517,8 @@ async def _probe(
 
 # What registration's upstream check names: the router's own settings, which it copies.
 _REGISTERING = ("LOOM_ROUTER_UPSTREAM_URL", "LOOM_ROUTER_UPSTREAM_PROBE_URL")
+# What a later cell's registration names: the addresses its own request sends.
+_LATER_REGISTERING = ("upstream_url", "probe_url")
 # What attach's names: the addresses the directory row records.
 _ATTACHING = ("the directory row's upstream_url", "its probe_url")
 

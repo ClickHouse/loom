@@ -1043,7 +1043,7 @@ async def test_later_registration_reads_bounded_reservations_and_records_its_key
             bounds.setattr(directory, "MAX_CELLS", 1)
             await refused(_later(later), "count or byte bounds")
         with monkeypatch.context() as bounds:
-            bounds.setattr(directory, "MAX_CENSUS_BYTES", 16)
+            bounds.setattr(directory, "MAX_RESERVATION_BYTES", 16)
             await refused(_later(later), "count or byte bounds")
         # And one stored value past 64 KiB.
         await conn.execute(

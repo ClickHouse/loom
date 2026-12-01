@@ -23,7 +23,7 @@ MAX_BODY_BYTES = 64 * 1024  # not a setting: the request's own shape bounds it
 # A registration reads every cell's reservations; these bound that read's row count and
 # bytes, so one registration's statement and memory stay bounded.
 MAX_CELLS = 4096  # not a setting: the most cells one directory holds
-MAX_CENSUS_BYTES = 4 * 1024 * 1024  # not a setting: the reservation read's total bytes
+MAX_RESERVATION_BYTES = 4 * 1024 * 1024  # not a setting: the reservation read's total bytes
 # `attach/begin` carries two fingerprints and the allow lists attach judged the stores by.
 ATTACH_BEGIN_MAX_BYTES = 256 * 1024  # not a setting: the request's own shape bounds it
 # The most orgs one `attach/place` batch names (its body also within MAX_BODY_BYTES).

@@ -9,7 +9,7 @@ from dataclasses import asdict, replace
 import pytest
 
 from server.router import directory
-from server.router.limits import MAX_BODY_BYTES, MAX_CELLS, MAX_CENSUS_BYTES
+from server.router.limits import MAX_BODY_BYTES, MAX_CELLS, MAX_RESERVATION_BYTES
 from tests.unit.test_cell_register import _row
 from tests.unit.test_cell_registration_pairs import _DirectoryConnection, _registration
 
@@ -67,7 +67,7 @@ class _ReservationConnection(_DirectoryConnection):
         assert args == (
             MAX_CELLS + 1,
             MAX_CELLS,
-            MAX_CENSUS_BYTES,
+            MAX_RESERVATION_BYTES,
             MAX_BODY_BYTES,
         )
         self.reservation_reads += 1

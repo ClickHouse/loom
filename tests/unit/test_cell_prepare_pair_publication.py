@@ -83,13 +83,13 @@ class RegistrationConnection(_CountingConnection):
         return await super().fetchval(sql, *args)
 
     async def fetch(self, sql, *args):
-        from server.router.limits import MAX_BODY_BYTES, MAX_CELLS, MAX_CENSUS_BYTES
+        from server.router.limits import MAX_BODY_BYTES, MAX_CELLS, MAX_RESERVATION_BYTES
 
         assert sql == directory._REGISTRATION_RESERVATIONS
         assert args == (
             MAX_CELLS + 1,
             MAX_CELLS,
-            MAX_CENSUS_BYTES,
+            MAX_RESERVATION_BYTES,
             MAX_BODY_BYTES,
         )
         self.statements += 1
