@@ -251,7 +251,14 @@ function ScopedSourcesList({
     const retire: RowMenuItem = { label: "Retire", icon: "trash", danger: true, onSelect: act("retire") };
     // A place that takes no new source refuses a sync and a rotation: Check and Retire remain.
     const closed = state.kind === "ready" && !state.accepts;
-    const disable = (items: RowMenuItem[]) => items.map((item) => ({ ...item, disabled: blocked }));
+    // An ended session says so on every item, which keeps it focusable; a running read
+    // disables them.
+    const disable = (items: RowMenuItem[]) =>
+      items.map((item) => ({
+        ...item,
+        disabled: busy || reloadingItems,
+        reason: item.reason ?? (expired ? "Sign in again to use this." : null),
+      }));
     // The namespace's admin may check, sync or retire another person's connected source; only
     // its owner edits its items or manages its connection.
     if (s.credential_mode === "connected" && !(connectedManageable && owned))
@@ -269,9 +276,11 @@ function ScopedSourcesList({
         onSelect: act("edit"),
         reason: expired
           ? "Sign in again to edit items."
-          : itemsStale
-            ? "Refresh sources to load the current items."
-            : null,
+          : reloadingItems
+            ? "Loading the current items."
+            : itemsStale
+              ? "Refresh sources to load the current items."
+              : null,
       });
     if (!closed && owned)
       items.splice(items.indexOf(sync), 0, {

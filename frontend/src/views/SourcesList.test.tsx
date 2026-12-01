@@ -180,6 +180,9 @@ describe("SourcesList", () => {
     const menu = await screen.findByRole("menu", { name: "Actions for own-files" });
     expect(within(menu).getByRole("menuitem", { name: "Edit items" })).toHaveAttribute("aria-disabled", "true");
     expect(within(menu).getByText("Sign in again to edit items.")).toBeInTheDocument();
+    // The other actions say why too, and stay focusable.
+    expect(within(menu).getByRole("menuitem", { name: "Check" })).toHaveAttribute("aria-disabled", "true");
+    expect(within(menu).getByText("Sign in again to use this.")).toBeInTheDocument();
   });
 
   it("offers a writer no Add where the deployment turned self-service off", async () => {
