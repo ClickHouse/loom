@@ -32,8 +32,9 @@ NameCandidates = dict[str, list[tuple[str, str, str]]]
 def _marks_in_force(keys: str) -> str:
     """The paths of the non-empty `SCIP_STALE_PREFIX` rows whose `state_key` matches
     `keys` and that no compiler-tier row of the file was written after. A delta that
-    applies or deletes a file writes such a row whichever build runs it, and a build that
-    predates the marks never empties one, so its refresh retires the mark here."""
+    changes or retires a file's compiler rows writes such a row whichever build runs it, and
+    a build that predates the marks never empties one, so its refresh retires the mark
+    here. A refresh that writes no row leaves the mark counting."""
     return f"""
         WITH marks AS (
             -- `scip_stale:<tier>:<path>`; a path may hold ':' itself
