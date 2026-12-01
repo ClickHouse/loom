@@ -519,8 +519,9 @@ which deletes those rows and `loom.tenancy` and drops the org triggers, then
 `loom cell remove --cell <cell>`, then, with its processes running with `LOOM_CELL`
 again, `loom cell prepare`.
 
-The replica that answers a registration reads credentials and routes again at once;
-other replicas do so within `LOOM_ROUTER_DIRECTORY_CACHE_S`. An unknown commit or reply
+The replica that answers a registration starts a fresh read of credentials and routes at
+once, and requests during that read may see the previous table; other replicas read them
+within `LOOM_ROUTER_DIRECTORY_CACHE_S`. An unknown commit or reply
 stops prepare before it writes locally; a rerun reads and verifies the row.
 
 Attach accepts the first cell only, so a prepared later cell is not attached: its host
