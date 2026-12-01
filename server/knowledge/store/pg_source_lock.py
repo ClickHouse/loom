@@ -20,24 +20,25 @@ from server.core.errors import OverloadedError
 @asynccontextmanager
 async def exclusive(org: str, namespace: str, *, wait_s: float) -> AsyncIterator[None]:
     """Hold the lock on one pooled connection for the block. Releasing the connection
-    ends it: the pool's reset unlocks every advisory lock and resets `lock_timeout` and
-    `statement_timeout`, so a cancelled block leaves nothing held. Getting a pooled
+    ends it: the pool's reset unlocks every advisory lock and resets `lock_timeout`,
+    `statement_timeout` and the `tcp_keepalives_*` settings, so a cancelled block leaves
+    nothing held. Getting a pooled
     connection can wait up to the pool's own timeout on top of `wait_s`."""
     wait_ms = max(1, int(wait_s * 1000))
     async with pg.connection() as conn:
-        # The pool's statement timeout must not end the wait before lock_timeout does.
-        # The session holds the lock while it idles, so keepalives let Postgres drop it
-        # within about a minute if this replica's host disappears.
-        await conn.execute(
-            "SELECT set_config('lock_timeout', $1, false), "
-            "set_config('statement_timeout', $2, false), "
-            "set_config('tcp_keepalives_idle', '30', false), "
-            "set_config('tcp_keepalives_interval', '10', false), "
-            "set_config('tcp_keepalives_count', '3', false)",
-            f"{wait_ms}ms",
-            f"{wait_ms + 1000}ms",
-        )
         try:
+            # The pool's statement timeout must not end the wait before lock_timeout does.
+            # The session holds the lock while it idles, so keepalives let Postgres drop it
+            # within about a minute if this replica's host disappears.
+            await conn.execute(
+                "SELECT set_config('lock_timeout', $1, false), "
+                "set_config('statement_timeout', $2, false), "
+                "set_config('tcp_keepalives_idle', '30', false), "
+                "set_config('tcp_keepalives_interval', '10', false), "
+                "set_config('tcp_keepalives_count', '3', false)",
+                f"{wait_ms}ms",
+                f"{wait_ms + 1000}ms",
+            )
             # The client timeout must outlast lock_timeout as well.
             await conn.execute(
                 f"SELECT pg_advisory_lock({pg.SOURCES_LOCK_KEY})",

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from server.core import pg
 from server.knowledge.store.pg_mcp_worker_enrollment import WriteOrigin
@@ -67,9 +67,8 @@ RETURNING link_generation
 async def current(key: LinkKey) -> Link | None:
     if not pg.enabled():
         return None
-    # A transaction maps an outage to 503, which a bare pooled connection does not.
-    async with pg.transaction() as conn:
-        return await current_on(conn, key)
+    # pg.fetchrow maps an outage to 503, which a bare pooled connection does not.
+    return _link(await pg.fetchrow(_GET, *key.parameters()))
 
 
 async def current_on(conn: Connection, key: LinkKey, *, lock: bool = False) -> Link | None:
@@ -78,7 +77,10 @@ async def current_on(conn: Connection, key: LinkKey, *, lock: bool = False) -> L
     if lock and not conn.is_in_transaction():
         raise RuntimeError("source reader lock requires an authority transaction")
     query = _GET + " FOR SHARE NOWAIT" if lock else _GET
-    row = await conn.fetchrow(query, *key.parameters())
+    return _link(await conn.fetchrow(query, *key.parameters()))
+
+
+def _link(row: Any) -> Link | None:
     if row is None:
         return None
     return Link(

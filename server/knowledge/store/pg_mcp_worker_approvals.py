@@ -94,9 +94,9 @@ async def current_generation(
 ) -> int | None:
     if not pg.enabled():
         return None
-    # A transaction maps an outage to 503, which a bare pooled connection does not.
-    async with pg.transaction() as conn:
-        approval = await current_on(conn, ApprovalKey(org, namespace, worker_id, digest))
+    # pg.fetchrow maps an outage to 503, which a bare pooled connection does not.
+    key = ApprovalKey(org, namespace, worker_id, digest)
+    approval = _result(await pg.fetchrow(_CURRENT, *key.arguments()))
     required = {"live": LIVE, "snapshot": SNAPSHOT, "selected_refresh": REFRESH}.get(mode, 0)
     if (
         approval is None

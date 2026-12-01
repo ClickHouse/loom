@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from server.core import pg
 
@@ -216,9 +216,8 @@ async def current_reader_account(
 ) -> tuple[str, AccountState] | None:
     if not pg.enabled():
         return None
-    # A transaction maps an outage to 503, which a bare pooled connection does not.
-    async with pg.transaction() as conn:
-        return await reader_account_on(conn, org, owner, worker_id, connection_id)
+    # pg.fetchrow maps an outage to 503, which a bare pooled connection does not.
+    return _reader_account(await pg.fetchrow(_CURRENT_READER, org, owner, worker_id, connection_id))
 
 
 async def reader_account_on(
@@ -235,7 +234,10 @@ async def reader_account_on(
     if lock:
         _require_transaction(conn)
     query = _CURRENT_READER + " FOR SHARE NOWAIT" if lock else _CURRENT_READER
-    row = await conn.fetchrow(query, org, owner, worker_id, connection_id)
+    return _reader_account(await conn.fetchrow(query, org, owner, worker_id, connection_id))
+
+
+def _reader_account(row: Any) -> tuple[str, AccountState] | None:
     if row is None:
         return None
     return row["profile_digest"], AccountState(
