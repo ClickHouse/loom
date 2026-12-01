@@ -199,9 +199,10 @@ def test_declining_the_pass_clears_what_an_earlier_run_owed(
     assert store.state["backfill_edges_owed:index"] == ""
 
 
-def _sized_host(monkeypatch: pytest.MonkeyPatch) -> list[int]:
-    """A host that sizes a run of `_PATHS` at four workers when the run names no count;
-    the count each run settled on, none of them started."""
+def _sized_host(monkeypatch: pytest.MonkeyPatch, *, cpus: int = 8) -> list[int]:
+    """A host of `cpus` CPUs with memory for eight workers. With eight CPUs it sizes a
+    run of `_PATHS` that embeds nothing at four workers when the run names no count.
+    Returns the count each run settled on, none of them started."""
     import contextlib
 
     from server.core import web_workers
@@ -214,7 +215,7 @@ def _sized_host(monkeypatch: pytest.MonkeyPatch) -> list[int]:
         return contextlib.nullcontext(None)
 
     monkeypatch.setattr(web_workers, "default_workers", lambda *, free: 8)
-    monkeypatch.setattr(web_workers, "cpu_limit", lambda: 8)
+    monkeypatch.setattr(web_workers, "cpu_limit", lambda: cpus)
     monkeypatch.setattr(settings, "code_backfill_workers", 0)
     monkeypatch.setattr(code_backfill, "_workers_for", _workers_for)
     return counts
