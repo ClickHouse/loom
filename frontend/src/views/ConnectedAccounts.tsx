@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import {
-  canCallOwnConnections,
   CONNECTION_KINDS,
   disconnectConnection,
   listConnections,
@@ -22,6 +21,7 @@ import { useAbortableEffect, useMounted } from "../lib/hooks";
 import { goToConnectionConsent } from "../lib/navigation";
 import { urlParam, useStore } from "../lib/state";
 import { PROVIDER_LABELS } from "../lib/connections";
+import { canCallOwnConnections } from "../lib/ownConnections";
 
 export function ConnectedAccounts() {
   const whoami = useStore((s) => s.whoami);

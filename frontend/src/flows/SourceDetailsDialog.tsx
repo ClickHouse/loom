@@ -13,10 +13,10 @@ import { useAbortableEffect } from "../lib/hooks";
 import { Modal, ModalFooter } from "../components/ui/Modal";
 import { Alert, ListTime, Loading, MetaList, MetaRow, SectionHeading } from "../components/ui";
 
-/** One document source as knowledge.source.inspect answers it: its settings, its last
- *  sync and the documents it wrote. */
 const UNAVAILABLE = "Not available to you";
 
+/** One document source as knowledge.source.inspect answers it: its settings, its last
+ *  sync and the documents it wrote. */
 export function SourceDetailsDialog({
   org,
   namespace,
@@ -91,7 +91,7 @@ export function SourceDetailsDialog({
             )}
           </MetaList>
           <section>
-            <SectionHeading label="Documents" level={3} count={detail.documents.length} />
+            <SectionHeading label="Documents" level={3} count={hidden ? undefined : detail.documents.length} />
             {hidden ? (
               <p className="text-sm text-text-muted">The documents are not available to you.</p>
             ) : detail.documents.length === 0 ? (

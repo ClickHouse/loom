@@ -7,6 +7,7 @@ import {
   credentialLabel,
   INCLUDE_OPTIONS,
   KIND_OPTIONS,
+  MAX_GDRIVE_ITEMS,
   toggleInclude,
   type SourceForm,
 } from "../lib/knowledgeSources";
@@ -186,7 +187,7 @@ export function SourceRegistrationFields({
             />
             <p id="ksrc-link-help" className="text-xs text-text-muted">
               {form.kind === "gdrive"
-                ? "Paste Drive folders, files, Docs or Slides links. Up to 300 links."
+                ? `Paste Drive folders, files, Docs or Slides links. Up to ${MAX_GDRIVE_ITEMS} links.`
                 : form.kind === "notion"
                   ? "Paste up to 20 Notion page or database links."
                   : "Paste up to 20 Linear project links. This imports project documents; issues and comments are not imported."}

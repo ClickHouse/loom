@@ -365,6 +365,8 @@ const PAGE_ID_RE = /^[0-9a-f]{32}$/;
 const MEETING_ID_RE = /^[0-9]{9,12}$/;
 // Each kind takes 1 to 20 ids; a page store's pages and databases count together.
 const MAX_IDS = 20;
+/** A gdrive source's item cap: the server's `MAX_ITEMS` (server/knowledge/domain/sources.py). */
+export const MAX_GDRIVE_ITEMS = 300;
 
 // What separates the ids typed into a field: any space, comma or line break; a meeting
 // id is shown with spaces inside it, so its field splits on commas and lines only.
@@ -480,7 +482,7 @@ function isHttpsLink(link: string): boolean {
 /** Pasted content links, as the add form and the item editor both check them: within the
  *  kind's item cap, and each a complete https address. */
 export function sourceLinkProblems(kind: string, links: string[]): string[] {
-  const max = kind === "gdrive" ? 300 : MAX_IDS;
+  const max = kind === "gdrive" ? MAX_GDRIVE_ITEMS : MAX_IDS;
   const problems = links.length > max ? [`Use at most ${max} links.`] : [];
   if (links.some((link) => !isHttpsLink(link))) problems.push("Use complete https links, one per line.");
   return problems;

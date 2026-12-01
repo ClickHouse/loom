@@ -59,7 +59,7 @@ import {
 import { RecordSourceDetails } from "./TrackerSources";
 import { RepoDocsList } from "./RepoDocs";
 import { oneOf } from "../lib/oneOf";
-import { canCallOwnConnections } from "../api/connections";
+import { canCallOwnConnections } from "../lib/ownConnections";
 import { canCallOn } from "../lib/canCall";
 import { useStore } from "../lib/state";
 

@@ -22,7 +22,7 @@ import {
   type KnowledgeSourceParsedLink,
 } from "../api/knowledgeSources";
 import { humanizeError } from "../lib/errorWords";
-import { canCallOwnConnections } from "../api/connections";
+import { canCallOwnConnections } from "../lib/ownConnections";
 import { useStore } from "../lib/state";
 import { useAbortableEffect, useMounted } from "../lib/hooks";
 import { useSourceAccount } from "./SourceAccountField";

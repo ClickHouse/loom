@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { BusyButton } from "../components/ui/BusyButton";
-import { canCallOwnConnections, listConnections, type ConnectionEntry, type ConnectionKind } from "../api/connections";
+import { listConnections, type ConnectionEntry, type ConnectionKind } from "../api/connections";
 import { Alert } from "../components/ui/Alert";
 import { ExternalLink } from "../components/ui/ExternalLink";
 import { Loading } from "../components/ui/Loading";
@@ -8,6 +8,7 @@ import { humanizeError } from "../lib/errorWords";
 import { useAbortableEffect } from "../lib/hooks";
 import { useStore } from "../lib/state";
 import { PROVIDER_LABELS } from "../lib/connections";
+import { canCallOwnConnections } from "../lib/ownConnections";
 
 /** Refresh renews the stamp, and so invalidates a prior probe, even when consent returns
  *  the same display email. A re-read on window focus renews it only when the entry differs

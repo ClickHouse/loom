@@ -1,5 +1,4 @@
-import { post, type RequestOpts, type WhoAmI } from "../api";
-import { CLAIM_RANK, RANK } from "../lib/canCall";
+import { post, type RequestOpts } from "../api";
 
 export const CONNECTION_KINDS = ["gdrive", "notion", "linear"] as const;
 export type ConnectionKind = (typeof CONNECTION_KINDS)[number];
@@ -28,17 +27,4 @@ export function disconnectConnection(
 
 export function startConnection(kind: ConnectionKind, opts: RequestOpts = {}): Promise<{ authorization_url: string }> {
   return post(`/v1/connect/${kind}/start`, {}, opts.signal);
-}
-
-/** Own-only connection ops use the signed-in person's org, independent of namespace grants.
- *  The server checks canonical ownership and standing, and consent requires a primary session. */
-export function canCallOwnConnections(whoami: WhoAmI | null): boolean {
-  return !!(
-    whoami?.authenticated &&
-    whoami.subject &&
-    whoami.org &&
-    whoami.org !== "*" &&
-    !whoami.is_service_account &&
-    whoami.roles?.some((r) => CLAIM_RANK[r.toLowerCase()] >= RANK.viewer)
-  );
 }

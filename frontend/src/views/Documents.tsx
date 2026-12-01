@@ -42,7 +42,7 @@ import {
 import { setViewParam, useStore, useIdentity } from "../lib/state";
 import { invalidateSharedCollections } from "../lib/collectionPlaces";
 import { isCollectionName, isMemoryNamespace, kindOf } from "../lib/namespace";
-import { canCallOwnConnections } from "../api/connections";
+import { canCallOwnConnections } from "../lib/ownConnections";
 import { canCall } from "../lib/canCall";
 import { AskAboutThis, exact, quoted } from "../components/AskAboutThis";
 import { RowSkeleton } from "../components/Skeleton";

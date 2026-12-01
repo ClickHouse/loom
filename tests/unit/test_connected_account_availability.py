@@ -245,3 +245,44 @@ async def test_normal_source_list_shared_details_do_not_mean_a_personal_connecti
     assert entry["config"] == {"selected": "file"}
     assert entry["created_by"] == "private-creator"
     assert entry["sync"]["status"] == "ok"
+
+
+@pytest.mark.parametrize(
+    ("mode", "details", "owned"),
+    [("connected", True, True), ("connected", False, False), ("shared", True, False)],
+)
+async def test_inspect_marks_only_a_verified_owners_connected_source_as_owned(
+    normal_source_list: tuple[Any, SimpleNamespace],
+    monkeypatch: pytest.MonkeyPatch,
+    mode: str,
+    details: bool,
+    owned: bool,
+) -> None:
+    from server.knowledge.api.models_sources import KnowledgeSourceInspectInput
+
+    sources, source = normal_source_list
+    source.credential_mode, source.source_id = mode, "source-id"
+
+    async def prepare(org: str, namespaces: list[str]) -> Any:
+        assert (org, namespaces) == ("team", ["docs"])
+        return SimpleNamespace(marked=False)
+
+    async def found(org: str, namespace: str, name: str) -> Any:
+        assert (org, namespace, name) == ("team", "docs", "selected")
+        return source
+
+    async def allowed(_source: Any) -> bool:
+        return details
+
+    async def no_titles(*_args: Any, **_kwargs: Any) -> list[Any]:
+        return []
+
+    monkeypatch.setattr(sources.source_access, "prepare", prepare)
+    monkeypatch.setattr(sources, "_source_or_404", found)
+    monkeypatch.setattr(sources, "_details_allowed", allowed)
+    monkeypatch.setattr(sources.source_titles, "collect", no_titles)
+    result = await sources.handle_knowledge_source_inspect(
+        KnowledgeSourceInspectInput(org="team", namespace="docs", name="selected")
+    )
+    assert result.owned_by_caller is owned
+    assert (result.created_by == "private-creator") is details

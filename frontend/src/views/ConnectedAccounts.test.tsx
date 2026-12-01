@@ -6,7 +6,7 @@ import { axeViolations } from "../test/axe";
 import * as api from "../api/connections";
 import { confirmAction } from "../components/ConfirmDialog";
 import { toast, toastError } from "../components/Toast";
-import { canCallOwnConnections } from "../api/connections";
+import { canCallOwnConnections } from "../lib/ownConnections";
 import { goToConnectionConsent } from "../lib/navigation";
 import { navigationHref, pathnameView, useStore } from "../lib/state";
 import { ConnectedAccounts } from "./ConnectedAccounts";

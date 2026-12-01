@@ -126,38 +126,40 @@ Markdown built from its text, and the `X-Loom-Download-Source` header says `blob
 A namespace's admins register the document sources Loom pulls the namespace's documents
 from, and its writers register sources from their own connected accounts. A source lives
 on the namespace its documents live in, so whoever reads the namespace sees where its
-documents come from; only its admins and each connected source's owner change that. Any shared namespace can hold sources: a team's, a shared collection, or a
-repository's trunk code namespace, whose sources' documents also carry the repository's
-`repo:<id>` tag so the repository's documentation legs read them. Four kinds are served:
-`gdrive`, a shared folder of docs, slides, PDFs, `.pptx` decks and `.docx` documents,
-read with a service account the folders are shared to read-only, whose credential is the
-account's JSON key; `linear`, the documents of a project tracker's projects, read with a
-read-only API key of an account that sees the projects; `notion`, a page store's pages
-and databases, read with an integration that has read content access and that the pages
-and databases are shared with, whose credential is the integration's token; and
-`recording`, the transcripts of a meeting store's recordings
-([recordings](#a-recording-source)). The `knowledge_source_sync` worker pulls each
-source's files into the namespace's documents ([syncing](#syncing-a-source)); `list`
-says whether this deployment runs it (`enabled`, `LOOM_KNOWLEDGE_SOURCE_SYNC_ENABLED`,
-off by default). `LOOM_KNOWLEDGE_SOURCE_SELF_SERVICE_ENABLED=false` turns off the two
-operations that take a member's source credential: `add` and `rotate` then answer
-`SELF_SERVICE_OFF` before any probe or write, the other source operations still answer,
-`list` says so (`self_service`), and the dashboard offers neither. Connected accounts are
-governed separately: while a provider's OAuth client is set (`LOOM_CONNECT_GDRIVE_CLIENT_ID`,
-`LOOM_CONNECT_NOTION_CLIENT_ID`, `LOOM_CONNECT_LINEAR_CLIENT_ID`), a member can still connect
-an account, and its callback stores the account's refresh token. Leave a provider's client id
-empty to keep its connections off. The design of connected accounts and access that follows
-the store's permissions is in [document sources](../architecture/document-sources.md).
+documents come from; only its admins and each connected source's owner change that. Any
+shared namespace can hold sources: a team's, a shared collection, or a repository's trunk
+code namespace, whose sources' documents also carry the repository's `repo:<id>` tag so
+the repository's documentation legs read them. Four kinds are served: `gdrive`, a shared
+folder of docs, slides, PDFs, `.pptx` decks and `.docx` documents, read with a service
+account the folders are shared to read-only, whose credential is the account's JSON key;
+`linear`, the documents of a project tracker's projects, read with a read-only API key of
+an account that sees the projects; `notion`, a page store's pages and databases, read with
+an integration that has read content access and that the pages and databases are shared
+with, whose credential is the integration's token; and `recording`, the transcripts of a
+meeting store's recordings ([recordings](#a-recording-source)). The
+`knowledge_source_sync` worker pulls each source's files into the namespace's documents
+([syncing](#syncing-a-source)); `list` says whether this deployment runs it (`enabled`,
+`LOOM_KNOWLEDGE_SOURCE_SYNC_ENABLED`, off by default).
+`LOOM_KNOWLEDGE_SOURCE_SELF_SERVICE_ENABLED=false` turns off the two operations that take
+a member's source credential: `add` and `rotate` then answer `SELF_SERVICE_OFF` before any
+probe or write, the other source operations still answer, `list` says so (`self_service`),
+and the dashboard offers neither. Connected accounts are governed separately: while a
+provider's OAuth client is set (`LOOM_CONNECT_GDRIVE_CLIENT_ID`,
+`LOOM_CONNECT_NOTION_CLIENT_ID`, `LOOM_CONNECT_LINEAR_CLIENT_ID`), a member can still
+connect an account, and its callback stores the account's refresh token. Leave a
+provider's client id empty to keep its connections off. The design of connected accounts
+and access that follows the store's permissions is in [document
+sources](../architecture/document-sources.md).
 
 Open **Settings → Connected accounts** to connect your Google Drive, Notion or Linear
 account. Choose **Connect**, complete the provider's consent screen, and return to the
-dashboard to see its status. An account email appears only when the provider supplies
-one. **Reconnect** and **Disconnect** each ask for confirmation: both stop your document
+dashboard to see its status. An account email appears only when the provider supplies one.
+**Reconnect** and **Disconnect** each ask for confirmation: both stop your document
 sources that use that connection and retire their imported copies, so add the sources
-again after reconnecting. Connections belong to your signed-in account
-in the current organization, independently of the namespace selected in the dashboard.
-The deployment must have that provider's OAuth application configured; consent requires
-a personal primary sign-in session.
+again after reconnecting. Connections belong to your signed-in account in the current
+organization, independently of the namespace selected in the dashboard. The deployment
+must have that provider's OAuth application configured; consent requires a personal
+primary sign-in session.
 
 [`connection.list`](../reference/operations/connection.md#connectionlist) returns a
 `connect_url` that opens this page on the named provider. Browser consent returns to the
@@ -177,27 +179,27 @@ Sources, and the Library's **Sources** button, in the header's actions and count
 view below the header, so a closed list takes no room from the rows. Both show each
 source's kind, last sync and counts, to anyone who reads the namespace (or the
 repository). The Library's button shows once the list answers; on a place that takes no
-new source (a person's own, or an inactive one) its list offers no Add, and it shows
-only while the place still holds a source; a reader who cannot add one sees no button on
-a place that holds none, nor when the list cannot be read, where an admin sees the
-error. The table's role is the one each op needs: a shared-credential source also needs
-the namespace's admin, and a connected one its owner or that admin. A caller with it gets
-the verbs: Add a source, Edit
-items, Check, Sync now, Rotate credential and Retire. A writer gets them for the sources
-they added from their own connected account, without Rotate credential; a namespace
-admin can also check, sync and retire those. Add a source first chooses the account:
-your connected account, where you can use one, or a shared credential for an admin. With
-your account, paste content links: Check first shows what each one resolves to, then
-checks access. With a shared credential it takes a kind, then that kind's `config` fields as
-listed below (a `gdrive` folder or a `notion` page or database may also be given as a
-pasted link, a `zoom` meeting id with the spaces it is shown with) and its credential.
-Edit items adds pasted links to a source or removes its items. The form checks the
-server's rules for those ids before Check is offered; Check sends `knowledge.source.add`
-with `dry_run`, and Add stays off until the form it would send is the one that passed. A
-refused check or add shows the server's error as it came back. The credential is typed
-into a password field, sent with the request and never shown again; changing the kind or
-the `recording` provider clears it, so it only goes to the store it was typed for, and
-changing the provider also clears the ids typed for the other one.
+new source (a person's own, or an inactive one) its list offers no Add, and it shows only
+while the place still holds a source; a reader who cannot add one sees no button on a
+place that holds none, nor when the list cannot be read, where an admin sees the error.
+The table's role is the one each op needs: a shared-credential source also needs the
+namespace's admin, and a connected one its owner, or that admin for check, sync and
+retire. A caller with it gets the verbs: Add a source, Edit items, Check, Sync now, Rotate
+credential and Retire. A writer gets them for the sources they added from their own
+connected account, without Rotate credential; a namespace admin can also check, sync and
+retire those. Add a source first chooses the account: your connected account, where you
+can use one, or a shared credential for an admin. With your account, paste content links:
+Check first shows what each one resolves to, then checks access. With a shared credential
+it takes a kind, then that kind's `config` fields as listed below (a `gdrive` folder or a
+`notion` page or database may also be given as a pasted link, a `zoom` meeting id with the
+spaces it is shown with) and its credential. Edit items adds pasted links to a source or
+removes its items. The form checks the server's rules for those ids before Check is
+offered; Check sends `knowledge.source.add` with `dry_run`, and Add stays off until the
+form it would send is the one that passed. A refused check or add shows the server's error
+as it came back. The credential is typed into a password field, sent with the request and
+never shown again; changing the kind or the `recording` provider clears it, so it only
+goes to the store it was typed for, and changing the provider also clears the ids typed
+for the other one.
 
 | Operation                                                                                         | Role   | Does                                                                                                                              |
 | ------------------------------------------------------------------------------------------------- | ------ | --------------------------------------------------------------------------------------------------------------------------------- |
