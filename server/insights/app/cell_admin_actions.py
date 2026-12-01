@@ -26,6 +26,7 @@ from server.insights.api.models_cell_admin import (
     CellSettingsListInput,
     CellSettingsSetInput,
     CellSigningKeysRetireInput,
+    CellSigningKeysRotateInput,
     CellSubjectRevokeInput,
 )
 from server.insights.app import admin_routes, settings_changes
@@ -40,7 +41,7 @@ from server.insights.app.admin_models import (
     SettingSetOutput,
 )
 from server.memory.app.blacklist_guard import compile_regex
-from server.settings import Settings
+from server.settings import Settings, settings
 from server.settings._env import is_secret_field
 from server.settings._live import is_live, to_json
 
@@ -76,6 +77,12 @@ async def check_arguments(input: CellActionInput) -> None:
         elif isinstance(input, CellSubjectRevokeInput):
             if reason := principals.revocation_refusal(input.subject):
                 raise ValidationError(reason)
+        elif isinstance(input, CellSigningKeysRotateInput):
+            # The checks `loom signing-key rotate` makes before it calls the same owner.
+            if settings.jwt_secret_is_dev_default():
+                raise ValidationError("LOOM_JWT_SECRET here is the dev default")
+            if problem := await keyring.too_soon(input.activate_in, ch=get_client()):
+                raise ValidationError(problem)
         elif isinstance(input, CellSigningKeysRetireInput) and input.kid != keyring.ROOT_KID:
             if input.kid not in {row["kid"] for row in await keyring.listing(ch=get_client())}:
                 raise ValidationError(f"no signing key {input.kid!r}")

@@ -211,6 +211,27 @@ async def test_retiring_a_key_the_cell_does_not_hold_is_a_known_no_action(
     retire.assert_not_awaited()
 
 
+async def test_a_rotate_too_soon_is_a_known_no_action(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.insights.app import cell_admin_actions
+
+    _authenticated(monkeypatch)
+    emit = _verified(monkeypatch)
+    monkeypatch.setattr(cell_admin_actions, "get_client", lambda: object())
+    monkeypatch.setattr(
+        type(cell_admin_actions.settings), "jwt_secret_is_dev_default", lambda self: False
+    )
+    too_soon = AsyncMock(return_value="--activate-in must be at least 60 s")
+    monkeypatch.setattr(cell_admin_actions.keyring, "too_soon", too_soon)
+    rotate = AsyncMock(side_effect=AssertionError("business reached"))
+    monkeypatch.setattr(routes.security_actions.keyring, "rotate", rotate)
+    body, state = _sent("signing_keys_rotate", {"algorithm": "HS256", "activate_in": 10.0})
+    response = await _post(_app(), "signing_keys_rotate", body)
+    assert response.status_code == 422
+    assert cell_each_http._no_action(response.json(), _TARGET, state) == "INVALID_ARGUMENTS"
+    emit.assert_not_awaited()
+    rotate.assert_not_awaited()
+
+
 async def test_a_key_retired_elsewhere_after_the_check_is_unsettled(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

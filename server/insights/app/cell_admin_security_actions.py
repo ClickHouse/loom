@@ -22,7 +22,6 @@ from server.insights.app.cell_admin_actions import shown
 from server.memory.api.models_blacklist import BlacklistAddInput, BlacklistListInput
 from server.memory.app import blacklist
 from server.observability import audit
-from server.settings import settings
 
 # The characters of a listed pattern's reason and author.
 REASON_CHARS = 512
@@ -57,13 +56,8 @@ async def signing_keys_list(input: CellSigningKeysListInput) -> dict[str, Any]:
 
 
 async def signing_keys_rotate(input: CellSigningKeysRotateInput) -> dict[str, Any]:
-    # The checks `loom signing-key rotate` makes before it calls the same owner.
-    if settings.jwt_secret_is_dev_default():
-        raise ValueError("LOOM_JWT_SECRET here is the dev default")
-    ch = get_client()
-    if problem := await keyring.too_soon(input.activate_in, ch=ch):
-        raise ValueError(problem)
-    key = await keyring.rotate(input.algorithm, activate_in_s=input.activate_in, ch=ch)
+    # `check_arguments` made the CLI's pre-checks before the started audit.
+    key = await keyring.rotate(input.algorithm, activate_in_s=input.activate_in, ch=get_client())
     return {"kid": key.kid, "algorithm": key.algorithm, "activate_at": key.activate_at.isoformat()}
 
 

@@ -97,7 +97,7 @@ class CellActionError(ValueError):
 def _sent_context(raw: bytes) -> CellActionContext | None:
     try:
         return CellActionContext.model_validate(decode_json(raw.decode())["context"])
-    except (ValueError, TypeError, KeyError, RecursionError):
+    except (ValueError, TypeError, KeyError):
         return None
 
 
