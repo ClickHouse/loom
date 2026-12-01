@@ -291,7 +291,7 @@ def _payload_for_insert(src: KnowledgeSource) -> tuple[str, str]:
     if is_worker_source(src):
         history = src.worker_history
         if src.active or history is None:
-            raise ValueError("Only inactive worker source history may be written")
+            raise ValueError("only inactive worker source history may be written")
         return history.config_json, history.items_json
     return json.dumps(stored_config(src), sort_keys=True), json.dumps(src.items, sort_keys=True)
 

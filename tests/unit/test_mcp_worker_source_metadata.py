@@ -49,7 +49,7 @@ async def test_worker_metadata_roundtrip_keeps_raw_payload_and_stays_inactive():
     assert written["source_id"] == str(SOURCE)
     assert not written["active"] and not written["kind"]
 
-    with pytest.raises(ValueError, match="Only inactive worker source history"):
+    with pytest.raises(ValueError, match="only inactive worker source history"):
         await sources.insert_source(replace(source, active=True), ch=ch)
     assert [call.kind for call in ch.calls] == ["query_one", "insert"]
 

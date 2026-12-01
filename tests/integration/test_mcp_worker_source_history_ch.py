@@ -136,6 +136,11 @@ async def test_worker_source_payload_survives_native_owner_erasure(registry: Reg
         assert not raw["credential_enc"] and not raw["secret_enc"] and not raw["active"]
 
     native = (registry.org, NAMESPACE, OWNER, "notion")
+    # The real driver answers the UUID column with uuid.UUID; restore needs strings.
+    [history] = await sources.connected_history(
+        owner=(registry.org, OWNER, "notion"), ch=registry.ch
+    )
+    assert isinstance(history.source_id, str)
     async with registry.locked("notion"):
         with pytest.raises(OverloadedError, match="cleanup is incomplete"):
             await require_sources_erased(*native, ch=registry.ch)

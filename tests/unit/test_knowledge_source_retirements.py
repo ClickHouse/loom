@@ -114,11 +114,20 @@ def test_worker_registration_is_never_cleaned_as_a_native_source(
         assert before[worker_key].credential_enc
         assert worker.worker_history == before[worker_key].worker_history
         return
+
+    async def not_admin(*args: Any) -> bool:
+        return False
+
+    # The worker refusal comes before authorization, so a non-admin learns nothing more.
+    monkeypatch.setattr(sources.authz, "row_in_scope", not_admin)
     remove = sources.handle_knowledge_source_remove(
         KnowledgeSourceRemoveInput(org=ORG, namespace=NS, name=worker_key[2], confirm=worker_key[2])
     )
-    with pytest.raises(ValidationError, match="worker source, which this build does not manage"):
+    with pytest.raises(
+        ValidationError, match="worker source, which this build does not manage"
+    ) as refused:
         asyncio.run(remove)
+    assert refused.value.to_detail()["code"] == "SOURCE_NOT_SERVED"
     assert fake.rows == before
 
 
