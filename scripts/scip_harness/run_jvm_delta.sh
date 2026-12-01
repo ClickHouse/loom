@@ -134,6 +134,15 @@ command -v "$SCIP_JAVA" >/dev/null || {
   exit 2
 }
 
+# A partial module selection cannot advance the repository-wide watermark:
+# modules outside MODULES keep their changed sources unindexed at head. It is
+# safe only for offline output, where the caller owns what it does with the
+# delta.
+if [[ -z "${DELTA_OUT:-}" && -n "${MODULES:-}" ]]; then
+  echo "jvm harness: MODULES selects part of the tree — use DELTA_OUT for offline output, or omit it for an upload" >&2
+  exit 2
+fi
+
 # a window's base must be a commit here, or the window reads empty
 if [[ -n "$BASE" && "$BASE" != "--full" ]]; then
   require_base "$BASE" "$CHECKOUT"
@@ -154,11 +163,23 @@ if [[ -n "$BASE" ]]; then
       --source-root "$CHECKOUT" --producer scip-jvm
     exit 0
   fi
+  # A pom can change what the compiler emits from UNCHANGED sources —
+  # declaring the semanticdb plugin is the common case. Expand the window to
+  # every JVM source under a changed pom so those modules' rows are
+  # re-emitted; otherwise an empty delta would advance the watermark past
+  # sources whose rows never land.
+  if grep -qE '(^|/)pom\.xml$' "$WORK/changed.txt"; then
+    while IFS= read -r pom; do
+      dir=$(dirname -- "$pom")
+      [[ "$dir" == "." ]] && continue
+      git_paths -C "$CHECKOUT" ls-files -- "$dir/*.java" "$dir/*.scala"
+    done < <(grep -E '(^|/)pom\.xml$' "$WORK/changed.txt") >>"$WORK/changed.txt"
+    sort -u "$WORK/changed.txt" -o "$WORK/changed.txt"
+  fi
   CHANGED_ARGS=(--changed-files "$WORK/changed.txt" --deleted-files "$WORK/deleted.txt")
-  # no changed file can yield a document (a pom edit, a docs file): a full
-  # rebuild's output would be discarded by the filter. Deletions still
-  # tombstone; a source-less window advances. A pom's Scala wiring change
-  # indexes at the next source change or a manual full run.
+  # no changed file can yield a document (a docs file): a full rebuild's
+  # output would be discarded by the filter. Deletions still tombstone; a
+  # source-less window advances.
   if ! grep -qE '\.(java|scala)$' "$WORK/changed.txt"; then
     if [[ -s "$WORK/deleted.txt" ]]; then
       echo ">> deletions only in $BASE..$HEAD_SHA — tombstones, no rebuild"

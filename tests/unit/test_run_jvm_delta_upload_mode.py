@@ -42,8 +42,12 @@ while [[ $# -gt 0 ]]; do [[ "$1" == "--output" ]] && : >"$2"; shift; done
 _FAKE_MVN = """#!/usr/bin/env bash
 echo "mvn $*" >>"$CALLS"
 [[ -n "${LOOM_API_KEY:-}" ]] && echo "TOKEN LEAK mvn" >>"$CALLS"
-mkdir -p target/classes/META-INF/semanticdb
-: >target/classes/META-INF/semanticdb/example.semanticdb
+# a real root install emits payloads under each module's target/
+while IFS= read -r pom; do
+  mod=$(dirname "$pom")
+  mkdir -p "$mod/target/classes/META-INF/semanticdb"
+  : >"$mod/target/classes/META-INF/semanticdb/example.semanticdb"
+done < <(find . -name pom.xml -not -path "*/target/*")
 """
 
 
@@ -596,9 +600,11 @@ def test_stale_payloads_after_a_failed_root_build_fail_the_pass(tmp_path: Path) 
     bin_dir.mkdir()
     # a root build that leaves a payload behind AND fails
     # the root build leaves the payload behind AND fails — the stale shape
+    # fail AFTER the payload has been written (stale payloads from an
+    # earlier compile are exactly the shape this regression must catch)
     stale_mvn = _FAKE_MVN.replace(
-        ": >target/classes/META-INF/semanticdb/example.semanticdb",
-        ": >target/classes/META-INF/semanticdb/example.semanticdb\nexit 1",
+        'done < <(find . -name pom.xml -not -path "*/target/*")',
+        'done < <(find . -name pom.xml -not -path "*/target/*")\nexit 1',
     )
     for fname, body in (
         ("python", _FAKE_PYTHON),
@@ -711,3 +717,92 @@ def test_a_stray_jvm_source_outside_every_module_fails_the_pass(tmp_path: Path) 
     assert "stray.scala" in done.stderr
     calls = (tmp_path / "calls").read_text()
     assert "scip_to_delta.py" not in calls
+
+
+def test_upload_mode_refuses_a_partial_module_selection(repos) -> None:
+    """MODULES names a subset of the tree's modules. An upload under that
+    selection emits documents at the repository head but leaves other
+    modules' changed sources unindexed — and the applied batch advances the
+    watermark past them. A partial selection is only safe for an offline
+    output, where no watermark moves."""
+    r = repos
+    done = _script(
+        r,
+        str(r["checkout"]),
+        "http://loom",
+        "org",
+        "code-x",
+        FAKE_IDENT=f"org code-x {r['c1']} {r['c2']} {r['bare']} manual",
+        MODULES="a-module",
+    )
+    assert done.returncode != 0
+    assert "MODULES" in done.stderr and "offline" in done.stderr
+    calls = Path(str(r["calls"]))
+    assert not calls.exists() or calls.read_text() == ""
+
+
+def test_offline_mode_allows_a_partial_module_selection(repos) -> None:
+    r = repos
+    delta = Path(str(r["calls"])).parent / "delta.json"
+    done = _script(
+        r,
+        str(r["checkout"]),
+        "--full",
+        str(r["c2"]),
+        DELTA_OUT=str(delta),
+        MODULES=".",
+    )
+    done.check_returncode()
+    calls = Path(str(r["calls"])).read_text()
+    assert "--dry-run" in calls
+
+
+def test_a_pom_only_change_reindexes_the_modules_it_touches(tmp_path: Path) -> None:
+    """Enabling the semanticdb plugin in a pom makes the module's unchanged
+    Scala sources indexable. A pom-only window must therefore emit the whole
+    module's documents, not an empty delta that advances the watermark past
+    sources whose rows never land."""
+    import subprocess
+
+    work = tmp_path / "work"
+    work.mkdir()
+    _git(work, "init", "-q", "-b", "main")
+    (work / "mod").mkdir()
+    (work / "mod" / "pom.xml").write_text(_POM.replace("__ARTIFACT__", "mod"))
+    (work / "mod" / "a.scala").write_text("object A {}\n")
+    (work / "mod" / "b.scala").write_text("object B {}\n")
+    _git(work, "add", "-A")
+    _git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+    base = _git(work, "rev-parse", "HEAD")
+    (work / "mod" / "pom.xml").write_text(
+        _POM.replace("__ARTIFACT__", "mod").replace("0.1.0", "0.2.0")
+    )
+    _git(work, "add", "mod/pom.xml")
+    _git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "pom")
+    head = _git(work, "rev-parse", "HEAD")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for fname, body in (("python", _FAKE_PYTHON), ("scip-java", _FAKE_SCIP_JAVA), ("mvn", _FAKE_MVN)):
+        (bin_dir / fname).write_text(body)
+        (bin_dir / fname).chmod(0o755)
+    delta = tmp_path / "delta.json"
+    done = subprocess.run(
+        ["bash", str(_SCRIPT), str(work), base, head],
+        env={
+            **os.environ,
+            "CALLS": str(tmp_path / "calls"),
+            "PYTHON": str(bin_dir / "python"),
+            "SCIP_JAVA": str(bin_dir / "scip-java"),
+            "MAVEN": str(bin_dir / "mvn"),
+            "DELTA_OUT": str(delta),
+        },
+        capture_output=True,
+        text=True,
+    )
+    done.check_returncode()
+    calls = (tmp_path / "calls").read_text()
+    changed = calls.split("changed ", 1)[1].splitlines() if "changed " in calls else []
+    assert "mod/src/main/java" not in str(changed)  # paths are tracked as written
+    assert any(c.endswith("a.scala") for c in changed), changed
+    assert any(c.endswith("b.scala") for c in changed), changed
+    assert "semanticdb_to_scip.py" in calls  # the module was actually rebuilt
