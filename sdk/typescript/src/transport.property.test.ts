@@ -4,10 +4,17 @@ import { describe, expect, it } from "vitest";
 import { AuthError } from "./errors.js";
 import { type FetchLike, Transport } from "./transport.js";
 
+function fuzzSeed(raw: string | undefined): number {
+  if (!raw) return 0x6c6f6f6d;
+  const seed = Number(raw);
+  if (!Number.isInteger(seed)) throw new Error(`LOOM_FUZZ_SEED must be an integer, got ${JSON.stringify(raw)}`);
+  return seed;
+}
+
 const parameters = {
   numRuns: 100,
-  seed: Number(process.env.LOOM_FUZZ_SEED ?? 0x6c6f6f6d),
-  path: process.env.LOOM_FUZZ_PATH,
+  seed: fuzzSeed(process.env.LOOM_FUZZ_SEED),
+  path: process.env.LOOM_FUZZ_PATH || undefined,
 };
 
 const token = fc
@@ -68,7 +75,7 @@ describe("Transport properties", () => {
           const other = new URL(origin);
           if (changed === "protocol") other.protocol = other.protocol === "http:" ? "https:" : "http:";
           else if (changed === "hostname") other.hostname = "other.loom.test";
-          else other.port = other.port === "444" ? "445" : "444";
+          else other.port = "444";
           expect(other.origin).not.toBe(origin);
 
           for (const allowed of [true, false]) {
