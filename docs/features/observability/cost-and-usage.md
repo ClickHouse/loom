@@ -99,8 +99,8 @@ The dashboard's **Spending** view reads `cost.summary` and `cost.budget_status`.
 ## Daily spend caps
 
 Each namespace has a rolling 24-hour spend cap: its own `daily_cost_cap_usd` (set with
-`namespace.register`) when above 0, else `LOOM_DEFAULT_DAILY_COST_CAP_USD` (`1.0`). 0 on
-both means uncapped.
+`namespace.register`, or `collection.budget_set` for a collection) when above 0, else
+`LOOM_DEFAULT_DAILY_COST_CAP_USD` (`1.0`). 0 on both means uncapped.
 
 `daily_user_cost_cap_usd` sets the same separate allowance for each named logical
 `user_id` in the namespace. 0 inherits `LOOM_DEFAULT_DAILY_USER_COST_CAP_USD` (default 0);
@@ -148,9 +148,10 @@ you can read. Supply both `namespace` and `user_id` for one user's allowance and
 A token pinned to one user cannot select another user's status. Caps and routing count
 all actual spend even when the response withholds its amount.
 
-Set `budget_alert_inbox` with `namespace.register` or the namespace settings dialog to
-an existing task inbox owned by that namespace. Empty disables warnings. A point budget
-check or `cost.budget_status` poll sends `budget.warning` when the observed spend reaches
+Set `budget_alert_inbox` with `namespace.register` or the namespace settings dialog (for
+a collection, `collection.budget_set` or the Library's **Budget…**) to an existing task
+inbox owned by that namespace. Empty disables warnings. A point budget check or
+`cost.budget_status` poll sends `budget.warning` when the observed spend reaches
 `LOOM_COST_BUDGET_ALERT_SHARE` (default 0.8) of a cap. Namespace checks warn for the
 namespace; user checks can also warn for that named user. There is no scan of every
 user's spend. Delivery is bounded and asynchronous: a failed delivery does not change
