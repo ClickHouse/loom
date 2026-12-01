@@ -584,8 +584,6 @@ def test_a_guarded_batch_that_landed_nothing_after_an_alter_is_refused(
 async def test_an_echoed_guard_does_not_replace_another_native_error(
     monkeypatch: pytest.MonkeyPatch, code: int, guard: str
 ) -> None:
-    from clickhouse_connect.driver.exceptions import DatabaseError
-
     client, _ = _fenced_client(monkeypatch, lambda: None)
     native = DatabaseError(
         f"Code: {code}. DB::Exception: another failure. SQL: throwIf(1, '{guard}')",

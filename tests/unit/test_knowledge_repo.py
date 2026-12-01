@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 import pytest
+from clickhouse_connect.driver.exceptions import DatabaseError
 
 from server.core import rmt_carry
 from server.core.ch import _FENCE_MAX_S, DEADLINE_MESSAGE
@@ -267,8 +268,6 @@ async def test_a_retirement_sent_under_a_lease_starts_by_its_end(
 
     class _Late(StubCH):
         async def execute(self, sql: str, params: Any = None, **kw: Any) -> None:
-            from clickhouse_connect.driver.exceptions import DatabaseError
-
             raise DatabaseError(f"Code: 395. DB::Exception: {DEADLINE_MESSAGE}", code=395)
 
     with (

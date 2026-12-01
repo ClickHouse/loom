@@ -10,6 +10,7 @@ from datetime import datetime
 from typing import Any
 
 import pytest
+from clickhouse_connect.driver.exceptions import DatabaseError
 
 from server.core import ch_errors, pg
 from server.core.ch import DEADLINE_MESSAGE, late_send
@@ -48,8 +49,6 @@ def store(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
         if rows[0]["source_uri"] == "retire-refused":
             raise documents_repo.OlderNotRetired(RuntimeError("refused"))
         if rows[0]["source_uri"] == "outlasts":  # a send the lease's end cut off
-            from clickhouse_connect.driver.exceptions import DatabaseError
-
             late = late_send(
                 DatabaseError(f"Code: 395. DB::Exception: {DEADLINE_MESSAGE}", code=395),
                 "a write",
