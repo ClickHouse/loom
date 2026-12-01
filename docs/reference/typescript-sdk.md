@@ -18,7 +18,7 @@ The SDK's version is the server release's
 ([supported versions](../operations/supported-versions.md)). A release not yet on npm
 installs from its assets
 ([installing from a GitHub Release](../development/release-process.md#installing-from-a-github-release)).
-The source build requires Node 22.18 or later on the 22.x line, Node 24.11 or later
+The source build requires Node 22.22 or later on the 22.x line, Node 24.11 or later
 on the 24.x line, or Node 26 or later. For a clone at `<clone>`, build it with
 `npm --prefix <clone>/sdk/typescript ci && npm --prefix <clone>/sdk/typescript run build`,
 then run `npm install <clone>/sdk/typescript` in your project.

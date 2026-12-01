@@ -12,6 +12,7 @@ The SDK's version is the server release's; which servers it works with is in
 [supported versions](https://github.com/ClickHouse/loom/blob/main/docs/operations/supported-versions.md).
 A release not yet on npm installs from its assets
 ([installing from a GitHub Release](https://github.com/ClickHouse/loom/blob/main/docs/development/release-process.md#installing-from-a-github-release)).
+Check the [Node version required to build from source](https://loom.clickhouse.com/docs/reference/typescript-sdk#install).
 For a clone at `<clone>`, build it with
 `npm --prefix <clone>/sdk/typescript ci && npm --prefix <clone>/sdk/typescript run build`,
 then run `npm install <clone>/sdk/typescript` in your project.
