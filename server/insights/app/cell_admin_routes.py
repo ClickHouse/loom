@@ -156,7 +156,8 @@ def _encode(value: Any, maximum: int) -> bytes:
 def _audit_subject(subject: dict[str, Any]) -> None:
     # audit_row uses this ASCII JSON representation, including its spaces.
     if len(json.dumps(subject, sort_keys=True, default=str).encode()) > 2048:
-        raise CellActionError("Cell administration audit exceeds its allowance")
+        # The same arguments give the same subject: a retry can never fit.
+        raise HTTPException(422, detail={"code": "invalid_arguments"})
 
 
 def _intent(body: CellActionInput, action: str) -> None:
