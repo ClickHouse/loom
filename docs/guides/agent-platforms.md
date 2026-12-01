@@ -100,9 +100,9 @@ Check a representative task from connection through use of evidence:
    calls. A raw model request does not run coding-client lifecycle hooks.
 4. Give the model a short policy saying when to use each tool and when existing evidence
    is sufficient. Reuse the [coding-agent policy and diagnostics](../features/integrations/claude-code.md#claude-does-not-call-loom-tools).
-5. Record application calls, hook retrieval and model-selected calls separately. Confirm
-   that the returned evidence reached the model. Count errors, unused results and
-   zero-call tasks as outcomes, then [evaluate answer quality](../getting-started/evaluate.md).
+5. Record each call's path and outcome as in step 3 of the
+   [evaluation](#evaluate-loom-on-your-own-tasks), then
+   [evaluate answer quality](../getting-started/evaluate.md).
 
 If a stage must retrieve or validate something, enforce that dependency in application
 code. Instructions guide discretionary tool use; they do not enforce a required gate.
@@ -154,8 +154,8 @@ the [release history](https://github.com/ClickHouse/loom/releases) and
 
 Give each service identity only the namespaces and roles it needs
 ([tokens and grants](tokens-and-grants.md)). Repository indexing credentials and Loom
-read authorization are separate controls. A chat connector login does not grant a
-native service token access to a repository. Test allowed reads, denied reads, revocation
+read authorization are separate controls: the Git credential that clones a repository
+grants no Loom token read access to its index. Test allowed reads, denied reads, revocation
 and [repository-job isolation](../operations/code-index-operations.md#repository-job-sandbox)
 before delivery. Set retention and
 [erasure](../features/memory/retention-and-erasure.md) requirements for shared content.

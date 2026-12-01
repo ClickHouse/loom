@@ -352,7 +352,8 @@ class CodeSearchOutput(_LessonsOut):
 class CodeAskInput(_CodeIdentity):
     # The question to answer about the indexed code (grounded on a code.search of it).
     question: str = Field(min_length=1, max_length=2000)
-    # False disables fresh synthesis; use no_cache=True to exclude cached answers.
+    # True (default) = a grounded server-side answer with citations, cached until a cited
+    # file changes; False = no fresh synthesis (add no_cache=True to exclude cached answers).
     synthesize: bool = True
     # Reranker for the retrieval: "" = the deployment default
     # (LOOM_CODE_SEARCH_RERANK_DEFAULT), "none" = off for this request, "builtin:openai" /
