@@ -1,6 +1,8 @@
 # Document source worker boundary
 
-This design specifies the requirements for the external worker integration.
+Loom reads one selected document live through an operator-provisioned source worker
+that holds the upstream credential; this page states that boundary and what stored
+copies and refresh still require.
 
 Loom serves stored document search and explicit live document reads through its
 existing MCP endpoint. Stored search reads indexed copies. A live read asks an

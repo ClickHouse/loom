@@ -45,7 +45,8 @@ class KnowledgeSourceLiveOutput(BaseModel):
     ] = Field(
         description=(
             "One of ok, denied, reconnect, overloaded, timeout, unavailable or unsupported;"
-            " only ok carries a document. Retry only overloaded and timeout.\ndenied: no current access to this selected resource. reconnect: the"
+            " only ok carries a document, and only overloaded and timeout are worth retrying.\n"
+            "denied: no current access to this selected resource. reconnect: the"
             " caller's upstream connection must be re-authorized. overloaded: live read"
             " capacity is full. timeout: the read or publication deadline passed."
             " unavailable: the worker or source cannot be reached. unsupported: the"
