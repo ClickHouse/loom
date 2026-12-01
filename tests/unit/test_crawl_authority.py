@@ -366,3 +366,31 @@ async def test_the_publication_guard_holds_the_source_lease_and_rechecks_standin
     with pytest.raises(CredentialRefused, match="person unavailable"):
         async with authority.using((person,)):
             pytest.fail("a deactivated presenter opens no checkout")
+
+
+async def test_only_the_completed_listing_re_reads_the_registrant_grants(
+    crawl_world: _World,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from contextlib import asynccontextmanager
+
+    from server.core import grant_cache, leases
+
+    @asynccontextmanager
+    async def holding(key: str, **kwargs: Any):
+        async with crawl_world.lease(key, **kwargs):
+            yield True
+
+    monkeypatch.setattr(leases, "holding", holding)
+    authority, _person = await _ready(crawl_world)
+    invalidated: list[object] = []
+    real = grant_cache.invalidate
+    monkeypatch.setattr(
+        grant_cache, "invalidate", lambda *a, **k: (invalidated.append(a), real(*a, **k))[1]
+    )
+    async with authority.publication_guard():
+        pass
+    assert not invalidated, "a document's write keeps the org's grant caches"
+    async with authority.publication_guard(fresh=True):
+        pass
+    assert invalidated

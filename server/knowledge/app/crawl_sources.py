@@ -6,15 +6,14 @@ import asyncio
 import dataclasses
 import hashlib
 import hmac
-import json
 import time
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from typing import Any, cast
+from typing import Any
 
 from server.auth import login, machines, source_registration
-from server.auth.context import current_auth
+from server.auth.context import current_auth, current_caller
 from server.clients import gdrive
 from server.clients._vendor import VendorError
 from server.core import request_work
@@ -173,7 +172,7 @@ async def _commit(source: KnowledgeSource, draft: _Draft) -> None:
 
 
 def _options(value: Any) -> dict[str, Any]:
-    return cast(dict[str, Any], json.loads(Options.parse(value).stored()))
+    return Options.parse(value).stored()
 
 
 def _renew(source: KnowledgeSource, credential: str) -> KnowledgeSource:
@@ -210,6 +209,7 @@ async def add(
             access=domain.MIRRORED_ACCESS,
             credential_mode="crawl",
             crawl_options=_options(input.crawl_options.model_dump()),
+            created_by=current_caller()[0],
         )
         source = _renew(source, input.credential)
         source, draft = await _approve(source, input.credential, expected=None)

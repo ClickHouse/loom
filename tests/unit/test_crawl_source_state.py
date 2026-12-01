@@ -186,3 +186,40 @@ def test_a_crawl_row_an_older_build_wrote_maps_with_no_options() -> None:
         "pending_delete": 1,
     }
     assert sources._source(row).crawl_options == {}
+
+
+async def test_a_bounded_listing_left_with_pages_is_not_whole(monkeypatch: Any) -> None:
+    from server.clients import gdrive
+
+    pages = [
+        {"files": [{"id": "a"}, {"id": "a"}, {"id": "b"}], "nextPageToken": "next"},
+        {"files": [{"id": "c"}]},
+    ]
+
+    async def get(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+        return pages.pop(0)
+
+    monkeypatch.setattr(gdrive, "bearer_get", get)
+    # Three raw rows pass a bound of two though only two files are unique; a page is left.
+    files, whole = await gdrive.list_query("token", "query", limit=2, pace_s=0)
+    assert len(files) == 3 and whole is False
+
+
+async def test_a_retired_crawl_row_without_options_can_be_written_again() -> None:
+    written: list[dict[str, Any]] = []
+
+    class Store:
+        async def insert(self, _table: str, rows: list[dict[str, Any]]) -> None:
+            written.extend(rows)
+
+    retired = KnowledgeSource(
+        "team",
+        "shared-space",
+        "workspace",
+        "gdrive",
+        "source",
+        credential_mode="crawl",
+        active=False,
+    )
+    await sources.insert_source(retired, ch=Store())
+    assert written[0]["options_json"] == "{}"

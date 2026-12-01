@@ -1094,13 +1094,7 @@ async def handle_knowledge_source_remove(
         pending_delete = input.delete_documents
         if src.access == domain.MIRRORED_ACCESS:
             pending_delete = await _queue_retirement(src)
-        retired = dataclasses.replace(
-            src,
-            active=False,
-            credential_enc="",
-            secret_enc="",
-            pending_delete=pending_delete,
-        )
+        retired = _retired(src, pending_delete)
         from server.knowledge.app.source_push import retire
 
         await retire(src)
@@ -1204,16 +1198,21 @@ async def deactivate_namespace_sources(org: str, namespace: str) -> list[str]:
     for src in found:
         pending = await _queue_retirement(src) if src.access == domain.MIRRORED_ACCESS else False
         await retire(src)
-        await store.insert_source(
-            dataclasses.replace(
-                src,
-                active=False,
-                credential_enc="",
-                secret_enc="",
-                pending_delete=pending or src.pending_delete,
-            )
-        )
+        await store.insert_source(_retired(src, pending or src.pending_delete))
     return sorted(src.name for src in found)
+
+
+def _retired(src: KnowledgeSource, pending_delete: bool) -> KnowledgeSource:
+    """The inactive row a retired source leaves. It holds no credential, and a crawl's
+    selected addresses, approval and registrant go with it: retirement needs none."""
+    retired = dataclasses.replace(
+        src, active=False, credential_enc="", secret_enc="", pending_delete=pending_delete
+    )
+    if src.credential_mode == "crawl":
+        retired = dataclasses.replace(
+            retired, crawl_options={}, approval_enc="", registrant_subject=""
+        )
+    return retired
 
 
 async def _queue_retirement(src: KnowledgeSource) -> bool:

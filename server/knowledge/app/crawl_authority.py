@@ -59,10 +59,10 @@ class Checkout:
         await self.authority._standing(*self.people)
 
     @asynccontextmanager
-    async def publication_guard(self) -> AsyncIterator[None]:
+    async def publication_guard(self, *, fresh: bool = False) -> AsyncIterator[None]:
         # Provider observations happen before local leases; no network runs under them.
         await self.validate()
-        async with self.authority.publication_guard():
+        async with self.authority.publication_guard(fresh=fresh):
             yield
 
 
@@ -219,8 +219,8 @@ class Authority:
             _CURRENT.reset(marker)
 
     async def validate(self, *, fresh: bool = False) -> None:
-        """`fresh` re-reads the registrant's grants, as the turn's start and the publication
-        lease need; every other check uses the cached grant reads."""
+        """`fresh` re-reads the registrant's grants, as the turn's start and the completed
+        listing need; every other check uses the cached grant reads."""
         if _now() >= self.deadline:
             raise TimeoutError("crawl deadline elapsed")
         async with asyncio.timeout_at(self.deadline):
@@ -362,10 +362,13 @@ class Authority:
             return result
 
     @asynccontextmanager
-    async def publication_guard(self) -> AsyncIterator[None]:
-        """No content, ACL, membership or freshness write outlives this exact authority."""
+    async def publication_guard(self, *, fresh: bool = False) -> AsyncIterator[None]:
+        """No content, ACL, membership or freshness write outlives this exact authority.
+
+        A document's write checks the cached grant reads. Only the completed listing, which
+        makes those writes readable, re-reads the registrant's grants: `fresh` there."""
         await self.validate()
         async with source_ops.sources_lease(self.source.org, self.source.namespace):
-            await self.validate(fresh=True)
+            await self.validate(fresh=fresh)
             yield
-            await self.validate(fresh=True)
+            await self.validate(fresh=fresh)

@@ -227,11 +227,12 @@ A source has a `credential_mode`:
 | `crawl`     | A service account with domain-wide delegation that reads, as each listed person, what that person can read | an `admin` of the namespace who also holds `org_admin` or `platform_admin` | the namespace's mirror                               |
 
 The gate of `add`, `update`, `check`, `sync_now` and `remove` drops from `admin` to
-`writer`. The handler then requires `admin` for a `shared` or `crawl` source. On a
+`writer`. The handler then requires `admin` for a `shared` source, and for a `crawl` source `admin`
+of the namespace with `org_admin` or `platform_admin` on every one of those ops. On a
 `connected` source only its owner adds items or changes `include`, since the items read
 with the owner's account; its owner or an admin of the namespace may `check`, `sync_now`
 and `remove` it, and only its owner, who sees them, removes its items. `rotate` stays
-`admin` (for a crawl, also an org-wide role) and is refused for a `connected` source,
+`admin` (for a crawl, also the org-wide role) and is refused for a `connected` source,
 whose credential is its owner's connection. Owners are compared as canonical subjects
 (`server/auth/aliases.py` `canonical_subject`), so a person's other spellings are the
 same owner.

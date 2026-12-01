@@ -1,0 +1,120 @@
+"""Remove and sync_now on a crawl source ask its operator check, and a removed crawl row
+keeps no selection, approval or registrant."""
+
+from __future__ import annotations
+
+import contextlib
+from collections.abc import AsyncIterator
+from typing import Any
+
+import pytest
+
+from server.core.errors import ValidationError
+from server.knowledge.api.models_sources import (
+    KnowledgeSourceRemoveInput,
+    KnowledgeSourceSyncNowInput,
+)
+from server.knowledge.app import crawl_sources, source_push, sources
+from server.knowledge.domain.sources import KnowledgeSource
+
+_SOURCE = KnowledgeSource(
+    org="org",
+    namespace="team",
+    name="workspace",
+    kind="gdrive",
+    source_id="a8895a80-d41c-4515-8c89-57fc1f7b4994",
+    config={},
+    credential_mode="crawl",
+    access="mirrored",
+    items=[{"type": "folder", "id": "folder-identifier"}],
+    crawl_options={
+        "directory_subject": "directory@example.com",
+        "subjects": [{"type": "group", "email": "team@example.com"}],
+    },
+    approval_enc="sealed-approval",
+    registrant_subject="admin@example.com",
+)
+
+
+@pytest.fixture
+def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
+    seen: dict[str, list[Any]] = {"operator": [], "inserted": [], "state": []}
+
+    @contextlib.asynccontextmanager
+    async def lease(*_a: Any, **_k: Any) -> AsyncIterator[None]:
+        yield
+
+    async def source(*_a: Any) -> KnowledgeSource:
+        return _SOURCE
+
+    async def operator(src: KnowledgeSource) -> None:
+        seen["operator"].append(src.name)
+
+    async def nothing(*_a: Any, **_k: Any) -> None:
+        return None
+
+    async def queued(_src: KnowledgeSource) -> bool:
+        return True
+
+    async def state(_src: KnowledgeSource) -> dict[str, str]:
+        return {}
+
+    async def update(_src: KnowledgeSource, _state: Any, change: dict[str, Any]) -> None:
+        seen["state"].append(change)
+
+    async def insert(src: KnowledgeSource) -> None:
+        seen["inserted"].append(src)
+
+    monkeypatch.setattr(sources, "sources_lease", lease)
+    monkeypatch.setattr(sources.store, "get_source", source)
+    monkeypatch.setattr(sources.store, "insert_source", insert)
+    monkeypatch.setattr(sources, "_queue_retirement", queued)
+    monkeypatch.setattr(sources, "_require_source_namespace", nothing)
+    monkeypatch.setattr(sources, "_read_state", state)
+    monkeypatch.setattr(sources, "_update_state", update)
+    monkeypatch.setattr(source_push, "retire", nothing)
+    monkeypatch.setattr(crawl_sources, "require_operator", operator)
+    return seen
+
+
+@pytest.mark.asyncio
+async def test_remove_checks_the_operator_and_clears_the_crawl_selection(
+    world: dict[str, list[Any]],
+) -> None:
+    await sources.handle_knowledge_source_remove(
+        KnowledgeSourceRemoveInput(
+            org="org", namespace="team", name="workspace", confirm="workspace"
+        )
+    )
+    assert world["operator"] == ["workspace"]
+    (retired,) = world["inserted"]
+    assert not retired.active and retired.pending_delete
+    assert (retired.crawl_options, retired.approval_enc, retired.registrant_subject) == ({}, "", "")
+    assert (retired.credential_enc, retired.secret_enc) == ("", "")
+
+
+@pytest.mark.asyncio
+async def test_sync_now_checks_the_operator_before_and_under_the_lease(
+    world: dict[str, list[Any]],
+) -> None:
+    await sources.handle_knowledge_source_sync_now(
+        KnowledgeSourceSyncNowInput(org="org", namespace="team", name="workspace")
+    )
+    assert world["operator"] == ["workspace", "workspace"]
+    assert len(world["state"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_refused_operator_records_no_sync_request(
+    world: dict[str, list[Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def refused(_src: KnowledgeSource) -> None:
+        raise crawl_sources.unavailable()
+
+    monkeypatch.setattr(crawl_sources, "require_operator", refused)
+    with pytest.raises(ValidationError) as caught:
+        await sources.handle_knowledge_source_sync_now(
+            KnowledgeSourceSyncNowInput(org="org", namespace="team", name="workspace")
+        )
+    assert caught.value.to_detail()["code"] == "CREDENTIAL_REFUSED"
+    assert not world["state"]

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import re
 from dataclasses import dataclass, field
 from typing import Any, Literal
@@ -63,15 +62,11 @@ class Options:
             selected.append(subject)
         return cls(email(value["directory_subject"]), tuple(selected))
 
-    def stored(self) -> str:
-        return json.dumps(
-            {
-                "directory_subject": self.directory_subject,
-                "subjects": [{"type": s.kind, "email": s.email} for s in self.subjects],
-            },
-            sort_keys=True,
-            separators=(",", ":"),
-        )
+    def stored(self) -> dict[str, Any]:
+        return {
+            "directory_subject": self.directory_subject,
+            "subjects": [{"type": s.kind, "email": s.email} for s in self.subjects],
+        }
 
 
 @dataclass(frozen=True, repr=False)

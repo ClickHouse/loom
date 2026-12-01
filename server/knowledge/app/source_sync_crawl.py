@@ -215,7 +215,7 @@ async def _publish(
             async with sync.publication_guard(source):
                 if await sync.retire(source, copy["source_uri"]):
                     result.removed += 1
-    async with sync.publication_guard(source):
+    async with crawl_authority.current(source).publication_guard(fresh=True):
         await crawl_publication.groups(source, expansion, started, maximum=membership_bound)
         await mirror_store.record_listing(
             source.org,

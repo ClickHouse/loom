@@ -195,7 +195,7 @@ def _crawl_options(row: dict[str, Any]) -> dict[str, Any]:
         return {}
     raw = str(row.get("options_json") or "{}")
     try:
-        return json_object(Options.parse(json.loads(raw)).stored())
+        return Options.parse(json.loads(raw)).stored()
     except ValueError:
         # A row a build without crawl options wrote (its retirement, say) maps with none;
         # crawl authority refuses a source whose options do not parse.
@@ -416,11 +416,12 @@ async def insert_source(src: KnowledgeSource, *, ch: _CHClient | None = None) ->
     writing replica's: the lease-serialized writes stay ordered while those clocks
     differ by less than the lease's handoff between writes."""
     now = naive_utc_now_seconds()
-    # Written strictly: a crawl source whose options do not parse is refused here, while
-    # the read mapper tolerates rows an older build wrote.
+    # A live crawl source's options are written strictly. A retired one an older build
+    # wrote has none, and its retirement or restore rewrites it with none.
+    retired_without = not src.active and not src.crawl_options
     stored = (
-        json_object(Options.parse(src.crawl_options).stored())
-        if src.credential_mode == "crawl"
+        Options.parse(src.crawl_options).stored()
+        if src.credential_mode == "crawl" and not retired_without
         else {}
     )
     options = json.dumps(stored, sort_keys=True, separators=(",", ":"))
