@@ -435,11 +435,13 @@ that passes the endpoint's checks records one span with
 | `loom.prompt.tool_call_id`                             | Supplied tool-call correlation                                                         |
 | `loom.benchmark.run_id`, `.case_id`, `.variant`        | Supplied evaluator correlation                                                         |
 
-Origin and the supplied IDs are caller-declared. They grant no permissions
-and never change the stored session, tenant identity or capture consent. A
-caller cannot declare `worker`; the server sets it on its own worker passes,
-which are not received calls. Use opaque IDs, never credentials or prompt
-text: accepted IDs are exported as supplied.
+Origin and the supplied IDs are caller-declared. They grant no permissions and
+never change the stored session, tenant identity or capture consent. A caller
+cannot declare `worker`; the server sets it on its own worker passes, which
+are not received calls. Use opaque IDs, never credentials or prompt text:
+accepted IDs are exported as supplied. They are recorded before the token is
+checked, so a refused call without a valid token carries them too: count a
+benchmark's calls by its IDs together with `loom.org`.
 
 HTTP callers send the fields as headers: `X-Loom-Call-Origin`,
 `X-Loom-Caller-Type`, `X-Loom-Hook-Name`, `X-Loom-Hook-Event`,

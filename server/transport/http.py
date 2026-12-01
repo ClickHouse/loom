@@ -228,9 +228,9 @@ class _HttpCall:
 
 
 def _begin_request(op: Operation, request: Request, response: Response) -> str:
-    """The request id, the schema and trace headers and the per-request context
-    vars — before the body is read. Runs inside the call span, so `X-Trace-Id`
-    names the call's trace. Returns the request id."""
+    """Set the request id, the schema and trace headers, and the per-request
+    context vars, before the body is read. Runs inside the call span, so
+    `X-Trace-Id` names the call's trace. Returns the request id."""
     request_id = request_id_from(request.headers.get("X-Request-Id"))
     response.headers["X-Request-Id"] = request_id
     response.headers["X-Schema-Version"] = SCHEMA_VERSION
