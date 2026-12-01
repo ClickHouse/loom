@@ -249,7 +249,8 @@ says. Once a clearing pass has run, run step 4's `loom reconcile` with a build t
 1. Stop every server and worker of the deployment.
 2. Restore the store from its backup, and note the backup's time from the backup's own
    metadata (for ClickHouse, the start of `BACKUP`; for Postgres, the recovery target).
-3. For a cell, run `loom migrate` and `loom router migrate`, close the cell to new orgs with
+3. For a cell, run `loom migrate` with the cell's configuration and `loom router migrate`
+   with the router's, close the cell to new orgs with
    `loom cell limit --cell <cell> --closed` if it is open, then run
    `loom cell restore --cell <cell>` with its configuration and the router operator
    credential, keeping every process stopped. It repairs cell metadata and pending cell
@@ -291,7 +292,8 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
    and keep that image in step 4. Run the reconcile in a Job made from the web pod's own
    spec, so it has the release's environment, Secret and Postgres CA, its own component
    label (the NetworkPolicy selects it, the Service does not), and no probes. For a cell,
-   first close it as step 3 of [restoring one store](#restoring-one-store) does, then run
+   first run the migrations and close the cell as step 3 of
+   [restoring one store](#restoring-one-store) does, each in the same kind of Job, then run
    `loom cell restore` in the same kind of Job, with the router operator credential added
    from a Secret, while every process stays stopped:
 
