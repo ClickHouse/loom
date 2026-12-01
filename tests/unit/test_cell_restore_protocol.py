@@ -27,14 +27,17 @@ def descriptor():
 
 def test_full_page_and_last_page_keep_the_same_snapshot():
     from server.router import restore
+    from server.router.limits import ATTACH_BATCH
 
-    first = restore.page(descriptor(), ["a", "b", "c"], count=2)
-    assert first["orgs"] == ["a", "b"]
-    assert first["next"] == "b" and first["done"] is False
-    assert restore.validate_page(first, after=None, previous=None) == descriptor()
-    last = restore.page(descriptor(), ["c"], count=2)
-    assert last["next"] is None and last["done"] is True
-    assert restore.validate_page(last, after="b", previous=descriptor()) == descriptor()
+    snap = {**descriptor(), "placed": ATTACH_BATCH + 1}
+    rows = [f"org-{n:04d}" for n in range(ATTACH_BATCH + 1)]
+    first = restore.page(snap, rows)
+    assert first["orgs"] == rows[:ATTACH_BATCH] and first["descriptor"] == snap
+    assert first["next"] == rows[ATTACH_BATCH - 1] and first["done"] is False
+    restore.validate_page(first, after=None, previous=None)
+    last = restore.page(snap, rows[ATTACH_BATCH:])
+    assert last["next"] is None and last["done"] is True and last["descriptor"] == snap
+    restore.validate_page(last, after=first["next"], previous=snap)
 
 
 @pytest.mark.parametrize(
@@ -163,4 +166,5 @@ def test_unknown_newer_fingerprint_field_preserves_rolling_fieldwise_semantics()
     snap["placed"] = 0
     snap["current_fp"]["fields"]["future_field"] = ["a future value"]
     answer = restore.page(snap, [])
-    assert restore.validate_page(answer, after=None, previous=None) == snap
+    restore.validate_page(answer, after=None, previous=None)
+    assert answer["descriptor"] == snap

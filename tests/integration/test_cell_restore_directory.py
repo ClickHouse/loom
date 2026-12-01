@@ -43,7 +43,8 @@ async def test_real_directory_pages_closed_full_cell_and_audits_final_empty_read
         answer = await directory.restore_read(
             "first", "dep-first", after, protocol.digest(previous) if previous else None
         )
-        previous = protocol.validate_page(answer, after=after, previous=previous)
+        protocol.validate_page(answer, after=after, previous=previous)
+        previous = answer["descriptor"]
         found.extend(answer["orgs"])
         if answer["done"]:
             break

@@ -126,13 +126,11 @@ def _orgs(orgs: Any, after: str | None) -> None:
         previous = org
 
 
-def page(
-    descriptor: dict[str, Any], rows: list[str], *, count: int = ATTACH_BATCH
-) -> dict[str, Any]:
+def page(descriptor: dict[str, Any], rows: list[str]) -> dict[str, Any]:
     validate_descriptor(descriptor)
-    if type(count) is not int or not 0 < count <= ATTACH_BATCH or len(rows) > count + 1:
+    if len(rows) > ATTACH_BATCH + 1:
         raise ValueError("restore page exceeds its row bound")
-    _orgs(rows[:count], None)
+    _orgs(rows[:ATTACH_BATCH], None)
     answer: dict[str, Any] = {
         "descriptor": descriptor,
         "sha256": digest(descriptor),
@@ -142,7 +140,7 @@ def page(
     }
     # Reserve the longest cursor before adding orgs; both cursor and names are bounded.
     used = len(encode(answer)) + 6 * cell.ORG_MAX_BYTES + 4
-    for org in rows[:count]:
+    for org in rows[:ATTACH_BATCH]:
         size = len(encode(org)) + 1
         if used + size > MAX_RESPONSE_BYTES:
             break
@@ -157,9 +155,7 @@ def page(
     return answer
 
 
-def validate_page(
-    answer: Any, *, after: str | None, previous: dict[str, Any] | None
-) -> dict[str, Any]:
+def validate_page(answer: Any, *, after: str | None, previous: dict[str, Any] | None) -> None:
     if not isinstance(answer, dict) or set(answer) != {
         "descriptor",
         "sha256",
@@ -188,7 +184,6 @@ def validate_page(
         raise ValueError("restore page makes no cursor progress")
     if len(answer["orgs"]) > descriptor["placed"]:
         raise ValueError("restore page exceeds the directory placement count")
-    return dict(descriptor)
 
 
 def compare(previous: dict[str, Any], descriptor: dict[str, Any]) -> None:
