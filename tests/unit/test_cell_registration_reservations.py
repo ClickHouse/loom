@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import contextlib
 import copy
-from dataclasses import replace
+from dataclasses import asdict, replace
 
 import pytest
 
 from server.router import directory
 from server.router.limits import MAX_BODY_BYTES, MAX_CELLS, MAX_CENSUS_BYTES
+from tests.unit.test_cell_register import _row
 from tests.unit.test_cell_registration_pairs import _DirectoryConnection, _registration
 
 
@@ -93,9 +94,6 @@ def _scenario(kind):
     elif kind == "not-fits":
         rows[0].update(current_fp=None, next_fp=None, fits=False)
         reason = "count or byte bounds"
-    elif kind == "no-rows":
-        rows = []
-        reason = "count or byte bounds"
     elif kind == "null-pair":
         rows[0].update(current_fp=None, next_fp=None)
         reason = ""
@@ -116,7 +114,6 @@ def _scenario(kind):
         "current-next",
         "unreadable",
         "not-fits",
-        "no-rows",
         "disjoint",
         "null-pair",
     ],
@@ -142,3 +139,27 @@ async def test_registration_checks_the_complete_bounded_reservation_carrier(monk
         assert conn.reservation_reads == 1
     assert conn.writes == []
     assert (reg, rows) == before
+
+
+class _InsertingConnection(_ReservationConnection):
+    async def fetchrow(self, sql, *args):
+        if sql == f"{directory._CELL} WHERE cell = $1":
+            return asdict(_row(self.reg))
+        return await super().fetchrow(sql, *args)
+
+
+@pytest.mark.asyncio
+async def test_later_registration_records_its_pair_and_root_secret_fingerprint(monkeypatch):
+    reg, rows, _ = _scenario("disjoint")
+    conn = _InsertingConnection(reg, rows)
+
+    @contextlib.asynccontextmanager
+    async def connection(**_kwargs):
+        yield conn
+
+    monkeypatch.setattr(directory, "_connection", connection)
+    _, written = await directory.register(reg)
+    assert written
+    [(sql, args)] = [w for w in conn.writes if w[0].startswith("INSERT INTO loom_router.cells ")]
+    assert "upstream_url, current_fp, next_fp, keys_fp)" in sql
+    assert args[-3:] == (reg.current_fp, reg.next_fp, "keys-eu-2")

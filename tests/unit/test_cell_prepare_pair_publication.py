@@ -13,7 +13,7 @@ import httpx
 import pytest
 
 from server.cli import cell_attach_pg, cell_control, cell_prepare
-from server.core import cell
+from server.core import cell, deployment_config
 from server.router import app as router_app
 from server.router import directory
 from server.settings import settings
@@ -234,6 +234,9 @@ async def test_normal_prepare_publishes_later_pair_before_local_acknowledgment(
     assert local.own == {"current_fp": cell.as_value(fields), "next_fp": None}
     assert local.first == {"is_first": not later, "cell": name}
     assert local.mode == ("enforced" if later else "recording")
+    # What `loom cell update` sends: its directory calls on this row match it.
+    keys = deployment_config.fingerprints(settings)["keys_fp"] if later else ""
+    assert (sent[0].get("keys_fp", ""), conn.row["keys_fp"]) == (keys, keys)
     if boundary == "native-request":
         if later:
             assert (sent[0].get("current_fp"), sent[0].get("next_fp")) == (

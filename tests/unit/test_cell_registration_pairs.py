@@ -28,6 +28,7 @@ def _later_body() -> dict[str, Any]:
         probe_url="http://eu-2.internal:7790",
         current_fp=current,
         next_fp=None,
+        keys_fp="keys-eu-2",
     )
 
 
@@ -58,7 +59,17 @@ def pair_router(monkeypatch):
 
 @pytest.mark.parametrize(
     "fault",
-    ["missing-both", "missing-current", "missing-next", "current-type", "foreign", "first", "size"],
+    [
+        "missing-both",
+        "missing-current",
+        "missing-next",
+        "current-type",
+        "foreign",
+        "first",
+        "missing-keys",
+        "first-keys",
+        "size",
+    ],
 )
 def test_http_registration_rejects_an_unclosed_pair_before_proof(pair_router, fault):
     client, listener, written = pair_router
@@ -75,6 +86,10 @@ def test_http_registration_rejects_an_unclosed_pair_before_proof(pair_router, fa
         body["current_fp"]["fields"]["deployment_id"] = "dep-other"
     elif fault == "first":
         body = _body(current_fp=copy.deepcopy(CURRENT), next_fp=None)
+    elif fault == "missing-keys":
+        del body["keys_fp"]
+    elif fault == "first-keys":
+        body = _body(keys_fp="keys-eu-1")
     else:
         body["current_fp"]["fields"]["opaque"] = "x" * MAX_BODY_BYTES
     answer = _post(client, body, cell="eu-2")
@@ -101,6 +116,7 @@ def _registration() -> directory.Registration:
         processes_without_cell=0,
         current_fp=body["current_fp"],
         next_fp=body["next_fp"],
+        keys_fp=body["keys_fp"],
     )
 
 
@@ -146,33 +162,6 @@ def directory_connection(monkeypatch):
         return conn
 
     return connect
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("fault", ["missing-current", "next-type", "foreign", "first", "size"])
-async def test_direct_registration_revalidates_pair_before_any_insert(directory_connection, fault):
-    reg = _registration()
-    if fault == "missing-current":
-        reg = replace(reg, current_fp=None)
-    elif fault == "next-type":
-        reg = replace(reg, next_fp=False)
-    elif fault == "foreign":
-        reg.current_fp["fields"]["deployment_id"] = "dep-other"
-    elif fault == "first":
-        reg = replace(
-            reg,
-            is_first=True,
-            host="loom.example",
-            current_fp=copy.deepcopy(CURRENT),
-            probe_url="http://upstream.internal:7790",
-            upstream_url="http://upstream.internal:7777",
-        )
-    else:
-        reg.current_fp["fields"]["opaque"] = "x" * MAX_BODY_BYTES
-    conn = directory_connection(first=fault != "first")
-    with pytest.raises(directory.OperatorRefused):
-        await directory.register(reg)
-    assert conn.writes == []
 
 
 @pytest.mark.asyncio

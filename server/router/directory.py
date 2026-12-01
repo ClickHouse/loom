@@ -34,7 +34,7 @@ from server.core import cell as cell_state
 from server.core import pg
 from server.core.paths import ROUTER_MIGRATIONS_DIR
 from server.router import fingerprints
-from server.router.limits import MAX_BODY_BYTES, MAX_CELLS, MAX_CENSUS_BYTES
+from server.router.limits import MAX_BODY_BYTES, MAX_CELLS, MAX_CENSUS_BYTES, json_exceeds
 from server.settings import settings
 
 # The directory's own migration lock: never the memory authority's.
@@ -467,6 +467,9 @@ class Registration:
     upstream_url: str = ""
     current_fp: dict[str, Any] | None = None
     next_fp: dict[str, Any] | None = None
+    # A later cell's root-secret fingerprint, which `loom cell update` is checked against
+    # before attach; `attach/begin` writes the live processes' one on every call.
+    keys_fp: str = ""
 
 
 def registration_pair_refusal(reg: Mapping[str, Any]) -> str:
@@ -478,12 +481,9 @@ def registration_pair_refusal(reg: Mapping[str, Any]) -> str:
             if current is not None or pending is not None
             else ""
         )
-    size = 0
     try:
-        for chunk in json.JSONEncoder(allow_nan=False).iterencode((current, pending)):
-            size += len(chunk.encode("utf-8"))
-            if size > MAX_BODY_BYTES:
-                return "the registration fingerprint pair exceeds 64 KiB"
+        if json_exceeds((current, pending), MAX_BODY_BYTES):
+            return "the registration fingerprint pair exceeds 64 KiB"
     except (TypeError, ValueError, RecursionError, UnicodeError):
         return "the registration fingerprint pair is unreadable"
     if (
@@ -535,9 +535,8 @@ async def register(reg: Registration) -> tuple[Cell, bool]:
     any cell holds as current or next, a deployment id or host another cell holds, and a
     bucket prefix that shares objects with another cell's in a bucket of the same name.
     A later cell also publishes its verified current/next reservation in this transaction;
-    exact reruns retain that pair and never fill a missing old reservation."""
-    if refusal := registration_pair_refusal(vars(reg)):
-        raise OperatorRefused(refusal)
+    exact reruns retain that pair and its root-secret fingerprint, and never fill a missing
+    old reservation."""
     async with _reading(), _connection() as conn, conn.transaction():
         await conn.execute("SELECT pg_advisory_xact_lock($1)", _DIRECTORY_LOCK)
         held = await conn.fetchrow(f"{_CELL_REGISTERED} WHERE cell = $1 FOR UPDATE", reg.cell)
@@ -551,8 +550,8 @@ async def register(reg: Registration) -> tuple[Cell, bool]:
         values = ""
         pair: tuple[Any, ...] = ()
         if not reg.is_first:
-            columns, values = ", current_fp, next_fp", ", $11, $12"
-            pair = (reg.current_fp, reg.next_fp)
+            columns, values = ", current_fp, next_fp, keys_fp", ", $11, $12, $13"
+            pair = (reg.current_fp, reg.next_fp, reg.keys_fp)
         await conn.execute(
             "INSERT INTO loom_router.cells (cell, is_first, host, state, mode, mode_set_at, "
             "credential_sha256, deployment_id, bucket, bucket_prefix, probe_url, upstream_url"
@@ -674,8 +673,6 @@ async def refusal_before_probe(reg: Registration) -> str:
     nothing yet): a rerun's checks, or every refusal of a new cell. Read first so a refusal is
     named at once rather than probed (and perhaps retried as unreachable); `register`
     answers the same under its lock."""
-    if refusal := registration_pair_refusal(vars(reg)):
-        return refusal
     async with _reading(), _connection() as conn:
         held = await conn.fetchrow(f"{_CELL_REGISTERED} WHERE cell = $1", reg.cell)
         if held is not None:
@@ -755,12 +752,10 @@ async def _refuse_registration(conn: Any, reg: Registration) -> None:
             MAX_CENSUS_BYTES,
             MAX_BODY_BYTES,
         )
-        if not reservations or any(row["fits"] is not True for row in reservations):
+        if any(row["fits"] is not True for row in reservations):
             raise OperatorRefused("registered reservations exceed their count or byte bounds")
         accepted = [value for value in (reg.current_fp, reg.next_fp) if value is not None]
         for other in reservations:
-            if other["cell"] is None:
-                continue  # The bounded query's explicit empty-directory marker.
             pair = [value for value in (other["current_fp"], other["next_fp"]) if value is not None]
             if reason := fingerprints.reservation_refusal(accepted, pair):
                 raise OperatorRefused(f"cell {other['cell']!r}: {reason}")

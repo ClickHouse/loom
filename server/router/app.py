@@ -1281,13 +1281,15 @@ def _registration(
         "upstream_url",
         "current_fp",
         "next_fp",
+        "keys_fp",
         "nonces",
         "held",
     }:
         return _refused(
             400,
             "a registration is a JSON object of " + ", ".join(sorted(known)) + ", held and "
-            "nonces, with a later cell's probe_url, upstream_url, current_fp and next_fp",
+            "nonces, with a later cell's probe_url, upstream_url, current_fp, next_fp and "
+            "keys_fp",
         )
     host_text = _text(body, "host", needed=True)
     deployment_id = _text(body, "deployment_id", needed=True)
@@ -1345,8 +1347,8 @@ def _registration(
     is_first = host == shared_host
     upstream = ""
     if is_first:
-        if "current_fp" in body or "next_fp" in body:
-            return _refused(400, "the first cell registers no fingerprint pair")
+        if "current_fp" in body or "next_fp" in body or "keys_fp" in body:
+            return _refused(400, "the first cell registers no fingerprint pair or keys_fp")
         if "upstream_url" in body:
             return _refused(400, "the first cell uses the router's upstream: no upstream_url")
         if probe:
@@ -1367,6 +1369,8 @@ def _registration(
     else:
         if not {"current_fp", "next_fp"} <= body.keys():
             return _refused(400, "a later cell names current_fp and next_fp explicitly")
+        if _text(body, "keys_fp", needed=True) is None:
+            return _refused(400, f"a later cell names keys_fp: text of 1 to {_TEXT_MAX} characters")
         if not probe_address:
             return _refused(400, "a later cell names its probe_url")
         proposed = _text(body, "upstream_url", needed=True)
@@ -1389,6 +1393,7 @@ def _registration(
         upstream_url=upstream,
         current_fp=body.get("current_fp"),
         next_fp=body.get("next_fp"),
+        keys_fp=body.get("keys_fp", ""),
         tenancy_rows=held["tenancy_rows"],
         state_rows=held["state_rows"],
         prefix_objects=held["prefix_objects"],

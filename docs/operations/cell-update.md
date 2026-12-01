@@ -57,9 +57,11 @@ in that cell remain valid while closed or full. An org held elsewhere refuses th
 whole reservation. A later cell still attaching refuses configured-org changes;
 a first cell attaching after begin accepts them through the normal placement gate.
 
-Before attach/begin has recorded the directory fingerprint, update claims the
-registration's generation and changes only the local pair. It places no org and
-reserves no issuer or pattern. Attach checks and reserves both local values later.
+A first cell's pair stays local until attach/begin records it in the directory:
+before then, update claims the registration's generation and changes only the local
+pair. It places no org and reserves no issuer or pattern; attach checks and reserves
+both local values later. A later cell's registration records its pair and root-secret
+fingerprint, so its updates take the directory path from prepare on.
 
 ## Finish or revert
 

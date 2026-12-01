@@ -978,3 +978,115 @@ async def test_an_attaching_cell_with_no_placement_is_removed_with_its_hosts(
         assert await conn.fetchval("SELECT count(*) FROM loom_router.hosts") == 0
     finally:
         await conn.close()
+
+
+def _later(name: str, **over: Any) -> directory.Registration:
+    fields: dict[str, Any] = {
+        "cell": name,
+        "host": f"{name}.example.test",
+        "deployment_id": f"dep-{name}",
+        "credential_sha256": hashlib.sha256(name.encode()).hexdigest(),
+        "bucket": "docs",
+        "bucket_prefix": f"cells/{name}",
+        "probe_url": f"http://{name}.internal:7790",
+        "is_first": False,
+        "upstream_url": f"http://{name}.internal:7777",
+        "tenancy_rows": 0,
+        "state_rows": 0,
+        "prefix_objects": 0,
+        "processes_without_cell": 0,
+        "current_fp": _fp(name),
+        "next_fp": None,
+        "keys_fp": f"keys-{name}",
+    }
+    return directory.Registration(**{**fields, **over})
+
+
+@pytest.mark.asyncio
+async def test_later_registration_reads_bounded_reservations_and_records_its_keys(
+    own_dsn: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncpg
+
+    first, _dep = await _attaching_first(own_dsn)
+    later = f"lt-{uuid.uuid4().hex[:8]}"
+    conn = await asyncpg.connect(own_dsn)
+    try:
+        await conn.execute("UPDATE loom_router.cells SET state = 'serving' WHERE cell = $1", first)
+
+        async def refused(reg: directory.Registration, why: str) -> None:
+            assert why in await directory.refusal_before_probe(reg)
+            with pytest.raises(directory.OperatorRefused, match=why):
+                await directory.register(reg)
+            assert await conn.fetchval("SELECT count(*) FROM loom_router.cells") == 1
+
+        # Another cell's reservation is refused, named before the probe and under the lock.
+        await refused(
+            _later(later, current_fp=_fp(later, bearer_issuers=[f"https://{first}.example.test"])),
+            "shared bearer issuer reservation",
+        )
+        # Each bound refuses rather than omitting a cell: the count, the total bytes.
+        with monkeypatch.context() as bounds:
+            bounds.setattr(directory, "MAX_CELLS", 1)
+            await refused(_later(later), "count or byte bounds")
+        with monkeypatch.context() as bounds:
+            bounds.setattr(directory, "MAX_CENSUS_BYTES", 16)
+            await refused(_later(later), "count or byte bounds")
+        # And one stored value past 64 KiB.
+        await conn.execute(
+            "UPDATE loom_router.cells SET next_fp = $2::jsonb WHERE cell = $1",
+            first,
+            json.dumps(_fp(first, opaque="x" * (64 * 1024))),
+        )
+        await refused(_later(later), "count or byte bounds")
+        await conn.execute("UPDATE loom_router.cells SET next_fp = NULL WHERE cell = $1", first)
+
+        row, written = await directory.register(_later(later))
+        assert written and (row.is_first, row.state, row.mode) == (False, "attaching", "enforced")
+        stored = await conn.fetchrow(
+            "SELECT keys_fp, current_fp, next_fp FROM loom_router.cells WHERE cell = $1", later
+        )
+        assert (stored["keys_fp"], json.loads(stored["current_fp"]), stored["next_fp"]) == (
+            f"keys-{later}",
+            _fp(later),
+            None,
+        )
+        # A rerun keeps the recorded root-secret fingerprint.
+        _, written = await directory.register(_later(later, keys_fp="keys-rotated"))
+        assert written is False
+        assert (
+            await conn.fetchval("SELECT keys_fp FROM loom_router.cells WHERE cell = $1", later)
+            == f"keys-{later}"
+        )
+        # `loom cell update` on the prepared cell takes the directory path with that value.
+        target = _fp(later, bearer_issuers=[f"https://{later}.example.test", "https://new.test"])
+        with pytest.raises(directory.OperatorRefused, match="root-secret fingerprint changed"):
+            await directory.update_configuration(
+                later,
+                target,
+                "config",
+                keys_fp="keys-rotated",
+                refusal=_never,
+                expected=await _observed(later),
+            )
+        with pytest.raises(directory.OperatorRefused, match="root-secret fingerprint changed"):
+            await directory.configuration_placements(
+                later, [], expected=await _observed(later), keys_fp="keys-rotated"
+            )
+        found = await directory.update_configuration(
+            later,
+            target,
+            "config",
+            keys_fp=f"keys-{later}",
+            refusal=_never,
+            expected=await _observed(later),
+        )
+        assert (found.row.current_fp, found.row.next_fp) == (_fp(later), target)
+        assert (
+            await directory.configuration_placements(
+                later, [], expected=await _observed(later), keys_fp=f"keys-{later}"
+            )
+            == []
+        )
+    finally:
+        await conn.close()

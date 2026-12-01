@@ -41,9 +41,9 @@ import httpx
 from server.cli import cell as cell_cli
 from server.cli import cell_control
 from server.cli._ch import writes
-from server.core import cell
+from server.core import cell, deployment_config
 from server.router import directory, routing
-from server.router.limits import MAX_BODY_BYTES
+from server.router.limits import MAX_BODY_BYTES, json_exceeds
 from server.settings import settings
 
 # How long a run retries a busy or unreachable probe listener by default.
@@ -302,12 +302,14 @@ def _register_timeout() -> httpx.Timeout:
 
 def _check_published_pair(answer: dict[str, Any], body: dict[str, Any]) -> None:
     """Unknown or changed publication cannot acknowledge native acceptance."""
-    try:
-        same = {"current_fp", "next_fp"} <= answer.keys() and json.dumps(
-            (answer["current_fp"], answer["next_fp"]), sort_keys=True, allow_nan=False
-        ) == json.dumps((body["current_fp"], body["next_fp"]), sort_keys=True, allow_nan=False)
-    except (KeyError, TypeError, ValueError, RecursionError, UnicodeError):
-        same = False
+    same = False
+    if {"current_fp", "next_fp"} <= answer.keys():
+        try:
+            same = json.dumps(
+                (answer["current_fp"], answer["next_fp"]), sort_keys=True, allow_nan=False
+            ) == json.dumps((body["current_fp"], body["next_fp"]), sort_keys=True)
+        except ValueError:  # NaN or infinity, which the submitted pair never holds
+            same = False
     if not same:
         raise Refused(
             "the router did not confirm the submitted later fingerprint pair; "
@@ -566,14 +568,12 @@ async def _prepare_locked(
         body["probe_url"] = args.probe_url
     if args.upstream_url is not None:
         body["upstream_url"] = routing.cell_address(args.upstream_url)
+        # What `loom cell update` sends before attach writes the live processes' one.
+        body["keys_fp"] = deployment_config.fingerprints(settings)["keys_fp"]
         _add_registration_pair(body, rows, every, args.cell)
     body["nonces"] = _new_nonces()
-    if args.upstream_url is not None:
-        size = 0
-        for chunk in json.JSONEncoder(allow_nan=False).iterencode(body):
-            size += len(chunk.encode("utf-8"))
-            if size > MAX_BODY_BYTES:
-                raise Refused("the later registration body exceeds 64 KiB")
+    if args.upstream_url is not None and json_exceeds(body, MAX_BODY_BYTES):
+        raise Refused("the later registration body exceeds 64 KiB")
     try:
         await _write_nonces(ch, body["nonces"])
         answer = await _register(args, router, body, transport)

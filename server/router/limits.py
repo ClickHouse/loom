@@ -5,10 +5,12 @@ holds across them. Also the bounds on what a call may send."""
 
 from __future__ import annotations
 
+import json
 import math
 import time
 from collections import OrderedDict, deque
 from collections.abc import Callable
+from typing import Any
 
 # Keys one limiter remembers: past it, the key idle longest is forgotten (a client
 # address that comes back starts a fresh window).
@@ -25,6 +27,18 @@ MAX_CENSUS_BYTES = 4 * 1024 * 1024  # not a setting: the directory reservation e
 ATTACH_BEGIN_MAX_BYTES = 256 * 1024  # not a setting: the request's own shape bounds it
 # The most orgs one `attach/place` batch names (its body also within MAX_BODY_BYTES).
 ATTACH_BATCH = 500  # not a setting: a batch's statements are a fixed count
+
+
+def json_exceeds(value: Any, limit: int) -> bool:
+    """Whether `value` encodes to more than `limit` bytes of JSON, read chunk by chunk so a
+    large value stops at the limit. ValueError for NaN or infinity, TypeError for a value
+    JSON cannot hold."""
+    size = 0
+    for chunk in json.JSONEncoder(allow_nan=False).iterencode(value):
+        size += len(chunk.encode("utf-8"))
+        if size > limit:
+            return True
+    return False
 
 
 class Limiter:

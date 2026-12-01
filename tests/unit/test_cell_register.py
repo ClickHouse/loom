@@ -57,6 +57,7 @@ def _body(**over: Any) -> dict[str, Any]:
             ),
         )
         body.setdefault("next_fp", None)
+        body.setdefault("keys_fp", "keys-eu-2")
     return {k: v for k, v in body.items() if v is not ...}
 
 

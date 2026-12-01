@@ -134,8 +134,9 @@ directory in its own Postgres database:
   and attach records each it raises or tries to raise), whether it is closed to new orgs
   and its placement quota (`placements_max`), the SHA-256 of the credential it calls the
   router with (`current`, and during a rotation `next`), its root-secret fingerprint
-  (`keys_fp`), its `probe_url` (the router's own for the first cell), the names and key
-  thumbprints of its break-glass bots, and its configuration fingerprint (`current` and,
+  (`keys_fp`, which a later cell's registration and every `attach/begin` write), its
+  `probe_url` (the router's own for the first cell), the names and key thumbprints of
+  its break-glass bots, and its configuration fingerprint (`current` and,
   during a change, `next`; the fields named under "Checked continuously"), which attach
   and `loom cell update` write together with the cell's own copy of that fingerprint
   (`loom.cell_self`);
@@ -188,7 +189,8 @@ included, to `attaching` and `serving` cells alike, in order:
 
 The router reaches a cell at the `upstream_url` its directory row records, an address
 inside the deployment's network (the first cell's is `LOOM_ROUTER_UPSTREAM_URL`, written
-by prepare, so registering it changes no route; a later cell names at prepare), never at
+by prepare, so registering it changes no route; a later cell's is the one prepare names
+and the router verifies, and its own host forwards there from registration on), never at
 the cell's public host, which names the router itself; before the first cell is
 registered, rule 4's cell is the deployment it was put in front of
 (`LOOM_ROUTER_UPSTREAM_URL`). The shared host is `LOOM_ROUTER_SHARED_HOST`, the first
@@ -506,9 +508,8 @@ directory outage. Other replicas retain their ordinary refresh bounds. Unknown c
 reply outcomes stop the invocation before local writes; a fresh normal prepare rerun reads
 and verifies the actual row.
 
-This preparation contract does not implement later-cell attach or a read-only attach
-preview. Those paths still require their own peer, automation and state-transition
-proofs. Preparing an origin is not an attach-success or public-readiness result.
+Attach accepts the first cell only, so a prepared later cell is neither attached nor
+ready for public traffic.
 
 `loom cell update --probe-url`
 replaces a later cell's under the directory lock after the same check and a fresh nonce
@@ -626,9 +627,12 @@ Later prepare requires the exact published pair in the registration response and
 the full row returned by its fresh control claim before local acknowledgment. Its
 second live-process census and local acceptance CAS remain required. A rerun cannot
 fill a blank directory pair or change a reservation; it refuses and retains state.
-Before first attach publishes its pair, first-cell updates remain local. A later
-cell's configuration changes use the existing directory-fenced `loom cell update` rules; a configured-org
-reservation is not a placement, and prepare creates neither placements nor tenancy.
+Before first attach publishes its pair, first-cell updates remain local. Later
+registration also records the root-secret fingerprint (`keys_fp`) of prepare's own
+settings, so a prepared later cell's `loom cell update` takes the directory-fenced
+path from then on; a rerun keeps the recorded value, and `attach/begin` writes the
+live processes' one. A configured-org reservation is not a placement, and prepare
+creates neither placements nor tenancy.
 A prepared later cell remains attaching/enforced: its reserved issuers are not
 routed and its reservations do not admit fleet business actions.
 
