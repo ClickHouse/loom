@@ -33,7 +33,7 @@ _ACTIONS = _READS | {
     "budget_set",
     "blacklist_global_add",
 }
-_TARGET_KEYS = {
+TARGET_KEYS = {
     "cell",
     "deployment_id",
     "origin",
@@ -83,11 +83,18 @@ def _json(value: Any) -> bytes:
         raise _bad() from None
 
 
-def _text(value: Any, maximum: int, *, empty: bool = False) -> bool:
+def is_text(value: Any, maximum: int, *, empty: bool = False) -> bool:
+    """Whether `value` is UTF-8 text of at most `maximum` bytes with no control
+    characters (and not empty unless `empty`)."""
+    if type(value) is not str:
+        return False
+    try:
+        size = len(value.encode("utf-8"))
+    except UnicodeError:
+        return False
     return (
-        type(value) is str
-        and (empty or bool(value))
-        and len(value.encode("utf-8")) <= maximum
+        (empty or bool(value))
+        and size <= maximum
         and not any(ord(char) < 32 or ord(char) == 127 for char in value)
     )
 
@@ -103,19 +110,19 @@ def _bot(value: Any) -> bool:
     return (
         type(value) is dict
         and value.keys() == {"name", "thumbprint"}
-        and _text(value["name"], 256)
+        and is_text(value["name"], 256)
         and type(value["thumbprint"]) is str
         and re.fullmatch(r"[A-Za-z0-9_-]{43}", value["thumbprint"]) is not None
     )
 
 
-def _target(value: Any) -> None:
-    if type(value) is not dict or value.keys() != _TARGET_KEYS:
+def check_target(value: Any) -> None:
+    if type(value) is not dict or value.keys() != TARGET_KEYS:
         raise _bad()
-    if not _text(value["cell"], 128) or not _text(value["deployment_id"], 256):
+    if not is_text(value["cell"], 128) or not is_text(value["deployment_id"], 256):
         raise _bad()
     origin = value["origin"]
-    if not _text(origin, 512):
+    if not is_text(origin, 512):
         raise _bad()
     parsed = urlsplit(origin)
     if (
@@ -246,7 +253,7 @@ def _validate(state: Any) -> None:
         raise _bad()
     if type(state["version"]) is not int or state["version"] != 1 or not _uuid(state["run_id"]):
         raise _bad()
-    if not _text(state["router"], 512):
+    if not is_text(state["router"], 512):
         raise _bad()
     _command(state["command"])
     targets, outcomes = state["targets"], state["outcomes"]
@@ -258,7 +265,7 @@ def _validate(state: Any) -> None:
         raise _bad()
     cells: set[str] = set()
     for target in targets:
-        _target(target)
+        check_target(target)
         if target["cell"] in cells:
             raise _bad()
         cells.add(target["cell"])
@@ -279,7 +286,7 @@ def new_state(
     if type(targets) is not list or not 1 <= len(targets) <= MAX_TARGETS:
         raise _bad()
     for target in targets:
-        _target(target)
+        check_target(target)
     state = {
         "version": 1,
         "run_id": run_id,

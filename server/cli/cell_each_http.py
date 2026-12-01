@@ -89,11 +89,11 @@ def _object(raw: bytes) -> dict[str, Any]:
     return value
 
 
-def _version(value: Any) -> bool:
+def known_version(value: Any) -> bool:
     return type(value) is int and value == 1
 
 
-def _origin(value: str) -> str:
+def checked_origin(value: str) -> str:
     if type(value) is not str or len(value) > 512 or not value.isascii():
         raise _refuse()
     try:
@@ -144,7 +144,7 @@ def _manifest(path: Path) -> dict[str, Any]:
     ):
         raise _refuse()
     if (
-        not _version(value["version"])
+        not known_version(value["version"])
         or type(value["keys"]) is not list
         or not 1 <= len(value["keys"]) <= 4096
     ):
@@ -156,7 +156,7 @@ def _manifest(path: Path) -> dict[str, Any]:
     for row in value["keys"]:
         if type(row) is not dict or row.keys() != {"cell", "deployment_id", "key_file"}:
             raise _refuse()
-        if not history._text(row["cell"], 32) or not history._text(row["deployment_id"], 256):
+        if not history.is_text(row["cell"], 32) or not history.is_text(row["deployment_id"], 256):
             raise _refuse()
         identity = (row["cell"], row["deployment_id"])
         if identity in keys:
@@ -176,7 +176,7 @@ def _router_token(manifest: dict[str, Any]) -> str:
     return token
 
 
-def _tls(manifest: dict[str, Any]) -> ssl.SSLContext:
+def tls_context(manifest: dict[str, Any]) -> ssl.SSLContext:
     if "ca_file" not in manifest:
         return ssl.create_default_context()
     try:
@@ -187,7 +187,7 @@ def _tls(manifest: dict[str, Any]) -> ssl.SSLContext:
         raise _refuse() from None
 
 
-async def _request(
+async def request_json(
     client: httpx.AsyncClient,
     method: str,
     url: str,
@@ -241,18 +241,18 @@ def _target(value: Any) -> dict[str, Any]:
     if type(value) is not dict:
         raise _refuse()
     # A newer router may add fields; the run stores and compares the ones it knows.
-    target = {key: value[key] for key in history._TARGET_KEYS if key in value}
-    history._target(target)
+    target = {key: value[key] for key in history.TARGET_KEYS if key in value}
+    history.check_target(target)
     if re.fullmatch(r"[a-z0-9-]{1,32}", target["cell"]) is None:
         raise _refuse()
-    _origin(target["origin"])
+    checked_origin(target["origin"])
     return target
 
 
 async def _census(
     client: httpx.AsyncClient, router: str, token: str, deadline: float
 ) -> list[dict[str, Any]]:
-    status, answer = await _request(
+    status, answer = await request_json(
         client,
         "GET",
         router + "/cells/v1/operator/cells",
@@ -263,7 +263,7 @@ async def _census(
     if (
         status != 200
         or not {"version", "cells"} <= answer.keys()
-        or not _version(answer["version"])
+        or not known_version(answer["version"])
     ):
         raise _refuse()
     if type(answer["cells"]) is not list or not 1 <= len(answer["cells"]) <= 4096:
@@ -287,13 +287,13 @@ async def _point(
     endpoint = (
         router + "/cells/v1/operator/cells/" + quote(target["cell"], safe="") + "/administration"
     )
-    status, answer = await _request(
+    status, answer = await request_json(
         client, "GET", endpoint, bearer=token, limit=256 * 1024, deadline=deadline
     )
     if (
         status != 200
         or not {"version", "cell"} <= answer.keys()
-        or not _version(answer["version"])
+        or not known_version(answer["version"])
         or _target(answer["cell"]) != target
     ):
         raise _refuse()
@@ -317,14 +317,14 @@ def bot_assertion(pem: bytes, *, name: str, thumbprint: str, endpoint: str) -> s
     from jwt.algorithms import ECAlgorithm, OKPAlgorithm, RSAAlgorithm
 
     if (
-        not history._text(name, 256)
+        not history.is_text(name, 256)
         or type(thumbprint) is not str
         or re.fullmatch(r"[A-Za-z0-9_-]{43}", thumbprint) is None
         or type(endpoint) is not str
         or not endpoint.endswith("/oauth/token")
     ):
         raise _refuse()
-    _origin(endpoint[: -len("/oauth/token")])
+    checked_origin(endpoint[: -len("/oauth/token")])
     try:
         key = load_pem_private_key(pem, password=None)
     except (ValueError, TypeError, UnsupportedAlgorithm):
@@ -364,7 +364,7 @@ def bot_access(answer: dict[str, Any], name: str, issued: float) -> tuple[str, f
     import jwt
 
     if (
-        not history._text(name, 256)
+        not history.is_text(name, 256)
         or not {"access_token", "token_type", "expires_in"} <= answer.keys()
     ):
         raise _refuse()
@@ -402,7 +402,7 @@ async def _token(
     client: httpx.AsyncClient, target: dict[str, Any], key_file: Path, deadline: float
 ) -> tuple[str, float]:
     origin = target["origin"]
-    status, metadata = await _request(
+    status, metadata = await request_json(
         client,
         "GET",
         origin + "/.well-known/oauth-authorization-server",
@@ -419,7 +419,7 @@ async def _token(
     pem = history.read_private(key_file, 65536)
     assertion = _assertion(pem, target, endpoint)
     issued = time.monotonic()
-    status, answer = await _request(
+    status, answer = await request_json(
         client,
         "POST",
         endpoint,
@@ -465,7 +465,7 @@ async def _capability(
     client: httpx.AsyncClient, target: dict[str, Any], token: str, action: str, deadline: float
 ) -> None:
     context = _context(target)
-    status, answer = await _request(
+    status, answer = await request_json(
         client,
         "POST",
         target["origin"] + "/v1/admin/cell.capabilities",
@@ -477,9 +477,10 @@ async def _capability(
     if status != 200 or not {"version", "context", "actions", "limits"} <= answer.keys():
         raise _refuse()
     limits, actions = answer["limits"], answer["actions"]
-    # A newer cell may list more actions and wider limits; the run needs only its own.
+    # A newer cell may list more actions and a wider max_body_bytes; a larger
+    # action_timeout_s or max_response_bytes refuses.
     if (
-        not _version(answer["version"])
+        not known_version(answer["version"])
         or not _same_context(answer["context"], context)
         or type(limits) is not dict
         or not _ordered(limits.get("action_timeout_s"), 30)
@@ -511,7 +512,7 @@ def _completion(
     }
     if (
         not required <= answer.keys()
-        or not _version(answer["version"])
+        or not known_version(answer["version"])
         or answer["status"] != "completed"
         or not _same_context(answer["context"], _context(target, state))
         or answer["action"] != state["command"]["action"]
@@ -551,7 +552,7 @@ def _no_action(answer: dict[str, Any], target: dict[str, Any], state: dict[str, 
     required = {"version", "status", "phase", "context", "action", "code"}
     if (
         required <= answer.keys()
-        and _version(answer["version"])
+        and known_version(answer["version"])
         and answer["status"] == "refused"
         and _same_context(answer["context"], _context(target, state))
         and answer["action"] == state["command"]["action"]
@@ -640,7 +641,7 @@ async def _cell(
     history.write_state(path, state)
     body = {"context": _context(target, state), **state["command"]["arguments"]}
     try:
-        status, answer = await _request(
+        status, answer = await request_json(
             client,
             "POST",
             target["origin"] + "/v1/admin/cell." + state["command"]["action"],
@@ -684,10 +685,10 @@ async def _execute(
     import httpx
 
     deadline = time.monotonic() + 3600
-    router = _origin(router)
+    router = checked_origin(router)
     manifest = _manifest(credentials)
     token = _router_token(manifest)
-    transport = httpx.AsyncHTTPTransport(verify=_tls(manifest), retries=0, trust_env=False)
+    transport = httpx.AsyncHTTPTransport(verify=tls_context(manifest), retries=0, trust_env=False)
     async with httpx.AsyncClient(
         transport=transport, trust_env=False, follow_redirects=False, timeout=15.0
     ) as client:

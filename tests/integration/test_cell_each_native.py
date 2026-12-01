@@ -121,7 +121,7 @@ def test_wrong_key_and_mismatched_deployment_refuse_without_effect(cells):
 
     async def refused():
         async with httpx.AsyncClient(
-            verify=wire._tls({"ca_file": cells["certificate"][0]}), trust_env=False
+            verify=wire.tls_context({"ca_file": cells["certificate"][0]}), trust_env=False
         ) as client:
             # This is a real invalid signature for alpha's registered client, not
             # a local thumbprint mismatch that never contacts the token endpoint.
@@ -242,7 +242,7 @@ def test_router_tls_refusal_precedes_business(cells, fault):
             "command_digest": command.digest,
         }
         async with httpx.AsyncClient(
-            verify=wire._tls({"ca_file": cells["certificate"][0]}), trust_env=False
+            verify=wire.tls_context({"ca_file": cells["certificate"][0]}), trust_env=False
         ) as client:
             answer = await client.post(
                 node["origin"] + "/v1/admin/cell.settings_set",

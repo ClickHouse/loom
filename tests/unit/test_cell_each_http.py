@@ -99,7 +99,7 @@ async def test_ambiguous_action_never_becomes_retryable(
             answer["result"]["credential"] = "must-not-be-saved"
         return 200, answer
 
-    monkeypatch.setattr(client, "_request", request)
+    monkeypatch.setattr(client, "request_json", request)
     manifest = {"keys": {("alpha", "deploy-alpha"): path.parent / "unused.pem"}}
     assert not await client._cell(
         None, _target(), state, manifest, state["router"], "unit-root", path, time.monotonic() + 60
@@ -126,7 +126,7 @@ async def test_failed_dispatch_persistence_prevents_action_request(
         raise AssertionError("an action cannot precede durable dispatch")
 
     monkeypatch.setattr(history, "write_state", fail)
-    monkeypatch.setattr(client, "_request", forbidden)
+    monkeypatch.setattr(client, "request_json", forbidden)
     manifest = {"keys": {("alpha", "deploy-alpha"): path.parent / "unused.pem"}}
     with pytest.raises(OSError, match="write failed"):
         await client._cell(
@@ -188,7 +188,7 @@ async def test_bounded_response_rejects_duplicate_nonfinite_and_overflow(body: b
     transport = httpx.MockTransport(lambda _request: httpx.Response(200, stream=_Chunks([body])))
     async with httpx.AsyncClient(transport=transport, trust_env=False) as session:
         with pytest.raises(ValueError):
-            await client._request(
+            await client.request_json(
                 session, "GET", "https://alpha.example.com", limit=64, deadline=time.monotonic() + 5
             )
 
@@ -207,7 +207,7 @@ async def test_bounded_response_rejects_duplicate_nonfinite_and_overflow(body: b
 )
 def test_cell_credential_cannot_target_an_unvalidated_origin(origin: str) -> None:
     with pytest.raises(ValueError):
-        client._origin(origin)
+        client.checked_origin(origin)
 
 
 def test_private_manifest_has_no_ambient_or_recovery_fallback(tmp_path: Path) -> None:
@@ -375,7 +375,7 @@ async def test_recorded_revocation_without_finished_cleanup_remains_unsettled(
         # A deadline inside `finish`, after `record`, answers as any server failure.
         return 500, {"detail": "Internal Server Error"}
 
-    monkeypatch.setattr(client, "_request", partial)
+    monkeypatch.setattr(client, "request_json", partial)
     manifest = {"keys": {("alpha", "deploy-alpha"): directory / "unused.pem"}}
     assert not await client._cell(
         None, _target(), state, manifest, state["router"], "unit-root", path, time.monotonic() + 60
@@ -415,7 +415,7 @@ async def test_confirmed_typed_action_persists_only_safe_completion(
             },
         }
 
-    monkeypatch.setattr(client, "_request", request)
+    monkeypatch.setattr(client, "request_json", request)
     manifest = {"keys": {("alpha", "deploy-alpha"): path.parent / "unused.pem"}}
     assert await client._cell(
         None, _target(), state, manifest, state["router"], "unit-root", path, time.monotonic() + 60
@@ -443,10 +443,10 @@ async def test_same_client_does_not_forward_cookies_between_requests() -> None:
     async with httpx.AsyncClient(
         transport=httpx.MockTransport(handler), trust_env=False
     ) as session:
-        await client._request(
+        await client.request_json(
             session, "GET", "https://alpha.example.com", limit=64, deadline=time.monotonic() + 5
         )
-        await client._request(
+        await client.request_json(
             session, "GET", "https://beta.example.com", limit=64, deadline=time.monotonic() + 5
         )
     assert cookies == [None, None]
@@ -472,7 +472,7 @@ async def test_a_cell_advertising_more_actions_and_limits_still_runs_a_known_com
             "a_newer_field": {},
         }
 
-    monkeypatch.setattr(client, "_request", request)
+    monkeypatch.setattr(client, "request_json", request)
     deadline = time.monotonic() + 9
     await client._capability(None, target, "unit-bearer", "settings_set", deadline)
     with pytest.raises(ValueError):
@@ -507,7 +507,7 @@ async def test_router_fields_a_newer_router_adds_are_left_out_of_the_target(
             return 200, {"version": 1, "cell": newer, "a_newer_field": 1}
         return 200, {"version": 1, "cells": [newer], "a_newer_field": 1}
 
-    monkeypatch.setattr(client, "_request", request)
+    monkeypatch.setattr(client, "request_json", request)
     deadline = time.monotonic() + 9
     router = "https://router.example.com"
     assert await client._census(None, router, "unit-root", deadline) == [_target()]

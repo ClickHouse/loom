@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from server.cli import cell_each_http as transport
-from server.cli import cell_each_state as private_files
+from server.cli import cell_each_state as history
 
 if TYPE_CHECKING:
     import httpx
@@ -27,28 +27,14 @@ def _refuse() -> ValueError:
     return ValueError("Bot provisioning proof refused")
 
 
-def _text(value: str, maximum: int) -> bool:
-    if type(value) is not str:
-        return False
-    try:
-        size = len(value.encode("utf-8"))
-    except UnicodeError:
-        return False
-    return (
-        bool(value)
-        and size <= maximum
-        and not any(ord(char) < 32 or ord(char) == 127 for char in value)
-    )
-
-
 def _inputs(cell: str, deployment_id: str, automation: BotKey, recovery: BotKey) -> None:
-    if not _text(cell, 32) or re.fullmatch(r"[a-z0-9-]{1,32}", cell) is None:
+    if not history.is_text(cell, 32) or re.fullmatch(r"[a-z0-9-]{1,32}", cell) is None:
         raise _refuse()
-    if not _text(deployment_id, 256):
+    if not history.is_text(deployment_id, 256):
         raise _refuse()
     for bot in (automation, recovery):
         if (
-            not _text(bot.name, 256)
+            not history.is_text(bot.name, 256)
             or type(bot.thumbprint) is not str
             or re.fullmatch(r"[A-Za-z0-9_-]{43}", bot.thumbprint) is None
         ):
@@ -83,8 +69,8 @@ def _whoami(answer: dict[str, Any], name: str) -> str:
         or answer["subject"] != "sa:" + name
         or answer["namespaces"] != ["*"]
         or answer["roles"] != ["PLATFORM_ADMIN"]
-        or not _text(answer["org"], 256)
-        or not _text(answer["kid"], 256)
+        or not history.is_text(answer["org"], 256)
+        or not history.is_text(answer["kid"], 256)
         or type(expires) is not int
         or type(issued) is not int
         or not 0 < expires - issued <= 60
@@ -107,7 +93,7 @@ def _registration(
         "thumbprint",
         "active",
         "platform_admin",
-    } <= answer.keys() or not transport._version(answer["version"]):
+    } <= answer.keys() or not transport.known_version(answer["version"]):
         raise _refuse()
     expected = (cell, deployment_id, bot.name, org, bot.thumbprint)
     actual = tuple(answer[key] for key in ("cell", "deployment_id", "name", "org", "thumbprint"))
@@ -124,12 +110,12 @@ async def _one(
     deadline: float,
 ) -> None:
     endpoint = origin + "/oauth/token"
-    pem = private_files.read_private(bot.key_file, 65536)
+    pem = history.read_private(bot.key_file, 65536)
     assertion = transport.bot_assertion(
         pem, name=bot.name, thumbprint=bot.thumbprint, endpoint=endpoint
     )
     issued = time.monotonic()
-    status, answer = await transport._request(
+    status, answer = await transport.request_json(
         client,
         "POST",
         endpoint,
@@ -146,13 +132,13 @@ async def _one(
     if status != 200:
         raise _refuse()
     token, _expires = transport.bot_access(answer, bot.name, issued)
-    status, answer = await transport._request(
+    status, answer = await transport.request_json(
         client, "GET", origin + "/v1/whoami", bearer=token, limit=2048, deadline=deadline
     )
     if status != 200:
         raise _refuse()
     org = _whoami(answer, bot.name)
-    status, answer = await transport._request(
+    status, answer = await transport.request_json(
         client,
         "POST",
         origin + "/v1/admin/cell.bot_identity",
@@ -179,14 +165,14 @@ async def prove_pair(
     import httpx
 
     _inputs(cell, deployment_id, automation, recovery)
-    origin = transport._origin(origin)
-    tls = transport._tls({"ca_file": ca_file} if ca_file is not None else {})
+    origin = transport.checked_origin(origin)
+    tls = transport.tls_context({"ca_file": ca_file} if ca_file is not None else {})
     deadline = time.monotonic() + 30.0
     async with asyncio.timeout_at(deadline):
         async with httpx.AsyncClient(
             verify=tls, follow_redirects=False, trust_env=False, timeout=15.0
         ) as client:
-            status, metadata = await transport._request(
+            status, metadata = await transport.request_json(
                 client,
                 "GET",
                 origin + "/.well-known/oauth-authorization-server",
