@@ -1368,18 +1368,16 @@ def _registration(
             )
         if not {"current_fp", "next_fp"} <= body.keys():
             return _refused(400, "a later cell names current_fp and next_fp explicitly")
-        later_keys_fp = _text(body, "keys_fp", needed=True)
-        if later_keys_fp is None:
+        keys_fp = _text(body, "keys_fp", needed=True) or ""
+        if not keys_fp:
             return _refused(400, f"a later cell names keys_fp: text of 1 to {_TEXT_MAX} characters")
         proposed = _text(body, "upstream_url", needed=True)
-        normalized = routing.cell_address(proposed) if proposed else None
-        if not normalized:
+        upstream = (routing.cell_address(proposed) if proposed else None) or ""
+        if not upstream:
             return _refused(400, "a later cell names its main-port upstream_url origin")
-        upstream = normalized
         if upstream == probe_address:
             return _refused(400, "the main-port upstream_url must differ from probe_url")
         address = probe_address
-        keys_fp = later_keys_fp
     reg = directory.Registration(
         cell=cell,
         host=host,

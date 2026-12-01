@@ -270,3 +270,42 @@ async def test_a_later_cell_row_with_a_recorded_pair_takes_the_directory_path(
     assert sent == [("/configuration", registered), ("/configuration/placements", registered)]
     assert result["directory_reserved"] is True
     assert events == ["local-write", "durable"]
+
+
+async def test_a_later_attaching_cell_updates_with_its_configured_orgs_unplaced(
+    coordinator, monkeypatch
+):
+    """A later cell's configured orgs are reserved, never placed while it is attaching:
+    the directory's empty placement proof is accepted, not refused as missing."""
+    run, events = coordinator
+    registered = deployment_config.fingerprints(settings)["keys_fp"]
+    held = value(orgs=("acme",))
+    run.row = row(held) | {"is_first": False, "state": "attaching", "keys_fp": registered}
+    run.state = replace(run.state, is_first=False, current=held, pending=None)
+    run.args.config, run.target = Path("target"), value("new", orgs=("acme",))
+    monkeypatch.delattr(run, "publish")
+    monkeypatch.delattr(run, "held_orgs")
+    asked = []
+
+    async def post(_run, path, body):
+        current, pending = cell_update_run.fingerprints.configuration_pair(
+            run.row["current_fp"], run.row["next_fp"], body["target_fp"], body["action"]
+        )
+        return run.row | {"current_fp": current, "next_fp": pending}
+
+    async def mutate(_conn, _call, _row, path, body):
+        asked.append(body["orgs"])
+        return {"orgs": []}
+
+    async def write(owner, expected, registered, current, pending, placed):
+        events.append(("local-write", placed))
+        run.state = replace(expected, current=current, pending=pending)
+        return run.state
+
+    monkeypatch.setattr(cell_update_run.probe, "post", post)
+    monkeypatch.setattr(cell_control, "mutate", mutate)
+    monkeypatch.setattr(cell_update_pg, "write", write)
+    result = await run.configuration()
+    assert asked == [["acme"]]
+    assert result["directory_reserved"] is True
+    assert events == [("local-write", []), "durable"]

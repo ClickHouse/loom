@@ -139,9 +139,9 @@ class Run:
             raise cell_control._refused(
                 "directory returned an unreadable configured-placement proof"
             )
-        if set(held) != set(orgs) and not (
-            self.row["is_first"] and self.row["state"] == "attaching"
-        ):
+        # An attaching cell's orgs stay unplaced: the first cell's attach places its
+        # own, and no attach places a later cell's.
+        if set(held) != set(orgs) and self.row["state"] != "attaching":
             raise cell_control._refused(
                 "configured placement is missing; restore directory metadata before updating"
             )
