@@ -218,6 +218,7 @@ __all__ = [
     "is_passing_state",
     "is_shared_memory_limit",
     "is_replica_bound_error",
+    "is_throw_if_refusal",
     "is_transient_network_error",
     "is_unknown_quantized_setting",
     "strip_quantized_setting",

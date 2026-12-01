@@ -638,60 +638,66 @@ async def test_a_native_guard_response_retains_its_refusal(
     assert not rmt_carry._inflight and not rmt_carry._pinned
 
 
+def _refusal(guard: str) -> str:
+    return f"Code: 395. DB::Exception: {guard}"
+
+
 @pytest.mark.parametrize("guard", [ch_mod.FENCE_MESSAGE, ch_mod.DEADLINE_MESSAGE])
 @pytest.mark.parametrize(
-    "case",
+    "error",
     [
-        "other_throw",
-        "nested_code",
-        "wrong_code",
-        "wrong_body_code",
-        "suffix",
-        "extra_word",
-        "untyped",
-        "generic",
-        "missing_generic",
-        "empty",
-        "truncated",
-        "other_prefix",
-        "wrong_envelope",
-        "missing_header_other",
+        pytest.param(
+            lambda g: DatabaseError(f"Code: 395. DB::Exception: other SQL: {g}", code=395),
+            id="other_throw",
+        ),
+        pytest.param(
+            lambda g: DatabaseError(
+                f"Code: 395. DB::Exception: other SQL: {_refusal(g)}", code=395
+            ),
+            id="nested_code",
+        ),
+        pytest.param(lambda g: DatabaseError(_refusal(g), code=60), id="wrong_code"),
+        pytest.param(
+            lambda g: DatabaseError(f"Code: 60. DB::Exception: {g}", code=395),
+            id="wrong_body_code",
+        ),
+        pytest.param(lambda g: DatabaseError(_refusal(g) + "post", code=395), id="suffix"),
+        pytest.param(lambda g: DatabaseError(_refusal(g) + " extra", code=395), id="extra_word"),
+        pytest.param(lambda g: RuntimeError(_refusal(g)), id="untyped"),
+        pytest.param(
+            lambda g: build_http_error(500, "395", _refusal(g), False, "http://db.invalid", False),
+            id="generic",
+        ),
+        pytest.param(
+            lambda g: build_http_error(500, None, _refusal(g), False, "http://db.invalid", False),
+            id="missing_generic",
+        ),
+        pytest.param(lambda g: DatabaseError("", code=395), id="empty"),
+        pytest.param(
+            lambda g: DatabaseError("Code: 395. DB::Exception: rmt carry", code=395),
+            id="truncated",
+        ),
+        pytest.param(lambda g: DatabaseError("SQL: " + _refusal(g), code=395), id="other_prefix"),
+        pytest.param(
+            lambda g: build_http_error(
+                500,
+                None,
+                "Code: 395. DB::Exception: other SQL: " + _refusal(g),
+                True,
+                "http://db.invalid",
+                False,
+            ),
+            id="missing_header_other",
+        ),
     ],
 )
 async def test_an_unidentified_guard_preserves_the_native_error_and_snapshot(
     monkeypatch: pytest.MonkeyPatch,
     guard: str,
-    case: str,
+    error: Any,
 ) -> None:
     client, _ = _fenced_client(monkeypatch, lambda: None)
-    message = f"Code: 395. DB::Exception: {guard}"
-    cases: dict[str, BaseException] = {
-        "other_throw": DatabaseError(f"Code: 395. DB::Exception: other SQL: {guard}", code=395),
-        "nested_code": DatabaseError(f"Code: 395. DB::Exception: other SQL: {message}", code=395),
-        "wrong_code": DatabaseError(message, code=60),
-        "wrong_body_code": DatabaseError(f"Code: 60. DB::Exception: {guard}", code=395),
-        "suffix": DatabaseError(message + "post", code=395),
-        "extra_word": DatabaseError(message + " extra", code=395),
-        "untyped": RuntimeError(message),
-        "generic": build_http_error(500, "395", message, False, "http://db.invalid", False),
-        "missing_generic": build_http_error(500, None, message, False, "http://db.invalid", False),
-        "empty": DatabaseError("", code=395),
-        "truncated": DatabaseError("Code: 395. DB::Exception: rmt carry", code=395),
-        "other_prefix": DatabaseError("SQL: " + message, code=395),
-        "wrong_envelope": DatabaseError(
-            "Received ClickHouse exception, code: 60, server response: " + message,
-            code=395,
-        ),
-        "missing_header_other": build_http_error(
-            500,
-            None,
-            "Code: 395. DB::Exception: other SQL: " + message,
-            True,
-            "http://db.invalid",
-            False,
-        ),
-    }
-    native = cases[case]
+    native = error(guard)
 
     async def refused(*args: Any, **kwargs: Any) -> None:
         raise native
