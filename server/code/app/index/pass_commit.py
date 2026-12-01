@@ -5,13 +5,16 @@ from __future__ import annotations
 
 import logging
 import time
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from server.code.app.index.denylist import default_denylist
 from server.code.app.index.gitrepo import BlobTooLarge
 from server.code.app.index.ingest import record_oversize
 from server.code.app.index.pass_budget import _PR_NUMBER_RE, CodeIngestResult
 from server.settings import settings
+
+if TYPE_CHECKING:
+    from server.code.app.index.dependents import DependentsResult
 
 logger = logging.getLogger("loom.workers.code_ingest")
 
@@ -84,7 +87,7 @@ async def _ingest_commit(
         on_round=on_round,
     )
 
-    await _resolve_dependents(
+    await resolve_dependents(
         repo,
         org,
         ns,
@@ -449,7 +452,7 @@ async def _brief_after_pack(
         logger.warning("code_ingest: review brief for PR %s failed: %s", pr_number, e)
 
 
-async def _resolve_dependents(
+async def resolve_dependents(
     repo: Any,
     org: str,
     ns: str,
@@ -464,8 +467,8 @@ async def _resolve_dependents(
     denylist: Any,
     result: CodeIngestResult,
     stop_after: float | None = None,
-) -> Any:
-    """After a commit's touched files: bind declined sites
+) -> DependentsResult | None:
+    """After a commit's touched files (or a reconcile's healed ones): bind declined sites
     whose name just gained its one definition, then re-extract edges for the
     untouched files whose edges or declined sites depend on what this commit
     added, removed or retired. Bounded per commit; failures are recorded,

@@ -101,7 +101,7 @@ async def _export_pairs(args: argparse.Namespace) -> int:
 
 async def _reconcile(args: argparse.Namespace) -> int:
     from server.code.app.index import gitrepo
-    from server.code.app.index.reconcile import find_stale_paths, heal
+    from server.code.app.index.reconcile import find_stale_paths, heal, resolve_heal_dependents
     from server.code.store.index import CodeRepo
     from server.core.ch import get_client
 
@@ -155,7 +155,20 @@ async def _reconcile(args: argparse.Namespace) -> int:
         f"healed files={res.files} chunks_new={res.chunks_new} chunks_moved={res.chunks_moved} "
         f"symbols_moved={res.symbols_moved} errors={res.errors}"
     )
-    return 0 if res.errors == 0 else 1
+    # The healed files are no longer stale, so no later reconcile rebuilds what they
+    # changed in the name table: their dependents are re-resolved now, as a worker's
+    # reconcile does after its heal.
+    from server.code.app.index.pass_budget import CodeIngestResult
+
+    outcome = CodeIngestResult()
+    deps = await resolve_heal_dependents(repo, cfg, head, res.file_stats, result=outcome)
+    print(
+        f"dependents: candidates={deps.candidates if deps else 0} "
+        f"re-extracted={deps.reingested if deps else 0} "
+        f"closure_bound={outcome.closure_resolved} queued={deps.queued if deps else 0} "
+        f"errors={len(outcome.errors)}"
+    )
+    return 0 if res.errors == 0 and not outcome.errors else 1
 
 
 async def _reembed(args: argparse.Namespace) -> int:

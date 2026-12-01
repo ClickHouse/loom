@@ -65,7 +65,8 @@ def _edge(path: str, to: str, conf: float = 0.6, kind: str = "calls") -> dict[st
 
 
 class _Stats:
-    def __init__(self, added=(), removed=(), ids=()):
+    def __init__(self, added=(), removed=(), ids=(), path=""):
+        self.path = path
         self.symbol_names_added = list(added)
         self.symbol_names_removed = list(removed)
         self.symbols_tombstoned_ids = list(ids)
@@ -767,7 +768,7 @@ async def test_worker_skips_dependents_when_both_settings_are_off(monkeypatch) -
         called.append(1)
 
     with patch("server.code.app.index.dependents.run_for_commit", new=boom):
-        await ingest_commit._resolve_dependents(
+        await ingest_commit.resolve_dependents(
             object(),
             "o",
             "n",
@@ -807,7 +808,7 @@ async def test_worker_counts_dependents_and_records_failures(monkeypatch) -> Non
         show_file = object()
 
     with patch("server.code.app.index.dependents.run_for_commit", new=fake_run):
-        await ingest_commit._resolve_dependents(
+        await ingest_commit.resolve_dependents(
             object(),
             "o",
             "n",
@@ -836,7 +837,7 @@ async def test_worker_counts_dependents_and_records_failures(monkeypatch) -> Non
         raise RuntimeError("ch down")
 
     with patch("server.code.app.index.dependents.run_for_commit", new=fail):
-        await ingest_commit._resolve_dependents(
+        await ingest_commit.resolve_dependents(
             object(),
             "o",
             "n",
@@ -965,7 +966,9 @@ async def test_reconcile_resolves_the_names_its_heal_backfill_and_tombstones_cha
         got.update(kw)
         return (
             d.ClosureRepairResult(resolved=1),
-            d.DependentsResult(candidates=3, reingested=2, queued=1, pending_total=4),
+            d.DependentsResult(
+                candidates=3, reingested=2, queued=1, enqueued=True, pending_total=4
+            ),
         )
 
     class _Emb:

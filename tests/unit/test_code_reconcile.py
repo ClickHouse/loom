@@ -532,3 +532,56 @@ async def test_reconcile_backfills_missing_paths_after_the_stale_heal_and_keeps_
     detail = json.loads(repo.state["reconcile"]["detail"])
     assert detail["missing"] == 3 and detail["backfilled"] == 1
     assert detail["unindexable"] == {"old": "b0", "logo.bin": "b2"}
+
+
+def test_the_cli_heal_re_resolves_the_dependents_of_what_it_healed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`loom code reconcile --heal` leaves its files no longer stale, so no later
+    reconcile rebuilds what they changed in the name table: the CLI runs the dependents
+    step over the heal's own stats."""
+    import argparse
+    import types
+    from unittest.mock import AsyncMock
+
+    from server.cli import code_maintenance
+    from server.code.app.index import dependents, gitrepo, reconcile
+    from server.code.store import index as code_index
+    from server.core import ch as ch_mod
+    from server.embedding import embedder as embedder_mod
+
+    head = "h" * 40
+    cfg = types.SimpleNamespace(org="o", namespace="n", git_dir="/g", git_branch="main")
+    stats = [types.SimpleNamespace(path="src/a.py")]
+    healed = types.SimpleNamespace(
+        files=1, chunks_new=0, chunks_moved=0, symbols_moved=0, errors=0, file_stats=stats
+    )
+    seen: dict[str, Any] = {}
+
+    async def find(*_a: Any, **_k: Any) -> Any:
+        return reconcile.ReconcileResult(head=head, stale=["src/a.py"])
+
+    async def do_heal(_repo: Any, _cfg: Any, _head: str, paths: list[str], **_k: Any) -> Any:
+        assert paths == ["src/a.py"]
+        return healed
+
+    async def resolve(_repo: Any, cfg_: Any, head_: str, stats_: Any, **kw: Any) -> Any:
+        seen.update(cfg=cfg_, head=head_, stats=stats_)
+        kw["result"].closure_resolved += 1
+        return dependents.DependentsResult(candidates=2, reingested=2)
+
+    monkeypatch.setattr(code_maintenance, "_repo_cfg", lambda _a: cfg)
+    monkeypatch.setattr(code_maintenance, "connect_declared", AsyncMock())
+    monkeypatch.setattr(ch_mod, "get_client", lambda: object())
+    monkeypatch.setattr(code_index, "CodeRepo", lambda: object())
+    monkeypatch.setattr(gitrepo, "head_sha", AsyncMock(return_value=head))
+    monkeypatch.setattr(reconcile, "find_stale_paths", find)
+    monkeypatch.setattr(reconcile, "heal", do_heal)
+    monkeypatch.setattr(reconcile, "resolve_heal_dependents", resolve, raising=False)
+    monkeypatch.setattr(
+        embedder_mod, "get_embedder", lambda: types.SimpleNamespace(model_name="m-real")
+    )
+    args = argparse.Namespace(heal=True, no_fetch=True, max_commits=10, show=0, limit=0)
+
+    assert asyncio.run(code_maintenance._reconcile(args)) == 0
+    assert seen == {"cfg": cfg, "head": head, "stats": stats}

@@ -38,7 +38,9 @@ from server.core.background import gather_or_cancel
 from server.llm import customer
 
 if TYPE_CHECKING:
+    from server.code.app.index.dependents import DependentsResult
     from server.code.app.index.ingest_stats import FileIngestStats
+    from server.code.app.index.pass_budget import CodeIngestResult
 
 logger = logging.getLogger("loom.code_index.reconcile")
 
@@ -224,6 +226,45 @@ async def drain_dependents_pending(
         ingest_file=ingest_file,
         embedding_model=embedding_model,
         load_rules=rules,
+        stop_after=stop_after,
+    )
+
+
+async def resolve_heal_dependents(
+    repo: Any,
+    cfg: Any,
+    head: str,
+    stats: list[FileIngestStats],
+    *,
+    result: CodeIngestResult,
+    stop_after: float | None = None,
+) -> DependentsResult | None:
+    """The files a heal re-ingested, backfilled or tombstoned at `head` (their `stats`)
+    change the name table as a commit's files do, so the untouched files whose edges or
+    declined sites name what they added, removed or retired are re-resolved the same way
+    (`pass_commit.resolve_dependents`): the per-commit caps, the overflow queued in
+    `dependents_pending` for the next reconcile to drain. None when nothing ran."""
+    if not stats:
+        return None
+    from server.code.app.index import gitrepo
+    from server.code.app.index.denylist import load_denylist
+    from server.code.app.index.ingest import ingest_file
+    from server.code.app.index.pass_commit import resolve_dependents
+    from server.embedding.embedder import get_embedder
+
+    return await resolve_dependents(
+        repo,
+        cfg.org,
+        cfg.namespace,
+        cfg.git_dir,
+        head,
+        list(stats),
+        {s.path for s in stats if s.path},
+        embedding_model=get_embedder().model_name,
+        gitrepo=gitrepo,
+        ingest_file=ingest_file,
+        denylist=await load_denylist(cfg, head, gitrepo.show_file),
+        result=result,
         stop_after=stop_after,
     )
 

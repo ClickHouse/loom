@@ -19,7 +19,7 @@ import asyncio
 import logging
 import time
 from collections.abc import Mapping
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from server.auth.context import current_caller
 from server.code.app.index import erasing, history_bound
@@ -40,6 +40,9 @@ from server.llm import customer
 from server.settings import settings
 from server.workers import pass_context
 from server.workers.status import log_pass_errors, record_pass, set_worker_identity
+
+if TYPE_CHECKING:
+    from server.code.app.index.ingest_stats import FileIngestStats
 
 logger = logging.getLogger("loom.workers.code_ingest")
 
@@ -489,7 +492,7 @@ async def _scope_of(cfg: Any, head: str) -> Any:
     return lambda path: takes_path(cfg.path_prefixes, denylist, path, declared=False)
 
 
-async def _tombstone_gone(repo: Any, cfg: Any, paths: list[str]) -> list[Any]:
+async def _tombstone_gone(repo: Any, cfg: Any, paths: list[str]) -> list[FileIngestStats]:
     """Tombstone indexed paths the head tree no longer has; returns each one's stats
     (the names and ids it retired)."""
     if not paths:
@@ -497,7 +500,7 @@ async def _tombstone_gone(repo: Any, cfg: Any, paths: list[str]) -> list[Any]:
     from server.code.app.index.ingest import tombstone_file
     from server.embedding.embedder import get_embedder
 
-    done: list[Any] = []
+    done: list[FileIngestStats] = []
     for path in paths:
         try:
             done.append(
@@ -512,49 +515,6 @@ async def _tombstone_gone(repo: Any, cfg: Any, paths: list[str]) -> list[Any]:
         except Exception as e:  # noqa: BLE001 — one bad path must not stop the pass
             logger.warning("code_ingest: reconcile tombstone %s failed: %s", path, e)
     return done
-
-
-async def _resolve_heal_dependents(
-    repo: Any,
-    cfg: Any,
-    head: str,
-    heals: tuple[Any, ...],
-    gone: list[Any],
-    drained: Any,
-    result: CodeIngestResult,
-    budget: PassBudget | None,
-) -> int:
-    """The files the reconcile re-ingested, backfilled (`heals`) or tombstoned (`gone`)
-    at `head` change the name table as a commit's files do, so the untouched files whose
-    edges or declined sites name what they added, removed or retired are re-resolved the
-    same way (`pass_commit._resolve_dependents`): the same caps, the overflow queued in
-    `dependents_pending` for the next reconcile to drain. Returns that queue's size."""
-    pending = int(getattr(drained, "remaining", 0) or 0)
-    stats = [s for h in heals for s in (getattr(h, "file_stats", None) or ())] + gone
-    if not stats:
-        return pending
-    from server.code.app.index import gitrepo
-    from server.code.app.index.denylist import load_denylist
-    from server.code.app.index.ingest import ingest_file
-    from server.code.app.index.pass_commit import _resolve_dependents
-    from server.embedding.embedder import get_embedder
-
-    deps = await _resolve_dependents(
-        repo,
-        cfg.org,
-        cfg.namespace,
-        cfg.git_dir,
-        head,
-        stats,
-        {str(getattr(s, "path", "") or "") for s in stats} - {""},
-        embedding_model=get_embedder().model_name,
-        gitrepo=gitrepo,
-        ingest_file=ingest_file,
-        denylist=await load_denylist(cfg, head, gitrepo.show_file),
-        result=result,
-        stop_after=budget.stop_after if budget is not None else None,
-    )
-    return int(deps.pending_total) if deps is not None and deps.pending_total else pending
 
 
 async def _backfill_missing(
@@ -613,7 +573,11 @@ async def _maybe_reconcile(
             detail = {}
         if time.time() - float(detail.get("at") or 0) < settings.code_reconcile_interval_seconds:
             return
-        from server.code.app.index.reconcile import find_stale_paths, heal
+        from server.code.app.index.reconcile import (
+            find_stale_paths,
+            heal,
+            resolve_heal_dependents,
+        )
         from server.embedding.embedder import get_embedder
 
         heal_budget = settings.code_reconcile_heal_per_pass
@@ -679,8 +643,13 @@ async def _maybe_reconcile(
             heal_budget - (healed.files if healed else 0) - (backfilled.files if backfilled else 0),
         )
         gone_stats = await _tombstone_gone(repo, cfg, gone_paths[:gone_budget])
-        pending = await _resolve_heal_dependents(
-            repo, cfg, head, (healed, backfilled), gone_stats, drained, result, budget
+        deps = await resolve_heal_dependents(
+            repo,
+            cfg,
+            head,
+            [s for h in (healed, backfilled) for s in getattr(h, "file_stats", ())] + gone_stats,
+            result=result,
+            stop_after=budget.stop_after if budget is not None else None,
         )
         remaining = found.stale_count - (healed.files if healed else 0)
         await repo.set_state(
@@ -711,7 +680,11 @@ async def _maybe_reconcile(
                     "backfilled": backfilled.files - len(refused) if backfilled else 0,
                     "unindexable": unindexable,
                     "dependents_drained": drained.files if drained else 0,
-                    "dependents_pending": pending,
+                    "dependents_pending": (
+                        deps.pending_total
+                        if deps is not None and deps.enqueued
+                        else (drained.remaining if drained else 0)
+                    ),
                 }
             ),
         )

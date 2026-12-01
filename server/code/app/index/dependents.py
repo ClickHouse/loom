@@ -113,6 +113,7 @@ class DependentsResult:
     reingested: int = 0
     skipped: int = 0  # not at this commit / not indexable
     queued: int = 0  # overflow written to dependents_pending this commit
+    enqueued: bool = False  # the overflow was merged into the queue; pending_total is its size
     pending_total: int = 0  # size of the queue after this commit
     dropped: int = 0  # overflow beyond code_ingest_dependents_pending_max
     edges_new: int = 0
@@ -564,6 +565,7 @@ async def run_for_commit(
     deps.by_source = by_source
     overflow.extend(deps.retry_paths)
     if overflow:
+        deps.enqueued = True
         deps.queued, deps.pending_total, deps.dropped = await enqueue_pending(
             repo,
             org,
