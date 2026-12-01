@@ -10,14 +10,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import {
-  appendRecalledStash,
-  completeBody,
-  readRunState,
-  recalledStashPath,
-  sessionRunId,
-  writeRunBegun,
-} from "../lib/run-hook.mjs";
+import { appendRecalledStash, readRunState, recalledStashPath, sessionRunId, writeRunBegun } from "../lib/run-hook.mjs";
 import { STALE_STATE_MS, sessionStatePath, sweepStaleStateFiles, writeJsonFile } from "../lib/tmp-state.mjs";
 import { recallBody } from "../lib/prompt-recall.mjs";
 import { sessionMemoryBody } from "../lib/session-memory.mjs";
