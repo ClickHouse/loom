@@ -1115,6 +1115,7 @@ def test_public_directory_counts_window_users_and_reports_coverage() -> None:
             "successful_requests": 29,
             "active_accounts": count,
             "account_reporting_installations": 2,
+            "floor_installations": 0,
             "loom_version": "1.2.0",
             "clickhouse_versions": [["", "26.1.0"], ["oss", "26.1.0"]],
             "postgres_versions": [["cloud", "17.5"]],
@@ -1126,6 +1127,7 @@ def test_public_directory_counts_window_users_and_reports_coverage() -> None:
     assert capped["successful_requests"] == 4
     assert capped["active_accounts"] is None
     assert capped["account_reporting_installations"] == 0
+    assert capped["floor_installations"] == 0
     assert capped["loom_version"] == "1.2.0"
     assert capped["clickhouse_versions"] == [["oss", "26.1.1"]]
     assert capped["postgres_versions"] == [["oss", "16.8"]]
@@ -1175,12 +1177,12 @@ def test_directory_users_take_the_larger_of_a_stale_window_count_and_a_recent_da
         (telemetry / "public-adoption.sql").read_text(),
     )
     users = {
-        (row["range_days"], row["domain"]): row["active_accounts"]
+        (row["range_days"], row["domain"]): (row["active_accounts"], row["floor_installations"])
         for row in map(json.loads, report["domain_accounts"])
     }
-    assert users[30, "limited.example"] == 30
-    assert users[90, "limited.example"] == 30
-    assert users[365, "limited.example"] == 30
+    assert users[30, "limited.example"] == (30, 1)
+    assert users[90, "limited.example"] == (30, 1)
+    assert users[365, "limited.example"] == (30, 1)
 
 
 def test_directory_users_ignore_a_window_count_from_an_earlier_window() -> None:
@@ -1213,9 +1215,10 @@ def test_directory_users_ignore_a_window_count_from_an_earlier_window() -> None:
         (telemetry / "public-adoption.sql").read_text(),
     )
     users = {
-        (row["range_days"], row["domain"]): row["active_accounts"]
+        (row["range_days"], row["domain"]): (row["active_accounts"], row["floor_installations"])
         for row in map(json.loads, report["domain_accounts"])
     }
     # The old day's own daily users (40) are still in every window, so they are the floor.
-    assert users[30, "limited.example"] == 40
-    assert users[90, "limited.example"] == 40
+    assert users[30, "limited.example"] == (40, 1)
+    assert users[90, "limited.example"] == (40, 1)
+    assert users[365, "limited.example"] == (40, 1)

@@ -430,7 +430,7 @@ LEFT JOIN (
 ) AS candidate USING (installation_id, range_days);
 
 -- Sum each installation's users in the window (`measured`) on its last active day.
--- `day` is the last complete UTC day the counts run through.
+-- `day` is the last complete UTC day of the window.
 CREATE OR REPLACE VIEW loom_product_analytics.public_adoption_domain_accounts
 SQL SECURITY DEFINER AS
 WITH
@@ -446,14 +446,16 @@ WITH
     -- one of the last two complete days so that it covers this window, and its peak daily
     -- users on days with successful requests. A build that sends no window count, or whose
     -- count read hit its limit, still sends daily users, and distinct users are at least
-    -- that many. One with neither stays unknown.
+    -- that many, so `floor` marks a count that is that lower bound. One with neither
+    -- stays unknown.
     measured AS (
         SELECT installation_id, range_days,
                argMaxOrNullIf(window_accounts, day,
                               isNotNull(window_accounts) AND day >= today_utc - 2) AS window_count,
                maxOrNullIf(active_accounts, successful_requests > 0) AS daily_peak,
                if(isNull(window_count), daily_peak,
-                  if(isNull(daily_peak), window_count, greatest(window_count, daily_peak))) AS period_accounts
+                  if(isNull(daily_peak), window_count, greatest(window_count, daily_peak))) AS period_accounts,
+               isNotNull(daily_peak) AND (isNull(window_count) OR window_count < daily_peak) AS floor
         FROM (
             SELECT installation_id, day, active_accounts, successful_requests, range_days,
                    multiIf(range_days = 30, active_accounts_30d,
@@ -471,6 +473,7 @@ SELECT
     sumOrNull(daily.active_accounts) AS active_accounts,
     if(isNull(active_accounts), NULL, today_utc - 1) AS day,
     sum(daily.account_reporting_installations) AS account_reporting_installations,
+    sum(daily.floor_installations) AS floor_installations,
     sumIf(daily.successful_requests, daily.in_window) AS successful_requests,
     uniqExactArrayIf(daily.active_installation_ids, daily.in_window) AS active_installations,
     argMaxOrNullIf(daily.loom_version, daily.day, daily.in_window) AS loom_version,
@@ -486,6 +489,7 @@ FROM (
         domain, range_days, scoped_activity.day AS day, in_window,
         sumOrNullIf(period_accounts, count_installation) AS active_accounts,
         countIf(count_installation AND isNotNull(period_accounts)) AS account_reporting_installations,
+        countIf(count_installation AND measured.floor) AS floor_installations,
         sum(scoped_activity.successful_requests) AS successful_requests,
         groupUniqArray(scoped_activity.installation_id) AS active_installation_ids,
         argMax(loom_version, tuple(reported_at, scoped_activity.installation_id)) AS loom_version,
