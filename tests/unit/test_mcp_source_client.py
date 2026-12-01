@@ -887,6 +887,16 @@ def paginated_config() -> source.MCPSourceConfig:
     return replace(conf, search=replace(conf.search, next_cursor_path=("cursor",)))
 
 
+@pytest.mark.parametrize("cursor_argument", [None, "undeclared", "numeric"])
+def test_search_mapping_requires_a_string_cursor_argument(cursor_argument: str | None) -> None:
+    conf = paginated_config()
+    assert conf.search is not None
+    search = replace(conf.search, cursor_argument=cursor_argument)
+    search.input_schema["properties"]["numeric"] = {"type": "integer"}
+    with pytest.raises(source.MCPSourceError, match="^MCP source config$"):
+        client(replace(conf, search=search))
+
+
 @pytest.mark.asyncio
 async def test_state_guard_mapped_search_accepts_final_optional_cursor_omission(
     monkeypatch: pytest.MonkeyPatch,

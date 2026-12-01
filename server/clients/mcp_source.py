@@ -550,6 +550,11 @@ def _validate_tool_mapping(mapping: MCPToolMapping) -> None:
         raise MCPSourceError("config")
     if mapping.cursor_argument is not None:
         _string(mapping.cursor_argument, 128)
+        cursor_schema = mapping.input_schema.get("properties", {}).get(mapping.cursor_argument)
+        if cursor_schema is None or cursor_schema["type"] != "string":
+            raise MCPSourceError("config")
+    elif mapping.next_cursor_path is not None:
+        raise MCPSourceError("config")
     _json(mapping.fixed_arguments, 16_384)
     if mapping.argument_name in mapping.fixed_arguments or (
         mapping.cursor_argument is not None
