@@ -1171,15 +1171,15 @@ key under its exact owner lease, queues every historical source id, clears only 
 current registrations, and physically deletes account and source history with raw residue
 verification. Ordinary disconnect still refuses another live generation. The cleanup runs
 before publication in `loom reconcile` for either restored store. For a ClickHouse-only
-deployment, stop every serving process, restore its configured stores, then run `python
-dev/restore_connected_accounts.py` and repeat with `--apply`. The script accepts only the
-configured deployment and preserves its authority and cell checks; it does not attach
-cleanup to the generic loader's arbitrary database or scratch target. Recent worker
-activity refuses cleanup, and so does any source row carrying a worker marker, since this
-build cannot account for worker history. Local completion precedes bounded best-effort
-provider revocation outside leases, and revocation failure cannot restore credentials.
-Complete the separate mirror-content restore cleanup before serving; account cleanup
-alone does not prove every mirror document, chunk, head and original was erased.
+deployment, stop every serving process, restore its configured stores, then run
+`python dev/restore_connected_accounts.py` and repeat with `--apply`. The script accepts
+only the configured deployment and preserves its authority and cell checks; it does not
+attach cleanup to the generic loader's arbitrary database or scratch target. Recent
+worker activity refuses cleanup, and so does any source row carrying a worker marker,
+since this build cannot account for worker history. Local completion precedes bounded
+best-effort provider revocation outside leases, and revocation failure cannot restore
+credentials. Complete the separate mirror-content restore cleanup before serving; account
+cleanup alone does not prove every mirror document, chunk, head and original was erased.
 
 A source N-1 can operate on (`shared`, `access: namespace`, with items today's config
 can express) keeps today's columns as they are: `kind`, its credential in
