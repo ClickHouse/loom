@@ -20,7 +20,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
 
-from server.core.naming import SENTINEL
+from server.core.naming import SENTINEL, org_or_sentinel
 from server.observability import invocation
 from server.observability.sli import row_status
 
@@ -81,7 +81,7 @@ def emit_token_refusal(
     `consumer`: the one the connection names, below a token's claim. The
     refused call's trace is named after the same op."""
     invocation.name_call(op_name)
-    org = invocation.named_org(org or str(getattr(auth, "org", "") or ""))
+    org = org_or_sentinel(org or str(getattr(auth, "org", "") or ""))
     status = row_status(False, error_code, None, server_fault=server_fault)
     if not batch_allows_row(op_name, error_code, org, status):
         return

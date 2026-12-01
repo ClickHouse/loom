@@ -17,6 +17,7 @@ from typing import Any, NamedTuple
 
 from server.core.diagnostics import codes_only
 from server.core.errors import TIMEOUT_CODES, LoomServerError, error_class
+from server.core.naming import org_or_sentinel
 
 _ID = re.compile(r"[a-zA-Z0-9_.:-]{1,128}")
 _declared: contextvars.ContextVar[dict[str, str] | None] = contextvars.ContextVar(
@@ -105,13 +106,6 @@ def enclosing_span() -> Any:
     return _active.get().enclosing
 
 
-def named_org(org: str) -> str:
-    """The org a span or refusal row names: "-" for "*" or "", as
-    `genai.stamp_identity` names an identity with no org, so no org's erasure
-    matches it."""
-    return org if org not in ("", "*") else "-"
-
-
 def mark_batch_request(auth: Any) -> None:
     """Mark the current span as an MCP batch's request span: Langfuse drops it,
     and it carries the token's org and subject. Its calls may name different
@@ -123,7 +117,7 @@ def mark_batch_request(auth: Any) -> None:
         return
     span.set_attribute("loom.call.enclosing", True)
     if auth is not None:
-        span.set_attribute("loom.org", named_org(auth.org))
+        span.set_attribute("loom.org", org_or_sentinel(auth.org))
         span.set_attribute("loom.user_id", auth.subject)
         span.set_attribute("enduser.id", auth.subject)
 

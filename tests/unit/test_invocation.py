@@ -1429,3 +1429,17 @@ def test_an_org_wide_token_names_no_org_on_its_spans(spans, org):
         invocation.mark_batch_request(auth)
     call, request = spans.get_finished_spans()
     assert call.attributes["loom.org"] == request.attributes["loom.org"] == "-"
+    assert "org:-" in call.attributes["langfuse.trace.tags"]
+
+
+@pytest.mark.parametrize(("token_org", "named"), [("*", None), ("o", "*"), ("", None)])
+def test_a_refusal_row_names_no_org_for_a_wildcard_or_empty_org(monkeypatch, token_org, named):
+    from server.transport.mcp_ledger import emit_token_refusal
+
+    rows = []
+    monkeypatch.setattr(
+        "server.observability.ledger.emit_agent_event", lambda **row: rows.append(row)
+    )
+    auth = SimpleNamespace(org=token_org, subject="alice", consumer="")
+    emit_token_refusal("memory.set", auth, error_code="ORG_MISMATCH", org=named or "")
+    assert [row["identity"]["org"] for row in rows] == ["-"]

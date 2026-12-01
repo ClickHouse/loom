@@ -90,6 +90,13 @@ def named(value: str | None, *, wildcard: bool = False) -> str | None:
     return value
 
 
+def org_or_sentinel(org: str) -> str:
+    """The org a span or ledger row names: SENTINEL for "*" or "", as
+    `genai.stamp_identity` names an identity with no org, so no org's erasure
+    matches it."""
+    return named(org, wildcard=True) or SENTINEL
+
+
 def is_anonymous_user(user_id: str) -> bool:
     """Whether `user_id` names no user: the sentinel, or sent empty (stored as given)."""
     return named(user_id) is None

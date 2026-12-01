@@ -29,6 +29,7 @@ from typing import Any
 
 from server.core.ch_names import otel_table
 from server.core.diagnostics import public_only
+from server.core.naming import org_or_sentinel
 from server.observability import invocation
 from server.observability.otel_exporters import (
     _SPAN_SCHEDULE_DELAY_MS,
@@ -645,7 +646,7 @@ def stamp_token_identity(auth: Any, operation: str, request_id: str = "") -> Non
         return
     set_loom_attributes(
         op_name=operation,
-        org=invocation.named_org(auth.org),
+        org=org_or_sentinel(auth.org),
         namespace="-",
         agent="-",
         user_id=auth.subject,

@@ -864,14 +864,9 @@ def _query_tag_left_as_found() -> Iterator[None]:
 
 @pytest.fixture(autouse=True)
 def _genai_identity_left_as_found() -> Iterator[None]:
-    """Start every test with no request identity, and put back what was there.
-
-    A test that calls an MCP outcome helper outside a call publishes its tenant
-    and capture level in the main thread's context; a later test's provider span
-    then reads that level instead of the operator default. The leak is the
-    test's own state, not a server bug, so it is reset here rather than failing
-    the leaking test.
-    """
+    """Start every test with no request identity and restore the previous one: a
+    test that calls an MCP outcome helper outside a call would otherwise leave its
+    capture level for the next test."""
     from server.observability import genai
 
     with genai.cleared_identity():
