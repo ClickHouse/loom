@@ -662,7 +662,9 @@ async def run_first_turn(
     if not user_id or user_id == "-" or user_id != user_id.strip():
         raise ValueError("The memory provider needs an authenticated user ID")
 
-    async with LoomAgent(org="acme", namespace="support", session_protection=protection) as loom_agent:
+    async with LoomAgent(
+        org="acme", namespace="support", session_protection=protection
+    ) as loom_agent:
         agent = Agent(
             client=chat_client,
             instructions="You are a helpful assistant.",
