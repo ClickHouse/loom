@@ -12,11 +12,11 @@ on 36 conceptual questions and 6% on 24 multi-hop questions, where tracing a bug
 fix on a release branch cost the same both ways.
 
 Both arms ran Claude Code (`claude-sonnet-5`) on the same checkout: one plain session, one
-with the Loom plugin and the `coding` toolset. The comparison measures
-the plugin as a whole; it does not separate the code index from memory. Results are
-specific to the tested workloads. With Loom a question takes longer on the clock: the
-plugin's per-prompt search and the MCP round trips add latency. How per-question cost is
-compared against run-to-run noise is on the results page.
+with the Loom plugin and the `coding` toolset. The comparison measures the plugin as a
+whole; it does not separate the code index from memory. Results are specific to the
+tested workloads. With Loom a question takes longer on the clock: the plugin's per-prompt
+search and the MCP round trips add latency. How per-question cost is compared against
+run-to-run noise is on the results page.
 [With and without Loom](../benchmarks/results.md#with-and-without-loom) has every set, the
 protocol and the artifacts, and [evaluate Loom](../getting-started/evaluate.md) shows how
 to measure it on your own repository.
