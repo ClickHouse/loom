@@ -1212,7 +1212,10 @@ namespace, as for the first index.
 ## Repairs
 
 `loom code reconcile --namespace NS` lists indexed paths whose chunks predate their last
-change at the branch head; `--heal` re-ingests them without moving the watermark.
+change at the branch head; `--heal` re-ingests them without moving the watermark, then
+re-resolves the dependents of what it healed the way a commit does. It exits 1 when that
+step fails. Paths past the step's cap wait in `dependents_pending` for the worker's next
+reconcile, which drains them (`LOOM_CODE_RECONCILE_ENABLED`).
 
 **After an extractor change.** The code of the modules in `EXTRACTOR_MODULES`
 (`server/code/domain/extract/extractor_stamp.py`) and the grammar versions form the
