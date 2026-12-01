@@ -94,11 +94,12 @@ JSON and sets `value_truncated` or `previous_truncated`.
 A cell refuses before its started audit, with no business work, when the bot or cell cannot
 be verified or an argument is invalid: an unknown, secret or startup-only setting, a value
 the setting refuses, an unknown rate-limit class or operation, a subject no token carries, a
-regex that does not compile, a signing key to retire that the cell does not hold, or a
-rotation `loom signing-key rotate` would refuse (the dev-default secret, or an activation
-sooner than the cell's refresh allows). Any failure after the started audit, a deadline or
-ceiling included, answers as unsettled. A subject revocation that is recorded but does not
-finish is unsettled too; running `loom revoke-token` again on that cell finishes it.
+regex that does not compile, a signing key to retire that the cell does not hold or one
+whose retirement would leave no key to sign with, or a rotation `loom signing-key rotate`
+would refuse (the dev-default secret, or an activation sooner than the cell's refresh
+allows). Any failure after the started audit, a deadline or ceiling included, answers as
+unsettled. A subject revocation that is recorded but does not finish is unsettled too;
+running `loom revoke-token` again on that cell finishes it.
 
 The command runs one cell at a time and stops at the first cell that does not complete,
 whether its outcome is a known no-action refusal or unsettled; `--resume` continues from
@@ -168,9 +169,11 @@ could have sent: a cross-site `Origin` or `Sec-Fetch-Site`, or a remote call wit
 authentication off. `SECURITY_UNAVAILABLE` is a bot or cell that could not be verified, and
 `CELL_UNAVAILABLE` a cell whose identity is not live, or a store or audit failure after
 verification and before the started audit is confirmed; both answer 503 and can be retried.
-`AUTOMATION_UNPROVISIONED` answers 409: the router names no automation bot for the cell, and
-no retry passes until `loom cell automation` runs for it. A census that holds such a cell
-stops the run before any action, with a message that names the cell.
+`AUTOMATION_UNPROVISIONED` answers 409 when the cell cannot read its automation bot from the
+router, and no retry passes until the cause is fixed: run `loom cell automation` when the
+router names no automation bot for the cell, fix the cell's router URL and credential
+configuration, or replace a stale cell credential with `loom cell credential`. A census that
+holds such a cell stops the run before any action, with a message that names the cell.
 A `known-no-action` cell is attempted again on resume; `dispatching` and `UNSETTLED` stop
 resume as described above.
 

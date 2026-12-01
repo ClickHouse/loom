@@ -218,7 +218,7 @@ async def _authority(context: CellTargetContext, deadline: float) -> AutomationB
         ) as client:
             async with client.stream("GET", url, headers=headers) as response:
                 # A limited or failing router may answer on retry; any other refusal
-                # means this cell holds no automation the router can name.
+                # (no automation bot, a stale credential) needs an operator fix.
                 if response.status_code == 429 or response.status_code >= 500:
                     raise _refuse("security_unavailable", 503)
                 if (

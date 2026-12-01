@@ -324,3 +324,39 @@ def test_an_unprovisioned_cell_in_the_census_or_point_read_is_named_not_an_outag
         body = answer.json()
         assert (body["code"], body["cell"]) == ("ADMINISTRATION_UNPROVISIONED", "later")
         assert "loom cell automation" in body["error"]
+
+
+@pytest.mark.parametrize("change", [{"state": "attaching"}, {"mode": "recording"}])
+def test_an_unready_cell_without_identities_answers_unready_not_unprovisioned(
+    monkeypatch: pytest.MonkeyPatch, change: dict[str, str]
+) -> None:
+    """`loom cell automation` refuses a cell that is not serving and enforced, so such a cell
+    is never told to run it."""
+    operator = "lco_" + "7" * 128
+    monkeypatch.setattr(
+        settings, "router_operator_sha256", hashlib.sha256(operator.encode()).hexdigest()
+    )
+    record = _row(administration="[]", **change)
+    for key in ("closed", "credential_sha256", "credential_next_sha256"):
+        record.pop(key)
+    record["mutation_generation"] = str(record["mutation_generation"])
+    payload = {"payload": json.dumps(record)}
+
+    class Connection:
+        async def fetchrow(self, _sql: str, *args: Any, **options: Any) -> Any:
+            return payload
+
+        async def cursor(self, _sql: str, **options: Any) -> Any:
+            yield payload
+
+    @asynccontextmanager
+    async def connection() -> Any:
+        yield Connection()
+
+    monkeypatch.setattr(directory, "_administration_read", connection)
+    client = TestClient(router_app.build_app(router_app.Router()))
+    headers = {"Authorization": f"Bearer {operator}"}
+    for path in ["/cells/v1/operator/cells", "/cells/v1/operator/cells/later/administration"]:
+        answer = client.get(path, headers=headers)
+        assert answer.status_code == 503
+        assert answer.json() == {"error": "cell administration census is unavailable"}

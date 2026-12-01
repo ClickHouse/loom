@@ -211,8 +211,9 @@ async def test_retiring_a_key_the_cell_does_not_hold_is_a_known_no_action(
     retire.assert_not_awaited()
 
 
-async def test_retiring_the_only_signer_is_a_known_no_action(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("root_row", ["match", "other"])
+async def test_a_retire_the_keyring_would_refuse_is_a_known_no_action(
+    monkeypatch: pytest.MonkeyPatch, root_row: str
 ) -> None:
     from datetime import UTC, datetime
 
@@ -224,7 +225,10 @@ async def test_retiring_the_only_signer_is_a_known_no_action(
     monkeypatch.setattr(cell_admin_actions, "get_client", lambda: object())
     now = datetime(2026, 1, 1, tzinfo=UTC)
     held = keyring.SigningKey("k-held", "HS256", "secret", "", now)
-    view = keyring._View(keys={"k-held": held}, retired=frozenset({keyring.ROOT_KID}))
+    # "match": the held key is the only signer. "other": the root still signs, but the
+    # keyring was recorded under another root secret.
+    retired = frozenset({keyring.ROOT_KID}) if root_row == "match" else frozenset()
+    view = keyring._View(keys={"k-held": held}, retired=retired, root_row=root_row)
     monkeypatch.setattr(keyring, "_read", AsyncMock(return_value=view))
     monkeypatch.setattr(keyring, "_ch_now", AsyncMock(return_value=now))
     listing = AsyncMock(return_value=[{"kid": "k-held"}])

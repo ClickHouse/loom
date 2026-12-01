@@ -833,11 +833,15 @@ def _signers_left(kid: str, view: _View, now: datetime) -> str | None:
 
 
 async def retire_refusal(kid: str, *, ch: _CHClient) -> str | None:
-    """The signer check `retire` makes, on a fresh read and without its claim, so a
-    caller can refuse before it records anything. None when the read failed: the
-    retire itself then decides."""
+    """Why `retire` would refuse `kid`, from a fresh read and without its claim or any
+    write: a keyring recorded under another root secret, or no key left to sign with.
+    None when neither holds or the read failed: the retire itself then decides."""
     view = await _read(ch=ch)
-    return None if view is None else _signers_left(kid, view, await _ch_now(ch))
+    if view is None:
+        return None
+    if view.root_row == "other":
+        return _OTHER_ROOT
+    return _signers_left(kid, view, await _ch_now(ch))
 
 
 async def _retire(kid: str, *, ch: _CHClient, held: Callable[[], bool]) -> bool:
