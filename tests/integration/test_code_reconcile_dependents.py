@@ -215,3 +215,60 @@ async def test_the_heals_dependents_keep_the_cap_and_queue_the_overflow(
         assert await _edges_to(repo, cfg, path, helper) == []
         assert await _declined(repo, cfg, path) == [("helper", "unresolved", 2, head)]
     assert (await dependents.read_pending(repo, cfg.org, cfg.namespace))[0] == []
+
+
+async def _reconcile_detail(repo: Any, cfg: Any) -> dict[str, Any]:
+    import json
+
+    state = await repo.all_state(cfg.org, cfg.namespace)
+    detail: dict[str, Any] = json.loads(state["reconcile"]["detail"])
+    return detail
+
+
+async def test_a_definition_a_gone_path_retired_releases_the_untouched_callers_edge(env) -> None:
+    repo, cfg, work, embedder = env
+    first = _commit(work, {"src/lib.cpp": _LIB_HELPER, "src/caller0.cpp": _caller(0)})
+    await _index(repo, cfg, embedder, first, ["src/lib.cpp", "src/caller0.cpp"])
+    helper = await _helper_id(repo, cfg)
+    assert len(await _edges_to(repo, cfg, "src/caller0.cpp", helper)) == 1
+
+    _git(work, "rm", "-q", "src/lib.cpp")  # caller0.cpp untouched
+    _git(work, "commit", "-qm", "drop lib")
+    head = _git(work, "rev-parse", "HEAD")
+    result = await _reconcile(repo, cfg, head)
+
+    detail = await _reconcile_detail(repo, cfg)
+    assert (detail["gone"], detail["gone_tombstoned"], detail["healed"]) == (1, 1, 0), (
+        "lib.cpp's row recorded its blob, so the head tree judged it gone and the "
+        "reconcile tombstoned it"
+    )
+    assert await _edges_to(repo, cfg, "src/caller0.cpp", helper) == [], "no edge outlives it"
+    assert await _declined(repo, cfg, "src/caller0.cpp") == [("helper", "unresolved", 2, head)]
+    assert result.dependents_reingested == 1
+
+
+async def test_a_definition_the_backfill_adds_binds_an_untouched_callers_declined_site(
+    env,
+) -> None:
+    repo, cfg, work, embedder = env
+    head = _commit(work, {"src/lib.cpp": _LIB_HELPER, "src/caller0.cpp": _caller(0)})
+    await _index(repo, cfg, embedder, head, ["src/caller0.cpp"])  # the walk never reached lib.cpp
+    assert await _declined(repo, cfg, "src/caller0.cpp") == [("helper", "unresolved", 2, head)]
+
+    result = await _reconcile(repo, cfg, head)
+
+    detail = await _reconcile_detail(repo, cfg)
+    assert (detail["missing"], detail["backfilled"], detail["healed"]) == (1, 1, 0)
+    helper = await _helper_id(repo, cfg)
+    (edge,) = await _edges_to(repo, cfg, "src/caller0.cpp", helper)
+    assert (
+        _text(edge["to_qualified_name"]),
+        edge["confidence"],
+        _text(edge["indexed_commit"]),
+    ) == (
+        "DB::helper",
+        pytest.approx(0.6),
+        head,
+    )
+    assert await _declined(repo, cfg, "src/caller0.cpp") == [], "the declined site is retired"
+    assert result.closure_resolved == 1
