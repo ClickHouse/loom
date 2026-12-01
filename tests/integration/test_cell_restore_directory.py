@@ -521,25 +521,42 @@ async def test_retained_own_configuration_recovery_is_reported_without_changing_
         before = await conn.fetchrow(
             "SELECT current_fp::text AS current,next_fp::text AS next FROM loom.cell_self"
         )
+        from server.cli import cell_restore_pg as local
         from server.core.schema import pg_migrate
 
-        real_migrate, seen = pg_migrate.migrate_borrowed, []
+        real_migrate, real_current = pg_migrate.migrate_borrowed, local.schema_current
+        during: list[dict[str, int]] = []
+        restored: list[dict[str, int]] = []
+
+        async def settings_in_force(session):
+            return await session.fetch(
+                "SELECT name, setting FROM pg_settings WHERE name IN "
+                "('statement_timeout', 'client_connection_check_interval') ORDER BY name"
+            )
 
         async def observed(session):
-            seen.append(await session.fetchval("SHOW client_connection_check_interval"))
-            seen.append(await session.fetchval("SHOW statement_timeout"))
+            during.append({r["name"]: int(r["setting"]) for r in await settings_in_force(session)})
             return await real_migrate(session)
 
+        async def after(session):
+            if during and not restored:  # the check right after the migration
+                restored.append(
+                    {r["name"]: int(r["setting"]) for r in await settings_in_force(session)}
+                )
+            return await real_current(session)
+
         monkeypatch.setattr(pg_migrate, "migrate_borrowed", observed)
+        monkeypatch.setattr(local, "schema_current", after)
         # A session timeout past --wait, so the migration's own bound is what the check sees.
         monkeypatch.setattr(settings, "pg_statement_timeout_ms", 60_000)
         result = await cell_restore.Restore(
             argparse.Namespace(cell="first", wait=15), ROUTER, cell_restore.Budget(15)
         ).run(OfflineClickHouse())
-        # The migration ran under the rest of --wait, cancelled with its client.
-        timeout = seen[1]
-        seconds = float(timeout[:-2]) / 1000 if timeout.endswith("ms") else float(timeout[:-1])
-        assert seen[0] == "1s" and 0 < seconds <= 15
+        # The migration ran under the rest of --wait, cancelled with its client; the
+        # session's own settings were back for the repair after it (both in ms).
+        assert during[0]["client_connection_check_interval"] == 1000
+        assert 0 < during[0]["statement_timeout"] <= 15_000
+        assert restored == [{"client_connection_check_interval": 0, "statement_timeout": 60_000}]
         assert result["prepare_required"] is (own_case == "absent")
         assert result["configuration_recovery_required"] is (own_case == "mismatching")
         assert result["resume_attach"] is True
