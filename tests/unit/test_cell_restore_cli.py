@@ -605,8 +605,10 @@ async def test_migrations_run_bounded_by_the_rest_of_the_wait(monkeypatch):
     await cell_restore._migrate(Connection(), 12.5)
     assert calls == [
         "SET statement_timeout = 12500",
+        "SET client_connection_check_interval = '1s'",
         "migrate",
         f"SET statement_timeout = {int(settings.pg_statement_timeout_ms)}",
+        "RESET client_connection_check_interval",
     ]
 
 
@@ -623,7 +625,7 @@ def test_resume_attach_is_reported_for_an_attaching_sole_first_cell_only(
     state, first, sole, resume
 ):
     value = {**descriptor(), "state": state, "is_first": first, "sole_cell": sole}
-    assert cell_restore.resume_attach(value) is resume
+    assert local.resume_attach(value) is resume
 
 
 @pytest.mark.asyncio

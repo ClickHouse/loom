@@ -521,9 +521,21 @@ async def test_retained_own_configuration_recovery_is_reported_without_changing_
         before = await conn.fetchrow(
             "SELECT current_fp::text AS current,next_fp::text AS next FROM loom.cell_self"
         )
+        from server.core.schema import pg_migrate
+
+        real_migrate, seen = pg_migrate.migrate_borrowed, []
+
+        async def observed(session):
+            seen.append(await session.fetchval("SHOW client_connection_check_interval"))
+            seen.append(await session.fetchval("SHOW statement_timeout"))
+            return await real_migrate(session)
+
+        monkeypatch.setattr(pg_migrate, "migrate_borrowed", observed)
         result = await cell_restore.Restore(
             argparse.Namespace(cell="first", wait=15), ROUTER, cell_restore.Budget(15)
         ).run(OfflineClickHouse())
+        # The migration ran under the restore's deadline, cancelled with its client.
+        assert seen[0] == "1s" and seen[1] != "0"
         assert result["prepare_required"] is (own_case == "absent")
         assert result["configuration_recovery_required"] is (own_case == "mismatching")
         assert result["resume_attach"] is True

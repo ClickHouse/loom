@@ -127,6 +127,16 @@ async def state(conn: Any, descriptor: dict[str, Any], recorded: dict[str, Any])
     return dict(await transaction(conn, write))
 
 
+def resume_attach(descriptor: dict[str, Any]) -> bool:
+    """Whether attach is still the cell's to finish: an attaching first cell that is the
+    directory's sole cell. Only such a cell keeps local tenancy the directory lacks."""
+    return (
+        descriptor["state"] == "attaching"
+        and descriptor["is_first"] is True
+        and descriptor["sole_cell"] is True
+    )
+
+
 class LocalTenancy:
     """Ordered pages keep validation proportional to this cell, with bounded memory."""
 
@@ -172,11 +182,7 @@ class LocalTenancy:
                 self.advance()
 
     def keep_extra(self, org: str, descriptor: dict[str, Any]) -> None:
-        if not (
-            descriptor["is_first"]
-            and descriptor["state"] == "attaching"
-            and descriptor["sole_cell"]
-        ):
+        if not resume_attach(descriptor):
             raise NotRestored(
                 f"local tenancy {org!r} is absent from this cell's permanent placements"
             )

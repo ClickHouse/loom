@@ -167,25 +167,16 @@ async def _page(
             return dict(answer)
 
 
-def resume_attach(descriptor: dict[str, Any]) -> bool:
-    """Whether the operator resumes attach after restore: attach accepts the first cell
-    only, and only while it is the directory's sole cell."""
-    return (
-        descriptor["state"] == "attaching"
-        and descriptor["is_first"] is True
-        and descriptor["sole_cell"] is True
-    )
-
-
 async def _migrate(conn: Any, seconds: float) -> None:
     from server.core.schema import pg_migrate
 
-    # Migrations get the rest of --wait, not the cell's statement timeout: closing the
-    # client leaves its statement running on the server, so this bounds each statement
-    # by the budget left when migration starts.
+    # Each migration statement gets the rest of --wait, and the server cancels it once
+    # the client's connection closes, so none outlives the restore.
     await conn.execute(f"SET statement_timeout = {max(1, int(seconds * 1000))}")
+    await conn.execute("SET client_connection_check_interval = '1s'")
     await pg_migrate.migrate_borrowed(conn)
     await conn.execute(f"SET statement_timeout = {int(settings.pg_statement_timeout_ms)}")
+    await conn.execute("RESET client_connection_check_interval")
     if not await local.schema_current(conn):
         raise ValueError("Postgres migrations remain pending")
     await local.transaction(conn, local.nothing)
@@ -348,7 +339,7 @@ class Restore:
                     "configuration_recovery_required": stores.configuration_recovery_required(
                         rows["own"], self.recorded["deployment_id"]
                     ),
-                    "resume_attach": resume_attach(descriptor),
+                    "resume_attach": local.resume_attach(descriptor),
                 }
             except protocol.SnapshotChanged:
                 first = await self.page(None, None)
