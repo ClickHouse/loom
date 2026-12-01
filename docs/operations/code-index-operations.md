@@ -600,10 +600,22 @@ memory the workers process has. The full index of such a tree takes about an hou
   registry, incompatible lockfile or generated types requiring a build can still need
   project-specific configuration. `workers.status` names the failed installer and its
   exit code, and the entry's tier-health record (`code.index_status`) holds the end of
-  the installer's output. Server credentials are not passed into the installer environment.
+  the installer's output. Server credentials are not passed into the installer environment,
+  except the variables `LOOM_CODE_TIER_ENV_PASSTHROUGH` names.
   The server reads the checkout's `package.json` (up to 1 MiB) and each install root's
   `yarn.lock` (up to 64 MiB) only as regular files, never through a link; a symlinked one
   fails the TypeScript pass even when the link points inside the repository.
+- **A variable a repository's configuration reads reaches a compiler tier only by name.**
+  Each tier builds its environment from nothing, so an `.npmrc` line such as
+  `//registry.example.com/:_authToken=${NPM_TOKEN}` sends an empty token and the
+  dependency install fails with `E401`. `LOOM_CODE_TIER_ENV_PASSTHROUGH` is a
+  comma-separated list of variable names (`NPM_TOKEN,PIP_INDEX_URL`). The harness of every
+  compiler tier, and the TypeScript dependency install, get the worker's own value of each
+  named variable that is set. A name the tier sets itself (`PATH`, `HOME`, the git
+  settings) keeps the tier's value. Empty by default: nothing is forwarded. The values
+  reach only the tier's job, which runs the repository's build files (a CMake configure,
+  a package manager's configuration), so name only a credential that reads the registries
+  the indexed repositories need, and index only repositories you trust with it.
 - **Repository files are size-checked before they are read.** The ingest asks the mirror
   for a file's size first: a file over `LOOM_CODE_INGEST_MAX_FILE_BYTES` is not read, and
   its `code_files` row records the reason (`code.index_errors`); 0 lifts the cap. Every
@@ -659,7 +671,8 @@ dependency installs and the compiler-tier harnesses) inside one boundary built o
   `loom doctor` report `repo_sandbox_layout_refused`. The checkout (or the
   bare mirror, for a fetch) and the output directory are writable, the checkout's
   `.git` and the harness scripts are read-only, and `/tmp` and `HOME` are a fresh
-  directory removed after the job. No server environment, credentials, host `HOME`,
+  directory removed after the job. No server environment (a compiler tier's job carries
+  only the variables `LOOM_CODE_TIER_ENV_PASSTHROUGH` names), credentials, host `HOME`,
   Docker socket or other host paths;
 - rlimits, set by `prlimit`: `LOOM_CODE_SANDBOX_CPU_SECONDS` (7200),
   `LOOM_CODE_SANDBOX_MEMORY_MB` (16384) and `LOOM_CODE_SANDBOX_MAX_FILE_MB` (32768),

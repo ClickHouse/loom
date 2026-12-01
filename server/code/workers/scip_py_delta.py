@@ -34,6 +34,7 @@ from server.code.app.index.compiler_tier import (
     gone_documents,
     harness_failure,
     open_tier_delta,
+    passthrough_env,
     refusal_held,
     resolve_binary,
     resolve_checkout,
@@ -140,6 +141,7 @@ def _harness_env(delta_path: Path) -> dict[str, str]:
     node it was installed beside."""
     binary = resolve_binary(settings.code_scip_python_path)
     env = {
+        **passthrough_env(),
         **git_config_env(),
         "PATH": f"{binary.parent}:/usr/local/bin:/usr/bin:/bin",
         "PYTHON": sys.executable,  # converter needs the server's venv (protobuf runtime)

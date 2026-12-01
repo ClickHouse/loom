@@ -36,6 +36,7 @@ from server.code.app.index.compiler_tier import (
     git,
     harness_failure,
     open_tier_delta,
+    passthrough_env,
     refusal_held,
     resolve_binary,
     resolve_checkout,
@@ -147,6 +148,7 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipDeltaResult
             checkout,
             [scip_commit, target, "-"],
             {
+                **passthrough_env(),
                 **git_config_env(),
                 "PATH": "/usr/bin:/bin:/usr/local/bin",
                 # converter needs the server's venv (protobuf runtime)

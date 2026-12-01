@@ -313,3 +313,12 @@ def test_harness_env_and_registry(monkeypatch, tmp_path: Path):
     assert watermark_key_for("scip-python") == w.WATERMARK, (
         "the apply worker and this one share the key"
     )
+
+
+def test_harness_env_passes_only_the_named_variables(monkeypatch, tmp_path: Path):
+    monkeypatch.setattr(w.settings, "code_scip_python_path", str(tmp_path / "scip-python"))
+    monkeypatch.setenv("PIP_TOKEN", "t0k")
+    monkeypatch.setenv("OTHER_TOKEN", "nope")
+    monkeypatch.setattr(w.settings, "code_tier_env_passthrough", "PIP_TOKEN")
+    env = w._harness_env(tmp_path / "delta.json")
+    assert env["PIP_TOKEN"] == "t0k" and "OTHER_TOKEN" not in env

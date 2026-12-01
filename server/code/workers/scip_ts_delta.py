@@ -42,6 +42,7 @@ from server.code.app.index.compiler_tier import (
     gone_documents,
     harness_failure,
     open_tier_delta,
+    passthrough_env,
     refusal_held,
     resolve_binary,
     resolve_checkout,
@@ -189,6 +190,7 @@ def _harness_env(delta_path: Path, projects: tuple[str, ...], paths: bool) -> di
     # sits beside the LINK, not beside its target
     binary = resolve_binary(settings.code_scip_typescript_path)
     env = {
+        **passthrough_env(),
         **git_config_env(),
         # the binary's directory first: an npm-installed scip-typescript sits
         # beside the pnpm / node shims the harness needs

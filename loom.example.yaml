@@ -1218,6 +1218,12 @@ settings:
   # [restart]
   # code_compiler_share_mirror_packs: false
 
+  # CSV of environment variable names the compiler tiers copy from the worker's own
+  # environment into each harness and dependency install (a registry token a
+  # repository's .npmrc reads, say). A name the tier sets itself keeps the tier's value.
+  # Empty = none. [restart]
+  # code_tier_env_passthrough: ""
+
   # --- repository job sandbox ---
   # Resource limits (rlimits) for each process of a sandboxed repository job (clone,
   # fetch, dependency install, compiler-tier harness; code/app/index/sandbox.py). They

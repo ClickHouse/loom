@@ -540,3 +540,13 @@ async def test_a_window_with_no_go_change_keeps_the_note(monkeypatch, tmp_path: 
     monkeypatch.setattr(w, "modules_for_window", lambda changed, dirs: [])
     await _one_pass(monkeypatch, tmp_path, state, "")
     assert state["tier_health:go"] == note and state["scip_commit_go"] == "c" * 40
+
+
+def test_harness_env_passes_only_the_named_variables(monkeypatch, tmp_path):
+    monkeypatch.setattr(w.settings, "code_scip_go_bin_dir", str(tmp_path))
+    monkeypatch.setattr(w.settings, "code_scip_go_modcache", str(tmp_path / "modcache"))
+    monkeypatch.setenv("GOPROXY_TOKEN", "t0k")
+    monkeypatch.setenv("OTHER_TOKEN", "nope")
+    monkeypatch.setattr(w.settings, "code_tier_env_passthrough", "GOPROXY_TOKEN")
+    env = w._harness_env(tmp_path, [], _Cfg())
+    assert env["GOPROXY_TOKEN"] == "t0k" and "OTHER_TOKEN" not in env

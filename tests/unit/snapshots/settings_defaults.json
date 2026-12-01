@@ -439,6 +439,7 @@
  "code_symbol_uses_hub_fan_in": 200,
  "code_test_gate_run_templates": "",
  "code_test_neighbor_rows": 200,
+ "code_tier_env_passthrough": "",
  "code_tier_failing_error_lag_commits": 100,
  "code_tier_failing_warn_hours": 3.0,
  "code_tier_failing_warn_passes": 3,

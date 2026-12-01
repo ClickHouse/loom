@@ -2469,6 +2469,11 @@
           "type": "integer",
           "description": "Maximum neighboring test files examined for links to changed definitions. Between 1 and 4294967295; larger values consider more files before ranking."
         },
+        "code_tier_env_passthrough": {
+          "default": "",
+          "type": "string",
+          "description": "CSV of environment variable names the compiler tiers copy from the worker's own environment into each harness and dependency install (a registry token a repository's .npmrc reads, say). A name the tier sets itself keeps the tier's value. Empty = none."
+        },
         "code_tier_failing_error_lag_commits": {
           "default": 100,
           "minimum": 1,

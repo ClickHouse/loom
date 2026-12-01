@@ -48,6 +48,7 @@ from server.code.app.index.compiler_tier import (
     git,
     harness_failure,
     open_tier_delta,
+    passthrough_env,
     refusal_held,
     resolve_checkout,
     run_harness,
@@ -335,6 +336,7 @@ def _harness_env(out_dir: Path, modules: list[str], cfg: RepoConfig) -> dict[str
     private dependency the entry's token could read is not fetched."""
     modcache, gopath = _cache_dirs(cfg)
     env = {
+        **passthrough_env(),
         **git_config_env(),
         "PATH": ":".join([*_bin_dirs(), os.environ.get("PATH", os.defpath)]),
         "PYTHON": sys.executable,  # converter needs the server's venv (protobuf runtime)

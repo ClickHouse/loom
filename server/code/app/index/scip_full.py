@@ -113,6 +113,7 @@ async def run_full_harness(
     """The full-index harness as a repository job, writing `delta_path`:
     (exit code, end of its output), 124 on a timeout."""
     env = {
+        **compiler_tier.passthrough_env(),
         **git_config_env(),
         "PATH": "/usr/bin:/bin:/usr/local/bin",
         "PYTHON": sys.executable,
