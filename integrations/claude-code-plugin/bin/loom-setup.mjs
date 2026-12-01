@@ -1,12 +1,15 @@
 #!/usr/bin/env node
 // Sets Loom up in the repository it is run from: writes the instruction block
-// into CLAUDE.md (AGENTS.md under Codex, and where Claude Code reads that
-// file for want of a CLAUDE.md), between markers, creating the file when
-// there is none. A second run changes nothing; a run after the block's
-// wording changed replaces the block in place; nothing outside the markers is
-// touched. A CLAUDE.md that holds only the block beside the repository's
-// AGENTS.md is deleted and the block goes into the AGENTS.md, where Claude
-// Code then reads it: it reads AGENTS.md only where it finds no CLAUDE.md.
+// into CLAUDE.md (AGENTS.md under Codex, where CLAUDE.md imports it, and
+// where the repository has AGENTS.md and no CLAUDE.md with text), between
+// markers, creating the file when there is none. A second run changes
+// nothing; a run after the block's wording changed replaces the block in
+// place; nothing outside the markers is touched, but for two cases beside an
+// AGENTS.md. A CLAUDE.md that holds only the block is deleted and the block
+// goes into the AGENTS.md: Claude Code reads AGENTS.md only where it finds no
+// CLAUDE.md. Where a CLAUDE.local.md, or a CLAUDE.md of the person's own in
+// a folder above the checkout, keeps that AGENTS.md unread, the root's
+// CLAUDE.md gets the line that imports it, which every machine reads.
 //
 //   node loom-setup.mjs            write or update the block
 //   node loom-setup.mjs --remove   take the block out again
@@ -28,6 +31,9 @@ const SAID = {
   moved:
     "deleted the CLAUDE.md that held only the Loom block, which kept Claude Code from reading " +
     "the repository's own instructions; the block is in",
+  imported:
+    "added a CLAUDE.md that imports AGENTS.md, which Claude Code does not read by itself beside a " +
+    "CLAUDE.local.md or below a CLAUDE.md of your own; the block is in",
   removed: "removed the Loom block from",
   absent: "no Loom block in",
 };

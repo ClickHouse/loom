@@ -414,6 +414,9 @@ word (`off`, `false`, `no`, `0`) turns the recall off, and the status check
   only the block beside an AGENTS.md with text of its own: Claude Code reads
   AGENTS.md only where it finds no CLAUDE.md, so the repository's own
   instructions reach no session until setup moves the block into AGENTS.md.
+  It also names a current block in an AGENTS.md that Claude Code leaves
+  unread on this machine, for a CLAUDE.local.md or a CLAUDE.md above the
+  checkout: setup adds the CLAUDE.md that imports it.
   The block names a code tool, so the line is printed only
   when this session's own repository lookup found the checkout in an index:
   silent in memory mode and with `LOOM_CODE_MAP=false` (no lookup runs), in a

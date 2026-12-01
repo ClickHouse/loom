@@ -227,30 +227,39 @@ writes one block between two markers into the repository's `CLAUDE.md` (at the r
 under `.claude/` where the repository keeps it there) and creates the file when there is
 none. Where `CLAUDE.md` imports `AGENTS.md` with a line `@AGENTS.md`, the block goes into
 `AGENTS.md`, so a repository that Codex also works in keeps one copy. A block that one of
-those files already holds stays in that file. Nothing outside the markers changes, the
-block takes the file's line endings, and no server is called. The block applies from the
-next session. Commit the file: teammates get the block from the repository.
+those files already holds stays in that file. Nothing outside the markers changes, apart
+from the two `CLAUDE.md` cases below, the block takes the file's line endings, and no
+server is called. The block applies from the next session. Commit the file: teammates get
+the block from the repository.
 
 Claude Code reads a repository's `AGENTS.md` (at the root, or under `.claude/`) only where
-it finds no `CLAUDE.md` that holds text. The rule was checked on Claude Code 2.1.333; in
-a session, `/context` lists the instruction files it loaded. In a repository that has
-`AGENTS.md` and no `CLAUDE.md`, or an empty one, setup therefore writes the block into
-`AGENTS.md` and creates no `CLAUDE.md`: a `CLAUDE.md` holding only the block would replace
-the repository's own instructions in every session. Where a `CLAUDE.md` holds only the
-block beside an `AGENTS.md` with text of its own, the session-start line and
-`/loom:loom-status` say that `AGENTS.md` is not read, and the next `/loom:loom-setup`
-deletes that `CLAUDE.md` and puts the block in `AGENTS.md`. A `CLAUDE.md` with a line of
-your own stays, and so does the rule that it replaces `AGENTS.md`: import `AGENTS.md` from
-it to have both read.
+it finds no `CLAUDE.md` that holds text; text inside HTML comments does not count. The
+rule was checked on Claude Code 2.1.333; in a session, `/context` lists the instruction
+files it loaded. In a repository that has `AGENTS.md` and no `CLAUDE.md`, or one without
+text, setup therefore writes the block into `AGENTS.md` and creates no `CLAUDE.md`: a
+`CLAUDE.md` holding only the block would replace the repository's own instructions in
+every session. Where a `CLAUDE.md` holds only the block beside an `AGENTS.md` with text of
+its own, the session-start line and `/loom:loom-status` say that `AGENTS.md` is not read,
+and the next `/loom:loom-setup` deletes that `CLAUDE.md` and puts the block in
+`AGENTS.md`. A `CLAUDE.md` with a line of your own stays, and so does the rule that it
+replaces `AGENTS.md`: import `AGENTS.md` from it to have both read.
 
 A file of your own ends the reading of `AGENTS.md` in the same way: a `CLAUDE.local.md` in
 the repository, or a `CLAUDE.md`, `.claude/CLAUDE.md` or `CLAUDE.local.md` in a folder
-above it. For a checkout under your home folder, `~/.claude/CLAUDE.md` is such a file.
-Where one holds text, a block in `AGENTS.md` would reach no session: setup writes the
-block into `CLAUDE.md`, as in a repository without `AGENTS.md`, and leaves a `CLAUDE.md`
-that holds only the block in place. On a machine without such a file, that `CLAUDE.md`
-replaces `AGENTS.md`. Before you commit it, add the line `@AGENTS.md` to it: every machine
-then reads both files.
+above it. The `CLAUDE.md` of Claude Code's own configuration folder (`~/.claude/CLAUDE.md`,
+or the folder `CLAUDE_CONFIG_DIR` names) is not such a file, also for a checkout under
+your home folder: the client reads it in every checkout, and `AGENTS.md` beside it.
+Where one holds text, Claude Code reads the repository's `AGENTS.md` only through a
+`CLAUDE.md` that imports it. Setup picks the block's file from the repository alone, so it
+names `AGENTS.md` on that machine too, and it adds the line `@AGENTS.md` to the
+`CLAUDE.md` at the root: it creates the file where there is none, and a `CLAUDE.md` that
+held only the block becomes that one line. Your sessions then read the repository's
+`AGENTS.md`, which they did not before. Every machine reads the two files, with or
+without a file of its own above the checkout, so commit them together. Where a
+teammate's setup wrote the block into `AGENTS.md` and your machine has such a file, the
+session-start line and `/loom:loom-status` say that the block is not read, and
+`/loom:loom-setup` adds the `CLAUDE.md`. `--remove` takes the block out and leaves the
+import line.
 
 ```markdown
 <!-- loom:start (managed by Loom setup: edits here are overwritten) -->
@@ -364,8 +373,8 @@ and does not execute it. Zero explicit calls alone does not establish that Loom 
 
 Check the setup in this order:
 
-1. Check that the repository's `CLAUDE.md`, or its `AGENTS.md` where it has no `CLAUDE.md`,
-   holds [the instruction block](#the-instruction-block);
+1. Check that the repository's `CLAUDE.md`, or its `AGENTS.md` where it has no `CLAUDE.md`
+   or one that imports `AGENTS.md`, holds [the instruction block](#the-instruction-block);
    `/loom:loom-setup` writes it. Without it the agent rarely calls a Loom code tool. With
    it the agent calls `loom_code_search` when its own search misses the code or the task
    names no file or symbol.
@@ -1148,7 +1157,7 @@ the Grep tool and the Bash tool respectively.
 | `loom-mentor`              | which operation serves documents or records; a hint; "what can Loom do"  | the situation → plane → op map and what each hint code means                                                                                                                                               |
 | `loom-optimize`            | "optimize my namespace", "memory search is bad", a namespace-health line | `namespace.audit`, a plan the owner approves, `memory.move` with redirects ([guide](../../guides/optimize-namespace.md))                                                                                   |
 | `loom-session`             | "save this session", "resume", "where was I on this branch"              | lists the saved briefs, restores the one the user picks (the brief with the client's compaction summary, or with `--transcript` every recorded turn as well), or saves one; it never loads a brief unasked |
-| `loom-setup`               | only when you run `/loom:loom-setup`; the model cannot load it           | writes, updates or removes [the instruction block](#the-instruction-block) in `CLAUDE.md`, or in `AGENTS.md` where the repository has no `CLAUDE.md` (`bin/loom-setup.mjs`)                                |
+| `loom-setup`               | only when you run `/loom:loom-setup`; the model cannot load it           | writes, updates or removes [the instruction block](#the-instruction-block) in `CLAUDE.md`, or in the `AGENTS.md` that Claude Code reads (`bin/loom-setup.mjs`)                                             |
 | `loom-status`              | a tool says unauthenticated, the primer is missing, "is Loom working?"   | checks the Node runtime (installs it only on your yes), runs the client check, names the one fix                                                                                                           |
 | `improve-loom-for-my-repo` | the end of a session in which the code tools missed                      | turns the session's misses into reproducible findings for maintainers                                                                                                                                      |
 
