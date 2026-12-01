@@ -42,7 +42,7 @@ from server.code.app.common import (
     resolve_code_identity,
     schedule_code_trace,
 )
-from server.code.app.index import gitrepo
+from server.code.app.index import gitrepo, history_bound
 from server.code.app.index import pr_overlay as po
 from server.code.app.index.mirrors import history_dir
 from server.code.app.index.sql_names import combinator_stems, registration_classes
@@ -481,10 +481,15 @@ async def _mirror_leg(
     head: str,
     cits: list[cit.Citation],
     budget: _GitBudget | None = None,
+    *,
+    base_heads: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     """Read-only, bounded: rev-parse, one diff --name-only over the cited
     paths, git show per path while the budget lasts. `budget` is shared with
-    the PR-diff and registration legs when a request runs several."""
+    the PR-diff and registration legs when a request runs several. A commit
+    neither the index head nor a base namespace's (`base_heads`) contains is an
+    unknown commit: the draft was written against code the request reads, or the
+    leg has nothing to compare."""
     budget = budget or _GitBudget()
     out: dict[str, Any] = {
         "requested": requested,
@@ -499,6 +504,11 @@ async def _mirror_leg(
     try:
         budget.take()
         sha = await gitrepo.resolve_commit(git_dir, requested)
+        for inside in (head, *base_heads):
+            if await history_bound.contains(git_dir, inside, sha):
+                break
+        else:
+            raise ValueError(requested)
     except (ValueError, gitrepo.GitError) as e:
         out["error"] = "unknown_commit" if isinstance(e, ValueError) else "git_error"
         out["calls"], out["ms"] = budget.calls, int((time.monotonic() - budget.t0) * 1000)
@@ -892,7 +902,18 @@ async def _git_legs(
         return at, pr
     if at_commit:
         with code_span("verify_citations.mirror") as sp:
-            at = await _mirror_leg(git_dir, at_commit, head, cits, budget=budget)
+            # A release-branch request also reads its trunk namespace, whose ledger may
+            # have named the PR's merge commit.
+            others = [n for n in namespaces if n != ns] if head else []
+            base_heads = await asyncio.gather(*(repo.get_state(org, n, "git_head") for n in others))
+            at = await _mirror_leg(
+                git_dir,
+                at_commit,
+                head,
+                cits,
+                budget=budget,
+                base_heads=tuple(h for h in base_heads if h),
+            )
             span_attrs(sp, results=at.get("calls", 0))
     rev = head or (cfg.git_branch if cfg is not None else "") or settings.code_git_branch
     await _registration_leg(git_dir, rev, ns, cits, budget)

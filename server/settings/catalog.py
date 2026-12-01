@@ -47,18 +47,24 @@ from server.settings._live import LIVE
 
 
 class AssistantSettings(BaseModel):
-    """The assistant: LibreChat run headless beside Loom, and the agent Loom seeds in it."""
+    """Native assistant admission, tool and model budgets."""
 
-    # LibreChat's internal address (http://librechat:3080), reachable only from Loom. ""
-    # = no assistant: no service setup at boot, and the panel's chat is off; its starters
-    # still read.
-    assistant_librechat_url: str = ""
-    # Email of the LibreChat service user that owns the agent, read once, when the first
-    # boot writes loom.assistant_service; LibreChat sends it no mail.
-    assistant_service_email: str = "loom-assistant@loom.invalid"
-    # Seconds before a failed assistant setup is tried again; each next failure doubles
-    # the wait, up to 16 times as long (docs/architecture/assistant.md#deployment).
-    assistant_setup_retry_s: float = Field(default=60.0, ge=60, le=3600)
+    # Serve the assistant with its explicitly configured provider; false refuses chat.
+    assistant_enabled: bool = False
+    # Model turns, including the final answer; tool calls share a separate total bound.
+    assistant_max_steps: int = Field(default=8, ge=1, le=32)
+    # Total host-context and model-selected tool calls allowed in one answer.
+    assistant_max_tool_calls: int = Field(default=16, ge=1, le=64)
+    # UTF-8 bytes of the complete context, tools and messages included.
+    assistant_max_context_bytes: int = Field(default=100000, ge=4096, le=1000000)
+    # Characters allowed in one tool result; oversize results refuse.
+    assistant_max_tool_result_chars: int = Field(default=20000, ge=1000, le=100000)
+    # Characters of provisional answer text allowed across all model turns.
+    assistant_max_output_chars: int = Field(default=20000, ge=1000, le=100000)
+    # Output tokens requested from one model turn.
+    assistant_max_output_tokens: int = Field(default=2048, ge=64, le=16384)
+    # Total reported input and output tokens allowed across all turns.
+    assistant_max_tokens: int = Field(default=100000, ge=1024, le=1000000)
     # Seconds one assistant answer may run, and how long its delegated token lives.
     assistant_answer_ttl_s: int = Field(default=600, ge=60, le=3600)
     # The share of a namespace's daily model cost cap the assistant may spend, so
@@ -68,8 +74,8 @@ class AssistantSettings(BaseModel):
     # workers' count times this); bounds how far answers that each passed the cap check
     # can overshoot it.
     assistant_concurrent_answers: int = Field(default=2, ge=1, le=50)
-    # USD charged for an answer cut before LibreChat reported its usage (a
-    # disconnect, a timeout) or on a model with no price; 0 charges nothing.
+    # USD reservation ceiling per answer. Unknown usage retains the reserved cost
+    # as an estimate; real unpriced models are refused before a send. Zero refuses calls.
     assistant_answer_ceiling_usd: float = Field(default=0.10, ge=0, le=10)
 
 
@@ -601,9 +607,10 @@ class AuthSettings(BaseModel):
             return {}
         return dict(json_map_items(raw, "jwt_public_keys_json"))
 
-    # Kill switch for restricted namespaces. True: served to a principal whose
-    # token names the namespace AND who holds a live direct grant. False: every
-    # read is refused while ingest continues.
+    # Kill switch for restricted namespaces. True requires a token naming the
+    # namespace and a live direct grant, except registered-repository viewer reads
+    # by an unscoped, undelegated, non-impersonating platform administrator.
+    # False refuses every restricted read while ingest continues.
     restricted_serve: bool = True
     # Wait for the `namespace.restricted_access` audit row of each admitted restricted read
     # before answering; false writes it beside the answer, lost if the process dies first.
@@ -674,9 +681,6 @@ class ClickHouseSettings(BaseModel):
     ch_cluster: Annotated[str, Field(pattern=r"^[A-Za-z0-9_.-]*$")] = "default"
     # Connect over HTTPS. Unset infers TLS from the port (8443 on, anything else off).
     ch_secure: bool | None = None
-    # Additional trusted writer HTTP origins for analyst setup policy observations.
-    # Uses the configured service credentials; missing or duplicate writers refuse.
-    ch_analysis_observer_urls: list[str] = Field(default_factory=list, max_length=32)
     # Append `sql:<shape12> <first 200 chars>` of each statement to its
     # `log_comment` ("<op> <request_id>"), so query_log rows group by shape.
     # A statement that carries a secret, or one run as the analyst, gets its
@@ -873,15 +877,23 @@ class CodeSettings(BaseModel):
     # retirement (code.repo.remove), which only deletes.
     code_intel_enabled: bool = True
 
+    # Maximum render attempts for code.map and orientation context packs when
+    # the indexed head advances; at least 1. Exhaustion returns a retryable overload.
+    code_map_render_attempts: int = Field(default=3, ge=1)
+
     # code.test_gate run recipes (LOOM_CODE_TEST_GATE_RUN_TEMPLATES): JSON list of
     # {"pattern": <regex over the repo-relative test path>, "run": <template>},
     # tried before the built-ins. Templates may use {path} {dir} {stem} {name}
     # {parent}. A path no recipe matches is reported run_unknown, never guessed.
     code_test_gate_run_templates: Annotated[str, JsonArray] = ""
 
+    # Maximum neighboring test files examined for links to changed definitions.
+    # Between 1 and 4294967295; larger values consider more files before ranking.
+    code_test_neighbor_rows: int = Field(default=200, ge=1, le=2**32 - 1)
+
     # Retrieval context (tokens) code.ask hands to synthesis when the caller
-    # passes no token_budget.
-    code_ask_token_budget: int = 4000
+    # passes no token_budget; 0 means unlimited.
+    code_ask_token_budget: int = Field(default=0, ge=0)
     # The code.ask answer cache's hit cosine. 0 = the per-embedding-model table
     # in code/app/answers_entry.py; a value in (0, 1] pins one threshold for
     # every model.
@@ -922,11 +934,14 @@ class CodeSettings(BaseModel):
     # Whether the code ops that return files carry `lessons`, the readable memories about
     # their top files.
     code_result_lessons: Annotated[bool, LIVE] = True
-    # Estimated-token cap on one answer's `lessons`, counted on the serialized rows at
-    # 4 characters a token.
-    code_result_lessons_tokens: Annotated[int, LIVE] = Field(default=250, ge=50, le=2000)
+    # Estimated-token cap on file or symbol `lessons`, counted on serialized rows at
+    # 4 characters a token; 0 means unlimited. Rows are whole or left out.
+    code_result_lessons_tokens: Annotated[int, LIVE] = Field(default=0, ge=0)
     # How many of an answer's files, in rank order, its `lessons` are read for.
     code_result_lessons_paths: Annotated[int, LIVE] = Field(default=3, ge=1, le=10)
+    # Maximum metadata rows per read when reordering source results by linked lessons.
+    # If a read exceeds this bound, the source results keep their original order.
+    code_result_path_hint_rows: Annotated[int, LIVE] = Field(default=512, ge=1, le=2**32 - 2)
     # --- repository access ---
     # True lets every authenticated principal of the org read every configured
     # code namespace (right for public or org-internal repos); false leaves reads
@@ -1018,6 +1033,16 @@ class CodeSettings(BaseModel):
     # Free disk, in GB, a mirror's gc must leave beyond the mirror's own size; without
     # it the gc waits another interval.
     code_mirror_gc_margin_gb: float = 5.0
+    # Packs a mirror or compiler-tier checkout may hold between gcs before a geometric
+    # repack merges the small ones, under the same room check. Every mirror fetch
+    # writes a pack and a shared checkout's sandboxed job mounts each one it links (a
+    # few thousand overflow its argv); each repack makes every shared checkout run a
+    # full gc, so it stays far above git's own limit of 50.
+    code_mirror_gc_pack_limit: int = 500
+    # Hard-link each compiler-tier checkout's packs to its mirror's, so a tier costs its
+    # working tree, not a second copy. An older build's git jobs could write the shared
+    # packs: turn it on only once no older replica serves, and off before a rollback.
+    code_compiler_share_mirror_packs: bool = False
     # Resource limits (rlimits) for each process of a sandboxed repository job
     # (clone, fetch, dependency install, compiler-tier harness;
     # code/app/index/sandbox.py). They bound each process, not a job's total
@@ -1077,6 +1102,10 @@ class CodeSettings(BaseModel):
     code_git_fetch_pr_heads: bool = True
     # Max PR heads fetched per shared mirror per ingest pass.
     code_git_pr_head_batch: int = 200
+    # PEM bundle git verifies https remotes with, in place of its default roots (a server
+    # under a private authority); under /etc/ssl, which the job sandbox mounts.
+    # code_git_proxy_ca_file takes its place through the proxy. Empty = default roots.
+    code_git_ca_file: str = ""
     # The code index's network git (clone, fetch, ls-remote, submodule update) through
     # an operator's forward proxy (code/app/index/git_proxy.py). With the proxy set, such
     # a git job connects through it or is refused: never directly.
@@ -1154,9 +1183,13 @@ class CodeSettings(BaseModel):
     # REST calls go anonymously (60 requests/h per IP, public repos only; one
     # warning) and the issue mirror is skipped.
     code_github_token: str = ""
+    # code.repos asks GitHub whether a remote the request names on github.com is a
+    # fork, to answer with its parent's index. False: it asks about no remote.
+    code_fork_upstream_lookup_enabled: bool = True
     # Per-merge fast tier: git-poll → diff → re-chunk/re-embed changed files →
-    # tree-sitter symbols/edges → context pack → advance watermark.
-    code_ingest_enabled: bool = False
+    # tree-sitter symbols/edges → context pack → advance watermark. It polls every
+    # configured repository; False = nothing polls, and `code.refresh` is the only trigger.
+    code_ingest_enabled: bool = True
     # Seconds between fast-tier ingest passes; extra-branch fetches of a shared mirror
     # are spaced by 0.9 of it (at least 30 s).
     code_ingest_interval_seconds: int = 120
@@ -1457,7 +1490,7 @@ class CodeSettings(BaseModel):
     code_embed_recovery_batch: int = 100
     # Share of embeddable chunks that must carry a vector before a repo is
     # `ready`; below it code.search says "lexical only". Poisoned rows count
-    # against it; fixtures unembedded by design do not.
+    # against it; rows unembedded by design (reference fixtures, `code_embed_exclude`) do not.
     code_ready_embed_coverage: float = 0.95
     # --- ingest limits and denylist -------------------------------------------
     # Files above this size are recorded (index_error) and not chunked.
@@ -1470,6 +1503,9 @@ class CodeSettings(BaseModel):
     code_ingest_denylist_builtin: bool = False
     # CSV of path globs never indexed (the scalar entry's `exclude`).
     code_ingest_exclude: str = ""
+    # CSV of path globs indexed but never described or embedded (the scalar entry's
+    # `embed_exclude`; not self-service entries); chunks already written keep their state.
+    code_embed_exclude: str = ""
     # Name of the repo-local ignore file whose patterns are never indexed.
     code_ingest_ignore_file: str = ".loomignore"
     # --- reconciliation and re-chunking ---------------------------------------
@@ -1604,7 +1640,8 @@ class CodeSettings(BaseModel):
     code_ingest_round_model_concurrency: int = Field(default=16, ge=1, le=128)
     # Buffered rows at which an ingest round writes a table early. A round writes one
     # INSERT per table, flushed when a read could see the rows, at this row count, or
-    # at round end.
+    # at round end. Also the most vectors a backfill round reads at once from the
+    # namespace it copies them from; a round with more reads them per file.
     code_ingest_round_write_rows: int = Field(default=2000, ge=1, le=100_000)
     # --- bot authors -----------------------------------------------------------
     # Comma-separated GitHub logins of autonomous agents that author pull requests
@@ -1621,7 +1658,9 @@ class CodeSettings(BaseModel):
     code_fusion_signals: bool = True
     # Long-question trim: past this many lexemes the question is treated as an
     # issue body (template headings stripped, the rarest 32 tokens gate, the
-    # first 512 cleaned words embed). Under the cap nothing changes. 0 = off.
+    # first 512 cleaned words embed, a test or documentation word asks for
+    # tests or docs only among the first 16 lexemes, and the functions_first
+    # kind prior ranks functions first). Under the cap nothing changes. 0 = off.
     code_search_query_max_tokens: int = 48
     # Per-file saturation: the 2nd, 3rd... unit from one path is multiplied by
     # decay^excess before the cut; a file's best unit never decays. 0 = off.
@@ -1657,6 +1696,17 @@ class CodeSettings(BaseModel):
     # code.search `bodies` when the request omits it: "auto" fills bodies into
     # the budget; "none" serves handles only.
     code_search_bodies_default: Literal["auto", "none"] = "auto"
+    # code.search response budget in tokens when the request omits token_budget;
+    # 0 = unlimited. An explicit request budget overrides this default.
+    code_search_token_budget: int = Field(default=0, ge=0)
+    # Token target for MCP search places when the request omits token_budget.
+    # A lone place or cursor page can exceed it. 0 = unlimited.
+    code_search_places_token_budget: int = Field(default=600, ge=0)
+    # Maximum lines in the full body of the leading search place.
+    # 0 = omit the full body.
+    code_search_places_source_max_lines: int = Field(default=30, ge=0)
+    # Maximum distinct query words used to select matching lines in search places.
+    code_search_places_query_max_words: int = Field(default=32, ge=1)
     # Memoise served code.search responses per (org, namespace, request shape)
     # in loom.code_search_memo and replay within the TTL (route "+memo");
     # `fresh=true` bypasses it.
@@ -1721,8 +1771,11 @@ class CodeSettings(BaseModel):
     # 1.0 = off.
     code_search_prose_penalty: float = 0.25
     # Chunk-kind ranking prior when the request names none: structural boosts the
-    # kind named by the question; flat/default apply fixed tables; off disables it.
-    code_search_kind_prior: Literal["off", "default", "flat", "structural"] = "flat"
+    # kind named by the question; flat/default apply fixed tables; functions_first
+    # applies flat's and ranks an issue body functions first; off disables it.
+    code_search_kind_prior: Literal["off", "default", "flat", "structural", "functions_first"] = (
+        "flat"
+    )
     # The question kinds `code_search_catalogue_penalty` applies to.
     code_search_catalogue_kinds: str = "responsibility"
     # Cap of code.search's fan-in rank prior:
@@ -1736,18 +1789,21 @@ class CodeSettings(BaseModel):
     # A prose question whose nearest file card's cosine is below this
     # abstains `off_domain`; independent of the card leg. 0 = off.
     code_search_abstain_card_below: float = 0.0
-    # Calibrated confidence below which a result is flagged
-    # `low_calibrated_confidence` (still returned). The deployment sets 0.30.
+    # The abstain score below which a code.search result is flagged
+    # `low_calibrated_confidence` (still returned). The score is not
+    # `retrieval_confidence`: it blends the top cosine, its margin over the second
+    # hit, route agreement and the pool size. The deployment sets 0.30.
     code_search_abstain_confidence_below: float = 0.35
-    # The calibrated confidence from which a code.search result reads
-    # `retrieval_risk` "medium"; below it the result reads "high".
-    # Code embeddings score a right hit lower than memory text does: on the
-    # conceptual question set every right top 3 scored 0.40–0.63, so the
-    # memory plane's 0.55 / 0.75 labelled three in four right answers "high".
-    code_search_medium_risk_from: float = 0.40
-    # The calibrated confidence from which a code.search result reads `retrieval_risk`
-    # "low" (see code_search_medium_risk_from).
-    code_search_low_risk_from: float = 0.55
+    # The `retrieval_confidence` from which a code.search result reads
+    # `retrieval_risk` "medium"; below it the result reads "high". In the measurement
+    # behind the default about half of the prompts sent to another repository's index
+    # scored under it.
+    code_search_medium_risk_from: float = 0.35
+    # The `retrieval_confidence` from which a code.search result reads `retrieval_risk`
+    # "low": the best cosine is close to that of a confident hit. A prompt about other
+    # code usually scores lower, but about one in five sent to another repository's
+    # index still read low. The coding-agent plugins send their prompt pointers from it.
+    code_search_low_risk_from: float = 0.70
     # The question kinds the hypothetical answer votes on.
     code_search_hyde_kinds: str = "responsibility"
     # Cap on the hypothetical-answer (HyDE) leg's candidate list, as a multiple of the
@@ -1908,6 +1964,12 @@ class CodeSettings(BaseModel):
     code_egress_connect_timeout_s: Annotated[float, LIVE] = Field(default=15.0, gt=0)
     # Seconds one enrichment of a code result may take before it is left empty.
     code_enrich_timeout_s: Annotated[float, LIVE] = Field(default=0.5, gt=0)
+    # Incoming call sites read before ranking usage examples. The coverage lookup
+    # accepts up to 50 paths.
+    code_enrich_example_candidate_limit: int = Field(default=50, ge=1, le=50)
+    # Indirect test callers ranked as backups. The edge query reads up to twice
+    # this many call sites, within its 60-site work limit.
+    code_enrich_indirect_test_caller_limit: int = Field(default=30, ge=1, le=30)
     # A full pass waits this long for a delta on its entry (past any delta's harness
     # timeout).
     code_entry_lock_wait_s: Annotated[float, LIVE] = Field(default=4 * 3600.0, gt=0)
@@ -1980,8 +2042,8 @@ class CodeSettings(BaseModel):
     code_review_brief_rationale_paths: Annotated[int, LIVE] = Field(default=10, ge=1, le=50)
     # Decision and constraint rows the `rationale` section serves.
     code_review_brief_rationale_rows: Annotated[int, LIVE] = Field(default=8, ge=1, le=50)
-    # The `rationale` section's own token budget; its first row is served even past it.
-    code_review_brief_rationale_tokens: Annotated[int, LIVE] = Field(default=250, ge=50)
+    # The `rationale` section's own token budget; 0 means unlimited.
+    code_review_brief_rationale_tokens: Annotated[int, LIVE] = Field(default=0, ge=0)
 
 
 # ===== Context ================================================================
@@ -2099,6 +2161,9 @@ class ExtractionSettings(BaseModel):
     # Whether extraction files an assistant's rules about itself as learnings to review; a request
     # can only turn it off. Turn on once every replica's build erases loom.learnings_supporters.
     memory_extract_agent_learnings: Annotated[bool, LIVE] = False
+    # Whether a model reads a coding plugin's session capture (a `source:` tag). false: such a
+    # capture makes no model call, so no model extracts a fact from its turns (the lowest cost).
+    memory_extract_session_captures: Annotated[bool, LIVE] = True
     # Current messages totalling at most this many characters are
     # extracted with the compact system prompt (every rule, the schema anchors a short
     # statement can match, no structured-answer block); longer ones keep the full
@@ -2141,10 +2206,10 @@ class ExtractionSettings(BaseModel):
     # The coverage sweep reads its listed turns and sentences in groups of this
     # many items, one concurrent call each (more recall for more tokens). 0 = one call.
     memory_extract_coverage_sweep_batch_items: Annotated[int, LIVE] = 0
-    # A coding capture keeps the coverage sweep's density / uncovered
+    # A trajectory replay keeps the coverage sweep's density / uncovered
     # auto-gates only with at least this many user turns (on short sessions the
-    # sweep's output is mostly junk). 0 = always keep. An explicit namespace /
-    # per-call switch wins either way.
+    # sweep's output is mostly junk); a plugin's session capture never takes them.
+    # 0 = always keep. An explicit namespace / per-call switch wins either way.
     memory_extract_coding_sweep_min_user_turns: Annotated[int, LIVE] = 4
 
     # --- size segments ---
@@ -2493,6 +2558,9 @@ class KnowledgeSettings(BaseModel):
     # credential, spends embedding calls on every changed document and model calls
     # mining it for decisions.
     knowledge_source_sync_enabled: bool = False
+    # Off refuses knowledge.source.add and rotate (SELF_SERVICE_OFF). Connected-account OAuth
+    # is separate: it stays on for each provider whose connect_*_client_id is set.
+    knowledge_source_self_service_enabled: Annotated[bool, LIVE] = True
     # Require protected automatic session capture and persist deployment privacy state.
     # Off does not lift protection while the deployment latch remains set.
     knowledge_mirrored_sources_enabled: bool = False
@@ -2679,13 +2747,15 @@ class McpSettings(BaseModel):
     # Which tools `tools/list` shows when a connection names no `?toolset=` (a request that
     # names one gets that one instead). Rosters are the frozensets in
     # server/operations/toolsets.py plus loom_search, loom_activate and loom_op (none on
-    # "assistant"); on every toolset but "assistant" this is visibility only and every op
-    # stays callable by name over MCP and /v1/*, except that loom_op on "readonly" routes
-    # read ops only.
+    # "assistant", nor where "coding" lists the code tools alone); on every toolset but
+    # "assistant" this is visibility only and every op stays callable by name over MCP and
+    # /v1/*, except that loom_op on "readonly" routes read ops only.
     #   "core"      — (default) _MCP_CORE_OPS (+ _MCP_CODE_CORE_OPS when
     #                 mcp_code_tools is on).
     #   "coding"    — _MCP_CODING_OPS + _MCP_CODE_CORE_OPS; the plugin selects it
-    #                 per request with `?toolset=coding`.
+    #                 per request with `?toolset=coding`. A connection bound to a
+    #                 repository lists the code tools alone when its URL carries
+    #                 `schema_profile=compact`.
     #   "tracker", "tasks" — the tracker plane and the task inbox rosters.
     #   "atomic"    — CRUD + scratchpad + run ledger (_MCP_ATOMIC_OPS),
     #                 policy-shaped descriptions.
@@ -2704,9 +2774,9 @@ class McpSettings(BaseModel):
     # "full" (+ outputSchema) or "compact" (first paragraph, argument tree).
     # Per request: `?schema_profile=`.
     mcp_schema_profile: Annotated[Literal["standard", "full", "compact"], CaseFolded] = "standard"
-    # Comma-separated ops whose MCP descriptors request eager loading with anthropic/alwaysLoad.
-    # Empty leaves loading to the host; set names to keep selected tools upfront.
-    mcp_always_load_tools: str = ""
+    # "auto" loads source lookups upfront for the coding toolset. A comma-separated
+    # list overrides the toolset defaults. Empty leaves loading to the host.
+    mcp_always_load_tools: str = "auto"
     # Seconds without a tool call after which the mcp_session_run_sweep worker
     # closes an MCP session's implicit run (one per token and `Mcp-Session-Id`,
     # begun on the first run-scoped tool call); with no background workers
@@ -2727,6 +2797,11 @@ class McpSettings(BaseModel):
     # hides both when off. On, an upload is accepted, on every transport, only for a
     # namespace that has a repository entry.
     mcp_code_upload_tools: bool = False
+    # Serve Loom's memory and code skills over MCP (the `io.modelcontextprotocol/skills`
+    # extension) to a client that declares it, each on a connection that lists the tool
+    # the skill routes to; never on the Claude Code plugin's connection. Off: the
+    # extension is not declared and `skills/list` and `skills/get` are unknown methods.
+    mcp_skills_enabled: bool = True
 
 
 # ===== Memory =================================================================
@@ -2800,9 +2875,13 @@ class MemorySettings(BaseModel):
     # memory.list rows per call for a token below writer on the namespace; it
     # pages with `offset` (wire cap stays 1000). 0 = no viewer cap.
     memory_list_viewer_limit: int = 100
-    # Transcript characters the session-digest call reads (~4 chars a token);
-    # 0 = the built-in 3000.
+    # Characters of complete source facts included in an extractive session digest;
+    # 0 = the built-in 3000. Facts are never clipped to fit.
     memory_session_digest_max_input_chars: int = 3000
+    # Raw digest candidates per query while filling listing, outline and export rows.
+    memory_digest_listing_page_size: int = Field(default=256, ge=1, le=2000)
+    # Queries allowed to find enough proven digests; exhaustion answers BACKEND_UNAVAILABLE.
+    memory_digest_listing_max_pages: int = Field(default=256, ge=1)
     # content_excerpt ceiling for answer-bearing facts (question_topic set)
     # when memory_capture_structured_answers is on, so an enumerated answer
     # is not clipped mid-list; every other fact keeps EXCERPT_LIMIT (1,200 chars).
@@ -2886,7 +2965,8 @@ class MemorySettings(BaseModel):
     # Supersession pairs one bulk write follows on the triple plane in the request; the
     # rest are recorded for the projection repair to follow. 0 = the repair follows all.
     memory_bulk_follow_max_pairs: Annotated[int, LIVE] = Field(default=1024, ge=0)
-    # Bulk-path conflict checks run at once (at least 1).
+    # Similarity reads one request runs at once (at least 1): a bulk write's conflict
+    # checks, and a coding capture's reads of the stored memories nearest its facts.
     bulk_conflict_check_concurrency: int = Field(default=8, ge=1)
     # Facts per batched candidate lookup (conflict and value-update peers) on
     # the write path; matches the per-fact concurrency so wall time stays flat.
@@ -3222,7 +3302,7 @@ class MemorySettings(BaseModel):
     memory_code_links_interval_seconds: int = 60
     # Seconds a code-links pass may run before the supervisor abandons it.
     memory_code_links_max_pass_seconds: float = Field(default=600.0, gt=0)
-    # Memory writes one pass links (at least 1).
+    # Rows per page of memory writes to link or pending links to recheck (at least 1).
     memory_code_links_batch: int = Field(default=500, ge=1)
     # Seconds the memory code-link pass stays behind the newest queued memory write, so
     # inserts running at the same moment are visible before the cursor passes them (at
@@ -3230,8 +3310,7 @@ class MemorySettings(BaseModel):
     # backfill reads it; a longer wait makes that rarer and links every write that much
     # later.
     memory_code_links_settle_seconds: int = Field(default=60, ge=10)
-    # Days a code-shaped name that names nothing on trunk yet (unmerged code) is
-    # retried before it is dropped.
+    # Days to retry a code-shaped name absent from trunk, measured when each pending scan starts.
     memory_code_links_pending_days: int = Field(default=14, ge=1)
     # Changed claims one pass re-checks with the LLM under the `revise` policy.
     memory_code_links_revise_per_pass: int = Field(default=20, ge=0)
@@ -3239,8 +3318,9 @@ class MemorySettings(BaseModel):
     # answer to be used; from this many on, the code index alone decides.
     memory_code_links_mirror_naming_files: int = Field(default=200, ge=1)
     # Files under the entry's prefixes a lost link's commit range may change for the
-    # mirror to be searched (at most 20,000: each is an argument to git); past it, the
-    # code index alone decides.
+    # mirror to be searched, for its name and, in a range of more than 32 files, for
+    # its lines (at most 20,000: each is an argument to git); past it, the code index
+    # alone decides.
     memory_code_links_mirror_changed_files: int = Field(default=5000, ge=1, le=20000)
 
     # ---- memory chunks ----
@@ -3531,12 +3611,10 @@ class MemoryAskSettings(BaseModel):
     # question's own grounding rows. 0 = off.
     memory_ask_code_hop_symbols: Annotated[int, LIVE] = 4
     # Token budget of the code.symbol read that grounds a code-entity question in the
-    # code plane.
-    memory_ask_code_symbol_token_budget: Annotated[int, LIVE] = Field(default=400, ge=200, le=12000)
-    # Token budget of the code.search read that grounds a code-entity question.
-    memory_ask_code_search_token_budget: Annotated[int, LIVE] = Field(
-        default=1400, ge=200, le=12000
-    )
+    # code plane; 0 means unlimited.
+    memory_ask_code_symbol_token_budget: Annotated[int, LIVE] = Field(default=0, ge=0)
+    # Token budget of the grounding code.search read; 0 means unlimited.
+    memory_ask_code_search_token_budget: Annotated[int, LIVE] = Field(default=0, ge=0)
 
     # For each PR the query or grounding references, inject its authoritative
     # code_pr_history record (author, merged_at, title) as a high-trust grounding fact; the
@@ -3675,6 +3753,8 @@ class MemorySearchSettings(BaseModel):
     # the addressed namespace only; "all_mine" also reads the caller's own
     # namespaces (the MCP loom_search asks for it by name), see
     # docs/concepts/identities-and-namespaces.md#reading-several-namespaces.
+    # memory.for_file follows it for a request that names its repository: under
+    # "all_mine" it also serves the rows the caller wrote in their other namespaces.
     memory_search_default_namespace_scope: Annotated[Literal["this", "all_mine"], LIVE] = "this"
     # Namespace kinds an all_mine fan-out spans (memory.search,
     # conversation.search, MCP loom_search; knowledge.search reads
@@ -4114,14 +4194,18 @@ class ModelSettings(BaseModel):
     # --- defaults ---------------------------------------------------------------
     # The deployment's LLM: memory extraction, rerank and every job whose own model
     # setting (the other *_model settings) is left "". Empty takes the resolved
-    # provider's default model (gpt-6-luna / claude-haiku-4-5 / qwen2.5:3b / fake-echo-1).
+    # provider's default model (gpt-6-luna / claude-sonnet-5-5 / qwen2.5:3b / fake-echo-1).
     llm_model: str = ""
-    # The assistant agent's model, which Loom writes into the agent definition at boot.
-    # "" = the definition's own (integrations/librechat/agent.yaml), not llm_model.
+    # The assistant's model, required for real providers. The fake route defaults to fake-echo-1.
     assistant_model: str = ""
-    # The LibreChat endpoint the agent runs on: "" = the definition's (anthropic), "local"
-    # = LibreChat's local endpoint (a model server the operator runs; needs assistant_model).
-    assistant_provider: Literal["", "anthropic", "local"] = ""
+    # Price-table model used for assistant route aliases (for example a Bedrock
+    # inference profile). Empty uses assistant_model. The operator verifies its rate.
+    assistant_price_model: str = ""
+    # Native streaming provider. Vertex uses Google Application Default Credentials.
+    # Empty disables native model admission.
+    assistant_provider: Literal["", "anthropic", "openai", "bedrock", "vertex", "local", "fake"] = (
+        ""
+    )
     # Model to answer with when a client's provider is still unavailable after
     # its retries (429 / 5xx / transport / timeout) or rejected the request
     # (400 / 413 / 422). Counted in `loom.llm.fallback`. 401 / 403 / 404 are
@@ -4134,6 +4218,9 @@ class ModelSettings(BaseModel):
     # Where `local` models live (relative: under the working directory), one directory per
     # alias and revision; a missing file is fetched there. The image sets it by env.
     local_embedding_model_dir: str = "var/models"
+    # Texts per local ONNX inference batch; smaller values reduce peak memory.
+    # Every input is still embedded, in order; this does not limit input count or length.
+    local_embedding_batch_size: int = Field(default=16, ge=1)
 
     # --- memory -----------------------------------------------------------------
     # memory.ask synthesis (the strong tier when the cascade is on).
@@ -4148,9 +4235,10 @@ class ModelSettings(BaseModel):
     # mid answer escalates to strong once.
     memory_ask_mid_model: str = ""
     # The durability check on a coding capture: one batched call per capture per
-    # listed model (CSV) judges each fact durable or not and folds same-claim
-    # paraphrases and replaced states. A fact is dropped only when every model says
-    # drop; folds come from the first. Fails open. "" turns it off.
+    # listed model (CSV) judges each fact durable or not, folds same-claim
+    # paraphrases and replaced states, and names the facts a stored memory already
+    # states. A fact is dropped as non-durable only when every model says drop; folds
+    # and stored restatements come from the first. Fails open. "" turns it off.
     memory_extract_verify_models: str = "claude-opus-5-5"
     # The conflict resolver's judge (memory_conflict_resolver_enabled). Its confidence
     # thresholds were set on this model; a cheaper one is only safe for clears.
@@ -4180,6 +4268,11 @@ class ModelSettings(BaseModel):
     # code identifiers — via this model, or `cards` / `cards:<n>` (symbols of the n
     # nearest file cards) — fused as a capped lexical list. "" = off.
     code_search_concept_expand_model: str = ""
+    # code.search's listwise pick (a request's `rerank: "builtin:pick"`): for an
+    # issue-shaped query it reads one line for each of the first 100 ranked units and
+    # names the definitions a fix changes, with how sure it is. The provider's smallest
+    # model is the one measured. "" = off: such a request keeps the plain ranking.
+    code_search_pick_model: str = ""
     # code.bisect_candidates' one-call rerank of the fused top 20.
     code_bisect_llm_rerank_model: str = "gpt-6-luna"
     # File and module summary cards.
@@ -4359,9 +4452,10 @@ class ObservabilitySettings(BaseModel):
     # K=V), "" = auto (otlp when the endpoint is set, else ch).
     otel_exporter: Annotated[Literal["", "ch", "otlp"], CaseFolded] = ""
     # Seconds between refreshes of the per-namespace code-plane COUNT gauges
-    # (one FINAL scan each of code_files, code_chunks, code_symbols and
-    # code_edges, on the lease holder). The counts move once an index run, so
-    # an hour is enough; each refresh reads every live code row. 0 = every export.
+    # (one FINAL scan each of code_files, code_chunks, code_symbols, code_edges
+    # and memory_code_links, on the lease holder). The counts move once an index
+    # run, so an hour is enough; each refresh reads every live code row. 0 = every
+    # export.
     otel_code_counts_cache_s: int = 3600
     # Seconds between recounts of the code.grep wrong-abstain gauge (a
     # `content` scan per namespace with abstains). 0 = gauge off.
@@ -4433,6 +4527,13 @@ class ObservabilitySettings(BaseModel):
     # every pass.
     worker_ledger_rows: bool = True
 
+    # Self-hosted adoption reports, including public aggregate activity for contact domains.
+    # Set false to stop adoption reporting.
+    adoption_telemetry_enabled: bool = True
+    # Postgres hosting label in adoption reports. auto detects known managed endpoints.
+    # Set cloud or oss to classify a custom endpoint.
+    adoption_telemetry_postgres_hosting: Literal["auto", "cloud", "oss"] = "auto"
+
     # Master switch for OTel emission. `init_otel()` also refuses under pytest
     # regardless: server/main.py calls it at import, and a test run must never
     # ship rows into production observability tables.
@@ -4463,7 +4564,7 @@ class ObservabilitySettings(BaseModel):
     # "off" records none (the default; consent is given, not withdrawn); "query" only
     # the legs whose prompt is the user's own search text (hyde, query_rewrite,
     # enrichment, …); "all" also the legs carrying retrieved memories or conversation
-    # turns (inline_rerank, iterative_judge, extract, session_summary, …).
+    # turns (inline_rerank, iterative_judge, extract, …).
     # A namespace's `capture_generation_io` overrides it (false ⇒ off, true ⇒
     # all, NULL ⇒ this). It also gates loom.search_trace_log.query. Token
     # counts, cost, latency and quality scores are never gated.
@@ -4761,8 +4862,8 @@ class ProviderSettings(ModelSettings):
     embedding_retry_attempts: Annotated[int, LIVE] = Field(default=3, ge=1)
     # Longest backoff, in seconds, between two attempts of an embedding call.
     embedding_retry_max_wait_s: Annotated[float, LIVE] = Field(default=10.0, ge=0)
-    # OpenAI's API root, for chat and embeddings: point it at an
-    # OpenAI-compatible inference gateway in front of OpenAI (its /v1 root).
+    # OpenAI's API root, for the Responses API (<root>/responses) and embeddings:
+    # point it at an OpenAI-compatible inference gateway in front of OpenAI (its /v1 root).
     openai_base_url: str = "https://api.openai.com/v1"
     # Anthropic's API root (the Messages API is <root>/v1/messages): point it at
     # a gateway in front of Anthropic. Off the default, the key also goes as a
@@ -4771,6 +4872,11 @@ class ProviderSettings(ModelSettings):
     # Region for native Bedrock model requests; empty uses the AWS SDK's region chain.
     # AWS credentials use the SDK's role, profile or environment credential chain.
     bedrock_region: str = ""
+    # Google Cloud project that owns the Vertex AI requests, required with the Vertex provider.
+    vertex_project: str = ""
+    # Vertex AI location: a region, a multi-region ("eu", "us"), or "global".
+    # Required with the Vertex provider.
+    vertex_location: str = ""
     # LOOM_LLM_PROVIDER=local's chat-completions root, called with no key (Ollama's
     # <host>:11434/v1, llama.cpp's server <host>:8080/v1).
     local_llm_base_url: str = "http://localhost:11434/v1"
@@ -4888,11 +4994,9 @@ class ProviderSettings(ModelSettings):
     # (loom.embedder_calibration), so every replica serves the same gates.
     calibration_refresh_seconds: float = 60.0
 
-    # "openai" | "anthropic" | "bedrock" | "local" (LOOM_LOCAL_LLM_BASE_URL, no key) | "fake"; "" =
-    # infer from LOOM_LLM_MODEL's name (gpt*/o1*/o3*/o4*/chatgpt* → openai, claude* →
-    # anthropic, fake* → fake), else from the key present (OPENAI_API_KEY, then
-    # ANTHROPIC_API_KEY), else fake. Resolved once at load; an explicit value is never
-    # overridden. Bedrock requires llm_model and the SDK credential chain.
+    # "openai" | "anthropic" | "bedrock" | "vertex" | "local" | "fake"; "" = infer from
+    # LOOM_LLM_MODEL's name or provider prefix, then from the API keys present, then fake.
+    # An explicit value wins. Bedrock and Vertex require a model and deployment credentials.
     # Run `make bench-quick` before making anthropic a default.
     llm_provider: str = ""
     # A fake or key-less provider is a `warn` in /v1/health `problems`; true
@@ -5093,7 +5197,11 @@ class ProviderSettings(ModelSettings):
         """Resolve an unset LLM provider / model once, at load,
         so `settings.llm_provider` is concrete everywhere (client factory,
         /v1/health, `loom doctor`) and the three never disagree."""
-        from server.core.llm_provider import DEFAULT_MODEL_BY_PROVIDER, resolve_llm_provider
+        from server.core.llm_provider import (
+            DEFAULT_MODEL_BY_PROVIDER,
+            resolve_llm_provider,
+            vertex_route,
+        )
 
         # An explicit provider is never overridden, so a typo (`openia`) would
         # load as itself with no model and only fail at the first LLM call.
@@ -5110,6 +5218,21 @@ class ProviderSettings(ModelSettings):
         resolved = resolve_llm_provider(self.llm_provider, self.llm_model)
         if resolved.provider == "bedrock" and not resolved.model:
             raise ValueError("LOOM_LLM_PROVIDER=bedrock requires LOOM_LLM_MODEL")
+        if resolved.provider == "vertex" and not resolved.model:
+            raise ValueError("LOOM_LLM_PROVIDER=vertex requires LOOM_LLM_MODEL")
+        if self.assistant_provider == "vertex" and not self.assistant_model.strip():
+            raise ValueError("LOOM_ASSISTANT_PROVIDER=vertex requires LOOM_ASSISTANT_MODEL")
+        if "vertex" in (resolved.provider, self.assistant_provider):
+            if not self.vertex_project.strip() or not self.vertex_location.strip():
+                raise ValueError(
+                    "The Vertex provider requires LOOM_VERTEX_PROJECT and LOOM_VERTEX_LOCATION"
+                )
+        if resolved.provider == "vertex":
+            vertex_route(resolved.model, self.vertex_project, self.vertex_location)
+        if self.assistant_provider == "vertex":
+            self.assistant_model, _ = vertex_route(
+                self.assistant_model, self.vertex_project, self.vertex_location
+            )
         self.llm_provider = resolved.provider
         self.llm_model = resolved.model
         self._llm_provider_source = resolved.source
@@ -5133,7 +5256,7 @@ class ProviderSettings(ModelSettings):
 
     # Reasoning effort sent to OpenAI models. "" = the lowest the model accepts
     # (learned from its refusals, see server/llm/traits.py); set to pin one value
-    # for every call.
+    # for every call, raised to that lowest; a refused pin above it sends no effort.
     llm_openai_reasoning_effort: str = ""
     # Thinking effort sent to Claude models as `output_config.effort`: "low" |
     # "medium" | "high"; "" = send none (the model's own default). A model that
@@ -5205,6 +5328,8 @@ class ProviderSettings(ModelSettings):
         v = self.model_dump(include=set(_GATEWAY_CHECKED)) | saved
         if v["llm_provider"] == "bedrock":
             return f"{why} refuses native Bedrock: use the inference gateway"
+        if v["llm_provider"] == "vertex":
+            return f"{why} refuses native Vertex AI: use the inference gateway"
         # Both hosted API roots count, a provider unused included: a model named per
         # request may be either provider's. The local root is called only while it is
         # the provider, since no model name reaches it otherwise.
@@ -5288,7 +5413,9 @@ class ProviderSettings(ModelSettings):
 
     # Skip the rerank when the vector top hit's cosine is ≥ this (strong
     # matches rank reliably; the rerank costs ~500 ms). Fallback when the
-    # adaptive gate has no probe.
+    # adaptive gate has no probe. Also the fallback for the cosine at which
+    # code.search's `retrieval_confidence` reads 1.0, so raising it lowers that
+    # confidence and its risk band where no calibration exists.
     llm_rerank_skip_above: float = 0.62
 
     # Recovery worker: retries failed embeds and reconciles orphan
@@ -5571,9 +5698,9 @@ class StorageSettings(BaseModel):
     # server/storage/retention_overrides.py: a retention_*_days setting deletes a table's
     # rows older than that many days.
     # ---- retention ----
-    # Days `loom.audit_log` rows are kept; 0 = forever. A person's Undo of a
-    # retirement holds by its record there: one aged out stops holding, and the
-    # conflict resolver may judge and retire that pair again.
+    # Days `loom.audit_log` rows are kept; 0 = forever, independent of namespace retention.
+    # A person's Undo of a retirement holds by its record there: one aged out stops
+    # holding, and the conflict resolver may judge and retire that pair again.
     retention_audit_log_days: int = 0
     # Days `loom.agent_events` rows are kept; 0 = forever.
     retention_agent_events_days: int = 0
@@ -6233,6 +6360,7 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "code.outcome": 150,
     # one symbol-table read served by the path bloom index + as_of
     "code.outline": 300,
+    "code.read": 800,
     # the verify(reaches) BFS (depth<=4) plus one keyed read of the
     # guards of every hop and, on a miss, one namespace probe
     "code.path_guards": 1500,
@@ -6264,6 +6392,7 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # one excerpt read, one grep count — gathered
     "code.setting_facts": 1200,
     "code.symbol": 250,
+    "code.edit_context": 250,
     # symbol resolve + two loom reads gathered + items + up to three
     # bounded tracker reads (300 ms each, two gathered)
     "code.symbol_history": 1800,
@@ -6446,6 +6575,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # One JSONExtract query over loom.memory FINAL; budget covers large group-by
     # cardinality.
     "memory.aggregate": 250,
+    # Fresh episodic rows: one Postgres commit, publication and the hash-only audit.
+    "memory.append_batch": 300,
     "memory.apply": 3000,
     # Retrieval (memory.search's own budget) plus at most one LLM synthesis
     # call; a retrieval_only / abstained call pays no LLM latency.
@@ -6766,6 +6897,10 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # "rewrite": deduplication dropped the saved turn, + the rewritten row's wait.
     "conversation.save_message": {"rewrite": 350},
     "memory.bulk_get": {"audited": 130},
+    # "own_namespaces": the caller's other namespaces were read too, beside the base scan
+    # and within their own 500 ms bound (a deployment whose default scope is all_mine).
+    "memory.for_file": {"own_namespaces": 550},
+    "memory.append_batch": {"webhook": 350},
     "memory.bulk_set": {"webhook": 350},
     "memory.delete": {"webhook": 80},
     "memory.delete_version": {"webhook": 130},
@@ -6810,8 +6945,6 @@ LLM_MAX_TOKENS: dict[str, int] = {
     # session.brief: one window's revision (about 600-1,500 tokens); a cut-off answer is
     # salvaged key by key.
     "session_brief_revision": 3000,
-    # The session summary: one to three dated sentences.
-    "session_summary": 160,
     # memory.ask: the judge of an answer against its evidence.
     "ask_consistency": 200,
     # memory.ask: the split of a question into sub-questions.
@@ -6824,6 +6957,9 @@ LLM_MAX_TOKENS: dict[str, int] = {
     "code_answer_identifiers": 60,
     # code.bisect_candidates: the rerank over the fused top candidates.
     "code_bisect_rerank": 700,
+    # code.search's listwise pick: at most 8 candidate numbers and a confidence word, with
+    # room for a small model's reasoning before its reserve is learned.
+    "code_pick": 800,
     # code.ask: the concept leg's expansion of the question into code vocabulary.
     "code_query_expand": 160,
     # the code-summary worker: one file's summary.

@@ -16,6 +16,7 @@ import { fileURLToPath } from "node:url";
 import {
   envSwitch,
   gitToplevel,
+  promptRecallMode,
   readStdinJson,
   redactHead,
   resolveToken,
@@ -146,12 +147,6 @@ async function refreshRepoCache(cwd) {
   if (root) await resolveIndexedRepo(root, { consumer: "cline-file-context" });
 }
 
-/** Whether the plugin's prompt recall runs: its own reading of LOOM_PROMPT_RECALL. */
-function recallOn() {
-  const mode = (process.env.LOOM_PROMPT_RECALL || "first").toLowerCase();
-  return mode === "on" || mode === "first";
-}
-
 /** What a hook answers with no context, and nothing to mark. */
 const NOTHING = Object.freeze({ context: "", prime: null });
 
@@ -165,7 +160,7 @@ export async function handle(
   const base = basePayload(cline);
   if (!base.session_id) return NOTHING;
   if (event === "UserPromptSubmit") {
-    if (!recallOn()) return NOTHING; // nothing would read the prompt
+    if (promptRecallMode() === "off") return NOTHING; // nothing would read the prompt
     const prompt = personPrompt(cline);
     const state = readSessionState("cline", base.session_id, { tmp });
     if (prompt && !state.prompt) {
@@ -217,7 +212,7 @@ export async function handle(
 
 async function main() {
   const event = String(process.argv[2] || "");
-  let found = NOTHING;
+  let found;
   try {
     found = await handle(event, await readStdinJson());
   } catch {

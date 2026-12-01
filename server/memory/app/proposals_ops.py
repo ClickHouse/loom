@@ -6,6 +6,8 @@ import logging
 from typing import Any
 
 from server.core.ch import get_client
+from server.core.errors import ValidationError
+from server.core.hashing import hash_text
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import scope_where
 from server.memory.api.models_proposals import (
@@ -16,26 +18,21 @@ from server.memory.api.models_proposals import (
     MemoryProposalsInput,
     MemoryProposalsOutput,
 )
+from server.memory.app.conflicts_ops import forget_review_counts
 from server.settings import settings
 
 log = logging.getLogger(__name__)
 
 
-async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposalsOutput:
-    from server.memory.app import proposals as _p
-
-    ch = get_client()
+def _pending_filter(input: MemoryProposalsInput) -> tuple[list[str], dict[str, Any]]:
+    """The pending proposals the caller may read, narrowed by prefix and tags."""
     where = [
         "org = {org:String}",
         "namespace = {ns:String}",
         "tombstoned_at IS NULL",
         "status = 'proposed'",
     ]
-    params: dict[str, Any] = {
-        "org": input.org,
-        "ns": input.namespace,
-        "cap": settings.memory_proposals_scan_cap,
-    }
+    params: dict[str, Any] = {"org": input.org, "ns": input.namespace}
     if input.prefix:
         where.append("startsWith(memory_key, {p:String})")
         params["p"] = input.prefix
@@ -43,9 +40,40 @@ async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposal
         where.append("hasAny(tags, {tags:Array(String)})")
         params["tags"] = list(input.tags)
     where.extend(scope_where(request_scope(), params))
+    return where, params
+
+
+async def _pending_count(ch: Any, input: MemoryProposalsInput) -> int:
+    """Every pending proposal in scope, past the listing's scan cap, with no value read."""
+    where, params = _pending_filter(input)
     rows = await ch.query_all(
         f"""
-        SELECT memory_key, toString(memory_id) AS mid, agent, memory_type,
+        SELECT count() AS n
+        FROM loom.memory FINAL
+        WHERE {" AND ".join(where)}
+        """,
+        params=params,
+    )
+    return int((rows[0] if rows else {}).get("n") or 0)
+
+
+async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposalsOutput:
+    from server.memory.app import proposals as _p
+
+    # Checked here, after the namespace grant, so a caller outside it is refused first.
+    if input.count_only and input.only:
+        raise ValidationError("count_only counts every pending proposal; leave `only` empty")
+    ch = get_client()
+    if input.count_only:
+        return MemoryProposalsOutput(
+            total=await _pending_count(ch, input),
+            policy=await _p.policy_for(input.org, input.namespace, ch=ch),
+        )
+    where, params = _pending_filter(input)
+    params["cap"] = settings.memory_proposals_scan_cap
+    rows = await ch.query_all(
+        f"""
+        SELECT memory_key, toString(memory_id) AS mid, content_sha256, agent, memory_type,
                -- a high value is readable by key only
                if(sensitivity = 'high', '', substring(value, 1, 400)) AS preview, sensitivity,
                tags, toString(created_at) AS created,
@@ -73,6 +101,7 @@ async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposal
             MemoryProposal(
                 memory_key=key,
                 memory_id=mid,
+                content_sha256=hash_text(r.get("content_sha256")),
                 agent=str(r.get("agent") or ""),
                 memory_type=str(r.get("memory_type") or ""),
                 value_preview=str(r.get("preview") or ""),
@@ -132,7 +161,10 @@ async def handle_memory_proposal_decide(
         input.decision,
         actor=writer_actor() or "-",
         reason=input.reason,
+        approved_sha256=input.approved_sha256,
     )
+    # The Review queue badge counts the proposals: its cached counts are stale now.
+    forget_review_counts(input.org, input.namespace)
     return MemoryProposalDecideOutput(
         decided=sum(1 for r in results if r.decided),
         results=[

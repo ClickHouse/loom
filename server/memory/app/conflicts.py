@@ -788,6 +788,7 @@ async def apply_refines(
     skip_peer: Callable[[Any], bool] | None = None,
     reason: str = "",
     follows: list[Follow] | None = None,
+    refused: list[str] | None = None,
 ) -> int:
     """The `refines` verdict, after the new row is in: every non-pinned peer
     the new row replaces is superseded (status, superseded_by = the new row,
@@ -802,7 +803,11 @@ async def apply_refines(
     (`auto_resolution`): into `record_into` (reason -> entries) when the caller
     writes one record for many verdicts (a bulk write), else beside the response,
     under `reason` (default `newest_wins_contradiction`), the retired pairs added to
-    `follows` for the caller to follow once its relations are in."""
+    `follows` for the caller to follow once its relations are in.
+
+    A peer whose standing is above the new row's (`server.memory.domain.standing`) is
+    not retired: the pair is flagged for review and recorded
+    (`auto_resolution.refuse_outranked`), and its id is added to `refused`."""
     from server.core.ch import sequential_reads
     from server.memory.store import get_by_id, supersede_duplicates
 
@@ -842,18 +847,26 @@ async def apply_refines(
             return 0
     n = 0
     if victims:
+        from server.memory.app import standing as row_standing
         from server.memory.app.auto_resolution import (
             NEWEST_WINS_CONTRADICTION,
             RetirementTracker,
+            kept_entries,
             owe_retirements,
+            refuse_outranked,
             settle_retirements,
         )
         from server.memory.domain.lock import refuses_cross_key_retirement
 
+        # A peer whose standing is above the new row's is left live and sent to review.
+        behind = await row_standing.behind(
+            org, namespace, victims, ch=ch, known=[] if new_row is None else [new_row]
+        )
         tracker = RetirementTracker(
             lambda row: (
                 refuses_cross_key_retirement(row) or (skip_peer is not None and skip_peer(row))
-            )
+            ),
+            behind=behind,
         )
         reason = reason or NEWEST_WINS_CONTRADICTION
         agent = str(getattr(new_row, "agent", "") or "")
@@ -881,6 +894,12 @@ async def apply_refines(
             logging.getLogger(__name__).warning("refines: supersede failed (non-fatal): %s", e)
         # What reached loom.memory, even when the embeddings mirror then failed.
         retired = [{**v, "superseded_by_key": new_memory_key} for v in tracker.retired(victims)]
+        kept = kept_entries(
+            tracker.outranked, [{**v, "superseded_by_key": new_memory_key} for v in victims]
+        )
+        await refuse_outranked(org=org, namespace=namespace, kept=kept, path=reason)
+        if refused is not None:
+            refused.extend(str(r.memory_id) for r in tracker.outranked)
         if record_into is not None:
             record_into.setdefault(reason, []).extend(retired)
         else:

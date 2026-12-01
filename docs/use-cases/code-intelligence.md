@@ -1,10 +1,18 @@
+---
+title: MCP code search and caller graphs for coding agents
+description: Search indexed repositories over MCP, inspect definitions and callers, check tier-specific commits and follow code-linked lessons before changing code.
+---
+
 # A code index for coding agents
 
 Loom gives coding agents a shared index of your git repositories, served over MCP, so an
 agent asks a structure question and gets the lines that answer it instead of reading whole
-files. Needs a repository added and `LOOM_CODE_INGEST_ENABLED=true`. How the index is
+files. Needs a repository added. How the index is
 built and kept fresh is in [the code index overview](../features/code-index/overview.md);
 what it gives in each language is in [code index by language](code-intelligence-by-language.md).
+
+For a triage agent, design assistant or team chatbot that runs away from the source
+tree, start with [repository Q&A without a checkout](../guides/repository-questions.md).
 
 ## What you get
 
@@ -45,7 +53,20 @@ indexed file and 79% for BM25 over `.py` files only; the `.py`-only gap is withi
 [With and without Loom](../benchmarks/results.md#with-and-without-loom) ·
 [SWE-bench Verified file localization](../benchmarks/results.md#swe-bench-verified-file-localization)
 
+In a separate replay of 10 definition lookups, Loom returned a median of 1,678 estimated
+output tokens. It ranked a file in the expected source directory first in all 10 cases.
+Searching for bare names with `git grep` returned a median of 29,061. Using qualified
+names where available returned 1,623. The index can cut the context returned for common
+names, while a qualified search can be just as compact. The
+[lookup benchmark](../benchmarks/results.md#with-and-without-loom)
+estimates tokens from output length (characters divided by four), not billed tokens for a
+coding session.
+
 ## A coding agent that reads the definition it needs
+
+For an edit to a known definition, [`code.edit_context`](../reference/operations/code.md#codeedit_context)
+reads the implementation, indexed test excerpts, and linked lessons together.
+Use the returned source revision and each lesson's code state when applying it.
 
 Start with a repository you trust. On the released stack, follow the
 [operator-configured index steps](../getting-started/quickstart.md#optional-index-a-repository-on-the-released-stack);
@@ -74,8 +95,9 @@ successful lookup is not a measurement of task accuracy or cost savings. See
 
 ## Check one caller and its impact
 
-Use the same indexed repository and choose a function with one direct caller you can
-identify in source. Its language needs call edges
+This check is independent of the fast-tier definition check above: the caller may come
+from either the fast tier or a compiler tier. Use an indexed repository and choose a
+function with one direct caller you can identify in source. Its language needs call edges
 ([language support](../features/code-index/overview.md#language-support)). Replace the
 placeholders below with your organization, indexed namespace and qualified function name.
 
@@ -94,10 +116,15 @@ placeholders below with your organization, indexed namespace and qualified funct
        "name": "<qualified function name>",
        "depth": 1,
        "max_nodes": 20,
-       "include_ambiguous": false
+       "include_ambiguous": false,
+       "explain": true
      }
    }
    ```
+
+   The inner `arguments.explain: true` requests the full code-op result instead of the
+   compact MCP shape, which can omit fields needed for these checks. It does not change graph
+   coverage or freshness.
 
    Check a returned `edges` row's `from_symbol`, `path`, `line`, `edge_kind`, `tier`
    and `confidence`. Verify that the source at that tier's recorded commit contains
@@ -105,11 +132,12 @@ placeholders below with your organization, indexed namespace and qualified funct
    `ambiguous` is true, choose the intended qualified name from `candidates` first.
 
 3. Call `loom_op` again with `op: "code.impact"` and
-   `arguments: {"org": "<org>", "namespace": "<indexed namespace>", "name": "<qualified function name>", "depth": 1, "per_hop_limit": 20}`.
+   `arguments: {"org": "<org>", "namespace": "<indexed namespace>", "name": "<qualified function name>", "depth": 1, "per_hop_limit": 20, "explain": true}`.
    Look for the checked caller in `impacted_symbols`: `qualified_name`, `path`,
    `hop: 1` and `tier`. This request resolves the supplied name; `files` would
-   seed every function in those files. `impacted_tests` lists mapped tests;
-   the op does not execute them.
+   seed every function in those files. `impacted_tests` lists the tests the
+   index links to the seed, each with the evidence in `why`; the op does not
+   execute them.
 4. Read `epistemic`, `causes`, `counts_floor` and `truncated` on both answers, and
    repeat the status request. Compare returned locations with source at the relevant
    tier's commit. Missing fields or watermarks, changed watermarks, a missing expected

@@ -7,6 +7,11 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { hostEnv } from "./host-env.mjs";
 
+import { execFileSync } from "node:child_process";
+import http from "node:http";
+import { TEST_QUERY, pointersStatus } from "../lib/pointers-status.mjs";
+import { cachePathFor } from "../lib/repo-scope.mjs";
+
 process.env.LOOM_HOOK_NO_MAIN = "1";
 const { clientStatus } = await import("../bin/loom-client-status.mjs");
 
@@ -78,12 +83,17 @@ test("status distinguishes an expired token, rejected bearer and viewer grant", 
 test("status reports stranded capture jobs without reading their contents", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "loom-status-flush-"));
   try {
-    const job = path.join(dir, "loom-flush-1790320000000-123.json");
-    fs.writeFileSync(job, "sensitive content never read");
-    fs.utimesSync(job, new Date(now - 900_000), new Date(now - 900_000));
+    // A flusher job and a hook payload the recording launcher handed off.
+    for (const name of ["loom-flush-1790320000000-123.json", "loom-record-Stop-1790320000000-123.json"]) {
+      const job = path.join(dir, name);
+      fs.writeFileSync(job, "sensitive content never read");
+      fs.utimesSync(job, new Date(now - 900_000), new Date(now - 900_000));
+    }
     const { fetchImpl } = responses();
     const result = await clientStatus({ serverUrl, token: token(), scope, now, fetchImpl, tempDirectory: dir });
-    assert.equal(result.checks.find((c) => c.name === "flush").grade, "WARN");
+    const flush = result.checks.find((c) => c.name === "flush");
+    assert.equal(flush.grade, "WARN");
+    assert.match(flush.detail, /^2 capture job\(s\) /);
     assert.equal(JSON.stringify(result).includes("sensitive content"), false);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -115,7 +125,7 @@ test("the source line sits between token and auth, names the lookup, and warns w
   const { loomConfigPath, loomTokenPath } = await import("../lib/loom-client.mjs");
   const run = (tokenKind, configUrl, tok = token()) =>
     clientStatus({ serverUrl, token: tok, scope, now, fetchImpl: responses().fetchImpl, tokenKind, configUrl });
-  const pass = await run("env", "https://elsewhere");
+  const pass = await run("env", "");
   assert.deepEqual(
     pass.checks.map((c) => c.name),
     ["server", "token", "source", "auth", "namespace", "flush"],
@@ -128,13 +138,123 @@ test("the source line sits between token and auth, names the lookup, and warns w
   assert.ok(line.detail.includes(loomConfigPath()));
   assert.equal(warn.ok, true); // a WARN never fails the check
   assert.equal((await run("config", `${serverUrl}/`)).checks[2].grade, "PASS");
-  assert.equal((await run("file", "https://elsewhere")).checks[2].detail, `token from ${loomTokenPath()}`);
-  assert.equal((await run("agent", "https://elsewhere")).checks[2].detail, "token from the workload-token exchange");
+  // the helper sends the config's token whatever lookup supplied this one
+  assert.deepEqual((await run("env", "https://elsewhere")).checks[2], {
+    name: "source",
+    grade: "WARN",
+    detail: `token from LOOM_API_KEY; ${loomConfigPath()} names https://elsewhere; this check uses ${serverUrl}`,
+  });
+  assert.equal((await run("file", "")).checks[2].detail, `token from ${loomTokenPath()}`);
+  assert.equal((await run("agent", "")).checks[2].detail, "token from the workload-token exchange");
   const none = await run("", "", "");
   assert.equal(
     none.checks.some((c) => c.name === "source"),
     false,
   );
+});
+
+test("the source line warns when the MCP header helper sends another token than the one checked, or none", async () => {
+  const { loomConfigPath, loomTokenPath } = await import("../lib/loom-client.mjs");
+  const run = (mcpToken, configUrl = "") =>
+    clientStatus({
+      serverUrl,
+      token: token(),
+      scope,
+      now,
+      fetchImpl: responses().fetchImpl,
+      tokenKind: "env",
+      mcpToken,
+      configUrl,
+    });
+  const reads = `token from LOOM_API_KEY; the loom MCP tools read ${loomConfigPath()}, then ${loomTokenPath({})}, and `;
+  // another token wins over the server it was saved for: saving the checked token fixes both
+  const other = await run("saved.tok", "https://elsewhere");
+  assert.deepEqual(other.checks[2], { name: "source", grade: "WARN", detail: `${reads}send another token` });
+  assert.equal(other.checks.find((c) => c.name === "auth").grade, "PASS");
+  assert.equal(JSON.stringify(other).includes("saved.tok"), false);
+  assert.equal((await run("")).checks[2].detail, `${reads}find no token`);
+  assert.equal((await run(token())).checks[2].detail, "token from LOOM_API_KEY");
+});
+
+/** The status script of `plugin` run as a process in a scratch home that
+ *  holds `config`. `hookEnv`: what the SessionStart hook of the Claude Code
+ *  copy saw and saved there. */
+async function statusProcess(plugin, config, env, hookEnv = {}) {
+  const { spawn } = await import("node:child_process");
+  const { saveInstall } = await import("../lib/plugin-options.mjs");
+  const script = fileURLToPath(new URL(`../../${plugin}/bin/loom-client-status.mjs`, import.meta.url));
+  const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-status-proc-")));
+  fs.mkdirSync(path.join(home, ".loom"));
+  fs.writeFileSync(path.join(home, ".loom", "config.json"), JSON.stringify(config));
+  saveInstall(hookEnv, { tmp: home });
+  try {
+    return await new Promise((resolve) => {
+      const child = spawn(process.execPath, [script], {
+        env: hostEnv({ PATH: process.env.PATH, HOME: home, TMPDIR: home, LOOM_BASE_URL: "http://127.0.0.1:9", ...env }),
+      });
+      let stdout = "";
+      child.stdout.on("data", (c) => (stdout += c));
+      child.on("close", () => resolve(stdout));
+    });
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+}
+
+test("for Claude Code's plugin the script compares LOOM_API_KEY with the saved token the helper sends", async () => {
+  // Two tokens the spawned process's own clock reads as live.
+  const live = (extra) => token(Math.floor(Date.now() / 1000) + 3600 + extra);
+  const config = { url: "https://elsewhere.test", token: live(0) };
+  const source = (out) => JSON.parse(out).checks.find((c) => c.name === "source");
+  const plugin = { CLAUDE_PLUGIN_ROOT: "/plugin" };
+  const out = await statusProcess("claude-code-plugin", config, { LOOM_API_KEY: live(60) }, plugin);
+  assert.equal(source(out).grade, "WARN");
+  assert.ok(source(out).detail.endsWith("and send another token"), source(out).detail);
+  assert.equal(out.includes(config.token) || out.includes(live(60)), false);
+  // the same token saved: the server it was saved for is what differs
+  const same = source(await statusProcess("claude-code-plugin", config, { LOOM_API_KEY: config.token }, plugin));
+  assert.match(same.detail, /config\.json names https:\/\/elsewhere\.test; this check uses http:\/\/127\.0\.0\.1:9$/);
+  // an agent's tools send its own token, and a hand-wired client's helper reads the variable
+  const named = { name: "source", grade: "PASS", detail: "token from LOOM_API_KEY" };
+  const agent = { LOOM_API_KEY: live(60), LOOM_CLIENT_ID: "ci", LOOM_WORKLOAD_TOKEN: "proof" };
+  assert.deepEqual(source(await statusProcess("claude-code-plugin", config, agent, plugin)), named);
+  assert.deepEqual(source(await statusProcess("claude-code-plugin", config, { LOOM_API_KEY: live(60) })), named);
+});
+
+test("status names a prompt-recall value that names no mode, from the variable or the option a session saved", async () => {
+  const run = (unknownRecall) =>
+    clientStatus({ serverUrl, token: token(), scope, now, fetchImpl: responses().fetchImpl, unknownRecall });
+  const named = await run("always");
+  assert.equal(named.ok, true, "a warning only");
+  assert.deepEqual(named.checks.at(-1), {
+    name: "prompt recall",
+    grade: "WARN",
+    detail:
+      'the prompt recall is set to "always", which is not `first`, `on` or `off`, so it is off; ' +
+      "set the `prompt_recall` option or LOOM_PROMPT_RECALL to one of them",
+  });
+  assert.equal(
+    (await run("")).checks.some((c) => c.name === "prompt recall"),
+    false,
+  );
+  // As a process: the option reaches hooks alone, so the script reads the one SessionStart saved.
+  const live = token(Math.floor(Date.now() / 1000) + 3600);
+  const config = { url: "http://127.0.0.1:9", token: live };
+  const plugin = { CLAUDE_PLUGIN_ROOT: "/plugin" };
+  const recall = async (env, hookEnv) =>
+    JSON.parse(await statusProcess("claude-code-plugin", config, env, hookEnv)).checks.find(
+      (c) => c.name === "prompt recall",
+    );
+  const saved = { ...plugin, CLAUDE_PLUGIN_OPTION_PROMPT_RECALL: "always" };
+  assert.match((await recall({}, saved)).detail, /set to "always"/);
+  assert.equal(await recall({}, { ...plugin, CLAUDE_PLUGIN_OPTION_PROMPT_RECALL: "yes" }), undefined);
+  assert.equal(await recall({}, plugin), undefined);
+  // The variable outranks the saved option, both ways.
+  assert.equal(await recall({ LOOM_PROMPT_RECALL: "first" }, saved), undefined);
+  assert.match((await recall({ LOOM_PROMPT_RECALL: "evry" }, plugin)).detail, /set to "evry"/);
+  // Code mode has no recall, so nothing is off that the setting could turn on.
+  assert.equal(await recall({}, { ...saved, CLAUDE_PLUGIN_OPTION_MODE: "code" }), undefined);
+  assert.equal(await recall({ LOOM_MODE: "code", LOOM_PROMPT_RECALL: "evry" }, {}), undefined);
 });
 
 test("the agent-mode line names the server the exchange went to, not the one checked", async () => {
@@ -155,36 +275,17 @@ test("the Codex copy checks the hooks' server and makes no source comparison", a
   // Codex's MCP entry may be replaced whole in Codex's own config, which the
   // script cannot read: it checks the hooks' server and the source line only
   // names the lookup.
-  const { spawn } = await import("node:child_process");
-  const codexScript = fileURLToPath(new URL("../../codex-plugin/bin/loom-client-status.mjs", import.meta.url));
-  const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-status-codex-")));
-  fs.mkdirSync(path.join(home, ".loom"));
   // A token the spawned process's own clock reads as live: the server line
   // and the source line are what this test is about, not expiry.
   const live = token(Math.floor(Date.now() / 1000) + 3600);
-  fs.writeFileSync(
-    path.join(home, ".loom", "config.json"),
-    JSON.stringify({ url: "https://elsewhere.test", token: live }),
-  );
-  try {
-    const out = await new Promise((resolve) => {
-      const child = spawn(process.execPath, [codexScript], {
-        env: hostEnv({ PATH: process.env.PATH, HOME: home, TMPDIR: home, LOOM_BASE_URL: "http://127.0.0.1:9" }),
-      });
-      let stdout = "";
-      child.stdout.on("data", (c) => (stdout += c));
-      child.on("close", () => resolve(stdout));
-    });
-    const result = JSON.parse(out);
-    assert.match(result.checks.find((c) => c.name === "server").detail, /127\.0\.0\.1:9/);
-    const source = result.checks.find((c) => c.name === "source");
-    assert.equal(source.grade, "PASS");
-    assert.ok(source.detail.endsWith("config.json"), source.detail);
-    assert.equal(result.checks.find((c) => c.name === "token").grade, "PASS");
-    assert.equal(out.includes(live), false);
-  } finally {
-    fs.rmSync(home, { recursive: true, force: true });
-  }
+  const out = await statusProcess("codex-plugin", { url: "https://elsewhere.test", token: live }, {});
+  const result = JSON.parse(out);
+  assert.match(result.checks.find((c) => c.name === "server").detail, /127\.0\.0\.1:9/);
+  const source = result.checks.find((c) => c.name === "source");
+  assert.equal(source.grade, "PASS");
+  assert.ok(source.detail.endsWith("config.json"), source.detail);
+  assert.equal(result.checks.find((c) => c.name === "token").grade, "PASS");
+  assert.equal(out.includes(live), false);
 });
 
 test("status warns, without failing, about a server older than the plugin's minimum", async () => {
@@ -200,4 +301,376 @@ test("status warns, without failing, about a server older than the plugin's mini
   const check = result.checks.find((c) => c.name === "server version");
   assert.equal(check.grade, "WARN");
   assert.ok(check.detail.includes("runs 0.0.1") && check.detail.includes("upgrade the server"), check.detail);
+});
+
+// ---- the pointers check: why a prompt here gets code pointers, or does not ----
+
+const LISTED = {
+  repo: "x/y",
+  repo_key: "github.com/x/y",
+  org: "o",
+  namespace: "code-x",
+  branch: "main",
+  readable: true,
+};
+
+/** A checkout with the remotes given, a scratch temp directory and a stub
+ *  Loom whose code.repos lists `repos` (null: no answer) and whose
+ *  code.search answers `search` (null: no answer); `requests` holds every
+ *  request as [op, body]. `check` runs the pointers check there. */
+async function pointersFixture(t, { remotes = { origin: "git@github.com:x/y.git" }, repos = [LISTED], search } = {}) {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-status-repo-")));
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-status-tmp-")));
+  execFileSync("git", ["init", "-q"], { cwd: root });
+  for (const [name, url] of Object.entries(remotes)) execFileSync("git", ["remote", "add", name, url], { cwd: root });
+  const answer =
+    search === undefined
+      ? { abstain: false, retrieval_risk: "low", results: [{ path: "src/main.py", start_line: 1, kind: "function" }] }
+      : search;
+  const requests = [];
+  const server = http.createServer((req, res) => {
+    let raw = "";
+    req.on("data", (c) => (raw += c));
+    req.on("end", () => {
+      const op = req.url.replace(/^\/v1\//, "");
+      requests.push([op, JSON.parse(raw || "{}")]);
+      const body =
+        op === "code.repos" ? repos && { repos } : op === "code.search" ? answer : { repo: "x/y", git_head: "abc" };
+      res.writeHead(body ? 200 : 500, { "content-type": "application/json" });
+      res.end(JSON.stringify(body || {}));
+    });
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+  const serverUrl = `http://127.0.0.1:${server.address().port}`;
+  const check = (more = {}) => pointersStatus({ setting: "auto", root, serverUrl, token: "t", tmp, ...more });
+  return { requests, check, ops: () => requests.map(([op]) => op), root, tmp, serverUrl };
+}
+
+test("pointers: the checkout's own repository in a ready index passes, with one test search and its risk", async (t) => {
+  const { check, requests, ops, root, tmp, serverUrl } = await pointersFixture(t);
+  const { grade, detail, section } = await check();
+  // The check's lookup leaves the entry the hooks share alone: its shell may
+  // lack the `code_repo` option, and its answer would then not be theirs.
+  assert.equal(fs.existsSync(cachePathFor(root, tmp, { serverUrl, token: "t" })), false);
+  assert.equal(grade, "PASS");
+  assert.match(
+    detail,
+    /^prompts here are searched in code-x \(x\/y\); a test search answered in \d+ ms and read low risk; a prompt gets pointers when its own answer reads low$/,
+  );
+  const { search, ...facts } = section;
+  assert.deepEqual(facts, {
+    mode: "auto",
+    option: "auto",
+    prompt_context: true,
+    repository: "x/y",
+    own_remote_indexed: true,
+    matched_via: "origin",
+    namespace: "code-x",
+    read_access: "reader",
+    stage: "ready",
+  });
+  assert.equal(search.risk, "low");
+  assert.equal(search.results, 1);
+  assert.equal(typeof search.ms, "number");
+  assert.deepEqual(ops(), ["code.repos", "code.index_status", "code.search"]);
+  // The lookup names the checkout's remote; the search is the request a prompt
+  // sends, with a fixed question in place of the prompt.
+  assert.deepEqual(requests[0][1], { consumer: "claude-code-status", repos: ["github.com/x/y"] });
+  const body = requests[2][1];
+  assert.equal(body.query, TEST_QUERY);
+  assert.deepEqual(
+    [body.org, body.namespace, body.rerank, body.llm_legs, body.consumer],
+    ["o", "code-x", "none", "none", "claude-code-status"],
+  );
+});
+
+test("pointers: a repository this Loom does not hold passes, and nothing is searched", async (t) => {
+  const { check, ops } = await pointersFixture(t, { repos: [] });
+  const { grade, detail, section } = await check();
+  assert.equal(grade, "PASS");
+  assert.equal(
+    detail,
+    "x/y is not in this Loom's code index: prompts here get no code pointers and none of their text is sent to code search",
+  );
+  assert.deepEqual(section, {
+    mode: "auto",
+    option: "auto",
+    prompt_context: true,
+    repository: "x/y",
+    own_remote_indexed: false,
+    read_access: "",
+  });
+  assert.deepEqual(ops(), ["code.repos"]);
+  // `on` reads the same answer.
+  const on = await pointersFixture(t, { repos: [] });
+  assert.equal((await on.check({ setting: "on" })).grade, "PASS");
+  assert.deepEqual(on.ops(), ["code.repos"]);
+});
+
+test("pointers: an index the caller may not read warns with the server's reason, and nothing is searched", async (t) => {
+  const refused = (more) => [{ ...LISTED, readable: false, ...more }];
+  const cases = [
+    [
+      { unreadable_reason: "not_member", join_policy: "open", my_status: "none" },
+      "not_member",
+      /^x\/y is indexed here as code-x, and this session's principal is not a reader of it \(the namespace is open to join\): prompts here get no code pointers/,
+    ],
+    [
+      { unreadable_reason: "not_member", join_policy: "approval", my_status: "pending" },
+      "not_member",
+      /is not a reader of it \(a request to join is pending\)/,
+    ],
+    [
+      { unreadable_reason: "token_scope" },
+      "token_scope",
+      /^x\/y is indexed here as code-x, and this session's token does not name that namespace: /,
+    ],
+    [{ unreadable_reason: "closed" }, "closed", /and this session's principal may not read it: /],
+  ];
+  for (const [row, reason, want] of cases) {
+    const { check, ops } = await pointersFixture(t, { repos: refused(row) });
+    const { grade, detail, section } = await check();
+    assert.equal(grade, "WARN", reason);
+    assert.match(detail, want);
+    assert.deepEqual([section.own_remote_indexed, section.read_access, section.namespace], [false, reason, "code-x"]);
+    assert.deepEqual(ops(), ["code.repos"], reason);
+  }
+});
+
+test("pointers: an index still being built, or stopped, warns with its stage and the test search", async (t) => {
+  const building = await pointersFixture(t, {
+    repos: [{ ...LISTED, stage: "embedding", searchable: false, embedding_coverage: 0.62 }],
+    search: { abstain: false, retrieval_risk: "medium", results: [{ path: "a.py" }] },
+  });
+  const slow = await building.check();
+  assert.equal(slow.grade, "WARN");
+  assert.match(
+    slow.detail,
+    /^prompts here are searched in code-x \(x\/y\), which is still being indexed \(stage embedding, 62% of its chunks embedded\); a test search answered in \d+ ms and read medium risk$/,
+  );
+  assert.equal(slow.section.stage, "embedding");
+  assert.equal(slow.section.search.risk, "medium");
+  // A stage with nothing embedded yet names no share.
+  const queued = await pointersFixture(t, { repos: [{ ...LISTED, stage: "queued" }] });
+  assert.match((await queued.check()).detail, /which is still being indexed \(stage queued\); a test search/);
+  const stopped = await pointersFixture(t, { repos: [{ ...LISTED, stage: "error" }] });
+  const failed = await stopped.check();
+  assert.equal(failed.grade, "WARN");
+  assert.match(failed.detail, /whose first index stopped on an error; a test search answered/);
+  // An answer the index abstains from is said as that.
+  const abstaining = await pointersFixture(t, { search: { abstain: true, results: [] } });
+  assert.equal((await abstaining.check()).section.search.risk, "abstained");
+});
+
+test("pointers: under auto an index that is not the checkout's own repository warns and is not searched; on searches it", async (t) => {
+  const cases = [
+    [
+      { remotes: { origin: "git@github.com:me/y.git", upstream: "git@github.com:x/y.git" } },
+      {},
+      "upstream",
+      /^this Loom holds x\/y as code-x, matched through the upstream remote, and not this checkout's own repository: under `auto` prompts here get no code pointers and none of their text is sent to code search; `prompt_pack` `on` searches that index$/,
+    ],
+    [
+      { remotes: { origin: "git@github.com:me/y.git", mirror: "https://github.com/x/y" } },
+      {},
+      "remote:mirror",
+      /matched through the mirror remote, and not/,
+    ],
+    [
+      {
+        remotes: { origin: "git@github.com:me/y.git" },
+        repos: [{ ...LISTED, matched_via: "fork_of", checkout_slug: "me/y" }],
+      },
+      {},
+      "fork_of",
+      /matched through the repository this checkout's origin is a fork of, and not/,
+    ],
+    [
+      { remotes: { origin: "git@git.example.com:x/y.git" } },
+      {},
+      "origin",
+      /matched through a repository of the same name on another host than this checkout's origin, which reads as git\.example\.com\/x\/y, and not/,
+    ],
+  ];
+  for (const [fixture, env, via, want] of cases) {
+    const auto = await pointersFixture(t, fixture);
+    const { grade, detail, section } = await auto.check(env);
+    assert.equal(grade, "WARN", via);
+    assert.match(detail, want);
+    assert.deepEqual([section.own_remote_indexed, section.matched_via, section.read_access], [false, via, "reader"]);
+    assert.equal("search" in section, false, via);
+    assert.deepEqual(auto.ops(), ["code.repos", "code.index_status"], via);
+    const on = await pointersFixture(t, fixture);
+    const searched = await on.check({ setting: "on" });
+    assert.equal(searched.grade, "PASS", via);
+    assert.equal(searched.section.own_remote_indexed, false);
+    assert.equal(searched.section.search.risk, "low");
+    assert.deepEqual(on.ops(), ["code.repos", "code.index_status", "code.search"], via);
+  }
+});
+
+test("pointers: an operator's entry on a server that does not say its host warns under auto and is not searched", async (t) => {
+  const { repo_key: _, ...unkeyed } = LISTED;
+  const auto = await pointersFixture(t, { repos: [{ ...unkeyed, source: "config" }] });
+  const { grade, detail, section } = await auto.check();
+  assert.equal(grade, "WARN");
+  assert.equal(
+    detail,
+    "this Loom holds x/y as code-x, and its server does not say which host that repository is on, so under `auto` prompts here get no code pointers and none of their text is sent to code search; a newer server says it, and `prompt_pack` `on` searches that index",
+  );
+  assert.equal(section.own_remote_indexed, false);
+  assert.deepEqual(auto.ops(), ["code.repos", "code.index_status"]);
+  // An entry added by its remote is named by rule, and is the checkout's own without a key.
+  const added = await pointersFixture(t, { repos: [{ ...unkeyed, source: "registry" }] });
+  assert.equal((await added.check()).section.own_remote_indexed, true);
+});
+
+test("pointers: off by the option, by prompt_context or by the mode passes and sends no request", async (t) => {
+  const cases = [
+    [{ setting: "off" }, "off: `prompt_pack` is off", "off"],
+    [{ contextOn: false }, "off: `prompt_context` is off, which stops everything added to a prompt", "auto"],
+    [
+      { setting: "on", contextOn: false },
+      "off: `prompt_context` is off, which stops everything added to a prompt",
+      "on",
+    ],
+    [{ codePlane: false }, "off: this install runs in memory mode, which leaves the code index out", "auto"],
+  ];
+  for (const [more, want, option] of cases) {
+    const { check, ops } = await pointersFixture(t);
+    const { grade, detail, section } = await check(more);
+    assert.deepEqual([grade, detail], ["PASS", want]);
+    assert.deepEqual(
+      section,
+      { mode: "off", option, prompt_context: more.contextOn !== false },
+      "the mode is what the hook does, the option what was set",
+    );
+    assert.deepEqual(ops(), []);
+  }
+  // Outside a checkout, and in one with no remote, there is nothing to look up.
+  const outside = await pointersFixture(t);
+  assert.match(
+    (await outside.check({ root: "" })).detail,
+    /^no pointers here: this folder is not inside a git checkout$/,
+  );
+  const bare = await pointersFixture(t, { remotes: {} });
+  assert.match((await bare.check()).detail, /^no pointers here: this checkout has no git remote$/);
+  assert.deepEqual([...outside.ops(), ...bare.ops()], []);
+});
+
+test("pointers: a lookup or a search the server does not answer warns, and no token asks nothing", async (t) => {
+  const down = await pointersFixture(t, { repos: null });
+  const unanswered = await down.check();
+  assert.equal(unanswered.grade, "WARN");
+  assert.equal(
+    unanswered.detail,
+    `${down.serverUrl} did not answer the repository lookup, so prompts here get no code pointers and none of their text is sent to code search until it does`,
+  );
+  assert.deepEqual(down.ops(), ["code.repos"]);
+  const mute = await pointersFixture(t, { search: null });
+  const silent = await mute.check();
+  assert.equal(silent.grade, "WARN");
+  assert.equal(silent.detail, "prompts here are searched in code-x (x/y), and the test search did not answer");
+  assert.equal(silent.section.search, null);
+  const none = await pointersFixture(t);
+  const unchecked = await none.check({ token: "" });
+  assert.deepEqual(
+    [unchecked.grade, unchecked.detail],
+    ["WARN", "not checked: the server, token and auth checks above must pass first"],
+  );
+  assert.deepEqual(none.ops(), []);
+});
+
+test("the status result holds the pointers check after the instruction line, and its facts by name", async () => {
+  const pointers = { setting: "off", contextOn: true, codePlane: true, root: "/r", serverUrl };
+  const instructions = { file: "/r/CLAUDE.md", state: "current" };
+  const { fetchImpl } = responses();
+  const result = await clientStatus({
+    serverUrl,
+    token: token(),
+    scope,
+    now,
+    fetchImpl,
+    instructions,
+    pointers,
+    unknownRecall: "always",
+  });
+  assert.deepEqual(
+    result.checks.map((c) => c.name),
+    ["server", "token", "auth", "namespace", "flush", "instructions", "pointers", "prompt recall"],
+  );
+  assert.deepEqual(result.checks[6], { name: "pointers", grade: "PASS", detail: "off: `prompt_pack` is off" });
+  assert.deepEqual(result.pointers, { mode: "off", option: "off", prompt_context: true });
+  assert.equal(result.ok, true, "the pointers check never fails the client");
+  // Without it the result is the one before: no check and no section.
+  const bare = await clientStatus({ serverUrl, token: token(), scope, now, fetchImpl: responses().fetchImpl });
+  assert.equal("pointers" in bare, false);
+  // Nor does a token the server rejects: the cause is the auth line's to name.
+  const rejected = await clientStatus({
+    serverUrl,
+    token: token(),
+    scope,
+    now,
+    fetchImpl: responses(401).fetchImpl,
+    pointers: { ...pointers, setting: "auto" },
+  });
+  assert.equal(
+    rejected.checks.find((c) => c.name === "pointers").detail,
+    "not checked: the server, token and auth checks above must pass first",
+  );
+  // A token that fails its own check asks the code index nothing.
+  const expired = await clientStatus({
+    serverUrl,
+    token: token(Math.floor(now / 1000) - 1),
+    scope,
+    now,
+    fetchImpl: responses().fetchImpl,
+    pointers: { ...pointers, setting: "auto" },
+  });
+  assert.equal(
+    expired.checks.find((c) => c.name === "pointers").detail,
+    "not checked: the server, token and auth checks above must pass first",
+  );
+});
+
+test("as a process the pointers check reads the setting and prompt_context the last session saved", async () => {
+  const live = token(Math.floor(Date.now() / 1000) + 3600);
+  const config = { url: "http://127.0.0.1:9", token: live };
+  const plugin = { CLAUDE_PLUGIN_ROOT: "/plugin" };
+  const pointers = async (env, hookEnv) => {
+    const result = JSON.parse(await statusProcess("claude-code-plugin", config, env, hookEnv));
+    return [result.checks.find((c) => c.name === "pointers").detail, result.pointers];
+  };
+  // The options reach hooks alone: what SessionStart saved stands in for them.
+  assert.deepEqual(await pointers({}, { ...plugin, CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "false" }), [
+    "off: `prompt_pack` is off",
+    { mode: "off", option: "off", prompt_context: true },
+  ]);
+  assert.deepEqual(await pointers({}, { ...plugin, CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT: "false" }), [
+    "off: `prompt_context` is off, which stops everything added to a prompt",
+    { mode: "off", option: "auto", prompt_context: false },
+  ]);
+  assert.deepEqual(
+    await pointers({}, { ...plugin, CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "true", CLAUDE_PLUGIN_OPTION_MODE: "memory" }),
+    [
+      "off: this install runs in memory mode, which leaves the code index out",
+      { mode: "off", option: "on", prompt_context: true },
+    ],
+  );
+  // A wiring with no install option (Codex, a hand-wired client) reads its variables.
+  assert.deepEqual(await pointers({ LOOM_PROMPT_PACK: "off" }, {}), [
+    "off: `prompt_pack` is off",
+    { mode: "off", option: "off", prompt_context: true },
+  ]);
+  assert.deepEqual((await pointers({ LOOM_PROMPT_CONTEXT: "off" }, {}))[1], {
+    mode: "off",
+    option: "auto",
+    prompt_context: false,
+  });
 });

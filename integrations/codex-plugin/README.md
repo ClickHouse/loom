@@ -10,13 +10,15 @@ What you get once it is installed:
 
 - **A memory primer at session start** — `context.pack`, budgeted (~1,200
   tokens): pinned facts, your profile, the decisions and conventions that
-  match this repository, the working-memory note of the last session, and
-  the code map when the repository is loom-indexed. Off with
+  match this repository, the working-memory note of the last session (left
+  out of a new session on another branch than the note names), and the code
+  map when the repository is loom-indexed. Off with
   `LOOM_INJECT_CONTEXT=false`.
 - **Ambient capture** — every tool call, every edit, every failed command
   becomes an episodic observation; the session's turns go to the
   conversation plane and, at session end, to `memory.set_from_messages` so
-  the server extracts the durable facts. No model call in the hooks.
+  the server extracts the durable facts (a session with under 40 bytes of
+  user and assistant text is not sent). No model call in the hooks.
 - **loom-code-shunt** — in a loom-indexed repository, a `cat` of a whole file
   or an `rg` over the tree is denied with the `code.*` op to call instead.
 - **Blast radius, file context, test gate, working memory, run ledger** — as
@@ -40,7 +42,7 @@ remain longer, especially when no new session starts. Queued writes and the
 shunt log have different retention rules. The `loom-status` skill can install Node.js after
 you agree, and `improve-loom-for-my-repo` searches public issues and asks before
 filing a report. The full
-[data-handling disclosure](https://clickhouse.github.io/loom/features/integrations/claude-code/#data-handling)
+[data-handling disclosure](https://loom.clickhouse.com/docs/features/integrations/claude-code/#data-handling)
 lists what each hook sends, local commands, retention, outside services and off
 switches. Codex's capture differences are listed below; it does not run the
 duplicate-entry check of `~/.claude.json`.
@@ -65,8 +67,26 @@ and nothing else; otherwise `~/.loom/config.json`, then `~/.loom/token`. Org
 and namespace come from the token's own claims. Codex plugins have no install-time options, so the
 server URL is fixed in `.mcp.json` and `plugin-defaults.json`
 (`http://localhost:7777`); for another server, see
-[Codex setup](https://clickhouse.github.io/loom/features/integrations/codex/) (a `[mcp_servers.loom]` override in
+[Codex setup](https://loom.clickhouse.com/docs/features/integrations/codex/) (a `[mcp_servers.loom]` override in
 `~/.codex/config.toml`, or `loom install --client codex`).
+
+Then run the `loom-setup` skill (`$loom-setup`) once in each repository: it
+writes a short block into `AGENTS.md`. Without that block the agent rarely
+searches the index. It writes nothing under `LOOM_MODE=memory` or in a checkout no
+index holds. Where the Loom the session talks to holds the checkout's own
+repository (the one at its `origin` remote) in its code index, each prompt is
+searched there and up to three pointers are added to it, and the block says
+that the pointers arrive with a prompt and the search is for a task they do
+not cover. Anywhere else no prompt text is sent to the code index.
+`LOOM_PROMPT_PACK=off` stops the pointers, and the block then says
+`loom_code_search` is for code the agent's own search misses and for a task
+that names no file or symbol: run the skill again after setting or unsetting
+it. Codex has no install option, so the variable is the setting: unset or
+`auto`, `on` (search whatever index Loom matched to the checkout, a fork's
+parent's or the configured repository's too), or `off`. The `loom-status`
+skill's `pointers` line says why a prompt does or does not get them. `LOOM_PROMPT_CONTEXT=off` stops everything the hooks
+add to a prompt, the pointers and the memory recall, for a session whose
+prompt already carries Loom's answer; it does not change the block.
 
 ## What differs from the Claude Code build
 
@@ -78,6 +98,7 @@ server URL is fixed in `.mcp.json` and `plugin-defaults.json`
 | No per-turn token counters in a payload                                                                        | `loom-usage` is not wired; cost rows come from the server's own accounting.                                                                                                                                                                              |
 | `SessionEnd` hooks get one second                                                                              | Only fire-and-forget scripts run there; the conversation hook does its work at `Stop`.                                                                                                                                                                   |
 | Hooks run through `$SHELL -lc`, and through `cmd.exe` on Windows                                               | Each hook starts through `bin/loom-node`, which finds Node 18+ when PATH has none; on Windows `commandWindows` runs `node` from the system PATH; it needs Codex 0.131 or later, as an earlier build runs the `sh` command through `cmd.exe` and fails.   |
+| No install-time option                                                                                         | `LOOM_MODE=memory` or `LOOM_MODE=code` runs one plane's hooks (the Claude Code README, Modes); the bundled MCP entry lists the same tools in every mode.                                                                                                 |
 | Run ids                                                                                                        | `cx-<session_id>` (Claude Code: `cc-<session_id>`); session memories carry `source:codex`; hook-written rows default to agent `codex`.                                                                                                                   |
 
 Everything else — the environment knobs, the safety model (fire-and-forget,
@@ -86,12 +107,13 @@ once, in the [Claude Code plugin README](https://github.com/ClickHouse/loom/tree
 
 ## Skills
 
-`skills/` carries the same seven skills as the Claude Code plugin:
+`skills/` carries the same eight skills as the Claude Code plugin:
 `loom-memory` (what to write and where, how to read what comes back, the
 end-of-task review), `loom-code` (route-then-read on an indexed repository),
 `loom-mentor` (which plane and op a hint points at), `loom-optimize` (rework
 a namespace from its audit with redirects), `loom-session` (save or resume a
-session brief, on request only), `loom-status` (why Loom is quiet) and
+session brief, on request only), `loom-setup` (write the instruction block
+into the repository's `AGENTS.md`), `loom-status` (why Loom is quiet) and
 `improve-loom-for-my-repo`. Codex loads them from the plugin; invoke one by
 name (`$loom-memory`) or let the description trigger it.
 

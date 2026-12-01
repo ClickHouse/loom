@@ -182,15 +182,7 @@ async def native_app(provider: dict[str, Any]) -> AsyncIterator[httpx.AsyncClien
             yield client
 
 
-def _bearer(
-    subject: str,
-    org: str,
-    namespaces: list[str],
-    role: str,
-    *,
-    session_protection: bool = False,
-    answer_mirrors: bool = False,
-) -> str:
+def _bearer(subject: str, org: str, namespaces: list[str], role: str) -> str:
     from server.auth.jwt import mint_token, verify_token
     from server.auth.reader_identity import reader_subject
 
@@ -201,8 +193,6 @@ def _bearer(
         [role],
         is_service_account=False,
         session_id=uuid.uuid4().hex,
-        session_protection=session_protection,
-        answer_mirrors=answer_mirrors,
         ttl_seconds=1800,
     )
     verified = verify_token(bearer)
@@ -211,21 +201,13 @@ def _bearer(
     return bearer
 
 
-def _reader_bearer(subject: str, org: str, namespaces: list[str], role: str) -> str:
-    return _bearer(
-        subject,
-        org,
-        namespaces,
-        role,
-        session_protection=True,
-        answer_mirrors=True,
-    )
-
-
 async def _post(
     client: httpx.AsyncClient, bearer: str, op: str, body: dict[str, Any]
 ) -> httpx.Response:
-    return await client.post(f"/v1/{op}", json=body, headers={"Authorization": f"Bearer {bearer}"})
+    # Every reader here is a client that protects session content, so a refusal
+    # can only come from the document ACL or the tenant scope.
+    headers = {"Authorization": f"Bearer {bearer}", "X-Loom-Session-Protection": "v1"}
+    return await client.post(f"/v1/{op}", json=body, headers=headers)
 
 
 @pytest.fixture
@@ -399,7 +381,7 @@ async def test_native_crawl_canary_obeys_document_acl_and_tenant_scope(
         "namespace": "col-crawl-documents",
         "query": "quarterly renewal plan scope owners release readiness",
     }
-    allowed = _reader_bearer(subjects["a"], org, ["col-crawl-documents"], "viewer")
+    allowed = _bearer(subjects["a"], org, ["col-crawl-documents"], "viewer")
 
     async def admitted() -> bool:
         assert not provider["unexpected"], provider["unexpected"]
@@ -408,15 +390,15 @@ async def test_native_crawl_canary_obeys_document_acl_and_tenant_scope(
         return provider["canary"] in result.text
 
     assert await eventually(admitted, max_wait=30, description="authorized HTTP canary")
-    denied = _reader_bearer(subjects["b"], org, ["col-crawl-documents"], "viewer")
+    denied = _bearer(subjects["b"], org, ["col-crawl-documents"], "viewer")
     response = await _post(native_app, denied, "knowledge.search", query)
     assert response.status_code == 200, response.text
     assert provider["canary"] not in response.text
     # C has a document ACL entry but only another namespace's grant. A's other-org
     # identity also has a matching contact, so the document ACL alone cannot deny it.
     for bearer in (
-        _reader_bearer(subjects["c"], org, ["col-other-documents"], "viewer"),
-        _reader_bearer(subjects["a"], identities["other_org"], ["*"], "viewer"),
+        _bearer(subjects["c"], org, ["col-other-documents"], "viewer"),
+        _bearer(subjects["a"], identities["other_org"], ["*"], "viewer"),
     ):
         response = await _post(native_app, bearer, "knowledge.search", query)
         assert response.status_code in {200, 403, 404}, response.text

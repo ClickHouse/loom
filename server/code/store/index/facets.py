@@ -309,6 +309,20 @@ class FacetsMixin(CodeRepoBase):
         )
         return {str(r["facet_kind"]) for r in rows}
 
+    async def live_test_pairs(self, org: str, ns: str, method: str) -> set[tuple[str, str]]:
+        """Every live (src_path, test_path) test-map row of the namespace written by
+        `method`: what that method's next run tombstones when it no longer yields
+        the pair."""
+        rows = await self._ch.query_all(
+            """
+            SELECT src_path, test_path FROM loom.code_test_map FINAL
+            WHERE org = {org:String} AND namespace = {ns:String}
+              AND method = {method:String} AND tombstoned_at IS NULL
+            """,
+            {"org": org, "ns": ns, "method": method},
+        )
+        return {(str(r["src_path"]), str(r["test_path"])) for r in rows}
+
     async def sources_of_tests(
         self, org: str, ns: str, test_paths: list[str], *, limit: int = 20
     ) -> list[str]:

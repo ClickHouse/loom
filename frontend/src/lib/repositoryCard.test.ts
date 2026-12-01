@@ -4,7 +4,6 @@ import {
   buildCards,
   buildCodeFacet,
   buildRecordFacet,
-  canBeApproved,
   maintainsOutOfScope,
   primaryAction,
   verbForState,
@@ -266,9 +265,6 @@ describe("the record facet", () => {
         { ns: ns({ namespace: "x" }), source: source() },
       ]).freshness,
     ).toMatchObject({ issues: 22583 });
-  });
-  it("neither list op says who can approve before the click: canBeApproved is unknown, so Request stays enabled", () => {
-    expect(canBeApproved(ns())).toBeNull();
   });
 });
 
