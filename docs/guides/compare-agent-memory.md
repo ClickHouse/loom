@@ -1,12 +1,9 @@
----
-description: Compare coding-agent memory tools and code indexes by deployment, team access, source freshness, and what the benchmarks measure.
----
-
 # Compare memory tools and code intelligence for coding agents
 
-Choose memory for a coding agent or a software factory by deciding what must survive:
-conversation context, shared team decisions, evidence from source code, or all three.
-Then choose who operates the storage and who may read or change it.
+Compare coding-agent memory tools and code indexes by deployment, team access, source
+freshness, and what the benchmarks measure. For a coding agent or a software factory,
+decide what must survive: conversation context, shared team decisions, evidence from
+source code, or all three.
 
 The Loom project publishes this guide. It covers memory services and coding-session
 plugins alongside code-intelligence tools that can complement them. We chose examples
