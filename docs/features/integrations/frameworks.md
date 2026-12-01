@@ -127,22 +127,43 @@ const memories = await new LoomMemoryRetriever(agent, { scope: { userId: "alice"
 is a long-term memory block for LlamaIndex's `Memory`. Install with
 `pip install 'clickhouse-loom[llamaindex]==1.3.0'` (`llama-index-core` 0.14).
 
-```python
-from llama_index.core.memory import Memory
-from loom import SyncAgent
-from loom.integrations.llamaindex import LoomMemoryBlock, LoomRetriever, flush
+Call the block directly if your application holds the current turn and does not need
+LlamaIndex to manage a short-term chat store. Pass a connected
+[Loom agent](../../reference/python-sdk.md#construction), the application's
+[session protection](../../reference/python-sdk.md#session-protection), and concrete user
+and session IDs. This example reads earlier memories and submits a completed turn for
+extraction. Both calls go to Loom; the example opens no chat database.
 
-with SyncAgent(org="acme", namespace="support") as agent:
-    nodes = LoomRetriever(agent, similarity_top_k=3).retrieve("refund policy")
-    memory = Memory.from_defaults(
-        session_id="s-42", memory_blocks=[LoomMemoryBlock(agent=agent, user_id="alice")]
-    )
-    ...  # the session's turns go through memory.put / memory.get
-    flush(memory)  # at the session's end: hand the rest of the window to the blocks
+```python
+from llama_index.core.llms import ChatMessage
+from loom import Agent
+from loom.integrations.llamaindex import LoomMemoryBlock
+from loom.session_protection import SessionProtection
+
+
+async def recall_and_record_turn(
+    loom_agent: Agent,
+    protection: SessionProtection,
+    user_id: str,
+    session_id: str,
+    messages: list[ChatMessage],
+) -> str:
+    if any(
+        not value or value in {"-", "*"} or value != value.strip()
+        for value in (user_id, session_id)
+    ):
+        raise ValueError("Concrete user and session IDs are required")
+
+    block = LoomMemoryBlock(agent=loom_agent, user_id=user_id)
+    with protection.automatic():
+        memories = await block.aget(messages)
+        await block.aput(messages, session_id=session_id)
+    return memories
 ```
 
-`retrieve` (and a sync query engine) needs a `SyncAgent`; `aretrieve` takes an `Agent` or
-a `SyncAgent`. A node's text is the chunk, its id `<namespace>/<source_uri>#<chunk_idx>`,
+For retrieval, call `await LoomRetriever(loom_agent, similarity_top_k=3).aretrieve(query)`.
+`retrieve` (and a sync query engine) needs a `SyncAgent`; `aretrieve` also accepts a
+`SyncAgent`. A node's text is the chunk, its id `<namespace>/<source_uri>#<chunk_idx>`,
 its score the similarity, and its metadata `source_uri`, `chunk_idx`, `section` (when
 the chunk has one), `namespace` and `tags`, of which only `source_uri` and `section` reach
 the text a synthesizer sends the model. A query engine takes the retriever with
@@ -156,9 +177,12 @@ the text a synthesizer sends the model. A query engine takes the retriever with
 | `namespace_scope`        | `this`  | `all_mine` adds the caller's other namespaces, up to the server's fan-out cap |
 | `search_kwargs`          | none    | further `knowledge.search` fields, such as `search_mode` or `rerank`          |
 
-`Memory` keeps the recent messages itself and hands the block the ones that leave its
-short-term window, which by default is 70% of a 30,000-token limit; a shorter session hands
-it nothing. Call `await aflush(memory)` (`flush(memory)` from sync code), both from
+To let LlamaIndex manage the short-term window, add the block to your native `Memory`
+instance. Configure its chat store explicitly: `Memory.from_defaults()` can open a
+SQLite store when no store is supplied. `Memory` keeps recent messages itself and
+hands the block the ones that leave its short-term window, which by default is 70% of a
+30,000-token limit; a shorter session hands it nothing. Call `await aflush(memory)`
+(`flush(memory)` from sync code), both from
 `loom.integrations.llamaindex`, when a session ends: like `Memory`'s own hand-over, it gives
 what is still in the window to every block of that `Memory` and then archives it, so the
 window starts empty. If a block fails, nothing is archived and the next flush hands the same
@@ -185,9 +209,8 @@ messages over again. The block's two calls:
 
 Give the block a `SyncAgent` when `Memory` is used through its sync methods (`get`, `put`)
 or `flush` is called, which may run a call on another event loop than the one an `Agent`
-was opened on; an `Agent` serves `aget` and `aput` on its own loop. `Memory` keeps its
-short-term messages in its own chat store (in process by default); only what the block
-receives reaches Loom.
+was opened on; an `Agent` serves `aget` and `aput` on its own loop. Only messages the
+block receives reach Loom; Loom does not manage LlamaIndex's chat store.
 
 Wrap automatic callbacks in the application's `SessionProtection.automatic()` scope.
 The retriever and memory block retain the families bound at construction and contributed
