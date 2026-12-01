@@ -18,7 +18,6 @@ from typing import Any
 
 import pytest
 from clickhouse_connect.driver._backend.httpcommon import build_http_error
-from clickhouse_connect.driver.exceptions import DatabaseError
 
 import server.memory.store.rows
 import server.memory.store.shared  # noqa: F401
@@ -426,6 +425,7 @@ class _Driver:
         self.statements: list[str] = []
         self.lands = 1
         self.stray = 0
+        self.error: Exception | None = None
 
     async def query(self, sql: str, parameters: Any = None, settings: Any = None) -> Any:
         class _Described:
@@ -449,18 +449,23 @@ class _Driver:
     async def data_insert(self, ctx: Any) -> Any:
         """The guarded send: the statement the first block opens with, its
         settings, and as many rows written as `self.lands` says; the server's
-        refusal when `self.stray` (the guard's throwIf)."""
+        refusal when `self.stray` (the guard's throwIf), or `self.error`."""
         (first, *_rest) = list(ctx.next_block())
         self.statements.append(first.prefix.decode())
         self.sent.append((ctx.table, dict(ctx.settings or {})))
         if getattr(self, "late", False):
-            raise DatabaseError("Code: 395. DB::Exception: rmt carry deadline.", code=395)
+            raise _server_error(f"{ch_mod.DEADLINE_MESSAGE}: while executing throwIf")
         if self.stray:
-            raise DatabaseError(
-                "Code: 395. DB::Exception: rmt carry fence. (FUNCTION_THROW_IF_VALUE_IS_NON_ZERO)",
-                code=395,
-            )
+            raise _server_error(f"{ch_mod.FENCE_MESSAGE}. (FUNCTION_THROW_IF_VALUE_IS_NON_ZERO)")
+        if self.error is not None:
+            raise self.error
         return SimpleNamespace(written_rows=self.lands)
+
+
+def _server_error(message: str) -> Exception:
+    """A code 395 server error as the driver builds it."""
+    body = f"Code: 395. DB::Exception: {message}"
+    return build_http_error(500, "395", body, True, "http://db.invalid", False)
 
 
 def _fenced_client(monkeypatch: pytest.MonkeyPatch, before_send: Any) -> tuple[Any, _Driver]:
@@ -579,53 +584,14 @@ def test_a_guarded_batch_that_landed_nothing_after_an_alter_is_refused(
     assert not rmt_carry._pinned and not rmt_carry._inflight
 
 
-@pytest.mark.parametrize(
-    ("body", "answer"),
-    [
-        pytest.param(
-            f"{ch_mod.FENCE_MESSAGE}. (FUNCTION_THROW_IF_VALUE_IS_NON_ZERO)", "changed", id="fence"
-        ),
-        pytest.param(
-            f"{ch_mod.DEADLINE_MESSAGE}: while executing throwIf", "too late", id="deadline"
-        ),
-    ],
-)
-async def test_a_native_guard_refusal_is_answered(
-    monkeypatch: pytest.MonkeyPatch, body: str, answer: str
-) -> None:
-    from server.core.errors import BackendUnavailableError
-
-    client, _ = _fenced_client(monkeypatch, lambda: None)
-    native = build_http_error(
-        500, "395", f"Code: 395. DB::Exception: {body}", True, "http://db.invalid", False
-    )
-
-    async def refused(*args: Any, **kwargs: Any) -> None:
-        raise native
-
-    monkeypatch.setattr(client, "_fenced_insert", refused)
-    before = TABLE_STATE.stored
-    with pytest.raises(BackendUnavailableError, match=answer):
-        await client.insert(TABLE, [_row("k1")])
-    # Only a fence refusal drops the lists; a late send keeps them.
-    assert TABLE_STATE.stored is (None if answer == "changed" else before)
-    assert not rmt_carry._inflight and not rmt_carry._pinned
-
-
 async def test_an_error_echoing_a_guard_keeps_the_native_error_and_snapshot(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    client, _ = _fenced_client(monkeypatch, lambda: None)
-    native = DatabaseError(
-        f"Code: 395. DB::Exception: other. SQL: throwIf(1, '{ch_mod.FENCE_MESSAGE}')", code=395
-    )
-
-    async def refused(*args: Any, **kwargs: Any) -> None:
-        raise native
-
-    monkeypatch.setattr(client, "_fenced_insert", refused)
+    client, driver = _fenced_client(monkeypatch, lambda: None)
+    native = _server_error(f"other. SQL: throwIf(1, '{ch_mod.FENCE_MESSAGE}')")
+    driver.error = native
     before = TABLE_STATE.stored
-    with pytest.raises(DatabaseError) as caught:
+    with pytest.raises(type(native)) as caught:
         await client.insert(TABLE, [_row("k1")])
     assert caught.value is native
     assert TABLE_STATE.stored is before
@@ -789,9 +755,11 @@ def test_a_batch_carries_its_start_deadline_and_one_too_late_is_refused(
     driver.late = True
     from server.core.errors import BackendUnavailableError
 
+    before = TABLE_STATE.stored
     with pytest.raises(BackendUnavailableError, match="too late"):
         asyncio.run(client.insert(TABLE, [_row("k2")]))
-    assert TABLE_STATE.stored is not None  # its lists are still right
+    assert TABLE_STATE.stored is before  # its lists are still right
+    assert not rmt_carry._pinned and not rmt_carry._inflight
 
 
 async def test_a_write_that_failed_before_any_send_holds_nothing() -> None:

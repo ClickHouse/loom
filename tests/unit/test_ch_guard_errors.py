@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import itertools
-import time
 from typing import Any
 
 import pytest
@@ -93,13 +92,12 @@ class RefusingCH:
 
 
 async def _tombstone(monkeypatch: pytest.MonkeyPatch, ch: RefusingCH) -> None:
-    async def deadline(ch: Any) -> float:
+    async def deadline(_ch: Any) -> float:
         return 1_700_000_000.0
 
     monkeypatch.setattr(rmt_carry, "measured_send_deadline", deadline)
     monkeypatch.setattr(pg, "enabled", lambda: True)
-    with rmt_carry.under_lease(time.monotonic() + 30):
-        await records.tombstone_decision_records("o", "n", ["k"], version=7, live=[], ch=ch)
+    await records.tombstone_decision_records("o", "n", ["k"], version=7, live=[], ch=ch)
 
 
 async def test_a_late_tombstone_becomes_a_retry(monkeypatch: pytest.MonkeyPatch) -> None:
