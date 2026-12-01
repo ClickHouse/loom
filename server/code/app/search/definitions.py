@@ -293,21 +293,24 @@ async def _definition_leg(
     model: str,
     *,
     query: str,
+    report: str = "",
     run: bool,
     work: dict[str, int],
     path_prefix: str,
     scope: SearchScope | None,
 ) -> list[dict[str, Any]]:
-    """The definition leg: the chunks of the definitions `query` names, at most
-    `_MAX_PLACES`. The frames of a pasted traceback come first, then the names spelled
-    out as code (`_name_leg`); a name is read outside the traceback, whose first
-    code-shaped name is its outermost frame. That holds whether or not a
-    frame resolved: a traceback whose frames name nothing in the index adds no name of
-    its own. Keyed reads, no embedding; `scope` is the constraint's predicate, None
-    when unconstrained."""
+    """The definition leg: the chunks of the definitions a text names, at most
+    `_MAX_PLACES`. The text is `report` when the request sends one, else `query`. The
+    frames of a pasted traceback come first, then the names spelled out as code
+    (`_name_leg`); a name is read outside the traceback, whose first code-shaped name
+    is its outermost frame. That holds whether or not a frame resolved: a traceback
+    whose frames name nothing in the index adds no name of its own. Whether tests are
+    asked for is read from `query`, as the ranking reads it: a place must not undo the
+    noise penalty. Keyed reads, no embedding; `scope` is the constraint's predicate,
+    None when unconstrained."""
     if not run:
         return []
-    traces, prose = _traces(query)
+    traces, prose = _traces(report or query)
     names = spelled_names(prose, _MAX_NAMES)
     if not names and not traces:
         return []

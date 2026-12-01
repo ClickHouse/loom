@@ -765,8 +765,11 @@ test("the request goes with its lines beside a query that is not all of it", () 
   const body = searchBody(repo, prompt, { token: "" });
   assert.equal(body.query, query);
   assert.equal(body.report, prompt);
-  // a request of one line the query holds whole sends nothing more
-  assert.equal("report" in searchBody(repo, "why does login fail on an empty bucket name", { token: "" }), false);
+  // a request of one line the query holds whole sends nothing more, however its words are spaced
+  for (const gap of [" ", "  ", "\t"]) {
+    const oneLine = searchBody(repo, `why does login fail${gap}on an empty bucket name`, { token: "" });
+    assert.equal("report" in oneLine, false);
+  }
   // the query stops at 2,000 characters and the report at the server's own bound
   assert.equal(REPORT_MAX_CHARS, maxChars);
   const frame = '  File "/venv/lib/python3.12/site-packages/pkg/query.py", line 88, in combine\n';
