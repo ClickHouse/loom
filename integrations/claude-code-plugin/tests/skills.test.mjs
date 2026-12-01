@@ -90,9 +90,10 @@ test("every plugin skill's SKILL.md stays under the size a host reads whole; lon
   assert.match(mentor, /toolset=tracker/);
 });
 
-test("the skill listing stays within its bytes: three listed skills, short descriptions", () => {
+test("the skill listing stays within its bytes: three listed skills, one short line each", () => {
   // The client puts every listed skill's description in the first request of
-  // every session, in every mode, whether or not the skill is used. Detail
+  // every session, in every mode, whether or not the skill is used. So a
+  // description holds when to load the skill and nothing else. Detail
   // belongs in the body, which loads on use.
   const root = path.join(here, "..", "skills");
   const listed = {};
@@ -101,12 +102,15 @@ test("the skill listing stays within its bytes: three listed skills, short descr
     if (/^disable-model-invocation:\s*true\s*$/m.test(frontmatter)) continue;
     const folded = frontmatter.match(/^description: >\n((?: {2}.*\n?)+)/m);
     assert.ok(folded, `${name}: a folded description`);
-    listed[name] = Buffer.byteLength(folded[1].trim().replace(/\s*\n\s*/g, " "));
+    listed[name] = folded[1].trim().replace(/\s*\n\s*/g, " ");
   }
   assert.deepEqual(Object.keys(listed).sort(), ["loom-code", "loom-memory", "loom-mentor"]);
-  for (const [name, bytes] of Object.entries(listed)) {
-    assert.ok(bytes <= 400, `${name}: description is ${bytes} bytes (cap 400)`);
+  let total = 0;
+  for (const [name, text] of Object.entries(listed)) {
+    const bytes = Buffer.byteLength(text);
+    assert.ok(bytes <= 160, `${name}: description is ${bytes} bytes (cap 160)`);
+    assert.match(text, /\bUse (when|before)\b/, `${name}: the description says when to load the skill`);
+    total += bytes;
   }
-  const total = Object.values(listed).reduce((a, b) => a + b, 0);
-  assert.ok(total <= 1100, `listed descriptions are ${total} bytes (cap 1100)`);
+  assert.ok(total <= 480, `listed descriptions are ${total} bytes (cap 480)`);
 });

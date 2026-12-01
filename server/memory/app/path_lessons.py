@@ -5,12 +5,10 @@ constraints and pins across all selected files; ties retain path and listing ord
 Read only; it
 records no served row (a code-plane annotation is not a memory recall, `served_reads`).
 
-Unlike the pre-edit block, a row that names the file only by another directory's path
-ending in its filename (`loom_search/handler.py` for `search/handler.py`) is left out (on
-every code answer, each `handler.py` would bring every other `handler.py`'s rows). Each
-file reads memory.for_file's 50-row ceiling before that filter, over the namespaces of one
-read ranked as memory.for_file ranks them (constraint, pinned, confidence, newest): 50
-rows about other files of the same name ranked ahead of the file's own rows cut those."""
+A row reaches a file as it reaches the pre-edit block: through a link to code in it, or
+by naming its path (`for_file._FILE_MATCH`), never by another directory's file of the same
+name. Each file reads memory.for_file's 50-row ceiling, over the namespaces of one read
+ranked as memory.for_file ranks them (constraint, pinned, confidence, newest)."""
 
 from __future__ import annotations
 
@@ -41,24 +39,6 @@ logger = logging.getLogger(__name__)
 def _excerpt(hit: dict[str, Any]) -> str | None:
     """Keep the whole fact; a cut condition or source reference cannot be trusted."""
     return None if hit.get("value_truncated") else " ".join(value_text(hit).split())
-
-
-def _names_this_file(hit: dict[str, Any], path: str) -> bool:
-    """Linked to code in the file, or naming it by its path, by a tail of it (a bare
-    filename or `search/handler.py`), or, for a file below the root, by an absolute path
-    ending in it. A longer relative path is another directory's file:
-    `packages/web/src/index.ts` is not `src/index.ts`, and `frontend/Makefile` is not
-    the root `Makefile`. An absolute path is trusted to name the file it ends in: the
-    repository's root on the writer's machine is not known."""
-    if hit.get("code_state"):
-        return True
-    return any(_names_path(f, path) for f in hit.get("matched_files") or [])
-
-
-def _names_path(f: str, path: str) -> bool:
-    if f == path or path.endswith("/" + f):
-        return True
-    return f.startswith("/") and "/" in path and f.endswith("/" + path)
 
 
 def _tokens(lesson: dict[str, Any]) -> int:
@@ -336,7 +316,6 @@ async def lessons_for_paths(
         (inp.path, hit)
         for inp, (hits, _skipped) in zip(reads, per_read, strict=True)
         for hit in hits
-        if _names_this_file(hit, inp.path)
     ]
     symbols = (matched_symbols or {}) if not token_budget else {}
     focused = (

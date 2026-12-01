@@ -212,9 +212,16 @@ and [tool design guidance](https://www.anthropic.com/research/writing-tools-for-
 - **Keep one contract.** The operation registry supplies schemas and handlers for
   every transport. Descriptions explain when to call, inputs, and useful results.
   Listings follow registry order and do not embed caller-specific context.
-  Code search uses the deployment's body mode and response budget over both HTTP
+  Code search runs with the deployment's body mode and response budget over both HTTP
   and MCP. Exact symbol matches include their complete retained source in automatic
   body mode; incomplete source is disclosed as elided.
+  An MCP search reply lists places: path, span, definition, the rank each leg gave
+  it and its matching lines. It carries source when the call asks with
+  `bodies: "auto"`, and for a first result of at most 30 lines that no other result
+  competes with. A session re-reads a reply on every later request, so source the
+  caller did not ask to read costs more than the read it saves. For a reply of places
+  the op runs without a response budget and the call's `token_budget` bounds the
+  places: a budget on the op would elide the bodies the matching lines come from.
   MCP result shaping retains requested definition bodies without a separate size cap.
   Chunk responses omit a presentation prefix only when its entire text already
   occurs in the retained source; distinct context and continuation headers stay.

@@ -622,6 +622,10 @@ def test_the_names_the_link_pass_holds_back_are_the_definitions_after_fixed_in()
     held = fix_record.waiting_names(["Fix-Record", "code"], _CAUSE)
     assert held == {"parse_header", "test_empty_header"}
     assert fix_record.waiting_names(["code"], _CAUSE) == frozenset()
+    # The files after "Fixed in" are stated as they are after the change; the cause's
+    # file is stated as the session found it.
+    assert fix_record.waiting_files(["Fix-Record", "code"], _CAUSE) == {"http/parse.py"}
+    assert fix_record.waiting_files(["code"], _CAUSE) == frozenset()
 
 
 def test_one_record_per_session_and_it_is_the_last() -> None:

@@ -80,21 +80,21 @@ For an indexed repository on the `coding` toolset, ask the agent to call
 {
   "namespace": "<indexed namespace>",
   "query": "where are request quotas enforced?",
-  "top_k": 3,
-  "bodies": "none",
-  "token_budget": 1200
+  "top_k": 3
 }
 ```
 
-`bodies: "none"` withholds code bodies. Choose a hit by its path, span and tier, when
-present. If its `next` is `code.symbol name=...`, pass that name to `loom_code_symbol`
-in the same namespace with `include_body: true` to request source. A name can resolve
-to several definitions, so check their paths and tiers before using one.
+The reply lists places, not code bodies: each has a path, a span, the definition's
+name and kind, a `reason` and up to two matching lines
+([the place shape](../features/code-index/operations.md#search-replies-over-mcp)).
+Choose a place by its path, span and matching lines, then pass its `symbol` or
+`path:start_line` to `loom_code_symbol` in the same namespace with `include_body: true`
+to request source. A name can resolve to several definitions, so check their paths
+before using one.
 
-Read `elided`, `granularity` and `next`: a card or class skeleton is not the complete
-implementation. Follow the [definition and revision check](code-intelligence.md#a-coding-agent-that-reads-the-definition-it-needs)
+A matching line is not the complete implementation. Follow the [definition and revision check](code-intelligence.md#a-coding-agent-that-reads-the-definition-it-needs)
 before relying on the source; missing bodies or freshness metadata need a local read.
-The budget estimates the code answer's size, not the model's whole context or bill.
+The places fit a budget that estimates their size, not the model's whole context or bill.
 Measure cost and task quality for the complete workflow on your own repository.
 
 Loom also records what it spends on embedding and LLM calls per operation.

@@ -83,7 +83,8 @@ The coding-agent plugins send the `X-Loom-Code-Scope` header for a checkout they
 resolve to a repository, so those connections are bound. The Codex plugin's URL
 names no profile and the Claude Code plugin's names `plugin`, so both list the
 memory tools; the Claude Code plugin installed in code mode (`?mode=code`) lists
-the code tools alone. The lists of a `coding` connection whose URL carries
+the code tools alone, and its `initialize` and `server/discover` answers declare
+the `tools` capability alone. The lists of a `coding` connection whose URL carries
 `schema_profile=compact` follow that header, so their `cacheScope` is `private`
 with the header or without it.
 
@@ -449,6 +450,11 @@ its per-hit score breakdown).
 Lean grep definitions keep source, matching lines and qualified names. When
 the full body is present, Loom can omit a short name already in the qualified
 name and a signature already in the source declaration.
+
+A `loom_code_search` reply lists places (path, span, definition, `reason` and
+matching lines) within 600 estimated tokens, without `next_cursor`. Pass
+`bodies: "auto"` for source and paging
+([search replies over MCP](../features/code-index/operations.md#search-replies-over-mcp)).
 
 ### The assistant toolset
 
