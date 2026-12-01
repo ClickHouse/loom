@@ -69,15 +69,16 @@ def _load_yaml(f: Any) -> Any:
                     key_node.tag = "tag:yaml.org,2002:str"
                 own.append((key_node, value_node))
                 continue
-            sources = (
-                value_node.value if isinstance(value_node, yaml.SequenceNode) else [value_node]
-            )
+            if isinstance(value_node, yaml.SequenceNode):
+                sources, expected = value_node.value, "a mapping"
+            else:
+                sources, expected = [value_node], "a mapping or list of mappings"
             for source in reversed(sources):
                 if not isinstance(source, yaml.MappingNode):
                     raise yaml.constructor.ConstructorError(
                         "while constructing a mapping",
                         node.start_mark,
-                        f"expected a mapping for merging, but found {source.id}",
+                        f"expected {expected} for merging, but found {source.id}",
                         source.start_mark,
                     )
                 loader.flatten_mapping(source)
