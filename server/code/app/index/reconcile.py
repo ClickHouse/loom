@@ -252,6 +252,9 @@ class HealResult:
     # Paths ingest took on and indexed nothing for (absent at head, refused by the
     # denylist or its content rules, or no parser claims them).
     skipped_paths: list[str] = field(default_factory=list)
+    # Each ingested file's stats: what the heal changed in the name table, which the
+    # caller re-resolves the untouched files against (`dependents.CommitDelta`).
+    file_stats: list[FileIngestStats] = field(default_factory=list)
 
     def record(self, path: str, recorded: FileIngestStats | Literal[False]) -> None:
         """An oversize file's record (`read_capped`): its stats count as an ingested
@@ -265,6 +268,7 @@ class HealResult:
     def count(self, path: str, stats: Any, *, scoped: bool) -> None:
         """One ingested file's counts (`scoped`: the heal ran under a stage scope)."""
         self.files += 1
+        self.file_stats.append(stats)
         if getattr(stats, "skipped", False):
             self.skipped_paths.append(path)
         self.chunks_new += stats.chunks_new

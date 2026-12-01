@@ -1,0 +1,217 @@
+"""A reconcile heal re-resolves the untouched files whose names it changed.
+
+The heal re-ingests a file whose blob moved at the branch head. When that adds or
+removes a definition, the files that call it were not touched, so only the dependents
+step re-derives them: a declined site binds to a definition the heal added, and an
+edge into a definition the heal removed is retired and declined again. Against the
+live ClickHouse, a real git repository and the real reconcile; skips without
+LOOM_CH_HOST.
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from tests.integration._resources import unique_org
+from tests.unit.code_fixtures import repo_config
+
+pytestmark = pytest.mark.asyncio
+
+_LIB = b"namespace DB {\nint other() { return 1; }\n}\n"
+_LIB_HELPER = b"namespace DB {\nint other() { return 1; }\nint helper() { return 2; }\n}\n"
+_EDGE_FIELDS = (
+    "tier",
+    "edge_kind",
+    "path",
+    "line",
+    "from_qualified_name",
+    "to_qualified_name",
+    "to_symbol_id",
+    "confidence",
+    "indexed_commit",
+)
+
+
+def _caller(i: int) -> bytes:
+    return f"namespace DB {{\nint run{i}() {{ return helper(); }}\n}}\n".encode()
+
+
+def _git(work: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-C", str(work), "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+
+
+def _commit(work: Path, files: dict[str, bytes]) -> str:
+    for path, body in files.items():
+        (work / path).parent.mkdir(parents=True, exist_ok=True)
+        (work / path).write_bytes(body)
+    _git(work, "add", "-A")
+    _git(work, "commit", "-qm", "change")
+    return _git(work, "rev-parse", "HEAD")
+
+
+@pytest.fixture
+async def env(ch_client: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
+    from server.code.store.index import CodeRepo
+    from server.core.ch import get_client
+    from server.embedding.fake import FakeNGramEmbedder
+    from server.settings import settings
+
+    await get_client().connect()
+    _git(tmp_path, "init", "-q")
+    embedder = FakeNGramEmbedder(dim=settings.embedding_dim)
+    monkeypatch.setattr("server.embedding.embedder.get_embedder", lambda: embedder)
+    monkeypatch.setattr(settings, "code_reconcile_enabled", True)
+    monkeypatch.setattr(settings, "code_ingest_dependents_enabled", True)
+    monkeypatch.setattr(settings, "code_closure_repair_enabled", True)
+    cfg = repo_config(
+        org=unique_org("heal-deps"),
+        namespace=f"code-heal-{os.urandom(4).hex()}",
+        git_dir=str(tmp_path / ".git"),
+        path_prefixes=("src/",),
+        embed_reuse_from="",
+    )
+    return CodeRepo(), cfg, tmp_path, embedder
+
+
+async def _index(repo: Any, cfg: Any, embedder: Any, sha: str, paths: list[str]) -> None:
+    """The index as the commit walk left it at `sha`, one file after another."""
+    from server.code.app.index.gitrepo import show_file
+    from server.code.app.index.ingest import ingest_file
+
+    for path in paths:
+        await ingest_file(
+            repo,
+            cfg.org,
+            cfg.namespace,
+            path=path,
+            source=await show_file(cfg.git_dir, sha, path),
+            commit_sha=sha,
+            embedding_model=embedder.model_name,
+            embedder=embedder,
+        )
+
+
+async def _reconcile(repo: Any, cfg: Any, head: str) -> Any:
+    from server.code.app.index import ingest_pass
+    from server.code.app.index.pass_budget import CodeIngestResult, git_text_source
+
+    result = CodeIngestResult()
+    with git_text_source(cfg.git_dir, head):
+        await ingest_pass._maybe_reconcile(repo, cfg, head, result)
+    assert result.errors == []
+    return result
+
+
+async def _helper_id(repo: Any, cfg: Any) -> str:
+    (row,) = await repo.symbols_by_name(cfg.org, cfg.namespace, "DB::helper")
+    return str(row["symbol_id"])
+
+
+async def _edges_to(repo: Any, cfg: Any, path: str, symbol_id: str) -> list[dict[str, Any]]:
+    edges = await repo.live_edges_for_path(cfg.org, cfg.namespace, path, "treesitter")
+    return [e for e in edges if e["to_symbol_id"] == symbol_id]
+
+
+def _text(value: Any) -> Any:
+    """A FixedString column (a commit sha) reads back as bytes."""
+    return value.decode() if isinstance(value, bytes) else value
+
+
+async def _declined(repo: Any, cfg: Any, path: str) -> list[tuple[str, str, int, str]]:
+    misses = await repo.live_call_misses_for_path(cfg.org, cfg.namespace, path)
+    return [
+        (m["callee_name"], m["disposition"], int(m["line"]), _text(m["indexed_commit"]))
+        for m in misses
+    ]
+
+
+async def test_a_definition_the_heal_adds_binds_an_untouched_callers_declined_site(env) -> None:
+    repo, cfg, work, embedder = env
+    first = _commit(work, {"src/lib.cpp": _LIB, "src/caller0.cpp": _caller(0)})
+    await _index(repo, cfg, embedder, first, ["src/lib.cpp", "src/caller0.cpp"])
+    assert await _declined(repo, cfg, "src/caller0.cpp") == [("helper", "unresolved", 2, first)]
+
+    head = _commit(work, {"src/lib.cpp": _LIB_HELPER})  # caller0.cpp untouched
+    result = await _reconcile(repo, cfg, head)
+
+    assert result.healed == 1, "lib.cpp's blob moved: the heal re-ingested it"
+    helper = await _helper_id(repo, cfg)
+    (edge,) = await _edges_to(repo, cfg, "src/caller0.cpp", helper)
+    assert {k: _text(edge[k]) for k in _EDGE_FIELDS} == {
+        "tier": "treesitter",
+        "edge_kind": "calls",
+        "path": "src/caller0.cpp",
+        "line": 2,
+        "from_qualified_name": "DB::run0",
+        "to_qualified_name": "DB::helper",
+        "to_symbol_id": helper,
+        "confidence": pytest.approx(0.6),  # Float32
+        "indexed_commit": head,
+    }
+    assert await _declined(repo, cfg, "src/caller0.cpp") == [], "the declined site is retired"
+    assert result.closure_resolved == 1
+
+
+async def test_a_definition_the_heal_removes_retires_the_untouched_callers_edge(env) -> None:
+    repo, cfg, work, embedder = env
+    first = _commit(work, {"src/lib.cpp": _LIB_HELPER, "src/caller0.cpp": _caller(0)})
+    await _index(repo, cfg, embedder, first, ["src/lib.cpp", "src/caller0.cpp"])
+    helper = await _helper_id(repo, cfg)
+    assert len(await _edges_to(repo, cfg, "src/caller0.cpp", helper)) == 1
+
+    head = _commit(work, {"src/lib.cpp": _LIB})  # caller0.cpp untouched
+    result = await _reconcile(repo, cfg, head)
+
+    assert result.healed == 1
+    assert await _edges_to(repo, cfg, "src/caller0.cpp", helper) == [], "no edge outlives it"
+    assert await _declined(repo, cfg, "src/caller0.cpp") == [("helper", "unresolved", 2, head)]
+    assert result.dependents_reingested == 1 and result.dependents_queued == 0
+
+
+async def test_the_heals_dependents_keep_the_cap_and_queue_the_overflow(
+    env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+
+    from server.code.app.index import dependents
+    from server.settings import settings
+
+    repo, cfg, work, embedder = env
+    callers = [f"src/caller{i}.cpp" for i in range(3)]
+    first = _commit(
+        work, {"src/lib.cpp": _LIB_HELPER} | {p: _caller(i) for i, p in enumerate(callers)}
+    )
+    await _index(repo, cfg, embedder, first, ["src/lib.cpp", *callers])
+    helper = await _helper_id(repo, cfg)
+    monkeypatch.setattr(settings, "code_ingest_dependents_max_files", 1)
+
+    head = _commit(work, {"src/lib.cpp": _LIB})
+    result = await _reconcile(repo, cfg, head)
+
+    assert (result.dependents_reingested, result.dependents_queued) == (1, 2)
+    assert await _edges_to(repo, cfg, callers[0], helper) == [], "the first under the cap"
+    for path in callers[1:]:
+        assert len(await _edges_to(repo, cfg, path, helper)) == 1, "left for the queue"
+    queued, detail = await dependents.read_pending(repo, cfg.org, cfg.namespace)
+    assert queued == callers[1:] and detail["head"] == head[:12]
+    state = await repo.all_state(cfg.org, cfg.namespace)
+    assert json.loads(state["reconcile"]["detail"])["dependents_pending"] == 2
+
+    # the next reconcile drains the queue ahead of its own heal
+    monkeypatch.setattr(settings, "code_reconcile_interval_seconds", 0)
+    drained = await _reconcile(repo, cfg, head)
+    assert drained.dependents_drained == 2
+    for path in callers:
+        assert await _edges_to(repo, cfg, path, helper) == []
+        assert await _declined(repo, cfg, path) == [("helper", "unresolved", 2, head)]
+    assert (await dependents.read_pending(repo, cfg.org, cfg.namespace))[0] == []

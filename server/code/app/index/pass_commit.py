@@ -463,19 +463,22 @@ async def _resolve_dependents(
     ingest_file: Any,
     denylist: Any,
     result: CodeIngestResult,
-) -> None:
+    stop_after: float | None = None,
+) -> Any:
     """After a commit's touched files: bind declined sites
     whose name just gained its one definition, then re-extract edges for the
     untouched files whose edges or declined sites depend on what this commit
     added, removed or retired. Bounded per commit; failures are recorded,
-    never fatal to the commit (its own files are already durable)."""
+    never fatal to the commit (its own files are already durable). Paths
+    `stop_after` leaves unread queue with the overflow. Returns the
+    dependents' result, None when nothing ran."""
     if not (settings.code_ingest_dependents_enabled or settings.code_closure_repair_enabled):
-        return
+        return None
     from server.code.app.index.dependents import CommitDelta, run_for_commit
 
     delta = CommitDelta.from_stats(file_stats, touched)
     if delta.empty and not (settings.code_ingest_dependents_enabled and delta.python_binding_files):
-        return
+        return None
     try:
         closure, deps = await run_for_commit(
             repo,
@@ -494,11 +497,12 @@ async def _resolve_dependents(
             closure_max_names=settings.code_closure_repair_max_names,
             closure_max_sites=settings.code_closure_repair_max_sites,
             denylist=denylist,
+            stop_after=stop_after,
         )
     except Exception as e:
         result.errors.append(f"{sha[:12]} dependents: {type(e).__name__}: {e}")
         logger.exception("code_ingest: dependents for %s failed", sha[:12])
-        return
+        return None
     if closure is not None:
         result.closure_resolved += closure.resolved
         result.closure_ms += closure.ms
@@ -533,3 +537,4 @@ async def _resolve_dependents(
             closure.left_declined if closure else 0,
             closure.ms if closure else 0,
         )
+    return deps

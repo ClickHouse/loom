@@ -909,3 +909,140 @@ async def test_reconcile_drains_the_queue_inside_the_heal_budget(monkeypatch) ->
     assert result.dependents_drained == 3
     detail = json.loads(repo.state["reconcile"]["detail"])
     assert detail["dependents_drained"] == 3 and detail["dependents_pending"] == 4
+
+
+@pytest.mark.asyncio
+async def test_reconcile_resolves_the_names_its_heal_backfill_and_tombstones_changed(
+    monkeypatch,
+) -> None:
+    """The reconcile changes the name table at the head as a commit does: the files it
+    healed, backfilled and tombstoned make one delta, resolved under the per-commit
+    caps, its overflow counted in the reconcile's queue size."""
+    from server.code.app.index import ingest_pass as w
+    from server.code.app.index import pass_budget as ingest_budget
+    from server.code.app.index.reconcile import HealResult
+
+    monkeypatch.setattr(settings, "code_reconcile_enabled", True)
+    monkeypatch.setattr(settings, "code_reconcile_heal_per_pass", 5)
+    monkeypatch.setattr(settings, "code_ingest_dependents_enabled", True)
+    monkeypatch.setattr(settings, "code_closure_repair_enabled", True)
+    monkeypatch.setattr(settings, "code_ingest_dependents_max_files", 7)
+    monkeypatch.setattr(settings, "code_ingest_dependents_pending_max", 11)
+    monkeypatch.setattr(settings, "code_closure_repair_max_names", 9)
+    monkeypatch.setattr(settings, "code_closure_repair_max_sites", 13)
+
+    def _Cfg(*_a: Any, **_k: Any) -> Any:
+        return repo_config(
+            org="o", namespace="n", git_dir="/git", embed_reuse_from="", path_prefixes=("",)
+        )
+
+    def _file(path: str, **names: Any) -> Any:
+        stats = _Stats(**names)
+        stats.path = path  # type: ignore[attr-defined]
+        return stats
+
+    class _Found:
+        stale = ["src/a.cpp"]
+        stale_count, paths_total, commits_distinct, commits_checked = 1, 3, 0, 0
+        commits_failed, truncated, took_ms = 0, False, 1
+        missing = {"src/new.cpp": "b1"}
+        gone = ["src/old.cpp"]
+
+    async def find(*a, **k):
+        return _Found()
+
+    async def do_heal(repo_, cfg, head, paths, **k):
+        out = HealResult(files=len(paths), attempted=len(paths))
+        out.file_stats = [_file(p, added=[f"from_{p[4:-4]}"]) for p in paths]
+        return out
+
+    async def tombstone(repo_, org, ns, *, path, embedding_model):
+        return _file(path, removed=["gone_fn"], ids=["idG"])
+
+    got: dict[str, Any] = {}
+
+    async def fake_run(repo_, org, ns, **kw):
+        got.update(kw)
+        return (
+            d.ClosureRepairResult(resolved=1),
+            d.DependentsResult(candidates=3, reingested=2, queued=1, pending_total=4),
+        )
+
+    class _Emb:
+        model_name = "m"
+
+    repo = _Repo()
+    result = ingest_budget.CodeIngestResult()
+    with (
+        patch("server.code.app.index.reconcile.find_stale_paths", new=find),
+        patch("server.code.app.index.reconcile.heal", new=do_heal),
+        patch("server.code.app.index.ingest.tombstone_file", new=tombstone),
+        patch("server.code.app.index.dependents.run_for_commit", new=fake_run),
+        patch("server.embedding.embedder.get_embedder", new=lambda: _Emb()),
+    ):
+        await w._maybe_reconcile(repo, _Cfg(), SHA, result)
+
+    delta = got["delta"]
+    assert delta.touched_paths == {"src/a.cpp", "src/new.cpp", "src/old.cpp"}
+    assert delta.names_added == {"from_a", "from_new"} and delta.names_removed == {"gone_fn"}
+    assert delta.symbols_tombstoned == {"idG"} and got["commit_sha"] == SHA
+    assert (
+        got["max_files"],
+        got["pending_max"],
+        got["closure_max_names"],
+        got["closure_max_sites"],
+    ) == (7, 11, 9, 13), "the per-commit caps"
+    assert got["embedding_model"] == "m" and got["stop_after"] is None
+    assert (result.closure_resolved, result.dependents_reingested, result.dependents_queued) == (
+        1,
+        2,
+        1,
+    )
+    assert result.errors == []
+    detail = json.loads(repo.state["reconcile"]["detail"])
+    assert detail["gone_tombstoned"] == 1 and detail["dependents_pending"] == 4
+
+
+@pytest.mark.asyncio
+async def test_a_reconcile_that_changed_no_name_resolves_nothing(monkeypatch) -> None:
+    """A healed file whose names stayed put reads nothing more."""
+    from server.code.app.index import ingest_pass as w
+    from server.code.app.index import pass_budget as ingest_budget
+    from server.code.app.index.reconcile import HealResult
+
+    monkeypatch.setattr(settings, "code_reconcile_enabled", True)
+    monkeypatch.setattr(settings, "code_ingest_dependents_enabled", True)
+
+    class _Found:
+        stale = ["src/a.cpp"]
+        stale_count, paths_total, commits_distinct, commits_checked = 1, 1, 0, 0
+        commits_failed, truncated, took_ms = 0, False, 1
+        missing: dict[str, str] = {}
+        gone: list[str] = []
+
+    async def find(*a, **k):
+        return _Found()
+
+    async def do_heal(repo_, cfg, head, paths, **k):
+        out = HealResult(files=1, attempted=1)
+        out.file_stats = [_Stats()]
+        return out
+
+    called: list[int] = []
+
+    async def fake_run(*a, **k):
+        called.append(1)
+
+    class _Emb:
+        model_name = "m"
+
+    cfg = repo_config(org="o", namespace="n", git_dir="/git", embed_reuse_from="")
+    result = ingest_budget.CodeIngestResult()
+    with (
+        patch("server.code.app.index.reconcile.find_stale_paths", new=find),
+        patch("server.code.app.index.reconcile.heal", new=do_heal),
+        patch("server.code.app.index.dependents.run_for_commit", new=fake_run),
+        patch("server.embedding.embedder.get_embedder", new=lambda: _Emb()),
+    ):
+        await w._maybe_reconcile(_Repo(), cfg, SHA, result)
+    assert called == [] and result.errors == []

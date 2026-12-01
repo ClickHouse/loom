@@ -309,7 +309,10 @@ cause disclosed when the compiler tier cannot rule it out.
 adds, removes or re-signs a symbol changes the edges of untouched files that name it.
 `code/app/index/dependents.py` re-extracts only those files' edges at the same
 commit, up to `LOOM_CODE_INGEST_DEPENDENTS_MAX_FILES`. The overflow waits in
-`code_index_state` (`dependents_pending`) and drains through reconciliation.
+`code_index_state` (`dependents_pending`) and drains through reconciliation. A
+reconciliation that re-ingests, backfills or tombstones files at the branch head changes
+the name table the same way, so it runs the same step over the files it changed, under
+the same caps.
 
 ### Embeddings and vector tables
 

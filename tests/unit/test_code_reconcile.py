@@ -111,6 +111,7 @@ def test_heal_reingests_only_listed_paths_and_counts_moves():
         "missing file skipped without an ingest call"
     )
     assert (res.files, res.chunks_moved, res.symbols_moved, res.errors) == (1, 3, 2, 1)
+    assert [type(s) for s in res.file_stats] == [_Stats], "kept for the dependents step"
 
 
 @pytest.mark.asyncio
