@@ -190,3 +190,74 @@ def test_only_denied_relations_count_as_wrong_edges_by_wording(monkeypatch) -> N
 def test_a_chat_reply_that_opens_with_an_empty_object_is_read_from_the_answer_after_it() -> None:
     reply = '{}\n{"entities": [{"text": "checkout-api", "type": "service"}], "relations": []}'
     assert lre.parse_chat_reply(TEXT, reply).entities == [API]
+
+
+def _fact(subject: str, relation: str, obj: str) -> dict[str, object]:
+    return {"subject": subject, "relation": relation, "object": obj}
+
+
+OWNED = _note(
+    "The payments team owns cart-service, which depends on ledger-db.",
+    [E(4, 17, "team"), E(23, 35, "service"), E(54, 63, "datastore")],
+    [],
+)
+TEAM, CART, LEDGER = OWNED.entities
+
+
+def test_a_loom_triple_becomes_a_declared_relation_between_the_stated_entities() -> None:
+    got = lre.parse_loom_facts(
+        OWNED.text,
+        OWNED.entities,
+        [
+            _fact("payments team", "own", "cart_service"),
+            _fact("cart-service", "depend_on", "ledger_db"),
+        ],
+    )
+    assert got.relations == [
+        lre.Relation(CART, "owned_by", TEAM),
+        lre.Relation(CART, "depends_on", LEDGER),
+    ]
+    assert got.entities == [TEAM, CART, LEDGER]
+
+
+def test_a_loom_triple_of_another_relation_or_naming_no_stated_entity_is_dropped() -> None:
+    got = lre.parse_loom_facts(
+        OWNED.text,
+        OWNED.entities,
+        [
+            _fact("cart-service", "deploy_to", "ledger-db"),
+            _fact("billing", "own_by", "payments team"),
+        ],
+    )
+    assert got == lre.Extraction([], [])
+
+
+def test_a_stored_name_takes_the_span_and_type_of_the_stated_entity_it_names() -> None:
+    text = "Audit-postgres is owned by the risk team."
+    stated = [E(0, 14, "service"), E(31, 40, "team")]
+    got = lre.parse_loom_facts(text, stated, [_fact("audit-postgre", "own_by", "risk team")])
+    assert got.relations == [lre.Relation(*stated[:1], "owned_by", stated[1])]
+
+
+def test_stated_relations_are_written_as_the_note_words_them() -> None:
+    rel = lre.Relation(CART, "owned_by", TEAM)
+    assert lre.stated_facts(OWNED.text, [rel]) == [["cart-service", "owned_by", "payments team"]]
+
+
+def test_a_stored_name_is_read_as_the_stated_entity_it_spells_whose_type_fits_the_relation() -> (
+    None
+):
+    text = "The billing team owns billing."
+    team, billing = E(4, 16, "team"), E(22, 29, "service")
+    stated = [team, E(4, 11, "service"), E(22, 29, "datastore"), billing]
+    got = lre.parse_loom_facts(text, stated, [_fact("billing", "own_by", "billing team")])
+    assert got.relations == [lre.Relation(E(22, 29, "datastore"), "owned_by", team)]
+
+
+def test_a_relation_read_back_between_the_same_names_is_not_lost() -> None:
+    text = "The atlas team owns atlas."
+    team = E(4, 14, "team")
+    written = lre.Relation(E(4, 9, "service"), "owned_by", team)
+    back = lre.Relation(E(20, 25, "datastore"), "owned_by", team)
+    assert lre.lost_in_graph(text, [written], [back]) == []
+    assert lre.lost_in_graph(text, [written], []) == [written]

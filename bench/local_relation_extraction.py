@@ -19,6 +19,24 @@ Arms (`--arms`, comma-separated):
   chat    a local chat model behind an OpenAI-compatible endpoint
           (`--chat-base-url`, `--chat-model`), asked for the declared types as
           JSON. Its compute is the model server's, so memory is not reported.
+  loom-extract
+          each note through `memory.set_from_messages` on a Loom server
+          (`--loom-url`), so the server's own extractor (`LOOM_LLM_PROVIDER`,
+          `LOOM_LLM_MODEL`) writes the triples, read back with `facts.list`.
+  loom-stated
+          the spans arm's candidates written through `memory.set` as `entities`
+          and `relations`, read back with `facts.list`; `round_trip_lost` lists
+          each written relation that did not come back.
+
+The Loom arms write one namespace per note under `--loom-run`; erase them after
+the run. The graph keeps no entity types and stores names normalised, so an
+endpoint read back takes the span and type of the entity it names among those the
+writer stated: the span model's for loom-stated, the labels for loom-extract,
+whose entity scores are therefore an upper bound. A Loom arm's entities are the
+endpoints of the relations read back. A triple
+carries the server's `llm_model` as its `adapter_name` whichever extractor stated
+it, so the triples a client-side extractor passed on `memory.set` cannot be
+expired on their own with `facts.expire_by_adapter`.
 
 Reported per arm: entity precision and recall (exact span and type), span
 accuracy (exact boundaries among predictions that overlap a labeled entity of
@@ -655,7 +673,7 @@ def parse_chat_reply(text: str, reply: str) -> Extraction:
         obj, end = decoder.raw_decode(reply, at)
         objects.append(obj)
         at = reply.find("{", end)
-    data = next((o for o in reversed(objects) if o), {})
+    data: dict[str, Any] = next((o for o in reversed(objects) if o), {})
     by_surface: dict[str, Entity] = {}
     taken: list[Entity] = []
     lowered = text.lower()
@@ -683,7 +701,199 @@ def parse_chat_reply(text: str, reply: str) -> Extraction:
     return Extraction(sorted(taken, key=lambda e: e.start), relations)
 
 
-ARMS = ("writer", "rules", "spans", "chat")
+# Loom stores a relation lemmatised ("owned_by" -> "own_by"); the verbs that state a
+# declared relation, and whether subject and object come reversed ("the team owns X").
+_LOOM_RELATIONS = {
+    "own_by": ("owned_by", False),
+    "maintain_by": ("owned_by", False),
+    "own": ("owned_by", True),
+    "maintain": ("owned_by", True),
+    "owner_of": ("owned_by", True),
+    "depend_on": ("depends_on", False),
+    "read_from": ("depends_on", False),
+    "call": ("depends_on", False),
+    "use": ("depends_on", False),
+}
+
+
+def _named(text: str, stated: tuple[Entity, ...] | list[Entity], name: str) -> list[Entity]:
+    """The stated entities a graph endpoint may name, those it spells exactly first. The
+    graph keeps no entity types and stores names normalised ("audit-postgres" as
+    "audit-postgre"), so an endpoint is read as a stated entity its name falls in."""
+    lowered = text.lower()
+    forms = [f for f in dict.fromkeys((name, name.replace("_", "-"), name.replace("_", " "))) if f]
+    spelled = [e for e in stated if lowered[e.start : e.end] in forms]
+    near: list[Entity] = []
+    for form in forms:
+        at = lowered.find(form)
+        while at >= 0:
+            found = Entity(at, at + len(form), "")
+            near += [e for e in stated if e.overlaps(found) and e not in spelled + near]
+            at = lowered.find(form, at + 1)
+    return spelled + near
+
+
+def parse_loom_facts(
+    text: str, stated: tuple[Entity, ...] | list[Entity], rows: list[dict[str, Any]]
+) -> Extraction:
+    """`facts.list` rows as spans of `text`, read as the first pair of stated entities
+    whose types fit the relation; a row of another relation, or one whose endpoints name
+    no such pair, is dropped."""
+    relations: list[Relation] = []
+    for row in rows:
+        declared = _LOOM_RELATIONS.get(str(row["relation"]))
+        if declared is None:
+            continue
+        rel_type, reversed_ = declared
+        subjects = _named(text, stated, str(row["subject"]))
+        objects = _named(text, stated, str(row["object"]))
+        heads, tails = (objects, subjects) if reversed_ else (subjects, objects)
+        relation = next(
+            (
+                Relation(h, rel_type, t)
+                for h in heads
+                for t in tails
+                if not h.overlaps(t) and signature_allows(Relation(h, rel_type, t))
+            ),
+            None,
+        )
+        if relation is not None and relation not in relations:
+            relations.append(relation)
+    entities = sorted({e for r in relations for e in (r.head, r.tail)}, key=lambda e: e.start)
+    return Extraction(entities, relations)
+
+
+def stated_facts(text: str, relations: list[Relation]) -> list[list[str]]:
+    """Relations as `memory.set` takes them: (subject, relation, object) in the note's words."""
+    return [
+        [text[r.head.start : r.head.end], r.type, text[r.tail.start : r.tail.end]]
+        for r in relations
+    ]
+
+
+def lost_in_graph(text: str, written: list[Relation], back: list[Relation]) -> list[Relation]:
+    """Written relations with no relation read back between the same names; the graph
+    keys an entity by its name and keeps no type, so neither span nor type is compared."""
+
+    def key(r: Relation) -> tuple[str, str, str]:
+        head, tail = text[r.head.start : r.head.end], text[r.tail.start : r.tail.end]
+        return (head.lower(), r.type, tail.lower())
+
+    found = {key(r) for r in back}
+    return [r for r in written if key(r) not in found]
+
+
+class LoomExtractArm:
+    """Each note through `memory.set_from_messages` in a namespace of its own (the
+    extractor reads a namespace's memories, so notes sharing one leak into each other),
+    read back with `facts.list`."""
+
+    in_process = False
+
+    def __init__(self, notes: list[Note], base_url: str, run: str) -> None:
+        self._by_text = {n.text: n for n in notes}
+        self._url, self._run = base_url.rstrip("/"), run
+        self._token = os.environ.get("LOOM_TOKEN", "")
+        self._client: Any = None
+        self.version = "loom"
+        self.extra: dict[str, Any] = {"loom_triples": {}}
+
+    def _post(self, op: str, body: dict[str, Any]) -> Any:
+        from _http import post_json
+
+        body = {"org": "default", "agent": "bench", **body}
+        return post_json(
+            self._client, f"{self._url}/v1/{op}", body, token=self._token, timeout_s=900
+        )
+
+    def load(self) -> None:
+        try:
+            import httpx
+
+            self._client = httpx.Client()
+            health = self._client.get(f"{self._url}/v1/health", timeout=10).json()
+        except Exception as e:  # noqa: BLE001 — an unreachable server is a reported outcome
+            raise ExtractorUnavailable(f"{type(e).__name__}: {e}") from e
+        self.version = f"loom {health.get('version', '?')}"
+
+    def _write(self, note: Note, namespace: str) -> tuple[Entity, ...] | list[Entity]:
+        """Write the note; the typed entities the graph's names are read back against."""
+        wrote = self._post(
+            "memory.set_from_messages",
+            {
+                "namespace": namespace,
+                "messages": [{"role": "user", "content": note.text}],
+                "llm_cache": False,
+            },
+        )
+        self.version = f"loom {wrote['llm_provider']}:{wrote['llm_model']}"
+        # The extractor states no types: its endpoints take the labels', an upper bound.
+        return note.entities
+
+    def extract(self, text: str) -> Extraction:
+        note = self._by_text[text]
+        namespace = f"{self._run}-{note.id}"
+        try:
+            stated = self._write(note, namespace)
+            listed = self._post(
+                "facts.list",
+                {
+                    "namespace": namespace,
+                    "include_sources": True,
+                    "provenance": ["extracted", "inferred"],
+                    "limit": 100,
+                },
+            )
+        except Exception as e:  # noqa: BLE001 — one failed write or read skips its note
+            raise NoteSkipped(f"{type(e).__name__}: {e}") from e
+        rows = listed["rows"]
+        self.extra["loom_triples"][note.id] = [
+            [r["subject"], r["relation"], r["object"]] for r in rows
+        ]
+        return parse_loom_facts(text, stated, rows)
+
+
+class LoomStatedArm(LoomExtractArm):
+    """The span model's candidates written through `memory.set` as `entities` and
+    `relations`, read back from the graph. Reports each relation that did not come back."""
+
+    def __init__(self, notes: list[Note], base_url: str, run: str, spans: SpansArm) -> None:
+        super().__init__(notes, base_url, run)
+        self._spans = spans
+        self.extra["round_trip_lost"] = []
+
+    def load(self) -> None:
+        super().load()
+        self._spans.load()
+        self.version += f", {self._spans.version}"
+
+    def _write(self, note: Note, namespace: str) -> tuple[Entity, ...] | list[Entity]:
+        got = self._spans.extract(note.text)
+        self._written = got.relations[:8]  # memory.set takes at most 8
+        self._post(
+            "memory.set",
+            {
+                "namespace": namespace,
+                "memory_key": f"note-{note.id}",
+                "value": note.text,
+                "entities": sorted({note.text[e.start : e.end] for e in got.entities}),
+                "relations": stated_facts(note.text, self._written),
+            },
+        )
+        return got.entities
+
+    def extract(self, text: str) -> Extraction:
+        back = super().extract(text)
+        note = self._by_text[text]
+        lost = lost_in_graph(text, self._written, back.relations)
+        if lost:
+            self.extra["round_trip_lost"].append(
+                {"note": note.id, "relations": stated_facts(text, lost)}
+            )
+        return back
+
+
+ARMS = ("writer", "rules", "spans", "chat", "loom-extract", "loom-stated")
 
 
 def build_arm(name: str, notes: list[Note], args: argparse.Namespace) -> Any:
@@ -695,6 +905,11 @@ def build_arm(name: str, notes: list[Note], args: argparse.Namespace) -> Any:
         return SpansArm(args.span_model, args.threshold)
     if name == "chat":
         return ChatArm(args.chat_base_url, args.chat_model, args.chat_timeout_s)
+    if name == "loom-extract":
+        return LoomExtractArm(notes, args.loom_url, args.loom_run)
+    if name == "loom-stated":
+        spans = SpansArm(args.span_model, args.threshold)
+        return LoomStatedArm(notes, args.loom_url, args.loom_run, spans)
     raise SystemExit(f"unknown arm {name!r}; choose from {', '.join(ARMS)}")
 
 
@@ -747,6 +962,7 @@ def run_arm(name: str, notes: list[Note], args: argparse.Namespace) -> dict[str,
     # A chat arm's compute is the model server's, not this process's.
     out["cpu_s_per_note"] = round(cpu_s / len(notes), 5) if arm.in_process and notes else None
     out["peak_rss_mb"] = _peak_rss_mb() if arm.in_process else None
+    out.update(getattr(arm, "extra", {}))
     return out
 
 
@@ -770,6 +986,10 @@ def _child_argv(name: str, result_path: str, args: argparse.Namespace) -> list[s
         args.chat_model,
         "--chat-timeout-s",
         str(args.chat_timeout_s),
+        "--loom-url",
+        args.loom_url,
+        "--loom-run",
+        args.loom_run,
     ]
 
 
@@ -862,6 +1082,12 @@ def main() -> int:
     parser.add_argument("--chat-base-url", default="http://localhost:11434/v1")
     parser.add_argument("--chat-model", default="")
     parser.add_argument("--chat-timeout-s", type=float, default=120.0)
+    parser.add_argument("--loom-url", default="http://localhost:7777")
+    parser.add_argument(
+        "--loom-run",
+        default=f"bench-lre-{int(time.time())}",
+        help="namespace prefix of a Loom arm; one namespace per note, to erase after the run",
+    )
     parser.add_argument("--out", type=Path, help="write the results as JSON")
     parser.add_argument("--write-fixture", action="store_true", help="regenerate --dataset")
     parser.add_argument("--arm", help=argparse.SUPPRESS)
