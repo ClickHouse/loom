@@ -39,6 +39,7 @@ _THUMBPRINT_MEMBERS = {
 }
 _REFUSAL_CODES = {
     "automation_required",
+    "browser_refused",
     "security_unavailable",
     "short_token_required",
     "cell_unavailable",

@@ -268,3 +268,94 @@ async def test_an_answer_too_large_with_its_envelope_is_never_audited_completed(
     owner.assert_awaited_once()
     assert [call.args[0] for call in emit.await_args_list] == ["cell.each_started"]
     assert response.status_code == 500
+
+
+async def test_a_rotate_on_the_dev_default_secret_is_a_known_no_action(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.insights.app import cell_admin_actions
+
+    _authenticated(monkeypatch)
+    emit = _verified(monkeypatch)
+    monkeypatch.setattr(
+        type(cell_admin_actions.settings), "jwt_secret_is_dev_default", lambda self: True
+    )
+    rotate = AsyncMock(side_effect=AssertionError("business reached"))
+    monkeypatch.setattr(routes.security_actions.keyring, "rotate", rotate)
+    body, state = _sent("signing_keys_rotate", {"algorithm": "HS256", "activate_in": 600.0})
+    response = await _post(_app(), "signing_keys_rotate", body)
+    assert response.status_code == 422
+    answer = response.json()
+    assert answer["phase"] == "before_business"
+    assert cell_each_http._no_action(answer, _TARGET, state) == "INVALID_ARGUMENTS"
+    emit.assert_not_awaited()
+    rotate.assert_not_awaited()
+
+
+async def test_a_store_failure_before_the_started_audit_is_cell_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.insights.app import cell_admin_actions
+
+    _authenticated(monkeypatch)
+    emit = _verified(monkeypatch)
+    monkeypatch.setattr(cell_admin_actions, "get_client", lambda: object())
+    listing = AsyncMock(side_effect=RuntimeError("ClickHouse is unreachable"))
+    monkeypatch.setattr(cell_admin_actions.keyring, "listing", listing)
+    retire = AsyncMock(side_effect=AssertionError("business reached"))
+    monkeypatch.setattr(routes.security_actions.keyring, "retire", retire)
+    body, state = _sent("signing_keys_retire", {"kid": "k-held"})
+    response = await _post(_app(), "signing_keys_retire", body)
+    assert response.status_code == 503
+    answer = response.json()
+    assert answer["phase"] == "before_business"
+    assert cell_each_http._no_action(answer, _TARGET, state) == "CELL_UNAVAILABLE"
+    emit.assert_not_awaited()
+    retire.assert_not_awaited()
+
+
+async def test_an_unconfirmed_started_audit_is_cell_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _authenticated(monkeypatch)
+    emit = _verified(monkeypatch)
+    emit.return_value = ""
+    business = AsyncMock(side_effect=AssertionError("business reached"))
+    monkeypatch.setattr(routes.actions, "settings_list", business)
+    body, state = _sent("settings_list", {})
+    response = await _post(_app(), "settings_list", body)
+    assert response.status_code == 503
+    assert cell_each_http._no_action(response.json(), _TARGET, state) == "CELL_UNAVAILABLE"
+    business.assert_not_awaited()
+
+
+async def test_a_verification_error_is_security_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _authenticated(monkeypatch)
+    verify = AsyncMock(side_effect=RuntimeError("revocation list unreadable"))
+    monkeypatch.setattr(routes, "verify_automation", verify)
+    business = AsyncMock(side_effect=AssertionError("business reached"))
+    monkeypatch.setattr(routes.actions, "settings_list", business)
+    body, state = _sent("settings_list", {})
+    response = await _post(_app(), "settings_list", body)
+    assert response.status_code == 503
+    assert cell_each_http._no_action(response.json(), _TARGET, state) == "SECURITY_UNAVAILABLE"
+    business.assert_not_awaited()
+
+
+async def test_a_cross_site_request_is_browser_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    _authenticated(monkeypatch)
+    verify = AsyncMock(side_effect=AssertionError("verification reached"))
+    monkeypatch.setattr(routes, "verify_automation", verify)
+    body, state = _sent("settings_list", {})
+    transport = httpx.ASGITransport(app=_app(), raise_app_exceptions=False)
+    async with httpx.AsyncClient(transport=transport, base_url="https://cell.example") as client:
+        response = await client.post(
+            "/v1/admin/cell.settings_list",
+            json=body,
+            headers={"origin": "https://elsewhere.example"},
+        )
+    assert response.status_code == 403
+    assert cell_each_http._no_action(response.json(), _TARGET, state) == "BROWSER_REFUSED"
+    verify.assert_not_awaited()

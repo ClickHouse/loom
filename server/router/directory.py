@@ -355,7 +355,7 @@ async def administration_cells(name: str | None = None) -> dict[str, Any]:
                 timeout=_ADMINISTRATION_READ_S,
             )
             if row is None:
-                raise cell_admin.InvalidAdministration("No such administration cell")
+                raise NoSuchCell(f"cell {name!r} is not in the directory")
             return {
                 "version": 1,
                 "cell": cell_admin.target(cell_admin.selected_record(row["payload"])),

@@ -154,11 +154,16 @@ error codes.
 | `dispatching`     | empty                | The action may have been sent; the run stopped before recording an answer.                     |
 | `UNSETTLED`       | `COMPLETION_UNKNOWN` | A mutation was sent and its completion is not confirmed.                                       |
 
-The cell refusal codes are `AUTOMATION_REQUIRED`, `SECURITY_UNAVAILABLE`,
+The cell refusal codes are `AUTOMATION_REQUIRED`, `BROWSER_REFUSED`, `SECURITY_UNAVAILABLE`,
 `SHORT_TOKEN_REQUIRED`, `CELL_UNAVAILABLE`, `CELL_IDENTITY_CHANGED`,
 `AUTOMATION_UNPROVISIONED`, `AUTOMATION_IDENTITY_CHANGED`, `AUTOMATION_KEY_CHANGED`,
-`AUTOMATION_REVOKED` and `INVALID_ARGUMENTS`. A `known-no-action` cell is attempted again on
-resume; `dispatching` and `UNSETTLED` stop resume as described above.
+`AUTOMATION_REVOKED` and `INVALID_ARGUMENTS`. `BROWSER_REFUSED` is a request a web page
+could have sent: a cross-site `Origin` or `Sec-Fetch-Site`, or a remote call with
+authentication off. `SECURITY_UNAVAILABLE` is a bot or cell that could not be verified, and
+`CELL_UNAVAILABLE` a cell whose identity is not live, or a store or audit failure after
+verification and before the started audit is confirmed; both answer 503 and can be retried.
+A `known-no-action` cell is attempted again on resume; `dispatching` and `UNSETTLED` stop
+resume as described above.
 
 Keep outcome files private. They contain public target identities, command arguments,
 completion hashes and result digests, with no access token or private key. Command arguments

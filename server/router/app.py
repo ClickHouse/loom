@@ -744,6 +744,8 @@ class Router:
             return JSONResponse(
                 await directory.administration_cells(request.path_params.get("cell"))
             )
+        except directory.NoSuchCell as e:
+            return _refused(404, e.reason, code="NO_SUCH_CELL")
         except (directory.DirectoryUnavailable, cell_admin.InvalidAdministration):
             return _refused(503, "cell administration census is unavailable")
 

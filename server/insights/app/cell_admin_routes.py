@@ -1,4 +1,4 @@
-"""The authenticated capabilities of this cell's administration surface."""
+"""Cell administration routes: capabilities, bot identity and the bounded actions."""
 
 from __future__ import annotations
 
@@ -62,6 +62,7 @@ AVAILABLE_ACTIONS = (
 _REFUSALS = frozenset(
     {
         "automation_required",
+        "browser_refused",
         "security_unavailable",
         "short_token_required",
         "cell_unavailable",
@@ -174,11 +175,18 @@ async def _audit(event: str, actor: str, subject: dict[str, Any]) -> str:
     return row_hash
 
 
-def _refusal(context: CellActionContext, action: str, error: Exception) -> Response:
+def _refusal(
+    context: CellActionContext,
+    action: str,
+    error: Exception,
+    unavailable: str = "security_unavailable",
+) -> Response:
+    """`unavailable` names an error that is not a refusal: a verification failure
+    before the cell is proved, a store or audit failure after."""
     code = (
         error.detail.get("code")
         if isinstance(error, HTTPException) and isinstance(error.detail, dict)
-        else "security_unavailable"
+        else unavailable
     )
     if not isinstance(code, str) or code not in _REFUSALS:
         code = "invalid_arguments"
@@ -211,16 +219,21 @@ async def _perform(
     token = current_auth_var.set(auth)
     try:
         async with bounded(deadline):
+            unavailable = "security_unavailable"
             try:
-                refuse_browser_reach(request, "cell administration")
+                try:
+                    refuse_browser_reach(request, "cell administration")
+                except HTTPException as error:
+                    raise HTTPException(403, detail={"code": "browser_refused"}) from error
                 _intent(body, action)
                 verified = await verify_automation(auth, body.context, deadline=deadline)
+                unavailable = "cell_unavailable"
                 set_query_tag("cell.each." + action)
                 await actions.check_arguments(body)
                 _audit_subject({**subject, "started_audit": "0" * 64, "result_digest": "0" * 64})
                 started = await _audit("cell.each_started", verified.auth.subject, subject)
             except Exception as error:  # noqa: BLE001 — only this pre-business block may certify refusal
-                return _refusal(body.context, action, error)
+                return _refusal(body.context, action, error, unavailable)
             # Every failure from this invocation onward remains unsettled to the client.
             result = await handler(body)
             metadata = {

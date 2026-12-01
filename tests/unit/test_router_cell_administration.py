@@ -244,3 +244,29 @@ def test_one_cells_identity_limit_leaves_another_cells(
     assert [_identity(client, "alpha", "lcr_alpha") for _ in range(3)] == [200, 200, 429]
     assert [_identity(client, "beta", "lcr_beta") for _ in range(2)] == [200, 200]
     assert reads == ["alpha", "alpha", "beta", "beta"]
+
+
+def test_a_point_read_of_a_cell_the_directory_does_not_hold_is_no_such_cell(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    operator = "lco_" + "7" * 128
+    monkeypatch.setattr(
+        settings, "router_operator_sha256", hashlib.sha256(operator.encode()).hexdigest()
+    )
+
+    class Connection:
+        async def fetchrow(self, _sql: str, *args: Any, **options: Any) -> None:
+            return None
+
+    @asynccontextmanager
+    async def connection() -> Any:
+        yield Connection()
+
+    monkeypatch.setattr(directory, "_administration_read", connection)
+    client = TestClient(router_app.build_app(router_app.Router()))
+    response = client.get(
+        "/cells/v1/operator/cells/absent/administration",
+        headers={"Authorization": f"Bearer {operator}"},
+    )
+    assert response.status_code == 404
+    assert response.json()["code"] == "NO_SUCH_CELL"
