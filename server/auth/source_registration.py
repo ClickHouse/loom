@@ -203,7 +203,9 @@ class Approval:
         ):
             raise Refused()
 
-    async def validate(self) -> None:
+    async def validate(self, *, fresh: bool = True) -> None:
+        """`fresh` re-reads the registrant's grants, groups and collections, as the worker and
+        registration need; an indexed read uses the cached reads every request uses."""
         scope, claims = self.scope, self.claims
         scope.check()
         if (
@@ -228,10 +230,11 @@ class Approval:
             if await scim.deactivated(address):
                 raise Refused()
         # Same metadata and role law as a real request, with fresh target grants and lineage.
-        spellings = await aliases.verified_spellings(scope.org, claims.subject)
-        grant_cache.invalidate(scope.org, [*spellings, claims.creator, *claims.parent_subjects])
-        grant_cache.invalidate(scope.org, kind=grant_cache.GROUPS)
-        grant_cache.invalidate(scope.org, kind=grant_cache.COLLECTIONS)
+        if fresh:
+            spellings = await aliases.verified_spellings(scope.org, claims.subject)
+            grant_cache.invalidate(scope.org, [*spellings, claims.creator, *claims.parent_subjects])
+            grant_cache.invalidate(scope.org, kind=grant_cache.GROUPS)
+            grant_cache.invalidate(scope.org, kind=grant_cache.COLLECTIONS)
         with own_write_reads():
             await authz.check_acted_for(claims, scope.org)
             await authz._check_authorized_claims(claims, Role.ADMIN, scope.org, scope.namespace)

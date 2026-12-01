@@ -197,7 +197,7 @@ async def test_excluded_person_is_absent_from_direct_and_all_nested_membership(
     assert {p.id for p in exclusions.observed} == {"one", "two"}
 
 
-@pytest.mark.parametrize("failure", ["cycle", "customer", "external", "group-bound"])
+@pytest.mark.parametrize("failure", ["cycle", "customer", "selected-external", "group-bound"])
 async def test_unproven_or_incomplete_expansion_never_returns_partial_readers(
     monkeypatch: pytest.MonkeyPatch,
     account: Any,
@@ -212,17 +212,49 @@ async def test_unproven_or_incomplete_expansion_never_returns_partial_readers(
         directory.members["nested"] = [{"type": "GROUP", "id": "team", "email": "team@example.com"}]
     elif failure == "customer":
         directory.members["nested"] = [{"type": "CUSTOMER", "id": "workspace"}]
-    elif failure == "external":
+    elif failure == "selected-external":
         directory.customer = "foreign-workspace"
+    subject = ("person", "two@example.com") if failure == "selected-external" else None
     async with _http(monkeypatch, directory.answer):
         with pytest.raises((VendorError, CredentialRefused, TooLarge)):
             await _run(
-                _options(("group", "team@example.com")),
+                _options(subject or ("group", "team@example.com")),
                 account,
                 _Standing(),
                 _Exclusions(),
                 limits=limits,
             )
+
+
+@pytest.mark.parametrize("state", ["suspended", "archived", "external", "missing"])
+async def test_an_unavailable_group_member_is_left_out_of_the_readers(
+    monkeypatch: pytest.MonkeyPatch, account: Any, state: str
+) -> None:
+    directory = _Directory()
+    answer = directory.answer
+
+    def unavailable_two(request: httpx.Request) -> httpx.Response:
+        response = answer(request)
+        if not request.url.path.endswith("/users/two"):
+            return response
+        if state == "missing":
+            return httpx.Response(404, json={"error": {"code": 404}})
+        body = response.json()
+        if state == "external":
+            body["customerId"] = "foreign-workspace"
+        else:
+            body[state] = True
+        return httpx.Response(200, json=body)
+
+    async with _http(monkeypatch, unavailable_two):
+        result = await _run(
+            _options(("group", "team@example.com")), account, _Standing(), _Exclusions()
+        )
+    assert [p.id for p in result.people] == ["one"]
+    assert dict(result.groups) == {
+        "nested@example.com": (),
+        "team@example.com": ("one@example.com",),
+    }
 
 
 @pytest.mark.parametrize("change", ["standing", "exclusion"])

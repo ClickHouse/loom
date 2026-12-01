@@ -277,13 +277,17 @@ class DirectoryUser:
         return "DirectoryUser(<redacted>)"
 
 
+class PersonUnavailable(CredentialRefused):
+    """The Directory names no active person of the expected workspace for this key."""
+
+
 def _user(value: dict[str, Any]) -> DirectoryUser:
     if (
         value.get("suspended") is not False
         or value.get("archived") is not False
         or "deletionTime" in value
     ):
-        raise CredentialRefused("directory person unavailable")
+        raise PersonUnavailable("directory person unavailable")
     aliases = value.get("aliases", [])
     if not isinstance(aliases, list):
         raise VendorError("invalid directory response")
@@ -316,7 +320,7 @@ async def user(
     expected = _text(customer_id, maximum=256)
     found = await _get_user(token, key, max_bytes=max_bytes)
     if found.customer_id != expected:
-        raise CredentialRefused("directory person unavailable")
+        raise PersonUnavailable("directory person unavailable")
     return found
 
 

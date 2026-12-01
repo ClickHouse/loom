@@ -67,9 +67,10 @@ class Checkout:
     people: tuple[Person, ...]
 
     async def validate(self) -> None:
+        # The reading presenter's standing is checked on each of its Drive requests; here
+        # the authority's local fences and the presenters' membership in this turn suffice.
         await self.authority.validate()
-        for person in self.people:
-            await self.authority._person(person)
+        self.authority._listed(self.people)
 
     @asynccontextmanager
     async def publication_guard(self) -> AsyncIterator[None]:
@@ -177,7 +178,7 @@ async def validate_indexed(source: KnowledgeSource) -> str:
     approval = source_registration.load(
         source.approval_enc, scope(source), registrant=source.registrant_subject
     )
-    await approval.validate()
+    await approval.validate(fresh=False)
     await source_ops._require_source_namespace(source.org, source.namespace)
     await source_ops._require_no_erasure(source.org, source.namespace)
     index = await crawl_exclusions.Index.open(source.org, ch=get_client())
@@ -221,10 +222,13 @@ class Authority:
     def __repr__(self) -> str:
         return "Authority(<redacted>)"
 
-    @asynccontextmanager
-    async def using(self, people: tuple[Person, ...]) -> AsyncIterator[None]:
+    def _listed(self, people: tuple[Person, ...]) -> None:
         if self._expansion is None or any(p not in self._expansion.people for p in people):
             raise CredentialRefused("crawl person unavailable")
+
+    @asynccontextmanager
+    async def using(self, people: tuple[Person, ...]) -> AsyncIterator[None]:
+        self._listed(people)
         checkout = Checkout(self, people)
         await checkout.validate()
         marker = _CURRENT.set(checkout)
@@ -312,15 +316,18 @@ class Authority:
                     self._expansion = result
                 return self._expansion
 
-    async def _person(self, person: Person) -> None:
-        await self.validate()
-        if self._expansion is None or person not in self._expansion.people:
-            raise CredentialRefused("crawl person unavailable")
+    async def _standing(self, person: Person) -> None:
+        """Local standing, on every use: listed this turn, not excluded, not deactivated."""
+        self._listed((person,))
         if await self.exclusions.contains(person):
             raise CredentialRefused("crawl person unavailable")
         for address in person.addresses:
             if await scim.deactivated(address):
                 raise CredentialRefused("crawl person unavailable")
+
+    async def _directory(self, person: Person) -> None:
+        """The Directory still names this person: checked around each delegated grant, so a
+        rebound address never selects another person's Drive."""
         if self._directory_token is None or self._directory_token.deadline <= _now():
             self._directory_token = await google.delegated_token(
                 self._service_account(),
@@ -329,14 +336,12 @@ class Authority:
                 deadline=self.deadline,
                 max_bytes=self.bounds.directory.body_bytes,
             )
-            await self.validate()
         current = await google.user(
             self._directory_token,
             person.id,
             customer_id=person.customer,
             max_bytes=self.bounds.directory.body_bytes,
         )
-        await self.validate()
         if (
             current.id != person.id
             or current.email != person.email
@@ -344,12 +349,17 @@ class Authority:
         ):
             raise CredentialRefused("crawl person changed")
 
+    async def _current(self, person: Person) -> None:
+        await self.validate()
+        await self._standing(person)
+
     async def drive(self, person: Person) -> CheckedAccess:
         """The proven provider person selects sub; no caller, audit or Loom subject does."""
         async with asyncio.timeout_at(self.deadline):
-            await self._person(person)
+            await self._current(person)
             token = self._drive_tokens.get(person.id)
             if token is None or token.deadline <= _now():
+                await self._directory(person)
                 token = await google.delegated_token(
                     self._service_account(),
                     subject=person.email,
@@ -357,11 +367,12 @@ class Authority:
                     deadline=self.deadline,
                     max_bytes=self.bounds.directory.body_bytes,
                 )
-                await self._person(person)
+                await self._directory(person)
+                await self._current(person)
                 self._drive_tokens[person.id] = token
 
             async def validate() -> None:
-                await self._person(person)
+                await self._current(person)
 
             return CheckedAccess(
                 token._value, kind="gdrive", deadline=token.deadline, validate=validate

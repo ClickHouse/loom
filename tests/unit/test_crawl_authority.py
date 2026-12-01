@@ -244,6 +244,24 @@ async def test_real_checked_drive_uses_only_the_expanded_provider_person(
         str(access)
 
 
+async def test_a_turn_checks_each_person_in_the_directory_only_at_its_drive_grant(
+    crawl_world: _World,
+) -> None:
+    authority, person = await _ready(crawl_world)
+
+    def lookups() -> int:
+        return sum("/admin/directory/v1/users/" in c.url.path for c in crawl_world.provider_calls)
+
+    expanded = lookups()
+    await authority.drive(person)
+    granted = lookups()
+    assert granted - expanded == 2  # before and after the one delegated grant
+    for _ in range(5):
+        async with authority.using((person,)):
+            await authority.drive(person)
+    assert lookups() == granted
+
+
 async def test_unexpanded_or_email_shaped_loom_subject_cannot_select_delegation(
     crawl_world: _World,
 ) -> None:

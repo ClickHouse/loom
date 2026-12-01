@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from dataclasses import dataclass
 from typing import Protocol
 
 from server.auth import scim
 from server.clients import gdrive
 from server.clients import google_workspace as google
-from server.clients._vendor import CredentialRefused, TooLarge, VendorError
+from server.clients._vendor import CredentialRefused, NotFound, TooLarge, VendorError
 from server.core.ch import set_query_tag
 from server.knowledge.domain.source_crawl import MAX_PEOPLE, Expansion, Options, Person
+
+log = logging.getLogger(__name__)
 
 
 class Standing(Protocol):
@@ -76,6 +79,7 @@ class _Expansion:
         self.visiting: set[str] = set()
         self.group_count = 0
         self.page_count = 0
+        self.skipped = 0
 
     async def guard(self) -> None:
         await self.standing.validate()
@@ -112,6 +116,8 @@ class _Expansion:
             else:
                 await self.group(subject.email, subject.email)
         await self.guard()
+        if self.skipped:
+            log.info("crawl expansion left out %d unavailable group members", self.skipped)
         return Expansion(
             self.customer,
             tuple(self.people[k] for k in sorted(self.people)),
@@ -186,7 +192,13 @@ class _Expansion:
                 nested = await self.group(member.id, member.email)
                 found.update(nested)
             else:
-                person = await self.person(member.id)
+                try:
+                    person = await self.person(member.id)
+                except (google.PersonUnavailable, NotFound):
+                    # A suspended, archived, deleted or external member reads as nobody: it
+                    # grants no reader and presents no file. A selected person still refuses.
+                    self.skipped += 1
+                    continue
                 if person is not None:
                     found.add(person.email)
         await self.guard()

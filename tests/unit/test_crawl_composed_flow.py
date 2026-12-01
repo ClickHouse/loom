@@ -293,6 +293,21 @@ async def test_registration_native_publication_and_indexed_reader_share_exact_ge
     assert (len(world.provider_calls), len(world.native_requests)) == before
 
 
+async def test_indexed_reads_keep_the_orgs_grant_caches(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.core import grant_cache
+
+    await _register(world)
+    assert (await _turn(world)).status == "ok"
+    dropped: list[object] = []
+    monkeypatch.setattr(grant_cache, "invalidate", lambda *a, **k: dropped.append((a, k)))
+    with acting_as(verify_token(_reader_token())):
+        plan = await reads.prepare("team", ["shared-space"])
+    assert plan.sources == {(_MIRROR, world.source.source_id): "shared-space"}
+    assert dropped == []
+
+
 async def test_current_administrator_loss_during_registration_never_publishes_source(
     world: _World,
 ) -> None:
