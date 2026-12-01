@@ -608,3 +608,18 @@ async def test_absolute_deadline_covers_stream_body_and_closes_it(
                 max_bytes=4096,
             )
     assert len(calls) == 1 and body.closed
+
+
+def test_a_directory_person_holds_their_domain_alias_addresses() -> None:
+    found = google._user(
+        {
+            "id": "person-id",
+            "primaryEmail": "person@example.com",
+            "aliases": ["alias@example.com"],
+            "nonEditableAliases": ["person@example.net"],
+            "customerId": "workspace",
+            "suspended": False,
+            "archived": False,
+        }
+    )
+    assert set(found.aliases) == {"alias@example.com", "person@example.net"}

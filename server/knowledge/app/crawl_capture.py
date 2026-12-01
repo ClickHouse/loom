@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from server.auth import person_erasure, source_registration
 from server.clients import gdrive
 from server.clients import google_workspace as google
-from server.clients._vendor import CredentialRefused
+from server.clients._vendor import CredentialRefused, NotFound
 from server.core.ch import get_client, set_query_tag
 from server.core.secrets_at_rest import unseal
 from server.knowledge.app import crawl_authority
@@ -105,12 +105,17 @@ async def _for_workspace(
     found: dict[str, person_erasure.Workspace] = {}
     for address in person.emails:
         await standing.validate()
-        user = await google.user(
-            token,
-            address,
-            customer_id=source.crawl_customer_id,
-            max_bytes=settings.knowledge_crawl_directory_max_response_bytes,
-        )
+        try:
+            user = await google.user(
+                token,
+                address,
+                customer_id=source.crawl_customer_id,
+                max_bytes=settings.knowledge_crawl_directory_max_response_bytes,
+            )
+        except (google.PersonUnavailable, NotFound):
+            # No active person of this workspace has the address: a suspended, deleted or
+            # external account holds no provider id to clean, and its email is excluded.
+            continue
         await standing.validate()
         observed = person_erasure.Workspace(
             person.org,
@@ -141,6 +146,19 @@ async def _current_sources(org: str) -> list[KnowledgeSource]:
     return [current[key] for key in sorted(current)]
 
 
+async def _approved(source: KnowledgeSource) -> bool:
+    """A source whose approval has lapsed runs no crawl and serves no copy; its renewal
+    expands again with the person excluded, so its key is not used for the proof."""
+    approval = source_registration.load(
+        source.approval_enc, crawl_authority.scope(source), registrant=source.registrant_subject
+    )
+    try:
+        await approval.validate()
+    except source_registration.Refused:
+        return False
+    return True
+
+
 async def prepare(pending: person_erasure.Pending) -> tuple[person_erasure.Workspace, ...]:
     """Capture only existing crawl workspaces; absence never invents provider configuration."""
     set_query_tag("knowledge.crawl.person_capture")
@@ -151,6 +169,8 @@ async def prepare(pending: person_erasure.Pending) -> tuple[person_erasure.Works
             await pending.validate(person.org, before_delete=True)
             for source in await _current_sources(person.org):
                 await pending.validate(person.org, before_delete=True)
+                if not await _approved(source):
+                    continue
                 result.extend(await _for_workspace(pending, person, source, deadline))
         await pending.validate(before_delete=True)
     return tuple(sorted(result, key=lambda w: (w.org, w.subject, w.customer, w.user)))

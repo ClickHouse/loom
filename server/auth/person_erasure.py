@@ -232,26 +232,6 @@ def bind(preparer: Preparer, cleanup: Cleanup, finalizer: Cleanup) -> None:
     _cleanup, _preparer, _finalizer = cleanup, preparer, finalizer
 
 
-def interrupted(uid: str, encoded: str, observed: str) -> str:
-    """Retain both verified intents when reactivation changed the canonical person."""
-    previous, current = load(uid, encoded), load(uid, observed)
-    merged: dict[tuple[str, str], set[str]] = {}
-    spellings: dict[tuple[str, str], set[str]] = {}
-    for person in (*previous.people, *current.people):
-        merged.setdefault((person.org, person.subject), set()).update(person.emails)
-        spellings.setdefault((person.org, person.subject), set()).update(person.spellings)
-    people = tuple(
-        Person(
-            org,
-            subject,
-            tuple(sorted(merged[org, subject])),
-            tuple(sorted(spellings[org, subject])),
-        )
-        for org, subject in sorted(merged)
-    )
-    return _seal(Capture(uid, people, previous.workspaces, False))
-
-
 async def prepare(uid: str, encoded: str) -> str:
     if _preparer is None:
         raise unavailable()
@@ -295,6 +275,8 @@ async def require_settled(org: str, *, ch: Any = None) -> None:
     A capture fences the orgs it names (`*`: every org, until they are known). A deletion
     with no capture fences nothing: every crawl turn leaves a deactivated person out.
     """
+    # One row per SCIM user: the scan is bounded by the directory's size, and the fence
+    # needs FINAL's exact answer, which no skip index narrows.
     with own_write_reads():
         row = await (ch or get_client()).query_one(
             "SELECT 1 AS pending FROM loom.scim_users FINAL "

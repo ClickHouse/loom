@@ -69,8 +69,7 @@ class Checkout:
     async def validate(self) -> None:
         # Local reads only: the Directory is asked at each person's Drive grant.
         await self.authority.validate()
-        for person in self.people:
-            await self.authority._standing(person)
+        await self.authority._standing(*self.people)
 
     @asynccontextmanager
     async def publication_guard(self) -> AsyncIterator[None]:
@@ -318,14 +317,14 @@ class Authority:
                     self._expansion = result
                 return self._expansion
 
-    async def _standing(self, person: Person) -> None:
-        """Local standing, on every use: listed this turn, not excluded, not deactivated."""
-        self._listed((person,))
-        if await self.exclusions.contains(person):
+    async def _standing(self, *people: Person) -> None:
+        """Local standing, on every use: listed this turn, not excluded, not deactivated.
+        Batched, so a turn-wide checkout costs a few reads, not a few per person."""
+        self._listed(people)
+        if await self.exclusions.excluded_people(people):
             raise CredentialRefused("crawl person unavailable")
-        for address in person.addresses:
-            if await scim.deactivated(address):
-                raise CredentialRefused("crawl person unavailable")
+        if await scim.deactivated_among(sorted({a for p in people for a in p.addresses})):
+            raise CredentialRefused("crawl person unavailable")
 
     async def _directory(self, person: Person) -> None:
         """The Directory still names this person: checked around each delegated grant, so a

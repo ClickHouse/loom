@@ -33,6 +33,7 @@ from server.auth.scim_people import requires_provisioning as requires_provisioni
 from server.core import leases, scim_tokens, shielded
 from server.core.ch import get_client, own_write_reads
 from server.core.datetimes import as_aware_utc
+from server.core.errors import BackendUnavailableError
 from server.core.grant_sql import LIVE_GRANT
 from server.core.scim_tokens import tokens as tokens
 from server.core.versions import next_version
@@ -202,6 +203,22 @@ async def deactivated(email: str) -> bool:
     return row is not None
 
 
+async def deactivated_among(emails: list[str]) -> frozenset[str]:
+    """Which of `emails` SCIM has deactivated, in one read; raises as `deactivated` does."""
+    ids = {user_id(email): email for email in emails}
+    if not ids:
+        return frozenset()
+    try:
+        with own_write_reads():
+            rows = await get_client().query_all(
+                f"SELECT id FROM {TABLE} FINAL WHERE id IN {{ids:Array(String)}} AND active = 0",
+                params={"ids": sorted(ids)},
+            )
+    except Exception as e:  # a read that failed or ran out of time: retryable
+        raise login.SignInUnavailable from e
+    return frozenset(ids[str(row["id"])] for row in rows)
+
+
 async def create(
     user_name: str, email: str, *, active: bool, emails: list[dict[str, Any]]
 ) -> dict[str, Any]:
@@ -322,8 +339,8 @@ def is_primary(value: Any) -> bool:
 
 
 async def delete(uid: str) -> bool:
-    """A SCIM DELETE: the user is deactivated and answers 404 from now on.
-    A retry of one whose token step failed finishes it, and still answers 404."""
+    """A SCIM DELETE: the user is deactivated at once. Once the person's crawl capture is
+    prepared the row becomes a tombstone and answers 404; until then a retry finishes it."""
     cleanup_row: dict[str, Any] | None = None
     try:
         async with _held(_user_lease(uid)):
@@ -337,27 +354,23 @@ async def delete(uid: str) -> bool:
             # A deletion a build without crawls wrote has no capture: every crawl turn already
             # leaves the deactivated person out, so it stays as it is.
             uncaptured = deleted and not row.get("crawl_erasure_required", False)
-            if not uncaptured and not row.get("crawl_erasure_enc"):
-                if not row.get("crawl_erasure_orgs"):
+            if not uncaptured:
+                if not row.get("crawl_erasure_enc") and not row.get("crawl_erasure_orgs"):
                     # Until a capture names the person's orgs, its fence holds every org's.
                     row["crawl_erasure_orgs"] = ["*"]
-            prepared = uncaptured
-            try:
-                if not uncaptured:
-                    row = await _capture_person_erasure(row)
-                prepared = True
-            finally:
-                # SCIM deactivates the identity whatever the capture did. The tombstone
-                # (deleted, emails cleared) waits for a prepared capture, so a retried DELETE
-                # can still prove the person and prepare it.
-                tombstone = {"deleted": 1, "emails": "[]"} if prepared or deleted else {}
-                row, _ = await _set_active(
-                    row,
-                    False,
-                    **tombstone,
-                    crawl_erasure_required=not uncaptured,
-                    crawl_erasure_done=bool(deleted and row.get("crawl_erasure_done", False)),
-                )
+                # Deactivate before the capture's Directory proof, fencing the person's crawls.
+                row, _ = await _set_active(row, False, crawl_erasure_required=True)
+                row = await _capture_person_erasure(row)
+            # The tombstone (deleted, emails cleared) waits for a prepared capture, so a
+            # retried DELETE can still prove the person.
+            row, _ = await _set_active(
+                row,
+                False,
+                deleted=1,
+                emails="[]",
+                crawl_erasure_required=not uncaptured,
+                crawl_erasure_done=bool(deleted and row.get("crawl_erasure_done", False)),
+            )
     except BaseException:  # A failed or cancelled deactivation still fences its connections.
         if cleanup_row is not None:
             await _repair_failed_connections(cleanup_row, erase_owner=True)
@@ -434,7 +447,7 @@ async def _revoke_tokens(row: dict[str, Any], *, previous_subjects: Sequence[str
         respect_cutoff=True,
     )
     await service_accounts.revoke_created_by(row["subjects"], revoked_by=_BY)
-    if row.get("crawl_erasure_required", False):
+    if row.get("crawl_erasure_required", False) and _prepared(row):
         await _finish_person_erasure(row)
 
 
@@ -452,12 +465,9 @@ async def _capture_person_erasure(row: dict[str, Any]) -> dict[str, Any]:
                     row["id"], row["email"], await _subjects(row["email"])
                 )
                 if person_erasure.load(row["id"], observed).people != captured.people:
-                    # Preserve both intents instead of finishing an old deletion as
-                    # though it proved a newly assigned email's canonical identity: the
-                    # merged capture is prepared again, which re-proves every person in it.
-                    row["crawl_erasure_enc"] = person_erasure.interrupted(
-                        row["id"], encoded, observed
-                    )
+                    # Not deleted yet, so the email's current identity is the one this
+                    # deletion removes: the fresh capture replaces the earlier one.
+                    row["crawl_erasure_enc"] = observed
                     await _write(row)
                     return await _prepare_person_erasure(row)
             return row
@@ -468,10 +478,7 @@ async def _capture_person_erasure(row: dict[str, Any]) -> dict[str, Any]:
     if row["deleted"]:
         # A historical tombstone cannot be joined to a newly reused email on retry.
         raise person_erasure.unavailable()
-    ties = await _subjects(row["email"])
-    # A capture that fails from here still fences only the orgs the person is in.
-    row["crawl_erasure_orgs"] = sorted({org for orgs in ties.values() for org in orgs})
-    encoded = await person_erasure.capture(row["id"], row["email"], ties)
+    encoded = await person_erasure.capture(row["id"], row["email"], await _subjects(row["email"]))
     # Keep this local full row even when an acknowledged write loses its reply.
     # The unconditional deactivation must not overwrite the captured proof with defaults.
     row.update(crawl_erasure_enc=encoded, crawl_erasure_required=True, crawl_erasure_done=False)
@@ -494,7 +501,13 @@ async def _finish_person_erasure(row: dict[str, Any]) -> None:
     if row.get("crawl_erasure_done", False):
         return
     encoded = str(row.get("crawl_erasure_enc", ""))
-    await person_erasure.finish(row["id"], encoded)
+    try:
+        await person_erasure.finish(row["id"], encoded)
+    except BackendUnavailableError:
+        current = await _row(row["id"])
+        if current is not None and not current.get("crawl_erasure_required", False):
+            return  # a reactivation ended the DELETE before its tombstone: nothing to finish
+        raise
     async with _held(_user_lease(row["id"])):
         current = await _row(row["id"])
         if current is None:
@@ -601,12 +614,22 @@ async def _converge_active(
     revokes outright of every subject the email reaches, whatever a failed
     request left. The cutoff is for the caller to wait out: what this call
     lifted, and for a reactivation (or its retry) the newest SCIM narrowed to."""
+    # Reactivating a row whose DELETE has proven nothing yet (no prepared capture) ends that
+    # DELETE. A prepared capture, which every tombstone has, keeps its erasure.
+    abandoned = (
+        not row["deleted"]
+        and bool(row.get("crawl_erasure_required", False))
+        and not row.get("crawl_erasure_done", False)
+        and not _prepared(row)
+    )
     new = {
         **row,
         **changes,
         "active": 1,
-        "crawl_erasure_required": bool(row.get("crawl_erasure_required", False)),
+        "crawl_erasure_required": bool(row.get("crawl_erasure_required", False)) and not abandoned,
     }
+    if abandoned:
+        new.update(crawl_erasure_enc="", crawl_erasure_orgs=[], crawl_erasure_done=False)
     subjects = sorted(set(row["subjects"]) | set(await _subjects(row["email"])))
     rows = await revocation.scim_revocations(subjects)
     if not _outright(rows):  # nothing to lift, as on most pushes: no subject lease
@@ -786,6 +809,14 @@ async def _held_by_another_inactive(uid: str, subject: str) -> bool:
             params={"id": uid, "s": subject},
         )
     return row is not None
+
+
+def _prepared(row: dict[str, Any]) -> bool:
+    """Whether the row holds a prepared capture, the only kind cleanup can finish."""
+    from server.auth import person_erasure
+
+    encoded = str(row.get("crawl_erasure_enc", ""))
+    return bool(encoded) and person_erasure.load(row["id"], encoded).prepared
 
 
 def _capsule_orgs(row: dict[str, Any]) -> list[str]:

@@ -288,8 +288,11 @@ def _user(value: dict[str, Any]) -> DirectoryUser:
         or "deletionTime" in value
     ):
         raise PersonUnavailable("directory person unavailable")
-    aliases = value.get("aliases", [])
-    if not isinstance(aliases, list):
+    # Domain-alias addresses are the person's too: SCIM may key the person on one.
+    aliases = [*value.get("aliases", []), *value.get("nonEditableAliases", [])]
+    if not isinstance(value.get("aliases", []), list) or not isinstance(
+        value.get("nonEditableAliases", []), list
+    ):
         raise VendorError("invalid directory response")
     email = _email(value.get("primaryEmail"))
     resolved_aliases = tuple(_email(alias) for alias in aliases)
@@ -330,7 +333,12 @@ async def _get_user(token: DelegatedToken, key: str, *, max_bytes: int) -> Direc
         "GET",
         f"{_DIRECTORY}/users/{_key(key)}",
         headers=headers,
-        params={"fields": "id,primaryEmail,aliases,customerId,suspended,archived,deletionTime"},
+        params={
+            "fields": (
+                "id,primaryEmail,aliases,nonEditableAliases,customerId,suspended,archived,"
+                "deletionTime"
+            )
+        },
         deadline=token.deadline,
         max_bytes=max_bytes,
     )

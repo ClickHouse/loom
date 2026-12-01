@@ -782,10 +782,12 @@ async def test_every_row_written_carries_every_column(world) -> None:
     await scim.create(
         "lee@example.com", "lee@example.com", active=True, emails=[]
     )  # a reactivation
-    # Creation, deactivation, canonical capture, prepared capture, deletion, reactivation.
-    assert [sorted(r) for r in world.table.rows] == [sorted(column_names("scim_users"))] * 6
+    # Creation, deactivation, the DELETE's deactivation, canonical capture, prepared
+    # capture, deletion, reactivation.
+    assert [sorted(r) for r in world.table.rows] == [sorted(column_names("scim_users"))] * 7
     assert [(r["active"], r["deleted"]) for r in world.table.rows] == [
         (1, 0),
+        (0, 0),
         (0, 0),
         (0, 0),
         (0, 0),
@@ -951,23 +953,24 @@ async def test_a_delete_whose_capture_failed_deactivates_and_its_retry_finishes(
 ) -> None:
     world.person("lee@example.com", "lee")
     uid = await _create("lee@example.com")
-    query = world.table.query_all
+    capture = person_erasure.capture
     failed = False
 
-    async def read(sql: str, params):
+    async def flaky(*args: Any, **kwargs: Any) -> str:
         nonlocal failed
-        if "SELECT DISTINCT owner_email, org" in sql and not failed:
+        if not failed:
             failed = True
-            raise RuntimeError("identity backend unavailable before capture")
-        return await query(sql, params)
+            raise RuntimeError("identity backend unavailable during capture")
+        return await capture(*args, **kwargs)
 
-    monkeypatch.setattr(world.table, "query_all", read)
+    monkeypatch.setattr(person_erasure, "capture", flaky)
     with pytest.raises(RuntimeError, match="identity backend unavailable"):
         await scim.delete(uid)
     row = world.table.newest(uid)
     # Deactivated and fenced, but no tombstone yet: the retry can still prove the person.
     assert row is not None and not row["active"] and not row["deleted"]
     assert row["crawl_erasure_required"] and not row["crawl_erasure_done"]
+    # Every org's crawls wait until the capture names the person's orgs.
     assert row["crawl_erasure_orgs"] == ["*"] and not row["crawl_erasure_enc"]
     assert await world.keeps_out("lee")
     await scim.delete(uid)
@@ -975,6 +978,24 @@ async def test_a_delete_whose_capture_failed_deactivates_and_its_retry_finishes(
     assert row is not None and row["deleted"] and not row["active"]
     assert row["crawl_erasure_done"] and world.person_cleanup.finalized
     assert await world.keeps_out("lee")
+
+
+async def test_a_reactivation_ends_a_delete_that_never_reached_its_tombstone(
+    world, monkeypatch
+) -> None:
+    world.person("lee@example.com", "lee")
+    uid = await _create("lee@example.com")
+
+    async def broken(*_: Any, **__: Any) -> str:
+        raise RuntimeError("identity backend unavailable during capture")
+
+    monkeypatch.setattr(person_erasure, "capture", broken)
+    with pytest.raises(RuntimeError):
+        await scim.delete(uid)
+    await scim.update(uid, active=True)
+    row = world.table.newest(uid)
+    assert row is not None and row["active"] and not row["deleted"]
+    assert not row["crawl_erasure_required"] and row["crawl_erasure_orgs"] == []
 
 
 async def test_an_older_cleanup_attempt_refuses_after_another_request_finishes_raw_erasure(
