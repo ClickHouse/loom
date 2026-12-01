@@ -27,6 +27,9 @@ class CodeSearchResult:
     abstain_reason: str = ""
     retrieval_risk: str = "low"
     retrieval_confidence: float = 0.0
+    # What the listwise pick said of its own first result (high, medium or low); "" when
+    # no pick answered.
+    pick_confidence: str = ""
     route_agreement: float = 0.0
     calibration_explanation: str = ""
     tokens_returned: int = 0
@@ -120,14 +123,8 @@ class _SearchState:
     card_stats: dict[str, Any] = dc_field(default_factory=dict)
     concept_stats: dict[str, Any] = dc_field(default_factory=dict)
     lex_weight: float = 1.0
-    # the factors the ranking multiplies a (test path, prose file) by on this query,
-    # 1.0 = not applied; the lexical leg cuts its pool on the same pair
-    path_penalties: tuple[float, float] = (1.0, 1.0)
     # what the legs returned (their empty values when a deadline dropped one)
     lexical_rows: list[dict[str, Any]] = dc_field(default_factory=list)
-    # the lexical leg's own first rows, which calibration reads: `lexical_rows` itself
-    # unless the leg cut its pool on `path_penalties`
-    lexical_head: list[dict[str, Any]] = dc_field(default_factory=list)
     lex_tokens: list[str] = dc_field(default_factory=list)
     idfs: list[float] = dc_field(default_factory=list)
     vector_rows: list[dict[str, Any]] = dc_field(default_factory=list)
@@ -139,6 +136,8 @@ class _SearchState:
     concept_rows: list[dict[str, Any]] = dc_field(default_factory=list)
     hyde_rows: list[dict[str, Any]] = dc_field(default_factory=list)
     definition_rows: list[dict[str, Any]] = dc_field(default_factory=list)
+    # the units a reranker ordered: saturation does not sort them by score again
+    reranked: frozenset[str] = frozenset()
     # the ranking phases' parts of score_explanation
     fan_in_explain: str = ""
     fusion_signals: bool = False

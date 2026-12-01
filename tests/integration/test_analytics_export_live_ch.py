@@ -21,10 +21,11 @@ from typing import Any
 import pytest
 
 from server import __version__
+from server.auth.revocation import SCIM_PREFIX
 from server.core.ch import CHClient, get_client
 from server.core.paths import REPO_ROOT
 from server.insights.app.analytics_export import name_hash_key
-from server.insights.store.adoption_telemetry import window_report
+from server.insights.store.adoption_telemetry import domain_snapshot, window_report
 from server.insights.store.analytics_export import (
     ENTITIES,
     NAME_COLUMNS,
@@ -269,13 +270,20 @@ async def test_adoption_report_contains_deployment_totals_and_contact_domains(ch
         ],
     )
     report = await window_report(
-        start, end, installation_id, restricted={(org, "configured-restricted")}, ch=ch
+        start,
+        end,
+        installation_id,
+        restricted={(org, "configured-restricted")},
+        scim_prefix=SCIM_PREFIX,
+        ch=ch,
     )
     domains = report.pop("user_domains")
     assert {"domain": domain, "user_count": 3, "successful_requests": 4} in domains
     assert {"domain": idn, "user_count": 1, "successful_requests": 1} in domains
     assert report.pop("total_namespaces") >= 5
-    version = await ch.query_one("SELECT version() AS version")
+    version = await ch.query_one(
+        "SELECT version() AS version, getSettingOrDefault('cloud_mode', false) AS cloud"
+    )
     assert version is not None
     assert report == {
         "schema_version": 2,
@@ -285,6 +293,7 @@ async def test_adoption_report_contains_deployment_totals_and_contact_domains(ch
         "window_end": end.isoformat(),
         "loom_version": __version__,
         "clickhouse_version": version["version"],
+        "clickhouse_hosting": "cloud" if version["cloud"] else "oss",
         "requests": 6,
         "successful_requests": 5,
         "server_errors": 1,
@@ -310,6 +319,7 @@ async def test_adoption_report_contains_deployment_totals_and_contact_domains(ch
         end + timedelta(days=2, hours=12),
         installation_id,
         restricted=set(),
+        scim_prefix=SCIM_PREFIX,
         ch=ch,
     )
     assert idle["requests"] == 0
@@ -384,14 +394,18 @@ async def test_adoption_report_deduplicates_daily_activity(ch: CHClient) -> None
         ],
     )
     installation_id = uuid.uuid4()
-    first = await window_report(start, noon, installation_id, restricted=restricted, ch=ch)
+    first = await window_report(
+        start, noon, installation_id, restricted=restricted, scim_prefix=SCIM_PREFIX, ch=ch
+    )
     assert first["schema_version"] == 2
     assert "daily_successful_requests" not in first
     assert "active_accounts" not in first
     assert "serving_processes" not in first
     assert "domain_activity" not in first
 
-    daily = await window_report(noon, midnight, installation_id, restricted=restricted, ch=ch)
+    daily = await window_report(
+        noon, midnight, installation_id, restricted=restricted, scim_prefix=SCIM_PREFIX, ch=ch
+    )
     assert daily["schema_version"] == 3
     assert daily["daily_successful_requests"] == 7
     assert daily["active_accounts"] == 5
@@ -404,11 +418,30 @@ async def test_adoption_report_deduplicates_daily_activity(ch: CHClient) -> None
         "serving_processes": 2,
     } in daily["domain_activity"]
 
+    observed_at = noon + timedelta(minutes=5)
+    snapshot = await domain_snapshot(observed_at, installation_id, restricted=restricted, ch=ch)
+    assert snapshot is not None
+    assert snapshot["schema_version"] == 4
+    assert snapshot["observed_at"] == observed_at.isoformat()
+    assert snapshot["day"] == start.date().isoformat()
+    assert snapshot["installation_id"] == str(installation_id)
+    assert snapshot["clickhouse_version"]
+    assert snapshot["clickhouse_hosting"] == first["clickhouse_hosting"]
+    assert snapshot["domain_activity"] == [
+        {
+            "domain": company,
+            "active_accounts": 3,
+            "successful_requests": 5,
+            "serving_processes": 2,
+        }
+    ]
+
     unstamped = await window_report(
         noon + timedelta(days=1),
         midnight + timedelta(days=1),
         installation_id,
         restricted=restricted,
+        scim_prefix=SCIM_PREFIX,
         ch=ch,
     )
     assert unstamped["active_accounts"] == 1
@@ -442,11 +475,15 @@ async def test_adoption_report_includes_all_domains_active_before_noon(ch: CHCli
         ],
     )
     installation_id = uuid.uuid4()
-    first = await window_report(start, noon, installation_id, restricted=set(), ch=ch)
+    first = await window_report(
+        start, noon, installation_id, restricted=set(), scim_prefix=SCIM_PREFIX, ch=ch
+    )
     assert len(first["user_domains"]) == 30
     assert "gmail.com" not in {row["domain"] for row in first["user_domains"]}
 
-    last = await window_report(noon, midnight, installation_id, restricted=set(), ch=ch)
+    last = await window_report(
+        noon, midnight, installation_id, restricted=set(), scim_prefix=SCIM_PREFIX, ch=ch
+    )
     assert last["successful_requests"] == 0
     assert last["daily_successful_requests"] == len(domain_names)
     assert {row["domain"] for row in last["user_domains"]} == domain_names

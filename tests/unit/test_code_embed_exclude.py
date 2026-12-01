@@ -264,7 +264,7 @@ def test_loom_code_describe_leaves_a_marked_chunk_alone(monkeypatch: pytest.Monk
     monkeypatch.setattr("server.llm.client.get_llm_client", _LLM)
     monkeypatch.setattr("server.code.app.index.describe._describe_chunk", describe_chunk)
     monkeypatch.setattr("server.code.app.index.describe._card_for", nothing)
-    args = SimpleNamespace(top_pct=100.0, suffix="", concurrency=2, limit=0)
+    args = SimpleNamespace(top_pct=100.0, suffix="", concurrency=2, limit=0, max_usd=0.0)
     assert asyncio.run(cm._describe(args)) == 0  # type: ignore[arg-type]
     assert described == ["pkg/x.py"]
     assert [r["path"] for r in written] == ["pkg/x.py"]

@@ -36,22 +36,24 @@ _MESSAGES = [
 def test_a_coding_session_is_extracted_with_its_own_prompt_at_every_size(compact: bool) -> None:
     assert CODING_SESSION_ANCHOR not in _extraction_base_prompt(compact)
 
-    def system_prompt(existing: list[dict[str, str]] | None) -> str:
+    def system_prompt(existing: list[dict[str, str]] | None, session: bool = True) -> str:
         return _extraction_system_prompt(
             compact,
             existing_memories=existing,
             namespace_categories=None,
             custom_instructions="",
-            agent_learnings=True,
-            coding_session=True,
+            agent_learnings=session,  # not read for a coding session
+            coding_session=session,
         )
 
     prompt = system_prompt(None)
-    # No conversation rule or example and no examples preamble.
+    # No conversation rule or example, no examples preamble and no flag-gated block.
     assert prompt == _CODING_SESSION_SYSTEM_PROMPT
     assert "EXAMPLE 1" not in prompt
-    # Most captures hold nothing to keep, so this prompt is what their call costs.
+    # Most captures hold nothing to keep, so this prompt is what their call costs: the
+    # sizes the extraction page states, against the conversation prompt's shortest form.
     assert len(prompt) < 9000
+    assert 6 * len(prompt) < len(system_prompt(None, session=False))
     # Shown existing memories, which only a short capture is, it ends with the
     # fence note: the one other system text a session capture is sent.
     existing = [{"memory_key": "k0", "value": "User lives in Lyon."}]

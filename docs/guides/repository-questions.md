@@ -44,6 +44,19 @@ embedding provider. To let Loom draft the answer, set `synthesize` to `true` wit
 to let Loom reuse a cached draft. The corresponding MCP tool is
 [`loom_code_ask`](../reference/operations/code.md#codeask).
 
+To verify a citation, open its file and line range in the repository browser at
+the result's `as_of.commit`. Check that those lines support the claim. If the
+result has no recorded commit or you cannot read those lines, report the citation
+as unchecked.
+
+For more context around a cited function, try passing `path:start_line` as `name`
+to [`code.symbol`](../reference/operations/code.md#codesymbol) with
+`include_body: true`. For example, use `name: "src/cache.py:42"`. Use the same
+organization and code namespace. If a returned definition covers the cited line
+in that file, inspect its body. Comparing the commit for
+[the definition's index tier](../features/code-index/freshness.md) in
+`code.index_status` with the result's `as_of.commit` is a consistency check.
+
 Use `as_of` when available to check the indexed branch and commit behind the result.
 Check `abstain`, `partial` and their reasons before displaying an answer. To test
 the integration, start with a question whose source you can verify, then ask one
@@ -93,10 +106,13 @@ settings:
   llm_max_tokens_overrides: '{"code_answer_synth":4000}'
 ```
 
-`code_search_kind_prior` accepts `structural`, `flat`, `default`, or `off`. The
-`structural` option boosts the kind named by a question, such as a class, without a
-fixed preference for functions over documentation. `flat` and `default` apply fixed
-kind weights. A `kind_prior` request overrides the deployment setting through HTTP
+`code_search_kind_prior` accepts `structural`, `flat`, `default`, `functions_first`,
+or `off`. The `structural` option boosts the kind named by a question, such as a
+class, without a fixed preference for functions over documentation. `flat` and
+`default` apply fixed kind weights. `functions_first` applies the weights of `flat`
+and ranks a question long enough to be an issue body
+[functions first](../architecture/code-index-architecture.md#query-patterns).
+A `kind_prior` request overrides the deployment setting through HTTP
 or an SDK; it remains hidden from the compact MCP tool schema. A model using MCP
 therefore receives the deployment setting without a source patch.
 

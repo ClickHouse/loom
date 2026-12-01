@@ -17,6 +17,7 @@ from server.cli import code_backfill
 from server.code.store.index import CodeRepo
 from server.code.store.index.status import counts_fingerprint, parse_shared_coverage
 from server.core.ch import sequential_reads, sequential_reads_active
+from tests.unit.test_code_history_head_bound import chain as chain
 
 
 class _Replica:
@@ -316,9 +317,11 @@ def _index(
     held: str = "",
     paths_file: str = "",
     suffix: str = "",
+    commit: str = "new",
+    git_dir: str = "/g",
 ) -> int:
     async def head(*_a: Any) -> str:
-        return "new"
+        return commit
 
     async def paths(*_a: Any) -> list[str]:
         return ["a.py"]
@@ -330,7 +333,7 @@ def _index(
         return None
 
     cfg = argparse.Namespace(
-        org="acme", namespace="code-a", git_dir="/g", git_branch="main", path_prefixes=("",)
+        org="acme", namespace="code-a", git_dir=git_dir, git_branch="main", path_prefixes=("",)
     )
     cfg.embed_reuse_from = ""
     from server.code.store import index as code_index
@@ -371,6 +374,47 @@ def test_a_full_index_run_publishes_both_rows_at_its_new_watermark(
     assert state["git_head"]["value"] == "new" and state["backfill_cursor:index"]["value"] == ""
     assert state["table_counts"]["detail"] == final
     assert parse_shared_coverage(state.get("coverage"), final) is not None
+
+
+def test_a_backfill_of_an_older_commit_publishes_where_it_sits_in_the_ledger(
+    declared: list[str], monkeypatch: pytest.MonkeyPatch, chain: tuple[str, list[str]]
+) -> None:
+    # `--commit` pins the run to a commit behind the branch. The replica that serves
+    # the read still holds the watermark of the tip; the row is resolved for the
+    # commit this run wrote. The ledger names none of its commits: its committer time.
+    git_dir, (pinned, _, tip) = chain
+    repo = _Namespace(_Replica({"git_head": tip, "backfill_cursor:index": ""}))
+    assert _index(monkeypatch, repo, commit=pinned, git_dir=git_dir) == 0
+    state = _read_back(repo)
+    assert state["git_head"]["value"] == pinned
+    assert (state["history_until"]["value"], state["history_until"]["detail"]) == (
+        "1700000000",
+        pinned,
+    )
+
+
+@pytest.mark.parametrize(
+    ("paths_file", "suffix"), [("/paths.txt", ""), ("", "-twin")], ids=["repair", "twin"]
+)
+def test_a_repair_and_a_twin_leave_the_bound_of_the_watermark_they_do_not_move(
+    declared: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    chain: tuple[str, list[str]],
+    paths_file: str,
+    suffix: str,
+) -> None:
+    git_dir, (pinned, _, tip) = chain
+    repo = _Namespace(_Replica({"git_head": tip, "backfill_cursor:index": ""}, chunks=2))
+    run = _index(
+        monkeypatch,
+        repo,
+        paths_file=paths_file,
+        suffix=suffix,
+        commit=pinned,
+        git_dir=git_dir,
+    )
+    assert run == 0
+    assert "history_until" not in _read_back(repo)
 
 
 def test_an_interrupted_publish_leaves_the_cursor_for_the_rerun(

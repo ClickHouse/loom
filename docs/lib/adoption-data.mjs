@@ -1,4 +1,11 @@
 import { daysBefore } from "./adoption-view.mjs";
+import {
+  readContainerPulls,
+  readGitHubRepository,
+  readReleaseDownloads,
+  readSource,
+  readStarHistory,
+} from "./oss-sources.mjs";
 
 const datasets = ["totals", "versions", "retention", "activity", "lifecycle", "oss"];
 const grains = ["day", "week", "month"];
@@ -40,20 +47,31 @@ function decodeDomainDirectories(encoded) {
   if (!Array.isArray(encoded)) return null;
   try {
     const directories = {};
+    const activeDomainTrends = {};
     for (const json of encoded) {
-      const { range_days, domains } = JSON.parse(json);
+      const { range_days, domains, active_domain_trends } = JSON.parse(json);
       if (
-        ![30, 90].includes(range_days) ||
+        ![30, 90, 365].includes(range_days) ||
         !Array.isArray(domains) ||
         !domains.every((domain) => typeof domain === "string")
       )
         return null;
       directories[range_days] = [...new Set(domains)];
+      activeDomainTrends[range_days] = decodeCompanyTrends(active_domain_trends);
     }
-    return directories;
+    return { directories, activeDomainTrends };
   } catch {
     return null;
   }
+}
+
+function isDatabaseVersion(entry) {
+  return (
+    Array.isArray(entry) &&
+    entry.length === 2 &&
+    ["", "cloud", "oss"].includes(entry[0]) &&
+    (isVersion(entry[1]) || (entry[0] !== "" && entry[1] === ""))
+  );
 }
 
 function decodeDomainAccounts(encoded, directories) {
@@ -62,39 +80,52 @@ function decodeDomainAccounts(encoded, directories) {
     const {
       range_days,
       domain,
-      day,
-      active_accounts,
-      serving_processes,
+      account_reporting_installations = 0,
       successful_requests,
       active_installations,
       loom_version,
+      clickhouse_versions = [],
+      postgres_versions = [],
       first_seen,
       last_seen,
     } = row;
-    if (![30, 90].includes(range_days) || typeof domain !== "string" || !isDay(day)) return null;
-    if (![active_accounts, successful_requests, active_installations].every(isCount)) return null;
-    if (serving_processes !== null && !isCount(serving_processes)) return null;
+    if (![30, 90, 365].includes(range_days) || typeof domain !== "string") return null;
+    const { day, active_accounts } = Object.hasOwn(row, "account_reporting_installations")
+      ? row
+      : { day: null, active_accounts: null };
+    if (day !== null && !isDay(day)) return null;
+    if (![successful_requests, active_installations, account_reporting_installations].every(isCount)) return null;
+    if (account_reporting_installations > active_installations) return null;
+    if ((account_reporting_installations === 0) !== (active_accounts === null)) return null;
+    if (active_accounts !== null && !isCount(active_accounts)) return null;
+    if ((day === null) !== (active_accounts === null)) return null;
     if (loom_version !== null && !isVersion(loom_version)) return null;
-    if (first_seen !== null && (!isDay(first_seen) || first_seen > day)) return null;
-    if (last_seen !== null && (!isDay(last_seen) || !first_seen || last_seen < first_seen || last_seen > day))
+    if (
+      ![clickhouse_versions, postgres_versions].every((pairs) => Array.isArray(pairs) && pairs.every(isDatabaseVersion))
+    )
       return null;
+    if (first_seen !== null && (!isDay(first_seen) || (day !== null && first_seen > day))) return null;
+    if (last_seen !== null && (!isDay(last_seen) || !first_seen || last_seen < first_seen)) return null;
     return {
       range_days,
       domain,
       day,
       active_accounts,
-      serving_processes,
+      account_reporting_installations,
       successful_requests,
       active_installations,
       loom_version,
+      clickhouse_versions,
+      postgres_versions,
       first_seen,
       last_seen,
     };
   });
   if (!rows) return null;
   return Object.fromEntries(
-    [30, 90].map((range) => {
-      const allowed = new Set(directories[range]);
+    Object.entries(directories).map(([key, domains]) => {
+      const range = Number(key);
+      const allowed = new Set(domains);
       return [
         range,
         Object.fromEntries(
@@ -116,50 +147,27 @@ function decodeFirstObservation(encoded) {
   return rows?.[0] ?? null;
 }
 
-function decodeVersionTrends(encoded) {
-  return (
-    decodeRows(encoded, ({ grain, period, period_end, product, version, active_installations }) =>
-      isPeriod({ grain, period, period_end }) &&
-      ["loom", "clickhouse"].includes(product) &&
-      (isVersion(version) || version === smokeVersion) &&
-      isCount(active_installations)
-        ? { grain, period, period_end, product, version, active_installations }
-        : null,
-    )?.filter(({ version }) => version !== smokeVersion) ?? null
-  );
-}
-
 function decodeCompanyTrends(encoded) {
-  return decodeRows(encoded, ({ grain, period, period_end, companies, days_reported, complete_days_reported }) =>
-    isPeriod({ grain, period, period_end }) &&
-    isCount(companies) &&
-    (days_reported === undefined || isCount(days_reported)) &&
-    (complete_days_reported === undefined ||
-      (isCount(complete_days_reported) && complete_days_reported <= days_reported))
-      ? {
-          grain,
-          period,
-          period_end,
-          companies,
-          ...(days_reported !== undefined && { days_reported }),
-          ...(complete_days_reported !== undefined && { complete_days_reported }),
-        }
-      : null,
+  return decodeRows(
+    encoded,
+    ({ range_days, grain, period, period_end, companies, days_reported, complete_days_reported }) =>
+      (range_days === undefined || [30, 90, 365].includes(range_days)) &&
+      isPeriod({ grain, period, period_end }) &&
+      isCount(companies) &&
+      (days_reported === undefined || isCount(days_reported)) &&
+      (complete_days_reported === undefined ||
+        (isCount(complete_days_reported) && complete_days_reported <= days_reported))
+        ? {
+            ...(range_days !== undefined && { range_days }),
+            grain,
+            period,
+            period_end,
+            companies,
+            ...(days_reported !== undefined && { days_reported }),
+            ...(complete_days_reported !== undefined && { complete_days_reported }),
+          }
+        : null,
   );
-}
-
-async function readSource(url, options, decode = (response) => response.json()) {
-  try {
-    const response = await fetch(url, {
-      ...options,
-      redirect: "error",
-      signal: options?.signal ?? AbortSignal.timeout(5_000),
-    });
-    if (response.ok) return await decode(response);
-  } catch {
-    // A network or response error leaves the source unavailable for this refresh.
-  }
-  return null;
 }
 
 async function loadWarehouse(env) {
@@ -188,11 +196,15 @@ async function loadWarehouse(env) {
       const aggregates = Object.fromEntries(datasets.map((name) => [name, row[name].map((json) => JSON.parse(json))]));
       for (const total of aggregates.totals) delete total.verified_companies;
       const versions = aggregates.versions.filter(
-        ({ loom_version, clickhouse_version, active_installations }) =>
-          isVersion(loom_version) && isVersion(clickhouse_version) && isCount(active_installations),
+        ({ range_days = 30, loom_version, clickhouse_version, active_installations }) =>
+          [30, 90, 365].includes(range_days) &&
+          isVersion(loom_version) &&
+          isVersion(clickhouse_version) &&
+          isCount(active_installations),
       );
       const domains = Array.isArray(row.domains) ? row.domains.filter((domain) => typeof domain === "string") : null;
-      const domainDirectories = decodeDomainDirectories(row.domain_directories);
+      const directory = decodeDomainDirectories(row.domain_directories);
+      const domainDirectories = directory?.directories ?? null;
       const growth = decodeGrowth(row.growth);
       const days = growth?.filter(({ grain }) => grain === "day").map(({ period }) => period);
       const growthCoverage = days?.length ? { first_day: days[0], last_day: days.at(-1) } : null;
@@ -201,9 +213,9 @@ async function loadWarehouse(env) {
         versions,
         domains,
         domainDirectories,
+        activeDomainTrends: directory?.activeDomainTrends ?? null,
         domainAccounts: decodeDomainAccounts(row.domain_accounts, domainDirectories),
         firstObservation: decodeFirstObservation(row.first_observation),
-        versionTrends: decodeVersionTrends(row.version_trends),
         companyTrends: decodeCompanyTrends(row.company_trends),
         growth,
         growthCoverage,
@@ -217,16 +229,6 @@ async function loadWarehouse(env) {
   return {};
 }
 
-async function containerPulls() {
-  return await readSource("https://github.com/ClickHouse/loom/pkgs/container/loom", undefined, async (response) => {
-    // GitHub displays a compact count with the exact total in the heading title.
-    const html = await response.text();
-    const total = html.match(/<span[^>]*>\s*Total downloads\s*<\/span>\s*<h3\s+title="([0-9]+)"/)?.[1];
-    const count = Number(total);
-    return Number.isSafeInteger(count) ? count : null;
-  });
-}
-
 const numberOrNull = (value) => (Number.isFinite(value) ? value : null);
 
 function readRegistryMetrics(today) {
@@ -234,24 +236,54 @@ function readRegistryMetrics(today) {
   const historyStart = daysBefore(today, 730);
   const yesterday = daysBefore(today, 1);
   return Promise.all([
-    readSource("https://api.github.com/repos/ClickHouse/loom"),
-    readSource("https://api.github.com/repos/ClickHouse/loom/releases?per_page=100"),
+    readGitHubRepository(),
+    readReleaseDownloads(),
     readSource("https://pypistats.org/api/packages/clickhouse-loom/overall?mirrors=false"),
     readSource(`https://api.npmjs.org/downloads/range/${firstDay}:${yesterday}/@clickhouse/loom`),
     readSource(`https://api.npmjs.org/downloads/range/${historyStart}:${daysBefore(firstDay, 1)}/@clickhouse/loom`),
     readSource("https://crates.io/api/v1/crates/clickhouse-loom/downloads", {
       headers: { "User-Agent": "ClickHouse Loom Adoption (https://github.com/ClickHouse/loom)" },
     }),
-    containerPulls(),
+    readContainerPulls(),
+    readStarHistory(),
   ]);
+}
+
+const sundayOf = (day) => daysBefore(day, new Date(day).getUTCDay());
+
+function reconstructStarHistory(weeks, repository, today, historyStart) {
+  const { created_at, stargazers_count } = repository ?? {};
+  const created = typeof created_at === "string" ? created_at.slice(0, 10) : null;
+  if (!weeks?.length || !isDay(created) || !isCount(stargazers_count)) return [];
+
+  let expected = sundayOf(today);
+  let remaining = stargazers_count;
+  for (const { day, total } of weeks) {
+    if (day !== expected) return [];
+    remaining -= total;
+    expected = daysBefore(expected, 7);
+  }
+  if (remaining !== 0 || weeks.at(-1).day !== sundayOf(created)) return [];
+
+  let value = 0;
+  const history = [];
+  for (const { day, days } of weeks.toReversed()) {
+    for (const [index, count] of days.entries()) {
+      const date = daysBefore(day, -index);
+      value += count;
+      if (date >= created && date >= historyStart && date < today) {
+        history.push({ day: date, value, reconstructed: true });
+      }
+    }
+  }
+  return history;
 }
 
 async function loadOpenSource(warehouse, today, readRegistries) {
   const historyStart = daysBefore(today, 730);
-  const [aggregates, [repository, releases, python, npm, olderNpm, rust, pulls]] = await Promise.all([
-    warehouse,
-    readRegistries(today),
-  ]);
+  const [aggregates, [repository, releaseDownloads, python, npm, olderNpm, rust, pulls, starWeeks]] = await Promise.all(
+    [warehouse, readRegistries(today)],
+  );
   const oss = aggregates.oss ?? [];
   const series = (source, metric) => oss.filter((row) => row.source === source && row.metric === metric);
   const fetchDays = (rows) =>
@@ -277,10 +309,6 @@ async function loadOpenSource(warehouse, today, readRegistries) {
       }
     }
   }
-  const releaseDownloads =
-    Array.isArray(releases) && releases.length < 100
-      ? releases.flatMap(({ assets }) => assets ?? []).reduce((total, asset) => total + asset.download_count, 0)
-      : null;
   const counter = (source, metric, current) => {
     const history = series(source, metric)
       .map(({ day, value }) => ({ day, value }))
@@ -308,13 +336,19 @@ async function loadOpenSource(warehouse, today, readRegistries) {
         .map(([day, value]) => ({ day, value })),
     };
   };
+  const stars = counter("github", "stars", repository?.stargazers_count);
+  const firstSnapshot = stars.history[0]?.day ?? today;
+  const reconstructedStars = reconstructStarHistory(starWeeks, repository, today, historyStart).filter(
+    ({ day }) => day < firstSnapshot,
+  );
 
   return [
     {
       id: "stars",
       label: "GitHub stars",
       source: "GitHub",
-      ...counter("github", "stars", repository?.stargazers_count),
+      ...stars,
+      history: [...stars.history, ...reconstructedStars].sort((left, right) => left.day.localeCompare(right.day)),
     },
     { id: "forks", label: "GitHub forks", source: "GitHub", ...counter("github", "forks", repository?.forks_count) },
     {
@@ -370,8 +404,8 @@ export function createAdoptionReader(env, now, readRegistries = readRegistryMetr
       domains,
       domainDirectories,
       domainAccounts,
+      activeDomainTrends,
       firstObservation,
-      versionTrends,
       companyTrends,
       growth,
       growthCoverage,
@@ -391,8 +425,8 @@ export function createAdoptionReader(env, now, readRegistries = readRegistryMetr
         domains: domains ?? null,
         domainDirectories: domainDirectories ?? null,
         domainAccounts: domainAccounts ?? null,
+        activeDomainTrends: activeDomainTrends ?? null,
         firstObservation: firstObservation ?? null,
-        versionTrends: versionTrends ?? null,
         companyTrends: companyTrends ?? null,
       },
       openSource: [],

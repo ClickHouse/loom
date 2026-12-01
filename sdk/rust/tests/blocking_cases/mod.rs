@@ -13,6 +13,35 @@ fn request(server: &Server) -> Request {
 }
 
 #[test]
+fn authenticated_empty_namespaces_are_omitted_in_blocking_calls() {
+    let server = Server::new(
+        (0..4)
+            .map(|_| response(200, json!({"version": 1}), ""))
+            .collect(),
+    );
+    let client = blocking::Client::builder("acme", "", "bot")
+        .base_url(&server.url)
+        .api_key("writer-token")
+        .build()
+        .unwrap();
+    client.set(SetRequest::new("key", "fact")).unwrap();
+    for namespace in [" \t ", "\u{2003}"] {
+        client
+            .memory_set(clickhouse_loom::MemorySetInput::new("key", "fact").namespace(namespace))
+            .unwrap();
+    }
+    client
+        .memory_set(clickhouse_loom::MemorySetInput::new("key", "fact").namespace("target"))
+        .unwrap();
+    for _ in 0..3 {
+        let sent = request(&server);
+        assert_eq!(sent.headers["authorization"], "Bearer writer-token");
+        assert!(!sent.body.as_object().unwrap().contains_key("namespace"));
+    }
+    assert_eq!(request(&server).body["namespace"], "target");
+}
+
+#[test]
 fn bound_run_ids_are_validated_before_calls() {
     for run_id in ["private\nrun", "private\rrun", "private\0run"] {
         let error = blocking::Client::builder("org", "ns", "bot")
@@ -195,6 +224,38 @@ fn synchronous_facades_preserve_wire_contracts_and_metadata() {
 }
 
 #[test]
+fn blocking_guide_and_mentor_follow_the_async_rules() {
+    let server = Server::new(vec![
+        response(
+            200,
+            json!({"version": "1", "part": "all", "text": "# Loom"}),
+            "",
+        ),
+        response(200, brief(), ""),
+        response(200, "{}", ""),
+    ]);
+    let client = blocking::Client::builder("org", "ns", "bot")
+        .base_url(&server.url)
+        .api_key("")
+        .build()
+        .unwrap();
+    assert_eq!(
+        client
+            .guide(clickhouse_loom::MentorGuideInputPart::All)
+            .unwrap(),
+        "# Loom"
+    );
+    let brief = client.mentor_with_window(3600).unwrap();
+    assert_eq!(brief.window_seconds, 604800_i64.into());
+    assert_eq!(brief.hints.len(), 4);
+    assert_eq!(request(&server).body, json!({"org": "org", "part": "all"}));
+    assert_eq!(
+        request(&server).body,
+        json!({"org": "org", "namespace": "ns", "agent": "bot", "window_seconds": 3600})
+    );
+}
+
+#[test]
 fn blocking_generic_call_propagates_retries_and_failure_metadata() {
     let server = Server::new(vec![
         response(503, "{}", ""),
@@ -237,10 +298,17 @@ fn blocking_generic_call_propagates_retries_and_failure_metadata() {
         .unwrap_err()
         .metadata
         .is_none());
-    assert!(blocking::Client::builder("", "ns", "bot")
+    let server = Server::new(vec![response(200, "{}", "")]);
+    let client = blocking::Client::builder("", "", "bot")
+        .base_url(&server.url)
         .api_key("")
+        .consumer(" crm ")
         .build()
-        .is_err());
+        .unwrap();
+    client
+        .call::<Value>("future.op", &json!({}), CallOptions::default())
+        .unwrap();
+    assert_eq!(request(&server).body, json!({"org": "", "consumer": "crm"}));
 }
 
 #[test]

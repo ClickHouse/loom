@@ -11,6 +11,11 @@ to) each tier's watermark? One `git merge-base --is-ancestor` per tier on the
 local mirror answers it. The answer for a (commit, watermark) pair never
 changes, so it is memoized. A commit the mirror does not hold (not fetched
 yet, or wrong repository) is `None` and never "covered".
+
+A commit the fast tier has not reached answers as one the mirror does not hold: the
+namespace says nothing about a commit outside its indexed head, here as in every
+other read (`history_bound.contains`, which asks `covered`). `ready` turns true when
+the index reaches the commit, which is all a poller waits for.
 """
 
 from __future__ import annotations
@@ -78,7 +83,7 @@ def valid_commit(commit: str) -> bool:
     return bool(SHA_RE.match((commit or "").strip()))
 
 
-async def _covered(git_dir: str, commit: str, watermark: str) -> bool | None:
+async def covered(git_dir: str, commit: str, watermark: str) -> bool | None:
     """Whether `commit` is reachable from `watermark`; None when either is
     unknown to the mirror or the watermark is unset."""
     from server.code.app.index import gitrepo
@@ -136,7 +141,13 @@ async def commit_coverage(
     if not valid_commit(commit):
         out["waiting_on"] = ["invalid commit"]
         return out
-    fast = await _covered(git_dir, commit, git_head)
+    fast = await covered(git_dir, commit, git_head)
+    # Not known to be inside the indexed head (outside it, or the mirror did not answer):
+    # every tier answers as for a commit the mirror lacks, a compiler tier that runs
+    # ahead of the fast tier included.
+    outside = bool(git_head) and fast is not True
+    if outside:
+        fast = None
     out["fast"] = fast
     if fast:
         # The drift a reviewer of this commit has to know, up to the fast tier's head.
@@ -156,7 +167,7 @@ async def commit_coverage(
     known = fast is not None
     for t in tiers:
         wm = str(t.get("commit") or "")
-        cov = await _covered(git_dir, commit, wm) if wm else None
+        cov = await covered(git_dir, commit, wm) if wm and not outside else None
         known = known or cov is not None
         out["tiers"].append(
             {

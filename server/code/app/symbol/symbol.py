@@ -54,6 +54,7 @@ from server.code.app.symbol.resolve import (
     near_misses,
     symbol_body,
 )
+from server.code.app.symbol.test_links import LINK_DEPTH, definition_gate, mirror_tests
 from server.code.app.symbol.uses import _mention_leg, _symbol_uses
 from server.code.store.index import CodeRepo
 from server.core.errors import ValidationError
@@ -187,6 +188,7 @@ class _SymbolLegs:
         # the compact block: asked for; one declaration only; an explicit `uses`
         # (the full list) wins
         want_brief = input.uses_brief and not input.uses
+        self.brief_declined = want_brief and not _uses_brief.single_declaration(head)
         self.brief = (
             asyncio.ensure_future(
                 _uses_brief.uses_brief(
@@ -197,7 +199,7 @@ class _SymbolLegs:
                     mention_leg=_mention_leg,
                 )
             )
-            if want_brief and _uses_brief.single_declaration(head)
+            if want_brief and not self.brief_declined
             else None
         )
         self.enrich = asyncio.ensure_future(
@@ -428,6 +430,11 @@ async def _enrichment(
     ready_examples: list[dict[str, Any]] = []
 
     async def examples_for_definition() -> list[dict[str, Any]]:
+        mirrors: dict[str, list[str]] = (
+            await code_enrich.bounded(mirror_tests(repo, org, ns, paths, limit=None), {})
+            if input.test_examples_only
+            else {}
+        )
         callers = code_enrich.usage_examples(
             repo,
             org,
@@ -437,6 +444,7 @@ async def _enrichment(
             tests_only=input.test_examples_only,
             ready=ready_examples,
             related_names=related_test_names,
+            mirror_paths=list(dict.fromkeys(p for tests in mirrors.values() for p in tests)),
         )
         if not (input.test_examples_only and _uses_brief.single_declaration(head)):
             return await callers
@@ -506,11 +514,34 @@ async def _enrichment(
             out.update(
                 await code_enrich.bounded(_owner_context(repo, org, ns, input, head[0], out), {})
             )
+    if for_edit and input.test_examples_only and examples is not None and not out["examples"]:
+        with code_span("enrich.test_links"):
+            out.update(await code_enrich.bounded(_test_links(repo, org, ns, head[0]), {}))
     if out.get("lessons"):
         from server.memory.app.code_plane_reads import fit_symbol_lessons
 
         out["lessons"] = fit_symbol_lessons(out["lessons"])
     return out
+
+
+# Test files named beside a definition with no test call site.
+# not a setting: the block stands in for the example list and has its length
+_LINK_ROWS = 3
+
+
+async def _test_links(
+    repo: CodeRepo, org: str, ns: str, definition: dict[str, Any]
+) -> dict[str, Any]:
+    """`tests` and `test_link_state` of a definition with no test call site to show: what
+    code.test_gate answers for an edit of it, so the two ops agree. {} for a definition in
+    a test file."""
+    gate = await definition_gate(repo, org, ns, [definition], depth=LINK_DEPTH, limit=_LINK_ROWS)
+    state = next(iter(gate.states.values()), "")
+    if not state:
+        return {}
+    keys = ("test_path", "why", "evidence", "hop", "run")
+    rows = [{k: t[k] for k in keys if t.get(k) not in (None, "")} for t in gate.tests]
+    return {"tests": rows, "test_link_state": state}
 
 
 def _apply_enrichment(units: list[Any], enrichment: dict[str, Any]) -> None:
@@ -922,7 +953,7 @@ async def handle_code_symbol(
         # the neighbours block on the definitions themselves
         block, block_tokens = await legs.block
         uses_leg = legs.uses
-        uses_pair = await uses_leg if uses_leg is not None else ([], False)
+        uses_read = await uses_leg if uses_leg is not None else (None, False, "")
     except BaseException:
         legs.cancel()
         raise
@@ -953,13 +984,16 @@ async def handle_code_symbol(
     )
     if read_sources:
         tokens += estimate_json_tokens([source.model_dump() for source in read_sources])
-    uses: list[dict[str, Any]] | dict[str, Any]
-    uses, uses_truncated = uses_pair
+    # `uses` stays off the wire unless a read answered: an empty list says it found none
+    uses: list[dict[str, Any]] | dict[str, Any] | None
+    uses, uses_truncated, uses_skipped = uses_read
     uses_truncated |= brief_omitted
-    if uses_leg is not None:
+    if uses is not None:
         tokens += estimate_json_tokens(uses)
     elif brief:
         uses = brief
+    elif legs.brief_declined:
+        uses_skipped = "several_definitions"
     route = (
         "symbol_exact+uses"
         if input.uses
@@ -1019,6 +1053,7 @@ async def handle_code_symbol(
         trace_run_id=trace_run_id,
         uses=uses,
         uses_truncated=uses_truncated,
+        uses_skipped=uses_skipped,
         uses_tokens=uses_tokens,
         picked_by=picked_by,
         resolved_by=resolved_by_of(rows),
