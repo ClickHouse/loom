@@ -1,20 +1,23 @@
 # Lower model cost for coding agents
 
-With the Loom plugin and code index, Claude Code answered questions about the ClickHouse
-codebase at 6% to 21% lower model cost than without it on all three measured question
-sets. The savings were 20% on 24 answer-graded questions (answer quality 0.84 against
-0.78), 21% on 36 conceptual questions and 6% on 24 multi-hop questions, where tracing a bug
-to its fix on a release branch cost the same both ways.
+With the Loom plugin and code index, Claude Code answered three sets of ClickHouse code
+questions at 6% to 21% lower model cost and no lower answer quality. The cost is the
+Claude Code session's whole model bill. It excludes Loom's server-side model calls, hosting
+and indexing, so the result does not establish lower total cost.
 
 ## What was measured
 
+The savings were 20% on 24 answer-graded questions (judged score 0.84 with Loom against
+0.78 without), 21% on 36 conceptual questions (right file 96.4% against 91.4%) and 6% on 24
+multi-hop questions (judged score 0.76 against 0.72), where tracing a bug to its fix on a
+release branch cost the same both ways.
+
 Both arms ran Claude Code (`claude-sonnet-5`) on the same checkout: one plain session, one
-with the Loom plugin and the `coding` toolset. Cost is the whole session's model bill and
-excludes Loom's own server-side model calls, hosting and indexing. The comparison measures
-the plugin as a whole; it does not separate the code index from memory. Results are
-specific to the tested workloads. With Loom a question takes longer on the clock: the
-plugin's per-prompt search and the MCP round trips add latency. How per-question cost is
-compared against run-to-run noise is on the results page.
+with the Loom plugin and the `coding` toolset. The comparison measures the plugin as a
+whole; it does not separate the code index from memory. Results are specific to the tested
+workloads. With Loom a question takes longer on the clock: the plugin's per-prompt search
+and the MCP round trips add latency. How per-question cost is compared against run-to-run
+noise is on the results page.
 [With and without Loom](../benchmarks/results.md#with-and-without-loom) has every set, the
 protocol and the artifacts, and [evaluate Loom](../getting-started/evaluate.md) shows how
 to measure it on your own repository.
