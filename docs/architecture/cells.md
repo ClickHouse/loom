@@ -524,8 +524,8 @@ again, `loom cell prepare`.
 
 The replica that answers a registration drops its cached credentials and routes: its next
 request starts a fresh read, and requests are answered from the previous table until that
-read finishes; other replicas read them within `LOOM_ROUTER_DIRECTORY_CACHE_S`. An unknown commit or
-reply stops prepare before it writes locally; a rerun reads and verifies the row.
+read finishes; other replicas read them within `LOOM_ROUTER_DIRECTORY_CACHE_S`. An unknown
+commit or reply stops prepare before it writes locally; a rerun reads and verifies the row.
 
 Attach accepts the first cell only, so a prepared later cell is not attached: its host
 forwards to it from registration on, but it holds and places no org.
@@ -640,8 +640,9 @@ value must be readable, name the registered stores and public host, fit the plac
 envelope, and avoid every other cell's current and next issuer, OIDC, pattern and
 configured-org reservations, and the cell's `keys_fp` must differ from every other
 cell's non-empty one. The bounded read admits at most 4096 registered cells including the
-new cell, 4 MiB of selected reservation JSON and `keys_fp` values, and 64 KiB per value. A
-bound or unreadable stored reservation refuses registration rather than omitting a cell.
+new cell, 4 MiB of selected reservation JSON and `keys_fp` values, and 64 KiB per value.
+An exceeded bound or an unreadable stored reservation refuses registration rather than
+omitting a cell.
 
 Later prepare requires the exact stored pair in the registration response, and the full
 row its fresh control claim returns, before it writes the cell's own row. It still
