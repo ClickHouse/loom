@@ -46,7 +46,7 @@ query FeedComments($team: ID!, $since: DateTimeOrDuration!, $until: DateTimeOrDu
                      updatedAt: { gte: $since, lte: $until } },
            orderBy: updatedAt, first: $first, after: $after, includeArchived: true) {
     nodes {
-      id body createdAt updatedAt
+      id body createdAt updatedAt archivedAt
       user { displayName }
       issue { number trashed team { id } }
     }

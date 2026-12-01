@@ -152,7 +152,7 @@ async def test_writer_refuses_record_engines_without_acknowledged_read_consisten
                     "grant": "GRANT SELECT, INSERT, CREATE TABLE, CREATE VIEW ON team_record.* TO writer"
                 }
             ]
-        assert params == {"tables": list(store.TABLES)}
+        assert params == {"tables": list(store.TABLES), "limit": len(store.TABLES)}
         assert "database = currentDatabase()" in sql
         return [{"name": "feed_repositories", "engine": engine}] if engine else []
 

@@ -596,12 +596,11 @@ def _row_view(r: dict[str, Any], wall: datetime | None) -> dict[str, Any]:
     is_closed = isinstance(closed, datetime) and (
         wall is None or closed.replace(tzinfo=None) < wall.replace(tzinfo=None)
     )
-    sid = str(r.get("source_id") or "")
-    repo, _, num = sid.rpartition("#")
+    # The record's own link: a feed's rows need not live on GitHub.
     return {
         "title": r.get("title") or "",
         "state": "closed" if is_closed else "open",
-        "url": f"https://github.com/{repo}/issues/{num}" if repo and num else "",
+        "url": str(r.get("url") or ""),
     }
 
 

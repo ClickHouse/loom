@@ -147,9 +147,9 @@ separate prefixes. They are compared only for equality; two ids collide with odd
 2^-64 per pair. Every Linear row is private, so the public-reset path never runs, and
 configuration refuses a team listed in a standard namespace. The visibility check reads
 the workspace URL key and the teams with the configured key in one request and passes
-only for exactly one unarchived team whose names match. It sends the team key as the
-allowlist spells it, which `configure` stored, whatever `--repo` spelling a turn is
-given.
+only for exactly one unarchived team whose workspace URL key matches ignoring case and
+whose team key matches exactly. It sends the team key as the allowlist spells it, which
+`configure` stored, whatever `--repo` spelling a turn is given.
 
 Linear scans filter by team id and an inclusive `updatedAt` window and list newest
 first; a scan whose stamps increase is refused rather than skipping rows. Each stream's

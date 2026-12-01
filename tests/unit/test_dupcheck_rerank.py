@@ -85,7 +85,12 @@ class _Src:
     ) -> list[dict[str, Any]]:
         self.asked = list(numbers)
         return [
-            {"number": n, "source_id": f"ClickHouse/ClickHouse#{n}", **self.rows[n]}
+            {
+                "number": n,
+                "source_id": f"ClickHouse/ClickHouse#{n}",
+                "url": f"https://github.com/ClickHouse/ClickHouse/issues/{n}",
+                **self.rows[n],
+            }
             for n in numbers
             if n in self.rows
         ]
@@ -347,3 +352,13 @@ def test_two_sure_picks_are_left_to_the_reader() -> None:
     ]
     got = td._apply_picks(TrackerDuplicateCheckOutput(verdict="none"), picks, dr.Rerank(ran=True))
     assert got.verdict == "none" and [r["number"] for r in got.nearest[:2]] == [4825, 111438]
+
+
+def test_a_candidate_keeps_its_records_own_link() -> None:
+    # A Linear team's row names its workspace and team, not a GitHub repository.
+    row = {
+        "source_id": "acme/ENG#12",
+        "url": "https://linear.app/acme/issue/ENG-12",
+        "title": "Cache misses after restart",
+    }
+    assert td._row_view(row, None)["url"] == "https://linear.app/acme/issue/ENG-12"

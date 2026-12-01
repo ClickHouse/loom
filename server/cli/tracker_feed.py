@@ -191,11 +191,12 @@ def _command(args: argparse.Namespace) -> int:
     except Exception as exc:  # operator output must not quote provider or DB content
         if unfinished(exc):
             raise  # `_dispatch` prints it
+        from server.clients.github_feed import FeedProviderError
         from server.tracker.domain.github_feed import FeedCapacityError, FeedInputError
 
-        detail = (
-            str(exc) if isinstance(exc, (FeedInputError, FeedCapacityError)) else type(exc).__name__
-        )
+        # These errors carry fixed text only: a status or an error class, never a body.
+        fixed = (FeedInputError, FeedCapacityError, FeedProviderError)
+        detail = str(exc) if isinstance(exc, fixed) else type(exc).__name__
         print(f"tracker feed refused: {detail}", file=sys.stderr)
         return 1
     print(json.dumps(result, sort_keys=True))

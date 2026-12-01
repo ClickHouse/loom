@@ -26,13 +26,14 @@ async def fetch(
     cursor = domain.next_window(state, batch.items, complete=batch.complete)
     records: list[dict[str, Any]] = []
     for node in batch.items:
-        # Trashed issues are skipped; copies made earlier stay until the team erases them.
+        # Trashed issues, comments on them and archived comments (a deleted one may be kept
+        # archived) are skipped; copies made earlier stay until the team erases them.
         if stream == "items":
             if not node.get("trashed"):
                 records.append(domain.item_row(row["repository"], node))
         else:
             issue = node.get("issue")
-            if isinstance(issue, dict) and not issue.get("trashed"):
+            if isinstance(issue, dict) and not issue.get("trashed") and not node.get("archivedAt"):
                 records.append(domain.comment_row(node, team_id))
     table = "feed_issues" if stream == "items" else "feed_comments"
     return len(batch.items), {table: records} if records else {}, cursor

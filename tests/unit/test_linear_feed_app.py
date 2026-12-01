@@ -40,6 +40,7 @@ def env(monkeypatch):
         records=[],
         purposes=[],
         marks=[],
+        leases=[],
     )
 
     async def put(ch, row):
@@ -55,6 +56,7 @@ def env(monkeypatch):
 
     @asynccontextmanager
     async def fence(name, **kwargs):
+        state.leases.append(name)
         yield state.marks.append
 
     def seal(purpose, token):
@@ -285,3 +287,22 @@ async def test_sync_checks_the_team_with_the_configured_spelling(env):
     assert {call.args for call in linear_feed.client.team.await_args_list} == {
         ("lin_api_key", "ENG")
     }
+
+
+@pytest.mark.asyncio
+async def test_a_changed_team_id_hides_the_team_and_refuses(env):
+    await configure()
+    other = "7a2e4d2f-3c0b-4d58-8b3f-1e7a3a2c9b22"
+    moved = {**TEAM_DATA, "teams": {"nodes": [{"id": other, "key": "ENG", "archivedAt": None}]}}
+    linear_feed.client.team.return_value = moved
+    with pytest.raises(FeedInputError, match="identity changed"):
+        await sync()
+    assert env.row["available"] == 0
+    linear_feed.client.pages.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_linear_team_takes_the_records_one_writer_lease(env):
+    await configure()
+    await sync()
+    assert set(env.leases) == {app._key(TARGET)}

@@ -185,8 +185,9 @@ async def objects(ch: _CHClient) -> list[dict[str, Any]]:
 async def table_engines(ch: _CHClient) -> list[dict[str, Any]]:
     return await ch.query_all(
         "SELECT name, engine FROM system.tables WHERE database = currentDatabase() "
-        "AND name IN {tables:Array(String)} LIMIT 6 SETTINGS select_sequential_consistency = 1",
-        {"tables": list(TABLES)},
+        "AND name IN {tables:Array(String)} LIMIT {limit:UInt64} "
+        "SETTINGS select_sequential_consistency = 1",
+        {"tables": list(TABLES), "limit": len(TABLES)},
     )
 
 

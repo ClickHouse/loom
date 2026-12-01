@@ -92,7 +92,7 @@ class EmbedReads(SourceBase):
         refs = [f"{repo}#{n}" for repo in repos for n in nums]
         rows = await self._rows(
             "embed_items_by_number",
-            f"""SELECT source_id, title, substring(body, 1, {{chars:UInt32}}) AS body,
+            f"""SELECT source_id, url, title, substring(body, 1, {{chars:UInt32}}) AS body,
                        primary_component, created_at, updated_at, closed_at
                 FROM {self.db}.{table} FINAL
                 WHERE {priv}source_id IN {{refs:Array(String)}}
