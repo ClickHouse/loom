@@ -4956,11 +4956,18 @@ _FIX = (
 _TESTED = "pytest tests/test_parse.py -q"
 
 
-async def _coding_session(monkeypatch, session: str, record: str) -> str:
+async def _coding_session(
+    monkeypatch,
+    session: str,
+    record: str,
+    *,
+    edited: str = "/work/widgets/http/parse.py",
+    tags: tuple[str, ...] = (),
+) -> str:
     """A coding session as a plugin sends it under a token that names no user: an edit
-    and a passing test run through observe.record, then the capture of its turns, which
-    a scripted extractor answers with `record` as the fix record. The id of the row the
-    capture wrote."""
+    of `edited` and a passing test run through observe.record, then the capture of its
+    turns (with `tags` beside the plugin's own), which a scripted extractor answers
+    with `record` as the fix record. The id of the row the capture wrote."""
     from server.auth.context import set_current_auth
     from server.auth.jwt import AuthInfo
     from server.code.domain.index.remote import repo_tag
@@ -4972,7 +4979,6 @@ async def _coding_session(monkeypatch, session: str, record: str) -> str:
     from tests.unit.llm_fake import ScriptedLLM
 
     who = {"org": ORG, "namespace": MEM, "agent": "claude-code", "session_id": session}
-    edited = "/work/widgets/http/parse.py"
     calls: list[tuple[str, dict[str, str], dict[str, str]]] = [
         (
             "Edit",
@@ -5018,7 +5024,7 @@ async def _coding_session(monkeypatch, session: str, record: str) -> str:
                     {"role": "user", "content": "Why does the server fail on a blank Host line?"},
                     {"role": "assistant", "content": f"{record} All tests pass."},
                 ],
-                extra_tags=["source:claude-code", repo_tag(REMOTE)],
+                extra_tags=["source:claude-code", repo_tag(REMOTE), *tags],
             )
         )
     finally:
@@ -5026,6 +5032,162 @@ async def _coding_session(monkeypatch, session: str, record: str) -> str:
     assert "FIX RECORD" in llm.calls[0].system and len(llm.calls) == 1
     (written,) = out.written
     return str(written.memory_id)
+
+
+_SCHEMA = """def rename(table, old, new):
+    return f"ALTER TABLE {table} RENAME {old}"
+"""
+_FEATURES = """class Features:
+    supports_json = True
+"""
+_RENAMES = (
+    "`rename` in db/base/schema.py left the new name out of its statement, so no backend "
+    "renamed an index. Fixed in `rename` in db/base/schema.py, `Features` and `can_rename` "
+    "in db/local/features.py, `Features` in db/remote/features.py."
+)
+
+
+async def _fix_links(mid: str) -> list[tuple[str, str, str, str]]:
+    """(path, name, state, the commit it is anchored at) of each link of `mid`, the
+    names it still waits for among them."""
+    from server.memory.store import code_links as store
+
+    return sorted(
+        (a["path"], a["qualified_name"].rsplit("::", 1)[-1], a["state"], a["anchored_commit"])
+        for a in await store.for_memories(ORG, [mid])
+    )
+
+
+async def test_a_fix_record_reads_fresh_once_trunk_shows_its_change_in_every_file_it_names(
+    env, monkeypatch
+) -> None:
+    """The record's change is one event. A file the record names beside a class that
+    two files define, and beside an attribute that is no definition, is read at the head
+    that shows the change, not at the one before it; neither name waits on."""
+    repo = env
+    paths = ["db/base/schema.py", "db/local/features.py", "db/remote/features.py"]
+    c1 = repo.commit(dict(zip(paths, [_SCHEMA, _FEATURES, _FEATURES], strict=True)))
+    await _index(TRUNK, repo, c1, paths)
+    mid = await _coding_session(monkeypatch, "s-1", _RENAMES, edited="/work/widgets/" + paths[0])
+    await _pass()
+    # trunk has the code from before the change: every name of the clause waits
+    assert await _fix_links(mid) == [
+        ("", "Features", "pending", c1),
+        ("", "can_rename", "pending", c1),
+        ("", "rename", "pending", c1),
+        *[(path, "", "fresh", c1) for path in paths],
+    ]
+
+    # The change lands in the three files at once.
+    fixed = _SCHEMA.replace("RENAME {old}", "RENAME {old} TO {new}")
+    after = _FEATURES + "    can_rename = True\n"
+    c2 = repo.commit(dict(zip(paths, [fixed, after, after], strict=True)))
+    await _index(TRUNK, repo, c2, paths)
+    await _pass()
+    assert await _fix_links(mid) == [
+        ("db/base/schema.py", "rename", "fresh", c2),
+        ("db/local/features.py", "", "fresh", c2),
+        ("db/remote/features.py", "", "fresh", c2),
+    ]
+    row = await _row(mid)
+    assert (await _search(MEM, "no backend renamed an index")).get(row.memory_key) == "fresh"
+
+    # A later edit of a line the record cites is a change to the code it is about.
+    c3 = repo.commit({paths[1]: after.replace("can_rename = True", "can_rename = False")})
+    await _index(TRUNK, repo, c3, [paths[1]])
+    await _pass()
+    (changed,) = [link for link in await _links(mid) if link["state"] != "fresh"]
+    assert (changed["path"], changed["state"], changed["changed_since"]) == (
+        paths[1],
+        "changed",
+        c3,
+    )
+
+
+async def test_a_fix_record_whose_commit_the_index_holds_is_linked_as_current(
+    env, monkeypatch
+) -> None:
+    """A record written once trunk already has its session's change: no text of trunk
+    will differ from the one it is first read against, and the commit it names says the
+    head holds the change."""
+    repo = env
+    c1 = repo.commit({"http/parse.py": _HEADER, "http/request.py": _REQUEST})
+    fixed = _HEADER.replace("return None", "return ()")
+    c2 = repo.commit({"http/parse.py": fixed, "tests/test_parse.py": _HEADER_TEST})
+    c3 = repo.commit({"http/request.py": _REQUEST + "\n\nMAX_HEADERS = 64\n"})
+    paths = ["http/parse.py", "http/request.py", "tests/test_parse.py"]
+    await _index(TRUNK, repo, c3, paths)
+
+    # no commit named: the names wait for a text that differs, as before
+    unnamed = await _coding_session(monkeypatch, "s-1", _FIX)
+    # a commit the repository does not have: the change reached trunk as another one
+    colon = (
+        "`parse_header` in http/parse.py split a header value at every colon, so the "
+        f"port of a Host header was read as a second field. {_FIXED_IN}"
+    )
+    elsewhere = await _coding_session(monkeypatch, "s-2", colon, tags=(f"change:{'e' * 40}",))
+    # the commit that holds the change, in the head's history
+    blank = (
+        "`parse_header` in http/parse.py answered None for a blank line, so each caller "
+        f"had to check what it got. {_FIXED_IN}"
+    )
+    held = await _coding_session(monkeypatch, "s-3", blank, tags=(f"change:{c2}",))
+    assert f"change:{c2}" in (await _row(held)).tags
+    await _pass()
+    waiting = [("", "parse_header", "pending", c3), ("", "test_empty_header", "pending", c3)]
+    file = ("http/parse.py", "", "fresh", c3)
+    assert await _fix_links(unnamed) == [
+        *waiting,
+        file,
+        ("http/request.py", "__init__", "fresh", c3),
+    ]
+    assert await _fix_links(elsewhere) == [*waiting, file]
+    assert await _fix_links(held) == [
+        ("http/parse.py", "parse_header", "fresh", c3),
+        ("tests/test_parse.py", "test_empty_header", "fresh", c3),
+    ]
+    assert c1 != c2
+
+
+async def test_a_fix_record_shown_by_its_commit_alone_has_its_file_read_once(
+    env, monkeypatch
+) -> None:
+    """A record whose one name trunk never defines is shown by the commit it names, at
+    every head that has it. Its file is read again at the first of them only: a later
+    edit of a line it cites is a change to the code it is about."""
+    repo = env
+    extra = "from http.parse import parse_header\n\nLIMIT = 8\n"
+    paths = ["http/parse.py", "http/extra.py"]
+    c1 = repo.commit({"http/parse.py": _HEADER, "http/extra.py": extra})
+    c2 = repo.commit({"http/extra.py": extra.replace("parse_header", "parse_header, parse")})
+    await _index(TRUNK, repo, c1, paths)
+    record = (
+        "`parse_header` in http/parse.py answered None for a blank line, so the limit was "
+        "never applied. Fixed in `http.extra.Limiter.parse` in http/extra.py."
+    )
+    mid = await _coding_session(
+        monkeypatch, "s-1", record, edited="/work/widgets/http/extra.py", tags=(f"change:{c2}",)
+    )
+    await _pass()
+    name = ("", "http.extra.Limiter.parse", "pending")
+    cause = ("http/parse.py", "parse_header", "fresh", c1)
+    assert await _fix_links(mid) == [(*name, c1), ("http/extra.py", "", "fresh", c1), cause]
+
+    # The head holds the commit the record names: its file is read there.
+    await _index(TRUNK, repo, c2, ["http/extra.py"])
+    await _pass()
+    assert await _fix_links(mid) == [(*name, c1), ("http/extra.py", "", "fresh", c2), cause]
+
+    # A later head holds it too, and the file is not read again.
+    c3 = repo.commit({"http/extra.py": extra.replace("parse_header", "parse_header as parse")})
+    await _index(TRUNK, repo, c3, ["http/extra.py"])
+    await _pass()
+    (changed,) = [link for link in await _links(mid) if link["state"] != "fresh"]
+    assert (changed["path"], changed["state"], changed["changed_since"]) == (
+        "http/extra.py",
+        "changed",
+        c3,
+    )
 
 
 async def test_a_sessions_fix_record_is_written_whole_and_linked_once_trunk_has_its_change(

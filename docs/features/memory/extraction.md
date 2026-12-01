@@ -365,23 +365,29 @@ The code link pass links a memory against the repository's trunk, and a record i
 written when its session ends, which is usually before its change is merged. Trunk then
 has the definitions after "Fixed in" as they were before the change, or does not define
 them yet. Those names wait, as
-[pending names](../../concepts/memory.md#memories-linked-to-code) do, and each is linked
-at the first indexed commit whose text of the definition is not the one trunk had when
-the record was first read, or that defines it at all:
+[pending names](../../concepts/memory.md#memories-linked-to-code) do. The change is one
+event for the record: its names are linked together at the first indexed commit that
+shows it, which is the first whose text of one of those definitions is not the one trunk
+had when the record was first read (or that defines one at all), or the first that has
+in its history the commit the record names (`change:<commit>`):
 
-| When                                                                               | What the record reads                                                                                                                                                       |
-| ---------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Before the change is merged                                                        | The definitions that only its cause names are linked as trunk has them, and each file whose only named definitions wait gets a file link. The waiting names are not served. |
-| Once the change is on trunk                                                        | Each changed or added definition is linked `fresh` at that commit, and the file link beside it is dropped.                                                                  |
-| After a later edit                                                                 | `changed`, as for any memory.                                                                                                                                               |
-| The change is not on trunk within `memory_code_links_pending_days` (14 by default) | The names are dropped, and the record keeps its other links.                                                                                                                |
+| When                                                                               | What the record reads                                                                                                                                                                                                                                                                                |
+| ---------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Before the change is merged                                                        | The definitions that only its cause names are linked as trunk has them, and each file whose only named definitions wait gets a file link. The waiting names are not served.                                                                                                                          |
+| Once the change is on trunk                                                        | Each definition after "Fixed in" is linked `fresh` at that commit, also one whose own text the commit left as it was. A file after "Fixed in" with no such link is read again at that commit, and a name there that is no one definition (a class two of the files define, an attribute) is dropped. |
+| After a later edit                                                                 | `changed`, as for any memory.                                                                                                                                                                                                                                                                        |
+| The change is not on trunk within `memory_code_links_pending_days` (14 by default) | The names are dropped, and the record keeps its other links.                                                                                                                                                                                                                                         |
 
-A commit that changes the file and leaves the definition's text as it was is not the
-change. Trunk's text is the only evidence read: an edit of the definition by someone
-else that lands first is taken for the change, and the record's own change then reads
-`changed`. A record whose change was already on trunk when the pass first read it (the
-session merged it before it ended) waits for the next edit of those definitions, and is
-linked to its files until then. A record rewritten after its names were linked is
+A commit that changes the file and leaves the definitions' text as it was is not the
+change. Without a commit the record names, trunk's text is the only evidence read: an
+edit of one of the definitions by someone else that lands first is taken for the change,
+and the record's own change then reads `changed`. A record whose change was already on
+trunk when the pass first read it (the session merged it before it ended) is linked at
+once when it names the commit and trunk has that commit; one that names none, or whose
+change reached trunk as another commit (a squash merge), waits for the next edit of
+those definitions, and is linked to its files until then. A record none of whose names
+is a definition on trunk is never seen to land without a commit: its files read
+`changed` once its change is there. A record rewritten after its names were linked is
 linked like any rewritten memory, at the head of that time.
 
 #### Facts the session's change ended
