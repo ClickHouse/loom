@@ -806,7 +806,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "the prior graph and opens a new revision; runs you record from now "
         "on count against it. The next procedure.evolve with enough runs on "
         "both sides ACCEPTS it or REVERTS to the prior graph and remembers "
-        "the rejection. One pending revision at a time."
+        "the rejection. A revision proposed while another is still under test "
+        "replaces it and is judged against the last accepted graph."
     ),
     "procedure.fork": (
         "Adopt a procedure from another namespace you can read into this "

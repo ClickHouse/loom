@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from server.core.errors import NotFoundError
+from server.core.errors import NotFoundError, ValidationError
 
 
 def _value(
@@ -347,8 +347,37 @@ def test_revise_opens_a_gated_revision_and_carries_stats(monkeypatch: pytest.Mon
     assert row["graph"]["edges"][0]["ok_weight"] == 2.0  # carried onto the unchanged edge
     assert row["revisions"][-1]["outcome"] == "pending"
 
-    # A second proposal while one is pending is refused.
-    with pytest.raises(ValueError, match="already pending"):
+    # A second proposal while one is under test supersedes it: it serves at once and is
+    # judged against the accepted revision 1, not the superseded revision 2.
+    other = _graph_ab()
+    other["nodes"].append({"id": "n4", "text": "check"})
+    other["edges"].append({"src": "n2", "dst": "n4"})
+    out2 = asyncio.run(
+        handle_procedure_revise(
+            ProcedureReviseInput(
+                org="o", namespace="ns", memory_key="p:ship", graph=other, reason="typo"
+            )
+        )
+    )
+    assert (out2.prior_revision, out2.revision) == (1, 3)
+    assert out2.steps == ["a", "b", "check"]
+    assert row["revision"] == 3
+    assert row["pending_revision"]["prior_revision"] == 1
+    assert [n["id"] for n in row["pending_revision"]["graph"]["nodes"]] == ["n1", "n2"]
+    assert [(r["revision"], r["outcome"]) for r in row["revisions"][-2:]] == [
+        (2, "superseded"),
+        (3, "pending"),
+    ]
+
+
+def test_revise_refusal_reaches_mcp_as_a_refusal(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A refused revision is a 4xx MCP returns with its message, not an internal error."""
+    from server.memory.api.models_procedure import ProcedureReviseInput
+    from server.memory.app.procedure_evolve import handle_procedure_revise
+    from server.transport.mcp_refusals import refusal_body
+
+    _ledger_fixture(monkeypatch, _value("ship", graph=_graph_ab()))
+    with pytest.raises(ValidationError) as refused:
         asyncio.run(
             handle_procedure_revise(
                 ProcedureReviseInput(
@@ -356,6 +385,10 @@ def test_revise_opens_a_gated_revision_and_carries_stats(monkeypatch: pytest.Mon
                 )
             )
         )
+    body = refusal_body(refused.value)
+    assert body is not None
+    assert (body["code"], body["status"]) == ("VALIDATION_FAILED", 422)
+    assert "identical" in body["message"]
 
 
 def test_revise_refuses_identical_and_rejected_topologies(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -365,7 +398,7 @@ def test_revise_refuses_identical_and_rejected_topologies(monkeypatch: pytest.Mo
 
     row = _value("ship", graph=_graph_ab())
     _ledger_fixture(monkeypatch, row)
-    with pytest.raises(ValueError, match="identical"):
+    with pytest.raises(ValidationError, match="identical"):
         asyncio.run(
             handle_procedure_revise(
                 ProcedureReviseInput(
@@ -383,7 +416,7 @@ def test_revise_refuses_identical_and_rejected_topologies(monkeypatch: pytest.Mo
             "after": {"total": 10, "ok": 4},
         }
     ]
-    with pytest.raises(ValueError, match="rejected at revision 2"):
+    with pytest.raises(ValidationError, match="rejected at revision 2"):
         asyncio.run(
             handle_procedure_revise(
                 ProcedureReviseInput(org="o", namespace="ns", memory_key="p:ship", graph=bad)

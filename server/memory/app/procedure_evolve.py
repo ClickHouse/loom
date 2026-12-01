@@ -8,7 +8,7 @@ from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
-from server.core.errors import NotFoundError
+from server.core.errors import NotFoundError, ValidationError
 from server.memory.api.models_crud import MemorySetInput
 from server.memory.api.models_procedure import (
     ProcedureEvolveInput,
@@ -517,7 +517,10 @@ async def handle_procedure_revise(input: ProcedureReviseInput) -> ProcedureRevis
     already reverted (unless `force`), carries over statistics for unchanged
     nodes and edges, snapshots the prior graph, and opens a new revision.
     Runs recorded from now on are attributed to it; the next procedure.evolve
-    with enough runs on both sides accepts or reverts it."""
+    with enough runs on both sides accepts or reverts it. A revision still
+    under test is superseded: the new one serves at once and is judged against
+    the last accepted revision, since a procedure nobody records runs for would
+    otherwise refuse every edit."""
     from server.memory.domain.procedure_graph import (
         GraphValidationError,
         ProcedureGraph,
@@ -530,36 +533,44 @@ async def handle_procedure_revise(input: ProcedureReviseInput) -> ProcedureRevis
     try:
         proposed = normalize_graph(input.graph)
     except GraphValidationError as e:
-        raise ValueError(f"invalid procedure graph: {e}") from e
+        raise ValidationError(f"invalid procedure graph: {e}") from e
     digest = graph_digest(proposed)
     out: dict[str, Any] = {}
 
     def mutate(value: dict[str, Any]) -> dict[str, Any]:
-        if value.get("pending_revision"):
-            raise ValueError(
-                "a revision is already pending the gate; record runs and call "
-                "procedure.evolve before proposing another"
-            )
         for r in value.get("rejected") or []:
             if isinstance(r, dict) and r.get("digest") == digest and not input.force:
-                raise ValueError(
+                raise ValidationError(
                     f"this topology was rejected at revision {r.get('revision')} "
                     f"(success {r.get('before')} -> {r.get('after')}); pass force=true to retry"
                 )
         current = ProcedureGraph.model_validate(value.get("graph") or {})
         if graph_digest(current) == digest:
-            raise ValueError("proposed graph is identical to the current topology")
+            raise ValidationError("proposed graph is identical to the current topology")
         cur_rev = int(value.get("revision", 1) or 1)
         new_graph = carry_stats(current, proposed)
+        revisions = [r for r in (value.get("revisions") or []) if isinstance(r, dict)]
+        # A revision still under test is superseded, not a blocker: the new one is
+        # judged against the same accepted baseline, and runs of the superseded one
+        # count for neither side.
+        pend = value.get("pending_revision")
+        if isinstance(pend, dict):
+            baseline = {k: pend.get(k) for k in ("prior_revision", "graph", "steps")}
+            for r in revisions:
+                if int(r.get("revision", -1)) == cur_rev and r.get("outcome") == "pending":
+                    r["outcome"] = "superseded"
+        else:
+            baseline = {
+                "prior_revision": cur_rev,
+                "graph": current.model_dump(),
+                "steps": list(value.get("steps", [])),
+            }
         value["pending_revision"] = {
-            "prior_revision": cur_rev,
-            "graph": current.model_dump(),
-            "steps": list(value.get("steps", [])),
+            **baseline,
             "reason": input.reason,
             "by": input.agent,
             "ts": _now_iso(),
         }
-        revisions = [r for r in (value.get("revisions") or []) if isinstance(r, dict)]
         revisions.append(
             {
                 "revision": cur_rev + 1,
@@ -576,7 +587,7 @@ async def handle_procedure_revise(input: ProcedureReviseInput) -> ProcedureRevis
         value["template"] = False  # must re-prove itself
         value["revision"] = cur_rev + 1
         out["revision"] = cur_rev + 1
-        out["prior_revision"] = cur_rev
+        out["prior_revision"] = int(baseline["prior_revision"] or cur_rev)
         out["steps"] = list(value["steps"])
         return value
 
@@ -655,7 +666,7 @@ async def handle_procedure_fork(input: ProcedureForkInput) -> ProcedureForkOutpu
     )
     name = (input.new_name or str(source.get("name") or "")).strip()
     if not name:
-        raise ValueError("source procedure has no name; pass new_name")
+        raise ValidationError("source procedure has no name; pass new_name")
     target_key = _procedure_memory_key(name)
 
     # Refuse to overwrite a procedure the target already has under that key.
@@ -671,7 +682,7 @@ async def handle_procedure_fork(input: ProcedureForkInput) -> ProcedureForkOutpu
     except NotFoundError:
         pass
     else:
-        raise ValueError(
+        raise ValidationError(
             f"procedure {target_key!r} already exists in {input.namespace}; pass new_name"
         )
 

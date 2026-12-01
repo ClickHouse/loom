@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from server.auth.jwt import AuthInfo
+from server.core.errors import ValidationError
 from server.operations.base import Role
 
 
@@ -174,7 +175,7 @@ def test_fork_refuses_to_overwrite_an_existing_target(monkeypatch: pytest.Monkey
         auth=_auth(namespaces=("team", "library")),
         target_has={"procedure_ship_it": {"situation": "s", "name": "ship_it", "steps": ["x"]}},
     )
-    with pytest.raises(ValueError, match="already exists"):
+    with pytest.raises(ValidationError, match="already exists"):
         asyncio.run(
             handle_procedure_fork(
                 ProcedureForkInput(
