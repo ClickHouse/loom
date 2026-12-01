@@ -26,9 +26,14 @@ async def exclusive(org: str, namespace: str, *, wait_s: float) -> AsyncIterator
     wait_ms = max(1, int(wait_s * 1000))
     async with pg.connection() as conn:
         # The pool's statement timeout must not end the wait before lock_timeout does.
+        # The session holds the lock while it idles, so keepalives let Postgres drop it
+        # within about a minute if this replica's host disappears.
         await conn.execute(
             "SELECT set_config('lock_timeout', $1, false), "
-            "set_config('statement_timeout', $2, false)",
+            "set_config('statement_timeout', $2, false), "
+            "set_config('tcp_keepalives_idle', '30', false), "
+            "set_config('tcp_keepalives_interval', '10', false), "
+            "set_config('tcp_keepalives_count', '3', false)",
             f"{wait_ms}ms",
             f"{wait_ms + 1000}ms",
         )
@@ -44,4 +49,9 @@ async def exclusive(org: str, namespace: str, *, wait_s: float) -> AsyncIterator
             raise OverloadedError(
                 f"another change to the document sources of {namespace!r} is running; retry"
             ) from None
+        except Exception as e:
+            # An outage answers 503, as pg.transaction does; anything else as it is.
+            if pg.is_outage(e):
+                raise pg.PostgresUnavailableError("Postgres did not answer") from e
+            raise
         yield

@@ -67,7 +67,8 @@ RETURNING link_generation
 async def current(key: LinkKey) -> Link | None:
     if not pg.enabled():
         return None
-    async with pg.connection() as conn:
+    # A transaction maps an outage to 503, which a bare pooled connection does not.
+    async with pg.transaction() as conn:
         return await current_on(conn, key)
 
 

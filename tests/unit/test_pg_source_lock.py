@@ -1,18 +1,21 @@
-"""The Postgres source lock refuses with OVERLOADED when a write holds it too long."""
+"""The Postgres source lock: how a source write takes it, waits and refuses."""
 
 from contextlib import asynccontextmanager
+from types import SimpleNamespace
 from typing import Any
 
 import asyncpg
 import pytest
 
+from server.core import pg
 from server.core.errors import OverloadedError
+from server.knowledge.app import sources
 from server.knowledge.store import pg_source_lock
 
 
 class _Conn:
-    def __init__(self, busy: bool) -> None:
-        self.busy = busy
+    def __init__(self, busy: bool, lost: bool = False) -> None:
+        self.busy, self.lost = busy, lost
         self.statements: list[tuple[str, tuple[Any, ...]]] = []
 
     async def execute(self, sql: str, *args: Any, **options: Any) -> str:
@@ -20,6 +23,8 @@ class _Conn:
         self.timeout = options.get("timeout")
         if self.busy and "pg_advisory_lock(" in sql:
             raise asyncpg.LockNotAvailableError("lock timeout")
+        if self.lost and "pg_advisory_lock(" in sql:
+            raise asyncpg.ConnectionDoesNotExistError("connection lost")
         return "SELECT 1"
 
 
@@ -40,6 +45,8 @@ async def test_a_busy_source_lock_is_overloaded_not_a_statement_timeout(monkeypa
             pytest.fail("the lock was not held")
     (timeouts, timeout_args), (lock, lock_args) = conn.statements
     assert "lock_timeout" in timeouts and "statement_timeout" in timeouts
+    # Keepalives let Postgres drop the lock of a vanished host.
+    assert "tcp_keepalives_idle" in timeouts
     # The statement timeout outlasts the lock wait, so lock_timeout decides.
     assert timeout_args == ("2500ms", "3500ms")
     assert "pg_advisory_lock(" in lock and lock_args == ("org", "docs")
@@ -57,17 +64,22 @@ async def test_the_source_lock_is_held_for_the_block(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_a_lost_connection_while_locking_is_a_postgres_outage(monkeypatch):
+    _pool(monkeypatch, _Conn(busy=False, lost=True))
+    with pytest.raises(pg.PostgresUnavailableError):
+        async with pg_source_lock.exclusive("org", "docs", wait_s=1):
+            pytest.fail("the lock was not held")
+
+
+@pytest.mark.asyncio
 async def test_a_source_write_holds_the_lock_within_its_lease_wait(monkeypatch):
-    import asyncio
-
-    from server.knowledge.app import sources
-
+    now = [100.0]
     held: list[float] = []
     inside = False
 
     @asynccontextmanager
     async def lease(name, *, ttl_s, wait_s, ch):
-        await asyncio.sleep(0.2)  # the lease wait spends part of wait_s
+        now[0] += 0.2  # the lease wait spends part of wait_s
         yield True
 
     @asynccontextmanager
@@ -83,7 +95,9 @@ async def test_a_source_write_holds_the_lock_within_its_lease_wait(monkeypatch):
     monkeypatch.setattr(sources.pg, "enabled", lambda: True)
     monkeypatch.setattr(sources.leases, "holding", lease)
     monkeypatch.setattr(sources.pg_source_lock, "exclusive", exclusive)
+    # Only this module's clock: the event loop keeps the real one.
+    monkeypatch.setattr(sources, "time", SimpleNamespace(monotonic=lambda: now[0]))
     async with sources.sources_lease("org", "docs", wait_s=5.0):
         assert inside
     # The lock gets only what the lease wait left of the 5 s.
-    assert len(held) == 1 and 0 < held[0] <= 4.8 and not inside
+    assert held == [pytest.approx(4.8)] and not inside
