@@ -99,8 +99,8 @@ linked trackers, and any memory namespaces available to `code.ask` synthesis.
 File citations do not show which tracker facts or memories the synthesizer saw.
 If the host cannot verify the scope of all synthesis inputs, retrieve only from
 explicitly authorized sources and synthesize in the host using only that evidence.
-If the host cannot establish that scope either, reply privately with separate
-authorization or abstain. See
+If the host cannot confirm that every reader may see those authorized sources, reply
+privately with separate authorization or abstain. See
 [audience-scoped retrieval](audience-scoped-retrieval.md) for the host-side pattern.
 
 The answer concerns the indexed branch, not an uncommitted local checkout. Check

@@ -20,7 +20,7 @@ _GIT_PROXY_IDENTITY_OR_EMPTY = f"^(?:{GIT_PROXY_IDENTITY.pattern})?$"
 
 
 class CodeReposInput(_CodeIdentity):
-    """List readable repositories and permitted access-request or adoption metadata.
+    """List readable repositories and permitted request-only or adoption metadata.
 
     Each row names its organization. Rows with readable=False expose namespace
     metadata without populated index counts or watermarks; other inaccessible
@@ -78,8 +78,8 @@ class CodeRepoSummary(ProjectedRow):
     indexed_at: str = ""  # git_head watermark's updated_at
     last_refresh_at: str = ""
     counts: dict[str, int] = Field(default_factory=dict)
-    # Whether the caller may read code; False rows expose permitted join/adoption
-    # metadata without populated index counts or watermarks.
+    # Whether the caller may read code; False rows expose permitted request-only or
+    # adoption metadata without populated index counts or watermarks.
     readable: bool = True
     # How the namespace is joined and where the caller stands, so the Code view can
     # render Join / Request access / Cancel without a second call. `my_status` is

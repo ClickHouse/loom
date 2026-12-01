@@ -706,7 +706,7 @@ module ClickHouse
         end
 
         # `code.repos` (viewer, read-only).
-        # List readable repositories and permitted access-request or adoption metadata.
+        # List readable repositories and permitted request-only or adoption metadata.
         def repos(body = nil, request_options: nil, **fields)
           call_op("code.repos", body, fields, request_options)
         end
