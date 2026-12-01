@@ -13,9 +13,10 @@ from uuid import UUID
 import asyncpg
 import pytest
 
-from server.cli import cell_restore
+from server.cli import cell_control, cell_restore
 from server.core import cell, ch, pg, provider_process, retirement
 from server.settings import settings
+from tests.unit.clock_fake import ManualClock, idle_time
 
 
 class ClickHouse:
@@ -102,7 +103,23 @@ class Connection:
         return self.closed or bool(self.terminations)
 
 
+def simulated_run(monkeypatch):
+    """cmd_restore's asyncio.run on simulated time: --wait expires only while the restore
+    waits, never because a loaded host spent it on imports."""
+    clock = ManualClock(t=1000.0)
+    for module in (cell_restore, cell_control, pg):
+        monkeypatch.setattr(module, "time", clock)
+
+    def run(work):
+        with asyncio.Runner() as runner, idle_time(runner.get_loop(), clock):
+            return runner.run(work)
+
+    monkeypatch.setattr(cell_restore.asyncio, "run", run)
+    return clock
+
+
 def install_preflight(monkeypatch, *, failure=None):
+    simulated_run(monkeypatch)
     conn = Connection(failure)
     client = ClickHouse(conn.events)
     gate = retirement.RetirementGate()

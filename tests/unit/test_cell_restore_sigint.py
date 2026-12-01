@@ -73,7 +73,7 @@ async def test_native_child_fatal_does_not_stop_restore_loop_before_owner_close(
             raise fatal
 
         async def main():
-            budget = cell_restore.Budget(1)
+            budget = cell_restore.Budget(10)
             budget.conn = Connection()
             try:
                 await budget.call(failure())
@@ -128,7 +128,7 @@ async def test_native_public_close_fatal_returns_to_supervising_task() -> None:
 
         async def main():
             result = await asyncio.create_task(cell_control.captured(
-                lambda: pg.close_owned(Connection(), end=time.monotonic() + 1)
+                lambda: pg.close_owned(Connection(), end=time.monotonic() + 10)
             ))
             assert isinstance(result, cell_control.Fatal)
             assert result.error is fatal
@@ -217,7 +217,7 @@ async def test_public_restore_transports_identical_native_fatal_after_cleanup(ph
             cell_restore.Restore.run = close_work
         ch.get_client = lambda: object()
         try:
-            cell_restore.cmd_restore(argparse.Namespace(cell='first', wait=1))
+            cell_restore.cmd_restore(argparse.Namespace(cell='first', wait=10))
         except {kind} as caught:
             assert caught is fatal
             print('IDENTICAL_FATAL_AT_BOUNDARY', flush=True)

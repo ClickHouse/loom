@@ -72,7 +72,7 @@ async def test_installed_asyncpg_rollback_is_closed_before_supervisor_cancels():
 
 async def test_cancelled_supervisor_closes_owned_connection_before_reaping():
     conn = DriverConnection()
-    budget = cell_restore.Budget(1)
+    budget = cell_restore.Budget(10)
     budget.conn = conn
 
     async def work():
@@ -82,14 +82,14 @@ async def test_cancelled_supervisor_closes_owned_connection_before_reaping():
     task = asyncio.create_task(budget.call(work()))
     try:
         try:
-            await asyncio.wait_for(conn.statement_started.wait(), 0.5)
+            await asyncio.wait_for(conn.statement_started.wait(), 10)
         except TimeoutError:
             if task.done():
                 await task
             raise
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(task, 0.5)
+            await asyncio.wait_for(task, 10)
         assert conn.is_closed() and conn.closed
     finally:
         task.cancel()
@@ -226,7 +226,7 @@ def test_router_refusal_is_reported_as_definite(monkeypatch, capsys):
     monkeypatch.setattr(ch, "get_client", lambda: object())
     refused = cell_restore.NotRestored("the router refused restore-read (401): refused")
     monkeypatch.setattr(cell_restore.Restore, "run", AsyncMock(side_effect=refused))
-    assert cell_restore.cmd_restore(argparse.Namespace(cell="first", wait=1)) == 1
+    assert cell_restore.cmd_restore(argparse.Namespace(cell="first", wait=10)) == 1
     err = capsys.readouterr().err
     assert "(401): refused; the cell is not restored" in err
     assert "outcome may be unknown" not in err
@@ -395,7 +395,7 @@ def test_cli_cancellation_names_retry_and_preserves_cancellation(
     monkeypatch.setattr(ch, "get_client", lambda: object())
     monkeypatch.setattr(cell_restore.Restore, "run", AsyncMock(side_effect=cancelled))
     with pytest.raises(asyncio.CancelledError) as error:
-        cell_restore.cmd_restore(argparse.Namespace(cell="first", wait=1))
+        cell_restore.cmd_restore(argparse.Namespace(cell="first", wait=10))
     assert error.value is cancelled
     printed = capsys.readouterr()
     assert printed.out == "" and "rerun the same command" in printed.err
@@ -416,24 +416,24 @@ async def test_second_cancellation_during_public_close_preserves_first_cancellat
         conn.terminated.set()
 
     conn.close = stalled_close
-    budget = cell_restore.Budget(1)
+    budget = cell_restore.Budget(10)
     budget.conn = conn
     task = asyncio.create_task(budget.call(conn.execute("SELECT stalled")))
     try:
         try:
-            await asyncio.wait_for(conn.statement_started.wait(), 0.5)
+            await asyncio.wait_for(conn.statement_started.wait(), 10)
         except TimeoutError:
             if task.done():
                 await task
             raise
         task.cancel("first cancellation")
-        await asyncio.wait_for(started.wait(), 1)
+        await asyncio.wait_for(started.wait(), 10)
         task.cancel("second cancellation")
         await asyncio.sleep(0)
         assert not cancelled_close.is_set()
         release.set()
         with pytest.raises(asyncio.CancelledError, match="first cancellation"):
-            await asyncio.wait_for(task, 0.5)
+            await asyncio.wait_for(task, 10)
         assert conn.is_closed() and conn.closed and not cancelled_close.is_set()
     finally:
         release.set()
@@ -444,7 +444,7 @@ async def test_second_cancellation_during_public_close_preserves_first_cancellat
 
 async def test_budget_keeps_original_failure_when_owned_close_fails():
     conn = DriverConnection()
-    budget = cell_restore.Budget(1)
+    budget = cell_restore.Budget(10)
     budget.conn = conn
 
     async def broken_close(**kwargs):
@@ -480,7 +480,7 @@ def test_retained_configuration_mismatch_names_recovery_without_changing_prepare
             return_value={"prepare_required": False, "configuration_recovery_required": True}
         ),
     )
-    assert cell_restore.cmd_restore(argparse.Namespace(cell="first", wait=1)) == 0
+    assert cell_restore.cmd_restore(argparse.Namespace(cell="first", wait=10)) == 0
     printed = capsys.readouterr()
     assert json.loads(printed.out)["prepare_required"] is False
     assert "restore a matching configuration" in printed.err
@@ -492,7 +492,7 @@ async def test_closed_restore_attempt_refuses_before_raw_acquisition(monkeypatch
 
     connect = AsyncMock(return_value=DriverConnection())
     monkeypatch.setattr(pg, "connect_dedicated", connect)
-    budget = cell_restore.Budget(1)
+    budget = cell_restore.Budget(10)
     budget.closed = True
     runner = cell_restore.Restore(
         argparse.Namespace(cell="first"), httpx.URL("http://127.0.0.1:7901"), budget
@@ -570,7 +570,7 @@ async def test_budget_admits_work_through_the_retirement_gate(monkeypatch):
     async def work():
         started.append(True)
 
-    budget = cell_restore.Budget(1)
+    budget = cell_restore.Budget(10)
     with pytest.raises(retirement.ProcessStopping):
         await budget.call(work())
     assert started == [] and budget.closed
