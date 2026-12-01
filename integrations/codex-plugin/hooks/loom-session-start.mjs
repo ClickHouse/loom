@@ -60,6 +60,7 @@ import {
   ownsMcpEntry,
   staleMirrorLine,
   startPackBody,
+  unreadableLine,
 } from "../lib/session-start.mjs";
 import { awaitHeaderCarries, checkoutRemotes, lookupIndexedRepo, scopeKey, writeCache } from "../lib/repo-scope.mjs";
 import { setupNotice } from "../lib/agent-instructions.mjs";
@@ -304,7 +305,10 @@ async function buildCodeBlock(scope, token, cwd, may) {
       "loom_code_* tools still work — pass namespace explicitly.\n\n";
     return { text, indexed: false };
   }
-  if (!entry.indexed) return { text: notIndexedLine(remotes), indexed: false };
+  if (!entry.indexed) {
+    const text = entry.unreadable ? unreadableLine(entry.unreadable) : notIndexedLine(remotes);
+    return { text, indexed: false };
+  }
   return { text: await indexedBlock(scope, token, { entry, status, remotes, bound }), indexed: true, bound };
 }
 

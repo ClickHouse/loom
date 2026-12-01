@@ -238,6 +238,7 @@ and survives restarts. `code.refresh` (writer) and the admin ops always need a g
 
 ## Related
 
+- [Index repositories once for everyone in an org](../../guides/code-index-for-an-org.md)
 - [Overview](overview.md) and [operations by question](operations.md)
 - [Freshness](freshness.md) and [history and PRs](history-and-prs.md)
 - [Code index operations runbook](../../operations/code-index-operations.md)

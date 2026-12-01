@@ -168,6 +168,21 @@ export function notIndexedLine(remotes = []) {
   return `# Loom code index: ${first}${rest} is not an indexed repository.\n\n`;
 }
 
+/** The primer line when the checkout's repository is indexed on this server
+ *  and the caller does not read it (`unreadable` of the resolver's cache
+ *  entry): the index's name and the one step left, in the words of the
+ *  server's `join_policy`, `my_status` and `unreadable_reason`. */
+export function unreadableLine({ repo, namespace, joinPolicy, myStatus, reason }) {
+  const page = "on the dashboard's Repositories page";
+  let step = "ask its maintainer";
+  if (reason === "token_scope") step = "sign in again with a token that names the namespace";
+  else if (reason === "not_member" && myStatus === "pending")
+    step = "its maintainer has not answered the request to join yet";
+  else if (reason === "not_member" && joinPolicy === "open") step = `join it ${page}`;
+  else if (reason === "not_member" && joinPolicy === "approval") step = `request access ${page}`;
+  return `# Loom code index: ${repo} is indexed here as ${namespace}, but this account does not read it: ${step}.\n\n`;
+}
+
 /** Whether the session's MCP entry is the Claude Code plugin's own, which
  *  Claude Code marks by running the plugin's hooks with CLAUDE_PLUGIN_ROOT.
  *  That entry's helper binds loom_code_* calls to the checkout's repository

@@ -13,6 +13,8 @@ Choose a task to connect an agent, put shared context to work, or evaluate a wor
 
 - [Connect an agent](../getting-started/connect-a-coding-agent.md) through a plugin or MCP.
 - [Set up tokens and grants](tokens-and-grants.md) for the namespaces each client needs.
+- [Index repositories once for everyone in an org](code-index-for-an-org.md), so a
+  member's session in a checkout reads its code index with no step of the member's own.
 - [Choose retrieval scope from the audience](audience-scoped-retrieval.md), so a reply
   in a shared conversation draws only on what its readers may see.
 

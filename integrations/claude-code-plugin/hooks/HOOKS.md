@@ -337,7 +337,8 @@ word (`off`, `false`, `no`, `0`) turns the recall off, and the status check
   conversations switch; and a once-a-day notice when
   ~/.claude.json also mounts the same server. Outside an indexed checkout the
   code line says why no index was looked up (no checkout, no remote, not
-  indexed, no answer in time). The hook prints nothing with
+  indexed, no answer in time), or names an index the server lists that the
+  account does not read, with the step its join policy asks for. The hook prints nothing with
   `LOOM_CODE_MAP=false` or in memory mode and no other part to show, and in
   the plugin's own session in an indexed checkout whose connection carries
   the checkout (the next entry). The repository lookup is one `code.repos`

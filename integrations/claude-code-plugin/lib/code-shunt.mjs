@@ -69,13 +69,21 @@ const BINARY_EXT = new Set([
   ".ttf",
 ]);
 
-/** owner/name from any git remote URL shape, lower-cased; "" if unparseable. */
-export function repoSlug(remoteUrl) {
+/** owner/name as a git remote URL of any shape spells it, without a trailing
+ *  slash or `.git`; "" if unparseable. */
+export function remoteOwnerName(remoteUrl) {
   const u = String(remoteUrl || "")
     .trim()
+    .replace(/\/+$/, "")
     .replace(/\.git$/, "");
   const m = u.match(/[:/]([^/:]+)\/([^/]+)$/);
-  return m ? `${m[1]}/${m[2]}`.toLowerCase() : "";
+  return m ? `${m[1]}/${m[2]}` : "";
+}
+
+/** `remoteOwnerName`, lower-cased: the key the server's `repo_slug` reduces a
+ *  configured repository to. */
+export function repoSlug(remoteUrl) {
+  return remoteOwnerName(remoteUrl).toLowerCase();
 }
 
 /** Is `rel` inside (or an ancestor of) one of the indexed path prefixes? */

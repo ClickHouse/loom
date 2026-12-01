@@ -541,6 +541,25 @@ test("the plugin's session in a checkout no index holds is told to tag what it s
   assert.match(out, new RegExp(`^# Loom code index: z\\/w is not an indexed repository\\. ${TAG_OWN}\n$`));
 });
 
+test("a session in a repository indexed here that its account does not read is told how to read it", async (t) => {
+  const { home, dir } = checkout(t, "z/w");
+  const listed = {
+    org: "o",
+    namespace: "code-w",
+    repo: "z/w",
+    branch: "main",
+    readable: false,
+    join_policy: "open",
+    my_status: "none",
+    unreadable_reason: "not_member",
+  };
+  const loom = await fakeLoom({ repos: { repos: [listed] } });
+  t.after(loom.close);
+  const out = await startSession(loom.url, dir, home, { env: PLUGIN });
+  const line = String.raw`# Loom code index: z\/w is indexed here as code-w, but this account does not read it: join it on the dashboard's Repositories page\.`;
+  assert.match(out, new RegExp(`^${line} ${TAG_OWN}\n$`));
+});
+
 test("the plugin's session with the scope header switched off is told to tag what it saves", async (t) => {
   const { home, dir } = checkout(t);
   const loom = await fakeLoom();

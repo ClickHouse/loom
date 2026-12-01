@@ -47,6 +47,9 @@ test("repoSlug normalises remote shapes", () => {
   assert.equal(repoSlug("https://github.com/ClickHouse/ClickHouse.git"), "clickhouse/clickhouse");
   assert.equal(repoSlug("git@github.com:ClickHouse/ClickHouse.git"), "clickhouse/clickhouse");
   assert.equal(repoSlug("/srv/app/var/code_repos/clickhouse.git"), "code_repos/clickhouse");
+  // a trailing slash, as the server's `repo_slug` reads it
+  assert.equal(repoSlug("https://github.com/ClickHouse/ClickHouse/"), "clickhouse/clickhouse");
+  assert.equal(repoSlug("https://github.com/ClickHouse/ClickHouse.git/"), "clickhouse/clickhouse");
   assert.equal(repoSlug(""), "");
 });
 

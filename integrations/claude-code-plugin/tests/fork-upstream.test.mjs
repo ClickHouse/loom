@@ -16,10 +16,11 @@ import {
   checkoutRepoSlugs,
   lookupIndexedRepo,
   readCache,
+  repoLookupOutcome,
   resolveIndexedRepo,
   scopeKey,
 } from "../lib/repo-scope.mjs";
-import { matchNoteLine, notIndexedLine } from "../lib/session-start.mjs";
+import { matchNoteLine, notIndexedLine, unreadableLine } from "../lib/session-start.mjs";
 import { repoIdentity, resolveRemote, resolveScope } from "../lib/loom-client.mjs";
 
 /** A temp checkout with `remotes` ([name, url] in add order) on `branch`. */
@@ -60,6 +61,13 @@ test("candidates: de-duplicated across URL forms", () => {
     ["upstream", "https://github.com/ClickHouse/loom.git"],
   ]);
   assert.deepEqual(checkoutRepoSlugs(dir, NO_OVERRIDE), ["clickhouse/loom"]);
+});
+
+test("candidates: a remote that ends in a slash is the same repository", () => {
+  const dir = checkout([["origin", "https://github.com/ClickHouse/loom/"]]);
+  assert.deepEqual(checkoutRemotes(dir, NO_OVERRIDE), [
+    { slug: "clickhouse/loom", via: "origin", name: "ClickHouse/loom" },
+  ]);
 });
 
 test("candidates: the checkout's remotes first, LOOM_CODE_REPO after them; none outside a repository", () => {
@@ -176,6 +184,90 @@ test("primer lines: fork, upstream, origin, not indexed", () => {
     "# Loom code index: someone/ClickHouse (nor ClickHouse/ClickHouse) is not an indexed repository.\n\n",
   );
   assert.equal(notIndexedLine([remotes[0]]), "# Loom code index: someone/ClickHouse is not an indexed repository.\n\n");
+});
+
+// ---- a repository on a host whose index names the host ----
+
+test("a checkout of a repository the index names by host and path resolves to it", async () => {
+  // what `code.repo.add` names a repository outside GitHub: <host>/<path>
+  for (const [remote, repo, slug] of [
+    ["git@gitlab.com:group/sub/widgets.git", "gitlab.com/group/sub/widgets", "sub/widgets"],
+    ["https://bitbucket.org/acme/widgets.git", "bitbucket.org/acme/widgets", "acme/widgets"],
+    ["https://git.example.com/scm/acme/widgets/", "git.example.com/scm/acme/widgets", "acme/widgets"],
+  ]) {
+    const dir = checkout([["origin", remote]], "main");
+    const row = { repo, org: "o", namespace: "code-widgets", branch: "main", matched_via: "candidate" };
+    const { calls, post } = server([{ ...row, checkout_slug: slug }]);
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "loom-fork-cache-"));
+    const { entry } = await lookupIndexedRepo(dir, { env: NO_OVERRIDE, token: "t", post, tmp });
+    assert.deepEqual(calls[0][1].repos, [slug]);
+    assert.equal(entry.namespace, "code-widgets", remote);
+    assert.equal(entry.matchedVia, "origin");
+  }
+  // a bare configured name still needs one repository of that name
+  const listing = { repos: [{ repo: "gitlab.com/group/sub/widgets", namespace: "code-widgets" }] };
+  assert.equal(repoLookupOutcome(listing, "widgets").hit.namespace, "code-widgets");
+  listing.repos.push({ repo: "acme/widgets", namespace: "code-acme-widgets" });
+  assert.deepEqual(repoLookupOutcome(listing, "widgets"), { indexed: false });
+});
+
+// ---- an indexed repository the caller does not read yet ----
+
+const LISTED = { ...CH, readable: false, join_policy: "open", my_status: "none", unreadable_reason: "not_member" };
+
+test("a repository listed to the caller without read access is kept apart from one with no index", async () => {
+  const remotes = [{ slug: "clickhouse/clickhouse", via: "origin", name: "ClickHouse/ClickHouse" }];
+  const other = { ...LISTED, repo: "o/other", namespace: "code-other" };
+  const release = { ...LISTED, namespace: "code-clickhouse-26-8", branch: "26.8" };
+  // the checkout's branch, else the base branch, as a hit is picked
+  assert.equal(candidateLookupOutcome({ repos: [other, release, LISTED] }, remotes).unreadable, LISTED);
+  assert.equal(candidateLookupOutcome({ repos: [release, LISTED] }, remotes, "26.8").unreadable, release);
+  // a repository that is not the checkout's says nothing about it
+  assert.deepEqual(candidateLookupOutcome({ repos: [other] }, remotes), { indexed: false });
+  // the cache keeps what the primer says, and the hooks still read "not indexed"
+  const dir = checkout([["origin", "git@github.com:ClickHouse/ClickHouse.git"]]);
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "loom-fork-cache-"));
+  const { calls, post } = server([LISTED]);
+  const { entry } = await lookupIndexedRepo(dir, { env: NO_OVERRIDE, token: "t", post, tmp });
+  assert.equal(entry.indexed, false);
+  assert.deepEqual(entry.unreadable, {
+    repo: "ClickHouse/ClickHouse",
+    namespace: "code-clickhouse",
+    joinPolicy: "open",
+    myStatus: "none",
+    reason: "not_member",
+  });
+  assert.deepEqual(
+    calls.map(([op]) => op),
+    ["code.repos"],
+    "no second request",
+  );
+  assert.deepEqual(readCache(dir, Date.now(), tmp).unreadable, entry.unreadable);
+});
+
+test("the primer says what stands between the caller and an index it does not read", () => {
+  const row = { repo: "ClickHouse/ClickHouse", namespace: "code-clickhouse", reason: "not_member", myStatus: "none" };
+  const head =
+    "# Loom code index: ClickHouse/ClickHouse is indexed here as code-clickhouse, but this account does not read it: ";
+  assert.equal(
+    unreadableLine({ ...row, joinPolicy: "open" }),
+    `${head}join it on the dashboard's Repositories page.\n\n`,
+  );
+  assert.equal(
+    unreadableLine({ ...row, joinPolicy: "approval" }),
+    `${head}request access on the dashboard's Repositories page.\n\n`,
+  );
+  assert.equal(
+    unreadableLine({ ...row, joinPolicy: "approval", myStatus: "pending" }),
+    `${head}its maintainer has not answered the request to join yet.\n\n`,
+  );
+  assert.equal(
+    unreadableLine({ ...row, reason: "token_scope", myStatus: "member" }),
+    `${head}sign in again with a token that names the namespace.\n\n`,
+  );
+  // a grant the gate still refuses, and an index no request opens
+  assert.equal(unreadableLine({ ...row, reason: "closed", myStatus: "member" }), `${head}ask its maintainer.\n\n`);
+  assert.equal(unreadableLine({ ...row, joinPolicy: "closed" }), `${head}ask its maintainer.\n\n`);
 });
 
 // ---- the memory side: one repo:<id> tag for a fork and its upstream ----

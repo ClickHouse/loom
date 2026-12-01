@@ -752,8 +752,12 @@ sends:
   front. An entry in memory mode, which loads none up front, sends no such header.
 
 The checkout's repository is found from its remotes (`origin`, then `upstream`, then the
-rest) through `code.repos`. A GitHub fork with no index of its own resolves to its
-parent's index when you can read it. `LOOM_CODE_REPO=<owner>/<name>` or a bare name (or
+rest) through `code.repos`. Each remote is reduced to the last two segments of its path,
+so an SSH and an HTTPS remote, with or without `.git` or a trailing slash, name one
+repository on any host. A GitHub fork with no index of its own resolves to its
+parent's index when you can read it. An index the server lists and your account does
+not read is named in the session's first lines with the step that reads it
+([indexing for an org](../../guides/code-index-for-an-org.md#what-a-member-sees-when-a-step-is-missing)). `LOOM_CODE_REPO=<owner>/<name>` or a bare name (or
 the `code_repo` option, or `code_repo` in `~/.loom/config.json`) is the fallback candidate
 after the remotes: it serves a session outside any git checkout, or a checkout with no
 index, and gives it that repository's index and scope header. The helper's own lookup is bounded at 2.5 s; a miss costs only the header.
@@ -1151,8 +1155,8 @@ Start with `/loom:loom-status`; it names the cause in one line. It runs its chec
 `sh`: on Windows without Git Bash, run `node <plugin root>/bin/loom-client-status.mjs`
 instead. A session start that prints nothing is the working state where the session's
 MCP connection carries the indexed checkout and there is no memory to prime. A checkout
-no index holds, one with no git remote and a lookup the server did not answer each
-still print their line, unless `LOOM_INJECT_CONTEXT=false` or `LOOM_CODE_MAP=false` is
+no index holds, one whose index the account does not read, one with no git remote and a
+lookup the server did not answer each still print their line, unless `LOOM_INJECT_CONTEXT=false` or `LOOM_CODE_MAP=false` is
 set.
 
 | Symptom                                                      | Cause                                              | Fix                                                                                                                                                                                                                |

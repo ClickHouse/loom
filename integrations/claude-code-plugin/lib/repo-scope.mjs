@@ -4,8 +4,9 @@
 // cache file: $TMPDIR/loom-shunt-<sha1(root)[0:12]>.json.
 //
 // Entry shape: {ts, indexed:false} | {ts, indexed:false, unresolved:true} |
-// {ts, indexed:true, org, namespace, repo, branch, prefixes, asOf, fetchedAt,
-// status}.
+// {ts, indexed:false, unreadable} | {ts, indexed:true, org, namespace, repo,
+// branch, prefixes, asOf, fetchedAt, status}. `unreadable` is an index the
+// server lists to the caller without read access (`unreadableOf`).
 // A definite answer is trusted CACHE_TTL_MS; an unresolved one (the server
 // did not answer) UNRESOLVED_TTL_MS, then the next caller retries.
 //
@@ -16,7 +17,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { checkoutStatePath, git, postBounded, resolveCodeRepo, resolveToken, shuntCachePath } from "./loom-client.mjs";
-import { repoSlug } from "./code-shunt.mjs";
+import { remoteOwnerName, repoSlug } from "./code-shunt.mjs";
 import { readJsonFile, readPrivateFile, removeFile, writeJsonFile } from "./tmp-state.mjs";
 
 export const CACHE_TTL_MS = 10 * 60 * 1000;
@@ -38,6 +39,19 @@ export function cacheIsFresh(entry, now, ttlMs, unresolvedTtlMs = UNRESOLVED_TTL
   return now - entry.ts < (entry.unresolved ? unresolvedTtlMs : ttlMs);
 }
 
+/** A `code.repos` row's repository as a candidate's key: the last two
+ *  segments of its `repo`, lower-cased, as the server's `repo_slug` reduces
+ *  it. `repo` is owner/name on GitHub and <host>/<path> on any other host. */
+function rowSlug(row) {
+  const parts = String((row && row.repo) || "")
+    .trim()
+    .replace(/\/+$/, "")
+    .replace(/\.git$/, "")
+    .split(/[:/]/)
+    .filter(Boolean);
+  return parts.length >= 2 ? parts.slice(-2).join("/").toLowerCase() : "";
+}
+
 /** What a `code.repos` answer says about `slug` (lowercase owner/name):
  *  `{ unresolved: true }` when the call did not answer (null, no `repos`
  *  array) — the caller must not treat that as "not indexed";
@@ -46,7 +60,7 @@ export function cacheIsFresh(entry, now, ttlMs, unresolvedTtlMs = UNRESOLVED_TTL
 export function repoLookupOutcome(repos, slug, branch = "") {
   if (repos == null || !Array.isArray(repos.repos)) return { unresolved: true };
   const readable = repos.repos.filter((r) => r && r.readable !== false);
-  let mine = readable.filter((r) => String(r.repo || "").toLowerCase() === slug);
+  let mine = readable.filter((r) => rowSlug(r) === slug);
   if (!mine.length && !slug.includes("/")) {
     // A bare name (`loom`) matches the one readable repository of that name;
     // two owners with the name match neither — say owner/name then.
@@ -60,11 +74,15 @@ export function repoLookupOutcome(repos, slug, branch = "") {
     if (new Set(mine.map((r) => String(r.repo).toLowerCase())).size !== 1) mine = [];
   }
   if (mine.length === 0) return { indexed: false };
-  // The checkout's branch picks the branch's own index; else
-  // the base branch, else the first readable row.
+  return { hit: branchRow(mine, branch) };
+}
+
+/** Of one repository's rows, the checkout's branch's own index; else the
+ *  base branch's, else the first. */
+function branchRow(rows, branch) {
   const b = String(branch || "").toLowerCase();
-  const byBranch = (name) => mine.find((r) => String(r.branch || "").toLowerCase() === name);
-  return { hit: (b && byBranch(b)) || byBranch("master") || byBranch("main") || mine[0] };
+  const byBranch = (name) => rows.find((r) => String(r.branch || "").toLowerCase() === name);
+  return (b && byBranch(b)) || byBranch("master") || byBranch("main") || rows[0];
 }
 
 /** What a `code.repos` answer to the checkout's candidate
@@ -74,8 +92,10 @@ export function repoLookupOutcome(repos, slug, branch = "") {
  *  `fork_of` a candidate names the upstream (`via: "fork_of"`). The hit's
  *  branch is picked exactly as `repoLookupOutcome` does, so
  *  a fork's feature branch reads the upstream's default-branch index.
- *  Returns `{ unresolved }`, `{ indexed: false }`, or
- *  `{ hit, via, checkoutSlug, matchedSlug }`. */
+ *  With nothing readable, the first candidate the server lists to the caller
+ *  without read access is `unreadable`, its row picked by branch the same way.
+ *  Returns `{ unresolved }`, `{ indexed: false }`, `{ indexed: false, unreadable }`
+ *  or `{ hit, via, checkoutSlug, matchedSlug }`. */
 export function candidateLookupOutcome(repos, remotes, branch = "") {
   if (repos == null || !Array.isArray(repos.repos)) return { unresolved: true };
   for (const r of remotes || []) {
@@ -83,10 +103,26 @@ export function candidateLookupOutcome(repos, remotes, branch = "") {
     if (o.hit) return { hit: o.hit, via: r.via, checkoutSlug: r.slug, matchedSlug: r.slug };
   }
   const fork = repos.repos.find((r) => r && r.matched_via === "fork_of" && r.readable !== false);
-  const up = fork ? String(fork.repo || "").toLowerCase() : "";
+  const up = fork ? rowSlug(fork) : "";
   const o = up ? repoLookupOutcome(repos, up, branch) : { indexed: false };
-  if (!o.hit) return { indexed: false };
-  return { hit: o.hit, via: "fork_of", checkoutSlug: String(fork.checkout_slug || ""), matchedSlug: up };
+  if (o.hit) return { hit: o.hit, via: "fork_of", checkoutSlug: String(fork.checkout_slug || ""), matchedSlug: up };
+  for (const r of remotes || []) {
+    const listed = repos.repos.filter((x) => x && x.readable === false && rowSlug(x) === r.slug);
+    if (listed.length) return { indexed: false, unreadable: branchRow(listed, branch) };
+  }
+  return { indexed: false };
+}
+
+/** What the primer says of a `code.repos` row listed without read access:
+ *  the index's name and the server's own words for what the caller lacks. */
+function unreadableOf(row) {
+  return {
+    repo: String(row.repo || ""),
+    namespace: String(row.namespace || ""),
+    joinPolicy: String(row.join_policy || ""),
+    myStatus: String(row.my_status || ""),
+    reason: String(row.unreadable_reason || ""),
+  };
 }
 
 /** The least time `code.index_status` gets when `code.repos` used most of
@@ -211,15 +247,6 @@ function remoteLines(root) {
   return out;
 }
 
-/** owner/name as the remote spells it (the primer prints it); "" if none. */
-function displaySlug(remoteUrl) {
-  const m = String(remoteUrl || "")
-    .trim()
-    .replace(/\.git$/, "")
-    .match(/[:/]([^/:]+)\/([^/]+)$/);
-  return m ? `${m[1]}/${m[2]}` : "";
-}
-
 /**
  * The checkout's repository candidates, in match order, as
  * [{slug, via, name}]: `origin`, then `upstream`, then every other remote in
@@ -237,7 +264,7 @@ export function checkoutRemotes(root, env = process.env) {
   if (configured) {
     const slug = repoSlug(configured) || configured.toLowerCase().replace(/\.git$/, "");
     if (!out.some((c) => c.slug === slug)) {
-      out.push({ slug, via: "configured", name: displaySlug(configured) || configured });
+      out.push({ slug, via: "configured", name: remoteOwnerName(configured) || configured });
     }
   }
   return out;
@@ -253,7 +280,7 @@ function gitRemotes(root) {
     const slug = repoSlug(r.url);
     if (!slug || out.some((c) => c.slug === slug)) continue;
     const via = r.name === "origin" || r.name === "upstream" ? r.name : `remote:${r.name}`;
-    out.push({ slug, via, name: displaySlug(r.url) });
+    out.push({ slug, via, name: remoteOwnerName(r.url) });
   }
   return out;
 }
@@ -468,6 +495,7 @@ async function askIndexedRepo(
       // Stamped when it is answered, as a hit is: a process waiting for this
       // lookup takes an entry written since it began to wait.
       entry = { ts: now(), indexed: false };
+      if (match.unreadable) entry.unreadable = unreadableOf(match.unreadable);
     }
   }
   const key = scopeKey(root, env);
