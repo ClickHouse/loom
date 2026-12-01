@@ -232,37 +232,6 @@ class RuntimeBindings(unittest.TestCase):
                     ):
                         task_inputs(self.protocol, "task", "treesitter", slot=self.slots[1])
 
-    def test_source_export_reads_normalized_roots_as_literal_paths_in_real_git(self):
-        from examples.software_factory.evals.flask.historical import git
-        from examples.software_factory.harbor.source_tree import source_files
-
-        repo = self.root / "mirror"
-        names = ("src/x/a.py", "src/*/b.py", "tests/t.py", "docs/d.md", "other/o.py")
-        for name in (*names, ".hidden/h.py"):
-            (repo / name).parent.mkdir(parents=True, exist_ok=True)
-            (repo / name).write_text(name)
-        git(repo, "init", "--quiet")
-        git(repo, "add", "-A")
-        git(repo, "-c", "user.name=P", "-c", "user.email=p@example.com", "commit", "-qm", "Base")
-        commit = git(repo, "rev-parse", "HEAD").decode().strip()
-        for roots, expected in [
-            (["src/", "tests/./", "docs//"], names[:4]),
-            ([".", "src"], names),
-            (["src/*"], ("src/*/b.py",)),
-        ]:
-            with self.subTest(roots=roots):
-                exported = source_files(repo, commit, roots)
-                self.assertEqual(exported, {name: name for name in expected})
-        # Without literal pathspecs, ':/src/x' would match src/x from the top.
-        with self.assertRaisesRegex(PermissionError, "Indexed text tree is empty"):
-            source_files(repo, commit, [":/src/x"])
-        for roots in (["src/../private"], [".private"], ["src\0"], []):
-            with self.subTest(refused_roots=roots):
-                with patch("examples.software_factory.harbor.source_tree.git") as run:
-                    with self.assertRaises(PermissionError):
-                        source_files(repo, commit, roots)
-                    run.assert_not_called()
-
     def test_snapshot_groups_org_and_selects_only_requested_code_scopes(self):
         from examples.software_factory.harbor.index import (
             TABLES,

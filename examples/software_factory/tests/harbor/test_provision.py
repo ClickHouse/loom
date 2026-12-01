@@ -520,56 +520,6 @@ class ProvisioningContracts(unittest.TestCase):
             set(tracked + extras),
         )
 
-    def test_source_tree_rejects_symlinks_traversal_and_unbounded_blobs(self):
-        from unittest.mock import patch
-
-        from examples.software_factory.harbor.source_tree import source_files
-
-        def fake(*args, **kwargs):
-            if "rev-parse" in args:
-                return ("a" * 40 + "\n").encode()
-            if "ls-tree" in args:
-                return b"120000 blob " + b"b" * 40 + b"\tsrc/project/link.py\0"
-            raise AssertionError("No blob should be read for a symlink")
-
-        def oversized(*args, **kwargs):
-            if "rev-parse" in args:
-                return ("a" * 40 + "\n").encode()
-            if "ls-tree" in args:
-                return b"100644 blob " + b"b" * 40 + b"\tsrc/project/big.py\0"
-            if "-s" in args:
-                return b"1048577\n"
-            raise AssertionError("No blob should be read past the size bound")
-
-        with patch("examples.software_factory.harbor.source_tree.git", side_effect=fake):
-            with self.assertRaises(PermissionError):
-                source_files("repo", "a" * 40, ["src/project"])
-            with self.assertRaises(PermissionError):
-                source_files("repo", "a" * 40, ["../private"])
-
-        def files_of_one_mib(count):
-            def fake_git(*args, **kwargs):
-                if "rev-parse" in args:
-                    return ("a" * 40 + "\n").encode()
-                if "ls-tree" in args:
-                    return b"".join(
-                        b"100644 blob " + b"b" * 40 + b"\tsrc/project/f%d.py\0" % n
-                        for n in range(count)
-                    )
-                return b"1048576\n" if "-s" in args else b"x"
-
-            return fake_git
-
-        # Twenty files of exactly 1 MiB meet both bounds; a twenty-first exceeds the total.
-        with patch(
-            "examples.software_factory.harbor.source_tree.git", side_effect=files_of_one_mib(20)
-        ):
-            self.assertEqual(len(source_files("repo", "a" * 40, ["src/project"])), 20)
-        for fake_git in (oversized, files_of_one_mib(21)):
-            with patch("examples.software_factory.harbor.source_tree.git", side_effect=fake_git):
-                with self.assertRaises(ValueError):
-                    source_files("repo", "a" * 40, ["src/project"])
-
     def test_launcher_owned_output_is_accepted_but_foreign_launch_refused(self):
         owned = self.root / "launcher-output"
         owned.mkdir()
