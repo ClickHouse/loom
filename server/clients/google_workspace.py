@@ -161,7 +161,7 @@ async def _request(
                     if status == 400 and url == _TOKEN_URL:
                         raise CredentialRefused("delegated read refused", status=status)
                     raise_for_status(httpx.Response(status), "delegated read")
-                    raise VendorError("delegated read refused", status=status)
+                    raise VendorError("delegated read: unexpected status", status=status)
                 raw = await read_capped(response, max_bytes)
     except httpx.RequestError:
         raise Unreachable("delegated read unavailable") from None

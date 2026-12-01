@@ -389,14 +389,16 @@ for each of the three scopes, which must be granted, and for
 `https://www.googleapis.com/auth/drive`, `admin.directory.user`, `admin.directory.group`
 and the distinct `admin.directory.group.member` write scope, which the store must
 refuse; a credential the store grants any of them is refused (`CREDENTIAL_REFUSED`). A
-network failure, a rate limit, a 5xx or the registration's deadline answers a retryable
-`BACKEND_UNAVAILABLE` instead, since the store refused nothing. It cannot prove the
-delegation grants nothing else (a mail scope, say), and the page says so to the admin
-who registers it. The audit rows of `add`, `update` and `rotate` record the configured
-subjects as keyed hashes (an HMAC under the root secret, as SCIM's audit rows hash a
-subject, so a list of the org's addresses does not reverse them). Audit rows also record
-the scopes granted and the number of members resolved: the audit trail outlives erasure
-and keeps no crawled person's address.
+network failure, a rate limit, a 5xx or the registration's deadline answers
+`BACKEND_UNAVAILABLE` instead, since the store refused nothing: retryable from `check`,
+while `add`, `update` and `rotate` report `retryable: false` as non-idempotent ops,
+although a failure before the commit wrote nothing. It cannot prove the delegation
+grants nothing else (a mail scope, say), and the page says so to the admin who registers
+it. The audit rows of `add`, `update` and `rotate` record the configured subjects as
+keyed hashes (an HMAC under the root secret, as SCIM's audit rows hash a subject, so a
+list of the org's addresses does not reverse them). Audit rows also record the scopes
+granted and the number of members resolved: the audit trail outlives erasure and keeps
+no crawled person's address.
 
 Registration, update and rotation require a current org administrator who also
 administers the source namespace. Each approval binds the signing-key lifecycle,

@@ -2,15 +2,15 @@
 each source's sync state (a `loom.code_index_state` row under
 `knowledge_source:<name>`).
 
-Both tables are ReplacingMergeTree(version): every write is a full version row
-and every read uses FINAL. A registry row changes only on add, update, rotate, remove
-and the retirement when its namespace goes (`code.repo.remove`, `namespace.delete`,
+Both tables are ReplacingMergeTree(version): every write is a full version row and every
+read uses FINAL. A registry row changes only on add, update, rotate, remove and the
+retirement when its namespace goes (`code.repo.remove`, `namespace.delete`,
 `collection.delete`, the erasure step `knowledge_sources.retire`), all under the
 namespace's lease, and on `loom secrets reseal`. The reseal writes the row it read at
-version + 1, so any later write wins while the ClickHouse servers' clocks differ by
-less than the time between the two writes; a crawl approval is resealed in place
-across its raw versions, under the namespace's lease.
-The sync state is a separate row, so a sync never rewrites the row that holds the credential.
+version + 1, so any later write wins while the ClickHouse servers' clocks differ by less
+than the time between the two writes; a crawl approval is resealed in place across its
+raw versions, under the namespace's lease. The sync state is a separate row, so a sync
+never rewrites the row that holds the credential.
 
 A source a build without items can read (`id_list_config` is not None) is written as
 that build writes it, `kind`, `config_json` and the credential in `credential_enc`,

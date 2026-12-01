@@ -657,3 +657,36 @@ async def test_a_write_scope_proof_with_no_answer_is_unreachable(
                 deadline=time.monotonic() + 30,
                 max_bytes=4096,
             )
+
+
+async def test_a_directory_read_with_no_answer_is_unreachable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.clients._vendor import Unreachable
+
+    def refuse(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("connection reset", request=request)
+
+    async with _http(monkeypatch, refuse):
+        with pytest.raises(Unreachable):
+            await google.user(
+                _token(gdrive.ReadScope.DIRECTORY_USERS),
+                "person-id",
+                customer_id="workspace",
+                max_bytes=4096,
+            )
+
+
+async def test_an_unreadable_write_scope_proof_is_a_refusal(
+    monkeypatch: pytest.MonkeyPatch, account: tuple[gdrive.ServiceAccount, Any]
+) -> None:
+    async with _http(monkeypatch, lambda request: httpx.Response(400, content=b"not-json")):
+        with pytest.raises(VendorError) as caught:
+            await google.require_write_denied(
+                account[0],
+                subject=_SUBJECT,
+                scope=next(iter(gdrive.WriteScope)),
+                deadline=time.monotonic() + 30,
+                max_bytes=4096,
+            )
+    assert type(caught.value) is VendorError and caught.value.status == 0
