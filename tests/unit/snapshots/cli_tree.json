@@ -13511,7 +13511,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "The router URL (default: LOOM_CELL_ROUTER_URL)",
+           "help": "The router's URL (default: LOOM_CELL_ROUTER_URL)",
            "metavar": null
           },
           {

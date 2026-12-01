@@ -447,7 +447,7 @@ def add_restore_parser(csub: Any) -> None:
         "restore", help="Repair a stopped cell's metadata before reconciliation."
     )
     parser.add_argument("--cell", required=True, help="This cell's name (LOOM_CELL)")
-    parser.add_argument("--router", help="The router URL (default: LOOM_CELL_ROUTER_URL)")
+    parser.add_argument("--router", help="The router's URL (default: LOOM_CELL_ROUTER_URL)")
     parser.add_argument(
         "--wait", type=float, default=300, help="Total repair deadline in seconds (default: 300)"
     )

@@ -478,7 +478,7 @@
  ],
  "loom cell restore": [
   "usage: loom cell restore [-h] --cell CELL [--router ROUTER] [--wait WAIT]",
-  "options: -h, --help show this help message and exit --cell CELL This cell's name (LOOM_CELL) --router ROUTER The router URL (default: LOOM_CELL_ROUTER_URL) --wait WAIT Total repair deadline in seconds (default: 300)"
+  "options: -h, --help show this help message and exit --cell CELL This cell's name (LOOM_CELL) --router ROUTER The router's URL (default: LOOM_CELL_ROUTER_URL) --wait WAIT Total repair deadline in seconds (default: 300)"
  ],
  "loom cell update": [
   "usage: loom cell update [-h] --cell CELL [--config CONFIG | --finish | --revert | --probe-url PROBE_URL] [--revoke-unprovisioned] [--router ROUTER] [--wait WAIT]",

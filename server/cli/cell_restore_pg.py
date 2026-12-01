@@ -140,10 +140,11 @@ class LocalTenancy:
 
     async def peek(self) -> str | None:
         if self.index == len(self.rows) and not self.done:
-            predicate = " AND org > $1" if self.after is not None else ""
-            args = [self.after] if self.after is not None else []
+            predicate = " AND org > $2" if self.after is not None else ""
+            free = sorted(cell.ORG_FREE)
+            args = [free, self.after] if self.after is not None else [free]
             found = await self.conn.fetch(
-                "SELECT org FROM loom.tenancy WHERE org NOT IN ('', '-', '*') "
+                "SELECT org FROM loom.tenancy WHERE org <> ALL($1::text[]) "
                 + predicate
                 + f" ORDER BY org LIMIT {ATTACH_BATCH}",
                 *args,

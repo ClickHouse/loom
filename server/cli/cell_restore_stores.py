@@ -61,7 +61,11 @@ async def stopped_and_schema(ch: Any) -> None:
         {"s": 2 * settings.supervisor_lease_ttl_s},
     )
     if recent and int(recent["n"]):
-        raise ValueError("a worker reports a recent pass; stop every worker before restore")
+        raise ValueError(
+            "a worker finished a pass within the last "
+            f"{2 * settings.supervisor_lease_ttl_s} s: stop every worker, wait that long after "
+            "the last one stops, and rerun"
+        )
     rows = await ch.query_all(
         "SELECT filename, toString(checksum) AS checksum FROM loom._migrations FINAL"
     )
