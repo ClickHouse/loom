@@ -547,16 +547,25 @@ class ProvisioningContracts(unittest.TestCase):
             with self.assertRaises(PermissionError):
                 source_files("repo", "a" * 40, ["../private"])
 
-        def many(*args, **kwargs):
-            if "rev-parse" in args:
-                return ("a" * 40 + "\n").encode()
-            if "ls-tree" in args:
-                return b"".join(
-                    b"100644 blob " + b"b" * 40 + b"\tsrc/project/f%d.py\0" % n for n in range(21)
-                )
-            return b"1048576\n" if "-s" in args else b"x"
+        def files_of_one_mib(count):
+            def fake_git(*args, **kwargs):
+                if "rev-parse" in args:
+                    return ("a" * 40 + "\n").encode()
+                if "ls-tree" in args:
+                    return b"".join(
+                        b"100644 blob " + b"b" * 40 + b"\tsrc/project/f%d.py\0" % n
+                        for n in range(count)
+                    )
+                return b"1048576\n" if "-s" in args else b"x"
 
-        for fake_git in (oversized, many):
+            return fake_git
+
+        # Twenty files of exactly 1 MiB meet both bounds; a twenty-first exceeds the total.
+        with patch(
+            "examples.software_factory.harbor.source_tree.git", side_effect=files_of_one_mib(20)
+        ):
+            self.assertEqual(len(source_files("repo", "a" * 40, ["src/project"])), 20)
+        for fake_git in (oversized, files_of_one_mib(21)):
             with patch("examples.software_factory.harbor.source_tree.git", side_effect=fake_git):
                 with self.assertRaises(ValueError):
                     source_files("repo", "a" * 40, ["src/project"])

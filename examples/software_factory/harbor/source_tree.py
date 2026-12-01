@@ -29,7 +29,7 @@ def index_roots(roots):
         or not roots
         or not all(ordinary(root) and "\0" not in root for root in roots)
     ):
-        raise PermissionError("Pin the public commit and index roots")
+        raise PermissionError("Pin the index roots")
     return tuple(str(PurePosixPath(root)) for root in roots)
 
 

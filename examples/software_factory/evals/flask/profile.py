@@ -153,6 +153,20 @@ def task_inputs(protocol, task_id, *, binding=None):
     return config, source, task, private
 
 
+def agent_workspace(workspace, mirror, commit):
+    """Check out the task base with no host path or account under .git."""
+    workspace.mkdir(parents=True)
+    git(workspace, "init", "--quiet")
+    git(workspace, "fetch", "--quiet", "--depth=1", str(mirror), commit)
+    git(workspace, "checkout", "--quiet", "--detach", "FETCH_HEAD")
+    # FETCH_HEAD names the host mirror path and the reflog the host account.
+    (workspace / ".git/FETCH_HEAD").unlink()
+    shutil.rmtree(workspace / ".git/logs")
+    git(workspace, "remote", "add", "origin", "https://github.com/pallets/flask.git")
+    if git(workspace, "rev-parse", "HEAD").decode().strip() != commit:
+        raise PermissionError("Native checkout differs from the frozen task base")
+
+
 def stage_task(plan, task_id, output, build_image):
     config, source, task, private = task_inputs(plan, task_id)
     fixtures = source.fixtures()
@@ -179,18 +193,7 @@ def stage_task(plan, task_id, output, build_image):
     for kind in ("agent", "verifier"):
         build = output / "builds" / task_id / kind
         if kind == "agent":
-            workspace = build / "workspace"
-            workspace.mkdir(parents=True)
-            git(workspace, "init", "--quiet")
-            git(workspace, "fetch", "--quiet", "--depth=1", str(source.mirror), task.base_commit)
-            git(workspace, "checkout", "--quiet", "--detach", "FETCH_HEAD")
-            # FETCH_HEAD names the host mirror path and the reflog the host account;
-            # the agent image must carry neither.
-            (workspace / ".git/FETCH_HEAD").unlink()
-            shutil.rmtree(workspace / ".git/logs")
-            git(workspace, "remote", "add", "origin", "https://github.com/pallets/flask.git")
-            if git(workspace, "rev-parse", "HEAD").decode().strip() != task.base_commit:
-                raise PermissionError("Native checkout differs from the frozen task base")
+            agent_workspace(build / "workspace", source.mirror, task.base_commit)
             images[kind] = build_image(build, config["image"])
             continue
         files = build / "factory"

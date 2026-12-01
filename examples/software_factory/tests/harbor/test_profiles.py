@@ -64,14 +64,6 @@ class ProfileContracts(unittest.TestCase):
             base={**source_files, "tests/test_a.py": "def test_a(): pass\n"}, sha256="grader"
         )
 
-        def fake_git(repo, *args, **kwargs):
-            # A real fetch and checkout leave the mirror path and host account here.
-            if args[0] == "checkout":
-                (Path(repo) / ".git/logs").mkdir(parents=True)
-                (Path(repo) / ".git/logs/HEAD").write_text("host account")
-                (Path(repo) / ".git/FETCH_HEAD").write_text("host mirror path")
-            return (task.base_commit + "\n").encode()
-
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory)
             with (
@@ -81,7 +73,8 @@ class ProfileContracts(unittest.TestCase):
                     return_value=(config, source, task, {"test_patch": "patch"}),
                 ),
                 patch.object(profile, "HistoricalGrader", return_value=historical),
-                patch.object(profile, "git", side_effect=fake_git) as run_git,
+                patch.object(profile, "agent_workspace") as checkout,
+                patch.object(profile, "git", return_value=(task.base_commit + "\n").encode()),
             ):
                 spec, images = profile.stage_task(
                     {"visible_test_call_limit": None},
@@ -92,13 +85,7 @@ class ProfileContracts(unittest.TestCase):
             self.assertEqual(set(images), {"agent", "verifier"})
             self.assertEqual(spec["source_sha256"], task.source_sha256)
             workspace = output / "builds/public-task/agent/workspace"
-            run_git.assert_any_call(
-                workspace, "fetch", "--quiet", "--depth=1", str(source.mirror), task.base_commit
-            )
-            run_git.assert_any_call(workspace, "rev-parse", "HEAD")
-            self.assertTrue(workspace.is_dir())
-            self.assertFalse((workspace / ".git/FETCH_HEAD").exists())
-            self.assertFalse((workspace / ".git/logs").exists())
+            checkout.assert_called_once_with(workspace, source.mirror, task.base_commit)
             self.assertFalse((workspace.parent / "factory").exists())
             files = output / "builds/public-task/verifier/factory"
             self.assertTrue((files / "lib/examples/software_factory/factory/patterns.py").is_file())
@@ -121,3 +108,34 @@ class ProfileContracts(unittest.TestCase):
             )
             self.assertEqual(result.returncode, 0)
             self.assertFalse((files / "lib/examples/software_factory/tests").exists())
+
+    def test_agent_workspace_keeps_no_host_path_or_account_under_git(self):
+        from examples.software_factory.evals.flask.historical import git
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            mirror = root / "host-mirror-sentinel"
+            mirror.mkdir()
+            git(mirror, "init", "--quiet")
+            (mirror / "a.py").write_text("value = 1\n")
+            git(mirror, "add", "a.py")
+            git(
+                mirror,
+                "-c",
+                "user.name=Public",
+                "-c",
+                "user.email=public@example.com",
+                "commit",
+                "--quiet",
+                "-m",
+                "Public base",
+            )
+            commit = git(mirror, "rev-parse", "HEAD").decode().strip()
+            workspace = root / "workspace"
+            profile.agent_workspace(workspace, mirror, commit)
+            self.assertEqual((workspace / "a.py").read_text(), "value = 1\n")
+            self.assertFalse((workspace / ".git/FETCH_HEAD").exists())
+            self.assertFalse((workspace / ".git/logs").exists())
+            for path in (workspace / ".git").rglob("*"):
+                if path.is_file():
+                    self.assertNotIn(b"host-mirror-sentinel", path.read_bytes(), path)
