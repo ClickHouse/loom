@@ -45,7 +45,7 @@ def _apply_gate(
     cost_min_samples: int = 3,
 ) -> str:
     """Judge the pending revision (if any) on ledger evidence and mutate
-    `value` accordingly: accept locks it in, revert restores the prior graph
+    `value` accordingly: accept locks it in, revert restores the accepted graph
     (carrying the statistics accumulated meanwhile) and records the rejected
     topology so it is recognised if proposed again. Returns the verdict.
 
@@ -129,7 +129,7 @@ def _apply_gate(
         value["revisions"] = revisions[-MAX_REVISIONS_KEPT:]
         return verdict
 
-    # revert: the revision under test lost. Record it, then restore the prior graph.
+    # revert: the revision under test lost. Record it, then restore the accepted graph.
     current = ProcedureGraph.model_validate(value.get("graph") or {})
     rejected = [r for r in (value.get("rejected") or []) if isinstance(r, dict)]
     rejected.append(
@@ -582,14 +582,14 @@ async def handle_procedure_revise(input: ProcedureReviseInput) -> ProcedureRevis
 
     def mutate(value: dict[str, Any]) -> dict[str, Any]:
         pend = value.get("pending_revision")
-        if not isinstance(pend, dict):
+        if not isinstance(pend, dict) or not pend:
             pend = None
+        accepted = (
+            graph_digest(ProcedureGraph.model_validate(pend.get("graph") or {})) if pend else None
+        )
         # The accepted graph may carry a rejected digest (a forced retry that was
         # accepted); proposing it again is a withdrawal, never a rejected retry.
-        withdrawn = (
-            pend is not None
-            and graph_digest(ProcedureGraph.model_validate(pend.get("graph") or {})) == digest
-        )
+        withdrawn = accepted == digest
         for r in value.get("rejected") or []:
             if (
                 isinstance(r, dict)
@@ -616,8 +616,8 @@ async def handle_procedure_revise(input: ProcedureReviseInput) -> ProcedureRevis
             )
             return value
         new_graph = carry_stats(current, proposed)
-        out["outcome"] = "superseded" if pend else "opened"
-        if pend:
+        out["outcome"] = "superseded" if pend is not None else "opened"
+        if pend is not None:
             keep = ("prior_revision", "same_graph_revisions", "graph", "steps")
             baseline: dict[str, Any] = {k: pend[k] for k in keep if k in pend}
             for r in revisions:
