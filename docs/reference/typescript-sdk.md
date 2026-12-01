@@ -231,12 +231,15 @@ with explicit omissions. See [code tools](../guides/code-tools.md) for request b
 model guidance and uncertainty.
 
 `bot.pointerBlock(prompt, { namespace: "code-repo" })` returns the code pointer block
-to put above a coding agent's task prompt, or `""`: the block the coding-agent plugins
-add to the same prompt. `topK` (1 to 5, default 3) caps the pointers,
-`checkoutPrefix` is written before each path and `org` names the namespace's org when
-it is not the Agent's. It sends one `code.search` with no
-reranker and no model-backed leg, and of the prompt at most 2,000 characters of the
-request inside it, with credentials replaced; `pointerRequest(prompt)` returns that body.
+to put above a coding agent's task prompt, or `""`. It is built by the coding-agent
+plugins' rule: the same query, and for the same answer the same gate and text. A
+plugin's request carries more, so its answer can differ
+([the differences](../guides/issue-code-pointers.md#the-same-rule-as-the-plugins)).
+`topK` (1 to 5, default 3) caps the pointers, `checkoutPrefix` is written before each
+path and `org` names the namespace's org when it is not the Agent's. It sends one
+`code.search` with no reranker and no model-backed leg, and of the prompt at most 2,000
+characters of the request inside it, with credentials replaced;
+`pointerRequest(prompt)` returns that body.
 See [code pointers for a task prompt](../guides/issue-code-pointers.md).
 
 ```ts

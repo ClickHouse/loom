@@ -1,5 +1,5 @@
 {
-  "about": "The pointer block for a prompt: what is sent to code.search and what is put above the prompt for its answer. One rule, three implementations: the plugins' prompt hook (lib/prompt-pack.mjs), the Python SDK (loom.pointers) and the TypeScript SDK (src/pointers.ts). Each one's tests run every case. A case's text is `prompt`, then `pad` (a unit and how many times it repeats), then `tail`. `query` is the text sent as the search's query, null when no request is sent; `request` holds the other fields of every request, with `top_k` the case's own (3 when it names none); `sdk_request` holds the two fields the SDKs send besides, which the hook leaves to the deployment's settings; the hook alone sends its `consumer` and, beside a query that is not the whole request, the request with its lines (`report`). `reply` is the search's answer, null for a request that failed; a `results` that is a name is that list of `results` below. `block` is the text to put above the prompt, empty for none.",
+  "about": "The pointer block for a prompt: what is sent to code.search and what is put above the prompt for its answer. One rule, three implementations: the plugins' prompt hook (lib/prompt-pack.mjs), the Python SDK (loom.pointers) and the TypeScript SDK (src/pointers.ts). Each one's tests run every case. A case's text is `prompt`, then `pad` (a unit and how many times it repeats), then `tail`. `query` is the text sent as the search's query, null when no request is sent; `request` holds the other fields of every request, with `top_k` the case's own (3 when it names none); `sdk_request` holds the two fields the SDKs send besides, which the hook leaves to the deployment's settings; the hook alone sends its `consumer` and, beside a query that is not the whole request, the request with its lines (`report`): a case with `report` true is one where it does. `reply` is the search's answer, null for a request that failed; a `results` that is a name is that list of `results` below. `block` is the text to put above the prompt, empty for none.",
   "request": {
     "top_k": 3,
     "token_budget": 600,
@@ -189,6 +189,7 @@
       "name": "an issue is searched whole and gets its places to edit",
       "prompt": "Uploads fail permanently after one bucket timeout\n\nWhen the bucket times out once, the upload is not retried: retry_upload gives up after the first TransientError instead of backing off. Expected: three attempts with exponential backoff between them.",
       "query": "Uploads fail permanently after one bucket timeout When the bucket times out once, the upload is not retried: retry_upload gives up after the first TransientError instead of backing off. Expected: three attempts with exponential backoff between them.",
+      "report": true,
       "reply": {
         "abstain": false,
         "retrieval_risk": "low",
@@ -213,6 +214,7 @@
       "name": "the request inside a wrapper is searched, without the sentences that instruct the agent",
       "prompt": "You are a coding agent working in a checkout.\n<issue>\nUploads fail permanently after one bucket timeout\n\nWhen the bucket times out once, the upload is not retried: retry_upload gives up after the first TransientError instead of backing off. Expected: three attempts with exponential backoff between them.\n</issue>\nDo not edit the tests. Reply with a JSON list of the files you changed.",
       "query": "Uploads fail permanently after one bucket timeout When the bucket times out once, the upload is not retried: retry_upload gives up after the first TransientError instead of backing off. Expected: three attempts with exponential backoff between them.",
+      "report": true,
       "reply": {
         "abstain": false,
         "retrieval_risk": "low",
@@ -250,6 +252,7 @@
       "name": "a card's block value is searched",
       "prompt": "src/uploads/retry.py:\npriority: high\nproblem_statement: |\n  The retry gives up after the first TransientError.\n  Expected three attempts.",
       "query": "The retry gives up after the first TransientError. Expected three attempts.",
+      "report": true,
       "reply": {
         "abstain": false,
         "retrieval_risk": "low",
@@ -274,6 +277,7 @@
       "name": "a no-break space separates words and sentences as a space does",
       "prompt": "The upload retry gives up too early. Do not edit the tests.  It should back off three times. ",
       "query": "The upload retry gives up too early. It should back off three times.",
+      "report": true,
       "reply": {
         "abstain": false,
         "retrieval_risk": "low",
@@ -286,6 +290,7 @@
       "name": "a line separator is white space",
       "prompt": "The upload retry gives up too early. Do not edit the tests. It should back off three times.",
       "query": "The upload retry gives up too early. It should back off three times.",
+      "report": true,
       "reply": {
         "abstain": false,
         "retrieval_risk": "low",
@@ -346,6 +351,7 @@
       "name": "a private key is replaced to its end marker",
       "prompt": "The upload signer fails with this key:\n-----BEGIN TEST PRIVATE KEY-----\nMIIEowIBAAKCAQEAxyz\nabc123\n-----END TEST PRIVATE KEY-----\nretry_upload then gives up.",
       "query": "The upload signer fails with this key: [redacted private key] retry_upload then gives up.",
+      "report": true,
       "reply": {
         "abstain": false,
         "retrieval_risk": "low",
@@ -358,6 +364,7 @@
       "name": "an unfinished private key is replaced to the end of the text",
       "prompt": "The upload signer fails in retry_upload with this key:\n-----BEGIN EXAMPLE PRIVATE KEY-----\nMIIEowIBAAKCAQEAxyz",
       "query": "The upload signer fails in retry_upload with this key: [redacted private key]",
+      "report": true,
       "reply": {
         "abstain": false,
         "retrieval_risk": "low",
@@ -371,6 +378,7 @@
       "prompt": "retry_upload gives up after the first TransientError.",
       "pad": [" The bucket timed out again", 120],
       "query": "retry_upload gives up after the first TransientError. The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again Th",
+      "report": true,
       "reply": {
         "abstain": false,
         "retrieval_risk": "low",
@@ -385,6 +393,7 @@
       "pad": [" The bucket timed out again", 71],
       "tail": " and password=correct-horse-battery-staple-correct-horse-battery-staple was logged.",
       "query": "retry_upload gives up after the first TransientError. The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again and password=[redacted] was l",
+      "report": true,
       "reply": {
         "abstain": false,
         "retrieval_risk": "low",
@@ -398,6 +407,7 @@
       "prompt": "retry_upload gives up after the first TransientError.",
       "pad": [" The bucket timed out again", 800],
       "query": "retry_upload gives up after the first TransientError. The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again Th",
+      "report": true,
       "reply": {
         "abstain": false,
         "retrieval_risk": "low",
@@ -412,6 +422,7 @@
       "pad": [" The bucket timed out again", 800],
       "tail": " token=abcdefghijklmnopqrstuvwxyz",
       "query": "retry_upload gives up after the first TransientError with secret=[redacted] The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The bucket timed out again The buc",
+      "report": true,
       "reply": {
         "abstain": false,
         "retrieval_risk": "low",
@@ -425,6 +436,7 @@
       "prompt": "retry_upload gives up after the first TransientError.",
       "pad": [" The bucket timed out again with secret=abcdefghijklmnopqrstuvwxyz0123456789", 1500],
       "query": "retry_upload gives up after the first TransientError. The bucket timed out again with secret=[redacted] The bucket timed out again with secret=[redacted] The bucket timed out again with secret=[redacted] The bucket timed out again with secret=[redacted] The bucket timed out again with secret=[redacted] The bucket timed out again with secret=[redacted] The bucket timed out again with secret=[redacted] The bucket timed out again with secret=[redacted] The bucket timed out again with secret=[redacted] The bucket timed out again with secret=[redacted] The bucket timed out again with secret=[redacted] The bucket timed out again with secret=[redacted] The bucket timed out again with secret=[redacted] The bucket timed out again with secret=[redacted] The bucket timed out again with secret=[redacted] The bucket timed out again with secret=[redacted] The bucket timed out again with secret=[redacted] The bucket timed out again with secret=[redacted] The bucket timed out again with secret=[redacted] The bucket timed out again with secret=[redacted] The bucket timed out again with secret=[redacted] The bucket timed out again with secret=[redacted] The bucket timed out again with secret=[redacted] The bucket timed out again with secret=[redacted] The bucket timed out again with secret=[redacted] The bucket timed out again with secret=[redacted] The bucket timed out again with secret=[redacted] The bucket timed out again with secret=[redacted] The bucket timed out again with secret=[redacted] The bucket timed out again with secret=[redacted] The bucket timed out again with secret=[redacted] The bucket timed out again with secret=[redacted] The bucket timed out again with secret=[redacted] The bucket timed out again with secret=[redacted] The bucket timed out again with secret=[redacted] The bucket timed out again with secret=[redacted] The bucket timed out again with secret=[redacted] The bucket timed out again with secret=[redacted] The bucket timed out again with secret=[redact",
+      "report": true,
       "reply": {
         "abstain": false,
         "retrieval_risk": "low",
@@ -437,6 +449,7 @@
       "name": "an abstaining answer sends nothing",
       "prompt": "Uploads fail permanently after one bucket timeout\n\nWhen the bucket times out once, the upload is not retried: retry_upload gives up after the first TransientError instead of backing off. Expected: three attempts with exponential backoff between them.",
       "query": "Uploads fail permanently after one bucket timeout When the bucket times out once, the upload is not retried: retry_upload gives up after the first TransientError instead of backing off. Expected: three attempts with exponential backoff between them.",
+      "report": true,
       "reply": {
         "abstain": true,
         "retrieval_risk": "abstain",
@@ -449,6 +462,7 @@
       "name": "a medium-risk answer sends nothing",
       "prompt": "Uploads fail permanently after one bucket timeout\n\nWhen the bucket times out once, the upload is not retried: retry_upload gives up after the first TransientError instead of backing off. Expected: three attempts with exponential backoff between them.",
       "query": "Uploads fail permanently after one bucket timeout When the bucket times out once, the upload is not retried: retry_upload gives up after the first TransientError instead of backing off. Expected: three attempts with exponential backoff between them.",
+      "report": true,
       "reply": {
         "abstain": false,
         "retrieval_risk": "medium",
@@ -461,6 +475,7 @@
       "name": "a high-risk answer sends nothing",
       "prompt": "Uploads fail permanently after one bucket timeout\n\nWhen the bucket times out once, the upload is not retried: retry_upload gives up after the first TransientError instead of backing off. Expected: three attempts with exponential backoff between them.",
       "query": "Uploads fail permanently after one bucket timeout When the bucket times out once, the upload is not retried: retry_upload gives up after the first TransientError instead of backing off. Expected: three attempts with exponential backoff between them.",
+      "report": true,
       "reply": {
         "abstain": false,
         "retrieval_risk": "high",
@@ -473,6 +488,7 @@
       "name": "an answer with no results sends nothing",
       "prompt": "Uploads fail permanently after one bucket timeout\n\nWhen the bucket times out once, the upload is not retried: retry_upload gives up after the first TransientError instead of backing off. Expected: three attempts with exponential backoff between them.",
       "query": "Uploads fail permanently after one bucket timeout When the bucket times out once, the upload is not retried: retry_upload gives up after the first TransientError instead of backing off. Expected: three attempts with exponential backoff between them.",
+      "report": true,
       "reply": {
         "abstain": false,
         "retrieval_risk": "low",
@@ -485,6 +501,7 @@
       "name": "an answer with no risk label sends nothing",
       "prompt": "Uploads fail permanently after one bucket timeout\n\nWhen the bucket times out once, the upload is not retried: retry_upload gives up after the first TransientError instead of backing off. Expected: three attempts with exponential backoff between them.",
       "query": "Uploads fail permanently after one bucket timeout When the bucket times out once, the upload is not retried: retry_upload gives up after the first TransientError instead of backing off. Expected: three attempts with exponential backoff between them.",
+      "report": true,
       "reply": {
         "abstain": false,
         "results": "uploads"
@@ -495,6 +512,7 @@
       "name": "a failed request sends nothing",
       "prompt": "Uploads fail permanently after one bucket timeout\n\nWhen the bucket times out once, the upload is not retried: retry_upload gives up after the first TransientError instead of backing off. Expected: three attempts with exponential backoff between them.",
       "query": "Uploads fail permanently after one bucket timeout When the bucket times out once, the upload is not retried: retry_upload gives up after the first TransientError instead of backing off. Expected: three attempts with exponential backoff between them.",
+      "report": true,
       "reply": null,
       "block": ""
     },
@@ -902,6 +920,7 @@
       "name": "an accepted answer with no place sends nothing",
       "prompt": "Uploads fail permanently after one bucket timeout\n\nWhen the bucket times out once, the upload is not retried: retry_upload gives up after the first TransientError instead of backing off. Expected: three attempts with exponential backoff between them.",
       "query": "Uploads fail permanently after one bucket timeout When the bucket times out once, the upload is not retried: retry_upload gives up after the first TransientError instead of backing off. Expected: three attempts with exponential backoff between them.",
+      "report": true,
       "reply": {
         "abstain": false,
         "retrieval_risk": "low",
@@ -1258,6 +1277,7 @@
       "prompt": "Uploads fail permanently after one bucket timeout\n\nWhen the bucket times out once, the upload is not retried: retry_upload gives up after the first TransientError instead of backing off. Expected: three attempts with exponential backoff between them.",
       "top_k": 1,
       "query": "Uploads fail permanently after one bucket timeout When the bucket times out once, the upload is not retried: retry_upload gives up after the first TransientError instead of backing off. Expected: three attempts with exponential backoff between them.",
+      "report": true,
       "reply": {
         "abstain": false,
         "retrieval_risk": "low",
@@ -1271,6 +1291,7 @@
       "prompt": "Uploads fail permanently after one bucket timeout\n\nWhen the bucket times out once, the upload is not retried: retry_upload gives up after the first TransientError instead of backing off. Expected: three attempts with exponential backoff between them.",
       "top_k": 5,
       "query": "Uploads fail permanently after one bucket timeout When the bucket times out once, the upload is not retried: retry_upload gives up after the first TransientError instead of backing off. Expected: three attempts with exponential backoff between them.",
+      "report": true,
       "reply": {
         "abstain": false,
         "retrieval_risk": "low",

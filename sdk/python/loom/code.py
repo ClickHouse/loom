@@ -114,11 +114,13 @@ class CodeClient:
         org: str = "",
     ) -> str:
         """The code pointer block for a task prompt, to put above it before a
-        coding agent starts: the block the coding-agent plugins' prompt hook
-        builds for the same prompt and indexed commit, or "" when the index
-        does not stand behind its answer (it abstains, or does not label the
-        answer low risk), the answer holds no place to edit, or the prompt is
-        one the hook sends no pointer search for (`loom.pointers`).
+        coding agent starts, built by the rule of the coding-agent plugins'
+        prompt hook (the same query, and for the same answer the same gate and
+        text), or "" when the index does not stand behind its answer (it
+        abstains, or does not label the answer low risk), the answer holds no
+        place to edit, or the prompt is one the hook sends no pointer search
+        for (`loom.pointers`). The requests differ, so the answers can:
+        docs/guides/issue-code-pointers.md lists how.
 
         One `code.search` on the code namespace `namespace` (`org` empty = this
         Agent's) with no source, no reranker and no model-backed leg: the query

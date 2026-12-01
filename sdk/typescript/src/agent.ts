@@ -228,14 +228,15 @@ export class Agent {
 
   /**
    * The code pointer block for a task prompt, to put above it before a coding agent
-   * starts: the block the coding-agent plugins' prompt hook builds for the same prompt
-   * and indexed commit, or `""` when the index does not stand behind its answer or the
-   * prompt is one the hook sends no pointer search for. One `code.search` on the code
-   * namespace `namespace` with no reranker and no model-backed leg. It sends at most
-   * 2,000 characters of the request inside the prompt, with credentials replaced
-   * (`pointerRequest(prompt)` is the body). `topK` is the most pointers listed (1 to 5,
-   * default 3); `checkoutPrefix` is written before each path (`repo/`); `org` is the
-   * namespace's org when it is not this Agent's.
+   * starts, built by the rule of the coding-agent plugins' prompt hook (the same query,
+   * and for the same answer the same gate and text), or `""` when the index does not
+   * stand behind its answer or the prompt is one the hook sends no pointer search for.
+   * The requests differ, so the answers can: docs/guides/issue-code-pointers.md lists
+   * how. One `code.search` on the code namespace `namespace` with no reranker and no
+   * model-backed leg. It sends at most 2,000 characters of the request inside the
+   * prompt, with credentials replaced (`pointerRequest(prompt)` is the body). `topK` is
+   * the most pointers listed (1 to 5, default 3); `checkoutPrefix` is written before
+   * each path (`repo/`); `org` is the namespace's org when it is not this Agent's.
    */
   async pointerBlock(
     prompt: string,

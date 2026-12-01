@@ -105,6 +105,8 @@ def test_the_cut_never_sends_half_a_character() -> None:
     query = request["query"]
     assert len(query.encode("utf-16-le")) // 2 == 1999
     assert query.endswith("\U0001d49c")
+    # Whether a prompt is searched is read from that text: here it ends at the name a question is about.
+    assert pointers.search_request(f"who calls {'a' * 1989}\U0001f600 and why does it fail") is None
 
 
 def test_a_count_outside_one_to_five_is_refused() -> None:

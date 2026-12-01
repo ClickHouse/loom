@@ -126,6 +126,8 @@ describe("the pointer block", () => {
     const request = pointerRequest(prompt);
     expect(request?.query.length).toBe(1999);
     expect(request?.query.endsWith("𝒜")).toBe(true);
+    // Whether a prompt is searched is read from that text: here it ends at the name a question is about.
+    expect(pointerRequest(`who calls ${"a".repeat(1989)}😀 and why does it fail`)).toBeNull();
   });
 
   it("replaces a credential and leaves the text around it", () => {

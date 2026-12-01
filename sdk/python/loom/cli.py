@@ -179,7 +179,9 @@ def _connect_url(value: Any, kind: str) -> str:
 
 
 _POINTERS_HELP = """Read a task prompt on standard input and print the code pointer block to
-put above it: the block the coding-agent plugins add to the same prompt.
+put above it, built by the coding-agent plugins' rule: the same query, and for
+the same answer the same gate and text. A plugin's request carries more, so its
+answer can differ: https://loom.clickhouse.com/docs/guides/issue-code-pointers/
 
   loom pointers --namespace code-myrepo < task.md
 

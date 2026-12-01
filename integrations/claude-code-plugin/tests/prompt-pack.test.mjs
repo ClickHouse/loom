@@ -747,8 +747,9 @@ test("the hook sends the shared request and builds the shared block for every ca
     const body = lookupBody(repo, lookup, { topK, token: "" });
     // No `rerank` and no `llm_legs`: the hook's search runs what the deployment configures.
     const sent = { ...repo, ...BLOCKS.request, query: c.query, top_k: topK, consumer: "claude-code-prompt-pack" };
-    // The request with its lines is the hook's alone (the next test).
-    if ("report" in body) sent.report = body.report;
+    // The request with its lines is the hook's alone: the case says when it goes, the next test what it holds.
+    assert.equal("report" in body, c.report === true, c.name);
+    if (c.report) sent.report = body.report;
     assert.deepEqual(body, sent, c.name);
     assert.ok(body.query.length <= 2000, c.name);
     const reply =

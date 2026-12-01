@@ -1,6 +1,6 @@
 ---
 title: Code pointers for a coding agent's task prompt
-description: Before a coding agent starts on an issue, ask Loom once where the code is and put a short block of file and line pointers at the top of its task prompt. One SDK method or one command builds the block the coding-agent plugins build, and Loom makes no text-generation call for it.
+description: Before a coding agent starts on an issue, ask Loom once where the code is and put a short block of file and line pointers at the top of its task prompt. One SDK method or one command builds the block by the coding-agent plugins' rule, and Loom makes no text-generation call for it.
 ---
 
 # Give a coding agent code pointers before it starts
@@ -9,11 +9,13 @@ A pipeline that hands issues to a coding agent can ask Loom once, before the age
 starts, which places in the code the issue is about, and put a short block of pointers
 at the top of the task prompt. `agent.code.pointer_block` in the Python SDK,
 `agent.pointerBlock` in the TypeScript SDK and the `loom pointers` command build that
-block. It is the block the coding-agent plugins' prompt hook adds to the same prompt:
-the same query, the same gate and the same text. Loom answers the request from its
-index: it embeds the query once with the deployment's embedding model and makes no
-text-generation call. This page covers what to index first, how to build the block,
-what is sent, when nothing is sent, what the pattern costs and its limits.
+block by the rule of the coding-agent plugins' prompt hook: the same query for the same
+prompt, and the same gate and text for the same answer. A plugin's request carries more
+than the query, so its answer can differ ([below](#the-same-rule-as-the-plugins)). Loom
+answers the request from its index: it embeds the query once with the deployment's
+embedding model and makes no text-generation call. This page covers what to index
+first, how to build the block, what is sent, when nothing is sent, what the pattern
+costs and its limits.
 
 The pipeline owns the agent, its tools and its prompt. Loom is called by the pipeline,
 not by the agent: the agent needs no Loom tool, plugin or credential. An agent that
@@ -154,7 +156,7 @@ Put the block first, then a blank line, then the task. The lead line calls the e
 candidates and tells the agent to check one or search. Keep that wording: a prompt that
 tells the agent to edit the listed code turns a wrong pointer into a wrong change.
 
-## The same block as the plugins
+## The same rule as the plugins
 
 One fixture of prompts, answers and the request and block expected for each holds the
 rule: `integrations/claude-code-plugin/tests/fixtures/pointer-block.json`. The plugins'
@@ -194,7 +196,8 @@ What the plugins do and the SDKs do not:
 - **Replace their own Loom token by its text.** An SDK keeps no readable copy of its
   key. A Loom token is a signed token, which the shapes above replace.
 - **Cut inside a character.** A plugin cuts at 2,000 UTF-16 code units even inside a
-  character outside the Basic Multilingual Plane. The SDKs stop one character earlier.
+  character outside the Basic Multilingual Plane. The SDKs stop one character earlier,
+  and read whether the prompt is searched from that text.
 - **Wait 2.5 seconds at most.** The SDK call follows the Agent's timeout and retry
   policy.
 

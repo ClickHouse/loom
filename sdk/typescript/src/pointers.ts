@@ -175,7 +175,7 @@ function isSearched(prompt: string): boolean {
   if (trimmed.length < MIN_PROMPT_CHARS || trimmed.startsWith("/")) return false;
   const asked = searchQuery(trimmed);
   if (NOT_SEARCHED_RES.some((pattern) => pattern.test(asked))) return false;
-  const query = searchQuery(prompt).slice(0, QUERY_MAX_CHARS);
+  const query = head(searchQuery(prompt), QUERY_MAX_CHARS);
   if (UNNAMED_CHANGE_RE.test(query)) return false;
   for (const lookup of NAMED_LOOKUP_RES) {
     const found = lookup.exec(query);

@@ -905,8 +905,9 @@ and set the variable.
   [the instruction block](#the-instruction-block) says when to search. The hook has only
   the prompt's text to search with, and no rule it can apply tells a list that names the
   code a task changes from one that does not. Turn the pointers on for a repository
-  where they do name it. A pipeline with no plugin builds the same block with the SDK
-  or `loom pointers` ([the recipe](../../guides/issue-code-pointers.md)).
+  where they do name it. A pipeline with no plugin builds the block by the same rule
+  with the SDK or `loom pointers`; its request is not the hook's field for field
+  ([the recipe](../../guides/issue-code-pointers.md#the-same-rule-as-the-plugins)).
 - **A searched prompt is kept for 180 days.** With `prompt_pack` on, the server stores
   the search text of each prompt (at most 2,000 characters, after the plugin's redaction)
   as the `query` of a row in `loom.code_search_trace`, under the repository's code
