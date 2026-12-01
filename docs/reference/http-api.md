@@ -106,7 +106,7 @@ the same routes), and the curated `agent.deployment` methods over them.
 | `POST /v1/admin/budget.violations` | `platform_admin` | Aggregate recent `budget.violated` events (loom.events) for ops alerting. |
 | `POST /v1/admin/cell.blacklist_global_add` | `platform_admin automation bot` | Add one exact global blacklist pattern with the verified bot as its author. |
 | `POST /v1/admin/cell.blacklist_global_list` | `platform_admin automation bot` | List exact-global blacklist rows and report whether more rows exist. |
-| `POST /v1/admin/cell.bot_identity` | `platform_admin automation bot` | Report the calling bot's fresh public identity; it grants no automation purpose. |
+| `POST /v1/admin/cell.bot_identity` | `platform_admin bot` | Report the calling bot's fresh public identity; it grants no automation purpose. |
 | `POST /v1/admin/cell.budget_set` | `platform_admin automation bot` | Change one latency budget through this verified cell's ordinary budget owner. |
 | `POST /v1/admin/cell.capabilities` | `platform_admin automation bot` | Report this verified cell's supported administration actions and fixed limits. |
 | `POST /v1/admin/cell.ratelimit_namespace_set` | `platform_admin automation bot` | Change a namespace-label rate override through the cell's ordinary limiter. |

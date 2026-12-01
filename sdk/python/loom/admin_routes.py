@@ -80,7 +80,7 @@ class AdminRoutes:
         )
 
     async def cell_bot_identity(self, body: dict[str, Any] | None = None) -> Any:
-        """`POST /v1/admin/cell.bot_identity` (platform_admin automation bot). Report the calling bot's fresh public identity; it grants no automation purpose."""
+        """`POST /v1/admin/cell.bot_identity` (platform_admin bot). Report the calling bot's fresh public identity; it grants no automation purpose."""
         return await self._agent.transport.request_json(
             "POST", "/v1/admin/cell.bot_identity", json=body or {}
         )
