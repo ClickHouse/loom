@@ -693,6 +693,7 @@ async def handle_knowledge_source_check(
     input: KnowledgeSourceCheckInput,
 ) -> KnowledgeSourceCheckOutput:
     src = await _source_or_404(input.org, input.namespace, input.name)
+    _require_native(src)
     if src.credential_mode == "connected":
         from server.knowledge.app.connected_sources import check
 
@@ -1049,7 +1050,7 @@ async def handle_knowledge_source_remove(
                     f"no document source {domain.shown(name)} in {input.namespace!r}",
                     code="SOURCE_NOT_FOUND",
                 )
-            # Refused before authorization, as update, rotate and sync_now do.
+            # Refused before authorization, as check, update, rotate and sync_now do.
             _require_native(src)
             if src.credential_mode == "connected":
                 from server.knowledge.app.connected_sources import require_operator

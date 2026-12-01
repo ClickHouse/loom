@@ -1048,12 +1048,21 @@ def test_update_refuses_a_worker_marker_without_writing(fake, monkeypatch, after
     assert fake.rows == before
 
 
-def test_rotate_refuses_a_worker_source_before_any_probe(fake, monkeypatch):
+@pytest.mark.parametrize("after_lease", [False, True])
+def test_rotate_refuses_a_worker_source(fake, monkeypatch, after_lease):
     asyncio.run(app.handle_knowledge_source_add(_add()))
     key = (ORG, NS, "design-decks")
-    fake.rows[key] = dataclasses.replace(
-        fake.rows[key], worker_history=domain.WorkerSourceHistory("mcp", "gdrive", "{}", "[]")
+    native = fake.rows[key]
+    worker = dataclasses.replace(
+        native, worker_history=domain.WorkerSourceHistory("mcp", "gdrive", "{}", "[]")
     )
+    # Before the probe, or only on the reread under the lease after it.
+    selected = iter((native, worker) if after_lease else (worker,))
+
+    async def load(*args):
+        return next(selected)
+
+    monkeypatch.setattr(app, "_source_or_404", load)
     probes, before = list(fake.probes), dict(fake.rows)
     body = KnowledgeSourceRotateInput(
         org=ORG, namespace=NS, name="design-decks", credential=SECRET.replace("a@b", "c@d")
@@ -1061,7 +1070,25 @@ def test_rotate_refuses_a_worker_source_before_any_probe(fake, monkeypatch):
     with pytest.raises(ValidationError, match="which this build does not manage") as refused:
         asyncio.run(app.handle_knowledge_source_rotate(body))
     assert refused.value.to_detail()["code"] == "SOURCE_NOT_SERVED"
-    assert fake.probes == probes and fake.rows == before
+    assert fake.rows == before
+    assert (len(fake.probes) > len(probes)) is after_lease
+
+
+def test_check_refuses_a_worker_source_before_authorization(fake, monkeypatch):
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    key = (ORG, NS, "design-decks")
+    fake.rows[key] = dataclasses.replace(
+        fake.rows[key], worker_history=domain.WorkerSourceHistory("mcp", "gdrive", "{}", "[]")
+    )
+
+    async def not_admin(*args):
+        return False
+
+    monkeypatch.setattr(app.authz, "row_in_scope", not_admin)
+    body = KnowledgeSourceCheckInput(org=ORG, namespace=NS, name="design-decks")
+    with pytest.raises(ValidationError, match="which this build does not manage") as refused:
+        asyncio.run(app.handle_knowledge_source_check(body))
+    assert refused.value.to_detail()["code"] == "SOURCE_NOT_SERVED"
 
 
 def test_the_call_ledger_keeps_no_credential() -> None:

@@ -40,8 +40,9 @@ A source ends with its namespace: `code.repo.remove`, `namespace.delete`,
 its source lease, clearing their credentials, as `code.repo.remove` does today, so no
 source outlives its namespace with a sealed credential or writes back what an erasure
 took. A worker source registration goes inactive with its stored bytes and no queued
-cleanup, since this build has no worker cleanup. `knowledge.source.remove` refuses a
-worker source with `SOURCE_NOT_SERVED`, which does not clear on retry.
+cleanup, since this build has no worker cleanup. `knowledge.source.check`, `remove`,
+`update`, `rotate` and `sync_now` refuse a worker source with `SOURCE_NOT_SERVED`, which
+does not clear on retry.
 
 A source's sync state is keyed by its namespace and name, as today, and a mirrored
 source's by its mirror and source id, so the namespace's erasure covers it and a later
