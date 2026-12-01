@@ -55,7 +55,8 @@ def _linear_failure_context() -> dict[str, Any]:
 
 
 def linear_sample_context() -> dict[str, Any]:
-    """State outside a cost call; clock deltas include the observer's own work."""
+    """State outside a cost call. Clock deltas include the observer's own work and, when the
+    call runs in `untraced`, its collection before the call and restore after it."""
     try:
         return {
             "process_cpu_ns": time.process_time_ns(),
@@ -100,13 +101,17 @@ def assert_linear(
     quadratic one takes 16) or under `floor` seconds. The two are timed back to back; a
     pair over `ratio` is timed twice more, and the cost fails when two of the three pairs
     do (`middle`). No absolute bound: a linear cost at `big` takes several times as long
-    on a slow runner as on a fast one."""
+    on a slow runner as on a fast one. Each call runs `untraced`, so a full collection
+    over earlier tests' heap or coverage's tracer is not counted as the code's cost; the
+    code a judged call runs is therefore not recorded by coverage, so cover its branches
+    with ordinary small-input tests."""
     samples: list[dict[str, Any]] = []
     original = cost
 
     def observed(size: Any) -> float:
         before = linear_sample_context()
-        value = original(size)
+        with untraced():
+            value = original(size)
         samples.append({"cost_s": value, "before": before, "after": linear_sample_context()})
         return value
 

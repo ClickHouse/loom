@@ -420,6 +420,24 @@ real change or required rebase. Editing the base alone does not trigger the defa
 `pull_request` activities: `opened`, `synchronize` or `reopened`. A merge conflict prevents
 those PR checks from starting. Inspect mergeability when no checks follow a push.
 
+## SDK transport properties
+
+The TypeScript SDK suite includes `sdk/typescript/src/transport.property.test.ts`, which
+uses `fast-check` to exercise the transport's origin binding, credential handling and
+request-ID header boundary through public requests. The suite runs a fixed number of trials
+per property (set in the test file), bounds generated strings and uses mocked fetch and
+token providers. A failure is shrunk to a minimal counterexample, and its seed and path
+replay it (below). It needs no server, live credential or network access. Run it with:
+
+```bash
+npm --prefix sdk/typescript test -- src/transport.property.test.ts
+```
+
+The default seed is fixed for reproducible CI. Set `LOOM_FUZZ_SEED` to explore another seed.
+On a failure, copy the reported seed and shrink path into `LOOM_FUZZ_SEED` and
+`LOOM_FUZZ_PATH`, then select that property with Vitest's `-t` option to replay its
+counterexample.
+
 ## Related
 
 - [Local development](./local-development.md), [code generation](./code-generation.md),

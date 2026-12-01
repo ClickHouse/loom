@@ -139,9 +139,9 @@ class Run:
             raise cell_control.refused(
                 "directory returned an unreadable configured-placement proof"
             )
-        if set(held) != set(orgs) and not (
-            self.row["is_first"] and self.row["state"] == "attaching"
-        ):
+        # An attaching cell's orgs stay unplaced: the first cell's attach places its
+        # own, and no attach places a later cell's.
+        if set(held) != set(orgs) and self.row["state"] != "attaching":
             raise cell_control.refused(
                 "configured placement is missing; restore directory metadata before updating"
             )
@@ -179,6 +179,10 @@ class Run:
         desired, nxt = fingerprints.configuration_pair(current, pending, target, action)
         if reason := fingerprints.registration_pair_refusal(self.row, desired, nxt):
             raise cell_control.refused(reason)
+        # Before any publish or local write, the refusal the directory also gives.
+        if recorded and not self.row["is_first"] and self.row["state"] != "serving":
+            if reason := fingerprints.org_change_refusal([current, pending, desired, nxt]):
+                raise cell_control.refused(reason)
         return action, recorded, current, pending, target, desired, nxt
 
     async def configuration(self) -> dict[str, Any]:
