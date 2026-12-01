@@ -3,6 +3,10 @@ const CURATED = new Set(["core", "coding", "atomic", "tasks", "tracker"]);
 const WHOLE = new Set(["readonly", "assistant", "all"]);
 const DEFAULT_ENDPOINT_SUFFIX = "/mcp?toolset=coding&schema_profile=plugin";
 
+/** Trimmed as Python's `str.strip()` trims, the server's reading of the URL. */
+const trimSpace = (value) =>
+  String(value ?? "").replace(/^[\p{White_Space}\u001c-\u001f]+|[\p{White_Space}\u001c-\u001f]+$/gu, "");
+
 export class EndpointError extends Error {
   constructor() {
     super(
@@ -31,7 +35,7 @@ export function parseEndpoint(value) {
         String(raw || "")
           .toLowerCase()
           .split(/[+ ,]+/)
-          .map((part) => part.replace(/^[\p{White_Space}\u001c-\u001f]+|[\p{White_Space}\u001c-\u001f]+$/gu, ""))
+          .map(trimSpace)
           .filter(Boolean),
       ),
     ];
@@ -44,9 +48,7 @@ export function parseEndpoint(value) {
     // itself names no profile.
     const requested = url.searchParams.get("schema_profile")?.toLowerCase() ?? null;
     const schemaProfile = requested === "plugin-memory" || requested === "plugin-code" ? null : requested;
-    const requestedMode = String(url.searchParams.get("mode") ?? "")
-      .trim()
-      .toLowerCase();
+    const requestedMode = trimSpace(url.searchParams.get("mode")).toLowerCase();
     const mode = schemaProfile === "plugin" && ["memory", "code"].includes(requestedMode) ? requestedMode : "both";
     return {
       url: text,

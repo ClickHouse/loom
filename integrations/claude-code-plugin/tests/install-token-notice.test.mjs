@@ -136,9 +136,9 @@ test("an install token written over a config that named another server is saved 
     assert.deepEqual(state(), { url, plugin: true, mode: "code", pointers: "auto", context: "", recall: "" });
     const second = await run(dir, env);
     assert.equal(second.includes(NOTICE), false, "the saved token is the one the MCP entry sends");
-    // a session without the option drops the saved URL, and a hand-wired one the file
+    // a session without the option saves the default endpoint's base, and a hand-wired one drops the file
     await run(dir, { LOOM_BASE_URL: url });
-    assert.deepEqual(state(), { url: "", plugin: true, mode: "both", pointers: "auto", context: "", recall: "" });
+    assert.deepEqual(state(), { url, plugin: true, mode: "both", pointers: "auto", context: "", recall: "" });
     await run(dir, { LOOM_BASE_URL: url }, GENERIC);
     assert.equal(stateFile(), undefined);
   } finally {

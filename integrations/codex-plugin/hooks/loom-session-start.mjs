@@ -71,6 +71,7 @@ import { readRecording, recordingFromNamespace, recordingPrimerLine, writeRecord
 import { teamRulesLine } from "../lib/file-context.mjs";
 import {
   applyPluginOptions,
+  endpointModeNotice,
   entryIsFixed,
   helperEnvHidden,
   installTokenNotice,
@@ -96,6 +97,7 @@ async function main() {
   const envHidden = helperEnvHidden();
   const optionPlan = applyPluginOptions(process.env, {}, { envHidden });
   const optionNotice = envHidden ? installTokenNotice(optionPlan) : "";
+  const modeNotice = endpointModeNotice();
   sweepStaleStateFiles();
   // Default ON; opt out with LOOM_INJECT_CONTEXT=false (see header).
   if (!envSwitch("LOOM_INJECT_CONTEXT", true)) {
@@ -184,7 +186,7 @@ async function main() {
       : "";
   process.stdout.write(
     renderPrimer({
-      notices: [firstSessionNotice, versionLine, dup, optionNotice, setup],
+      notices: [firstSessionNotice, versionLine, dup, optionNotice, modeNotice, setup],
       project: scope.project,
       // The tag is for a memory save: a session that lists no memory tool is not told
       // it, nor one whose connection the header binds, where the server adds it.

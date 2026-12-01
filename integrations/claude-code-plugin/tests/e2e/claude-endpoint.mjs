@@ -19,7 +19,13 @@ const repos = ["one", "two"].map((name) => ({
   namespace: `code-${name}`,
   branch: "main",
 }));
-const fake = await startFake(0, { indexedRepos: repos, prefix });
+let fake;
+try {
+  fake = await startFake(0, { indexedRepos: repos, prefix });
+} catch (error) {
+  fs.rmSync(box.dir, { recursive: true, force: true });
+  throw error;
+}
 const env = {
   ...baseEnv(box.home),
   ANTHROPIC_API_KEY: "dummy-endpoint-model-key",

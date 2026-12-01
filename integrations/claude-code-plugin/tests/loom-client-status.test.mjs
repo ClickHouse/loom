@@ -208,7 +208,8 @@ async function statusProcess(plugin, config, env, hookEnv = {}) {
   const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-status-proc-")));
   fs.mkdirSync(path.join(home, ".loom"));
   fs.writeFileSync(path.join(home, ".loom", "config.json"), JSON.stringify(config));
-  saveInstall(hookEnv, { tmp: home });
+  // The hooks start in the environment the status script runs in.
+  saveInstall({ LOOM_BASE_URL: "http://127.0.0.1:9", ...hookEnv }, { tmp: home });
   try {
     return await new Promise((resolve) => {
       const child = spawn(process.execPath, [script], {

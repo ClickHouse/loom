@@ -547,7 +547,13 @@ test("the owned endpoint selects the SessionStart plane even when LOOM_MODE diff
   assert.match(code.out, new RegExp(`^${SCOPE_OWN}\n$`));
   assert.deepEqual(code.ops, ["code.index_status", "code.repos"]);
   const memory = await sent("schema_profile=plugin&mode=memory", { ...PLUGIN, LOOM_MODE: "code" });
-  assert.match(memory.out, new RegExp(`^# Loom memory primer: ${TAG_OWN}\n$`));
+  // The primer says the variable does not change the planes, then the memory primer alone.
+  assert.match(
+    memory.out,
+    new RegExp(
+      `^Loom: LOOM_MODE=code does not change this Claude Code install, whose MCP endpoint selects memory;[^\n]*\n+# Loom memory primer: ${TAG_OWN}\n$`,
+    ),
+  );
   assert.deepEqual(memory.ops, ["collection.list", "context.pack", "task.counts"]);
   const both = await sent("schema_profile=plugin&mode=both");
   assert.deepEqual(both.ops, [...code.ops, ...memory.ops].sort());

@@ -218,7 +218,8 @@ set `server_url` to the complete endpoint with `schema_profile=plugin` and `mode
 ```
 
 Both the hooks and the MCP listing follow the mode in the endpoint. Omit `mode` to use
-both planes. The Claude Code plugin does not use `LOOM_MODE`.
+both planes. The Claude Code plugin does not use `LOOM_MODE`; a session whose `LOOM_MODE`
+names another mode is told so in its primer.
 
 **Stop gates.** Two of the plugin's Stop hooks can hold the end of a session once: the
 validate gate, on findings about the memory keys the session wrote; and the

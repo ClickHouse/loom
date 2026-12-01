@@ -84,6 +84,8 @@ test("the Claude endpoint selects the same plane for hooks and MCP without rewri
     ["schema_profile=plugin-memory", "both"],
     ["schema_profile=compact&mode=memory", "both"],
     ["schema_profile=plugin&mode=%20code%20", "code"],
+    ["schema_profile=plugin&mode=%1Fmemory", "memory"],
+    ["schema_profile=plugin&mode=%EF%BB%BFcode", "both"],
     ["mode=memory", "both"],
   ]) {
     const url = `https://loom.example/proxy/mcp?toolset=coding%2Btracker&${query}`;

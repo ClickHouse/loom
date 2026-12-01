@@ -108,16 +108,40 @@ export function saveInstall(env = process.env, { tmp } = {}) {
     writeJsonFile(installStatePath(tmp), { invalid: true, plugin });
     throw error;
   }
-  const url =
-    (env.CLAUDE_PLUGIN_OPTION_SERVER_URL ?? env.CLAUDE_CODE_MCP_SERVER_URL) === undefined ? "" : endpoint.base;
+  // The base the hooks use, the option's or the environment default's, so the
+  // agent's shell reads the lookup their server answered.
   writeJsonFile(installStatePath(tmp), {
-    url,
+    url: endpoint.base,
     mode: endpoint.mode,
     plugin,
     pointers: promptPointersSetting(env),
     context: String(env.CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT || ""),
     recall: String(env.CLAUDE_PLUGIN_OPTION_PROMPT_RECALL || ""),
   });
+}
+
+/** The primer's line for a LOOM_MODE the installed endpoint overrides: under
+ *  Claude Code's plugin the endpoint's `mode` alone selects the planes. "" when
+ *  the variable is unset or agrees, and under Codex, where it is the mode. The
+ *  endpoint is never echoed: its query may hold a credential. */
+export function endpointModeNotice(env = process.env) {
+  if (entryIsFixed() || !claudeEntryInUse(env)) return "";
+  const asked = String(env.LOOM_MODE || "")
+    .trim()
+    .toLowerCase();
+  if (!["both", "memory", "code"].includes(asked)) return "";
+  let mode;
+  try {
+    mode = claudeEndpoint(env).mode;
+  } catch (error) {
+    if (!(error instanceof EndpointError)) throw error;
+    return "";
+  }
+  if (asked === mode) return "";
+  return (
+    `Loom: LOOM_MODE=${asked} does not change this Claude Code install, whose MCP endpoint selects ${mode}; ` +
+    "set the mode in server_url instead (`schema_profile=plugin&mode=memory` or `mode=code`, no mode for both)."
+  );
 }
 
 /** The live or last saved Claude endpoint selects the mode; Codex uses LOOM_MODE. */

@@ -825,8 +825,9 @@ claude plugin install loom@loom \
 
 Omit `mode` to use both planes. A toolset without a `coding` part keeps its MCP
 listing even when the hooks use one plane. The Claude Code plugin follows its
-endpoint, not `LOOM_MODE`. Codex and hand-wired clients use `LOOM_MODE` for their
-hooks; it does not change their MCP listings.
+endpoint, not `LOOM_MODE`; where `LOOM_MODE` names another mode, the session's primer
+says so. Codex and hand-wired clients use `LOOM_MODE` for their hooks; it does not change
+their MCP listings.
 
 ## The MCP entry and its header helper
 

@@ -5,7 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { readJsonFile, tmpStatePath, writeJsonFile } from "./tmp-state.mjs";
+import { readJsonFile, tmpStatePath, touchPrivateFile, writeJsonFile } from "./tmp-state.mjs";
 
 const SHELLS = new Set(["sh", "dash", "bash", "zsh", "busybox", "cmd.exe", "powershell.exe", "pwsh.exe", "pwsh"]);
 const MAX_ANCESTORS = 3;
@@ -86,31 +86,34 @@ export function publishProject(payload, { pid = process.ppid, identity = process
 }
 
 /** A helper may sit below a shell. Only the nearest client above known shells can match.
- *  Lookup misses keep the existing behavior: no implicit checkout scope. */
+ *  Lookup misses keep the existing behavior: no implicit checkout scope. A match
+ *  refreshes the file's time, so a session that outlives the stale-state sweep
+ *  keeps its context. */
 export async function sessionProject({ pid = process.ppid, identity = processIdentity, tmp, waitMs = LOOKUP_MS } = {}) {
   const deadline = Date.now() + waitMs;
-  const ancestors = [];
+  let client = null;
   for (let n = 0; n < MAX_ANCESTORS && pid > 1; n++) {
     const current = identity(pid);
     if (!current?.born || !Number.isSafeInteger(current.parent) || current.parent === current.pid) break;
     if (!SHELLS.has(String(current.name || "").toLowerCase())) {
-      ancestors.push(current);
+      client = current;
       break;
     }
     pid = current.parent;
     if (waitMs > 0 && Date.now() >= deadline) break;
   }
-  if (ancestors.length === 0) return null;
+  if (!client) return null;
+  const file = contextPath(client, tmp);
   do {
-    for (const ancestor of ancestors) {
-      const context = readJsonFile(contextPath(ancestor, tmp), null);
-      if (
-        context?.identity?.born === ancestor.born &&
-        context.identity.pid === ancestor.pid &&
-        path.isAbsolute(String(context.cwd || "")) &&
-        context.session
-      )
-        return context;
+    const context = readJsonFile(file, null);
+    if (
+      context?.identity?.born === client.born &&
+      context.identity.pid === client.pid &&
+      path.isAbsolute(String(context.cwd || "")) &&
+      context.session
+    ) {
+      touchPrivateFile(file);
+      return context;
     }
     if (Date.now() >= deadline) return null;
     await new Promise((resolve) => setTimeout(resolve, Math.min(25, deadline - Date.now())));

@@ -35,6 +35,21 @@ test("a scope receipt belongs to one native process, session and endpoint", asyn
   }
 });
 
+test("a session that reads its context keeps the file fresh for the stale-state sweep", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "loom-project-test-"));
+  const client = { pid: 10, parent: 1, born: "first", name: "claude" };
+  try {
+    publishProject({ cwd: tmp, session_id: "s" }, { pid: client.pid, identity: () => client, tmp });
+    const [file] = fs.readdirSync(tmp).filter((name) => name.startsWith("loom-mcp-project-"));
+    const dayAgo = new Date(Date.now() - 25 * 60 * 60 * 1000);
+    fs.utimesSync(path.join(tmp, file), dayAgo, dayAgo);
+    assert.equal((await sessionProject({ pid: client.pid, identity: () => client, tmp, waitMs: 0 })).session, "s");
+    assert.ok(Date.now() - fs.statSync(path.join(tmp, file)).mtimeMs < 60 * 1000);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 test("the native platform supplies this live process's creation identity", () => {
   const failures = [];
   const run = (...args) => {

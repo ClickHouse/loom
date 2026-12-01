@@ -529,16 +529,16 @@ a single `~/.loom/config.json` for the hooks and the header helper:
 
 ```json
 {
-  "url": "https://loom.your-host.example",
   "token": "<writer JWT>",
   "namespace": "your-namespace"
 }
 ```
 
-The plugin reads `url` / `token` / `namespace` / `org` from it — no shell
-exports, no `settings.json` edits. The installed endpoint is authoritative for both MCP and hook requests; its path
-before `/mcp` is the HTTP base, including a reverse-proxy prefix. `LOOM_BASE_URL`
-sets the default only when no endpoint was configured. `chmod 600 ~/.loom/config.json` — it holds a token.
+The hooks read `token` / `namespace` / `org` from it — no shell exports, no
+`settings.json` edits. The installed endpoint, not the file's `url`, is the
+server for both MCP and hook requests; its path before `/mcp` is the HTTP base,
+including a reverse-proxy prefix. `LOOM_BASE_URL` sets the default only when no
+endpoint was configured. `chmod 600 ~/.loom/config.json` — it holds a token.
 
 ### Generic / non-plugin clients
 

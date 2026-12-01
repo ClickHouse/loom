@@ -36,7 +36,6 @@ import { ensureCredential } from "../lib/first-session.mjs";
 import {
   agentMode,
   claudeEntryInUse,
-  pluginDefaults,
   envNumber,
   envSwitch,
   gitToplevel,
@@ -48,6 +47,7 @@ import {
   resolveToken,
 } from "../lib/loom-client.mjs";
 import { claudeEndpoint, EndpointError } from "../lib/mcp-endpoint.mjs";
+import { entryIsFixed } from "../lib/plugin-options.mjs";
 import { projectReceiptKey, sessionProject } from "../lib/mcp-project.mjs";
 import { noteHeaderScope, readCache, resolveIndexedRepo, scopeHeader, scopeKey } from "../lib/repo-scope.mjs";
 
@@ -141,7 +141,7 @@ async function main() {
   try {
     resolveServerUrl();
     // Codex's fixed entry has no session-project file: its checkout is the cwd.
-    const fixed = Boolean(pluginDefaults().server_url);
+    const fixed = entryIsFixed();
     token = resolveToken() || (await hookToken()) || (await signedUpToken());
     const code = planeEnabled("code");
     const project = code && !fixed ? await sessionProject() : null;

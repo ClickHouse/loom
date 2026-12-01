@@ -10,6 +10,7 @@ import path from "node:path";
 import {
   applyPluginOptions,
   helperEnvHidden,
+  endpointModeNotice,
   hooksServerUrl,
   installContext,
   installMode,
@@ -392,7 +393,11 @@ test("the hook saves the prompt_context option as written, for the status script
 
 test("a script in the agent's shell names the hooks' server: the saved endpoint, else theirs", () => {
   const state = { tmp: tmp() };
-  const saved = { base: process.env.LOOM_BASE_URL, option: process.env.CLAUDE_PLUGIN_OPTION_SERVER_URL };
+  const saved = {
+    base: process.env.LOOM_BASE_URL,
+    option: process.env.CLAUDE_PLUGIN_OPTION_SERVER_URL,
+    config: process.env.LOOM_CONFIG_FILE,
+  };
   try {
     delete process.env.LOOM_BASE_URL;
     delete process.env.CLAUDE_PLUGIN_OPTION_SERVER_URL;
@@ -405,10 +410,19 @@ test("a script in the agent's shell names the hooks' server: the saved endpoint,
     // for it and outranks LOOM_BASE_URL, as the endpoint does for the hooks.
     saveInstall({ ...ENDPOINT_ENV, CLAUDE_PLUGIN_OPTION_SERVER_URL: "https://install.example/mcp" }, state);
     assert.equal(hooksServerUrl(state), "https://install.example");
+    // Without the option the hooks use the default endpoint, never config.json's url,
+    // and so does the shell.
+    delete process.env.LOOM_BASE_URL;
+    const config = path.join(state.tmp, "config.json");
+    fs.writeFileSync(config, JSON.stringify({ url: "https://team.example", token: "cfg.tok" }));
+    process.env.LOOM_CONFIG_FILE = config;
+    saveInstall({ CLAUDE_PLUGIN_ROOT: "/plugin" }, state);
+    assert.equal(hooksServerUrl(state), "http://localhost:7777");
   } finally {
     for (const [name, value] of [
       ["LOOM_BASE_URL", saved.base],
       ["CLAUDE_PLUGIN_OPTION_SERVER_URL", saved.option],
+      ["LOOM_CONFIG_FILE", saved.config],
     ]) {
       if (value === undefined) delete process.env[name];
       else process.env[name] = value;
@@ -467,9 +481,9 @@ test("the hook saves the install URL and whether it ran as the plugin's for the 
     // the MCP entry's order: the saved option first, then LOOM_BASE_URL
     process.env.LOOM_BASE_URL = "https://env/";
     assert.equal(statusServerUrl(state), "https://b");
-    // the plugin's hook without the option: no URL, and the record that it ran
+    // the plugin's hook without the option: the default endpoint's base, and the record that it ran
     saveInstall({ CLAUDE_PLUGIN_ROOT: "/plugin" }, state);
-    assert.equal(installServerUrl(state), "");
+    assert.equal(installServerUrl(state), "http://localhost:7777");
     assert.equal(ranAsPlugin(state), true);
     // a hand-wired hook with neither removes the file
     saveInstall({}, state);
@@ -537,4 +551,36 @@ test("the manifest declares one complete endpoint for roster and mode", () => {
   const mcp = JSON.parse(fs.readFileSync(new URL("../.mcp.json", import.meta.url), "utf8"));
   assert.equal(mcp.mcpServers.loom.url, "${user_config.server_url}");
   assert.match(mcp.mcpServers.loom.headersHelper, /loom-mcp-headers\.mjs/);
+});
+
+test("the primer says when LOOM_MODE does not change a Claude Code install's planes", () => {
+  const at = (query, mode) =>
+    endpointModeNotice({
+      CLAUDE_PLUGIN_ROOT: "/plugin",
+      CLAUDE_PLUGIN_OPTION_SERVER_URL: `https://loom.test/mcp?toolset=coding&schema_profile=plugin${query}`,
+      LOOM_MODE: mode,
+    });
+  assert.match(
+    at("", "code"),
+    /^Loom: LOOM_MODE=code does not change this Claude Code install, whose MCP endpoint selects both;/,
+  );
+  assert.match(at("&mode=memory", "Both"), /LOOM_MODE=both .* selects memory;/);
+  for (const [query, mode] of [
+    ["&mode=code", "code"],
+    ["", "both"],
+    ["", ""],
+    ["", "typo"],
+  ]) {
+    assert.equal(at(query, mode), "", `${query} ${mode}`);
+  }
+  // Not the plugin's entry (a hand-wired client), or an invalid endpoint: nothing.
+  assert.equal(endpointModeNotice({ LOOM_MODE: "code" }), "");
+  assert.equal(
+    endpointModeNotice({
+      CLAUDE_PLUGIN_ROOT: "/plugin",
+      CLAUDE_PLUGIN_OPTION_SERVER_URL: "https://loom.test",
+      LOOM_MODE: "code",
+    }),
+    "",
+  );
 });
