@@ -8,10 +8,11 @@
 //
 // Entry shape: {ts, indexed:false} | {ts, indexed:false, unreadable} |
 // {ts, indexed:false, unresolved:true, by} | {ts, indexed:true, org, namespace,
-// repo, branch, prefixes, asOf, fetchedAt, matchedVia, own, stage,
-// searchable, coverage, status}. `unreadable` is the row of an index that
-// holds a candidate and that this caller may not read (`refusedRow`); `own`
-// says the hit is the repository at the checkout's `origin` (`namesRemote`).
+// repo, branch, prefixes, asOf, fetchedAt, matchedVia, own, keyed, source,
+// stage, searchable, coverage, status}. `unreadable` is the row of an index
+// that holds a candidate and that this caller may not read (`refusedRow`);
+// `own` says the hit is the repository at the checkout's `origin`
+// (`ownRepository`).
 // A definite answer is trusted CACHE_TTL_MS; an unresolved one (the server
 // did not answer) UNRESOLVED_TTL_MS, then the next caller retries.
 //
@@ -117,13 +118,32 @@ export function namesRemote(repo, at) {
   return at === name || (name.split("/").length === 2 && at === `github.com/${name}`);
 }
 
-/** An index entry's name as written, lower-cased, without a trailing `/` or `.git`. */
+/** An index entry's name as written, lower-cased, without a trailing `/` or
+ *  `.git`; the host of a name that has one is folded as a remote's is. */
 function plainName(repo) {
-  return String(repo || "")
+  const name = String(repo || "")
     .trim()
     .replace(/\/+$/, "")
     .replace(/\.git$/i, "")
     .toLowerCase();
+  const [host, ...rest] = name.split("/");
+  return rest.length > 1 && HOST_ALIASES[host] ? `${HOST_ALIASES[host]}/${rest.join("/")}` : name;
+}
+
+/** Whether the listed row `hit` is the repository at `at` (`remoteAt`), host
+ *  included. A server that sends the entry's key (`repo_key`: the host and
+ *  path of its remote) is taken at its word. One that sends none leaves the
+ *  name: an entry added by its remote (`source` registry) is named by rule
+ *  (`namesRemote`), and an operator's entry is named freely, so its
+ *  `owner/name` may be on any host and it is not taken for the checkout's. */
+export function ownRepository(hit, at) {
+  if (!at || !hit) return false;
+  // The key keeps a port the remote's `host/path` drops.
+  const key = String(hit.repo_key || "")
+    .toLowerCase()
+    .replace(/^([^/]+):\d+\//, "$1/");
+  if (key) return key === at;
+  return hit.source === "registry" && namesRemote(hit.repo, at);
 }
 
 /** Whether the index entry named `repo` names a host, and another one than
@@ -150,7 +170,7 @@ export function repoLookupOutcome(repos, slug, branch = "", at = "") {
   const want = slug.includes("/") ? nameSlug(slug) : slug;
   let mine = readable.filter((r) => nameSlug(r.repo) === want && !onAnotherHost(r.repo, at));
   // `team/app` and `host/team/app` both listed: the remote's own repository, not its namesake.
-  const own = mine.filter((r) => namesRemote(r.repo, at));
+  const own = mine.filter((r) => ownRepository(r, at) || namesRemote(r.repo, at));
   if (own.length) mine = own;
   if (!mine.length && !slug.includes("/")) {
     // A bare name (`loom`) matches the one readable repository of that name;
@@ -190,7 +210,9 @@ export function candidateLookupOutcome(repos, remotes, branch = "") {
   }
   const fork = repos.repos.find((r) => r && r.matched_via === "fork_of" && r.readable !== false);
   const up = fork ? String(fork.repo || "").toLowerCase() : "";
-  const o = up ? repoLookupOutcome(repos, up, branch) : { indexed: false };
+  // The parent is the row the server marked, on its own host: GitHub for a name without one.
+  const upAt = up.split("/").length > 2 ? plainName(up) : `github.com/${up}`;
+  const o = up ? repoLookupOutcome(repos, up, branch, upAt) : { indexed: false };
   if (o.hit) return { hit: o.hit, via: "fork_of", checkoutSlug: String(fork.checkout_slug || ""), matchedSlug: up };
   // A bare configured name is the last segment of an entry's name.
   const named = (r, c) => (c.slug.includes("/") ? nameSlug(r.repo) : plainName(r.repo).split("/").pop()) === c.slug;
@@ -286,7 +308,7 @@ export function lastLookup(root, tmp = os.tmpdir(), asked = {}) {
 
 /** Whether `entry` says the server holds the checkout's own repository in an
  *  index this caller reads: a hit on the `origin` remote whose host and path
- *  the index names (`own`). A hit through `upstream`, another remote, a
+ *  are the entry's (`own`, by `ownRepository`). A hit through `upstream`, another remote, a
  *  fork's parent or the configured `code_repo`, and a name that matches on
  *  another host, are other repositories' indexes. The prompt's code pointers
  *  under `auto`, and the instruction block setup writes for them, follow
@@ -452,13 +474,17 @@ function hitEntry(ts, match, st, originAt) {
     fetchedAt: st?.clone_fetched_at || "",
     matchedVia: match.via || "",
     checkoutSlug: match.checkoutSlug || "",
-    own: match.via === "origin" && namesRemote(hit.repo, originAt),
+    own: match.via === "origin" && ownRepository(hit, originAt),
+    // Whether the server said which host the repository is on (`repo_key`),
+    // and where the entry came from: what the status check explains `own` by.
+    keyed: Boolean(hit.repo_key),
+    source: String(hit.source || ""),
     // A first index still being built (`queued`, `cloning`, `indexing`,
     // `embedding`, `error`; "" for an operator's entry and `ready`), and
     // whether the vector leg answers yet.
     stage: String(hit.stage || ""),
     searchable: hit.searchable !== false,
-    coverage: Number.isFinite(Number(hit.embedding_coverage)) ? Number(hit.embedding_coverage) : 1,
+    coverage: typeof hit.embedding_coverage === "number" ? hit.embedding_coverage : 1,
     primaryNamespace: primaryNamespaceOf(hit),
     // What the primer reads of the status answer, kept for a process that
     // takes this entry from the cache; null when the server did not answer it.

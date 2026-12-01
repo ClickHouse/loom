@@ -124,7 +124,14 @@ const INDEXED = {
 };
 const PROMPT = "How are nested record prefixes combined before validation?";
 /** The repository as code.repos lists it once it is indexed. */
-const LISTED = { repo: "x/y", org: "o", namespace: "code-x", branch: "main", readable: true };
+const LISTED = {
+  repo: "x/y",
+  repo_key: "github.com/x/y",
+  org: "o",
+  namespace: "code-x",
+  branch: "main",
+  readable: true,
+};
 /** Whether a request's body holds any of the prompt. */
 const carriesPrompt = (body) => /nested|record prefixes|validation/.test(body);
 
@@ -268,7 +275,7 @@ const OTHERS_INDEX = { ...INDEXED, own: false };
  *  repository this caller reads: what a lookup can have left. */
 const NOT_OWN = [
   ["found in no index", { cached: { indexed: false } }],
-  ["found in no index, the entry lapsed", { cached: { indexed: false }, age: CACHE_TTL_MS + 1000 }],
+  ["found in no index, minutes ago", { cached: { indexed: false }, age: CACHE_TTL_MS - 5000 }],
   [
     "indexed, and the caller is not a reader",
     { cached: { indexed: false, unreadable: { repo: "x/y", namespace: "code-x", reason: "not_member" } } },
@@ -278,7 +285,7 @@ const NOT_OWN = [
   ["another remote's index", { cached: { ...OTHERS_INDEX, matchedVia: "remote:mirror" } }],
   ["the index of the repository the origin is a fork of", { cached: { ...OTHERS_INDEX, matchedVia: "fork_of" } }],
   ["an index of the same name on another host", { cached: OTHERS_INDEX }],
-  ["another repository's index, the entry lapsed", { cached: OTHERS_INDEX, age: CACHE_TTL_MS + 1000 }],
+  ["another repository's index, minutes ago", { cached: OTHERS_INDEX, age: CACHE_TTL_MS - 5000 }],
   ["an entry that does not say whose index it is", { cached: { ...INDEXED, own: undefined } }],
 ];
 
@@ -367,7 +374,7 @@ for (const [name, fixture, env, via] of OTHER_REPOSITORIES) {
 
 test("an index that names another host than the checkout's remote is another repository's, under auto and on", async (t) => {
   // The server matches on owner and name alone, so it lists the internal host's repository.
-  const repos = [{ ...LISTED, repo: "git.example.com/x/y" }];
+  const repos = [{ ...LISTED, repo: "git.example.com/x/y", repo_key: "git.example.com/x/y" }];
   for (const switches of [{}, { LOOM_PROMPT_PACK: "on" }]) {
     const { seen, ask, withPrompt, entry } = await listening(t, { repos });
     assert.deepEqual(await ask(switches), SILENT);
@@ -375,6 +382,71 @@ test("an index that names another host than the checkout's remote is another rep
     assert.deepEqual(withPrompt(), []);
     assert.equal(entry().indexed, false);
   }
+});
+
+test("auto takes an entry the operator named owner/name for the checkout's own only on the host its key names", async (t) => {
+  // The entry's name says no host; its remote is on an internal one, and the server's key says so.
+  const repos = [{ ...LISTED, repo_key: "git.example.com/x/y", source: "config" }];
+  // A checkout of the GitHub repository of that owner and name is another repository.
+  const github = await listening(t, { repos });
+  assert.deepEqual(await github.ask({}), SILENT);
+  assert.deepEqual(github.seen, ["/v1/code.repos", "/v1/code.index_status"]);
+  assert.deepEqual(github.withPrompt(), []);
+  assert.equal(github.entry().own, false);
+  // The checkout of the internal repository is searched there.
+  const internal = await listening(t, { repos, remotes: { origin: "ssh://git@git.example.com:7999/x/y.git" } });
+  assert.match(sent(await internal.ask({})), /src\/parser\.py:10-14 combine/);
+  assert.equal(internal.entry().own, true);
+  // A key that keeps the remote's port is the same repository.
+  const ported = await listening(t, {
+    repos: [{ ...LISTED, repo_key: "git.example.com:7999/x/y" }],
+    remotes: { origin: "ssh://git@git.example.com:7999/x/y.git" },
+  });
+  assert.match(sent(await ported.ask({})), /src\/parser\.py:10-14 combine/);
+});
+
+test("auto on a server that sends no key takes only an entry named by rule for the checkout's own", async (t) => {
+  const { repo_key: _, ...unkeyed } = LISTED;
+  // An entry added by its remote is `owner/name` on GitHub and `host/owner/name` elsewhere.
+  const added = await listening(t, { repos: [{ ...unkeyed, source: "registry" }] });
+  assert.match(sent(await added.ask({})), /src\/parser\.py:10-14 combine/);
+  assert.equal(added.entry().own, true);
+  // An operator's entry is named freely: its `owner/name` may be on any host.
+  for (const source of ["config", undefined]) {
+    const operators = await listening(t, { repos: [{ ...unkeyed, source }] });
+    assert.deepEqual(await operators.ask({}), SILENT, String(source));
+    assert.deepEqual(operators.seen, ["/v1/code.repos", "/v1/code.index_status"], String(source));
+    assert.deepEqual(operators.withPrompt(), []);
+    assert.equal(operators.entry().own, false);
+    // `on` searches the index the lookup matched.
+    const on = await listening(t, { repos: [{ ...unkeyed, source }] });
+    assert.match(sent(await on.ask({ LOOM_PROMPT_PACK: "on" })), /src\/parser\.py:10-14 combine/);
+  }
+});
+
+test("auto asks again once the last answer is ten minutes old, with no prompt text", async (t) => {
+  // In no index then, and still in none: one lookup, and its answer stands for the next prompt.
+  const none = await listening(t, { cached: { indexed: false }, age: CACHE_TTL_MS + 1000 });
+  assert.deepEqual(await none.ask({}), SILENT);
+  assert.deepEqual(none.seen, ["/v1/code.repos"]);
+  assert.deepEqual(none.withPrompt(), []);
+  assert.deepEqual(await none.ask({}), SILENT);
+  assert.deepEqual(none.seen, ["/v1/code.repos"]);
+  // In no index then, the checkout's own repository indexed since: the prompt is searched.
+  const since = await listening(t, { cached: { indexed: false }, age: CACHE_TTL_MS + 1000, repos: [LISTED] });
+  assert.match(sent(await since.ask({})), /src\/parser\.py:10-14 combine/);
+  assert.deepEqual(since.seen, ["/v1/code.repos", "/v1/code.index_status", "/v1/code.search"]);
+  assert.deepEqual(since.withPrompt(), ["/v1/code.search"]);
+  // Another repository's index then and now: the lookup, and nothing with the prompt.
+  const other = await listening(t, {
+    cached: OTHERS_INDEX,
+    age: CACHE_TTL_MS + 1000,
+    remotes: { origin: "git@git.example.com:x/y.git" },
+    repos: [LISTED],
+  });
+  assert.deepEqual(await other.ask({}), SILENT);
+  assert.deepEqual(other.seen, ["/v1/code.repos", "/v1/code.index_status"]);
+  assert.deepEqual(other.withPrompt(), []);
 });
 
 /** One repository on a host other than GitHub, as its remote is written. */
@@ -388,7 +460,8 @@ const INTERNAL_REMOTES = [
 for (const origin of INTERNAL_REMOTES) {
   test(`auto finds the host-qualified index of an internal host's repository: ${origin}`, async (t) => {
     // The index names the repository `host/owner/name`, as an add of a non-GitHub remote stores it.
-    const repos = [{ ...LISTED, repo: "git.example.com/team/app", namespace: "code-app" }];
+    const name = "git.example.com/team/app";
+    const repos = [{ ...LISTED, repo: name, repo_key: name, namespace: "code-app" }];
     const { seen, bodies, ask, entry } = await listening(t, { remotes: { origin }, repos });
     assert.match(sent(await ask({})), /src\/parser\.py:10-14 combine/);
     assert.deepEqual(seen, ["/v1/code.repos", "/v1/code.index_status", "/v1/code.search"]);

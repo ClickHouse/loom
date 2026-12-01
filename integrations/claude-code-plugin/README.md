@@ -399,7 +399,11 @@ The code search also sends a longer or multi-line prompt with its lines, up to
   memory alone, sends no prompt text to the code index. The lookup that
   decides this names the checkout's remotes and nothing of the prompt, and
   its answer is kept per server and per token: two sessions in one checkout
-  that talk to different Looms never share it.
+  that talk to different Looms never share it. The server says which host
+  each entry's repository is on; one that does not yet (it needs the next
+  server release) is trusted only for entries added by their remote, so
+  there an entry the operator configured gets `prompt_pack=on` to be
+  searched.
 - **The one line that turns the pointers off** is `LOOM_PROMPT_PACK=off` in
   the environment Claude Code starts in, or `--config prompt_pack=off` at
   install. The agent then searches the index with its tools when a task calls

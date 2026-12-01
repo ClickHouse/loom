@@ -951,29 +951,33 @@ and set the variable.
   the entry the SessionStart hook writes, which the hooks around a read, a search or an
   edit renew once it is ten minutes old.
   - **The checkout's own repository is in an index the session reads:** the prompt is
-    searched. That is the repository at the checkout's `origin` remote, host included:
-    an index names a GitHub repository `owner/name` and a repository of any other host
-    `host/owner/name`. An operator's entry that names another host's repository
-    `owner/name`, without the host, reads as GitHub's and is not searched under `auto`:
-    name it with its host, or set `prompt_pack` to `on`. The host is the one the remote's
-    URL spells, so a remote written with an alias of the SSH configuration
-    (`git@work:owner/name`) is not recognised either; `/loom:loom-status` shows the host
-    it read. The hook renews a lapsed entry itself before it searches.
+    searched. That is the repository at the checkout's `origin` remote, host included.
+    The server says which host each entry's repository is on (`repo_key` in `code.repos`,
+    from the entry's remote), and the plugin compares it with the host and path of the
+    origin. A server that does not send it is taken at its word only for an entry added
+    by its remote, which is named `owner/name` on GitHub and `host/owner/name` on any
+    other host. An entry the operator configured is named freely, so on such a server it
+    is not searched under `auto` (this needs the next server release); `prompt_pack` `on`
+    searches it. The host is the one the remote's URL spells, so a remote written with an
+    alias of the SSH configuration (`git@work:owner/name`) is not recognised;
+    `/loom:loom-status` shows the host it read.
   - **Loom matched another repository's index to the checkout:** the prompt is not sent
     to it. That covers the `upstream` remote's index or another remote's, the index of
     the repository the origin is a fork of, the one `code_repo` names, and one whose
     owner and name match on another host.
-  - **This Loom holds no index of it, or none the session reads:** the hook sends no
-    request at all. An install that uses Loom for memory alone, or a Loom that does not
-    hold the repository, sends the code index no prompt text.
-  - **No lookup has answered yet** (none ran, or SessionStart's ran out of time): the
-    hook asks once itself, so the one prompt of a headless run still gets its pointers.
-    The lookup is one `code.repos` naming the checkout's remotes (owner and name) and,
-    for a repository it lists, one `code.index_status` naming its namespace; neither
-    carries prompt text. A lookup that fails sends nothing, and the prompt hook asks
-    again no sooner than ten minutes later.
-  - **A repository that becomes indexed** gets pointers from the first prompt after one
-    of those hooks renews the entry, at the latest in the next session.
+  - **This Loom holds no index of it, or none the session reads:** for ten minutes
+    after that answer the hook sends no request at all. An install that uses Loom for
+    memory alone, or a Loom that does not hold the repository, sends the code index no
+    prompt text.
+  - **No lookup has answered in the last ten minutes**, or the one the session made as
+    it started ran out of time: the hook asks itself, so the one prompt of a headless
+    run still gets its pointers. The lookup is one `code.repos` naming the checkout's
+    remotes (owner and name, with the host of one on github.com) and, for a repository it
+    lists, one `code.index_status` naming its namespace; neither carries prompt text. A
+    lookup that fails sends nothing, and the prompt hook asks again no sooner than ten
+    minutes later.
+  - **A repository that becomes indexed** gets pointers from the first prompt after a
+    lookup finds it: ten minutes after the last answer at the latest.
 - **The lookup's answer is kept per server and per token.** Which repositories a Loom
   lists depends on the server and on the caller, so the entry's file is named by the
   checkout, the server asked and the token. Two sessions in one checkout that talk to

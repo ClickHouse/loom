@@ -32,7 +32,14 @@ const TOKEN = `${claims({ alg: "none" })}.${claims({ org: "acme", namespaces: ["
 const JOB_RE = /^loom-(?:flush|record-[A-Za-z]+)-\d+-\d+\.json$/;
 
 /** The row the stub's code.repos lists for the repository example/app. */
-export const LISTED = { repo: "example/app", org: "acme", namespace: "code-app", branch: "main", readable: true };
+export const LISTED = {
+  repo: "example/app",
+  repo_key: "github.com/example/app",
+  org: "acme",
+  namespace: "code-app",
+  branch: "main",
+  readable: true,
+};
 
 /** The stub server. Its code.repos lists `listed`, a row or null for none. */
 async function stub(listed) {

@@ -9,8 +9,8 @@
 // index matched through `upstream`, another remote, a fork's parent or the
 // configured `code_repo`, and one whose name matches on another host, is
 // another repository's: the prompt is not sent to it. Where no lookup has
-// answered yet the hook asks once itself (`code.repos`, which names the
-// checkout's remotes and no prompt text). `on`: the prompt is searched in
+// answered in the last ten minutes the hook asks itself (`code.repos`, which
+// names the checkout's remotes and no prompt text). `on`: the prompt is searched in
 // whatever index the lookup matched to the checkout. `off`: no request.
 //
 // Select one bounded lookup for a qualifying indexed-code question: symbol,
@@ -110,22 +110,20 @@ const START_LOOKUPS = new Set(["claude-code-session-start", "claude-code-mcp-hea
  *  `on`: whatever index that resolver matched to the checkout.
  *
  *  `auto`: only the index of the checkout's own repository (`ownIndexed`).
- *  Where the last lookup answered that the server holds none this caller
- *  reads, nothing is asked, at any age of that answer: the hooks that keep
- *  the entry renew it. Where no lookup has answered (none ran, or the
- *  session's own at its start ran out of time) the hook asks once itself, so
- *  the one prompt of a headless run is not left without pointers. Any other
- *  unanswered lookup, its own included, is not repeated for ten minutes: a
- *  server that is away, or one that refuses the lookup, costs the prompts of
- *  that time no second bound. A lookup that fails leaves the prompt unsent. */
+ *  The last lookup's answer stands for ten minutes, whatever it says and
+ *  also when the server gave none: within them the hook asks nothing where
+ *  the answer is not that index. A server that is away, or one that refuses
+ *  the lookup, so costs the prompts of that time no second bound. The hook
+ *  asks itself where there is no such answer, and once where the lookup the
+ *  session made as it started went unanswered, so the one prompt of a
+ *  headless run is not left without pointers. A lookup that fails leaves the
+ *  prompt unsent. */
 async function indexedRepo(root) {
   const lookup = { consumer: CONSUMER, timeoutMs: TIMEOUT_MS };
   if (POINTERS === "on") return resolveIndexedRepo(root, lookup);
   const last = lastLookup(root);
-  if (last && !last.unresolved && !ownIndexed(last)) return { indexed: false };
-  const unanswered = last?.unresolved === true;
-  if (unanswered && !START_LOOKUPS.has(last.by) && Date.now() - last.ts < CACHE_TTL_MS) return { indexed: false };
-  const entry = unanswered ? (await lookupIndexedRepo(root, lookup)).entry : await resolveIndexedRepo(root, lookup);
+  const stands = last && Date.now() - last.ts < CACHE_TTL_MS && !(last.unresolved && START_LOOKUPS.has(last.by));
+  const entry = stands ? last : (await lookupIndexedRepo(root, lookup)).entry;
   return ownIndexed(entry) ? entry : { indexed: false };
 }
 

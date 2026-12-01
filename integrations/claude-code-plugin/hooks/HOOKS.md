@@ -285,20 +285,24 @@ in.
   the lookup matched any other way is another repository's, and the prompt is
   not sent to it: the `upstream` remote's or another remote's, the one a
   fork's parent has, the one `code_repo` names, and one whose owner and name
-  match on another host. An index names a GitHub repository `owner/name` and
-  a repository of any other host `host/owner/name`, so the host is compared
-  too; an operator's entry that names another host's repository without its
-  host reads as GitHub's and is not searched under `auto`. A session in a checkout this Loom does not index, or on a Loom used
+  match on another host. The server says which host each entry's repository is
+  on (`repo_key` in `code.repos`, from the entry's remote) and the hook
+  compares it with the origin's host and path (`ownRepository` in
+  lib/repo-scope.mjs). A server that sends none is taken at its word only for
+  an entry added by its remote, which is named `owner/name` on GitHub and
+  `host/owner/name` elsewhere; an entry the operator configured is named
+  freely and is then not searched under `auto`. A session in a checkout this Loom does not index, or on a Loom used
   for memory alone, sends no prompt text to the code index.
 - **The lookup carries no prompt text**, and the hook makes it only where no
-  lookup has answered: none ran, or SessionStart's ran out of time. It then
-  asks once (`code.repos`, with the remotes' owner and name), so the one
-  prompt of a headless run still gets its pointers; any other lookup that
-  went unanswered, its own included, is not repeated by the prompt hook for
-  ten minutes, and a failed one sends nothing. Where the last lookup answered that the server holds no
-  index of the checkout's own repository, the hook sends no request at all,
-  at any age of that answer: a checkout that becomes indexed gets pointers
-  from the first prompt after a hook that keeps the entry renews it.
+  lookup has answered in the last ten minutes, or where the one the session
+  made as it started (SessionStart's, the MCP headers helper's) ran out of
+  time. It then asks itself (`code.repos`, with the remotes' owner and name),
+  so the one prompt of a headless run still gets its pointers. Any other
+  answer stands for ten minutes, also one the server did not give: within
+  them the hook sends no request at all where the answer is not the index of
+  the checkout's own repository, and a failed lookup sends nothing. A
+  checkout that becomes indexed gets pointers from the first prompt after a
+  lookup finds it.
 - **The lookup's answer is kept per server and per token.** The entry's file
   is named by the checkout's root, the server asked and the token it was
   asked with, because what a server lists depends on all three. Two sessions

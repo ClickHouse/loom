@@ -370,7 +370,17 @@ const claims = (value) => Buffer.from(JSON.stringify(value)).toString("base64url
 const TOKEN = `${claims({ alg: "none" })}.${claims({ org: "o", namespaces: ["code-x"], sub: "sa:t" })}.sig`;
 
 const REPOS = {
-  repos: [{ org: "o", namespace: "code-x", repo: "x/y", branch: "main", readable: true, git_head: "abc" }],
+  repos: [
+    {
+      org: "o",
+      namespace: "code-x",
+      repo: "x/y",
+      repo_key: "github.com/x/y",
+      branch: "main",
+      readable: true,
+      git_head: "abc",
+    },
+  ],
 };
 
 /** A fake Loom that knows one indexed repository, x/y, and has no primer to give

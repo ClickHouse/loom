@@ -305,7 +305,14 @@ test("status warns, without failing, about a server older than the plugin's mini
 
 // ---- the pointers check: why a prompt here gets code pointers, or does not ----
 
-const LISTED = { repo: "x/y", org: "o", namespace: "code-x", branch: "main", readable: true };
+const LISTED = {
+  repo: "x/y",
+  repo_key: "github.com/x/y",
+  org: "o",
+  namespace: "code-x",
+  branch: "main",
+  readable: true,
+};
 
 /** A checkout with the remotes given, a scratch temp directory and a stub
  *  Loom whose code.repos lists `repos` (null: no answer) and whose
@@ -506,6 +513,22 @@ test("pointers: under auto an index that is not the checkout's own repository wa
     assert.equal(searched.section.search.risk, "low");
     assert.deepEqual(on.ops(), ["code.repos", "code.index_status", "code.search"], via);
   }
+});
+
+test("pointers: an operator's entry on a server that does not say its host warns under auto and is not searched", async (t) => {
+  const { repo_key: _, ...unkeyed } = LISTED;
+  const auto = await pointersFixture(t, { repos: [{ ...unkeyed, source: "config" }] });
+  const { grade, detail, section } = await auto.check();
+  assert.equal(grade, "WARN");
+  assert.equal(
+    detail,
+    "this Loom holds x/y as code-x, and its server does not say which host that repository is on, so under `auto` prompts here get no code pointers and none of their text is sent to code search; a newer server says it, and `prompt_pack` `on` searches that index",
+  );
+  assert.equal(section.own_remote_indexed, false);
+  assert.deepEqual(auto.ops(), ["code.repos", "code.index_status"]);
+  // An entry added by its remote is named by rule, and is the checkout's own without a key.
+  const added = await pointersFixture(t, { repos: [{ ...unkeyed, source: "registry" }] });
+  assert.equal((await added.check()).section.own_remote_indexed, true);
 });
 
 test("pointers: off by the option, by prompt_context or by the mode passes and sends no request", async (t) => {

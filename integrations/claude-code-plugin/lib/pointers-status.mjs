@@ -116,6 +116,14 @@ export async function pointersStatus({ setting, contextOn = true, codePlane = tr
     read_access: "reader",
     stage: entry.stage || standing,
   };
+  if (mode === "auto" && !own && entry.matchedVia === "origin" && !entry.keyed && entry.source !== "registry") {
+    // An operator's entry is named freely, and this server does not say its host.
+    return done(
+      "WARN",
+      `this Loom holds ${entry.repo} as ${entry.namespace}, and its server does not say which host that repository is on, so under \`auto\` ${NOTHING_SENT}; a newer server says it, and \`prompt_pack\` \`on\` searches that index`,
+      facts,
+    );
+  }
   if (mode === "auto" && !own) {
     const other = `this Loom holds ${entry.repo} as ${entry.namespace}, matched through ${matchWords(entry, origin?.at)}`;
     return done(

@@ -514,16 +514,40 @@ test("a GitHub remote matches its owner/name index", () => {
   assert.deepEqual(repoLookupOutcome(rows, "clickhouse/other"), { indexed: false });
 });
 
+const UNKEYED_CH = CH;
+const UNKEYED_INTERNAL = INTERNAL;
+
 test("only a hit on the origin remote's own repository is the checkout's own index", async () => {
   const lookup = async (remotes, rows, env = NO_OVERRIDE) => {
     const dir = checkout(remotes);
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "loom-own-"));
     return (await lookupIndexedRepo(dir, { env, token: "t", post: server(rows).post, tmp })).entry;
   };
+  // The server says which host each entry's repository is on.
+  const CH = { ...UNKEYED_CH, repo_key: "github.com/clickhouse/clickhouse" };
+  const INTERNAL = { ...UNKEYED_INTERNAL, repo_key: "git.example.com/team/app" };
   const own = await lookup([["origin", "git@github.com:ClickHouse/ClickHouse.git"]], [CH]);
   assert.deepEqual([own.matchedVia, own.own, ownIndexed(own)], ["origin", true, true]);
   const internal = await lookup([["origin", "ssh://git@git.example.com:7999/team/app.git"]], [INTERNAL]);
   assert.deepEqual([internal.matchedVia, internal.own, ownIndexed(internal)], ["origin", true, true]);
+  // An entry the operator named `owner/name` whose remote is on an internal host: the
+  // checkout of that host is its own, and the GitHub repository of that name is not.
+  const operators = { ...UNKEYED_CH, repo_key: "git.example.com/clickhouse/clickhouse", source: "config" };
+  const onHost = await lookup([["origin", "https://git.example.com/ClickHouse/ClickHouse.git"]], [operators]);
+  assert.deepEqual([onHost.matchedVia, onHost.own], ["origin", true]);
+  const namesake = await lookup([["origin", "git@github.com:ClickHouse/ClickHouse.git"]], [operators]);
+  assert.deepEqual([namesake.indexed, namesake.matchedVia, namesake.own], [true, "origin", false]);
+  // A server that sends no key: an entry added by its remote is named by rule, and an
+  // operator's entry, named freely, is not taken for the checkout's own.
+  const added = await lookup(
+    [["origin", "git@github.com:ClickHouse/ClickHouse.git"]],
+    [{ ...UNKEYED_CH, source: "registry" }],
+  );
+  assert.deepEqual([added.own, added.keyed, added.source], [true, false, "registry"]);
+  for (const source of ["config", undefined]) {
+    const free = await lookup([["origin", "git@github.com:ClickHouse/ClickHouse.git"]], [{ ...UNKEYED_CH, source }]);
+    assert.deepEqual([free.indexed, free.own, free.keyed], [true, false, false], String(source));
+  }
 
   // Every other way an index is matched to a checkout names another repository.
   const others = [
@@ -629,7 +653,8 @@ test("a lookup's answer is kept for the server asked and the token it was asked 
   const b = { serverUrl: "https://b.example", token: "t" };
   const other = { serverUrl: "https://a.example", token: "u" };
   // Server A holds the repository.
-  await lookupIndexedRepo(dir, { env: NO_OVERRIDE, ...a, post: server([CH]).post, tmp });
+  const listed = [{ ...CH, repo_key: "github.com/clickhouse/clickhouse" }];
+  await lookupIndexedRepo(dir, { env: NO_OVERRIDE, ...a, post: server(listed).post, tmp });
   assert.equal(readCache(dir, Date.now(), tmp, a).own, true);
   // Neither a session on server B nor another principal on A reads that answer.
   assert.equal(readCache(dir, Date.now(), tmp, b), null);
