@@ -37,6 +37,7 @@ from server.erasure.store.predicates import (
     UID,
 )
 from server.erasure.store.steps_pg import delete_pg_idempotency
+from server.knowledge.domain.reports import writer_lease_name as report_writer_lease_name
 from server.knowledge.domain.source_push import writer_lease_name as push_writer_lease_name
 from server.observability import events_stream
 from server.observability.budget_notifications import writer_lease_name
@@ -304,29 +305,38 @@ async def delete_knowledge_reports_by_user(
 ) -> int:
     """Every version of the reports the user filed. On a report the user maintained, every
     version loses the user's name as assignee or writer and the reason they gave; the
-    reporter's words stay."""
+    reporter's words stay. Runs inside the reports' write fence, after any write in flight."""
     params = {"spellings": list(spellings)}
-    n = await delete_scoped(
-        "loom.knowledge_reports", org=org, scope_where=REPORT_FILED, params=params, ch=ch
-    )
     where = f"org = {{org:String}} AND {REPORT_MAINTAINED}"
-    return n + await count_then_mutate(
-        "loom.knowledge_reports",
-        count_where=where,
-        mutation=_REPORT_SCRUB,
-        mutation_where=where,
-        params={"org": org, **params},
-        final=False,
-        ch=ch,
-    )
+    async with lease_writes.fenced(report_writer_lease_name(org), ch=ch) as uncertain:
+        uncertain(True)
+        n = await delete_scoped(
+            "loom.knowledge_reports", org=org, scope_where=REPORT_FILED, params=params, ch=ch
+        )
+        n += await count_then_mutate(
+            "loom.knowledge_reports",
+            count_where=where,
+            mutation=_REPORT_SCRUB,
+            mutation_where=where,
+            params={"org": org, **params},
+            final=False,
+            ch=ch,
+        )
+        uncertain(False)
+        return n
 
 
 async def delete_knowledge_reports_by_namespace(
     org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
-    return await delete_scoped(
-        "loom.knowledge_reports", org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
-    )
+    """Runs inside the reports' write fence, after any write in flight."""
+    async with lease_writes.fenced(report_writer_lease_name(org), ch=ch) as uncertain:
+        uncertain(True)
+        n = await delete_scoped(
+            "loom.knowledge_reports", org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
+        )
+        uncertain(False)
+        return n
 
 
 async def delete_knowledge_gaps_by_namespace(

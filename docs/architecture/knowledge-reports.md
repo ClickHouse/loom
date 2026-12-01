@@ -118,11 +118,13 @@ which later versions carry forward under another writer. The reporter's words st
 (`delete_knowledge_reports_by_user` in `server/erasure/store/steps_ledgers.py`). A
 namespace erasure deletes the namespace's reports. The residue census counts both scopes.
 
-Writes run behind the erasure fence knowledge gaps use (`erasure_since`): while an erasure
-that reaches the report's namespace, reporter, user or maintainer is unfinished, or has
-finished since the request started, submit, update and evidence answer 409
-`ERASURE_RUNNING`, and a version that lands as such an erasure starts is deleted
-(`delete_version`).
+Each write takes the org's durable write fence (`writer_lease_name` in
+`server/knowledge/domain/reports.py`), which both report erasure steps take too. Inside it,
+while an erasure that reaches the report's namespace, reporter, user or maintainer is
+unfinished, or has finished since the request started (`erasure_since`, as knowledge gaps
+use), submit, update and evidence answer 409 `ERASURE_RUNNING`. An insert whose outcome is
+unknown, a cancelled send included, keeps the fence until its send bound passes, so an
+erasure step never runs before a version that may still land.
 
 ## Rolling upgrades
 

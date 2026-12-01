@@ -130,15 +130,3 @@ async def list_reports(
         params=params,
     )
     return [dict(r) for r in rows]
-
-
-async def delete_version(
-    org: str, namespace: str, report_id: str, version: int, *, ch: _CHClient | None = None
-) -> None:
-    """Drop one version an erasure fence caught (a lightweight delete). It waits for the
-    delete, so the erasure's verify census that may follow does not count the row."""
-    await (ch or _default_client()).execute(
-        f"DELETE FROM {TABLE} WHERE org = {{org:String}} AND namespace = {{ns:String}}"
-        " AND report_id = {id:String} AND version = {v:UInt64}",
-        {"org": org, "ns": namespace, "id": report_id, "v": version},
-    )

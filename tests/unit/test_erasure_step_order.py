@@ -160,7 +160,15 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("memory_exposures.delete", ((D, "loom.memory_exposures"),)),
     ("code_search_trace.delete", ((D, "loom.code_search_trace"),)),
     ("search_misses.delete", ((D, "loom.knowledge_gaps"), (D, "loom.search_misses"))),
-    ("knowledge_reports.delete", ((D, "loom.knowledge_reports"), (U, "loom.knowledge_reports"))),
+    (
+        "knowledge_reports.delete",
+        (
+            ("OTHER", "INSERT"),  # the reports' write fence
+            (D, "loom.knowledge_reports"),
+            (U, "loom.knowledge_reports"),
+            (D, "loom._migration_lock"),
+        ),
+    ),
     ("events.delete", ((D, "loom.events"),)),
     ("delete_version_checks.delete", ((D, "loom.delete_version_checks"),)),
     ("memory_webhook_outbox.delete", ((D, "loom.memory_webhook_outbox"),)),
@@ -260,7 +268,10 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("code_search_trace.delete", ((D, "loom.code_search_trace"), (D, "loom.code_search_outcome"))),
     ("search_misses.delete", ((D, "loom.search_misses"),)),
     ("knowledge_gaps.delete", ((D, "loom.knowledge_gaps"),)),
-    ("knowledge_reports.delete", ((D, "loom.knowledge_reports"),)),
+    (
+        "knowledge_reports.delete",
+        (("OTHER", "INSERT"), (D, "loom.knowledge_reports"), (D, "loom._migration_lock")),
+    ),
     ("events.delete", ((D, "loom.events"),)),
     ("memory_drops.delete", ((D, "loom.memory_drops"),)),
     ("delete_version_checks.delete", ((D, "loom.delete_version_checks"),)),
@@ -386,7 +397,10 @@ NS_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("code_search_trace.delete", ((D, "loom.code_search_trace"), (D, "loom.code_search_outcome"))),
     ("search_misses.delete", ((D, "loom.search_misses"),)),
     ("knowledge_gaps.delete", ((D, "loom.knowledge_gaps"),)),
-    ("knowledge_reports.delete", ((D, "loom.knowledge_reports"),)),
+    (
+        "knowledge_reports.delete",
+        (("OTHER", "INSERT"), (D, "loom.knowledge_reports"), (D, "loom._migration_lock")),
+    ),
     ("events.delete", ((D, "loom.events"),)),
     ("memory_drops.delete", ((D, "loom.memory_drops"),)),
     ("delete_version_checks.delete", ((D, "loom.delete_version_checks"),)),
@@ -580,7 +594,15 @@ USER_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("memory_exposures.delete", ((D, "loom.memory_exposures"),)),
     ("code_search_trace.delete", ((D, "loom.code_search_trace"),)),
     ("search_misses.delete", ((D, "loom.knowledge_gaps"), (D, "loom.search_misses"))),
-    ("knowledge_reports.delete", ((D, "loom.knowledge_reports"), (U, "loom.knowledge_reports"))),
+    (
+        "knowledge_reports.delete",
+        (
+            ("OTHER", "INSERT"),  # the reports' write fence
+            (D, "loom.knowledge_reports"),
+            (U, "loom.knowledge_reports"),
+            (D, "loom._migration_lock"),
+        ),
+    ),
     ("events.delete", ((D, "loom.events"),)),
     ("delete_version_checks.delete", ((D, "loom.delete_version_checks"),)),
     ("memory_webhook_outbox.delete", ((D, "loom.memory_webhook_outbox"),)),

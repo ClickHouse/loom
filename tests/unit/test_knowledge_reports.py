@@ -53,7 +53,8 @@ class _Store:
     def __init__(self) -> None:
         self.rows: dict[str, dict[str, Any]] = {}
         self.inserts: list[dict[str, Any]] = []
-        self.deleted: list[tuple[str, int]] = []
+        self.fences: list[list[str]] = []
+        self.marks: list[bool] = []
 
     async def latest(self, org: str, namespace: str, report_id: str, **_: Any) -> Any:
         row = self.rows.get(report_id)
@@ -71,16 +72,11 @@ class _Store:
     async def list_reports(self, org: str, namespace: str, **_: Any) -> Any:
         return sorted(self.rows.values(), key=lambda r: r["updated_at"], reverse=True)
 
-    async def delete_version(self, org: str, namespace: str, report_id: str, version: int) -> None:
-        self.deleted.append((report_id, version))
-        if self.rows.get(report_id, {}).get("version") == version:
-            del self.rows[report_id]
-
 
 @pytest.fixture
 def store(monkeypatch: pytest.MonkeyPatch) -> _Store:
     s = _Store()
-    for name in ("latest", "latest_many", "insert_version", "list_reports", "delete_version"):
+    for name in ("latest", "latest_many", "insert_version", "list_reports"):
         monkeypatch.setattr(reports_store, name, getattr(s, name))
     monkeypatch.setattr(reports_app, "every_replica_stores_reports", lambda: True)
 
@@ -89,6 +85,13 @@ def store(monkeypatch: pytest.MonkeyPatch) -> _Store:
         yield True
 
     monkeypatch.setattr(reports_app.leases, "holding", holding)
+
+    @asynccontextmanager
+    async def fenced(names: list[str], **_: Any) -> AsyncIterator[Any]:
+        s.fences.append(names)
+        yield s.marks.append
+
+    monkeypatch.setattr(reports_app.lease_writes, "fenced_many", fenced)
 
     async def same(org: str, subject: str) -> str:
         return subject
@@ -567,17 +570,27 @@ def test_a_running_erasure_refuses_a_report(store: _Store, monkeypatch: pytest.M
     assert store.inserts == [] and asked == [{"alice", "bob"}]
 
 
-def test_an_erasure_that_starts_before_the_row_lands_deletes_it(
+def test_a_write_holds_the_erasers_fence_until_its_send_settles(
     store: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _as(monkeypatch, "alice")
     _target(monkeypatch, (3, "a" * 64))
     rid = _submit().report_id
+    assert store.fences == [[rules.writer_lease_name(ORG)]] and store.marks == [True, False]
     _as(monkeypatch, "maria", Role.ADMIN)
-    asked = _erasures(monkeypatch, [False, True])
-    with pytest.raises(ErasureRunningError):
+    asked = _erasures(monkeypatch, [])
+    landed = store.insert_version
+
+    async def interrupted(row: dict[str, Any], **_: Any) -> None:
+        await landed(row)
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(reports_store, "insert_version", interrupted)
+    with pytest.raises(asyncio.CancelledError):
         _update(report_id=rid, action="take")
-    assert store.deleted == [(rid, 2)]
+    # Left uncertain: the fence keeps its holder until the send's bound, so an eraser
+    # taking it runs after the version lands.
+    assert store.marks[-1] is True
     # The maintainer and the reporter are both people a user erasure may name.
     assert asked[0] == {"alice", "maria"}
 

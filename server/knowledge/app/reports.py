@@ -18,7 +18,7 @@ import time
 from contextlib import AbstractAsyncContextManager
 from typing import Any
 
-from server.core import leases
+from server.core import lease_writes, leases
 from server.core.datetimes import naive_utc_now
 from server.core.errors import (
     AuthInsufficientError,
@@ -214,20 +214,21 @@ async def _linked(
 
 
 async def _fenced_insert(row: dict[str, Any], started_s: int, people: set[str]) -> None:
-    """Insert a report version behind the erasure fence, as knowledge gaps record a miss:
-    refuse while an erasure reaching the report is unfinished or finished since
-    `started_s`, and delete the version if one started before it landed. `people` are the
-    reporter, the row's user and the maintainers a user erasure may name."""
+    """Insert a report version inside the write fence both report erasers take, refusing
+    while an erasure reaching the report is unfinished or has finished since `started_s`.
+    A send whose outcome is unknown keeps the fence until it settles, so an eraser never
+    runs before it lands. `people`: the reporter, the row's user and its maintainers."""
     from server.knowledge.app.gaps import erasure_since
 
     org, namespace = row["org"], row["namespace"]
     reaching = {p for p in people if p and p != "-"}
-    if await erasure_since(org, namespace, started_s, reaching):
-        raise ErasureRunningError("an erasure reaching this report is running; retry after it")
-    await reports_store.insert_version(row)
-    if await erasure_since(org, namespace, started_s, reaching):
-        await reports_store.delete_version(org, namespace, row["report_id"], row["version"])
-        raise ErasureRunningError("an erasure reaching this report is running; retry after it")
+    name = rules.writer_lease_name(org)
+    async with lease_writes.fenced_many([name], wait_s=_CLAIM_WAIT_S) as uncertain:
+        if await erasure_since(org, namespace, started_s, reaching):
+            raise ErasureRunningError("an erasure reaching this report is running; retry after it")
+        uncertain(True)
+        await reports_store.insert_version(row)
+        uncertain(False)
 
 
 def _claim(org: str, namespace: str, report_id: str) -> AbstractAsyncContextManager[bool]:

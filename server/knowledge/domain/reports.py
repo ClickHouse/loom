@@ -26,6 +26,11 @@ MAX_EVIDENCE = 20  # not a setting: a bound on one report's citations, not a cap
 MAX_RELATED = 20  # not a setting: a bound on one report's links
 
 
+def writer_lease_name(org: str) -> str:
+    """The durable write fence every report write and both report erasers take."""
+    return f"knowledge_reports.writer/{org}"
+
+
 class ReportRefused(ValueError):
     """The request breaks a report rule; the message says which."""
 
