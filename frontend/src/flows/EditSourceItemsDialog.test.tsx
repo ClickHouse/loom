@@ -244,7 +244,7 @@ describe("EditSourceItemsDialog", () => {
     expect(updateKnowledgeSource).toHaveBeenCalledTimes(2);
   });
 
-  it("closes stale ownership and drops a late review after the signed-in identity changes", async () => {
+  it("drops a late review after the signed-in identity changes", async () => {
     let finish!: (value: typeof PARSED) => void;
     vi.mocked(parseKnowledgeSourceLinks).mockReturnValue(
       new Promise((resolve) => {
@@ -260,7 +260,7 @@ describe("EditSourceItemsDialog", () => {
     await act(async () => {
       finish(PARSED);
     });
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Content link preview" })).toBeNull();
     expect(updateKnowledgeSource).not.toHaveBeenCalled();
   });
 

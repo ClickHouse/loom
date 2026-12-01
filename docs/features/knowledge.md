@@ -187,19 +187,17 @@ source also needs the namespace's admin, and a connected one its owner, or that 
 check, sync and retire. A caller with it gets the verbs: Add a source, Edit items, Check,
 Sync now, Rotate credential and Retire. A writer gets them for the sources they added from
 their own connected account, without Rotate credential; a namespace admin can also check,
-sync and retire those. Add a source first chooses the account: your connected account,
-where you can use one, or a shared credential for an admin. With your account, paste
-content links: Check first shows what each one resolves to, then checks access. With a
-shared credential it takes a kind, then that kind's `config` fields as listed below (a
-`gdrive` folder or a `notion` page or database may also be given as a pasted link, a
-`zoom` meeting id with the spaces it is shown with) and its credential. Edit items adds
-pasted links to a source or removes its items. The form checks the server's rules for
-those ids before Check is offered; Check sends `knowledge.source.add` with `dry_run`, and
-Add stays off until the form it would send is the one that passed. A refused check or add
-shows the server's error as it came back. The credential is typed into a password field,
-sent with the request and never shown again; changing the kind or the `recording` provider
-clears it, so it only goes to the store it was typed for, and changing the provider also
-clears the ids typed for the other one.
+sync and retire those. Add a source takes a name, a kind and the account: your connected
+account, where you can use one, or a shared credential for an admin. For every kind but
+`recording`, Select content then takes pasted links or ids: a `gdrive` folder or a
+`notion` page or database may be given as a link. A `recording` source takes Zoom meeting
+ids instead. With pasted links, Check first shows what each one resolves to, then checks
+access. Edit items adds pasted links to a source or removes its items. The form checks the
+server's rules for those ids before Check is offered; Check sends `knowledge.source.add`
+with `dry_run`, and Add stays off until the form it would send is the one that passed. A
+refused check or add shows the server's error as it came back. A shared credential is
+typed into a password field, sent with the request and never shown again; changing the
+kind clears it, so it only goes to the store it was typed for.
 
 | Operation                                                                                         | Role   | Does                                                                                                                              |
 | ------------------------------------------------------------------------------------------------- | ------ | --------------------------------------------------------------------------------------------------------------------------------- |

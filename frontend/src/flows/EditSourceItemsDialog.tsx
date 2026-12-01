@@ -41,10 +41,6 @@ function refused(e: unknown): boolean {
 
 export function EditSourceItemsDialog(props: Props) {
   const scope = useStore(actorScope);
-  const initial = useRef(scope);
-  // The source's ownership projection belongs to the identity that loaded it. The sources
-  // list remounts on a new identity; this keeps the dialog closed for any other parent.
-  if (scope !== initial.current) return null;
   return (
     <EditSourceItems
       key={JSON.stringify([scope, props.org, props.namespace, props.source, props.canManage])}

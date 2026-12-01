@@ -206,7 +206,7 @@ describe("AddSourceDialog's kinds", () => {
     expect(sentBody(1)).toEqual({ ...sentBody(0), dry_run: false });
   }
 
-  it("offers each kind, the shared folder first", () => {
+  it("offers each kind, Google Drive first", () => {
     renderAdd();
     const kinds = within(screen.getByRole("radiogroup", { name: "Kind" }))
       .getAllByRole("radio")
