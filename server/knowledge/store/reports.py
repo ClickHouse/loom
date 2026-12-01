@@ -43,26 +43,30 @@ COLUMNS: tuple[str, ...] = (
     "deleted",
 )
 _SELECT = ", ".join(f"`{c}`" for c in COLUMNS)
+# A change reads the head another replica just wrote: a stale head would pass a version
+# check and write a second version with the same number.
+_SEQUENTIAL = " SETTINGS select_sequential_consistency = 1"
 
 
 async def insert_version(row: dict[str, Any], *, ch: _CHClient | None = None) -> None:
-    """One version of a report, every column, returning once the row is visible: the
-    next read on any replica sees the change it answers with."""
+    """One version of a report, every column, inserted synchronously so it is written
+    before the change answers; a sequential read on any replica then sees it."""
     await (ch or _default_client()).insert(
         TABLE,
         [{c: row[c] for c in COLUMNS}],
-        settings={"async_insert": 1, "wait_for_async_insert": 1},
+        settings={"async_insert": 0, "wait_for_async_insert": 1},
     )
 
 
 async def latest(
     org: str, namespace: str, report_id: str, *, ch: _CHClient | None = None
 ) -> dict[str, Any] | None:
-    """The latest version of one report, or None when it does not exist or was deleted."""
+    """The latest version of one report, or None when it does not exist or was deleted,
+    read with sequential consistency."""
     row = await (ch or _default_client()).query_one(
         f"SELECT {_SELECT} FROM {TABLE} FINAL"
         " WHERE org = {org:String} AND namespace = {ns:String} AND report_id = {id:String}"
-        " AND NOT deleted LIMIT 1",
+        " AND NOT deleted LIMIT 1" + _SEQUENTIAL,
         params={"org": org, "ns": namespace, "id": report_id},
     )
     return dict(row) if row else None
@@ -71,13 +75,14 @@ async def latest(
 async def latest_many(
     org: str, namespace: str, report_ids: list[str], *, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
-    """The latest versions of the given reports that exist."""
+    """The latest versions of the given reports that exist, read with sequential
+    consistency."""
     if not report_ids:
         return []
     rows = await (ch or _default_client()).query_all(
         f"SELECT {_SELECT} FROM {TABLE} FINAL"
         " WHERE org = {org:String} AND namespace = {ns:String}"
-        " AND report_id IN {ids:Array(String)} AND NOT deleted",
+        " AND report_id IN {ids:Array(String)} AND NOT deleted" + _SEQUENTIAL,
         params={"org": org, "ns": namespace, "ids": report_ids},
     )
     return [dict(r) for r in rows]
