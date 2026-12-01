@@ -24,8 +24,8 @@ from server.router import restore as protocol
 from server.settings import settings
 
 
-class RouterRefused(ValueError):
-    """The router's own refusal of a restore read: definite, never an unknown outcome."""
+class NotRestored(ValueError):
+    """A refusal before the control claim, or the router's own: definite, never unknown."""
 
 
 class Budget:
@@ -117,7 +117,7 @@ async def _admitted[T](work: Awaitable[T], cleanup: bool) -> T:
 def _refusal(status: int, answer: Any) -> ValueError:
     """The router's own refusal names its error and code; any other answer is unknown."""
     if status == 404 and isinstance(answer, dict) and answer.get("code") != "NO_SUCH_CELL":
-        return RouterRefused("a router replica is not upgraded: it does not answer restore-read")
+        return NotRestored("a router replica is not upgraded: it does not answer restore-read")
     if (
         status in cell_cli.OPERATOR_REFUSALS
         and isinstance(answer, dict)
@@ -125,7 +125,7 @@ def _refusal(status: int, answer: Any) -> ValueError:
         and (status != 503 or isinstance(answer.get("code"), str))
     ):
         code = f" {answer['code']}" if isinstance(answer.get("code"), str) else ""
-        return RouterRefused(f"the router refused restore-read ({status}{code}): {answer['error']}")
+        return NotRestored(f"the router refused restore-read ({status}{code}): {answer['error']}")
     return ValueError(f"the router did not answer restore-read ({status})")
 
 
@@ -203,6 +203,7 @@ class Restore:
         self.recorded: dict[str, Any] = {}
         self.inserted = 0
         self.claimed: dict[str, Any] | None = None
+        self.claim_sent = False
 
     async def page(self, after: str | None, previous: dict[str, Any] | None) -> dict[str, Any]:
         return await self.budget.call(
@@ -217,14 +218,18 @@ class Restore:
         )
 
     async def operator(self, path: str = "", body: dict[str, Any] | None = None) -> dict[str, Any]:
-        return await cell_control.request(
-            self.router,
-            self.args.cell,
-            None,
-            path,
-            body,
-            method="GET" if body is None else "POST",
-        )
+        self.claim_sent = self.claim_sent or path == "/claim"
+        try:
+            return await cell_control.request(
+                self.router,
+                self.args.cell,
+                None,
+                path,
+                body,
+                method="GET" if body is None else "POST",
+            )
+        except cell_control.RouterRefused as error:
+            raise NotRestored(str(error)) from None
 
     async def control(self, descriptor: dict[str, Any], *, claim: bool = False) -> None:
         await cell_control.check_lock(self.conn)
@@ -295,11 +300,15 @@ class Restore:
             stores.descriptor(first["descriptor"], self.recorded)
             await self.budget.call(local.checked(self.conn, first["descriptor"], self.recorded))
             await self.budget.call(self.control(first["descriptor"], claim=True))
-            await self.budget.call(cell_control.check_lock(self.conn))
             await self.budget.call(_migrate(self.conn))
             await self.budget.call(cell_control.check_lock(self.conn))
             await self.budget.call(stores.nonces(ch, self.conn))
             return await self.finish(first)
+        except Exception as error:
+            if self.claim_sent or isinstance(error, NotRestored):
+                raise
+            # Nothing before the claim request writes to the directory or to Postgres.
+            raise NotRestored(str(error)) from error
         finally:
             failed = sys.exc_info()[0] is not None
             try:
@@ -414,7 +423,7 @@ def cmd_restore(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         raise
-    except RouterRefused as error:
+    except NotRestored as error:
         print(
             f"loom cell restore: {error}; the cell is not restored and must not start",
             file=sys.stderr,

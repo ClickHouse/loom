@@ -1130,7 +1130,7 @@ def test_public_preflight_deadline_releases_its_actual_backend_before_returning(
         printed = capsys.readouterr()
         assert printed.out == ""
         assert "--wait" in printed.err or "cell state read reached its deadline" in printed.err
-        assert "outcome may be unknown" in printed.err
-        assert "rerun the same command before starting the cell" in printed.err
+        assert "the cell is not restored and must not start" in printed.err
+        assert "outcome may be unknown" not in printed.err
     finally:
         command_loop.run_until_complete(observer.close(timeout=1))

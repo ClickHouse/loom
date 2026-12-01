@@ -26,6 +26,10 @@ REQUEST_S = CONTROL_MAX_S + 30.0  # not a setting: directory bound plus probes/c
 Call = Callable[[str, dict[str, Any]], Awaitable[dict[str, Any]]]
 
 
+class RouterRefused(Refused):
+    """The router's own refusal: definite, the request changed nothing."""
+
+
 def _refused(reason: str) -> Refused:
     return Refused([Refusal("cell control", reason)])
 
@@ -338,11 +342,14 @@ async def request(
     if answer is None:
         raise _refused(cli.not_the_router(response))
     if response.status_code == 404 and answer.get("code") != "NO_SUCH_CELL":
-        raise _refused("a router replica is not upgraded for cell control fencing")
+        reason = "a router replica is not upgraded for cell control fencing"
+        raise RouterRefused([Refusal("cell control", reason)])
     if response.status_code != 200:
-        raise _refused(
-            f"router refused {path or 'the read'} ({response.status_code}): {answer['error']}"
+        code = f" {answer['code']}" if isinstance(answer.get("code"), str) else ""
+        reason = (
+            f"router refused {path or 'the read'} ({response.status_code}{code}): {answer['error']}"
         )
+        raise RouterRefused([Refusal("cell control", reason)])
     return answer
 
 

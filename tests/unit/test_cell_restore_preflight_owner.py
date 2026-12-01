@@ -150,8 +150,8 @@ def test_public_preflight_deadline_closes_owned_state_read_before_cancellation(
     assert conn.closed and conn.terminations == 0
     assert gate.active == 0 and not client.connected
     diagnostic = capsys.readouterr().err
-    assert "outcome may be unknown" in diagnostic
-    assert "rerun the same command before starting the cell" in diagnostic
+    assert "the cell is not restored and must not start" in diagnostic
+    assert "outcome may be unknown" not in diagnostic
 
 
 def test_public_preflight_state_error_keeps_refusal_and_original_cleanup_budget(
@@ -169,8 +169,8 @@ def test_public_preflight_state_error_keeps_refusal_and_original_cleanup_budget(
     assert conn.closed and conn.terminations == 0
     assert gate.active == 0 and not client.connected
     diagnostic = capsys.readouterr().err
-    assert "state read refused" in diagnostic
-    assert "outcome may be unknown" in diagnostic
+    assert "(ValueError: state read refused); the cell is not restored" in diagnostic
+    assert "outcome may be unknown" not in diagnostic
 
 
 @pytest.mark.parametrize("kind", ["SystemExit", "KeyboardInterrupt"])
@@ -289,4 +289,4 @@ def test_public_preflight_owned_read_timeout_uses_a_fixed_deadline_diagnostic(mo
     diagnostic = capsys.readouterr().err
     assert "cell state read reached its deadline" in diagnostic
     assert private not in diagnostic and "no answer within 10 s" not in diagnostic
-    assert "outcome may be unknown" in diagnostic
+    assert "the cell is not restored" in diagnostic and "outcome may be unknown" not in diagnostic

@@ -176,7 +176,7 @@ async def test_oversize_http_response_refuses_before_decoding(monkeypatch):
 )
 async def test_router_refusal_names_its_error_and_code(monkeypatch, status, answer, said):
     await _http(monkeypatch, status, answer)
-    with pytest.raises(cell_restore.RouterRefused, match=re.escape(said)):
+    with pytest.raises(cell_restore.NotRestored, match=re.escape(said)):
         await cell_restore._page(
             httpx.URL("https://router.test"), "first", "dep-first", None, None, 1
         )
@@ -188,12 +188,12 @@ async def test_gateway_answer_is_not_a_router_refusal(monkeypatch):
         await cell_restore._page(
             httpx.URL("https://router.test"), "first", "dep-first", None, None, 1
         )
-    assert not isinstance(error.value, cell_restore.RouterRefused)
+    assert not isinstance(error.value, cell_restore.NotRestored)
 
 
 async def test_router_without_the_route_is_named_not_upgraded(monkeypatch):
     await _http(monkeypatch, 404, {"error": "the router answers no such path"})
-    with pytest.raises(cell_restore.RouterRefused, match="a router replica is not upgraded"):
+    with pytest.raises(cell_restore.NotRestored, match="a router replica is not upgraded"):
         await cell_restore._page(
             httpx.URL("https://router.test"), "first", "dep-first", None, None, 1
         )
@@ -211,7 +211,7 @@ async def test_non_json_gateway_page_is_not_a_router_answer(monkeypatch):
         await cell_restore._page(
             httpx.URL("https://router.test"), "first", "dep-first", None, None, 1
         )
-    assert not isinstance(error.value, cell_restore.RouterRefused)
+    assert not isinstance(error.value, cell_restore.NotRestored)
 
 
 def test_router_refusal_is_reported_as_definite(monkeypatch, capsys):
@@ -224,12 +224,96 @@ def test_router_refusal_is_reported_as_definite(monkeypatch, capsys):
     monkeypatch.setattr(cell_restore, "connect_verified", AsyncMock())
     monkeypatch.setattr(cell_restore, "disconnect", AsyncMock())
     monkeypatch.setattr(ch, "get_client", lambda: object())
-    refused = cell_restore.RouterRefused("the router refused restore-read (401): refused")
+    refused = cell_restore.NotRestored("the router refused restore-read (401): refused")
     monkeypatch.setattr(cell_restore.Restore, "run", AsyncMock(side_effect=refused))
     assert cell_restore.cmd_restore(argparse.Namespace(cell="first", wait=1)) == 1
     err = capsys.readouterr().err
     assert "(401): refused; the cell is not restored" in err
     assert "outcome may be unknown" not in err
+
+
+def _restore_through_control(monkeypatch, operator, *, schema=None, migrate=None):
+    """Run the real restore up to its control claim against `operator`'s answers."""
+    from uuid import uuid4
+
+    from server.cli import cell_attach_pg as apg
+    from server.cli import cell_control
+    from server.core import ch
+    from server.router import directory
+
+    row = {name: descriptor().get(name) for name in directory.CONTROL_FIELDS}
+    row["mutation_generation"] = str(uuid4())
+    real = httpx.AsyncClient
+    transport = httpx.MockTransport(lambda request: operator(request, row))
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real(**{**kw, "transport": transport}))
+    monkeypatch.setattr(cell_restore, "_args_problem", lambda args: "")
+    monkeypatch.setattr(
+        cell_restore.cell_cli, "operator_router", lambda args: httpx.URL("https://router.test")
+    )
+    monkeypatch.setattr(cell_restore, "connect_verified", AsyncMock())
+    monkeypatch.setattr(cell_restore, "disconnect", AsyncMock())
+    monkeypatch.setattr(ch, "get_client", lambda: object())
+    for name in ("open", "check_stores"):
+        monkeypatch.setattr(cell_restore.Restore, name, AsyncMock())
+    monkeypatch.setattr(
+        cell_restore.Restore, "page", AsyncMock(return_value={"descriptor": descriptor()})
+    )
+    monkeypatch.setattr(apg, "direct_refusals", AsyncMock(return_value=[]))
+    monkeypatch.setattr(apg, "encoding_refusals", AsyncMock(return_value=[]))
+    monkeypatch.setattr(apg, "take_lock", AsyncMock())
+    monkeypatch.setattr(stores, "identity", AsyncMock(return_value={"deployment_id": "dep-first"}))
+    monkeypatch.setattr(stores, "stopped_and_schema", AsyncMock(side_effect=schema))
+    monkeypatch.setattr(stores, "descriptor", lambda value, recorded: None)
+    monkeypatch.setattr(local, "checked", AsyncMock())
+    monkeypatch.setattr(cell_control, "check_lock", AsyncMock())
+    monkeypatch.setattr(cell_control, "paired", AsyncMock())
+    monkeypatch.setattr(cell_restore, "_migrate", AsyncMock(side_effect=migrate))
+    return cell_restore.cmd_restore(argparse.Namespace(cell="first", wait=5))
+
+
+def _refuse(status, code, *, claim):
+    def operator(request, row):
+        if claim and request.method == "GET":
+            return httpx.Response(200, json=row)
+        return httpx.Response(status, json={"error": "operator refused", "code": code})
+
+    return operator
+
+
+@pytest.mark.parametrize(
+    ("operator", "said"),
+    [
+        (_refuse(401, "UNAUTHORIZED", claim=False), "the read (401 UNAUTHORIZED)"),
+        (_refuse(409, "CONTROL_CHANGED", claim=True), "/claim (409 CONTROL_CHANGED)"),
+    ],
+)
+def test_operator_refusal_is_reported_as_definite(monkeypatch, capsys, operator, said):
+    assert _restore_through_control(monkeypatch, operator) == 1
+    err = capsys.readouterr().err
+    assert f"router refused {said}: operator refused; the cell is not restored" in err
+    assert "outcome may be unknown" not in err
+
+
+def test_local_refusal_before_the_claim_is_reported_as_definite(monkeypatch, capsys):
+    def operator(request, row):
+        raise AssertionError("the router was asked before the local refusal")
+
+    recent = ValueError("a worker reports a recent pass; stop every worker before restore")
+    assert _restore_through_control(monkeypatch, operator, schema=recent) == 1
+    err = capsys.readouterr().err
+    assert "recent pass; stop every worker before restore; the cell is not restored" in err
+    assert "outcome may be unknown" not in err
+
+
+def test_failure_after_the_claim_keeps_the_unknown_outcome(monkeypatch, capsys):
+    def operator(request, row):
+        return httpx.Response(200, json=row)
+
+    failed = RuntimeError("migration failed")
+    assert _restore_through_control(monkeypatch, operator, migrate=failed) == 1
+    err = capsys.readouterr().err
+    assert "migration failed; outcome may be unknown; rerun the same command" in err
+    assert "not restored" not in err
 
 
 def test_directory_fingerprint_uses_full_configured_org_reader(monkeypatch):
@@ -360,7 +444,6 @@ def test_retained_configuration_mismatch_names_recovery_without_changing_prepare
 
 
 async def test_closed_restore_attempt_refuses_before_raw_acquisition(monkeypatch):
-    from server.cli import cell_control
     from server.core import pg
 
     connect = AsyncMock(return_value=DriverConnection())
@@ -370,7 +453,7 @@ async def test_closed_restore_attempt_refuses_before_raw_acquisition(monkeypatch
     runner = cell_restore.Restore(
         argparse.Namespace(cell="first"), httpx.URL("http://127.0.0.1:7901"), budget
     )
-    with pytest.raises(cell_control.Refused):
+    with pytest.raises(cell_restore.NotRestored, match="cannot open another session"):
         await runner.run(object())
     connect.assert_not_awaited()
 
