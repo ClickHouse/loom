@@ -69,6 +69,7 @@ def pair_router(monkeypatch):
         "first",
         "missing-keys",
         "first-keys",
+        "two-org-sets",
     ],
 )
 def test_http_registration_rejects_an_unclosed_pair_before_proof(pair_router, fault):
@@ -88,6 +89,9 @@ def test_http_registration_rejects_an_unclosed_pair_before_proof(pair_router, fa
         body = _body(current_fp=copy.deepcopy(CURRENT), next_fp=None)
     elif fault == "missing-keys":
         del body["keys_fp"]
+    elif fault == "two-org-sets":
+        body["next_fp"] = copy.deepcopy(body["current_fp"])
+        body["next_fp"]["fields"]["configured_orgs"] = ["acme"]
     else:
         body = _body(keys_fp="keys-eu-1")
     answer = _post(client, body, cell="eu-2")

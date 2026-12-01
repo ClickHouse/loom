@@ -1360,6 +1360,11 @@ async def update_configuration(
             ]
             if reason := fingerprints.reservation_refusal(accepted, reserved):
                 raise OperatorRefused(f"cell {other['cell']!r}: {reason}")
+        # Before the placements read: `loom cell update` gives this refusal first too.
+        if not found.row.is_first and found.row.state != "serving":
+            held = (expected.values["current_fp"], expected.values["next_fp"])
+            if reason := fingerprints.org_change_refusal([*held, current, pending]):
+                raise OperatorRefused(reason)
         await conn.execute("SELECT pg_logical_emit_message(true, 'loom.control', '')")
         placed = await conn.fetch(
             "SELECT org, cell FROM loom_router.placements WHERE org=ANY($1::text[]) ORDER BY org",
@@ -1371,10 +1376,6 @@ async def update_configuration(
                 f"org {elsewhere['org']!r} is placed in cell {elsewhere['cell']!r}"
             )
         new = sorted(set(orgs) - {row["org"] for row in placed})
-        if not found.row.is_first and found.row.state != "serving":
-            held = (expected.values["current_fp"], expected.values["next_fp"])
-            if reason := fingerprints.org_change_refusal([*held, current, pending]):
-                raise OperatorRefused(reason)
         if set(new) & prior_orgs:
             if found.row.state != "attaching":
                 raise OperatorRefused(

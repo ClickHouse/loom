@@ -105,6 +105,8 @@ def later_pair_refusal(reg: Mapping[str, Any]) -> str:
         return "the registration fingerprint pair is unreadable"
     if current is None or not readable(current) or (pending is not None and not readable(pending)):
         return "the registration fingerprint pair is unreadable"
+    if org_change_refusal([current, pending]):
+        return "the registration fingerprint pair names two configured-org sets"
     return registration_pair_refusal(reg, current, pending)
 
 

@@ -335,3 +335,31 @@ async def test_a_later_attaching_cell_refuses_other_configured_orgs_before_any_w
     monkeypatch.setattr(cell_update_pg, "write", forbidden)
     with pytest.raises(cell_control.Refused, match="must be serving before configured orgs change"):
         await run.configuration()
+
+
+@pytest.mark.asyncio
+async def test_a_later_attaching_cell_refuses_other_configured_orgs_before_scim_or_claim(
+    coordinator, monkeypatch
+):
+    """The refusal comes from start's own selection, ahead of the SCIM precondition
+    (which can revoke) and the claim (which rotates the generation)."""
+    run, _events = coordinator
+    held = value(orgs=("acme", "beta"))
+    run.row = row(held) | {"is_first": False, "state": "attaching"}
+    run.state = replace(run.state, is_first=False, current=held, pending=None)
+    run.args.config = "target.yaml"
+
+    async def forbidden(*_args, **_kwargs):
+        raise AssertionError("refused before the SCIM check and the claim")
+
+    monkeypatch.setattr(cell_update_pg, "paired", lambda *_args: None)
+    monkeypatch.setattr(cell_update_run.cell_update_config, "read_target", lambda *_a: None)
+    monkeypatch.setattr(
+        cell_update_run.cell_update_config,
+        "target_fingerprint",
+        lambda *_args: value("new", orgs=("acme",)),
+    )
+    monkeypatch.setattr(cell_update_run.cell_scim, "check", forbidden)
+    monkeypatch.setattr(cell_control, "claim", forbidden)
+    with pytest.raises(cell_control.Refused, match="must be serving before configured orgs change"):
+        await run.start(SimpleNamespace(conn=object()))

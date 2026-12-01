@@ -179,7 +179,7 @@ class Run:
         desired, nxt = fingerprints.configuration_pair(current, pending, target, action)
         if reason := fingerprints.registration_pair_refusal(self.row, desired, nxt):
             raise cell_control._refused(reason)
-        # Before any publish or local write, the refusal the directory would give.
+        # Before any publish or local write, the refusal the directory also gives.
         if recorded and not self.row["is_first"] and self.row["state"] != "serving":
             if reason := fingerprints.org_change_refusal([current, pending, desired, nxt]):
                 raise cell_control._refused(reason)
