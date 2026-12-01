@@ -484,6 +484,7 @@ def test_a_busy_or_unreachable_probe_answers_503_with_a_code(router) -> None:
         _body(bucket_prefix="eu-1/"),
         _body(bucket_prefix="/eu-1"),
         _body(deployment_id="dep\x001"),
+        _body(deployment_id="dep\x01"),  # a control character
         _body(deployment_id="d" * (IDENTITY_BYTES + 1)),  # past a deployment id's bound
         _body(held=...),  # what prepare found in the stores is always named
         _body(held={"tenancy_rows": 0}),

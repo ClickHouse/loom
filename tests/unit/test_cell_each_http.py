@@ -542,7 +542,8 @@ async def test_router_fields_a_newer_router_adds_are_left_out_of_the_target(
 
 def test_the_coordinators_envelope_mirrors_the_cells() -> None:
     from server.insights.api.models_cell_admin import MAX_BODY_BYTES
-    from server.insights.app.cell_admin_routes import ACTION_TIMEOUT_S
+    from server.insights.app.cell_admin_routes import ACTION_TIMEOUT_S, MAX_RESPONSE_BYTES
 
+    assert client._ACTION_LIMIT == MAX_RESPONSE_BYTES
     assert client._ACTION_TIMEOUT_S == ACTION_TIMEOUT_S
     assert client._BODY_LIMIT == MAX_BODY_BYTES

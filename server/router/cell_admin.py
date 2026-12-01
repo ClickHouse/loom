@@ -22,7 +22,7 @@ class InvalidAdministration(ValueError):
 def _text(value: Any, maximum: int) -> str:
     if not is_text(value, maximum):
         raise InvalidAdministration("Invalid administration identity")
-    return str(value)
+    return value
 
 
 def public_pair(raw: str) -> dict[str, dict[str, str]]:

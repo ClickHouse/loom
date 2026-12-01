@@ -24,10 +24,11 @@ if TYPE_CHECKING:
 
     from server.cli.cell_each import Command
 
-_ACTION_LIMIT = 2 * 1024 * 1024  # not a setting: the server contract fixes the maximum result size
-# The cell's envelope, mirrored here because the coordinator loads no server module:
-# ACTION_TIMEOUT_S in server/insights/app/cell_admin_routes.py and MAX_BODY_BYTES in
+# The cell's envelope, mirrored here because the coordinator loads no server
+# configuration: MAX_RESPONSE_BYTES and ACTION_TIMEOUT_S in
+# server/insights/app/cell_admin_routes.py, MAX_BODY_BYTES in
 # server/insights/api/models_cell_admin.py.
+_ACTION_LIMIT = 2 * 1024 * 1024  # not a setting: a cell reporting a larger one refuses
 _ACTION_TIMEOUT_S = 30  # not a setting: a cell reporting a larger one refuses
 _ACTION_WAIT_S = _ACTION_TIMEOUT_S + 5.0  # not a setting: the action's time and the round trip
 _BODY_LIMIT = 65536  # not a setting: a cell reporting a smaller one refuses

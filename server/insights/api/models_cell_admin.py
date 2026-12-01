@@ -19,7 +19,8 @@ MAX_BODY_BYTES = 65536  # not a setting: a coordinator refuses a cell reporting 
 
 def _text(value: str, maximum: int, *, empty: bool = False, controls: bool = False) -> str:
     if not is_text(value, maximum, empty=empty, controls=controls):
-        raise ValueError("Text is empty, oversized, not UTF-8 or contains control characters")
+        refused = "NUL" if controls else "control characters"
+        raise ValueError(f"Text is empty, oversized, not UTF-8 or contains {refused}")
     return value
 
 
