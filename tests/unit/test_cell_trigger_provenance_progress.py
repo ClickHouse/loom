@@ -95,6 +95,54 @@ async def test_provenance_records_the_active_phase_and_preserves_the_first_error
         assert "private" not in raw and "pid" not in raw
 
 
+async def test_a_completed_proof_records_every_phase_within_the_reader_bounds(
+    keeper_config_case, monkeypatch, tmp_path
+):
+    from scripts.gates import cell_trigger_acceptance as creator
+
+    native, _, _, _, _ = keeper_config_case
+    folder = tmp_path / "serving-cell"
+    folder.mkdir()
+    native.write(folder / "launch.json", {"server": {"pid": 7}})
+
+    @contextmanager
+    def workload(*args):
+        yield SimpleNamespace(refs={}, driver={})
+
+    @asynccontextmanager
+    async def connections(context):
+        yield SimpleNamespace(is_in_transaction=lambda: False), object()
+
+    async def begin(*args, **kwargs):
+        return {"backend_pid": 7}
+
+    async def nothing(*args, **kwargs):
+        return {}
+
+    monkeypatch.setattr(native, "codec_contract", lambda: object())
+    monkeypatch.setattr(native, "Workload", workload)
+    monkeypatch.setattr(native, "connections", connections)
+    monkeypatch.setattr(native, "begin_observation", begin)
+    monkeypatch.setattr(native, "end_observation", nothing)
+    monkeypatch.setattr(native, "ch_census", nothing)
+    monkeypatch.setattr(native, "verify_pages", nothing)
+    context = {
+        "workdir": str(tmp_path),
+        "fixture_id": "fixture",
+        "head": "head",
+        "tree": "tree",
+        "source_hashes": {},
+        "mint_metadata": {},
+    }
+    await native.independent_provenance(context, tmp_path / "provenance.json")
+    assert json.loads((tmp_path / "provenance.json").read_text())["verified"] is True
+    path = tmp_path / "provenance-progress.jsonl"
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    assert [row[1] for row in rows if row[0] == 1] == list(range(10, 26))
+    assert rows[-1] == [2, len(rows) - 1, 0]
+    assert creator._read_provenance_progress(path, budget=False) == (rows, 0)
+
+
 @pytest.mark.parametrize("mode", ["returned", "refused", "cancelled"])
 def test_owner_budget_is_recorded_before_cleanup_without_replacing_the_result(
     keeper_config_case, monkeypatch, mode
