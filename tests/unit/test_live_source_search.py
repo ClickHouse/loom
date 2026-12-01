@@ -110,11 +110,19 @@ def native(monkeypatch):
 
     async def resolve(org, namespace, name, *, deadline, expected_source_id):
         private("resolve")
-        assert (org, namespace, name) == ("org", "allowed", "personal")
-        assert expected_source_id == source.source_id
+        matched = next(
+            (
+                s
+                for s in state.sources
+                if (org, s.namespace, s.name) == ("org", namespace, name)
+                and s.source_id == expected_source_id
+            ),
+            None,
+        )
+        assert matched is not None
         state.resolutions.append((namespace, name, expected_source_id, deadline))
         state.deadline = deadline
-        authority = Authority(source)
+        authority = Authority(matched)
         state.authorities.append(authority)
         return authority
 
@@ -406,7 +414,7 @@ async def test_live_search_dynamic_quota_and_fault_tolerance(native, indexed, mo
         output = await indexed.handle_search(request)
 
     assert seen_top_k == [("original-source", 2), ("second-source", 3)]
-    assert [h.id for h in output.live.hits] == ["hit-1", "hit-2-0", "hit-2-1", "hit-2-2"]
+    assert [h.id for h in output.live.results] == ["hit-1", "hit-2-0", "hit-2-1", "hit-2-2"]
 
     # Now verify that if the second source hits the search cutoff, the first hit is preserved and published.
     monkeypatch.setattr(settings, "knowledge_live_search_timeout_s", 0.05)
@@ -426,4 +434,4 @@ async def test_live_search_dynamic_quota_and_fault_tolerance(native, indexed, mo
         timeout_output = await indexed.handle_search(request)
 
     assert timeout_output.live is not None
-    assert [h.id for h in timeout_output.live.hits] == ["hit-1"]
+    assert [h.id for h in timeout_output.live.results] == ["hit-1"]
