@@ -208,7 +208,8 @@ def _beat_fields(beats: list[_Beat], rows: _CellRows) -> list[dict[str, Any]]:
 
 def _keys_fp(beats: list[_Beat], *, registered: bool = False) -> str:
     """This command's root-secret fingerprint, or Refused naming a live process that
-    reports another: the directory records one for the cell, as attach requires."""
+    reports another: registration records it, and `loom cell update` and a prepare rerun
+    are checked against it."""
     mine = deployment_config.fingerprints(settings)["keys_fp"]
     other = [b.instance_id for b in beats if b.keys_fp != mine]
     if other:
@@ -540,6 +541,7 @@ async def _prepare_locked(
     owner: cell_control.Owner,
 ) -> int:
     conn = owner.conn
+    later = args.upstream_url is not None
     rows = await owner.transaction(lambda: _read_rows(conn))
     if not rows.deployment_id:
         raise Refused("this cell's Postgres records no deployment id: start the cell once first")
@@ -563,13 +565,13 @@ async def _prepare_locked(
     }
     if args.probe_url:
         body["probe_url"] = args.probe_url
-    if args.upstream_url is not None:
+    if later:
         body["upstream_url"] = routing.cell_address(args.upstream_url)
         # The row records it; `loom cell update` is checked against it.
         body["keys_fp"] = _keys_fp(beats)
         _add_registration_pair(body, rows, every, args.cell)
     body["nonces"] = _new_nonces()
-    if args.upstream_url is not None and json_exceeds(body, MAX_BODY_BYTES):
+    if later and json_exceeds(body, MAX_BODY_BYTES):
         raise Refused(f"the later registration body exceeds {MAX_BODY_BYTES // 1024} KiB")
     try:
         await _write_nonces(ch, body["nonces"])
@@ -583,7 +585,7 @@ async def _prepare_locked(
     # The processes may have changed while the probe was retried: judge the ones live now.
     beats = await _read_beats(ch)
     every = _beat_fields(beats, rows)
-    if args.upstream_url is not None:
+    if later:
         _keys_fp(beats, registered=True)
     if problem := _answer_problem(rows, answer, beats):
         raise Refused(problem)
@@ -593,7 +595,7 @@ async def _prepare_locked(
         return await cell_control.request(router, args.cell, transport, path, body)
 
     snapshot = await cell_control.request(router, args.cell, transport, "", method="GET")
-    if args.upstream_url is not None and (
+    if later and (
         snapshot.get("upstream_url") != body["upstream_url"]
         or snapshot.get("deployment_id") != rows.deployment_id
         or snapshot.get("host") != body["host"]
