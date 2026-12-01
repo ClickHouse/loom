@@ -182,18 +182,24 @@ test("sums available domain counts and distinguishes zero from missing data", ()
     [2, 0, 4, 30],
   );
   assert.equal(stats[1].note, "Counts available for 1 of 4 installations");
-  assert.equal(
+  const bounded = (reporting) =>
     domainOverviewStats(["first.example"], {
       "first.example": {
         active_accounts: 5,
-        account_reporting_installations: 2,
+        account_reporting_installations: reporting,
         floor_installations: 1,
         active_installations: 2,
         successful_requests: 12,
       },
-    })[1].note,
-    "Each identity counts once per organization and installation. Includes a lower bound for 1 installation",
-  );
+    })[1];
+  assert.deepEqual(bounded(2), {
+    label: "Active users",
+    value: 5,
+    lowerBound: true,
+    note: "Each identity counts once per organization and installation. Includes a lower bound for 1 installation",
+  });
+  assert.equal(bounded(1).note, "Counts available for 1 of 2 installations. Includes a lower bound for 1 installation");
+  assert.equal(stats[1].lowerBound, false);
   assert.deepEqual(
     domainOverviewStats(names).map(({ value }) => value),
     [2, null, null, null],

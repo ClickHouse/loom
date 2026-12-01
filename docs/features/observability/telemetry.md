@@ -84,9 +84,9 @@ these counts across installations, so an identity shared by multiple installatio
 can count more than once.
 Each installation adds the larger of its window count from one of its last two complete
 days and its highest daily user count on a day with successful requests. The daily count
-stands in where a server reports no window count, or its count read hit a limit. It is the
-lowest the window count can be, so a total that includes it is a lower bound, and the
-directory says for how many installations. An installation with neither adds none.
+stands in where no window count reaches it. It is the lowest the window count can be, so a
+total that includes it is a lower bound, and the directory says for how many
+installations. An installation with neither adds none.
 Serving process counts include web workers and can include more than one process when a
 server restarts during the day. A reporting installation with zero successful requests is idle
 for that window. A missing report leaves its activity unknown.

@@ -446,9 +446,7 @@ WITH
     -- one of the last two complete days so that it covers this window, and its peak daily
     -- users on days with successful requests. A build that sends no window count, or whose
     -- count read hit its limit, still sends daily users, and distinct users are at least
-    -- that many. `is_floor` marks an installation whose count is its daily peak, a floor
-    -- (lower bound) on its users, because no window count reaches it; `floor_installations`
-    -- counts them. One with neither stays unknown.
+    -- that many. One with neither stays unknown.
     measured AS (
         SELECT installation_id, range_days,
                argMaxOrNullIf(window_accounts, day,
@@ -456,7 +454,7 @@ WITH
                maxOrNullIf(active_accounts, successful_requests > 0) AS daily_peak,
                if(isNull(window_count), daily_peak,
                   if(isNull(daily_peak), window_count, greatest(window_count, daily_peak))) AS period_accounts,
-               isNotNull(daily_peak) AND (isNull(window_count) OR window_count < daily_peak) AS is_floor
+               isNotNull(daily_peak) AND (isNull(window_count) OR window_count < daily_peak) AS is_floor  -- the count is a lower bound
         FROM (
             SELECT installation_id, day, active_accounts, successful_requests, range_days,
                    multiIf(range_days = 30, active_accounts_30d,

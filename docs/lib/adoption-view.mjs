@@ -222,6 +222,7 @@ export function domainOverviewStats(names, metrics = {}) {
       return {
         label,
         value: values.reduce((total, value) => total + value, 0),
+        lowerBound: key === "active_accounts" && floors > 0,
         note: [
           key === "active_accounts" && reporting < installations
             ? `Counts available for ${number.format(reporting)} of ${number.format(installations)} installations`
