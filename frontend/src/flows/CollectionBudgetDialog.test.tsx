@@ -80,15 +80,28 @@ it("shows a large stored cap with its cents and an inbox-only edit sends only th
   expect(api.setCollectionBudget).toHaveBeenCalledWith("o", "col-a", { budget_alert_inbox: "" });
 });
 
-it("refuses a cap above the server limit without a request", async () => {
+it.each(["2000000", "-1"])("refuses the cap %s on its field without a request", async (value) => {
   render(<CollectionBudgetDialog org="o" collection={entry("col-a")} onClose={vi.fn()} />);
-  fireEvent.change(await screen.findByLabelText("Daily cost cap (USD)"), { target: { value: "2000000" } });
+  const field = await screen.findByLabelText("Daily cost cap (USD)");
+  fireEvent.change(field, { target: { value } });
   await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save budget" })));
-  expect(await screen.findByRole("alert")).toHaveTextContent("0 to 1,000,000");
+  expect(field).toHaveAttribute("aria-invalid", "true");
+  expect(field).toHaveAccessibleDescription("Enter a number from 0 to 1,000,000");
   expect(api.setCollectionBudget).not.toHaveBeenCalled();
 });
 
-it("keeps a failed save open and sends no write before its policy read succeeds", async () => {
+it("shows a cap that needs nine digits exactly", async () => {
+  vi.mocked(api.getNamespace).mockResolvedValueOnce({
+    namespace: "col-a",
+    daily_cost_cap_usd: Math.fround(100000.055),
+    daily_user_cost_cap_usd: 1,
+    budget_alert_inbox: "owned",
+  } as api.NamespaceInfo);
+  render(<CollectionBudgetDialog org="o" collection={entry("col-a")} onClose={vi.fn()} />);
+  expect(await screen.findByLabelText("Daily cost cap (USD)")).toHaveValue(100000.055);
+});
+
+it("a failed policy read keeps Save disabled and sends no write", async () => {
   vi.mocked(api.getNamespace).mockRejectedValueOnce(new TypeError("Failed to fetch"));
   const close = vi.fn();
   render(<CollectionBudgetDialog org="o" collection={entry("col-a")} onClose={close} />);

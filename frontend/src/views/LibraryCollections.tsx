@@ -354,7 +354,7 @@ export function LibraryCollections({
     items.push({
       label: "Budget…",
       icon: "pie-chart",
-      reason: collection.role === "admin" ? null : needsRole("admin", collection.namespace),
+      reason: collection.role === "admin" ? null : needsRole("admin", collectionTitle(collection)),
       onSelect: () => setBudgeting(collection),
     });
     if (collection.role === "admin") {
