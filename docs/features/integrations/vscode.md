@@ -14,10 +14,12 @@ There is no VS Code extension: the `loom_*` tools are the integration,
 with no session capture or code shunt; the [Claude Code](claude-code.md) and
 [Codex](codex.md) plugins have those.
 
-In VS Code, each chat picks a harness in its **Session Target** control. The
-Copilot harness reads its own MCP configuration, `mcp-config.json` (the file Copilot CLI
-uses), not the editor profile's `mcp.json`; VS Code forwards eligible editor-profile
-entries to it.
+In VS Code, each chat runs on an
+[agent harness](https://code.visualstudio.com/docs/agents/run/agent-harnesses), picked in
+its **Session Target** control before the first prompt. Use Copilot: the Local harness is
+deprecated. The Copilot harness reads its own MCP configuration, `mcp-config.json` (the
+file Copilot CLI uses), not the editor profile's `mcp.json`; VS Code forwards eligible
+editor-profile entries to it.
 
 The Copilot steps below follow the linked VS Code documentation. No Copilot session has
 been run against Loom, so the token expansion in its configuration file and whether the
@@ -89,9 +91,10 @@ the harness runs. Replace `https://loom.example.com` with your server URL. Set
 `LOOM_API_KEY` to your
 [Loom token](../../getting-started/connect-a-coding-agent.md#what-you-need) in the
 environment of the host that runs the harness so the token stays out of the file. If you
-change that environment, quit VS Code and open it again (closing only the project window
-can leave the Agent Host running), or restart the remote session, so the harness sees the
-variable.
+change that environment, quit VS Code and open it again (the
+[Agent Host](https://code.visualstudio.com/docs/agents/concepts/agent-host), the process
+that runs the harness, can keep running when only the project window closes), or restart
+the remote session, so the harness sees the variable.
 
 ```json
 {
@@ -125,12 +128,15 @@ loom install --client vscode --server-url https://loom.example.com --token "$LOO
 
 This merges a `servers.loom` entry into the `mcp.json` of the VS Code Stable default
 profile at the standard user data location. The entry has no input prompt, so VS Code can
-also forward it to the Copilot harness. For a named profile, VS Code Insiders, or a
-different user data location, copy the dashboard's **VS Code** entry (it carries your
-server's URL and token; add `?toolset=coding` to its `url` for a session that uses the
-code index), open the intended profile, run **MCP: Open User Configuration**, which opens
-that profile's editor-managed `mcp.json` (not the Copilot file), and add the entry under
-`servers`, keeping the other entries.
+also forward it to the Copilot harness.
+
+For a named profile, VS Code Insiders, or a different user data location:
+
+1. Copy the dashboard's **VS Code** entry. It carries your server's URL and token; add
+   `?toolset=coding` to its `url` for a session that uses the code index.
+2. Open the intended profile and run **MCP: Open User Configuration**. It opens that
+   profile's editor-managed `mcp.json`, not the Copilot file.
+3. Add the entry under `servers`, keeping the other entries.
 
 Editor entries that use `${input:...}` prompts are not forwarded to the Copilot harness.
 For sessions that read the editor's `mcp.json` directly, such as the deprecated Local
@@ -154,7 +160,8 @@ it.
 
 ## Verify the connection
 
-In a chat with **Copilot** as the **Session Target**:
+In a chat with **Copilot** as the **Session Target** and **Agent** selected in the agent
+picker (the read-only **Ask** agent cannot call the write tools in step 3):
 
 1. Run **Chat: Open Customizations**, open **MCP Servers** and select the `loom` entry.
    Check that the URL points to your Loom server and that the entry comes from the
