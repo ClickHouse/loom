@@ -21,6 +21,9 @@ path the checkout lacks) is skipped by the runner and named in the pass
 outcome, never fatal to the pass; it fails the tier's health record (kind `module`)
 until a run builds again. One that fails only for a dependency this host cannot
 fetch (a private repository) is noted instead (state `unavailable`), not failed.
+Either way the watermark moves on without it: the module is kept under
+`scip_commit_go_retry` with the base of the window it failed in, and every later
+pass runs it again from that base until it builds, whether or not the branch moved.
 
 House rule: the SERVER never parses protobuf — scip-go and the
 conversion run in subprocesses; the worker consumes the JSON deltas.
@@ -31,9 +34,11 @@ or scip-go skip cleanly.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import posixpath
+import re
 import sys
 import tempfile
 from dataclasses import dataclass, field
@@ -79,7 +84,11 @@ logger = logging.getLogger("loom.workers.code_scip_go_delta")
 _HARNESS = SCIP_HARNESS_DIR / "run_go_monorepo_delta.sh"
 PRODUCER = "go"
 WATERMARK = "scip_commit_go"
+# module dir -> the base of the window it failed in ("" for a full run), as JSON
+RETRY = f"{WATERMARK}_retry"
 _MODULE_FILES = ("go.mod", "go.sum")
+# the module dir of a `module_failures` line: `<dir>: go mod download failed: ...`
+_FAILED_DIR = re.compile(r"(.*?): (?:go mod download|scip-go) failed")
 
 
 @dataclass
@@ -222,6 +231,22 @@ async def _kept_when_nothing_built(repo: CodeRepo, cfg: RepoConfig) -> bool:
     return record.state == "unavailable" or (record.failing and record.kind == "module")
 
 
+async def _retry(repo: CodeRepo, cfg: RepoConfig) -> dict[str, str]:
+    """The modules an earlier pass could not build: module dir -> the base of the
+    window it failed in ("" for a full run)."""
+    raw = await repo.get_state(cfg.org, cfg.namespace, RETRY)
+    try:
+        owed = json.loads(raw) if raw else {}
+    except ValueError:
+        return {}
+    return {str(k): str(v) for k, v in owed.items()} if isinstance(owed, dict) else {}
+
+
+def _failed_dir(line: str) -> str:
+    found = _FAILED_DIR.match(line)
+    return found.group(1) if found else line
+
+
 async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResult) -> bool:
     """False when `run_tier` must keep the tier's record: the pass built nothing while a
     module failure or an `unavailable` note stands, it just noted one, or a refused
@@ -231,8 +256,13 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResu
         result.skipped.append(f"{cfg.namespace}: git_head not seeded")
         return False
     scip_commit = await repo.get_state(cfg.org, cfg.namespace, WATERMARK) or ""
-    if target == scip_commit:
-        return not await _kept_when_nothing_built(repo, cfg)  # compiler tier is current
+    retry = await _retry(repo, cfg)
+    if target == scip_commit and not retry:
+        if not await _kept_when_nothing_built(repo, cfg):
+            return True  # compiler tier is current
+        # A module failure kept from before failed modules were retried: they are not
+        # named, so every module runs again.
+        scip_commit = ""
     shape = _delta_shape(cfg)
     if await refusal_held(repo, cfg, WATERMARK, scip_commit, target, result, shape):
         return False
@@ -243,37 +273,32 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResu
     await git(checkout, *checkout_fetch_args(bare, target), local_remote=bare)
     await git(checkout, "checkout", "--force", target)
 
-    if scip_commit:
-        changed = await _changed_paths(checkout, scip_commit, target)
-        modules = modules_for_window(changed, await _module_dirs(checkout))
-        if not modules:
+    # base -> the modules to run from it; [] is every module. A module still to retry
+    # runs from the base it failed at, which covers any later window that touched it.
+    runs: dict[str, list[str]] = {}
+    if not scip_commit:
+        runs[""] = []  # first run: the runner walks every go.mod
+    else:
+        for module, base in retry.items():
+            runs.setdefault(base, []).append(module)
+        if target != scip_commit:
+            changed = await _changed_paths(checkout, scip_commit, target)
+            touched = modules_for_window(changed, await _module_dirs(checkout))
+            if window := [m for m in touched if m not in retry]:
+                runs.setdefault(scip_commit, []).extend(window)
+        if not runs:
             logger.info("code_scip_go_delta: %s no Go change in window", cfg.namespace)
             await repo.set_state(cfg.org, cfg.namespace, WATERMARK, target)
             return not await _kept_when_nothing_built(repo, cfg)
-    else:
-        modules = []  # first run: the runner walks every go.mod
 
-    with tempfile.TemporaryDirectory(prefix="scip_go_delta_") as tmp:
-        out_dir = Path(tmp)
-        log = await _run_harness(checkout, scip_commit or "--full", target, out_dir, modules, cfg)
-        failed = module_failures(log)
-        result.modules_skipped.extend(f"{cfg.namespace}: {line}" for line in failed)
-        from server.code.app.index.scip_delta import apply_delta
-
-        # One delta per module the harness ran over (a full run: every go.mod it lists)
-        expected = modules or await _module_dirs(checkout)
-        paths = await asyncio.to_thread(_deltas, out_dir, len(expected))
-        for path in paths:
-            delta = await open_tier_delta(repo, cfg, WATERMARK, scip_commit, target, path, shape)
-            stats = await apply_delta(repo, cfg.org, cfg.namespace, delta)
-            del delta  # free this module's paths before the next one is read
-            result.modules_indexed += 1
-            logger.info(
-                "code_scip_go_delta: %s module %s applied %s",
-                cfg.namespace,
-                path.stem.replace("__", "/"),
-                stats.model_dump(),
-            )
+    failed, still_failing, applied = await _build(
+        repo, cfg, checkout, runs, scip_commit, target, shape, result
+    )
+    result.modules_skipped.extend(f"{cfg.namespace}: {line}" for line in failed)
+    # Before the watermark: a pass stopped in between runs the window again.
+    if still_failing or retry:
+        value = json.dumps(still_failing, sort_keys=True) if still_failing else ""
+        await repo.set_state(cfg.org, cfg.namespace, RETRY, value)
     await repo.set_state(cfg.org, cfg.namespace, WATERMARK, target)
     result.deltas_applied += 1
     logger.info(
@@ -281,7 +306,7 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResu
         cfg.namespace,
         (scip_commit or "full")[:8],
         target[:8],
-        len(paths),
+        applied,
     )
     # The rest is applied. A module whose dependency cannot be fetched from this host is
     # noted, not failed; one that would not build for another reason fails the tier
@@ -294,6 +319,53 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResu
         await note_unavailable(repo, cfg.org, cfg.namespace, PRODUCER, "; ".join(unreachable))
         return False  # the note stands for this run: no success record clears it
     return True
+
+
+async def _build(
+    repo: CodeRepo,
+    cfg: RepoConfig,
+    checkout: Path,
+    runs: dict[str, list[str]],
+    scip_commit: str,
+    target: str,
+    shape: dict[str, object],
+    result: CodeScipGoDeltaResult,
+) -> tuple[list[str], dict[str, str], int]:
+    """Run the harness once per base in `runs` and apply each module's delta. Returns
+    the module failure lines, the failed modules with the base each ran from, and the
+    number of deltas applied."""
+    from server.code.app.index.scip_delta import apply_delta
+
+    failed: list[str] = []
+    still_failing: dict[str, str] = {}
+    applied = 0
+    for base, modules in sorted(runs.items()):
+        with tempfile.TemporaryDirectory(prefix="scip_go_delta_") as tmp:
+            out_dir = Path(tmp)
+            log = await _run_harness(
+                checkout, base or "--full", target, out_dir, sorted(modules), cfg
+            )
+            lines = module_failures(log)
+            failed.extend(lines)
+            still_failing.update((_failed_dir(line), base) for line in lines)
+            # One delta per module the harness ran over (a full run: every go.mod it lists)
+            expected = modules or await _module_dirs(checkout)
+            paths = await asyncio.to_thread(_deltas, out_dir, len(expected))
+            for path in paths:
+                delta = await open_tier_delta(
+                    repo, cfg, WATERMARK, scip_commit, target, path, shape
+                )
+                stats = await apply_delta(repo, cfg.org, cfg.namespace, delta)
+                del delta  # free this module's paths before the next one is read
+                result.modules_indexed += 1
+                logger.info(
+                    "code_scip_go_delta: %s module %s applied %s",
+                    cfg.namespace,
+                    path.stem.replace("__", "/"),
+                    stats.model_dump(),
+                )
+            applied += len(paths)
+    return failed, still_failing, applied
 
 
 def _bin_dirs() -> list[str]:

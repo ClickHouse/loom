@@ -478,8 +478,8 @@ def fix_for(kind: str, text: str, *, name_where: bool = True) -> str:
     if kind == "module":
         return (
             "A Go module did not build: the error names it and why. The rest of the "
-            "repository is indexed; the record clears on the next run that builds the "
-            "modules it changes."
+            "repository is indexed; every pass runs the module again, and the record "
+            "clears once it builds."
         )
     if kind == "cmake":
         return (

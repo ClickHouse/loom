@@ -540,3 +540,78 @@ async def test_a_window_with_no_go_change_keeps_the_note(monkeypatch, tmp_path: 
     monkeypatch.setattr(w, "modules_for_window", lambda changed, dirs: [])
     await _one_pass(monkeypatch, tmp_path, state, "")
     assert state["tier_health:go"] == note and state["scip_commit_go"] == "c" * 40
+
+
+async def _passes(
+    monkeypatch, tmp_path: Path, state: dict[str, str], logs: list[str], changed: list[str]
+) -> list[tuple[str, str, list[str]]]:
+    """One pass per log in `logs`, over the modules `lib` and `svc`; the harness calls."""
+    calls: list[tuple[str, str, list[str]]] = []
+    for log in logs:
+        _host(monkeypatch, Path(tempfile.mkdtemp(dir=tmp_path)))
+
+        async def fake_harness(co, base, head, out_dir, modules, cfg, log=log):
+            calls.append((base, head, modules))
+            return log
+
+        monkeypatch.setattr(w, "git", AsyncMock())
+        monkeypatch.setattr(w, "_run_harness", fake_harness)
+        monkeypatch.setattr(w, "_module_dirs", AsyncMock(return_value=["lib", "svc"]))
+        monkeypatch.setattr(w, "_changed_paths", AsyncMock(return_value=changed))
+        p1, p2 = _patched(_stateful_repo(state), [_Cfg()])
+        with p1, p2:
+            res = await w.run_pass()
+        assert not res.errors, res.errors
+    return calls
+
+
+@pytest.mark.asyncio
+async def test_a_module_that_failed_runs_again_at_the_same_commit_and_clears_the_record(
+    monkeypatch, tmp_path: Path
+) -> None:
+    from server.code.domain.index import tier_health
+
+    state = {"git_head": "b" * 40, "scip_commit_go": ""}
+    # the module fails once (say, a cache the toolchain could not write), then builds
+    logs = ["done lib\nskip svc: scip-go failed: \n", "done svc\n"]
+    calls = await _passes(monkeypatch, tmp_path, state, logs[:1], [])
+    assert tier_health.parse("go", state["tier_health:go"]).failing
+    # no new commit: the next pass runs the failed module alone, in full
+    calls = await _passes(monkeypatch, tmp_path, state, logs[1:], [])
+    assert calls == [("--full", "b" * 40, ["svc"])]
+    assert tier_health.parse("go", state["tier_health:go"]).state == "ok"
+    assert state["scip_commit_go_retry"] == "" and state["scip_commit_go"] == "b" * 40
+
+
+@pytest.mark.asyncio
+async def test_a_module_that_failed_in_a_window_runs_again_from_that_windows_base(
+    monkeypatch, tmp_path: Path
+) -> None:
+    from server.code.domain.index import tier_health
+
+    state = {"git_head": "b" * 40, "scip_commit_go": "a" * 40}
+    calls = await _passes(
+        monkeypatch, tmp_path, state, ["skip svc: scip-go failed: x\n"], ["svc/a.go"]
+    )
+    assert calls == [("a" * 40, "b" * 40, ["svc"])]
+    assert json.loads(state["scip_commit_go_retry"]) == {"svc": "a" * 40}
+    # the branch moves, touching only `lib`: `svc` still runs from `a`, `lib` from `b`
+    state["git_head"] = "c" * 40
+    calls = await _passes(monkeypatch, tmp_path, state, ["done\n"], ["lib/a.go"])
+    assert calls == [("a" * 40, "c" * 40, ["svc"]), ("b" * 40, "c" * 40, ["lib"])]
+    assert tier_health.parse("go", state["tier_health:go"]).state == "ok"
+    assert state["scip_commit_go_retry"] == "" and state["scip_commit_go"] == "c" * 40
+
+
+@pytest.mark.asyncio
+async def test_a_module_failure_recorded_without_its_modules_runs_every_module_again(
+    monkeypatch, tmp_path: Path
+) -> None:
+    from server.code.domain.index import tier_health
+
+    t0 = datetime(2026, 1, 1, tzinfo=UTC)
+    record = tier_health.failed(None, "go", "TierDegraded: svc: scip-go failed:", t0)
+    state = {"git_head": "b" * 40, "scip_commit_go": "b" * 40, "tier_health:go": record.to_json()}
+    calls = await _passes(monkeypatch, tmp_path, state, ["done lib\ndone svc\n"], [])
+    assert calls == [("--full", "b" * 40, [])]
+    assert tier_health.parse("go", state["tier_health:go"]).state == "ok"
