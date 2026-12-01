@@ -104,7 +104,8 @@ export function envNumber(name, fallback, { min = -Infinity, max = Infinity, env
 export const MODES = ["both", "memory", "code"];
 export const PLANES = ["memory", "code", "ledger"];
 
-/** The owned Claude endpoint also determines the listing. Other clients read LOOM_MODE. */
+/** The owned Claude endpoint's mode, which also determines its listing, and
+ *  null when that endpoint is invalid. Other clients read LOOM_MODE. */
 export function pluginMode(env = process.env) {
   if (claudeEntryInUse(env)) {
     try {

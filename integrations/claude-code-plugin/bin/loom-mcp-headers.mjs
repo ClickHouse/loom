@@ -139,6 +139,7 @@ async function main() {
   let token = "";
   let out = {};
   try {
+    // An invalid endpoint throws here: the helper then sends no token.
     resolveServerUrl();
     // Codex's fixed entry has no session-project file: its checkout is the cwd.
     const fixed = entryIsFixed();

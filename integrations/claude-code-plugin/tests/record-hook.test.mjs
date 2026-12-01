@@ -257,6 +257,25 @@ test("with no credential the launcher hands nothing off", async () => {
   }
 });
 
+test("an invalid installed endpoint hands nothing off and leaves no file", async () => {
+  const box = sandbox();
+  const loom = await heldLoom();
+  try {
+    // An origin-only server_url, the state of an install made before the full endpoint.
+    const invalid = { CLAUDE_PLUGIN_ROOT: root, CLAUDE_PLUGIN_OPTION_SERVER_URL: loom.url };
+    for (const event of ["UserPromptSubmit", "PostToolUse", "Stop", "SessionEnd"]) {
+      const r = await runHook(event, box, loom.url, { ...invalid, LOOM_HOOK_DEBUG: "off" });
+      assert.equal(r.code, 0, event);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    assert.deepEqual(handedOff(box), []);
+    assert.deepEqual(loom.ops, []);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
 const LOOM_TOOL = "mcp__plugin_loom_loom__";
 /** Tool calls by what they are to the capture script and the scripts the host waits for. */
 const CALLS = {

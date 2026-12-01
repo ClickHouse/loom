@@ -40,7 +40,7 @@ import {
   runHookMain,
   scheduleExit,
 } from "../lib/loom-client.mjs";
-import { keepLiveProjects, projectReceiptKey, publishProject } from "../lib/mcp-project.mjs";
+import { projectReceiptKey, publishProject, removeExitedProjects } from "../lib/mcp-project.mjs";
 import { claudeEndpoint } from "../lib/mcp-endpoint.mjs";
 import { ensureCredential, renderFirstSessionNotice } from "../lib/first-session.mjs";
 import { duplicateNotice } from "../lib/mcp-duplicate.mjs";
@@ -84,8 +84,8 @@ import { readJsonFile, sweepStaleStateFiles, tmpStatePath, writeJsonFile } from 
 
 async function main() {
   const payload = await readStdinJson();
+  // An invalid endpoint throws here, before any request.
   saveInstall();
-  resolveServerUrl();
   const project = hookClient() === "claude-code" && !entryIsFixed() ? publishProject(payload) : null;
   // A token in LOOM_API_KEY, in the file LOOM_API_KEY_FILE names or given at
   // `claude plugin install --config token=…` reaches the hooks but never the
@@ -98,8 +98,7 @@ async function main() {
   const optionPlan = applyPluginOptions(process.env, {}, { envHidden });
   const optionNotice = envHidden ? installTokenNotice(optionPlan) : "";
   const modeNotice = endpointModeNotice();
-  // Any client's sweep would remove a live Claude Code session's context file.
-  keepLiveProjects();
+  if (project) removeExitedProjects();
   sweepStaleStateFiles();
   // Default ON; opt out with LOOM_INJECT_CONTEXT=false (see header).
   if (!envSwitch("LOOM_INJECT_CONTEXT", true)) {

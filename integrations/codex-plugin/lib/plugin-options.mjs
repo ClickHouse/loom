@@ -12,7 +12,7 @@
 // names — and the URL beside it into ~/.loom/config.json when no token is
 // saved, and the helper waits for it (bin/loom-mcp-headers.mjs). A saved
 // token is never replaced (`installTokenNotice` is what the primer says
-// then). Idempotent, 0600, never throws.
+// then). Idempotent and 0600; an invalid endpoint throws EndpointError.
 
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -151,7 +151,9 @@ export function endpointModeNotice(env = process.env) {
   );
 }
 
-/** The live or last saved Claude endpoint selects the mode; Codex uses LOOM_MODE. */
+/** The live or last saved Claude endpoint selects the mode, null for an
+ *  invalid one. With nothing saved the hooks are hand-wired (the plugin's
+ *  SessionStart always saves), and those, like Codex's, read LOOM_MODE. */
 export function installMode(env = process.env, { tmp } = {}) {
   if (!claudeCodeHooks(env) || claudeEntryInUse(env)) return pluginMode(env);
   const saved = readJsonFile(installStatePath(tmp), {});
@@ -192,9 +194,10 @@ export function installServerUrl({ tmp } = {}) {
 
 /** The hooks' server (`resolveServerUrl`) as a script in the agent's shell
  *  knows it: the base of Claude Code's endpoint where its entry is in use,
- *  else the saved install URL, which stands in for the option that reaches
- *  hooks alone and outranks LOOM_BASE_URL as the endpoint does for the hooks.
- *  The repository lookup the hooks cached is the one this server answered. */
+ *  else the base the plugin's SessionStart saved, which stands in for the
+ *  option that reaches hooks alone. With nothing saved the hooks are
+ *  hand-wired or Codex's, and their server is `resolveServerUrl`'s. The
+ *  repository lookup the hooks cached is the one this server answered. */
 export function hooksServerUrl({ tmp } = {}) {
   if (claudeEntryInUse()) return claudeEndpoint().base;
   return installServerUrl({ tmp }) || resolveServerUrl();

@@ -757,6 +757,7 @@ test("installMode uses the live endpoint, saved endpoint mode, or LOOM_MODE", ()
   const state = { tmp: scratch() };
   const memory = { LOOM_MODE: "memory" };
   assert.equal(installMode({}, state), "both");
+  // Nothing saved: hand-wired hooks, which read the variable.
   assert.equal(installMode(memory, state), "memory");
   saveInstall({ CLAUDE_PLUGIN_OPTION_SERVER_URL: endpointFor("code") }, state);
   assert.equal(installMode(memory, state), "code");

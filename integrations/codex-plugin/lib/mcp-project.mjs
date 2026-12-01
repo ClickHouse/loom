@@ -5,7 +5,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { readJsonFile, STALE_STATE_MS, tmpStatePath, touchPrivateFile, writeJsonFile } from "./tmp-state.mjs";
+import { readJsonFile, removeFile, tmpStatePath, touchPrivateFile, writeJsonFile } from "./tmp-state.mjs";
+
+const CHECK_AFTER_MS = 12 * 60 * 60 * 1000;
 
 const SHELLS = new Set(["sh", "dash", "bash", "zsh", "busybox", "cmd.exe", "powershell.exe", "pwsh.exe", "pwsh"]);
 const MAX_ANCESTORS = 3;
@@ -77,11 +79,12 @@ export function projectReceiptKey(project, endpoint) {
   return JSON.stringify([project.identity.pid, project.identity.born, project.session, endpoint]);
 }
 
-/** Refresh the context files whose client still runs, so the stale-state sweep
- *  after it removes only an exited client's: a session can keep one MCP
- *  connection, and so never rerun its headers helper, for longer than the
- *  sweep's age. Only files past half that age cost a process query. */
-export function keepLiveProjects({ tmp = os.tmpdir(), identity = processIdentity, now = Date.now() } = {}) {
+/** Remove the context files whose client has exited. The stale-state sweep
+ *  leaves these alone: a session can keep one MCP connection, and so never
+ *  rerun its headers helper, for longer than the sweep's age. A file costs a
+ *  process query only once it is older than CHECK_AFTER_MS, and a live one's
+ *  time is then refreshed, so each is queried at most twice a day. */
+export function removeExitedProjects({ tmp = os.tmpdir(), identity = processIdentity, now = Date.now() } = {}) {
   let names = [];
   try {
     names = fs.readdirSync(tmp);
@@ -92,13 +95,16 @@ export function keepLiveProjects({ tmp = os.tmpdir(), identity = processIdentity
     if (!/^loom-mcp-project-[0-9a-f]{12}\.json$/.test(name)) continue;
     const file = path.join(tmp, name);
     try {
-      if (now - fs.lstatSync(file).mtimeMs < STALE_STATE_MS / 2) continue;
+      const st = fs.lstatSync(file);
+      if (typeof process.getuid === "function" && st.uid !== process.getuid()) continue;
+      if (now - st.mtimeMs < CHECK_AFTER_MS) continue;
     } catch {
       continue;
     }
     const client = readJsonFile(file, null)?.identity;
     if (Number.isSafeInteger(client?.pid) && client.born && identity(client.pid)?.born === client.born)
       touchPrivateFile(file);
+    else removeFile(file);
   }
 }
 

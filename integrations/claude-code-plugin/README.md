@@ -190,8 +190,9 @@ temp directory (normally `/tmp/loom-mcp-project-<hash>.json` on Linux), mode 060
 It holds the checkout's absolute working directory, session ID, native client PID,
 parent PID, process name and OS process creation marker. It contains no credential
 or transcript. The MCP header helper uses it to find this client's checkout and
-code namespace. It survives SessionEnd; a later SessionStart tries to prune it after
-one day without a write. This is best-effort cleanup, with no deletion deadline.
+code namespace. It survives SessionEnd. A later Claude Code SessionStart checks a file
+that is over 12 hours old, removes it once its client has exited and refreshes it while
+the client runs. This is best-effort cleanup, with no deletion deadline.
 Codex does not write or read this artifact.
 
 To match that native client identity, Claude Code reads `/proc/<pid>/stat` and
@@ -215,8 +216,9 @@ Each subprocess has a one-second timeout and a 16 KiB output limit. These querie
 read the process name, parent PID and creation marker, without collecting process
 command lines or environments. The header helper checks at most three ancestors,
 through known shells to the nearest client, and waits nominally 1.5 seconds for its
-checkout context; one process query can finish after that interval. Codex's fixed
-MCP entry skips these process queries.
+checkout context; one process query can finish after that interval. SessionStart's
+cleanup queries the client of each context file over 12 hours old, once per file and
+half day. Codex's fixed MCP entry skips these process queries.
 
 Two skills reach other services when you run them. `loom-status` can install
 Node.js after you agree: on Linux, as root or with passwordless sudo, it

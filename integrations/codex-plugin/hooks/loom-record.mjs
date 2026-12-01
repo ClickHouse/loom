@@ -71,6 +71,7 @@ import {
   promptRecallMode,
   readStdinText,
   resolveScope,
+  resolveServerUrl,
   resolveToken,
   runHooksTogether,
 } from "../lib/loom-client.mjs";
@@ -202,6 +203,8 @@ function keepBegin(payload) {
 }
 
 async function hook(script, event, client) {
+  // An invalid endpoint throws here, before a job file is written or a copy started.
+  resolveServerUrl();
   const raw = await readStdinText();
   if (recordedInHook(event)) {
     // Left open, a stdin its host never closes would hold this process
@@ -236,8 +239,11 @@ async function replay(event, jobPath) {
   } catch {
     /* missing, or not a file of ours: nothing to record */
   }
-  if (raw !== null) await run(raw, RECORDERS[event]);
-  removeFile(jobPath);
+  try {
+    if (raw !== null) await run(raw, RECORDERS[event]);
+  } finally {
+    removeFile(jobPath);
+  }
 }
 
 const [, script, event, client, jobPath] = process.argv;
