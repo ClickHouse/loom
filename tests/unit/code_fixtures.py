@@ -55,8 +55,8 @@ def _linear_failure_context() -> dict[str, Any]:
 
 
 def linear_sample_context() -> dict[str, Any]:
-    """State outside a cost call. Clock deltas include the observer's own work and, around an
-    `assert_linear` call, `untraced`'s collection and restore before and after the timed call."""
+    """State outside a cost call. Clock deltas include the observer's own work and, when the
+    call runs in `untraced`, its collection before the call and restore after it."""
     try:
         return {
             "process_cpu_ns": time.process_time_ns(),
