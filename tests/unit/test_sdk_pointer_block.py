@@ -4,9 +4,8 @@ makes no text-generation call.
 
 `integrations/claude-code-plugin/tests/fixtures/pointer-block.json` is the rule: the
 plugin's tests and the TypeScript SDK's run the same cases, so the three send the same
-query and build the same block for the same prompt and answer. The SDKs' request also
-names no reranker and no model-backed leg (`sdk_request`), which the hook's leaves to
-the deployment.
+query and build the same block for the same prompt and answer. Every request names no
+reranker and no model-backed leg.
 
 The deployment tests run the SDK against the registered `code.search` op over a tiny
 index held in memory: the op's own models, routes, legs, calibration and page. The
@@ -34,8 +33,8 @@ from tests.unit.llm_fake import ScriptedLLM
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURES = ROOT / "integrations/claude-code-plugin/tests/fixtures"
 SHARED = json.loads((FIXTURES / "pointer-block.json").read_text())
-# What the SDK sends: the hook's fields, and no reranker and no model-backed leg.
-SENT = {**SHARED["request"], **SHARED["sdk_request"]}
+# What the SDK sends: the hook's fields, with no reranker and no model-backed leg.
+SENT = SHARED["request"]
 
 ISSUE = (
     "Uploads fail permanently after one bucket timeout\n\n"

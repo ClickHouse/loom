@@ -124,14 +124,17 @@ daily request totals over overlapping snapshots. Earlier snapshots report only
 the requests attributed to namespaces and can supply a partial count while a day
 is in progress. Full snapshots supply installation-wide requests and active
 users. Snapshots stay eligible for two hours from observation. Each active
-installation contributes the larger of the distinct active user count for the
-window from one of its last two complete days and its highest daily user count
-on a day with successful requests, the lowest the window count can be. A row
-adds these counts and reports how many installations contributed. Software versions and database hosting labels use the row's
-latest active day in the window. The warehouse retains the installation
-identifier and date of an unassigned snapshot for 410 days so a later snapshot
-cannot relabel that day's activity. Account identifiers and serving process
-names stay on the installation.
+installation contributes the larger of two counts: the distinct active user
+count for the window from one of its last two complete days, and its highest
+daily user count on a day with successful requests. The daily count is the
+lowest the window count can be. A row adds these counts and reports how many
+installations contributed and how many contributed a daily count that no window
+count reached (`floor_installations`; each such count is a lower bound).
+Software versions and database hosting labels use the row's latest active day in
+the window. The warehouse retains the installation identifier and date of an
+unassigned snapshot for 410 days so a later snapshot cannot relabel that day's
+activity. Account identifiers and serving process names stay on the
+installation.
 
 Deploy the site reader, apply the warehouse SQL, then update the saved Query API
 query to return versions for every window. Deploy the collector before upgrading

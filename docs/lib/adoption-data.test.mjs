@@ -264,6 +264,7 @@ test("reads selected-window domain counts and excludes smoke versions and privat
     day,
     active_accounts: 0,
     account_reporting_installations: 2,
+    floor_installations: 1,
     successful_requests: 13,
     active_installations: 2,
     loom_version: "1.2.3",
@@ -286,6 +287,7 @@ test("reads selected-window domain counts and excludes smoke versions and privat
     day: null,
     active_accounts: null,
     account_reporting_installations: 0,
+    floor_installations: 0,
     ...databaseVersions,
   };
   const activity = { ...period, active_accounts: 0, accounts_days_reported: 1, account_reporting_installations: 2 };
@@ -356,6 +358,14 @@ test("reads selected-window domain counts and excludes smoke versions and privat
   assert.deepEqual(selfHosted.firstObservation, firstObservation);
   assert.deepEqual(selfHosted.companyTrends, [companyTrend]);
   assert.deepEqual(selfHosted.activeDomainTrends, { 30: [activeDomainTrend], 90: null, 365: null });
+
+  delete rows.domain_accounts[0].floor_installations;
+  assert.equal((await read()).selfHosted.domainAccounts[30]["measured.example"].floor_installations, 0);
+  for (const invalid of [3, -1, "1"]) {
+    rows.domain_accounts[0].floor_installations = invalid;
+    assert.equal((await read()).selfHosted.domainAccounts, null);
+  }
+  delete rows.domain_accounts[0].floor_installations;
 
   delete rows.domain_accounts[0].account_reporting_installations;
   assert.equal((await read()).selfHosted.domainAccounts[30]["measured.example"].active_accounts, null);

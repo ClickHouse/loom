@@ -13446,6 +13446,12 @@ pub struct CodeRepoSummary {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub repo_key: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub branch: Option<String>,
     #[serde(
         default,

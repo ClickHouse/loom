@@ -58,6 +58,12 @@ class CodeRepoSummary(ProjectedRow):
     org: str
     namespace: str
     repo: str
+    # The repository as one key with its host (`github.com/owner/name`,
+    # `git.example.com/team/app`): `repo_key` of the entry's name and remote. `repo` alone
+    # does not say the host of an entry the operator named `owner/name`, so a client
+    # compares this with a checkout's remote to tell the entry from a namesake on another
+    # host. Empty on a row the caller may not read.
+    repo_key: str = ""
     branch: str
     git_head: str = ""
     clone_head: str = ""

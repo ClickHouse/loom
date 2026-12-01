@@ -112,18 +112,21 @@ test("sums exactly the domains in the directory", () => {
     "first.example": {
       active_accounts: 3,
       account_reporting_installations: 2,
+      floor_installations: 0,
       active_installations: 2,
       successful_requests: 85000,
     },
     "second.example": {
       active_accounts: 6,
       account_reporting_installations: 2,
+      floor_installations: 0,
       active_installations: 2,
       successful_requests: 15000,
     },
     "unlisted.example": {
       active_accounts: 11,
       account_reporting_installations: 7,
+      floor_installations: 0,
       active_installations: 7,
       successful_requests: 800000,
     },
@@ -139,10 +142,17 @@ test("includes unassigned activity without counting it as a company domain", () 
     "company.example": {
       active_accounts: 3,
       account_reporting_installations: 2,
+      floor_installations: 0,
       active_installations: 2,
       successful_requests: 80,
     },
-    "-": { active_accounts: 1, account_reporting_installations: 4, active_installations: 4, successful_requests: 20 },
+    "-": {
+      active_accounts: 1,
+      account_reporting_installations: 4,
+      floor_installations: 0,
+      active_installations: 4,
+      successful_requests: 20,
+    },
   };
   const values = (names) => domainOverviewStats(names, metrics).map(({ value }) => value);
   assert.deepEqual(values(["company.example", "-"]), [1, 4, 6, 100]);
@@ -155,12 +165,14 @@ test("sums available domain counts and distinguishes zero from missing data", ()
     "first.example": {
       active_accounts: 0,
       account_reporting_installations: 1,
+      floor_installations: 0,
       active_installations: 2,
       successful_requests: 12,
     },
     "second.example": {
       active_accounts: null,
       account_reporting_installations: 0,
+      floor_installations: 0,
       active_installations: 2,
       successful_requests: 18,
     },
@@ -170,6 +182,24 @@ test("sums available domain counts and distinguishes zero from missing data", ()
     [2, 0, 4, 30],
   );
   assert.equal(stats[1].note, "Counts available for 1 of 4 installations");
+  const bounded = (reporting) =>
+    domainOverviewStats(["first.example"], {
+      "first.example": {
+        active_accounts: 5,
+        account_reporting_installations: reporting,
+        floor_installations: 1,
+        active_installations: 2,
+        successful_requests: 12,
+      },
+    })[1];
+  assert.deepEqual(bounded(2), {
+    label: "Active users",
+    value: 5,
+    lowerBound: true,
+    note: "Each identity counts once per organization and installation. Includes a lower bound for 1 installation",
+  });
+  assert.equal(bounded(1).note, "Counts available for 1 of 2 installations. Includes a lower bound for 1 installation");
+  assert.equal(stats[1].lowerBound, false);
   assert.deepEqual(
     domainOverviewStats(names).map(({ value }) => value),
     [2, null, null, null],

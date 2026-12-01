@@ -22,12 +22,11 @@ interface Case {
 }
 const SHARED: {
   request: Record<string, unknown>;
-  sdk_request: Record<string, unknown>;
   results: Record<string, PointerUnit[]>;
   cases: Case[];
 } = read("pointer-block.json");
-// What an SDK sends: the hook's fields, and no reranker and no model-backed leg.
-const SENT = { ...SHARED.request, ...SHARED.sdk_request };
+// What an SDK sends: the hook's fields, with no reranker and no model-backed leg.
+const SENT = SHARED.request;
 const textOf = (c: Case) => c.prompt + (c.pad ? c.pad[0].repeat(c.pad[1]) : "") + (c.tail ?? "");
 const replyOf = (c: Case): PointerReply | null => {
   if (!c.reply) return null;

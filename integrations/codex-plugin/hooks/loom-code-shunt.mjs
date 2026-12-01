@@ -469,7 +469,8 @@ async function settleTrackerSearch(repo, { search, sessionId, ctxBase }) {
           { consumer: "claude-code-shunt", repo: other },
           { timeoutMs: TRACKER_SEARCH_TIMEOUT_MS },
         );
-        const hit = repoLookupOutcome(repos, other).hit;
+        // `gh` names a GitHub repository: an index of the same owner and name on another host is not it.
+        const hit = repoLookupOutcome(repos, other, "", `github.com/${other}`).hit;
         target = hit ? { ...repo, org: hit.org, namespace: hit.namespace } : null;
       }
       const res =

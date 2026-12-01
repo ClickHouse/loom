@@ -1152,6 +1152,7 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { declinesTests, lastCodeChange, newestChange, runAnswered, testedSince } from "../lib/test-gate.mjs";
 import { cachedUnindexed, cachePathFor } from "../lib/repo-scope.mjs";
+import { placeCache, seedCache } from "./seeded-cache.mjs";
 import { hostEnv } from "./host-env.mjs";
 
 const said = (content, extra = {}) => ({ type: "user", message: { content }, ...extra });
@@ -1828,10 +1829,7 @@ test("by default the hook holds no stop; opted in, it holds the stop of a sessio
   // The change is as old as the session's first row, until something rewrites a file.
   const touch = (file, when) => fs.utimesSync(path.join(dir, file), when, when);
   touch("src/a.py", new Date(change[0].timestamp));
-  fs.writeFileSync(
-    cachePathFor(dir, tmp),
-    JSON.stringify({ ts: Date.now(), indexed: true, org: "o", namespace: "code-x", repo: "x/y", prefixes: [] }),
-  );
+  seedCache(dir, tmp, { ts: Date.now(), indexed: true, org: "o", namespace: "code-x", repo: "x/y", prefixes: [] });
   const requests = [];
   const server = http.createServer((req, res) => {
     requests.push(req.url);
@@ -1839,6 +1837,8 @@ test("by default the hook holds no stop; opted in, it holds the stop of a sessio
     req.on("end", () => res.end(JSON.stringify(req.url === "/v1/code.test_gate" ? RUN_GATE : {})));
   });
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  // The entry is the one a lookup of this server left for the session's token.
+  placeCache(tmp, `http://127.0.0.1:${server.address().port}`, "t");
   const hook = fileURLToPath(new URL("../hooks/loom-test-gate.mjs", import.meta.url));
   const stop = (session, rows, mode = "block", option = {}) =>
     new Promise((resolve) => {
@@ -1996,10 +1996,7 @@ test("in a checkout that configures no pytest no test line is sent, and a held s
   ]) {
     execFileSync("git", args, { cwd: dir, stdio: "ignore" });
   }
-  fs.writeFileSync(
-    cachePathFor(dir, tmp),
-    JSON.stringify({ ts: Date.now(), indexed: true, org: "o", namespace: "code-x", repo: "x/y", prefixes: [] }),
-  );
+  seedCache(dir, tmp, { ts: Date.now(), indexed: true, org: "o", namespace: "code-x", repo: "x/y", prefixes: [] });
   const transcript = path.join(tmp, "t.jsonl");
   const started = new Date(Date.now() - 60_000).toISOString();
   const edit = "sed -i s/1/2/ src/app.py tests/test_b.py";
@@ -2038,6 +2035,8 @@ test("in a checkout that configures no pytest no test line is sent, and a held s
     });
   });
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  // The entry is the one a lookup of this server left for the session's token.
+  placeCache(tmp, `http://127.0.0.1:${server.address().port}`, "t");
   const run = (event, payload, env = {}) =>
     new Promise((resolve) => {
       const child = spawn(
@@ -2142,10 +2141,7 @@ test("a changed file's own test rides the tool call that changed it, once", asyn
   ]) {
     execFileSync("git", args, { cwd: dir, stdio: "ignore" });
   }
-  fs.writeFileSync(
-    cachePathFor(dir, tmp),
-    JSON.stringify({ ts: Date.now(), indexed: true, org: "o", namespace: "code-x", repo: "x/y", prefixes: [] }),
-  );
+  seedCache(dir, tmp, { ts: Date.now(), indexed: true, org: "o", namespace: "code-x", repo: "x/y", prefixes: [] });
   // The checkout's own interpreter, untracked: the lines name it whatever the host has on PATH.
   const python = venvPython(path.join(dir, ".venv"));
   fs.mkdirSync(path.dirname(python), { recursive: true });
@@ -2204,6 +2200,8 @@ test("a changed file's own test rides the tool call that changed it, once", asyn
     });
   });
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  // The entry is the one a lookup of this server left for the session's token.
+  placeCache(tmp, `http://127.0.0.1:${server.address().port}`, "t");
   const run = (script, event, payload, env = {}) =>
     new Promise((resolve) => {
       const child = spawn(

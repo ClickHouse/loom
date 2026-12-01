@@ -253,7 +253,7 @@ Propose an edited topology for a procedure — you are the refiner.
 | `memory_key` | `str` | Key of the revised procedure. |
 | `version` | `int` | Version of the procedure row this call wrote. |
 | `revision` | `int` | The new revision number; runs recorded from now on count against it. |
-| `prior_revision` | `int` | The revision serving the accepted graph, which the gate judges `revision` against and restores on a revert, or whose graph serves again under `revision` after a withdrawal. |
+| `prior_revision` | `int` | The last number the accepted graph served under before `revision`. |
 | `digest` | `str` | Hash of the proposed topology; the gate uses it to recognise a rejected one. |
 | `steps` | `list[str]` | The linear step list derived from the new graph. |
 | `outcome` | `Literal['opened', 'superseded', 'withdrawn']` | `opened` (a revision under test), `superseded` (it replaced one under test) or `withdrawn` (the accepted graph was proposed again: nothing is under test). |

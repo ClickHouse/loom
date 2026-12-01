@@ -51,15 +51,15 @@
       "default": false
     },
     "prompt_pack": {
-      "type": "boolean",
+      "type": "string",
       "title": "Code pointers with a prompt",
-      "description": "Off by default. On: in an indexed repository the first 2,000 characters of each prompt are searched in Loom's code index, and up to three pointers (paths and line ranges) are added to the request (LOOM_PROMPT_PACK=on does the same). Off, a prompt sends no code-index request and the agent searches the index with its tools. Run /loom:loom-setup after a change: the repository's instruction block follows this option.",
-      "default": false
+      "description": "`auto` (default): where the Loom this install talks to holds this checkout's own repository (the one at its `origin` remote) in its code index, the first 2,000 characters of each prompt are searched there and up to three pointers (paths and line ranges) are added to the request; anywhere else no prompt text is sent to the code index. `on`: each prompt is searched in whatever index Loom matches to the checkout, a fork's parent's or the configured `code_repo`'s too. `off`: never, as is any other value except `true`, `yes` and `1`, which read as `on` (LOOM_PROMPT_PACK does the same). /loom:loom-status says why pointers do or do not arrive. Run /loom:loom-setup after a change: the repository's instruction block follows this option and the index.",
+      "default": "auto"
     },
     "prompt_pack_pick": {
       "type": "boolean",
       "title": "Model-picked pointers for a bug report",
-      "description": "Off by default, and only with `prompt_pack` on. On: for a prompt that reads as a bug report, the Loom server's pick model chooses the code pointers, and they are sent only when it says it is confident of the first (LOOM_PROMPT_PACK_PICK=on does the same). Needs a server that sets LOOM_CODE_SEARCH_PICK_MODEL; without one such a prompt gets no pointers. Adds a model call, two to three seconds, to such a prompt.",
+      "description": "Off by default, and only where a prompt gets code pointers (`prompt_pack`). On: for a prompt that reads as a bug report, the Loom server's pick model chooses the code pointers, and they are sent only when it says it is confident of the first (LOOM_PROMPT_PACK_PICK=on does the same). Needs a server that sets LOOM_CODE_SEARCH_PICK_MODEL; without one such a prompt gets no pointers. Adds a model call, two to three seconds, to such a prompt.",
       "default": false
     },
     "prompt_recall": {

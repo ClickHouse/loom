@@ -167,12 +167,6 @@ build the same block, byte for byte.
 
 What the plugins do and the SDKs do not:
 
-- **Run the deployment's reranker and model-backed legs.** A plugin's request names
-  neither `rerank` nor `llm_legs`, so its search runs what the deployment configures.
-  The SDKs send `"none"` for both
-  ([below](#the-request-makes-no-text-generation-call)). All of those stages are off by
-  default; on a deployment that turns one on, the two searches can rank differently and
-  the blocks then list different places.
 - **Send the request with its lines.** Beside a query that is not the whole request
   (a request of several lines, or of more than 2,000 characters) a plugin sends up to
   20,000 characters of the request with its line breaks, credentials replaced
@@ -203,8 +197,8 @@ What the plugins do and the SDKs do not:
 
 The [Claude Code](../features/integrations/claude-code.md) and
 [Codex](../features/integrations/codex.md) plugins can answer a prompt themselves: a
-memory recall on the first prompt of a session and, where the install turned them on,
-the code index's pointers on every prompt
+memory recall on the first prompt of a session and, where the Loom the session talks to
+indexes the checkout's own repository, the code index's pointers on every prompt
 ([what a prompt gets](../features/integrations/claude-code.md#what-a-prompt-gets)). A
 task prompt that already carries the block above, or records the pipeline read through
 the SDK, would get the same content searched for and added a second time, and the
@@ -226,20 +220,20 @@ does is unchanged: the agent keeps Loom's tools, and the session is still captur
   primer of pinned and recent memory, which is not an answer to the prompt.
   `LOOM_INJECT_CONTEXT=false` turns it off.
 - **The repository's instruction block stays as it is.** Its text follows the install's
-  `prompt_pack` option alone
+  `prompt_pack` option and whether the checkout's own repository is indexed
   ([the instruction block](../features/integrations/claude-code.md#the-instruction-block)),
   so turning the prompt context off changes neither the block nor what the plugin says
-  about it. Where the install's `prompt_pack` is the setting the committed block was
-  written for, the session reads that block and the plugin does not ask for another.
-  Where it is not, such as a pipeline install with `prompt_pack` at its default in a
-  repository that committed the pointers block, the SessionStart line and the status
-  check call the block outdated, as they do with the prompt context on: set
-  `LOOM_PROMPT_PACK=on` for the pipeline, which adds no lookup while the prompt context
-  is off. The default block names `loom_code_search` for code the agent's own search
-  misses and for a task that names no file or symbol; the block of an install with
-  `prompt_pack` on names it for a task whose pointers are missing or do not fit. Neither
-  asks for a call before the agent's own lookup or tells the agent to edit the listed
-  code.
+  about it. Where the committed block is the text for what `prompt_pack` gives the
+  checkout's prompts, the session reads that block and the plugin does not ask for
+  another. Where it is not, such as a pipeline install with `prompt_pack=off` in an
+  indexed repository that committed the pointers block, the SessionStart line and the
+  status check call the block outdated, as they do with the prompt context on: leave
+  `prompt_pack` at its default for the pipeline, which adds no lookup while the prompt
+  context is off. The search block names `loom_code_search` for code the agent's own
+  search misses and for a task that names no file or symbol; the pointers block, which
+  a checkout whose own repository is indexed gets unless `prompt_pack` is `off`, names it for a task whose
+  pointers are missing or do not fit. Neither asks for a call before the agent's own
+  lookup or tells the agent to edit the listed code.
 - **The server's startup instructions are separate too.** The Codex plugin's MCP entry,
   and an entry wired by hand, get the server's general instructions. For a token with a
   default memory namespace they tell the agent to call `loom_context_pack` as the first
@@ -322,6 +316,11 @@ op, for the whole deployment.
 model and a model reranker configured, and asserts no generation call and one embedding
 call. The same request without `llm_legs` or `rerank` reaches the model there, and with
 `server_defaults` it makes the three generation calls.
+
+The coding-agent plugins' prompt hook sends the same two fields with its search, so a
+prompt it searches starts no text-generation call either. The one exception is its
+[pick option](../features/integrations/claude-code.md#model-picked-pointers-for-a-bug-report),
+which is off by default and asks for `rerank: "builtin:pick"`.
 
 ## What it costs
 
