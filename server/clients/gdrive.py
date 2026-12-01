@@ -264,7 +264,7 @@ async def list_all(
     whole = True
     for start in range(0, len(folder_ids), MAX_PARENTS):
         if limit is not None and len(files) > limit:
-            return files, False  # folders left unsearched: not a whole listing
+            break
         query = folder_query(folder_ids[start : start + MAX_PARENTS], mime_types)
         bound: dict[str, Any] = {"limit": limit - len(files)} if limit is not None else {}
         found, complete = await list_query(
@@ -311,9 +311,7 @@ async def list_query(
         if not isinstance(page_token, str) or not page_token:
             return files, whole
         if limit is not None and len(files) > limit:
-            # Pages are left: a repeated file can push the raw count past the bound while
-            # unique files are still under it, so this is not a whole listing.
-            return files, False
+            return files, whole
         params = {**params, "pageToken": page_token}
         await asyncio.sleep(pace_s)
 

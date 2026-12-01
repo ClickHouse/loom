@@ -96,10 +96,11 @@ async def turn(
     set_query_tag("knowledge.crawl.sync")
     bounds = bounds or crawl_authority.configured_bounds()
     maximum_files = settings.knowledge_crawl_max_files if maximum_files is None else maximum_files
+    # The options are read only once `resolve` has validated them.
+    authority = await crawl_authority.resolve(source, deadline=run.budget.stop_after, bounds=bounds)
     if membership_bound is None:
         # A group can be reached by configured alias, primary address and provider id.
         membership_bound = 3 * bounds.directory.groups + len(source.crawl_options["subjects"])
-    authority = await crawl_authority.resolve(source, deadline=run.budget.stop_after, bounds=bounds)
     asked = json_object(state.get("detail", ""))
     known = await mirrors.live_mirror(source.org, source.namespace)
     detail = await mirror_sync._own_state(source, known, asked)

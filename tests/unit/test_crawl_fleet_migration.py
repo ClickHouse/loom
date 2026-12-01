@@ -77,7 +77,7 @@ async def test_remove_and_sync_refuse_without_a_server_error(
     from server.auth import login
     from server.core.errors import BackendUnavailableError, ValidationError
 
-    async def permit(_scope: object) -> object:
+    async def permit(_scope: object, **_kwargs: object) -> object:
         if raised == "scim":
             raise login.SignInUnavailable()
         raise crawl_sources.source_registration.Refused()

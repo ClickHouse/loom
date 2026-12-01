@@ -118,3 +118,17 @@ async def test_a_refused_operator_records_no_sync_request(
         )
     assert caught.value.to_detail()["code"] == "CREDENTIAL_REFUSED"
     assert not world["state"]
+
+
+@pytest.mark.asyncio
+async def test_namespace_retirement_clears_the_crawl_selection(
+    world: dict[str, list[Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def listed(*_a: Any) -> list[KnowledgeSource]:
+        return [_SOURCE]
+
+    monkeypatch.setattr(sources.store, "list_sources", listed)
+    assert await sources.deactivate_namespace_sources("org", "team") == ["workspace"]
+    (retired,) = world["inserted"]
+    assert not retired.active and retired.pending_delete
+    assert (retired.crawl_options, retired.approval_enc, retired.registrant_subject) == ({}, "", "")

@@ -146,6 +146,8 @@ async def crawl_history(
 
 async def crawl_orgs(*, maximum: int, ch: _CHClient) -> list[str]:
     """Every org with a crawl registration in raw history, retired ones included."""
+    if maximum <= 0:
+        raise RuntimeError("crawl_restore_inventory_unverified")
     with own_write_reads():
         rows = await ch.query_all(
             f"SELECT DISTINCT org FROM {TABLE} WHERE credential_mode = 'crawl' "
@@ -154,8 +156,7 @@ async def crawl_orgs(*, maximum: int, ch: _CHClient) -> list[str]:
         )
     orgs = [row["org"] for row in rows]
     if (
-        maximum <= 0
-        or len(orgs) > maximum
+        len(orgs) > maximum
         or orgs != sorted(set(orgs))
         or any(not isinstance(org, str) or not org or "\0" in org for org in orgs)
     ):
@@ -197,8 +198,9 @@ def _crawl_options(row: dict[str, Any]) -> dict[str, Any]:
     try:
         return Options.parse(json.loads(raw)).stored()
     except ValueError:
-        # A row a build without crawl options wrote (its retirement, say) maps with none;
-        # crawl authority refuses a source whose options do not parse.
+        # A retired row holds none (this build's retirement writes {}, as did a build
+        # without crawl options); crawl authority refuses a source whose options do not
+        # parse.
         return {}
 
 

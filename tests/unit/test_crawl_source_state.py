@@ -188,8 +188,12 @@ def test_a_crawl_row_an_older_build_wrote_maps_with_no_options() -> None:
     assert sources._source(row).crawl_options == {}
 
 
-async def test_a_bounded_listing_left_with_pages_is_not_whole(monkeypatch: Any) -> None:
+@pytest.mark.parametrize("limit", [2, None])
+async def test_a_bounded_listing_left_with_pages_is_not_whole(
+    monkeypatch: Any, limit: int | None
+) -> None:
     from server.clients import gdrive
+    from server.knowledge.app import source_gdrive_items
 
     pages = [
         {"files": [{"id": "a"}, {"id": "a"}, {"id": "b"}], "nextPageToken": "next"},
@@ -200,9 +204,12 @@ async def test_a_bounded_listing_left_with_pages_is_not_whole(monkeypatch: Any) 
         return pages.pop(0)
 
     monkeypatch.setattr(gdrive, "bearer_get", get)
-    # Three raw rows pass a bound of two though only two files are unique; a page is left.
-    files, whole = await gdrive.list_query("token", "query", limit=2, pace_s=0)
-    assert len(files) == 3 and whole is False
+    folder = [{"type": "folder", "id": "1AbCdEfGhIjKlMnOp"}]
+    # Three raw rows pass a bound of two though only two files are unique; a page is
+    # left. Without a bound every page is read and the listing is whole.
+    listing = await source_gdrive_items.list_items("token", folder, ["docs"], pace_s=0, limit=limit)
+    assert listing.whole is (limit is None)
+    assert {f["id"] for f in listing.files} == ({"a", "b"} if limit else {"a", "b", "c"})
 
 
 async def test_a_retired_crawl_row_without_options_can_be_written_again() -> None:

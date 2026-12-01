@@ -22,15 +22,9 @@ async def _retire(source: KnowledgeSource, *, ch: Any) -> None:
             and current.credential_mode == "crawl"
             and current.source_id == source.source_id
         ):
+            retired = source_ops._retired(current, pending)
             await source_store.insert_source(
-                dataclasses.replace(
-                    current,
-                    active=False,
-                    approval_enc="",
-                    crawl_generation="",
-                    pending_delete=pending,
-                ),
-                ch=ch,
+                dataclasses.replace(retired, crawl_generation=""), ch=ch
             )
 
 

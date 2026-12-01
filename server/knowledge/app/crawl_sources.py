@@ -62,12 +62,14 @@ async def private() -> AsyncIterator[None]:
             raise unavailable() from None
 
 
-async def require_operator(source: KnowledgeSource) -> source_registration.AdminPermit:
+async def require_operator(
+    source: KnowledgeSource, *, fresh: bool = True
+) -> source_registration.AdminPermit:
     if source.credential_mode != "crawl" or not request_work.mark_mirrored():
         raise unavailable()
     # Remove and sync_now call this outside `private()`: refuse here as it would.
     try:
-        return await source_registration.current_permit(crawl_authority.scope(source))
+        return await source_registration.current_permit(crawl_authority.scope(source), fresh=fresh)
     except login.SignInUnavailable:
         raise BackendUnavailableError(
             "crawl source standing unavailable", operation="crawl"

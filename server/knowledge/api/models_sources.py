@@ -213,7 +213,8 @@ class KnowledgeSourceAddInput(BaseModel):
     credential is probed (a check of every item, or of the 20 given last, and a
     listing) before anything is stored; a probe that fails stores nothing. A name is
     refused while documents the sync worker wrote for an earlier source of that name
-    are live. The credential is stored encrypted and never returned."""
+    are live. The credential is stored encrypted and never returned. A crawl source
+    requires current org and namespace administration."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(
@@ -524,9 +525,9 @@ class KnowledgeSourceRemoveInput(BaseModel):
     over its next passes. With `delete_documents` true it also takes a source already
     retired (removed keeping its documents, or retired with its namespace), so those
     documents can still go; without it such a source answers SOURCE_NOT_FOUND. A
-    namespace admin may; `confirm` must equal the name. A mirrored source always
-    queues retirement of its own copies, regardless of `delete_documents`, and
-    answers no document count."""
+    namespace admin may, and for a crawl source only one who also holds the org-wide
+    role; `confirm` must equal the name. A mirrored source always queues retirement of
+    its own copies, regardless of `delete_documents`, and answers no document count."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")
@@ -551,7 +552,8 @@ class KnowledgeSourceRemoveOutput(BaseModel):
 class KnowledgeSourceSyncNowInput(BaseModel):
     """Record a request to sync one document source in its sync state: the sync
     worker starts its next pass with it. Nothing is fetched on the request. A
-    namespace admin may."""
+    namespace admin may, and for a crawl source only one who also holds the org-wide
+    role."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")

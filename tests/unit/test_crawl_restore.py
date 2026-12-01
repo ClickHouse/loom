@@ -319,7 +319,14 @@ async def test_reconcile_invalidates_every_historical_crawl_approval_before_publ
     assert await cli_restore.reconcile("clickhouse", datetime.now(UTC), apply=True, ch=world) == 0
     assert published == [True, True]
     assert world.sources[3] == shared
-    assert all(r["secret_enc"] == "retained-service-key" for r in world.sources)
+    # The restore's own retirement rows hold no key, selection or registrant; the
+    # history it restored keeps what the backup held, approval and generation cleared.
+    seeded, written = world.sources[:4], world.sources[4:]
+    assert all(r["secret_enc"] == "retained-service-key" for r in seeded)
+    assert written and all(
+        not r["secret_enc"] and r["options_json"] == "{}" and not r["registrant_subject"]
+        for r in written
+    )
 
 
 async def test_ignored_history_invalidation_cannot_report_restored_publication_safe(monkeypatch):

@@ -55,15 +55,17 @@ class AdminPermit:
     _auth: AuthInfo
     _approval: Approval
 
-    async def validate(self, org: str) -> None:
+    async def validate(self, org: str, *, fresh: bool = True) -> None:
         if org != self._approval.scope.org or current_auth() is not self._auth:
             raise Refused()
-        await self._approval.validate()
+        await self._approval.validate(fresh=fresh)
         if current_auth() is not self._auth:
             raise Refused()
 
 
-async def current_permit(scope: Scope) -> AdminPermit:
+async def current_permit(scope: Scope, *, fresh: bool = True) -> AdminPermit:
+    """`fresh=False` for a read that only decides what to show: it keeps the org's grant
+    caches, as an indexed read does."""
     scope.check()
     auth = current_auth()
     if (
@@ -75,7 +77,7 @@ async def current_permit(scope: Scope) -> AdminPermit:
     registrant = await aliases.canonical_subject(scope.org, auth.subject)
     metadata = _CLAIMS.validate_json(json.dumps(dataclasses.asdict(auth)), strict=True)
     permit = AdminPermit(auth, Approval(scope, registrant, metadata))
-    await permit.validate(scope.org)
+    await permit.validate(scope.org, fresh=fresh)
     return permit
 
 

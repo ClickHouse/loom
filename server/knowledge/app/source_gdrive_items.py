@@ -151,7 +151,11 @@ async def list_items(
     out = Listing(mime_types=include_mime_types(include))
     files: dict[str, dict[str, Any]] = {}
 
-    def add(found: list[dict[str, Any]]) -> None:
+    def add(found: list[dict[str, Any]], whole: bool = True) -> None:
+        # A bounded query stops paging once its raw rows pass the bound, and a repeated
+        # file can take them past it with unique files still under: then pages or
+        # folders were left, and the listing is not whole.
+        out.whole = out.whole and whole and (limit is None or len(found) <= limit)
         for f in found:
             files.setdefault(str(f.get("id") or ""), f)
             if limit is not None and len(files) > limit:
@@ -174,8 +178,7 @@ async def list_items(
         pace_s=pace_s,
         **bound,
     )
-    add(found)
-    out.whole = out.whole and whole
+    add(found, whole)
     for n, item in enumerate(items):
         # A folder item was listed above; every other type asks the store.
         if item["type"] != "folder" and out_of_time():
@@ -198,8 +201,7 @@ async def list_items(
                 out.notes.append(f"item {n}: http_404")
                 out.lost_item = True
                 continue
-            add(found)
-            out.whole = out.whole and whole
+            add(found, whole)
         elif item["type"] == "filter":
             # Add and update refuse a filter whose kinds share none with include.
             mime_types = include_mime_types(include, item.get("kinds"))
@@ -212,8 +214,7 @@ async def list_items(
                 pace_s=pace_s,
                 **bound,
             )
-            add(found)
-            out.whole = out.whole and whole
+            add(found, whole)
         elif item["type"] == "file":
             out.file_ids.add(item["id"])
             meta = await _file_item(token, n, item["id"], out, fields)

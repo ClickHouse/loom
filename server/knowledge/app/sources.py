@@ -420,7 +420,8 @@ async def _details_allowed(src: KnowledgeSource) -> bool:
 
         with private_work():
             try:
-                await require_operator(src)
+                # Deciding what a listing shows keeps the org's grant caches.
+                await require_operator(src, fresh=False)
                 return True
             except Exception:  # noqa: BLE001 — unverifiable crawl selectors remain private
                 return False

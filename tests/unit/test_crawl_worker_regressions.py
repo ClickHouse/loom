@@ -330,3 +330,25 @@ async def test_configured_file_bound_refuses_the_whole_native_turn_before_public
     assert listed and result.status != "ok" and not result.complete
     assert not world.document_writes and not world.chunk_writes and not world.listings
     assert not world.embedded
+
+
+async def test_only_the_completed_listing_guard_re_reads_grants_in_a_turn(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from contextlib import asynccontextmanager
+
+    await _register(world)
+    guards: list[bool] = []
+    real = crawl_authority.Authority.publication_guard
+
+    @asynccontextmanager
+    async def recorded(self: crawl_authority.Authority, *, fresh: bool = False) -> Any:
+        guards.append(fresh)
+        async with real(self, fresh=fresh):
+            yield
+
+    monkeypatch.setattr(crawl_authority.Authority, "publication_guard", recorded)
+    result, _ = await _work(world, asked={"requested_at": "explicit-request", "full": True})
+    assert result.changed == 1
+    # The document's write keeps the cached grants; the completed listing comes last.
+    assert guards[-1] is True and guards.count(True) == 1 and len(guards) > 1
