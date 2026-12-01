@@ -236,3 +236,23 @@ def test_merge_drops_followed_docs_from_a_root_tsconfig_when_the_member_is_absen
     merged.ParseFromString(out.read_bytes())
     docs = {d.relative_path: d.text for d in merged.documents}
     assert docs == {"src/main.ts": "from-root"}
+
+
+def test_merge_keeps_docs_when_project_is_a_generated_tsconfig_scip_json(
+    tmp_path: Path,
+) -> None:
+    """A member named dir/tsconfig.scip.json must match known-project dir."""
+    app = tmp_path / "app.scip"
+    app.write_bytes(_index_with_docs(["packages/app/src/a.ts"], ["from-app"]))
+    out = tmp_path / "merged.scip"
+    _MOD.merge_indexes(
+        [app],
+        out,
+        projects=["packages/app/tsconfig.scip.json"],
+        known_projects=["packages/app"],
+    )
+    scip_pb2 = _MOD._ensure_scip_pb2()
+    merged = scip_pb2.Index()
+    merged.ParseFromString(out.read_bytes())
+    docs = {d.relative_path: d.text for d in merged.documents}
+    assert docs == {"packages/app/src/a.ts": "from-app"}

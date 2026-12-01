@@ -102,7 +102,10 @@ def merge_indexes(
                     continue
                 owners = known_projects if known_projects is not None else projects
                 owner = _preferred_owner(owners, rel)
-                if owner is not None and owner != project:
+                # Compare scopes, not raw project strings: a generated
+                # member target is dir/tsconfig.scip.json, while
+                # --known-project still names dir.
+                if owner is not None and project_scope(owner) != project_scope(project):
                     continue
             copied = scip_pb2.Document()
             copied.CopyFrom(doc)
