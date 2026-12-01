@@ -149,6 +149,7 @@ class _Repo:
     def __init__(self, *, fail: set[str] = frozenset()) -> None:
         self.fail = set(fail)
         self.calls: list[str] = []
+        self.within_head: list[bool] = []
 
     def _maybe(self, name: str) -> None:
         self.calls.append(name)
@@ -213,24 +214,37 @@ class _Repo:
         ]
 
     async def pr_history_for(
-        self, org: str, ns: str, *, paths: list[str], limit: int
+        self, org: str, ns: str, *, paths: list[str], limit: int, within_head: bool
     ) -> list[dict[str, Any]]:
+        self.within_head.append(within_head)
         self._maybe("merged_paths")
         return [{"pr_number": 700}, {"pr_number": 600}]
 
-    async def pr_corpus_stats(self, org: str, ns: str, tokens: list[str]) -> tuple[list[int], int]:
+    async def pr_corpus_stats(
+        self, org: str, ns: str, tokens: list[str], *, within_head: bool
+    ) -> tuple[list[int], int]:
+        self.within_head.append(within_head)
         self._maybe("corpus")
         return [1 for _ in tokens], 100
 
     async def pr_history_search(
-        self, org: str, ns: str, tokens: list[str], idfs: list[float], *, pool: int
+        self,
+        org: str,
+        ns: str,
+        tokens: list[str],
+        idfs: list[float],
+        *,
+        pool: int,
+        within_head: bool,
     ) -> list[dict[str, Any]]:
+        self.within_head.append(within_head)
         self._maybe("text")
         return [{"pr_number": 700}]
 
     async def prs_linking_issue(
-        self, org: str, ns: str, numbers: list[int], *, limit: int
+        self, org: str, ns: str, numbers: list[int], *, limit: int, within_head: bool
     ) -> list[dict[str, Any]]:
+        self.within_head.append(within_head)
         self._maybe("issues")
         return [{"pr_number": 600}]
 
@@ -334,6 +348,16 @@ async def test_unavailable_legs_are_stated_never_a_500(monkeypatch) -> None:
     monkeypatch.setattr(h, "CodeRepo", lambda: repo)
     out = await h.handle_code_pr_check(_input())
     assert out.verdict == "duplicate_of" and out.epistemic == "lower_bound"
+
+
+@pytest.mark.asyncio
+async def test_the_merged_legs_read_the_whole_ledger(stub) -> None:
+    """A duplicate merged after the indexed head is still a duplicate: the four merged
+    reads lift the bound the history reads take by default."""
+    out = await h.handle_code_pr_check(_input())
+    assert out.legs["merged_paths"] == 2 and out.legs["merged_text"] == 1
+    assert out.legs["merged_issues"] == 1
+    assert stub.within_head == [False, False, False, False]
 
 
 # ---------------------------------------------------------------- registration

@@ -1,3 +1,9 @@
+---
+description: Track coding-agent token usage, cache activity, and estimated model cost by session. Check for unpriced turns and view Loom's server-side spend separately.
+seo:
+  title: Track coding-agent token usage and cost by session
+---
+
 # Cost and usage
 
 Loom records every upstream dollar it spends on embedding and LLM calls against the
@@ -36,8 +42,10 @@ flowchart LR
 3. **Worker spend.** A worker pass that spent calls `emit_worker_cost_event_for`
    (`server/workers/cost_event.py`): an `agent_events` row with `kind='worker'` under the
    `(org, namespace)` the work was for, plus the `loom.cost.usd` and `loom.tokens`
-   counters. `LOOM_WORKER_LEDGER_ROWS` (on) also writes a `worker.<name>.pass` row for each
-   pass that spent or failed, with what the pass itself drained on the same counters.
+   counters. A deferred `memory.set_from_messages` gets one `worker.extraction_queue` row
+   for each replay that spent, with the request's agent, user and session as well.
+   `LOOM_WORKER_LEDGER_ROWS` (on) also writes a `worker.<name>.pass` row for each pass
+   that spent or failed, with what the pass itself drained on the same counters.
 4. **Roll-up.** A refreshable materialized view appends to `loom.agent_cost_rollup_daily`
    (`AggregatingMergeTree` on `(org, namespace, agent, day, operation)`) every minute with a
    high-water mark `ts_hwm`. `cost.summary` merges the roll-up with the live tail of
@@ -99,7 +107,9 @@ both means uncapped.
 0 on both tiers disables user caps. `memory.ask`, `code.ask`, `knowledge.synthesize`
 and `code.search` query expansion check both ceilings; `memory.ask` uses their largest spend fraction for budget-pressure
 routing, including whole-document synthesis. Workers and operations that record
-cost without a named user remain namespace-only. These are soft spend controls:
+cost without a named user remain namespace-only. Deferred extraction records each
+request's user, so its spend counts toward that user's allowance and the namespace's.
+These are soft spend controls:
 concurrent calls can overshoot, and the logical user is the request's cost attribution,
 not the authenticated account or a billing identity.
 
@@ -176,12 +186,48 @@ stored with `cost_usd=0`, `priced=false`: read that as unknown, not free.
 `agent`, `day`, `model` (default), `consumer` or `session_id`. Rows carry turns, sessions,
 token classes, `cost_usd` and `unpriced_turns`.
 
+### Track token usage and cost by session
+
+Connect a coding client with writer access to the reporting namespace and finish a turn.
+The [Claude Code plugin](../integrations/claude-code.md#what-the-hooks-do) reports usage by
+default when the turn stops. For the report, use a viewer token with `read_scope: namespace`
+and access to the same namespace. Replace `acme` and `support` with your org and namespace.
+This request reads today's UTC turns and groups them by session.
+
+```bash
+usage_day="$(date -u +%F)"
+curl -fsS "$LOOM_BASE_URL/v1/cost.agent_summary" \
+  -H "Authorization: Bearer $LOOM_API_KEY" -H 'Content-Type: application/json' \
+  --data-binary @- <<JSON
+{
+  "org": "acme",
+  "namespace": "support",
+  "from_date": "$usage_day",
+  "to_date": "$usage_day",
+  "group_by": ["session_id"]
+}
+JSON
+```
+
+Read each row's `session_id`, `turns`, `input_tokens`, `output_tokens`, `cache_read_tokens`
+and `cache_write_tokens` to see where tokens went. `cost_usd` uses Loom's model price
+table. If `unpriced_turns` is positive, label the dollar amount as the priced portion and
+keep those turns in the token totals. Add `model` to `group_by` to identify the unpriced
+model in each session.
+
+If a session spans UTC days, extend the date range to include its turns. For a daily view,
+group by `day`. The server buffers incoming turns, so retry a report for a turn that just
+finished. If it stays empty, check the client's namespace, writer access, and `LOOM_USAGE`
+setting. Large reports can hit the [row limit](../../reference/operations/cost.md#costagent_summary),
+so use smaller date windows when you need the full set of sessions.
+
 ## Which agents are talking to Loom
 
 `agents.connected` rolls `agent_events` up per agent over `window_hours` (24, up to 720):
 `last_seen`, `first_seen` (within 30 days), `ops`, `namespaces_touched`,
 `primary_namespace`, `cost_usd`. Use it to confirm a new client reached the server, or to
-see which client drives spend.
+see which client drives spend. It counts an agent's own calls: a worker's row, such as
+the replay of the agent's deferred extraction, adds no op, last-seen time or cost here.
 
 ## Memory usage counters
 

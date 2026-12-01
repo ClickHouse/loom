@@ -223,6 +223,9 @@ export interface MemoryListEntry {
   char_limit?: number | null;
   // "" | low | medium | high. A high row's value is not in the list: memory.get reads it.
   sensitivity?: string;
+  // This row's status (`active`, `conflicted`, ...): another row under the same key, an
+  // other agent's or user's, has its own.
+  status?: string;
 }
 
 /** human | process: attested and unchanged since. stale: attested, then
@@ -462,6 +465,10 @@ export async function listMemories(
     tags?: string[];
     // Only rows this agent wrote; every agent's rows when unset.
     agent?: string;
+    // Only pinned rows.
+    pinnedOnly?: boolean;
+    // Only rows whose status is `conflicted`.
+    conflictedOnly?: boolean;
   } & RequestOpts = {},
 ): Promise<MemoryListResponse> {
   // Without an agent the Memories view shows every agent's rows, so it sends `agent=*` to
@@ -482,6 +489,8 @@ export async function listMemories(
       ...(opts.fields ? { fields: opts.fields } : {}),
       ...(opts.previewChars ? { preview_chars: opts.previewChars } : {}),
       ...(opts.contains ? { contains: opts.contains } : {}),
+      ...(opts.pinnedOnly ? { pinned_only: true } : {}),
+      ...(opts.conflictedOnly ? { conflicted_only: true } : {}),
       // Tags as typed; the server matches them in any case. Two or more must all match (a
       // build that predates `tags_every` matches any one, and the page then requires every tag
       // itself).
@@ -607,10 +616,16 @@ export interface CodeLink {
   code_namespace: string;
   path: string;
   symbol: string;
+  /** The definition's lines at the link's last check; 0 for a file link and for code not found. */
+  start_line?: number;
+  end_line?: number;
   state: "fresh" | "moved" | "changed" | "unresolved" | "missing";
   changed_since: string;
   /** The `revise` policy's corrected claim for the code as it is now; "" when none. */
   suggestion?: string;
+  /** The path and symbol the memory was written against, when the code is now at another; "" otherwise. */
+  was_path?: string;
+  was_symbol?: string;
 }
 
 export async function getMemory(
@@ -1022,18 +1037,24 @@ export async function listConflicts(
   return post("/v1/conflicts.list", body, opts.signal);
 }
 
-/** The namespace's conflicted count. `fresh` counts now instead of answering from the
- *  replica's minute-long cache (the review queue; the sidebar badge takes the cache). */
-export async function countConflicts(
+/** The namespace's Review queue counts from one read: `total` conflicted and `proposals`
+ *  pending (absent from a server that does not count them). `fresh` counts now instead of
+ *  answering from the replica's minute-long cache (the review queue, and the sidebar's read
+ *  after a decision; its minute polls take the cache). */
+export function countReview(
   id: Pick<Identity, "org" | "namespace">,
   opts: RequestOpts & { fresh?: boolean } = {},
-): Promise<number> {
-  const r = await post<{ total?: number | null }>(
+): Promise<ReviewCounts> {
+  return post(
     "/v1/conflicts.list",
-    { org: id.org, namespace: id.namespace, count_only: true, ...(opts.fresh ? { fresh: true } : {}) },
+    { org: id.org, namespace: id.namespace, count_only: true, fresh: opts.fresh },
     opts.signal,
   );
-  return r.total ?? 0;
+}
+
+export interface ReviewCounts {
+  total?: number | null;
+  proposals?: number | null;
 }
 
 /** The conflicted memory keys of a namespace, for the cards' chips
@@ -1574,6 +1595,7 @@ const CODE_REPOS_FIELDS = [
   "branch",
   "git_head",
   "clone_head",
+  "fetch_overdue",
   "fast_tier_lag",
   "scip_lag",
   "scip_producer",
