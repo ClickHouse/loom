@@ -10,7 +10,7 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { cachePathFor } from "../lib/repo-scope.mjs";
 import { placeCache, seedCache } from "./seeded-cache.mjs";
@@ -152,6 +152,30 @@ const readOf = (dir, rel) => ({
   tool_input: { file_path: path.join(dir, rel) },
   cwd: dir,
   session_id: "e2e",
+});
+
+test("under an invalid installed endpoint the shunt exits quietly and asks nothing", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "loom-shunt-invalid-"));
+  try {
+    const dir = fs.mkdtempSync(path.join(tmp, "work-"));
+    const r = spawnSync(process.execPath, [HOOK, "PreToolUse"], {
+      input: JSON.stringify(readOf(dir, "src/a.cpp")),
+      encoding: "utf8",
+      timeout: 10000,
+      env: hostEnv({
+        PATH: process.env.PATH,
+        HOME: tmp,
+        TMPDIR: tmp,
+        LOOM_API_KEY: "t",
+        CLAUDE_PLUGIN_ROOT: path.join(path.dirname(HOOK), ".."),
+        // An origin alone, as an install made before the complete endpoint.
+        CLAUDE_PLUGIN_OPTION_SERVER_URL: "http://127.0.0.1:9",
+      }),
+    });
+    assert.deepEqual([r.status, r.stdout, r.stderr], [0, "", ""]);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });
 
 test("a checkout far behind the index is still shunted, with the file's declarations", async () => {

@@ -84,6 +84,12 @@ test("an exited client's old context file is removed, a live one's refreshed, a 
     queried = 0;
     removeExitedProjects({ tmp, identity: counted });
     assert.equal(queried, 0);
+    // A query that fails (null) leaves the file, unless Linux's /proc says the
+    // process is gone; this test's PID 10 is this machine's own, so it stays.
+    for (const name of files()) fs.utimesSync(path.join(tmp, name), dayAgo, dayAgo);
+    const kept = fs.existsSync("/proc/10") || process.platform !== "linux" ? 1 : 0;
+    removeExitedProjects({ tmp, identity: () => null });
+    assert.equal(files().length, kept);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

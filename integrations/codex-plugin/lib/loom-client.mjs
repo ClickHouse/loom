@@ -35,8 +35,17 @@ import { DEFAULT_BOUND_MS, boundMs, rttCachePath } from "./hook-bounds.mjs";
 import { readJsonFile, tmpStatePath, writeJsonFile } from "./tmp-state.mjs";
 
 let _rttCache;
+/** The cached round trip to the hooks' server; null without one, also for an
+ *  invalid endpoint, whose hooks still need a bound to exit by (a request
+ *  there throws in `opUrl`). */
 function readRttCache() {
-  if (_rttCache === undefined) _rttCache = readJsonFile(rttCachePath(tmpdir(), resolveServerUrl()), null);
+  if (_rttCache !== undefined) return _rttCache;
+  try {
+    _rttCache = readJsonFile(rttCachePath(tmpdir(), resolveServerUrl()), null);
+  } catch (error) {
+    if (!(error instanceof EndpointError)) throw error;
+    _rttCache = null;
+  }
   return _rttCache;
 }
 

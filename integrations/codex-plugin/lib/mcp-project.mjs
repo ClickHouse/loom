@@ -109,9 +109,16 @@ export function removeExitedProjects({
     }
     if (limit-- <= 0) return;
     const client = readJsonFile(file, null)?.identity;
-    if (Number.isSafeInteger(client?.pid) && client.born && identity(client.pid)?.born === client.born)
-      touchPrivateFile(file);
-    else removeFile(file);
+    if (!Number.isSafeInteger(client?.pid) || !client.born) {
+      removeFile(file);
+      continue;
+    }
+    const answer = identity(client.pid);
+    if (answer?.born === client.born) touchPrivateFile(file);
+    // A process that answers with another creation marker reused the PID; on
+    // Linux an absent /proc entry is an exit. A failed query elsewhere (a `ps`
+    // or WMI timeout) leaves the file for the next start.
+    else if (answer || (process.platform === "linux" && !fs.existsSync(`/proc/${client.pid}`))) removeFile(file);
   }
 }
 
