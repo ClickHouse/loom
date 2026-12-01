@@ -228,7 +228,10 @@ A pom without the plugin is simply Java-only. Declaring it takes a
 a copy of the plugin jar into `target` (the maven-dependency-plugin), and
 scalac args
 `-Yrangepos -P:semanticdb:sourceroot:${project.basedir} -Xplugin-require:semanticdb -Xplugin:<the jar>` — the sourceroot is the MODULE's own root, so the emitted document paths are module-relative like scip-java's and the merge's `--prefix` applies the module directory exactly once;
-`tests/fixtures/scip_jvm/` in this repository wires all of it.
+`tests/fixtures/scip_jvm/` in this repository wires all of it (its poms are
+named `pom.xml.template` so a test fixture is not mistaken for a build
+manifest by repository-wide scans; copy the tree and name them `pom.xml`
+before a real-tool run).
 
 What the converter makes of a maven symbol — scip-java's
 `semanticdb maven maven/<group>/<artifact> <version> example/App#main().`

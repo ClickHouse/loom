@@ -343,8 +343,8 @@ def _coord_snippet() -> str:
 @pytest.mark.parametrize(
     ("pom", "want"),
     [
-        ("tests/fixtures/scip_jvm/reactor/java-mod/pom.xml", "com.example:java-mod 0.1.0"),
-        ("tests/fixtures/scip_jvm/reactor/pom.xml", "com.example:reactor 0.1.0"),
+        ("tests/fixtures/scip_jvm/reactor/java-mod/pom.xml.template", "com.example:java-mod 0.1.0"),
+        ("tests/fixtures/scip_jvm/reactor/pom.xml.template", "com.example:reactor 0.1.0"),
     ],
 )
 def test_the_coordinate_reader_reads_a_module_pom(monkeypatch, capsys, pom: str, want: str) -> None:
