@@ -30,7 +30,8 @@ saved in Claude Code](#verify-shared-memory-between-claude-code-and-codex).
 - **A writer token for your namespace**, except against a single-user server on the same
   machine: there the plugins and the local connections for
   [Cursor](../features/integrations/cursor.md#mcp-tools) and
-  [VS Code](../features/integrations/vscode.md#check-for-an-existing-entry) connect without one.
+  [VS Code](../features/integrations/vscode.md#local-single-user-server)
+  connect without one.
   Create one in the dashboard at
   `<server>/settings` → **Tokens**, or ask an operator to run
   `loom mint-token --subject you --org <org> --namespaces <namespace> --roles writer`.

@@ -106,8 +106,7 @@ another server, uninstall the plugin first. See the
 [Copilot configuration reference](https://code.visualstudio.com/docs/agents/reference/mcp-configuration)
 for other destinations and authentication options. The GitHub Copilot cloud agent is
 configured in the repository's settings instead: see
-[hosted builders](mcp-clients.md#hosted-builders-and-chat-apps); for other providers, use
-that provider's MCP configuration.
+[hosted builders](mcp-clients.md#hosted-builders-and-chat-apps).
 
 ### Editor profile entry
 
@@ -145,15 +144,15 @@ and store the token. Keep the other entries in the file:
 
 ## Verify the connection
 
-In the chat you configured, run **Chat: Open Customizations**, open **MCP Servers** and
-select the `loom` entry. Check that the URL points to your Loom server, and use
-**Other Properties** to open the entry's source JSON file and confirm it is the file you
-edited or the Copilot Global configuration. Ask the agent to call `loom_activate` from the
-server you configured. Expand the tool call and confirm which server answered and that it
-returned the Loom session primer. If the tool is missing, check that the chat's
-**Session Target** is **Copilot** and where you saved the entry. If Copilot returns `401`,
-check the token the entry sends (for the Copilot file, that `LOOM_API_KEY` is set on the
-host where the harness runs), then see
+In a chat with **Copilot** as the **Session Target**, run **Chat: Open Customizations**,
+open **MCP Servers** and select the `loom` entry. Check that the URL points to your Loom
+server, and use **Other Properties** to open the entry's source JSON file and confirm it
+is the file you edited or the Copilot Global configuration. Ask the agent to call
+`loom_activate` from the server you configured. Expand the tool call and confirm which
+server answered and that it returned the Loom session primer. If the tool is missing,
+check that the chat's **Session Target** is **Copilot** and where you saved the entry. If
+Copilot returns `401`, check the token the entry sends (for the Copilot file, that
+`LOOM_API_KEY` is set on the host where the harness runs), then see
 [checking the connection](mcp-clients.md#checking-the-connection). Ask the same chat to
 save a test fact with `loom_memory_set` under a key you choose, then read it back with
 `loom_memory_get`, check the value, and delete it with `loom_memory_delete`. To verify

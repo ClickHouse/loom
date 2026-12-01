@@ -53,21 +53,21 @@ Once Loom answers, the installer:
    tokens come from.
 3. **Offers to connect your coding agents.** On a terminal it asks, for each one it finds:
    Claude Code and Codex through their plugins, and the VS Code editor profile through
-   `code --add-mcp`. `LOOM_CONNECT` answers instead, for a run without a terminal too, and
-   only the clients it names are looked at: a comma list of `claude-code`, `codex` and
-   `vscode`, `all`, or `none` alone; any other value stops the install. Without a terminal
-   and without `LOOM_CONNECT`, no agent is looked at or changed. A plugin or MCP server
-   set up before (by the plugin, `claude mcp add`, `codex mcp add` or `loom install`) is
-   left as it is; for a Claude Code plugin the installer prints the command that points it
-   at this install. Claude Code's plugin runs the Node.js 18 or later on PATH, so without
-   one the installer installs no plugin and prints the `claude mcp add` line for the MCP
-   server alone; Codex's finds Node.js through nvm and the like too, so it is installed,
-   with the `codex mcp add` line beside it. Codex's plugin always uses
-   `http://localhost:7777`, so for an install elsewhere it gets a link to its setup page
-   instead. VS Code is not offered in a remote session or WSL. For the Copilot harness,
-   check for the forwarded entry or add one
-   ([VS Code setup](../features/integrations/vscode.md#check-for-an-existing-entry)). A
-   client `LOOM_CONNECT` names that is not on PATH is named.
+   `code --add-mcp` (for the Copilot harness, check for the forwarded entry or add one:
+   [VS Code setup](../features/integrations/vscode.md#check-for-an-existing-entry)).
+   `LOOM_CONNECT` answers instead, for a run without a terminal too, and only the clients
+   it names are looked at: a comma list of `claude-code`, `codex` and `vscode`, `all`, or
+   `none` alone; any other value stops the install. Without a terminal and without
+   `LOOM_CONNECT`, no agent is looked at or changed. A plugin or MCP server set up before
+   (by the plugin, `claude mcp add`, `codex mcp add` or `loom install`) is left as it is;
+   for a Claude Code plugin the installer prints the command that points it at this
+   install. Claude Code's plugin runs the Node.js 18 or later on PATH, so without one the
+   installer installs no plugin and prints the `claude mcp add` line for the MCP server
+   alone; Codex's finds Node.js through nvm and the like too, so it is installed, with the
+   `codex mcp add` line beside it. Codex's plugin always uses `http://localhost:7777`, so
+   for an install elsewhere it gets a link to its setup page instead. VS Code is not
+   offered in a remote session or WSL. A client `LOOM_CONNECT` names that is not on PATH
+   is named.
 4. **Opens the dashboard** on a desktop, for a new install; `LOOM_NO_OPEN=1` skips that.
 
 Before it starts Loom, a new install on a terminal with Ollama answering on
