@@ -59,12 +59,13 @@ async def pull_head(repo: Any, org: str, ns: str, git_dir: str, branch: str, pr_
     head is on the namespace's branch outside the indexed head, or one the ledger or
     the items sync records as merged after it (a squash or a rebase leaves the head
     off the branch). A head the indexed head contains is of a change merged inside
-    it and is returned. A state or record read that fails raises."""
+    it and is returned. A head the mirror cannot place against the branch is not
+    returned, and a state or record read that fails raises."""
     head = await gitrepo.pull_head_sha(git_dir, pr_number)
     if not head or await holds(repo, org, ns, git_dir, head):
         return head
-    if branch and await gitrepo.is_ancestor(git_dir, head, f"refs/heads/{branch}"):
-        return ""
+    if await gitrepo.is_ancestor(git_dir, head, f"refs/heads/{branch}") is not False:
+        return ""  # on the branch after the indexed head, or git gave no answer
     return "" if await repo.merged_past_head(org, ns, pr_number) else head
 
 

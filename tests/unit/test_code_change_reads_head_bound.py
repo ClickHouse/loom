@@ -434,6 +434,8 @@ async def test_a_pull_head_is_read_for_an_unmerged_change_only(
     # at the branch tip, and with nothing indexed, every head is read
     for unbounded in (_Placed(later), _Placed("")):
         assert await read(1, unbounded) == later
+    # a branch the mirror does not have places nothing: the head is not read
+    assert await history_bound.pull_head(repo, ORG, NS, git_dir, "no-such-branch", 3) == ""
 
 
 @pytest.mark.asyncio
