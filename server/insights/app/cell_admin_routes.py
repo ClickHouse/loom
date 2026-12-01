@@ -213,7 +213,7 @@ async def _perform(
                 refuse_browser_reach(request, "cell administration")
                 _intent(body, action)
                 verified = await verify_automation(auth, body.context, deadline=deadline)
-                actions.check_arguments(body)
+                await actions.check_arguments(body)
                 set_query_tag("cell.each." + action)
                 _audit_subject({**subject, "started_audit": "0" * 64, "result_digest": "0" * 64})
                 started = await _audit("cell.each_started", verified.auth.subject, subject)

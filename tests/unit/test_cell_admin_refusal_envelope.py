@@ -184,3 +184,47 @@ async def test_an_owner_refusal_after_the_started_audit_is_unsettled(
     assert "phase" not in answer
     assert "before_business" not in response.text
     assert cell_each_http._no_action(answer, _TARGET, state) is None
+
+
+async def test_retiring_a_key_the_cell_does_not_hold_is_a_known_no_action(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.insights.app import cell_admin_actions
+
+    _authenticated(monkeypatch)
+    emit = _verified(monkeypatch)
+    monkeypatch.setattr(cell_admin_actions, "get_client", lambda: object())
+    listing = AsyncMock(return_value=[{"kid": "k-held"}])
+    monkeypatch.setattr(cell_admin_actions.keyring, "listing", listing)
+    retire = AsyncMock(side_effect=AssertionError("business reached"))
+    monkeypatch.setattr(routes.security_actions.keyring, "retire", retire)
+    body, state = _sent("signing_keys_retire", {"kid": "k-unknown"})
+    response = await _post(_app(), "signing_keys_retire", body)
+    assert response.status_code == 422
+    answer = response.json()
+    assert answer["phase"] == "before_business"
+    assert cell_each_http._no_action(answer, _TARGET, state) == "INVALID_ARGUMENTS"
+    emit.assert_not_awaited()
+    retire.assert_not_awaited()
+
+
+async def test_a_key_retired_elsewhere_after_the_check_is_unsettled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.insights.app import cell_admin_actions
+
+    _authenticated(monkeypatch)
+    emit = _verified(monkeypatch)
+    monkeypatch.setattr(cell_admin_actions, "get_client", lambda: object())
+    monkeypatch.setattr(routes.security_actions, "get_client", lambda: object())
+    listing = AsyncMock(return_value=[{"kid": "k-held"}])
+    monkeypatch.setattr(cell_admin_actions.keyring, "listing", listing)
+    retire = AsyncMock(return_value=False)
+    monkeypatch.setattr(routes.security_actions.keyring, "retire", retire)
+    body, state = _sent("signing_keys_retire", {"kid": "k-held"})
+    response = await _post(_app(), "signing_keys_retire", body)
+    retire.assert_awaited_once()
+    assert [call.args[0] for call in emit.await_args_list] == ["cell.each_started"]
+    assert response.status_code == 500
+    answer = response.json() if "json" in response.headers.get("content-type", "") else {}
+    assert cell_each_http._no_action(answer, _TARGET, state) is None

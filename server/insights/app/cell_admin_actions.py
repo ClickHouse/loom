@@ -11,8 +11,10 @@ from typing import Any
 
 from fastapi import HTTPException
 
+from server.auth import keyring
 from server.auth.context import current_auth
 from server.core import principals, settings_overrides
+from server.core.ch import get_client
 from server.core.errors import ValidationError
 from server.core.ratelimit import DEFAULT_LIMITS
 from server.insights.api.models_cell_admin import (
@@ -23,6 +25,7 @@ from server.insights.api.models_cell_admin import (
     CellSettingsHistoryInput,
     CellSettingsListInput,
     CellSettingsSetInput,
+    CellSigningKeysRetireInput,
     CellSubjectRevokeInput,
 )
 from server.insights.app import admin_routes, settings_changes
@@ -52,8 +55,9 @@ def _selected(name: str) -> bool:
     return field is not None and is_live(field) and not is_secret_field(name)
 
 
-def check_arguments(input: CellActionInput) -> None:
-    """Refuse an argument no stored state can make valid, before the started audit."""
+async def check_arguments(input: CellActionInput) -> None:
+    """Refuse an argument no stored state can make valid, or a key to retire the cell
+    does not hold, before the started audit."""
     from server.operations.registry import OPERATIONS_BY_NAME
 
     try:
@@ -72,6 +76,9 @@ def check_arguments(input: CellActionInput) -> None:
         elif isinstance(input, CellSubjectRevokeInput):
             if reason := principals.revocation_refusal(input.subject):
                 raise ValidationError(reason)
+        elif isinstance(input, CellSigningKeysRetireInput) and input.kid != keyring.ROOT_KID:
+            if input.kid not in {row["kid"] for row in await keyring.listing(ch=get_client())}:
+                raise ValidationError(f"no signing key {input.kid!r}")
         elif isinstance(input, CellBlacklistGlobalAddInput) and input.pattern_type == "regex":
             compile_regex(input.pattern)
     except (ValidationError, ValueError, TypeError, OverflowError) as error:

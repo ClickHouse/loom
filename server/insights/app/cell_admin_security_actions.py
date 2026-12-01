@@ -69,7 +69,10 @@ async def signing_keys_rotate(input: CellSigningKeysRotateInput) -> dict[str, An
 
 
 async def signing_keys_retire(input: CellSigningKeysRetireInput) -> dict[str, Any]:
-    return {"kid": input.kid, "retired": await keyring.retire(input.kid, ch=get_client())}
+    # `check_arguments` found the key before the started audit: one gone since is unsettled.
+    if not await keyring.retire(input.kid, ch=get_client()):
+        raise ValueError(f"no signing key {input.kid!r}")
+    return {"kid": input.kid, "retired": True}
 
 
 async def blacklist_global_list(input: CellBlacklistGlobalListInput) -> dict[str, Any]:
