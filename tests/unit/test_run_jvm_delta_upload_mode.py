@@ -564,20 +564,19 @@ def test_a_scala_module_with_no_payloads_after_a_failed_root_build_fails_the_pas
 
 
 def test_a_window_with_no_jvm_source_change_skips_the_rebuild(docs_repos) -> None:
-    """A window whose changed files cannot yield a document (a pom edit, a
-    docs file) rebuilds nothing: the pass emits an empty delta and advances
-    the watermark — a full rebuild whose output the filter discards is
-    wasted work."""
+    """A docs-only window rebuilds nothing: the pass emits an empty delta
+    and advances the watermark — a full rebuild whose output the filter
+    would discard is wasted work. A pom change is NOT this shape: it can
+    change what the compiler emits from unchanged files and has its own
+    test."""
     r = docs_repos
-    # the docs-only window already covers 'no jvm changes'; a POM-only edit
-    # is the other shape: changed.txt non-empty, no document behind it
     work = Path(str(r["checkout"]))
-    (work / "pom.xml").write_text(_POM.replace("0.1.0", "0.2.0"))
-    _git(work, "add", "pom.xml")
-    _git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "bump")
+    (work / "readme.txt").write_text("docs only\n")
+    _git(work, "add", "readme.txt")
+    _git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "docs")
     head = _git(work, "rev-parse", "HEAD")
     out, calls = _run(r, wm=str(r["c1"]), head=head, bare=str(r["bare"]))
-    assert "no jvm source changes" in out
+    assert "no jvm changes" in out
     assert "mvn " not in calls  # no rebuild
     assert "scip_to_delta.py" in calls  # the empty delta advances the watermark
 
@@ -810,3 +809,102 @@ def test_a_pom_only_change_reindexes_the_modules_it_touches(tmp_path: Path) -> N
     assert any(c.endswith("a.scala") for c in changed), changed
     assert any(c.endswith("b.scala") for c in changed), changed
     assert "semanticdb_to_scip.py" in calls  # the module was actually rebuilt
+
+
+def test_a_root_pom_only_change_reindexes_the_whole_tree(tmp_path: Path) -> None:
+    """A single-module tree keeps its pom at the root (dirname '.'). A
+    plugin declaration or compiler setting there affects every source, so
+    the pom-only window must expand to all of them — skipping dirname '.' is
+    the common Maven layout being left unindexed."""
+    work = tmp_path / "work"
+    work.mkdir()
+    _git(work, "init", "-q", "-b", "main")
+    (work / "pom.xml").write_text(_POM.replace("__ARTIFACT__", "root"))
+    (work / "a.scala").write_text("object A {}\n")
+    (work / "b.java").write_text("class B {}\n")
+    _git(work, "add", "-A")
+    _git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+    base = _git(work, "rev-parse", "HEAD")
+    (work / "pom.xml").write_text(_POM.replace("__ARTIFACT__", "root").replace("0.1.0", "0.2.0"))
+    _git(work, "add", "pom.xml")
+    _git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "pom")
+    head = _git(work, "rev-parse", "HEAD")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for fname, body in (
+        ("python", _FAKE_PYTHON),
+        ("scip-java", _FAKE_SCIP_JAVA),
+        ("mvn", _FAKE_MVN),
+    ):
+        (bin_dir / fname).write_text(body)
+        (bin_dir / fname).chmod(0o755)
+    delta = tmp_path / "delta.json"
+    done = subprocess.run(
+        ["bash", str(_SCRIPT), str(work), base, head],
+        env={
+            **os.environ,
+            "CALLS": str(tmp_path / "calls"),
+            "PYTHON": str(bin_dir / "python"),
+            "SCIP_JAVA": str(bin_dir / "scip-java"),
+            "MAVEN": str(bin_dir / "mvn"),
+            "DELTA_OUT": str(delta),
+        },
+        capture_output=True,
+        text=True,
+    )
+    done.check_returncode()
+    calls = (tmp_path / "calls").read_text()
+    changed = calls.split("changed ", 1)[1].splitlines() if "changed " in calls else []
+    assert any(c.endswith("a.scala") for c in changed), changed
+    assert any(c.endswith("b.java") for c in changed), changed
+
+
+def test_a_parent_module_does_not_convert_its_nested_modules_payloads(tmp_path: Path) -> None:
+    """A parent with its own JVM sources and a child with SemanticDB must
+    not convert the child's payloads under the parent's prefix: the chain
+    map keeps the first (wrong) qualified name and cross-module edges bind
+    to the parent-prefixed copy. The semanticdb walk excludes nested module
+    trees, just as the source count does."""
+    import subprocess
+
+    work = tmp_path / "work"
+    work.mkdir()
+    _git(work, "init", "-q", "-b", "main")
+    (work / "pom.xml").write_text(_POM.replace("__ARTIFACT__", "root"))
+    (work / "root.scala").write_text("object Root {}\n")
+    (work / "child").mkdir()
+    (work / "child" / "pom.xml").write_text(_POM.replace("__ARTIFACT__", "child"))
+    (work / "child" / "child.scala").write_text("object Child {}\n")
+    _git(work, "add", "-A")
+    _git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+    head = _git(work, "rev-parse", "HEAD")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for fname, body in (
+        ("python", _FAKE_PYTHON),
+        ("scip-java", _FAKE_SCIP_JAVA),
+        ("mvn", _FAKE_MVN),
+    ):
+        (bin_dir / fname).write_text(body)
+        (bin_dir / fname).chmod(0o755)
+    delta = tmp_path / "delta.json"
+    done = subprocess.run(
+        ["bash", str(_SCRIPT), str(work), "--full", head],
+        env={
+            **os.environ,
+            "CALLS": str(tmp_path / "calls"),
+            "PYTHON": str(bin_dir / "python"),
+            "SCIP_JAVA": str(bin_dir / "scip-java"),
+            "MAVEN": str(bin_dir / "mvn"),
+            "DELTA_OUT": str(delta),
+        },
+        capture_output=True,
+        text=True,
+    )
+    done.check_returncode()
+    calls = (tmp_path / "calls").read_text()
+    # the root's conversion must never name the child's semanticdb tree
+    root_conversions = [line for line in calls.splitlines() if "semanticdb_to_scip.py" in line]
+    for line in root_conversions:
+        assert "child/" not in line, line
+    assert any("--prefix child" in line for line in root_conversions)

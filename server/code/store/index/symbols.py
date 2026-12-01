@@ -537,11 +537,11 @@ class SymbolsMixin(CodeRepoBase):
     async def scip_stale_paths(self, org: str, ns: str, paths: list[str]) -> set[str]:
         """Paths a compiler-tier edge may not be read from as current: the fast tier
         wrote the file's row after the compiler tier last ran (the `.py` watermark,
-        `scip_commit_py`, for a Python file when there is one, `scip_commit`
-        otherwise), deleted the file, or holds no row for it. The fast tier writes a
-        file row when the file's bytes change, so a row newer than the watermark is
-        content the compiler tier has not seen; a deleted or unknown file is a tree
-        the compiler tier's rows no longer describe."""
+        `scip_commit_py`, for a Python file, `scip_commit_jvm` for `.java` / `.scala`,
+        `scip_commit` otherwise), deleted the file, or holds no row for it. The fast
+        tier writes a file row when the file's bytes change, so a row newer than the
+        watermark is content the compiler tier has not seen; a deleted or unknown
+        file is a tree the compiler tier's rows no longer describe."""
         if not paths:
             return set()
         asked = list(dict.fromkeys(paths))[:200]
@@ -553,12 +553,17 @@ class SymbolsMixin(CodeRepoBase):
                  WHERE org = {org:String} AND namespace = {ns:String}) AS t_scip,
                 (SELECT maxIf(updated_at, state_key = 'scip_commit_py')
                  FROM loom.code_index_state FINAL
-                 WHERE org = {org:String} AND namespace = {ns:String}) AS t_py
+                 WHERE org = {org:String} AND namespace = {ns:String}) AS t_py,
+                (SELECT maxIf(updated_at, state_key = 'scip_commit_jvm')
+                 FROM loom.code_index_state FINAL
+                 WHERE org = {org:String} AND namespace = {ns:String}) AS t_jvm
             SELECT path
             FROM loom.code_files FINAL
             WHERE org = {org:String} AND namespace = {ns:String}
               AND path IN {paths:Array(String)} AND tombstoned_at IS NULL
-              AND created_at <= if(endsWith(path, '.py') AND t_py > toDateTime(0), t_py, t_scip)
+              AND created_at <= if(endsWith(path, '.py') AND t_py > toDateTime(0), t_py,
+                     if((endsWith(path, '.java') OR endsWith(path, '.scala'))
+                        AND t_jvm > toDateTime(0), t_jvm, t_scip))
             """,
             {"org": org, "ns": ns, "paths": asked},
         )

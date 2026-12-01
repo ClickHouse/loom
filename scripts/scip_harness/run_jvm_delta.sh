@@ -171,8 +171,13 @@ if [[ -n "$BASE" ]]; then
   if grep -qE '(^|/)pom\.xml$' "$WORK/changed.txt"; then
     while IFS= read -r pom; do
       dir=$(dirname -- "$pom")
-      [[ "$dir" == "." ]] && continue
-      git_paths -C "$CHECKOUT" ls-files -- "$dir/*.java" "$dir/*.scala"
+      if [[ "$dir" == "." ]]; then
+        # the usual single-module layout: a root pom's compiler settings
+        # affect every source, not none
+        git_paths -C "$CHECKOUT" ls-files -- '*.java' '*.scala'
+      else
+        git_paths -C "$CHECKOUT" ls-files -- "$dir/*.java" "$dir/*.scala"
+      fi
     done < <(grep -E '(^|/)pom\.xml$' "$WORK/changed.txt") >>"$WORK/changed.txt"
     sort -u "$WORK/changed.txt" -o "$WORK/changed.txt"
   fi
@@ -328,7 +333,20 @@ except Exception:  # a malformed pom must not kill the module: the fallback stan
       FAIL=1
       return 0
     fi
-  done < <(cd "$CHECKOUT/$dir" && find . -type d -path '*META-INF/semanticdb' | sort)
+  done < <(
+    cd "$CHECKOUT/$dir" && find . -type d -path '*META-INF/semanticdb' | sort \
+      | while IFS= read -r semdir; do
+        skip=0
+        for other in "${DIRS[@]}"; do
+          [[ "$other" == "$dir" || "$other" == "." ]] && continue
+          if [[ "$dir" == "." && "$semdir" == "./${other}/"* ]]; then
+            skip=1
+            break
+          fi
+        done
+        if ((skip == 0)); then printf '%s\n' "$semdir"; fi
+      done
+  )
   if ((n_scala > 0 && found == 0)); then
     # the build ran and left no payloads: the plugin is not declared
     echo "skip $dir: no semanticdb payloads (is the plugin declared? Java-only)"

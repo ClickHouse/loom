@@ -494,3 +494,27 @@ async def test_callees_count_the_seeds_own_declined_sites(intel) -> None:
     assert (out.unresolved_calls, out.ambiguous_calls) == (1, 1)
     assert out.epistemic == "lower_bound"
     assert out.causes[:2] == ["unresolved_calls", "ambiguous_calls"]
+
+
+async def test_a_jvm_only_namespace_uses_its_own_watermark_for_java_and_scala() -> None:
+    """A successful JVM batch advances scip_commit_jvm only; the C++ and
+    python keys stay empty. Freshness must read the JVM watermark for .java
+    and .scala, or every file looks newer than the compiler tier and the
+    call graph drops exact coverage."""
+    from server.code.store.index import CodeRepo
+
+    class _JvmCh:
+        def __init__(self) -> None:
+            self.sql = ""
+
+        async def query_all(self, sql, params=None):
+            self.sql = sql
+            return [{"path": "src/Fresh.java"}, {"path": "src/Fresh.scala"}]
+
+    ch = _JvmCh()
+    stale = await CodeRepo(ch).scip_stale_paths(  # type: ignore[arg-type]
+        "o", "n", ["src/Fresh.java", "src/Fresh.scala", "src/Stale.java"]
+    )
+    assert stale == {"src/Stale.java"}
+    assert "scip_commit_jvm" in ch.sql and "t_jvm" in ch.sql
+    assert "endsWith(path, '.java')" in ch.sql and "endsWith(path, '.scala')" in ch.sql
