@@ -35,7 +35,7 @@ plugin hooks and model choices; no particular factory controller is required.
 For an agent framework, the [framework adapters](../features/integrations/frameworks.md)
 expose Loom as that framework's tools, for example the
 [OpenAI Agents SDK](../features/integrations/frameworks.md#openai-agents-sdk). The
-[Claude Agent SDK](headless-bots.md#claude-agent-sdk-or-claude--p) loads Loom as an MCP
+[Claude Agent SDK](headless-bots.md) loads Loom as an MCP
 server. To call an operation directly from application code:
 
 Install the [Python SDK](../reference/python-sdk.md) and set `LOOM_BASE_URL` to the
