@@ -111,6 +111,28 @@ describe("resolveSearchWriter under a narrowed token", () => {
     expect(listMemories).toHaveBeenCalledTimes(2);
   });
 
+  it("names no writer when the namespace version changes between pages", async () => {
+    vi.mocked(storedToken).mockReturnValue(jwt({}));
+    const row = { memory_key: "deploy_note", agent: "claude-desktop", user_id: "u1", session_id: "s1" };
+    const fill = Array.from({ length: 99 }, (_, i) => ({ ...row, memory_key: `deploy_note_${i}` }));
+    vi.mocked(listMemories)
+      .mockResolvedValueOnce({
+        entries: [row, ...fill],
+        rows_read: 100,
+        total: 101,
+        truncated: false,
+        namespace_version: "1",
+      } as never)
+      .mockResolvedValueOnce({
+        entries: [],
+        rows_read: 0,
+        total: 100,
+        truncated: false,
+        namespace_version: "2",
+      } as never);
+    expect(await resolveSearchWriter(identity, hit, ABORT)).toBeUndefined();
+  });
+
   it("keeps the wildcards for a namespace-wide token", async () => {
     vi.mocked(storedToken).mockReturnValue(jwt({}));
     await resolveSearchWriter(identity, hit, ABORT);

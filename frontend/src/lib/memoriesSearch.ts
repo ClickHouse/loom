@@ -27,22 +27,27 @@ export function namesWriter(r: { agent?: string; user_id?: string; session_id?: 
  *  cap a page below `limit` and drop rows it no longer serves, so the next offset is the rows
  *  it read, and a page that read none ends the read. A truncated page is never `done`, even at
  *  `total`, so the read goes on while rows come back. The last page yielded says whether
- *  the list was read to its end (`done`). */
+ *  the list was read to its end (`done`). Offsets only line up while the namespace holds still,
+ *  so a page whose `namespace_version` differs from the first page's (or lacks it) ends the
+ *  read incomplete. */
 const MAX_PAGES = 10;
 export async function* listPages(
   id: Identity,
   limit: number,
   opts: Parameters<typeof listMemories>[2] & { signal: AbortSignal },
 ): AsyncGenerator<MemoryListResponse & { done: boolean }> {
+  let version: string | undefined;
   for (let offset = 0, n = 0; n < MAX_PAGES && !opts.signal.aborted; n++) {
     const page = await listMemories(id, limit, { ...opts, offset });
     const read = page.rows_read || page.entries.length;
     offset += read;
     // A truncated page never completes the list (its total is cached apart from the page, so
     // it can lag): paging goes on while rows are read, and an empty truncated page ends it incomplete.
-    const done = !page.truncated && (offset >= page.total || !read);
+    if (n === 0) version = page.namespace_version;
+    const stable = page.namespace_version === version;
+    const done = stable && !page.truncated && (offset >= page.total || !read);
     yield { ...page, done };
-    if (done || !read) return;
+    if (done || !read || !stable) return;
   }
 }
 
