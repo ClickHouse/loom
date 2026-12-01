@@ -63,7 +63,7 @@ with SyncAgent(org="acme", namespace="support") as agent:
 
 
 async def recall_seat_preference(user_id: str) -> list[Document]:
-    if not user_id or user_id == "-" or user_id != user_id.strip():
+    if not user_id or user_id in {"-", "*"} or user_id != user_id.strip():
         raise ValueError("Recall needs an authenticated user ID")
 
     async with Agent(org="acme", namespace="support") as agent:
@@ -659,7 +659,7 @@ async def run_first_turn(
     user_id: str,
     message: str,
 ) -> str:
-    if not user_id or user_id == "-" or user_id != user_id.strip():
+    if not user_id or user_id in {"-", "*"} or user_id != user_id.strip():
         raise ValueError("The memory provider needs an authenticated user ID")
 
     async with LoomAgent(
@@ -985,7 +985,7 @@ from pydantic_ai.models import Model
 
 
 async def recall_seat(model: Model, user_id: str) -> str:
-    if not user_id or user_id == "-" or user_id != user_id.strip():
+    if not user_id or user_id in {"-", "*"} or user_id != user_id.strip():
         raise ValueError("Recall needs an authenticated user ID")
 
     async with Agent(org="acme", namespace="support") as loom_agent:
