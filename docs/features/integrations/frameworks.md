@@ -349,25 +349,36 @@ pip install 'clickhouse-loom[openai-agents]==1.3.0'
 ```
 
 Pass a connected [Loom agent](../../reference/python-sdk.md#construction), a model already
-configured by your application and the authenticated user's stable ID. The model can
-recall that user's preference, but it has no Loom write tool and cannot book anything.
+configured by your application and the authenticated user's stable ID. This example uses a
+read-only tool that checks the search result before passing a preference to the model. Loom
+can return matches even when it abstains. The tool discards those matches and skips any
+individual hit marked below the confidence threshold.
 
 ```python
 from agents import Agent as OpenAIAgent, Runner
-from agents import Model, RunResult
+from agents import Model, RunResult, function_tool
 from loom import Agent
-from loom.integrations.openai_agents import loom_tools
 
 
 async def answer_seat_question(loom_agent: Agent, model: Model, user_id: str) -> RunResult:
     if not user_id or user_id in {"-", "*"} or user_id != user_id.strip():
         raise ValueError("An authenticated user ID is required")
 
+    @function_tool
+    async def recall_seat_preference(query: str) -> str:
+        """Look up the authenticated user's seat preference."""
+        matches = await loom_agent.memory.search(query, user_id=user_id, auto_touch=False)
+        if not matches.abstain:
+            for match in matches:
+                if not match.below_threshold and match.content_excerpt:
+                    return match.content_excerpt
+        return "No reliable seat preference found."
+
     assistant = OpenAIAgent(
         name="assistant",
         model=model,
-        instructions="Use loom_recall for seat preferences. Say if none are recorded.",
-        tools=loom_tools(loom_agent, user_id=user_id, only=["loom_recall"]),
+        instructions="Use recall_seat_preference. If it finds no reliable preference, say so.",
+        tools=[recall_seat_preference],
     )
     return await Runner.run(assistant, "What type of seat do I usually prefer?")
 ```
