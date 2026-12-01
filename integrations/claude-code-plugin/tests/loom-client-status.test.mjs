@@ -78,12 +78,17 @@ test("status distinguishes an expired token, rejected bearer and viewer grant", 
 test("status reports stranded capture jobs without reading their contents", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "loom-status-flush-"));
   try {
-    const job = path.join(dir, "loom-flush-1790320000000-123.json");
-    fs.writeFileSync(job, "sensitive content never read");
-    fs.utimesSync(job, new Date(now - 900_000), new Date(now - 900_000));
+    // A flusher job and a hook payload the recording launcher handed off.
+    for (const name of ["loom-flush-1790320000000-123.json", "loom-record-Stop-1790320000000-123.json"]) {
+      const job = path.join(dir, name);
+      fs.writeFileSync(job, "sensitive content never read");
+      fs.utimesSync(job, new Date(now - 900_000), new Date(now - 900_000));
+    }
     const { fetchImpl } = responses();
     const result = await clientStatus({ serverUrl, token: token(), scope, now, fetchImpl, tempDirectory: dir });
-    assert.equal(result.checks.find((c) => c.name === "flush").grade, "WARN");
+    const flush = result.checks.find((c) => c.name === "flush");
+    assert.equal(flush.grade, "WARN");
+    assert.match(flush.detail, /^2 capture job\(s\) /);
     assert.equal(JSON.stringify(result).includes("sensitive content"), false);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -209,6 +214,42 @@ test("for Claude Code's plugin the script compares LOOM_API_KEY with the saved t
   const agent = { LOOM_API_KEY: live(60), LOOM_CLIENT_ID: "ci", LOOM_WORKLOAD_TOKEN: "proof" };
   assert.deepEqual(source(await statusProcess("claude-code-plugin", config, agent, plugin)), named);
   assert.deepEqual(source(await statusProcess("claude-code-plugin", config, { LOOM_API_KEY: live(60) })), named);
+});
+
+test("status names a prompt-recall value that names no mode, from the variable or the option a session saved", async () => {
+  const run = (unknownRecall) =>
+    clientStatus({ serverUrl, token: token(), scope, now, fetchImpl: responses().fetchImpl, unknownRecall });
+  const named = await run("always");
+  assert.equal(named.ok, true, "a warning only");
+  assert.deepEqual(named.checks.at(-1), {
+    name: "prompt recall",
+    grade: "WARN",
+    detail:
+      'the prompt recall is set to "always", which is not `first`, `on` or `off`, so it is off; ' +
+      "set the `prompt_recall` option or LOOM_PROMPT_RECALL to one of them",
+  });
+  assert.equal(
+    (await run("")).checks.some((c) => c.name === "prompt recall"),
+    false,
+  );
+  // As a process: the option reaches hooks alone, so the script reads the one SessionStart saved.
+  const live = token(Math.floor(Date.now() / 1000) + 3600);
+  const config = { url: "http://127.0.0.1:9", token: live };
+  const plugin = { CLAUDE_PLUGIN_ROOT: "/plugin" };
+  const recall = async (env, hookEnv) =>
+    JSON.parse(await statusProcess("claude-code-plugin", config, env, hookEnv)).checks.find(
+      (c) => c.name === "prompt recall",
+    );
+  const saved = { ...plugin, CLAUDE_PLUGIN_OPTION_PROMPT_RECALL: "always" };
+  assert.match((await recall({}, saved)).detail, /set to "always"/);
+  assert.equal(await recall({}, { ...plugin, CLAUDE_PLUGIN_OPTION_PROMPT_RECALL: "yes" }), undefined);
+  assert.equal(await recall({}, plugin), undefined);
+  // The variable outranks the saved option, both ways.
+  assert.equal(await recall({ LOOM_PROMPT_RECALL: "first" }, saved), undefined);
+  assert.match((await recall({ LOOM_PROMPT_RECALL: "evry" }, plugin)).detail, /set to "evry"/);
+  // Code mode has no recall, so nothing is off that the setting could turn on.
+  assert.equal(await recall({}, { ...saved, CLAUDE_PLUGIN_OPTION_MODE: "code" }), undefined);
+  assert.equal(await recall({ LOOM_MODE: "code", LOOM_PROMPT_RECALL: "evry" }, {}), undefined);
 });
 
 test("the agent-mode line names the server the exchange went to, not the one checked", async () => {

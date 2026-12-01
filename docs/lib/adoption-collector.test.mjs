@@ -73,6 +73,10 @@ test("rejects extra fields, malformed identities and windows, and oversized requ
   const settings = { env, now, fetcher: () => assert.fail("invalid report reached storage") };
   const invalid = [
     { ...report, prompt: "private text" },
+    { ...report, clickhouse_hosting: "managed.example" },
+    { ...report, postgres_version: "0.0.0-smoke" },
+    { ...report, postgres_hosting: "cloud", postgres_version: "17.5 (package build)" },
+    { ...report, postgres_hosting: "oss", postgres_dsn: "postgresql://db.example/loom" },
     { ...report, schema_version: 4 },
     { ...report, installation_id: "host.example" },
     { ...report, user_domains: [{ domain: "person@example.test", user_count: 1, successful_requests: 1 }] },
@@ -86,7 +90,13 @@ test("rejects extra fields, malformed identities and windows, and oversized requ
 });
 
 test("preserves the public domain report version in storage", async () => {
-  const publicReport = { ...report, schema_version: 2 };
+  const publicReport = {
+    ...report,
+    schema_version: 2,
+    clickhouse_hosting: "cloud",
+    postgres_hosting: "oss",
+    postgres_version: "17.5",
+  };
   const fetcher = (_url, options) => {
     assert.deepEqual(JSON.parse(options.body), publicReport);
     return Promise.resolve(new Response());
@@ -215,4 +225,52 @@ test("returns an error while writes fail or the warehouse is unconfigured", asyn
   assert.deepEqual(await failure.json(), { error: "store_unavailable" });
   const unconfigured = await handleAdoption(request(JSON.stringify(report)), { env: {}, now });
   assert.equal(unconfigured.status, 503);
+});
+
+test("accepts legacy and installation-wide live snapshots", async () => {
+  const observed_at = "2026-11-28T07:20:00+00:00";
+  const report = {
+    schema_version: 4,
+    installation_id: "31abbc20-dcf3-558b-b41d-4ca3265db296",
+    day: "2026-11-28",
+    observed_at,
+    loom_version: "1.3.0",
+    clickhouse_version: "26.10.2.551",
+    clickhouse_hosting: "oss",
+    postgres_version: "18.1",
+    domain_activity: [{ domain: "client.example", active_accounts: 6, successful_requests: 25, serving_processes: 2 }],
+  };
+  const writes = [];
+  const submit = (payload) =>
+    handleAdoption(
+      new Request("https://example.test/api/v1/adoption", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      }),
+      {
+        now: Date.parse(observed_at) + 60_000,
+        env: {
+          LOOM_TELEMETRY_CLICKHOUSE_URL: "https://warehouse.example",
+          LOOM_TELEMETRY_CLICKHOUSE_USER: "test",
+          LOOM_TELEMETRY_CLICKHOUSE_PASSWORD: "test",
+        },
+        fetcher: async (url, options) => {
+          writes.push([url.searchParams.get("query"), JSON.parse(options.body)]);
+          return new Response("");
+        },
+      },
+    );
+  const response = await submit(report);
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { stored: true, installation_id: report.installation_id, observed_at });
+  assert.deepEqual(writes, [
+    ["INSERT INTO loom_product_analytics.adoption_domain_snapshots FORMAT JSONEachRow", report],
+  ]);
+  const totals = { ...report, auth_required: false, successful_requests: 40, active_accounts: 9 };
+  assert.equal((await submit(totals)).status, 200);
+  assert.deepEqual(writes.at(-1)[1], totals);
+  assert.equal((await submit({ ...totals, successful_requests: 24 })).status, 400);
+  assert.equal((await submit({ ...totals, active_accounts: 5 })).status, 400);
+  assert.equal((await submit({ ...totals, auth_required: "false" })).status, 400);
 });

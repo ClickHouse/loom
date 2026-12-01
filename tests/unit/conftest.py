@@ -604,6 +604,23 @@ def _not_draining() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _no_session_tool_observations() -> Iterator[None]:
+    """A session capture reads its session's tool observations before it is extracted
+    (`fix_records.session_steps`), and the unit fakes hold none: every test starts with
+    a session that made no tool call. test_fix_record.py sets the steps itself. No
+    `monkeypatch`: requesting it would set it up ahead of the settings guard."""
+    from server.memory.app import fix_records
+
+    async def _none(state: object) -> list[dict[str, Any]]:
+        return []
+
+    before = fix_records.session_steps
+    fix_records.session_steps = _none
+    yield
+    fix_records.session_steps = before
+
+
+@pytest.fixture(autouse=True)
 def _no_quota_key() -> Iterator[None]:
     """A test that verifies a bearer sets the ClickHouse quota key in this
     context; clear it so the next test's queries carry none."""
