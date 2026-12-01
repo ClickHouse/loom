@@ -26,6 +26,8 @@ from server.knowledge.api.models_reports import (  # noqa: E402
 )
 from server.knowledge.app import reports as reports_app  # noqa: E402
 from server.knowledge.store import reports as reports_store  # noqa: E402
+from server.tasks.api.models_run import RunBeginInput  # noqa: E402
+from server.tasks.app.run import handle_run_begin  # noqa: E402
 from tests.integration._resources import unique_org  # noqa: E402
 
 pytestmark = pytest.mark.usefixtures("ch_target_required")
@@ -161,6 +163,8 @@ async def test_handlers_file_take_and_add_evidence_under_the_claim(
     )
     assert (taken.version, asked.state, asked.version) == (2, "needs_evidence", 3)
     assert await writer() == ("-", "asserted")
+    # A run the report cites must exist in the namespace.
+    await handle_run_begin(RunBeginInput(**body, run_id="r9"))
     added = await reports_app.handle_knowledge_reports_evidence(
         KnowledgeReportsEvidenceInput(**upd, evidence=["run:r9"])
     )

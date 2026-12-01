@@ -54,6 +54,8 @@ class _Store:
         self.rows: dict[str, dict[str, Any]] = {}
         self.inserts: list[dict[str, Any]] = []
         self.fences: list[list[str]] = []
+        # References nothing points at; a gap is read only by an admin.
+        self.missing: set[str] = set()
         self.marks: list[bool] = []
 
     async def latest(self, org: str, namespace: str, report_id: str, **_: Any) -> Any:
@@ -92,6 +94,11 @@ def store(monkeypatch: pytest.MonkeyPatch) -> _Store:
         yield s.marks.append
 
     monkeypatch.setattr(reports_app.lease_writes, "fenced_many", fenced)
+
+    async def readable(row: dict[str, Any], refs: list[str], *, admin: bool) -> list[str]:
+        return [r for r in refs if r not in s.missing and (admin or not r.startswith("gap:"))]
+
+    monkeypatch.setattr(reports_app.report_refs, "readable", readable)
 
     async def same(org: str, subject: str) -> str:
         return subject
@@ -196,14 +203,14 @@ def test_submit_files_an_open_report_under_the_token_s_person(
 ) -> None:
     _as(monkeypatch, "alice")
     _target(monkeypatch, (3, "a" * 64))
-    out = _submit(user_id="bob", evidence=["run:r1", "gap:g1", "run:r1"])
+    out = _submit(user_id="bob", evidence=["run:r1", "reflection:r1", "run:r1"])
     assert (out.state, out.version) == ("open", 1)
     row = store.rows[out.report_id]
     # The reporter is the token's person, never a body field.
     assert row["reporter"] == "alice" and row["user_id"] == "bob"
     # What the reporter did not say it read is stamped from the target now.
     assert (row["target_version"], row["target_sha256"]) == (3, "a" * 64)
-    assert row["evidence"] == ["run:r1", "gap:g1"]
+    assert row["evidence"] == ["run:r1", "reflection:r1"]
     assert row["assignee"] == "" and row["reason"] == ""
 
 
@@ -457,6 +464,37 @@ def test_a_reason_names_the_maintainer_who_wrote_it(
     _as(monkeypatch, "maria", Role.ADMIN)
     _update(report_id=rid, action="take")
     assert (store.rows[rid]["reason"], store.rows[rid]["reason_by"]) == ("", "")
+
+
+def test_a_reference_is_checked_on_write_and_on_every_read(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _as(monkeypatch, "alice")
+    _target(monkeypatch, (3, "a" * 64))
+    store.missing = {"run:gone"}
+    for body in ({"evidence": ["run:gone"]}, {"run_id": "gone"}, {"evidence": ["gap:g1"]}):
+        # Missing, or a gap only admins read: refused alike, and nothing is filed.
+        with pytest.raises(ValidationError, match="was not found"):
+            _submit(**body)
+    assert store.inserts == []
+    rid = _submit(run_id="r1", evidence=["run:r1", "reflection:r1"]).report_id
+
+    def add(refs: list[str]) -> Any:
+        return asyncio.run(
+            reports_app.handle_knowledge_reports_evidence(
+                KnowledgeReportsEvidenceInput(org=ORG, namespace=NS, report_id=rid, evidence=refs)
+            )
+        )
+
+    with pytest.raises(ValidationError, match="'run:gone' was not found"):
+        add(["run:gone"])
+    # What the report already cites is not checked again on a write.
+    store.missing = {"reflection:r1", "run:r1"}
+    add(["run:r2", "reflection:r1"])
+    # A read serves only what the caller can read now.
+    report = _get(rid).report
+    assert (report.evidence, report.run_id) == (["run:r2"], "")
+    assert store.rows[rid]["evidence"] == ["run:r1", "reflection:r1", "run:r2"]
 
 
 def test_an_update_names_something_to_change(

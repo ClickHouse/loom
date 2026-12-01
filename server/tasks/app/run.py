@@ -950,6 +950,12 @@ async def handle_run_grade(input: RunGradeInput) -> RunGradeOutput:
     )
 
 
+async def run_exists(org: str, namespace: str, run_id: str) -> bool:
+    """Whether the namespace holds the run `run.get` would answer for, read without
+    serving it."""
+    return await runs_store.fetch_run(get_client(), org, namespace, run_id) is not None
+
+
 async def handle_run_get(input: RunGetInput) -> RunGetOutput:
     ch = get_client()
     existing = await runs_store.fetch_run(ch, input.org, input.namespace, input.run_id)

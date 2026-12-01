@@ -43,6 +43,7 @@ from server.knowledge.api.models_reports import (
     KnowledgeReportsUpdateInput,
     KnowledgeReportsUpdateOutput,
 )
+from server.knowledge.app import report_refs
 from server.knowledge.app.people import PersonUnresolved, folded_person, token_person
 from server.knowledge.domain import reports as rules
 from server.knowledge.store import reports as reports_store
@@ -87,6 +88,24 @@ def _stamped(row: dict[str, Any], fallback: str) -> dict[str, Any]:
 
 def _refusal(e: rules.ReportRefused) -> ValidationError:
     return ValidationError(str(e))
+
+
+def _cited(evidence: list[str], run_id: str) -> list[str]:
+    return [*evidence, f"run:{run_id}"] if run_id else list(evidence)
+
+
+def _cites_gaps(refs: list[str]) -> bool:
+    return any(ref.startswith("gap:") for ref in refs)
+
+
+async def _check_cited(row: dict[str, Any], refs: list[str]) -> None:
+    """Refuse a reference the caller cannot read, answered as not found whether it is
+    missing or only unreadable."""
+    admin = _cites_gaps(refs) and await _maintainer(row["org"], row["namespace"])
+    readable = set(await report_refs.readable(row, refs, admin=admin))
+    unread = [ref for ref in refs if ref not in readable]
+    if unread:
+        raise ValidationError(f"evidence {unread[0][:80]!r} was not found")
 
 
 async def _person(org: str) -> str:
@@ -300,6 +319,7 @@ async def handle_knowledge_reports_submit(
     # What the reporter read, else what is there now.
     row["target_version"] = input.target_version or target[0]
     row["target_sha256"] = input.target_sha256 or target[1]
+    await _check_cited(row, _cited(evidence, input.run_id))
     async with _claim(input.org, input.namespace, report_id) as held:
         if not held:
             raise _busy()
@@ -323,16 +343,24 @@ async def handle_knowledge_reports_get(
     if row is None:
         return KnowledgeReportsGetOutput(found=False)
     mine = row["reporter"] == (person or row["agent"])
-    if not mine and not await _maintainer(input.org, input.namespace):
+    # The admin check reads grants: it is asked only where the answer depends on it.
+    admin = False
+    if not mine or _cites_gaps(row["evidence"]):
+        admin = await _maintainer(input.org, input.namespace)
+    if not mine and not admin:
         return KnowledgeReportsGetOutput(found=False)
     target = await _target_now(row)
     readable = mine or target is not None
+    # Each reference is served only while this caller can read what it points at.
+    cited = set(
+        await report_refs.readable(row, _cited(row["evidence"], row["run_id"]), admin=admin)
+    )
     detail = KnowledgeReportDetail(
         **_summary(row, changed=_changed(row, target)).model_dump(),
         problem=row["problem"] if readable else "",
         suggested_correction=row["suggested_correction"] if readable else "",
-        run_id=row["run_id"],
-        evidence=list(row["evidence"]),
+        run_id=row["run_id"] if f"run:{row['run_id']}" in cited else "",
+        evidence=[ref for ref in row["evidence"] if ref in cited],
         related=list(row["related"]),
         reason=row["reason"],
         resolution_revision=row["resolution_revision"],
@@ -445,6 +473,7 @@ async def handle_knowledge_reports_evidence(
             state = rules.after_evidence(row["state"], row["assignee"])
         except rules.ReportRefused as e:
             raise _refusal(e) from e
+        await _check_cited(row, [ref for ref in evidence if ref not in row["evidence"]])
         next_row = {
             **row,
             "evidence": evidence,

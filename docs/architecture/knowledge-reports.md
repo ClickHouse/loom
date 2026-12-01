@@ -28,7 +28,12 @@ words, an optional suggested correction and, except for missing knowledge, a tar
 
 A target the reporter did not say they read is stamped with what is there at submit.
 Evidence is references only, `gap:<id>`, `reflection:<id>` or `run:<id>`, at most 20
-distinct ones, never copied text. Related reports name other report ids of the namespace, which must
+distinct ones, never copied text. Each reference, and the report's `run_id`, is checked as
+the caller would read what it points at (`server/knowledge/app/report_refs.py`): a run of
+the namespace, the reflection memory at that key under the report's identity tuple, and a
+gap of the latest build, which only namespace admins read. A write that cites one the
+caller cannot read is refused as not found, and a read serves only those the caller can
+read then. Related reports name other report ids of the namespace, which must
 exist. The rules are in `server/knowledge/domain/reports.py`; a broken report is a 422.
 
 The reporter is the person the token stands for, as knowledge gaps count askers
