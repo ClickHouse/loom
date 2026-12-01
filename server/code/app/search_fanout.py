@@ -26,6 +26,7 @@ from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any, Literal
 
 from server.code.api.models_search import CodeSearchInput, CodeSearchOutput
+from server.memory.domain.rerank_names import BUILTIN_PICK
 from server.settings import settings
 
 if TYPE_CHECKING:
@@ -63,6 +64,10 @@ async def fan_out(inp: CodeSearchInput, single: SingleSearch) -> CodeSearchOutpu
     org, _ = resolve_code_identity(inp.org, namespaces[0])
     await authorize(org, namespaces)
     validate(inp, namespaces)
+    # The listwise pick's word is of one ranking's first unit, and its call takes most of
+    # the fan-out's deadline: the namespaces are searched without it.
+    if inp.rerank == BUILTIN_PICK:
+        inp = inp.model_copy(update={"rerank": "none"})
     timeout_ms = int(settings.code_search_fanout_timeout_ms)
     answered, dropped = await run_all(inp, namespaces, single, timeout_ms=timeout_ms)
     # The per-namespace searches noted their shape in their own tasks; the fan-out is
@@ -260,6 +265,24 @@ def _disclosure(
     }
 
 
+def _partial_disclosure(
+    answered: Answered, namespaces: list[str], dropped: list[str]
+) -> dict[str, Any]:
+    incomplete = [
+        (ns, answered[ns][0])
+        for ns in namespaces
+        if ns in answered and (answered[ns][0].partial or answered[ns][0].epistemic)
+    ]
+    reasons = [f"{ns}: {out.partial_reason or 'retrieval incomplete'}" for ns, out in incomplete]
+    if dropped:
+        reasons.append("fan-out deadline: " + ", ".join(dropped))
+    return {
+        "partial": bool(incomplete or dropped),
+        "partial_reason": "; ".join(reasons),
+        "epistemic": "partial" if incomplete or dropped else "",
+    }
+
+
 def assemble(
     inp: CodeSearchInput,
     namespaces: list[str],
@@ -322,6 +345,7 @@ def assemble(
         constrained=lead.constrained if lead is not None else False,
         matched_files=lead.matched_files if lead is not None else 0,
         fanout=_disclosure(answered, namespaces, dropped, timeout_ms=timeout_ms),
+        **_partial_disclosure(answered, namespaces, dropped),
         # A namespace still embedding says so, by name
         note="; ".join(
             f"{ns}: {answered[ns][0].note}"

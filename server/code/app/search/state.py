@@ -27,6 +27,9 @@ class CodeSearchResult:
     abstain_reason: str = ""
     retrieval_risk: str = "low"
     retrieval_confidence: float = 0.0
+    # What the listwise pick said of its own first result (high, medium or low); "" when
+    # no pick answered.
+    pick_confidence: str = ""
     route_agreement: float = 0.0
     calibration_explanation: str = ""
     tokens_returned: int = 0
@@ -58,12 +61,33 @@ class CodeSearchResult:
     budget: code_deadline.Budget | None = None
 
     @property
+    def failure_reason(self) -> str:
+        unavailable = [
+            name for name in ("lexical", "vector") if self.retrieval_work.get(f"{name}_leg_failed")
+        ]
+        return "retrieval unavailable: " + ", ".join(unavailable) if unavailable else ""
+
+    @property
+    def note(self) -> str:
+        if not self.failure_reason:
+            return ""
+        return (
+            "Search is incomplete: " + self.failure_reason + ". "
+            "Check server health before relying on missing results."
+        )
+
+    @property
     def partial(self) -> bool:
-        return self.budget is not None and self.budget.partial
+        return bool(self.failure_reason or self.legs_timed_out) or (
+            self.budget is not None and self.budget.partial
+        )
 
     @property
     def partial_reason(self) -> str:
-        return self.budget.reason() if self.budget is not None else ""
+        deadline = self.budget.reason() if self.budget is not None else ""
+        if not deadline and self.legs_timed_out:
+            deadline = "retrieval timed out: " + ", ".join(self.legs_timed_out)
+        return "; ".join(reason for reason in (deadline, self.failure_reason) if reason)
 
 
 # Ranked units kept for continuation past the served page.
@@ -111,6 +135,9 @@ class _SearchState:
     card_rows: list[dict[str, Any]] = dc_field(default_factory=list)
     concept_rows: list[dict[str, Any]] = dc_field(default_factory=list)
     hyde_rows: list[dict[str, Any]] = dc_field(default_factory=list)
+    definition_rows: list[dict[str, Any]] = dc_field(default_factory=list)
+    # the units a reranker ordered: saturation does not sort them by score again
+    reranked: frozenset[str] = frozenset()
     # the ranking phases' parts of score_explanation
     fan_in_explain: str = ""
     fusion_signals: bool = False

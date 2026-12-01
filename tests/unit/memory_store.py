@@ -224,8 +224,11 @@ class StoreClient:
             return {"n": len(v), "s": sum(v)}
         return None
 
-    async def query_all(self, sql: str, *_: Any, **__: Any) -> list[dict[str, Any]]:
+    async def query_all(self, sql: str, params: Any = None, **__: Any) -> list[dict[str, Any]]:
         self.queries.append(sql)
+        if "FROM loom.memory FINAL" in sql and "keys" in (params or {}):
+            keys = {tuple(k) for k in params["keys"]}
+            return [r for k, r in self.store.final().items() if k in keys]
         if "FROM loom.blacklist FINAL" in sql:
             return [r for r in self.store.blacklist if r["tombstoned_at"] is None]
         return []
@@ -244,7 +247,7 @@ class FixedEmbedder:
     async def embed(self, _text: str) -> list[float]:
         return [0.5, 0.5, 0.5, 0.5]
 
-    async def embed_batch(self, texts: list[str]) -> list[list[float]]:
+    async def embed_many(self, texts: list[str]) -> list[list[float]]:
         return [[0.5, 0.5, 0.5, 0.5] for _ in texts]
 
 
@@ -344,3 +347,37 @@ def stub_status_before(monkeypatch: pytest.MonkeyPatch, status: str = "") -> lis
 
     monkeypatch.setattr(mr, "status_before", before)
     return asked
+
+
+def seed_summary_sources(monkeypatch: pytest.MonkeyPatch, rows: list[dict[str, Any]]) -> None:
+    """Give model-policy fixtures real, complete extractive digests and source heads."""
+    heads = {}
+    for row in rows:
+        key = (row.get("derived_from") or [f"source:{row['session_id']}"])[0]
+        for column in ("agent", "user_id", "session_id"):
+            row.setdefault(column, "-")
+        text = row["summary_text"]
+        row.update(derived_from=[key], key_facts=[text])
+        source = mr.MemoryRow(
+            memory_id=str(uuid.uuid4()),
+            org=row["org"],
+            namespace=row["namespace"],
+            agent=row["agent"],
+            user_id=row["user_id"],
+            session_id=row["session_id"],
+            memory_key=key,
+            memory_type="semantic",
+            value=text,
+            confidence=1,
+            version=1,
+            pinned=False,
+            created_at=datetime.now(UTC),
+            expires_at=None,
+        )
+        heads[mr.identity_key(source)] = source
+
+    async def read(keys: Any, **kwargs: Any) -> dict[Any, Any]:
+        assert kwargs["sequential"]
+        return {key: heads[key] for key in keys if key in heads}
+
+    monkeypatch.setattr("server.memory.store.summary_sources.memory_rows_by_identity_keys", read)

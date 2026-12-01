@@ -48,6 +48,14 @@ const isTrackerKind = (kind: string | undefined) => kind === "qa" || kind === "t
 
 type JoinRole = "viewer" | "writer" | "admin";
 
+/** The page of public namespaces one browse read asks for. A read that comes back this full
+ *  may leave more out, so the search box then asks the server instead of filtering the page. */
+const BROWSE_LIMIT = 200;
+/** How long the typed text settles before the server search is sent. */
+const SEARCH_DEBOUNCE_MS = 250;
+/** Rows drawn before "Show all N": mounting a full page of rows at once is one long task. */
+const ROW_CAP = 50;
+
 const JOIN_ROLES: Array<{
   value: JoinRole;
   label: string;
@@ -84,6 +92,22 @@ export function Browse() {
   const identity = useIdentity();
   const phone = useMedia(PHONE_QUERY);
   const [rows, setRows] = useState<BrowseEntry[] | null>(null);
+  // The browse read came back full (BROWSE_LIMIT rows): more may exist than the page holds.
+  const [full, setFull] = useState(false);
+  // The server's answer for a search over a full page, tagged with the text it answers.
+  // `repos` keeps the repositories the server's search found: they leave the list but still
+  // point the typed name to the Repositories page. `full`: the search too came back with
+  // BROWSE_LIMIT rows, so more namespaces may match than it holds.
+  const [searched, setSearched] = useState<{
+    q: string;
+    rows: BrowseEntry[] | null;
+    repos: string[];
+    full: boolean;
+    error: unknown;
+  } | null>(null);
+  const [searchReads, setSearchReads] = useState(0);
+  const [showAll, setShowAll] = useState(false);
+  const publicList = useRef<HTMLDivElement | null>(null);
   // The browse read failed: its error, in place of the public list; Retry reads again.
   const [error, setError] = useState<unknown>(null);
   const [reads, setReads] = useState(0);
@@ -116,7 +140,7 @@ export function Browse() {
     setRefreshing(true);
     let failed: unknown = null;
     Promise.all([
-      browseNamespaces(identity.org, { limit: 200, signal }).catch((e: unknown) => {
+      browseNamespaces(identity.org, { limit: BROWSE_LIMIT, signal }).catch((e: unknown) => {
         failed = e;
         return [] as BrowseEntry[];
       }),
@@ -131,6 +155,10 @@ export function Browse() {
       // Repositories are surfaced in the Repositories section, not as joinable memory. The server
       // lists no collection here: one is shared in the Library, never joined.
       setRows(failed === null ? browseRows.filter((r) => r.kind !== "code") : null);
+      // Counted before the code rows are dropped: the server's limit applies to every kind.
+      setFull(failed === null && browseRows.length >= BROWSE_LIMIT);
+      // A search over the page reads again too: a join, a leave or a create may change it.
+      setSearchReads((n) => n + 1);
       setRepoNames([
         ...new Set([...browseRows, ...mineRead].filter((r) => isCodeKind(r.kind)).map((r) => r.namespace)),
       ]);
@@ -142,7 +170,7 @@ export function Browse() {
       setAdminNs(mineRead.filter((r) => r.role === "admin" && r.status === "active"));
       const map: Record<string, boolean> = {};
       for (const b of browseRows) map[b.namespace] = !!b.requires_approval;
-      setRequireMap(map);
+      setRequireMap((prev) => ({ ...prev, ...map }));
     });
   };
 
@@ -151,6 +179,10 @@ export function Browse() {
     (signal, live) => {
       setRows(null);
       setError(null);
+      setShowAll(false);
+      // Nothing of the last org's page or search stays: its answer is not this org's.
+      setFull(false);
+      setSearched(null);
       load(signal, live);
     },
     [identity.org, reads],
@@ -227,7 +259,61 @@ export function Browse() {
   const listQuery = useDeferredValue(query).trim();
   // Names are lowercase, so the search is compared lowercased.
   const typedName = listQuery.toLowerCase();
-  const filtered = useMemo(() => (rows || []).filter((r) => matchesSpace(r, typedName)), [rows, typedName]);
+  // Over a full page the text goes to the server (`namespace.browse` `query`), which also
+  // reaches the namespaces past the page; below the limit the page holds every namespace and
+  // the filter stays local.
+  const serverQuery = full ? listQuery : "";
+  useEffect(() => {
+    if (!serverQuery) {
+      setSearched(null);
+      return;
+    }
+    const ctl = new AbortController();
+    const timer = window.setTimeout(() => {
+      browseNamespaces(identity.org, { query: serverQuery, limit: BROWSE_LIMIT, signal: ctl.signal })
+        .then((found) => {
+          if (ctl.signal.aborted) return;
+          setSearched({
+            q: serverQuery,
+            rows: found.filter((r) => !isCodeKind(r.kind)),
+            repos: found.filter((r) => isCodeKind(r.kind)).map((r) => r.namespace),
+            // Counted before the code rows are dropped, as for the browse read.
+            full: found.length >= BROWSE_LIMIT,
+            error: null,
+          });
+          setRequireMap((prev) => {
+            const next = { ...prev };
+            for (const b of found) next[b.namespace] = !!b.requires_approval;
+            return next;
+          });
+        })
+        .catch((e: unknown) => {
+          if (!ctl.signal.aborted) setSearched({ q: serverQuery, rows: null, repos: [], full: false, error: e });
+        });
+    }, SEARCH_DEBOUNCE_MS);
+    // A retype, or a reload of the page under it, aborts this read before it can land.
+    return () => {
+      window.clearTimeout(timer);
+      ctl.abort();
+    };
+  }, [identity.org, serverQuery, searchReads]);
+  const answer = serverQuery && searched?.q === serverQuery ? searched : null;
+  // The server's matches are the answer (it also matches guide summaries): not filtered again here.
+  const serverRows = answer?.rows ?? null;
+  const searchError = answer?.error ?? null;
+  // The list on screen may be missing namespaces: a full page with no text typed, or a full
+  // answer to the text typed.
+  const cut = listQuery ? !!answer?.full : full;
+  // Typed over a full page and not answered yet: the page's own matches show meanwhile, and
+  // nothing says a name is missing until the server has said so.
+  const searching = !!serverQuery && !answer;
+  const filtered = useMemo(() => {
+    if (serverRows) return serverRows;
+    if (!rows || !typedName) return rows ?? [];
+    const matches = rows.filter((r) => matchesSpace(r, typedName));
+    return matches.length === rows.length ? rows : matches;
+  }, [rows, serverRows, typedName]);
+  const shown = useMemo(() => (showAll ? filtered : filtered.slice(0, ROW_CAP)), [showAll, filtered]);
   const managedShown = managedMemory.filter((r) => matchesSpace(r, typedName));
   // A namespace name no listed row carries may be a private one to request, even beside
   // partial matches; a repository's or collection's name points to its page instead.
@@ -236,18 +322,23 @@ export function Browse() {
   const typedRole = mineRows?.find((r) => r.namespace === typedName && r.status !== "pending")?.role;
   // The role the server would act on, for the request card: an admin claim admins every namespace.
   const typedReach = roleOnNamespace(whoami, mineRows, typedName);
-  const elsewhere = repoNames.includes(typedName)
-    ? "repository"
-    : isCollectionName(typedName) && typedName.length > COLLECTION_PREFIX.length && !isPersonalCollection(typedName)
-      ? "collection"
-      : null;
+  // A repository past the first page is known only from the server's search.
+  const elsewhere =
+    repoNames.includes(typedName) || answer?.repos.includes(typedName)
+      ? "repository"
+      : isCollectionName(typedName) && typedName.length > COLLECTION_PREFIX.length && !isPersonalCollection(typedName)
+        ? "collection"
+        : null;
   const offersRequest =
     NAMESPACE_NAME.test(typedName) &&
     !elsewhere &&
     !isCollectionName(typedName) &&
     typedReach !== "admin" &&
+    !searching &&
+    searchError === null &&
     !filtered.some((r) => r.namespace === typedName);
-  const memberCount = (ns: string) => rows?.find((r) => r.namespace === ns)?.member_count;
+  const memberCount = (ns: string) =>
+    (rows?.find((r) => r.namespace === ns) ?? serverRows?.find((r) => r.namespace === ns))?.member_count;
   const dialogOpen = !!(joinDialog || manageNs || settingsNs || createOpen);
   // The rows of both sections are one tab stop; the arrows move through them.
   const nav = useRowNav({ enabled: !dialogOpen && filtered.length + managedShown.length > 0 });
@@ -302,11 +393,30 @@ export function Browse() {
     }),
     [],
   );
-  const standingOf = (ns: string): SpaceStanding => {
-    if (!mine.has(ns)) return "none";
-    if (pending.has(ns)) return "pending";
-    return myRole[ns] === "admin" ? "admin" : "member";
-  };
+  // A keystroke whose deferred filter still matches the same page leaves the row tree untouched.
+  const publicRows = useMemo(() => {
+    const standingOf = (ns: string): SpaceStanding => {
+      if (!mine.has(ns)) return "none";
+      if (pending.has(ns)) return "pending";
+      return myRole[ns] === "admin" ? "admin" : "member";
+    };
+    return shown.map((r) => (
+      <SpaceRow
+        key={r.namespace}
+        namespace={r.namespace}
+        visibility={r.visibility ?? "public"}
+        kind={isSystemKind(r.kind) ? r.kind : undefined}
+        description={r.description}
+        guideSummary={r.guide_summary}
+        members={r.member_count}
+        standing={standingOf(r.namespace)}
+        role={myRole[r.namespace]}
+        entry={r}
+        joining={joining === r.namespace}
+        actions={rowActions}
+      />
+    ));
+  }, [shown, mine, pending, myRole, joining, rowActions]);
 
   return (
     <PageContainer>
@@ -323,7 +433,7 @@ export function Browse() {
           <ScopeBadge kind="namespace" value={identity.namespace} />
         </span>
       </PageHeader>
-      <p className="text-sm text-text-muted mb-3">
+      <p className="mb-3 max-w-2xl text-sm text-text-muted">
         A namespace is a project's or an agent's memory. Join public namespaces in your org, or invite people into the
         ones you manage.
       </p>
@@ -332,7 +442,11 @@ export function Browse() {
 
       <ListToolbar
         label="Namespaces"
-        count={rows ? `${filtered.length} ${filtered.length === 1 ? "namespace" : "namespaces"}` : undefined}
+        count={
+          rows
+            ? `${filtered.length}${cut ? "+" : ""} ${filtered.length === 1 && !cut ? "namespace" : "namespaces"}`
+            : undefined
+        }
       >
         <div className="min-w-0 flex-1">
           <SearchField
@@ -413,28 +527,72 @@ export function Browse() {
             />
           )}
 
-          {rows !== null && filtered.length === 0 && listQuery && !offersRequest && !elsewhere && (
-            <ListState kind="filtered" things="public namespaces" filter={listQuery} onClear={() => setQuery("")} />
+          {/* Keep the notice mounted so rows stay put while the search runs. */}
+          {rows !== null && full && (!listQuery || searching) && (
+            <p className="mb-2 text-xs text-text-muted" data-testid={listQuery ? undefined : "browse-cut"}>
+              {searching
+                ? "Searching all public namespaces…"
+                : `Showing the first ${BROWSE_LIMIT} namespaces. Search to find one past them.`}
+            </p>
           )}
 
-          {rows !== null && filtered.length > 0 && (
-            <div className="space-y-2" data-testid="browse-list" aria-busy={refreshing || undefined}>
-              {filtered.map((r) => (
-                <SpaceRow
-                  key={r.namespace}
-                  namespace={r.namespace}
-                  visibility={r.visibility ?? "public"}
-                  kind={isSystemKind(r.kind) ? r.kind : undefined}
-                  description={r.description}
-                  guideSummary={r.guide_summary}
-                  members={r.member_count}
-                  standing={standingOf(r.namespace)}
-                  role={myRole[r.namespace]}
-                  entry={r}
-                  joining={joining === r.namespace}
-                  actions={rowActions}
-                />
-              ))}
+          {rows !== null && listQuery && answer?.full && (
+            <p className="mb-2 text-xs text-text-muted" data-testid="search-cut">
+              More namespaces may match “{listQuery}” than the {BROWSE_LIMIT} the search returns. Type more of the name
+              to narrow it.
+            </p>
+          )}
+
+          {rows !== null && searchError !== null && (
+            <ListState
+              kind="error"
+              things="namespaces"
+              error={searchError}
+              onRetry={() => setSearchReads((n) => n + 1)}
+            />
+          )}
+
+          {rows !== null &&
+            filtered.length === 0 &&
+            listQuery &&
+            !searching &&
+            searchError === null &&
+            !offersRequest &&
+            !elsewhere && (
+              <ListState kind="filtered" things="public namespaces" filter={listQuery} onClear={() => setQuery("")} />
+            )}
+
+          {rows !== null && searchError === null && filtered.length > 0 && (
+            <div
+              ref={publicList}
+              className="space-y-2"
+              data-testid="browse-list"
+              aria-busy={refreshing || searching || undefined}
+            >
+              {publicRows}
+              {shown.length < filtered.length && (
+                <Button
+                  type="empty"
+                  htmlType="button"
+                  onClick={() => {
+                    const next = filtered[ROW_CAP];
+                    setShowAll(true);
+                    // The button goes away: the focus moves to the first row it drew.
+                    if (next)
+                      window.setTimeout(
+                        () =>
+                          publicList.current
+                            ?.querySelector<HTMLElement>(
+                              `[data-focus-key="${CSS.escape(`space:${next.namespace}`)}"] [data-row-open]`,
+                            )
+                            ?.focus(),
+                        0,
+                      );
+                  }}
+                >
+                  {`Show all ${filtered.length}`}
+                </Button>
+              )}
             </div>
           )}
 

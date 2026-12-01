@@ -765,6 +765,56 @@ async def test_an_update_whose_peer_was_not_asserted_first_is_flagged(
     assert row_env.audits[0][0]["action"] == cr.FLAG
 
 
+@pytest.mark.parametrize("policy", ["auto_reinforce", "newest_wins"])
+async def test_a_sure_update_from_a_lower_standing_source_is_flagged_not_retired(
+    row_env: NS, monkeypatch: pytest.MonkeyPatch, policy: str
+) -> None:
+    # The judged row came from a tool result; the row it would retire was asserted.
+    recorded: list[tuple[str, dict[str, Any]]] = []
+
+    async def emit(event_type: str, **kw: Any) -> str:
+        recorded.append((event_type, kw["subject"]))
+        return "h"
+
+    monkeypatch.setattr("server.observability.audit.emit", emit)
+    row_env.mem.source_class = "external"
+    row_env.heads["m2"].source_class = "asserted"
+    counts = await _resolve(policy)
+    assert row_env.acted == [(cr.FLAG, "m1", "m2")]
+    assert (counts.retired, counts.flagged) == (0, 1)
+    (pair,) = row_env.audits[0]
+    assert (pair["peer_id"], pair["action"], pair["verdict"]) == ("m2", cr.FLAG, "update")
+    assert pair["reason"] == "lower_standing_successor"
+    ((event, subject),) = recorded
+    assert event == "memory.auto_supersede_refused"
+    assert (subject["reason"], subject["path"]) == ("lower_standing_successor", "conflict_resolver")
+    assert subject["kept"] == [
+        {
+            "memory_id": "m2",
+            "memory_key": "office_city",
+            "agent": "a",
+            "user_id": "u",
+            "session_id": "s2",
+            "successor": "m1",
+            "successor_key": "office_city",
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    ("judged", "peer"), [("asserted", "external"), ("extracted", "extracted"), ("external", "")]
+)
+async def test_a_sure_update_of_equal_or_higher_standing_retires_as_before(
+    row_env: NS, judged: str, peer: str
+) -> None:
+    row_env.mem.source_class = judged
+    row_env.heads["m2"].source_class = peer
+    counts = await _resolve()
+    assert row_env.acted == [(cr.RETIRE, "m1", "m2")] and counts.retired == 1
+    (pair,) = row_env.audits[0]
+    assert pair["action"] == cr.RETIRE and "reason" not in pair
+
+
 @pytest.mark.parametrize(
     ("answer", "policy", "want"),
     [
@@ -2144,7 +2194,9 @@ async def test_a_bulk_row_whose_key_another_session_holds_is_owed(monkeypatch) -
     monkeypatch.setattr("server.memory.app.conflicts.namespace_conflict_policy", policy)
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
 
-    monkeypatch.setattr("server.memory.app.key_supersession.request_scope", lambda: WHOLE_NAMESPACE)
+    monkeypatch.setattr(
+        "server.memory.app.conflicts._writer_scope", lambda user_id: WHOLE_NAMESPACE
+    )
     monkeypatch.setattr(settings, "memory_conflict_resolver_enabled", True)
     state = _BulkWriteState()
     ident = {"agent": "a", "user_id": "u", "session_id": "s1"}
@@ -2204,7 +2256,9 @@ async def test_a_bulk_update_inside_the_batch_is_owed_under_every_policy_but_app
     monkeypatch.setattr("server.memory.app.conflicts.namespace_conflict_policy", policy)
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
 
-    monkeypatch.setattr("server.memory.app.key_supersession.request_scope", lambda: WHOLE_NAMESPACE)
+    monkeypatch.setattr(
+        "server.memory.app.conflicts._writer_scope", lambda user_id: WHOLE_NAMESPACE
+    )
     monkeypatch.setattr(settings, "memory_conflict_resolver_enabled", True)
     for name, want in (("newest_wins", 1), ("auto_reinforce", 1), ("append_only", None)):
         current["policy"] = name

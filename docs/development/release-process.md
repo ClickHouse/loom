@@ -1,6 +1,6 @@
 # Release process
 
-Loom follows SemVer: the server, both SDKs, the web app, the root skills (`loom-code`, `loom`), the Cursor plugin and the Agent Plugins package that ship them, and the Gemini CLI extension share one version `X.Y.Z`. The Claude Code and Codex plugins share their own version, bumped on a behaviour change to any file the plugin ships (`hooks/`, `lib/`, `bin/`, `skills/`, `.mcp.json`, the Codex `plugin-defaults.json`): installed clients pick up a hook change only through a new plugin version. `MIN_SERVER_VERSION` in the plugins' `lib/server-version.mjs` names the oldest server their hooks support: when the server's `GET /v1/health` reports an older `version`, SessionStart prints one `loom:` line asking for a server upgrade, and says nothing when the version cannot be read. It rises with a release ([cutting the release](#cutting-the-release), step 2).
+Loom follows SemVer: the server, both SDKs, the web app, the root skills (`loom`, `loom-memory`, `loom-code`, `loom-status`), the Cursor plugin and the Agent Plugins package that ship them, and the Gemini CLI extension share one version `X.Y.Z`. The Claude Code and Codex plugins share their own version, bumped on a behaviour change to any file the plugin ships (`hooks/`, `lib/`, `bin/`, `skills/`, `.mcp.json`, the Codex `plugin-defaults.json`): installed clients pick up a hook change only through a new plugin version. `MIN_SERVER_VERSION` in the plugins' `lib/server-version.mjs` names the oldest server their hooks support: when the server's `GET /v1/health` reports an older `version`, SessionStart prints one `loom:` line asking for a server upgrade, and says nothing when the version cannot be read. It rises with a release ([cutting the release](#cutting-the-release), step 2).
 
 ## Where the version lives
 
@@ -12,7 +12,7 @@ Loom follows SemVer: the server, both SDKs, the web app, the root skills (`loom-
 | Python SDK                    | `sdk/python/pyproject.toml` and `sdk/python/loom/_version.py`                                                                                                                                                                                                                           |
 | TypeScript SDK                | `sdk/typescript/package.json`, `sdk/typescript/package-lock.json`, `sdk/typescript/src/version.ts`                                                                                                                                                                                      |
 | Web app                       | `frontend/package.json` and `frontend/package-lock.json`                                                                                                                                                                                                                                |
-| Root skills                   | `.claude-plugin/plugin.json`, `.cursor-plugin/plugin.json`, `plugin.json` and the `metadata.version` of `skills/loom-code/SKILL.md` and `skills/loom/SKILL.md`                                                                                                                          |
+| Root skills                   | `.claude-plugin/plugin.json`, `.cursor-plugin/plugin.json`, `plugin.json` and the `metadata.version` of `skills/loom/SKILL.md`, `skills/loom-memory/SKILL.md`, `skills/loom-code/SKILL.md` and `skills/loom-status/SKILL.md`; the last three also state it under the title              |
 | Gemini CLI extension          | `gemini-extension.json`                                                                                                                                                                                                                                                                 |
 | Helm chart                    | `deploy/helm/loom/Chart.yaml`: `appVersion` (the default tag of the server and extractor images, and the chart's `app.kubernetes.io/version` label) and the chart's own `version`: a minor for a major or minor release, a patch for a patch release                                    |
 | Claude Code and Codex plugins | `integrations/claude-code-plugin/.claude-plugin/plugin.json`, `integrations/codex-plugin/.codex-plugin/plugin.json` (their own version; bump it on a behaviour change to any file the plugin ships: `hooks/`, `lib/`, `bin/`, `skills/`, `.mcp.json`, the Codex `plugin-defaults.json`) |
@@ -28,6 +28,28 @@ The server reads its version from `server/__init__.py` only; the OpenAPI documen
 | `prepare.py check`, `check-tag`, `check-chart` | the release's `version` job ([step 1](#what-the-release-workflow-does)): one version everywhere, the candidate order, the chart moved |
 
 Two plugin pull requests that bump to the same number merge without a conflict, and the second ships nothing to clients the first already updated. Check the plugin version on `main` before bumping.
+
+## Branches and tags
+
+Every release uses `prep/release-X.Y.Z` for its preparation pull request. Keep all three version
+components in the branch name. The pull request's base depends on the release:
+
+| Purpose                            | Branch or tag           | Starts from                                                        | Pull request base                                     |
+| ---------------------------------- | ----------------------- | ------------------------------------------------------------------ | ----------------------------------------------------- |
+| Major or minor release preparation | `prep/release-X.Y.Z`    | `origin/main`                                                      | `main`                                                |
+| Patch release preparation          | `prep/release-X.Y.Z`    | `origin/release/X.Y`                                               | `release/X.Y`                                         |
+| Backport of a fix merged on `main` | `fix/X.Y-<description>` | `origin/release/X.Y`                                               | `release/X.Y`                                         |
+| Maintained release line            | `release/X.Y`           | Final `vX.Y.0` commit                                              | Receives backport and patch preparation pull requests |
+| Release candidate tag              | `vX.Y.Z-rc.N`           | Release pull request's merge commit, or a subsequent candidate fix | —                                                     |
+| Final release tag                  | `vX.Y.Z`                | Highest-numbered candidate's commit after its soak                 | —                                                     |
+
+Reserve `release/` for maintained `release/X.Y` lines. Check the repository's branch rules before
+creating a preparation branch. A refused update requires resolution under those rules; renaming a
+branch or changing its target does not resolve the refusal.
+
+Create the maintained line after publishing its first final release. Preparation branches carry
+the version bump and notes through their pull request; they do not become maintained lines. Keep
+published tags fixed. Select backports according to the [supported release lines](../operations/supported-versions.md#release-lines).
 
 ## Release notes
 
@@ -77,7 +99,7 @@ pull request the tag ships.
    or a lock file) on `main` first. The base image's own packages move only with a new base-image
    digest; a package an `apt-get install` layer adds moves with any uncached build.
 
-2. On a branch from `main`, run `.venv/bin/python scripts/release/prepare.py bump X.Y.Z`, and open a
+2. On `prep/release-X.Y.Z` from `origin/main`, run `.venv/bin/python scripts/release/prepare.py bump X.Y.Z`, and open a
    pull request with its changes and `release-notes.md` as the [release notes](#release-notes)
    section of its description; edit the notes where an entry needs it. CI must pass, including
    `make schema-check` and the strict migration dry run.
@@ -206,13 +228,16 @@ there costs a candidate number, not a final version.
 4. `build` writes the version into the Python SDK sources (in its PEP 440 form, `X.Y.ZrcN`
    for a candidate) and the TypeScript SDK sources, and builds the Python SDK wheel and
    sdist, the npm tarball (after the TypeScript SDK's `check:dist`), and zips of the two
-   plugins (`loom-claude-code-plugin-vX.Y.Z.zip`, `loom-codex-plugin-vX.Y.Z.zip`); it also
+   plugins (`loom-claude-code-plugin-vX.Y.Z.zip`, `loom-codex-plugin-vX.Y.Z.zip`) and of the
+   generated root skills (`loom-memory.zip`, `loom-code.zip`, `loom-status.zip` and
+   `loom-skills.zip`, which holds all three; `scripts/codegen/standalone_skills.py --zip`); it also
    builds the source-free Compose bundle and its SHA-256 file (naming that ClickHouse
    release), the release's `install.sh`, which installs this version, and
    `agent-setup.txt`, the [agent setup contract](../getting-started/agent-setup.md) with
    this version and commit filled in (`scripts/release/agent_setup.py`);
 5. `verify` checks those exact files: their names and embedded versions, the plugin
-   manifests, no tests in the Claude Code zip, the executable bits git records, and
+   manifests, no tests in the Claude Code zip, the executable bits git records, that the
+   skill zips hold what the tag's plugin skills generate, and
    that the bundle names the ClickHouse release the `clickhouse` job checked,
    `install.sh` installs this version and `agent-setup.txt` pins it, and smoke-tests
    the wheel in a clean venv (`scripts/gates/sdk_wheel_smoke.py`);
@@ -283,14 +308,15 @@ shown on the release page never points at a missing image.
 
 **On manual dispatch** (`workflow_dispatch` on a tag ref), the same jobs run except
 `release-check`, building no image when the images are already published (below). `build` also
-runs the TypeScript SDK's `npm run check` (lint, types, version, README examples, tests). Then
-three publish jobs run:
+runs the TypeScript SDK's `npm run check` (lint, types, version, README examples, tests).
+The three workflow publish jobs and the separate Rust SDK publication are:
 
-| Job            | Publishes                                                        | How                                                                                                                                                                                                                                   |
+| Publisher      | Publishes                                                        | How                                                                                                                                                                                                                                   |
 | -------------- | ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `pypi`         | `clickhouse-loom` (the Python SDK only) to PyPI                  | the verified wheel and sdist; trusted publishing (OIDC); files PyPI already has are skipped                                                                                                                                           |
 | `npm`          | `@clickhouse/loom` to npm with provenance                        | the verified tarball; a published version is skipped; `latest` only for the highest final, a prerelease to `next`, a patch to an older line to `release-X.Y`; trusted publishing (OIDC)                                               |
 | `mcp-registry` | `server.json` to the MCP Registry as `io.github.ClickHouse/loom` | the committed file, whose version the `version` job checks against the tag; GitHub OIDC login with a pinned `mcp-publisher`; a listed version and a prerelease are skipped; `preflight` refuses a private repository before any build |
+| Crate owner    | `clickhouse-loom` (Rust SDK) to crates.io                        | independent version in `sdk/rust/Cargo.toml`; CI verifies the crate; the owner publishes with Cargo after a successful dry run, separately from `release.yml`                                                                         |
 
 The images are already published by the tag run: a dispatch on a tag whose images carry the
 version builds and tags none (`scripts/release/published_images.sh`), smoke-tests the published
@@ -416,6 +442,8 @@ npm install ./clickhouse-loom-*.tgz
 
 The coding-agent plugins install from the repository's marketplaces (`claude plugin marketplace add ClickHouse/loom`, `codex plugin marketplace add ClickHouse/loom`). The zips are for machines without access to the repository.
 
+The skill zips are for a client without the plugin: [skills without the plugin](../features/integrations/standalone-skills.md) has the install steps.
+
 ## Listings
 
 Agents and people find Loom through these listings. Each reads files in this repository:
@@ -431,7 +459,7 @@ Agents and people find Loom through these listings. Each reads files in this rep
 | Awesome Copilot marketplace                    | the root `plugin.json` and `mcp.json` (the Agent Plugins package), at the release tag and commit the submission names                                                                | not submitted; a submission goes through the external-plugin issue form of `github/awesome-copilot`, which checks the package and installs it with Copilot CLI; a new version is a pull request to that repository's `plugins/external.json` |
 | Codex plugin directory                         | `integrations/codex-plugin/.codex-plugin/plugin.json` (`interface`)                                                                                                                  | submitted in the plugin portal; a plugin with lifecycle hooks is not eligible there, so the public listing needs a build without them                                                                                                        |
 | Docs index for coding agents                   | `context7.json`                                                                                                                                                                      | refreshed from the default branch after the repository is added once                                                                                                                                                                         |
-| Agent Skills index                             | `skills/loom-code`, `skills/loom` and the Claude Code plugin's skills; the contributor skills are marked internal in their frontmatter and are not offered                           | ranked by `npx skills add ClickHouse/loom` installs; nothing to submit                                                                                                                                                                       |
+| Agent Skills index                             | the root `skills/` and the Claude Code plugin's skills; the contributor skills are marked internal in their frontmatter and are not offered                                          | ranked by `npx skills add ClickHouse/loom` installs; nothing to submit                                                                                                                                                                       |
 
 The `mcp-registry` job runs in the `mcp-registry` environment. Give it the same protection rules as `pypi` and `npm` before the first dispatch: GitHub creates a missing environment with none. Its login needs no secret.
 

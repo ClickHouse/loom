@@ -4,13 +4,14 @@ lookup and the call graph around it, with the edge and candidate-site wire rows.
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import (
     BaseModel,
     Field,
     PrivateAttr,
     SerializerFunctionWrapHandler,
+    StringConstraints,
     field_validator,
     model_serializer,
     model_validator,
@@ -30,8 +31,36 @@ from server.code.api.models_common import (
     _ResultLessons,
     _trim_namespaces,
 )
+from server.code.api.models_grep import GrepText
 from server.code.domain.units import CodeUnit
 from server.operations.base import MCP_HIDDEN
+
+EDIT_TEST_CONTEXT_LINES = 10
+# not a setting: the request schema and exact clue batching share this maximum.
+EDIT_CONTEXT_MAX_NAMES = 8
+_EditName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1024)]
+
+
+class CodeEditContextInput(_CodeIdentity, _ResultLessons):
+    name: str = Field(
+        default="",
+        description="Name, path:symbol, path:line, or file with clues.",
+    )
+    clues: list[GrepText] = Field(
+        default_factory=list,
+        max_length=255,
+        description="Text fragments or exact declarations.",
+    )
+    names: list[_EditName] = Field(
+        default_factory=list,
+        max_length=EDIT_CONTEXT_MAX_NAMES,
+        description="Exact names or locations.",
+    )
+    include_related_source: bool = Field(
+        default=True,
+        description="Set false after reading extra bodies.",
+    )
+
 
 # ============================================================
 # code.symbol
@@ -39,34 +68,55 @@ from server.operations.base import MCP_HIDDEN
 
 
 class CodeSymbolInput(_CodeIdentity):
-    # bare, qualified, or partially qualified name — or `path:line`
+    # bare, qualified, or partially qualified name — or `path:line` / `path:symbol`
     # ("src/Foo.cpp:123"), which resolves to the innermost function
     # containing that line: a grep hit or review comment becomes the whole
     # function in one call.
-    name: str = ""
+    name: str = Field(
+        default="",
+        description="Definition name, path:line, or path:symbol. A filename constrains the lookup.",
+    )
     # An index symbol id (a definition's `unit_id`, an edge's `*_symbol_id`); when set it
     # wins over `name` and resolves exactly that definition.
     symbol_id: str = ""
-    # Read each definition's body; a 200+ line class ships its skeleton plus member
-    # outline instead. False = signature, doc and pointer only.
-    include_body: bool = True
+    # An unavailable complete body is disclosed with an outline or source pointer.
+    include_body: bool = Field(
+        default=True,
+        description="Include retained implementation source when available; "
+        "false returns metadata.",
+    )
     # Attach `recent_prs` (merged PRs over the definitions' paths) to the first definition.
     include_history: bool = True
     # Attach `examples` (call sites that use the symbol) to the first definition.
     include_examples: bool = True
+    test_examples_only: bool = Field(
+        default=False,
+        description="Restrict usage examples to indexed tests.",
+    )
+    example_context_lines: int = Field(
+        default=0,
+        ge=0,
+        le=20,
+        description="Retained source lines on each side of a usage example. Use 0 to omit text.",
+    )
     # Attach `lessons` to the first definition: the memories linked to the symbol from
     # `lesson_namespaces` (over MCP the caller's memory home by default) and the
     # repository's team namespace, each with its `code_state` (`fresh`, `moved`, or
     # `changed` when this branch's body differs from the one the memory was written
-    # against).
+    # against), `rev` (the first 12 characters of the commit its link was anchored at),
+    # `first_written` (the day it was first written) and, when the memory was written
+    # against another path or symbol than the definition has now, `code_moved`: where it
+    # is (`path`, `symbol`, `start_line`, `end_line`) and what the memory's text still
+    # calls it (`was_path`, `was_symbol`).
+    # `lessons_unread: true` when the read, or one matched member's, failed or ran
+    # past its bound; the lessons then served may be incomplete.
     include_lessons: bool = True
     # The memory namespaces whose linked memories `lessons` reads besides the repository's
     # team rules (over MCP the caller's memory home by default); one the caller cannot
     # read is skipped.
     lesson_namespaces: list[str] = Field(default_factory=list, max_length=4)
-    # Estimated-token budget for the answer; definitions past it are served elided
-    # (signature, doc, pointer), and the `uses_brief` block is paid out of it first.
-    token_budget: int = Field(default=2500, ge=200, le=12000)
+    # Estimated-token cap for definitions and `uses_brief`; 0 (default) is unlimited.
+    token_budget: int = Field(default=0, ge=0)
     # Definitions carry `fan_in` when the weekly stats are enabled; min_fan_in drops the
     # rest, sort_by='fan_in' puts the most-called definition of an overloaded/ambiguous
     # name first.
@@ -89,7 +139,10 @@ class CodeSymbolInput(_CodeIdentity):
     uses_limit: int = Field(default=50, ge=1, le=200)
     # Serve the compact `uses` block when the lookup resolves to one definition;
     # ignored when `uses` is true.
-    uses_brief: bool = False
+    uses_brief: bool = Field(
+        default=False,
+        description="Include a compact caller summary when one definition resolves.",
+    )
     # When several definitions match, rank them by the change at hand — the files in
     # `near_paths` (<= 20) or the merged PR's file list for `pr_number` from the ledger:
     # same file, same directory, co-change in code_pr_history, then path distance.
@@ -137,18 +190,58 @@ class CodeSymbolInput(_CodeIdentity):
         return self
 
 
+class CodeEditContextTarget(BaseModel):
+    name: str
+    status: Literal["resolved", "ambiguous", "dependency", "not_found"]
+    # Zero-based offsets into the shared response definitions, in resolver order.
+    definition_indices: list[int] = Field(default_factory=list)
+    candidates: list[dict[str, Any]] = Field(default_factory=list)
+    resolved_by: str = ""
+    presence: list[dict[str, Any]] = Field(default_factory=list)
+    hierarchy: dict[str, list[dict[str, Any]]] = Field(default_factory=dict)
+    documented_in: list[dict[str, Any]] = Field(default_factory=list)
+    trace_run_id: str = ""
+
+
+class CodeEditReadSite(BaseModel):
+    path: str
+    symbol: str
+    line: int
+
+
+class CodeEditReadSource(BaseModel):
+    # A member resolved from the receiver's declared type, with retained source.
+    qualified_name: str
+    path: str
+    start_line: int
+    end_line: int
+    commit: str
+    body: str
+    sites: list[CodeEditReadSite]
+
+
 class CodeSymbolOutput(BaseModel):
     @model_serializer(mode="wrap")
     def _drop_empty_presence(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         # presence / summary (and the other optional blocks) ride only when
         # their mode fired, so a plain lookup's payload carries none of them
-        return _drop_unfired_symbol_blocks(
+        data = _drop_unfired_symbol_blocks(
             _drop_unset_symbol_context(_drop_empty_presence_keys(handler(self)))
         )
+        if not data.get("lessons_left_out"):
+            data.pop("lessons_left_out", None)
+        if not data.get("edit_targets"):
+            data.pop("edit_targets", None)
+        if not data.get("read_sources"):
+            data.pop("read_sources", None)
+        return data
 
-    # The resolved definitions (at most 10), fitted to `token_budget`; empty when
-    # nothing resolved (see `candidates`) or on a presence answer.
+    # Up to 10 name matches, or the members matched by file clues, fitted to
+    # `token_budget`. Empty when only candidates or presence were found.
     definitions: list[CodeUnit]
+    # Whole linked lessons omitted to preserve definitions within an explicit request budget.
+    # Absent when none were omitted; the deployment lesson budget is applied separately.
+    lessons_left_out: int = 0
     # True when the served definitions carry more than one distinct name/signature pair.
     ambiguous: bool = False
     # For a class / interface / enum definition, its type hierarchy from the `inherits`
@@ -156,7 +249,7 @@ class CodeSymbolOutput(BaseModel):
     # [...]} of {symbol, kind, via (extends | implements), tier, confidence, path,
     # line}. Absent for functions and when the seed has no hierarchy edge.
     hierarchy: dict[str, list[dict[str, Any]]] = Field(default_factory=dict)
-    # When nothing resolved: cheap fuzzy candidates (names + paths only).
+    # Source pointers when nothing resolved, or other hits outside a file-clue target.
     candidates: list[dict[str, Any]] = Field(default_factory=list)
     # Estimated tokens of the answer: definitions, uses, cited documents, neighbours
     # and hierarchy blocks together.
@@ -164,24 +257,33 @@ class CodeSymbolOutput(BaseModel):
     # Id of this call's trace row; pass it to `code.outcome`. Empty when no trace
     # row was written (a miss or a presence answer).
     trace_run_id: str = ""
-    # uses=true: {path, line, text, scope, scope_start_line, scope_end_line, kind} per
-    # line mentioning the symbol's bare name, path/line ordered, the definition span(s)
-    # excluded. `kind` is a lexical label of the LINE — `code`, `comment`, `include` —
-    # not of the use. Empty and false when the flag is off. With `uses_brief` (or the
-    # deployment default) and one definition, the compact block {count, files, top,
-    # truncated, epistemic} or {count_floor, skipped: "hub", epistemic}; `uses_tokens`
-    # is what it cost out of token_budget (0 and off the wire when no block was built).
-    uses: list[dict[str, Any]] | dict[str, Any] = Field(default_factory=list)
-    # True when the `uses` list stopped at `uses_limit`.
+    # The lines mentioning the symbol's bare name for `uses: true`, or the compact block
+    # of `uses_brief`; off the wire when no uses read answered, so an empty list says
+    # the read found no line. A line is {path, line, text, scope, scope_start_line,
+    # scope_end_line, kind}, path/line ordered, the definition span(s) excluded; `kind`
+    # is a lexical label of the LINE — `code`, `comment`, `include` — not of the use.
+    # The block, for one definition, is {count, files, top, truncated, epistemic}, with a
+    # `note` when its read did not answer, or {count_floor, skipped: "hub", epistemic};
+    # `uses_tokens` is what it cost out of token_budget (0 and off the wire when no block
+    # was built).
+    uses: list[dict[str, Any]] | dict[str, Any] | None = None
+    # True when `uses_limit` shortened the list or the token cap withheld `uses_brief`.
     uses_truncated: bool = False
+    # Why a requested `uses` is off the wire beside a resolved definition:
+    # `several_definitions` (`uses_brief` lists the uses of one definition), `read_failed`
+    # or `unsearchable_name` (a one-character or lambda name). A block the token cap
+    # withheld is `uses_truncated`; "" and off the wire when a read answered, none was
+    # asked for, or no definition resolved (the empty `definitions` says so).
+    uses_skipped: str = ""
     # Estimated tokens the compact `uses` block cost out of `token_budget`.
     uses_tokens: int = 0
     # Which context key ranked the definitions when `near_paths` / `pr_number` was given
     # — same_file | same_dir | co_change | path_distance | none. "" and off the wire
     # when no context was given.
     picked_by: str = ""
-    # `anonymous_namespace` | `tail` when an over-qualified name bound through
-    # symbol-form tolerance; "" and off the wire otherwise.
+    # Edit context reports `file_clues` or `repository_clues` for literal matches,
+    # and `file_argument` or `repository_argument` for recovery from a missing call expression.
+    # Empty for an exact symbol name.
     resolved_by: str = ""
     # The document sections that cite the definition (the Markdown lane's `reads` edges)
     # — section qualified name, path, line; at most five distinct sections, first by
@@ -204,6 +306,10 @@ class CodeSymbolOutput(BaseModel):
     # Presence summary: {present, absent, unknown} lists of namespaces; also filled
     # from the entry's `depends_on` namespaces when the name is not defined here.
     summary: dict[str, list[str]] = Field(default_factory=dict)
+    # Per-requested-name resolution for batched edit context only. Definitions are shared.
+    edit_targets: list[CodeEditContextTarget] = Field(default_factory=list)
+    # Edit context only. Cross-file source for indexed member reads and typed forwarding calls.
+    read_sources: list[CodeEditReadSource] | None = None
 
 
 # ============================================================
@@ -368,12 +474,13 @@ class CodeCallersOutput(_LessonsOut):
     # Why the overlay is off: `head_not_in_mirror`, `no_merge_base` or `no_repo_entry`;
     # when it is on, "" or how many changed files it did not fully read.
     overlay_note: str = ""
-    # How an over-qualified name bound when the exact form missed —
+    # How a read-side name spelling bound —
     # `anonymous_namespace` (`(anonymous namespace)::` segments stripped) or `tail` (a
     # namespace the definition does not carry dropped; one definition fit), or
     # `registration` when a SQL-level name (`sumMap`, `arrayFold::executeImpl`) bound to
-    # the implementing class's methods through its registration statement. "" and off
-    # the wire for an exact hit.
+    # the implementing class's methods through its registration statement, or
+    # `python_module` for an import spelling of a retained Python name, or
+    # `file_symbol` for a name constrained by a filename. "" and off the wire for an exact hit.
     resolved_by: str = ""
     # A bare short name that resolves to many unrelated definitions (setColumns
     # on 60 classes) is not walked: `ambiguous` is set, `candidates` lists the
@@ -383,7 +490,7 @@ class CodeCallersOutput(_LessonsOut):
     candidates: list[str] = Field(default_factory=list)
     # Virtual dispatch: when the seed is an override, calls in the code go to
     # the BASE declaration, so its callers are included and listed here as
-    # {"symbol", "via": "overrides" | "inherits" | "virtual_by_name"}. Empty
+    # {"symbol", "via": "overrides" | "inherits"}. Empty
     # when the seed is not an override or no base could be resolved. With
     # `include_ambiguous` a base seed's overrides join the list as
     # {"symbol", "via": "overridden_by"}.
@@ -451,11 +558,11 @@ class CodeImpactInput(_CodeIdentity, _PrPostImage, _ResultLessons):
     # How many caller hops the radius walks from the seeds (1–2).
     depth: int = Field(default=2, ge=1, le=2)
     # Diff shape: repo-relative changed paths, and/or a unified diff whose
-    # hunk line ranges narrow the touched set from whole files to the
+    # changed lines narrow the touched set from whole files to the
     # symbols actually edited.
     files: list[str] = Field(default_factory=list, max_length=50)
-    # A unified diff (at most 200,000 chars); its hunk ranges pick the edited functions
-    # as seeds.
+    # A unified diff (at most 200,000 chars) against the revision the index holds; each
+    # changed line seeds the innermost function it sits in.
     diff: str = Field(default="", max_length=200_000)
     # Left out of `owners`: the change's own author(s) are not its reviewers.
     # GitHub logins as recorded on merged PRs.
@@ -491,18 +598,26 @@ class CodeImpactOutput(_LessonsOut):
     # carries `via: "registration"` — the seed is reached through a
     # registry; the key is absent otherwise.
     impacted_symbols: list[dict[str, Any]]
-    # Tests the test map ties to the seed and impacted paths:
-    # {test_path, src_path, confidence}.
+    # The test files code.test_gate lists for the same change at its default depth (2,
+    # whatever `depth` the radius is walked at), at most 30, strongest evidence first:
+    # each row as a code.test_gate `tests` row ({test_path, why, evidence,
+    # run, run_unknown}, with `links_to`, `hop`, `callers`, `via`, `confidence`, `src_path`
+    # or `callees` by `why`). A `coverage` or `static_call` row is about a seed
+    # definition; a test-map row of a seed or impacted path is `why: "test_map"`
+    # ({src_path, confidence}); a `file_neighbor` row says nothing about a seed. A change
+    # linked to tests only by `static_call` rows at two or more hops and `file_neighbor`
+    # rows lists at most four of them; code.test_gate's `tests_unnamed` says how many more
+    # there are.
     impacted_tests: list[dict[str, Any]]
     # Files changed in the same merged PRs as the seed paths, most often first
     # ({path, prs}, at most 20): the last 10 PRs for the symbol shape, 50 for the diff shape.
     co_change_files: list[dict[str, Any]]
-    # impacted/50 + tests/40, capped at 1. Kept for its consumers; as a
+    # impacted/50 + test-map rows/40, capped at 1. Kept for its consumers; as a
     # predictor of a revert or fix PR it is weak (within noise in a
     # calibration replay).
     blast_radius_score: float = 0.0
-    # Diff shape only: the symbols the change touches (hunk-overlap when a
-    # diff was given, else every function in the files), and the files that
+    # Diff shape only: the symbols the change touches (the functions its changed
+    # lines sit in when a diff was given, else every function in the files), and the files that
     # historically co-change with the touched set but are absent from it —
     # the "did you forget to update X?" list.
     touched_symbols: list[dict[str, Any]] = Field(default_factory=list)
@@ -550,8 +665,8 @@ class CodeImpactOutput(_LessonsOut):
     # True when `impacted_symbols` is a page of the radius (per_hop_limit /
     # offset sliced it, or the per-hop edge read hit its cap).
     truncated: bool = False
-    # `anonymous_namespace` | `tail` when the symbol shape's name bound through
-    # symbol-form tolerance; "" and off the wire otherwise.
+    # `anonymous_namespace` | `tail` | `python_module` | `registration` | `file_symbol` when a
+    # read-side name form bound; "" and off the wire for an exact hit.
     resolved_by: str = ""
     # Why the radius is empty, '' when it is not. Answers:
     # `no_indexed_paths` (the change names no path the symbol table holds

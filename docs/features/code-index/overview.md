@@ -11,9 +11,10 @@ the index is built is in
 The [language support table](#language-support) distinguishes fast-tier symbols and
 edges from compiler-tier coverage.
 
-The code workers are off by default; a deployment turns them on per repository
-([repositories](repositories.md)). The default `core` MCP toolset lists no code tools
-unless `LOOM_MCP_CODE_TOOLS=true`; `?toolset=coding` always does.
+`code_ingest` is on by default and finds nothing to do until a repository is configured
+([repositories](repositories.md)); [Workers](#workers) lists each worker's default. The
+default `core` MCP toolset lists no code tools unless `LOOM_MCP_CODE_TOOLS=true`;
+`?toolset=coding` always does.
 
 ![The Repositories page: an indexed repository, its branches and its tracker](../../images/dashboard-repositories.png)
 
@@ -31,6 +32,12 @@ unless `LOOM_MCP_CODE_TOOLS=true`; `?toolset=coding` always does.
 | Is the index current enough to answer?                         | `code.index_status`, `as_of` when returned              |
 
 Every op, grouped by task, is on [operations.md](operations.md).
+
+Python symbol lookups accept dotted import names such as `package.encoder.dumps`
+and package names such as `package::dumps` for a definition in
+`package/__init__.py`. A unique match reports `resolved_by: python_module` and
+retains the stored qualified name and symbol id. Ambiguous matches remain unresolved.
+This name matching reads the existing index and requires no reindexing.
 
 ## One namespace is one branch
 
@@ -92,7 +99,7 @@ answer at once and an exact one when the compiler tier catches up.
 
 | Worker                                          | Default | Does                                              |
 | ----------------------------------------------- | ------- | ------------------------------------------------- |
-| `code_ingest`                                   | off     | fast tier, per merge; builds self-service entries |
+| `code_ingest`                                   | on      | fast tier, per merge; builds self-service entries |
 | `code_embed_recovery`                           | off     | embeds chunks the ingest pass left unembedded     |
 | `code_pr_history`                               | off     | merged PRs, reviews and issues from GitHub        |
 | `code_scip_delta`, `code_scip_{ts,py,go}_delta` | on      | compiler-tier deltas per merge                    |
@@ -121,7 +128,7 @@ the [configuration reference](../../reference/configuration.md#code).
 A file's language comes from `treesitter.lang_for_path` (C/C++, Python, shell, SQL,
 docs, config), then `lang_detect.LANG_BY_EXTENSION` for the lane languages, then
 shebangs and shell detection. "Edges" are what `code.callers` / `code.callees` walk.
-`code.impact` adds mapped tests and co-change partners, so a language without call edges
+`code.impact` adds linked tests and co-change partners, so a language without call edges
 still gets file-level impact.
 
 | Language (extensions)                                                                  | Symbols               | Fast-tier edges                                                               | Compiler tier     |
@@ -137,9 +144,12 @@ still gets file-level impact.
 | Shell (`.sh`, `.bash`, `.bats`, shebang, rc files)                                     | yes                   | calls (commands), `source` includes                                           | —                 |
 | Prisma (`.prisma`)                                                                     | yes                   | model relations                                                               | —                 |
 | Protocol Buffers (`.proto`), FlatBuffers (`.fbs`)                                      | yes                   | imports, type uses                                                            | —                 |
+| Thrift IDL (`.thrift`)                                                                 | yes                   | includes, type uses, service `extends`                                        | —                 |
 | Go templates and Helm charts (`.tpl`, `.tmpl`, `.gotmpl`, templated manifests)         | yes                   | template calls                                                                | —                 |
 | Terraform / HCL (`.tf`, `.tfvars`, `.hcl`), Kubernetes manifests                       | yes                   | references (`reads`)                                                          | —                 |
 | Jsonnet (`.jsonnet`, `.libsonnet`)                                                     | yes                   | calls, imports                                                                | —                 |
+| Lua (`.lua`)                                                                           | yes                   | calls, `require` includes                                                     | —                 |
+| GraphQL schemas (`.graphql`, `.gql`)                                                   | yes                   | type uses, inherits (`implements`)                                            | —                 |
 | TLA+ (`.tla`, TLC configs), CMake (`CMakeLists.txt`, `.cmake`)                         | yes                   | includes; TLA+ operators; the CMake link graph                                | —                 |
 | Markdown and docs (`.md`, `.mdc`, `.mdx`, `.rst`, `.html`, `.htm`)                     | sections (`.md` only) | relative links, backticked names as `reads` to the code                       | —                 |
 | SQL (`.sql`)                                                                           | with a switch         | table references, with statement records on                                   | —                 |
@@ -261,8 +271,15 @@ generated from the same schemas.
   | `below_threshold`, `low_calibrated_confidence` | nothing the search trusts for the question                                            | rephrase, or grep an identifier you hold   |
   | `off_domain`                                   | no file of this namespace is near the question                                        | check the namespace                        |
 
-- **`retrieval_risk`** (`low`, `medium`, `high`, `abstain`) is the search's calibrated
-  confidence. Treat `high` as leads to verify.
+- **`retrieval_risk`** (`low`, `medium`, `high`, `abstain`) bands
+  `retrieval_confidence`, the search's estimate that the index holds an answer to the
+  question. `low`: the best semantic match is about as close as a confident hit for
+  the embedding model. `high`: it is little closer than unrelated text, as is usual
+  for a question about another repository, though some of those still read `low`. A
+  search with no semantic leg reads `medium`. `abstain`: the search abstained, which
+  it decides apart from the confidence (`abstain_code` says why). The band does not
+  say which result is right: verify the results at any band
+  ([how it is computed](../../architecture/code-index-architecture.md#query-patterns)).
 - **Coverage is a floor.** `coverage_floor: true` means the index holds every chunk the
   chunker admitted, not every byte. Files over `LOOM_CODE_INGEST_MAX_FILE_BYTES`,
   vendored and generated trees, and excluded paths are absent. An empty grep does not
@@ -326,6 +343,7 @@ Operator signals (tier lag, stale files, failed passes) are in
 
 ## Related
 
+- [repository questions](../../guides/repository-questions.md): calibration, documentation retrieval and answer completeness
 - [operations.md](operations.md): every `code.*` op by task
 - [freshness.md](freshness.md): `as_of`, commit coverage, CI refresh
 - [repositories.md](repositories.md): adding a repository, branches, who can read

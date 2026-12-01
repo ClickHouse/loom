@@ -11,6 +11,7 @@ import json
 import os
 import time
 import uuid
+from collections.abc import Iterator
 from typing import Any
 
 import httpx
@@ -18,6 +19,27 @@ import pytest
 
 from tests.integration._resources import unique_org
 from tests.integration._sources import CONFIG, NAME, seed_source
+from tests.integration._spawn import loom_server
+
+_SOURCE_CREDENTIAL = "source-registry-secret-canary"
+
+
+def _assert_no_source_secret(value: Any) -> None:
+    if isinstance(value, dict):
+        for key, item in value.items():
+            assert "credential" not in key.lower() or key == "credential_mode"
+            assert key.lower() not in {
+                "access_token",
+                "refresh_token",
+                "client_secret",
+                "authorization",
+            }
+            _assert_no_source_secret(item)
+    elif isinstance(value, list):
+        for item in value:
+            _assert_no_source_secret(item)
+    elif isinstance(value, str):
+        assert _SOURCE_CREDENTIAL not in value
 
 
 def _post(url: str, op: str, body: dict[str, Any]) -> httpx.Response:
@@ -40,7 +62,7 @@ def _query(ch: Any, sql: str, **params: Any) -> list[dict[str, Any]]:
 def tenant(ch_client: Any, repository: Any) -> tuple[str, str, str]:
     """A source seeded on the deployment's code namespace: (org, namespace, name)."""
     name = repository.name()
-    seed_source(ch_client, repository.org, repository.ns, name)
+    seed_source(ch_client, repository.org, repository.ns, name, credential=_SOURCE_CREDENTIAL)
     return repository.org, repository.ns, name
 
 
@@ -64,12 +86,26 @@ def test_list_and_inspect_read_the_registry(control_plane_url: str, tenant: Any)
         CONFIG,
         "alice",
     )
-    assert "credential" not in listed.text
+    assert (entry["credential_mode"], entry["access"], entry["owner_subject"]) == (
+        "shared",
+        "namespace",
+        "",
+    )
+    _assert_no_source_secret(body)
+    assert _SOURCE_CREDENTIAL not in listed.text
     seen = _post(
         control_plane_url, "knowledge.source.inspect", {"org": org, "namespace": ns, "name": name}
     )
     assert seen.status_code == 200, seen.text
-    assert seen.json()["documents"] == [] and seen.json()["config"] == CONFIG
+    inspected = seen.json()
+    assert inspected["documents"] == [] and inspected["config"] == CONFIG
+    assert (inspected["credential_mode"], inspected["access"], inspected["owner_subject"]) == (
+        "shared",
+        "namespace",
+        "",
+    )
+    _assert_no_source_secret(inspected)
+    assert _SOURCE_CREDENTIAL not in seen.text
     missing = _post(
         control_plane_url, "knowledge.source.inspect", {"org": org, "namespace": ns, "name": "nope"}
     )
@@ -171,6 +207,45 @@ def test_a_source_on_a_plain_namespace_serves_check_and_sync_now(
     assert _post(control_plane_url, "knowledge.source.inspect", named).status_code == 200
     removed = _post(control_plane_url, "knowledge.source.remove", {**named, "confirm": NAME})
     assert removed.status_code == 200, removed.text
+
+
+@pytest.fixture(scope="module")
+def self_service_off_url() -> Iterator[str]:
+    """A server of its own with self-service document sources off. The setting comes from its
+    environment, so no deployment-wide override reaches the shared server's other tests. Auth
+    is off by name: the child inherits pytest's environment, and these requests carry no token."""
+    env = {"LOOM_KNOWLEDGE_SOURCE_SELF_SERVICE_ENABLED": "false", "LOOM_AUTH_REQUIRED": "false"}
+    with loom_server("ksrc-self-service-off", env) as url:
+        yield url
+
+
+def test_the_list_says_self_service_is_on_by_default(
+    control_plane_url: str, plain_source: Any
+) -> None:
+    org, ns = plain_source
+    listed = _post(control_plane_url, "knowledge.source.list", {"org": org, "namespace": ns})
+    assert listed.status_code == 200, listed.text
+    assert listed.json()["self_service"] is True
+
+
+def test_self_service_off_refuses_add_and_rotate_and_keeps_the_reads(
+    self_service_off_url: str, plain_source: Any
+) -> None:
+    org, ns = plain_source
+    named = {"org": org, "namespace": ns, "name": NAME}
+    add = {**named, "name": "other", "kind": "gdrive", "config": CONFIG, "credential": "{}"}
+    for op, body in (
+        ("knowledge.source.add", add),
+        ("knowledge.source.rotate", {**named, "credential": "{}"}),
+    ):
+        out = _post(self_service_off_url, op, body)
+        assert out.status_code == 422, (op, out.text)
+        assert out.json()["detail"]["code"] == "SELF_SERVICE_OFF", (op, out.text)
+    listed = _post(self_service_off_url, "knowledge.source.list", {"org": org, "namespace": ns})
+    assert listed.status_code == 200, listed.text
+    assert listed.json()["self_service"] is False
+    assert [s["name"] for s in listed.json()["sources"]] == [NAME]
+    assert _post(self_service_off_url, "knowledge.source.inspect", named).status_code == 200
 
 
 def test_add_takes_a_namespace_that_is_not_a_repository(control_plane_url: str) -> None:

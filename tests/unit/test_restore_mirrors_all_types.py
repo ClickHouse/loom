@@ -12,10 +12,13 @@ stays fail-open. CH-free.
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from server.core import leases
+from server.core.hashing import sha256_value
 from server.memory import store as memory_repo
 from server.memory.api.models_crud import MemoryRestoreInput
 from server.memory.app import handlers as mem_handlers
@@ -24,9 +27,13 @@ from server.memory.app import restore as restore_mod
 from server.memory.app import stack as _stack_mod
 from server.memory.domain.memory_types import is_searchable_type
 from server.memory.store import EMBEDDING_PERSISTED_COLS, MemoryRow
+from server.memory.store import key_write_lock as kl
 from server.observability.budget_shape import current_budget_shape, note_budget_shape
 from tests.unit.claims_fake import fake_key_locks
+from tests.unit.clock_fake import ManualClock
 from tests.unit.memory_store import stub_status_before
+
+pytestmark = pytest.mark.usefixtures("no_blacklisted_values")
 
 _NOW = datetime.now(UTC).replace(tzinfo=None)
 _TYPES = ("episodic", "profile", "semantic")
@@ -35,7 +42,13 @@ _TYPES = ("episodic", "profile", "semantic")
 @pytest.fixture(autouse=True)
 def _key_locks(monkeypatch: pytest.MonkeyPatch) -> None:
     # The Undo holds the key's write lock, a Keeper lease: here over a fake lease table.
+    # Scheduling must not consume the fake, uncontended lease's admission budget.
+    clock = ManualClock(t=1000.0)
+    monkeypatch.setattr(kl, "time", SimpleNamespace(monotonic=clock.monotonic))
+    monkeypatch.setattr(leases, "time", SimpleNamespace(monotonic=clock.monotonic))
     fake_key_locks(monkeypatch)
+    table = kl.key_write_locks.ch
+    monkeypatch.setattr(table, "now", lambda: clock.monotonic() + table.offset)
 
 
 @pytest.fixture(autouse=True)
@@ -55,6 +68,7 @@ def _row(memory_type: str, **over: Any) -> MemoryRow:
         "memory_key": "alert:disk-full:host-7",
         "memory_type": memory_type,
         "value": {"state": "firing"},
+        "content_sha256": sha256_value({"state": "firing"}),
         "value_text": '{"state": "firing"}',
         "confidence": 1.0,
         "version": 100,
@@ -89,6 +103,7 @@ _EMBEDDED_ROW = {
 
 class _CH:
     def __init__(self, emb_rows: list[dict[str, Any]], *, fail: tuple[str, ...] = ()) -> None:
+        self.heads = {}
         self.emb_rows = emb_rows
         self.fail = fail
         self.inserts: list[tuple[str, list[dict[str, Any]], dict[str, Any]]] = []
@@ -100,6 +115,8 @@ class _CH:
 
     async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
         self.sqls.append(sql)
+        if params and "keys" in params and "FROM loom.memory FINAL" in sql:
+            return [self.heads[k] for k in params["keys"] if k in self.heads]
         if "FROM loom.memory_embeddings" in sql:
             return [dict(r) for r in self.emb_rows]
         return []
@@ -108,6 +125,8 @@ class _CH:
         if table in self.fail:
             raise RuntimeError(f"insert into {table} unavailable")
         self.inserts.append((table, [dict(r) for r in rows], settings or {}))
+        if table == "loom.memory":
+            self.heads.update({memory_repo.identity_key(r): dict(r) for r in rows})
 
     async def execute(self, *_: Any, **__: Any) -> None:
         return None
@@ -139,6 +158,9 @@ def _query_one_row(existing: MemoryRow, **over: Any) -> dict[str, Any]:
 
 
 def _wire(monkeypatch: pytest.MonkeyPatch, existing: MemoryRow, ch: _CH) -> None:
+    ch.heads[memory_repo.identity_key(existing)] = memory_repo.build_memory_version_row(existing)
+    for row in ch.emb_rows:
+        row.setdefault("content_sha256", existing.content_sha256)
     monkeypatch.setattr(mem_handlers, "get_client", lambda: ch)
     monkeypatch.setattr(_stack_mod, "get_client", lambda: ch)
     monkeypatch.setattr(_restore_mod, "get_client", lambda: ch)

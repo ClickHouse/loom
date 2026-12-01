@@ -54,7 +54,7 @@ def test_hunk_context_name_extraction() -> None:
 
 
 def test_parse_unified_diff_full_ranges_and_names() -> None:
-    ranges, names = diff._parse_unified_diff_full(DIFF)
+    ranges, names, _ = diff._parse_unified_diff_full(DIFF)
     assert ranges["src/Core/BaseSettings.h"] == [(707, 713), (313, 320)]
     assert names["src/Core/BaseSettings.h"] == {"BaseSettings::write"}
     assert names["src/Common/maskURIPassword.h"] == {"maskPresignedURLParameters"}
@@ -69,22 +69,10 @@ def test_name_matches_is_suffix_qualified_only() -> None:
     assert not diff._name_matches("DB::BaseSettings::write", "")
 
 
-def test_arity() -> None:
-    assert dispatch._arity("void f()") == 0
-    assert dispatch._arity("void f(int a)") == 1
-    assert (
-        dispatch._arity(
-            "void read(QueryPlan &, const Names &, const StorageSnapshotPtr &, SelectQueryInfo &, ContextPtr, QueryProcessingStage::Enum, size_t, size_t) override"
-        )
-        == 8
-    )
-    assert dispatch._arity("no parens") == 0
-
-
 class _Repo:
     """Fake corpus shaped like the real one: signatures carry NO virtual/override
     keywords, the override's class has no inherits edge indexed, IStorage is a
-    base (something inherits from it), IReadable::read has the wrong arity."""
+    base by naming convention. Neither fact establishes an inheritance relationship."""
 
     SIG8 = "(QueryPlan &, const Names &, const StorageSnapshotPtr &, SelectQueryInfo &, ContextPtr, QueryProcessingStage::Enum, size_t, size_t)"
 
@@ -125,7 +113,9 @@ class _Repo:
 
 
 @pytest.mark.asyncio
-async def test_dispatch_seeds_fall_back_to_virtual_by_name(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_dispatch_seeds_do_not_guess_an_unrelated_interface(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setattr(settings, "code_intel_enabled", True)
     seeds = [
         {
@@ -136,9 +126,7 @@ async def test_dispatch_seeds_fall_back_to_virtual_by_name(monkeypatch: pytest.M
         }
     ]
     out = await dispatch._dispatch_seeds(_Repo(), "clickhouse", "code-clickhouse", seeds)  # type: ignore[arg-type]
-    assert [(r["qualified_name"], r["via"]) for r in out] == [
-        ("DB::IStorage::read", "virtual_by_name")
-    ]
+    assert out == []
 
 
 class _ManyRepo:
@@ -191,7 +179,7 @@ async def test_dispatch_skips_heuristics_when_namespace_has_override_edges(
             "signature": _Repo.SIG8,
         }
     ]
-    # _Repo has no overrides edge for the seed and would normally fall back by name
+    # No relationship from the seed is indexed.
     assert await dispatch._dispatch_seeds(_Repo(), "o", "n", seeds) == []  # type: ignore[arg-type]
 
 
@@ -320,31 +308,44 @@ def test_partial_relationship_languages() -> None:
     assert not dispatch._partial_relationships("")
 
 
-def test_touched_rows_fold_a_definitions_tier_ids_and_rank_header_first() -> None:
-    def row(sid: str, name: str, path: str, start: int, end: int, tier: str) -> dict:
+def test_touched_rows_carry_a_definitions_tier_ids_and_rank_changed_lines_first() -> None:
+    def row(sid: str, name: str, path: str, start: int, end: int, **more: object) -> dict:
         return {
             "symbol_id": sid,
             "qualified_name": name,
             "path": path,
             "start_line": start,
             "end_line": end,
-            "tier": tier,
+            "tier": "scip",
+            **more,
         }
 
     rows = [
-        row("ts_f", "DB::f", "src/a.cpp", 10, 20, "treesitter"),  # same definition, parser tier
-        row("sc_f", "DB::f", "src/a.cpp", 10, 10, "scip"),
-        row("sc_g", "DB::g", "src/a.cpp", 30, 40, "scip"),  # a hunk inside g
-        row("sc_h", "DB::h", "src/a.cpp", 90, 99, "scip"),  # untouched
-        row("sc_k", "DB::k", "src/b.cpp", 1, 5, "scip"),  # files-only: every function
+        # one definition both tiers hold, as the store folds it: the compiler row carrying
+        # the parser row's extent and id
+        row("sc_f", "DB::f", "src/a.cpp", 10, 20, tier_ids=["sc_f", "ts_f"]),
+        row("sc_g", "DB::g", "src/a.cpp", 30, 40),  # a hunk inside g
+        row("sc_h", "DB::h", "src/a.cpp", 90, 90),  # one line: only a header can name it
+        row("sc_i", "DB::i", "src/a.cpp", 50, 60),  # only headers name it
+        row("get", "DB::C::x", "src/a.cpp", 100, 104),  # two definitions under one name
+        row("set", "DB::C::x", "src/a.cpp", 106, 110),
+        row("sc_k", "DB::k", "src/b.cpp", 1, 5),  # files-only: every function
     ]
-    touched, seed_ids = diff._touched_rows_for_diff(
-        rows, {"src/a.cpp": [(35, 36)]}, {"src/a.cpp": {"f"}}
-    )
+    hunks = [
+        diff.Hunk("i", ((35, 36),), ()),  # its lines sit in g, whatever the header says
+        diff.Hunk("", ((15, 15),), ()),  # inside f
+        diff.Hunk("h", ((95, 95),), ()),  # in no definition; h has no body extent
+        diff.Hunk("i", ((70, 70),), ()),  # in no definition; i's body ends above it
+        diff.Hunk("x", ((108, 108),), ()),  # in the second x only
+    ]
+    touched, seed_ids, unmapped = diff._touched_rows_for_diff(rows, {"src/a.cpp": hunks})
     assert [(r["symbol_id"], r["via"]) for r in touched] == [
-        ("sc_f", "header"),
+        ("sc_f", "hunk"),
         ("sc_g", "hunk"),
+        ("set", "hunk"),
+        ("sc_h", "header"),
         ("sc_k", "file"),
     ]
     assert touched[0]["tier_ids"] == ["sc_f", "ts_f"]
-    assert seed_ids == ["sc_f", "ts_f", "sc_g", "sc_k"]
+    assert seed_ids == ["sc_f", "ts_f", "sc_g", "set", "sc_h", "sc_k"]
+    assert unmapped == 1

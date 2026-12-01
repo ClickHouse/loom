@@ -8,7 +8,7 @@ Steps 1 to 4 are the design's, as cells.md numbers them:
 
 - the directory row: on `serving` it is done (exit 0) once the connected authority and
   configured cell and bucket match the registration and the cell reads `enforced`;
-- the refusals, before any write: the stores are the registered ones, the session is
+- the attach preconditions: the stores are the registered ones, the session is
   direct and marked, the cell's processes (their heartbeats), the roles, settings and
   subscriptions that would let an unchecked writer through, the ClickHouse writers, the
   table list, durability, attach's own grants;
@@ -24,7 +24,8 @@ Steps 1 to 4 are the design's, as cells.md numbers them:
   placements (`attach/place`), the final checks and `attach/serving`.
 
 `--wait` bounds the waits in wall time, `--scan-budget` each full scan. `--dry-run` runs
-the refusals and the scan and prints what would be placed, writing nothing.
+the refusals and the scan and prints what would be placed. Participant enrollment and
+retirement are recorded; cell state, tenancy triggers and placements remain unchanged.
 """
 
 from __future__ import annotations
@@ -43,10 +44,11 @@ import httpx
 from server.cli import cell as cell_cli
 from server.cli import cell_attach_beats as beats
 from server.cli import cell_attach_pg as apg
-from server.cli import cell_control, cell_scan
+from server.cli import cell_control, cell_scan, cell_scim
 from server.cli._ch import writes
-from server.cli.cell_ch import Refusal, Refused, read_topology
-from server.core import cell, cell_triggers
+from server.core import cell, cell_sync, cell_triggers
+from server.core.cell_ch import Refusal, Refused, read_topology
+from server.insights.store import cell_catalog
 from server.settings import settings
 
 _WAIT_S = 600  # not a setting: a flag's default
@@ -208,7 +210,25 @@ class Run:
             lambda: beats.read_beats(self.ch), self.judge_beats(stopped_unset), self.wait
         )
         (self.keys_fp,) = verdict.keys_fps
+        await self.scim_precondition()
         return verdict
+
+    async def scim_precondition(self) -> None:
+        if not cell_scim.required(*self.own_fp):
+            return
+        report: dict[str, Any] = {}
+        self.report["scim"] = report
+        await cell_scim.check(
+            self.ch,
+            self.lock_conn,
+            self.row,
+            self.own_fp,
+            seconds=self.args.scan_budget,
+            revoke=getattr(self.args, "revoke_unprovisioned", False),
+            dry_run=self.args.dry_run,
+            report=report,
+            log=self.log,
+        )
 
     async def stores_refusals(self) -> list[Refusal]:
         from server.core import pg_profile
@@ -305,7 +325,7 @@ class Run:
         topology = await read_topology(self.ch)
         if refusals := topology.refusals():
             return refusals, topology, {}
-        names = await cell_writers.host_names(self.ch, topology) if topology.multi else {}
+        names = await cell_catalog.host_names(self.ch, topology) if topology.multi else {}
         allowed = cell_writers.Allowed(
             users=frozenset(self.args.ch_allow_user),
             user_directories=frozenset(self.args.ch_allow_user_directory),
@@ -387,7 +407,7 @@ class Run:
     # -- the scans ---------------------------------------------------------------------
 
     async def scan(self, topology: Any, listed: cell_scan.TableList) -> cell_scan.ScanResult:
-        budget = cell_scan.Budget(self.args.scan_budget)
+        budget = cell_sync.Budget(self.args.scan_budget)
         current, nxt = self.own_fp
         return await cell_scan.scan(
             self.ch, listed, topology, budget, cell_scan.configured_orgs(current, nxt)
@@ -413,6 +433,8 @@ class Run:
         verdict = self.judge_beats("refuse")(await beats.read_beats(self.ch))
         if verdict.refusals:
             raise Refused(verdict.refusals)
+        if not verdict.booting:
+            await self.scim_precondition()
         return verdict.booting
 
     async def commit_mode(self) -> None:
@@ -492,6 +514,7 @@ class Run:
         verdict = await beats.settle(
             _read, self.judge_beats("refuse"), floor, extend_s=instances.boot_allowance_s()
         )
+        await self.scim_precondition()
         if verdict.keys_fps != {self.begun_keys_fp}:
             raise _refused(
                 "processes",
@@ -567,6 +590,29 @@ class Run:
         async with pg.dedicated(statement_timeout_ms=_LOCK_STATEMENT_MS) as conn:
             await cell_control.paired(conn, self.row)
             state, _ = await apg.read_mode(conn)
+            own = await conn.fetchrow("SELECT current_fp, next_fp FROM loom.cell_self")
+            if own is None:
+                raise _refused("SCIM provisioning", "the accepted local pair is absent")
+            local_pair = (cell.json_object(own["current_fp"]), cell.json_object(own["next_fp"]))
+            if not cell.matches({}, local_pair[0]) or (
+                own["next_fp"] is not None and not cell.matches({}, local_pair[1])
+            ):
+                raise _refused("SCIM provisioning", "the accepted local pair is unreadable")
+            if cell_scim.required(*local_pair, self.row.get("current_fp"), self.row.get("next_fp")):
+                if not cell.matches({}, self.row.get("current_fp")):
+                    raise _refused("SCIM provisioning", "the serving directory pair is unreadable")
+                report: dict[str, Any] = {}
+                self.report["scim"] = report
+                await cell_scim.check(
+                    self.ch,
+                    conn,
+                    self.row,
+                    local_pair,
+                    seconds=self.args.scan_budget,
+                    dry_run=True,
+                    report=report,
+                    log=self.log,
+                )
         if state != "enforced":
             raise _refused(
                 "postgres cell state",
@@ -730,7 +776,8 @@ def add_attach_parser(csub: Any) -> None:
     p.add_argument(
         "--dry-run",
         action="store_true",
-        help="Run the refusals and the scan and print what would be placed; write nothing "
+        help="Run the refusals and the scan and print what would be placed; keep cell state, "
+        "tenancy triggers and placements unchanged. Command participation is still recorded "
         "(the router's own begin refusals do not run)",
     )
     for flag, what in (
@@ -741,5 +788,10 @@ def add_attach_parser(csub: Any) -> None:
         ("--pg-allow-role", "A Postgres role that may make an org held (the servers' role)"),
     ):
         p.add_argument(flag, action="append", default=[], help=what)
+    p.add_argument(
+        "--revoke-unprovisioned",
+        action="store_true",
+        help="Cut off pre-attach tokens of unprovisioned subjects; dry-run never revokes",
+    )
     p.add_argument("--router", help="The router's URL (default: LOOM_CELL_ROUTER_URL)")
     p.set_defaults(func=cmd_attach)

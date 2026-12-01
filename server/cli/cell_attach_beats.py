@@ -26,8 +26,8 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from server.cli.cell_attach_pg import Wait
-from server.cli.cell_ch import Refusal, Refused
 from server.core import cell, instances
+from server.core.cell_ch import Refusal, Refused
 
 StoppedUnset = Literal["refuse", "wait"]
 
@@ -191,10 +191,6 @@ def final_refusals(verdict: Verdict) -> list[Refusal]:
                 "the live processes report different root-secret fingerprints (keys_fp): "
                 "finish the root-secret rollout first",
             )
-        )
-    if verdict.scim:
-        out.append(
-            Refusal("processes", "SCIM is on: attach with SCIM on needs the per-cell SCIM release")
         )
     return out
 

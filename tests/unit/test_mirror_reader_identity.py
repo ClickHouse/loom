@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import jwt
 import pytest
@@ -82,7 +83,7 @@ def test_malformed_reader_claim_is_refused(value: Any) -> None:
 async def _mint(
     monkeypatch: pytest.MonkeyPatch, caller: tokens.AuthInfo, *, personal: bool, **payload: Any
 ) -> dict[str, Any]:
-    monkeypatch.setattr("server.auth.bearer.verify_bearer", lambda token: caller)
+    monkeypatch.setattr("server.auth.bearer.verify_bearer", AsyncMock(return_value=caller))
     request: Any = SimpleNamespace(headers={"Authorization": "Bearer t"}, state=SimpleNamespace())
     route = me.me_personal_tokens_create if personal else me.me_service_accounts_create
     return await route(request, {"name": "personal-agent", "namespaces": ["a"], **payload})
@@ -147,7 +148,7 @@ async def test_personal_mint_refuses_on_behalf_header(
     monkeypatch: pytest.MonkeyPatch, grants: Any
 ) -> None:
     caller = _caller(session_id="sid", first_party=True)
-    monkeypatch.setattr("server.auth.bearer.verify_bearer", lambda token: caller)
+    monkeypatch.setattr("server.auth.bearer.verify_bearer", AsyncMock(return_value=caller))
     request: Any = SimpleNamespace(
         headers={"Authorization": "Bearer t", "X-Loom-On-Behalf-Of": "bob"}, state=SimpleNamespace()
     )
@@ -187,11 +188,11 @@ async def test_delegation_never_copies_a_personal_reader_claim(
 async def test_answer_token_explicitly_reads_as_the_callers_person_and_its_child_does_not(
     monkeypatch: pytest.MonkeyPatch, grants: Any, claims: dict[str, Any], reader: str
 ) -> None:
-    from server.assistant.app import bridge
+    from server.assistant.app import runtime
     from server.auth.reader_identity import reader_subject
 
     token = tokens.verify_token(
-        await bridge.answer_token(_caller(namespaces=("a",), **claims), "o", "a")
+        await runtime.answer_token(_caller(namespaces=("a",), **claims), "o", "a")
     )
     assert token.reads_as_creator is bool(reader)
     assert reader_subject(token) == reader
@@ -208,7 +209,7 @@ async def test_answer_token_explicitly_reads_as_the_callers_person_and_its_child
     from server.core.errors import AssistantSelfCallError
 
     with pytest.raises(AssistantSelfCallError):
-        bridge.refuse_self_call(child_auth)
+        runtime.refuse_self_call(child_auth)
 
 
 async def test_personal_kind_survives_listing_and_revocation(
@@ -246,7 +247,7 @@ async def test_personal_mint_binds_the_once_verified_primary_session(
     parent = _caller(session_id="sid", first_party=True)
     checked: list[str] = []
 
-    def verify(token: str) -> tokens.AuthInfo:
+    async def verify(token: str) -> tokens.AuthInfo:
         checked.append(token)
         return parent
 

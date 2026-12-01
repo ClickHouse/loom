@@ -1,6 +1,6 @@
 # @clickhouse/loom — TypeScript SDK
 
-Typed client for [ClickHouse Loom](https://clickhouse.github.io/loom/), a self-hosted server that gives AI agents shared long-term memory, document search and a code index. Every wire operation the server declares is a typed method here; the types are generated from the server's operation registry, so what the deployment serves is what the SDK types.
+Typed client for [ClickHouse Loom](https://loom.clickhouse.com/docs/), a self-hosted server that gives AI agents shared long-term memory, document search and a code index. Every wire operation the server declares is a typed method here; the types are generated from the server's operation registry, so what the deployment serves is what the SDK types.
 
 ```bash
 npm install @clickhouse/loom
@@ -12,6 +12,7 @@ The SDK's version is the server release's; which servers it works with is in
 [supported versions](https://github.com/ClickHouse/loom/blob/main/docs/operations/supported-versions.md).
 A release not yet on npm installs from its assets
 ([installing from a GitHub Release](https://github.com/ClickHouse/loom/blob/main/docs/development/release-process.md#installing-from-a-github-release)).
+Check the [Node version required to build from source](https://loom.clickhouse.com/docs/reference/typescript-sdk#install).
 For a clone at `<clone>`, build it with
 `npm --prefix <clone>/sdk/typescript ci && npm --prefix <clone>/sdk/typescript run build`,
 then run `npm install <clone>/sdk/typescript` in your project.
@@ -89,9 +90,66 @@ const status = await loom.knowledge.ingestFile({
 
 `OpMap` binds every operation name (`GENERATED_OP_COUNT` of them) to its input and output interface; `OPS` is the table of specs (group, method, required role, idempotency, maturity, latency budget). An op the SDK does not know yet (a newer server) is reachable through `loom.callRaw(name, body)`.
 
+## Application-owned session protection
+
+`LoomClient` and `Transport` accept a `sessionProtection` handle backed by an
+application-owned `SessionProtectionStore`. Every client and concurrent callback
+participating in one logical conversation in the same process must reuse the same
+handle, including its pending-mark latch. Across restarts, restore the same durable
+authority. The application provisions
+the record and restores the same authority after restart; the SDK never creates,
+resets or repairs a missing record. `read()` must reject missing, damaged or
+inaccessible state. `mark()` resolves only after committing a monotonic protected
+state. An in-memory store does not meet this contract.
+
+For an automatic invocation, pass `capture: new SessionCapture(roots)` in its call
+options, outside the operation's wire arguments. Include every contributing
+conversation handle; `capture.with(root)` retains existing handles. The transport
+checks them after credential waits and immediately before sending each attempt.
+Protection suppresses automatic invocations with `AutomaticCaptureSuppressed`;
+explicit calls remain available and still observe their responses.
+
+Bound JSON responses are observed before status handling, retry, hints or typed
+return. A mirrored response waits for every contributing record's durable mark
+and readback before returning content. Invalid envelopes or an unconfirmed store
+produce `SessionProtectionUnavailable` and protect all known handles. A local
+monotonic latch suppresses concurrent automatic calls while persistence is pending;
+it never substitutes for durable acknowledgement before content returns.
+
+Bound event streams observe complete SSE frames before exposing their original
+bytes. Readers, body methods and clones share that guarded body; a marked frame
+waits for every contributing record's durable acknowledgement. CR, LF, CRLF,
+multiline data and split UTF-8 are supported. An unfinished frame is limited to
+4 MiB. Invalid frames, incomplete EOF, unsupported media types and compressed
+responses protect the retained handles and refuse. Early cancellation and read
+failures also protect them and join bounded owned cleanup. Verified ordinary EOF
+leaves clean handles unchanged. BYOB readers are unsupported and refuse; use the
+default reader or a standard body method. Native clone queues follow the platform's
+tee behavior and are separate from the observer's unfinished-frame limit.
+
+`loom.assistant.stream` accepts `capture` alongside its question for an automatic
+invocation. It retains all contributing handles, preserves protection failures and
+requires the completion marker before returning an answer. It keeps draining after
+that marker so later response metadata is observed.
+
+`Session` retains its constructor's optional `capture` and every transport handle
+that later contributes to it. Automatic resume, transcript and extraction calls
+check their retained authority before dispatch. A first marked recall can return;
+optional history is then omitted. Protection discards pending and carry-over turns
+instead of retrying them. The synchronous `buffered` getter discards known local
+taint; asynchronous owner boundaries also perform bounded durable checks.
+Explicit offload, fetch and note remain available and observe all retained handles.
+For an explicit call outside Session, `observe: new SessionCapture(roots)` retains
+response observers without making the call automatic.
+
+This control covers JSON/SSE transport observation and Session buffer ownership.
+It does not qualify framework callbacks, restored host lineage or a concrete storage
+backend. Binding a handle does not send a session protection capability declaration
+or enable mirrored-source creation.
+
 ## Errors
 
-Every failure is a `LoomError` with `status`, `code` (the server's `detail.code`), `message`, `requestId` (echoed by the server, findable in its ledger), the raw `detail`, and the server's `category` and `retryable`, the SDK's own when the body names none ([the error envelope](https://github.com/ClickHouse/loom/blob/main/docs/reference/errors.md#the-error-envelope-over-http)). Subclasses mirror the Python SDK:
+Server and network failures use `LoomError`, with `status`, `code` (the server's `detail.code`), `message`, `requestId` (echoed by the server, findable in its ledger), the raw `detail`, and the server's `category` and `retryable`, the SDK's own when the body names none ([the error envelope](https://github.com/ClickHouse/loom/blob/main/docs/reference/errors.md#the-error-envelope-over-http)). Subclasses mirror the Python SDK:
 
 | class                                                   | when                                                                                                                                                                                                                                                 |
 | ------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -103,7 +161,7 @@ Every failure is a `LoomError` with `status`, `code` (the server's `detail.code`
 | `BackendUnavailable`                                    | 5xx after the retries, or a connection that never got a response — then the message reads `cannot reach <baseUrl>: …` (or `no response from <baseUrl>: …`, or `response from <baseUrl> cut off: …`) and `code` is `NETWORK_ERROR_CODE` (`"NETWORK"`) |
 | `TimeoutError`                                          | the per-call timeout elapsed; retried only for idempotent non-read-only ops (`retryTimeouts`), since the server may still be processing                                                                                                              |
 
-A 2xx whose body is not JSON (a proxy or gateway page) is a `LoomError` with `code` `INVALID_RESPONSE_CODE` (`"INVALID_RESPONSE"`); it is not retried, and `detail.message` holds the start of the body.
+For an unbound client, a 2xx whose body is not JSON (a proxy or gateway page) is a `LoomError` with `code` `INVALID_RESPONSE_CODE` (`"INVALID_RESPONSE"`); it is not retried, and `detail.message` holds the start of the body. Bound clients withhold the body and raise `SessionProtectionUnavailable`.
 
 ```ts
 import { NotFound, RateLimited } from "@clickhouse/loom";
@@ -341,7 +399,64 @@ for (const call of completion.choices[0].message.tool_calls ?? []) {
 // Anthropic: tools.definitions("anthropic"); anything that takes JSON schema: tools.definitions()
 ```
 
-`execute()` returns the string the model reads (compact JSON, or a line it can act on: "no parked text under blob_key=…"), validates required arguments with messages a model can correct, and truncates past `maxResultChars` (`loom_recall` leaves out its lowest-ranked memories whole to fit, counted in `omitted`). [`examples/session-resume`](https://github.com/ClickHouse/loom/tree/main/sdk/typescript/examples/session-resume/) is the two-process run with a real `gpt-4o-mini` tool-use turn.
+`execute()` returns the string the model reads (compact JSON, or a line it can act on:
+"no parked text under blob_key=…") and validates required arguments with messages a model
+can correct. `loom_remember` preserves the server receipt, including no-op merges,
+canonical keys and conflict peers; `stored` confirms a persisted row. `loom_recall`
+preserves abstention, code freshness, row status, provenance and verification metadata
+when supplied. `retrieval_risk` and `retrieval_confidence` score non-governed hits;
+`governed` identifies authoritative definitions and `term_leg` reports the definition
+lookup status. Memory results remain valid JSON under `maxResultChars`: whole omitted
+memories are counted in `omitted`, and metadata that cannot fit returns `insufficient`
+and `metadata_omitted`. A budget too small for that marker is rejected before the call.
+Other tools truncate oversized text.
+[`examples/session-resume`](https://github.com/ClickHouse/loom/tree/main/sdk/typescript/examples/session-resume/)
+is the two-process run with a real `gpt-4o-mini` tool-use turn.
+
+The compact `loom_remember` schema does not expose file or repository association. The
+application can pass `files` and `tags` through `bot.remember(key, value, options)` or
+`bot.call("memory.set", body)`. Use the matching `repo:<id>` tag established by the
+integration, or a configured code namespace. `code.repos` reports `primary_namespace`
+for shared file rules. Do not infer a repository from the enabled lookup tools. Linking runs
+asynchronously, and provenance does not attest that code is unchanged. See
+[memories linked to code](https://github.com/ClickHouse/loom/blob/main/docs/concepts/memory.md#memories-linked-to-code).
+
+An explicit code namespace offers a read-only lookup before the memory tools. Use
+`only` for a code-only loop; memory tools keep the Agent's memory namespace:
+
+```ts
+const tools = bot.tools(
+  { userId: "u1", sessionId: "thread-42" },
+  { codeNamespace: "code-repo", only: ["loom_code_lookup"], maxResultChars: 12000 },
+);
+const definitions = tools.definitions("openai");
+const result = await tools.execute("loom_code_lookup", {
+  kind: "callers",
+  target: "pkg.Reader.read",
+  depth: 2,
+});
+```
+
+The model selects `symbol`, `search`, `callers` or `impact`; the application fixes scope
+and request budgets. Code results fit the configured cap as valid JSON with explicit
+whole-body or row omissions. Honor abstention, ambiguity, citations and graph lower
+bounds. See the [code tools guide](https://loom.clickhouse.com/docs/guides/code-tools/)
+and [`examples/code-lookup`](https://github.com/ClickHouse/loom/tree/main/sdk/typescript/examples/code-lookup/).
+
+A pipeline that writes a coding agent's prompt itself can put the code index's pointers
+above the task before the agent starts:
+
+```ts
+const block = await bot.pointerBlock(issueText, { namespace: "code-repo" });
+const taskPrompt = block ? `${block}\n\n${issueText}` : issueText;
+```
+
+It is built by the coding-agent plugins' rule (the same query, and the same gate and
+text for the same answer), or `""` when the index does not stand behind its answer. One
+`code.search` with no reranker and no model-backed leg, unless `serverDefaults: true`
+leaves both to the deployment's settings; of the prompt it sends at most 2,000 characters of the request inside it, with
+credentials replaced. See the
+[code pointers guide](https://loom.clickhouse.com/docs/guides/issue-code-pointers/).
 
 ## Probe before you rely
 
@@ -396,7 +511,7 @@ import { loomMemoryTool } from "@clickhouse/loom/integrations/claude-memory";
 const memory = loomMemoryTool(bot, { store: "u-42" }); // client.beta.messages.toolRunner({ tools: [memory], ... })
 ```
 
-The Claude API memory tool's commands (`view`, `create`, `str_replace`, `insert`, `delete`, `rename`) over Loom documents: each file under `/memories` is the document `loom-memory://<store>/memories/<path>`, the same documents the Python `loom.integrations.claude_memory` tools read. Built with `betaMemoryTool` from `@anthropic-ai/sdk`, an optional peer dependency (1.8.x). `loomMemoryHandlers(bot, { store })` returns the command handlers alone, for a loop that dispatches the calls itself.
+The Claude API memory tool's commands (`view`, `create`, `str_replace`, `insert`, `delete`, `rename`) over Loom documents: each file under `/memories` is the document `loom-memory://<store>/memories/<path>`, the same documents the Python `loom.integrations.claude_memory` tools read. Built with `betaMemoryTool` from `@anthropic-ai/sdk`, an optional peer dependency (1.8.x or 1.11.x). `loomMemoryHandlers(bot, { store })` returns the command handlers alone, for a loop that dispatches the calls itself.
 
 ## LangChain.js
 
@@ -412,6 +527,40 @@ const memories = await new LoomMemoryRetriever(bot, { scope: { userId: "u-42" } 
 ```
 
 Both extend `BaseRetriever` from `@langchain/core` (install it next to the SDK; it is an optional peer dependency) and return one `Document` per document chunk (`knowledge.search`) or memory (`memory.search`). The memory retriever returns nothing when loom abstains, and leaves out memories below the floor, unless `honourAbstain: false`.
+
+## LangGraph.js
+
+```ts
+import { Annotation, END, START, StateGraph } from "@langchain/langgraph";
+import { LoomStore } from "@clickhouse/loom/integrations/langgraph";
+const State = Annotation.Root({ seat: Annotation<string> });
+const graph = new StateGraph(State)
+  .addNode("prefs", async (state, config) => {
+    const saved = await config.store?.get(["users", "alice"], "prefs");
+    if (saved) return { seat: saved.value.seat };
+    await config.store?.put(["users", "alice"], "prefs", { seat: state.seat });
+    return {};
+  })
+  .addEdge(START, "prefs")
+  .addEdge("prefs", END)
+  .compile({ store: new LoomStore(bot, { tags: ["support"] }) });
+```
+
+Nodes read and write the store through `config.store`. `LoomStore` extends `BaseStore` from `@langchain/langgraph-checkpoint` (install it next to the SDK; it is an optional peer dependency). It stores each item as a Loom memory, so graphs written in Python and TypeScript read each other's items under the same org and namespace.
+
+The compiled-graph store wrapper forwards neither `index` nor `ttl`, so puts from graph nodes are always semantic and never expire. A direct `batch()` call keeps both:
+
+```ts
+import { LoomStore } from "@clickhouse/loom/integrations/langgraph";
+const store = new LoomStore(bot);
+await store.batch([
+  { namespace: ["users", "alice"], key: "prefs", value: { seat: "aisle" }, index: false, ttl: 30 },
+]);
+const [item] = await store.batch([{ namespace: ["users", "alice"], key: "prefs" }]);
+const names = await store.listNamespaces({ prefix: ["users"], maxDepth: 2 });
+```
+
+`ttl` is in minutes and `index: false` stores an episodic memory that search does not rank. Writes need a nonempty namespace. A ranked search reads at most 50 candidates (`searchTopKCap`, 1 to 500). `listNamespaces` works on the store but not from graph nodes, because the wrapper inherits upstream's method, which throws. See [the memory mapping and limits](https://github.com/ClickHouse/loom/blob/main/docs/features/integrations/frameworks.md#langgraph).
 
 ## Mastra
 

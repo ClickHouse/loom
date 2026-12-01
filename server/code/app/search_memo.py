@@ -52,6 +52,8 @@ _TASKS = TaskSet()
 # (agent, consumer) or identity (org, namespace: part of the table key).
 _SHAPING_FIELDS = (
     "query",
+    # the text the definition leg reads: its line breaks are part of what it says
+    "report",
     "top_k",
     "path_prefix",
     "min_fan_in",

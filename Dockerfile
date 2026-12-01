@@ -102,6 +102,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
     && mkdir -p /usr/local/node && tar -C /usr/local/node --strip-components=1 -xJf /tmp/node.txz && rm /tmp/node.txz /tmp/node.txz.sha256
 ENV PATH=/usr/local/node/bin:$PATH
 COPY scripts/install-code-toolchains.sh /tmp/install-code-toolchains.sh
+COPY scripts/code-toolchains /tmp/code-toolchains
 RUN LOOM_CODE_TOOLCHAIN_PREFIX=/usr/local/node sh /tmp/install-code-toolchains.sh \
     && npm cache clean --force
 
@@ -183,8 +184,6 @@ COPY sdk ./sdk
 # at runtime to compute expected-vs-present table drift. Without them
 # the endpoint flags every existing table as "extra".
 COPY schemas ./schemas
-# The assistant's agent definition, which a boot seeds into the LibreChat beside it.
-COPY integrations/librechat/agent.yaml ./integrations/librechat/agent.yaml
 # The compiler-tier workers (code_scip_delta, code_scip_go_delta,
 # code_scip_ts_delta, code_scip_py_delta) shell out to scripts/scip_harness/run_*.sh resolved
 # relative to server/ — without this COPY every in-container pass reports the

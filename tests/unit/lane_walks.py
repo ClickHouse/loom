@@ -10,7 +10,7 @@ import functools
 import time
 from collections.abc import Callable
 
-from tests.unit.code_fixtures import untraced
+from tests.unit.code_fixtures import linear_sample_context, middle, untraced
 
 
 def _markdown(text: str) -> object:
@@ -223,8 +223,9 @@ def _edges(
     """A file's call edges, against a name table of `table_size` definitions of `a` and of a
     class `Base` (with `own`, the file's own definitions too, as a re-index reads them)
     and the ingest's lane `context` (its present Python paths, as the file's includes).
-    The parse is kept per text, so the best of three times the edges alone; its deadline
-    is lifted in the walk's child process, where a loaded host would trip it."""
+    The parse is kept per text and `walk_cost` runs each size once before the pairs it
+    judges, so those time the edges alone; its deadline is lifted in the walk's child
+    process, where a loaded host would trip it."""
     parsed: dict[str, object] = {}
 
     def walk(text: str) -> object:
@@ -238,7 +239,6 @@ def _edges(
             settings.code_parse_timeout_s = 600
             pf, err = parse_for_ingest(path, text.encode())
             assert pf is not None and pf.tree is not None, err
-            parsed.clear()
             parsed[text] = pf
         table = {"a": [(f"s{i}", f"m{i}::a", "function") for i in range(table_size)]}
         table["Base"] = [(f"b{i}", f"m{i}::Base", "class") for i in range(table_size)]
@@ -324,6 +324,10 @@ def _wanted(lane: str) -> Callable[[str], object]:
             return lang_rust.wanted_paths("src/a/b.rs", specs)
         if lane == "go":
             return lang_go.go_wanted_paths(specs, [("m", "")])
+        if lane == "thrift":
+            from server.code.domain.extract import lang_thrift
+
+            return lang_thrift.wanted_paths("a/b/c.thrift", specs)
         return lang_proto.wanted_paths("a/b/c.proto", specs)
 
     return walk
@@ -431,6 +435,7 @@ WALKS: list[tuple[str, Callable[[str], object], Callable[[int], str]]] = [
     ("rust-long-use", _wanted("rust"), _run("", "a::")),
     ("go-imports", _wanted("go"), _numbered("m/p{}\n")),
     ("proto-imports", _wanted("proto"), _numbered("p{}.proto\n")),
+    ("thrift-includes", _wanted("thrift"), _numbered("t{}.thrift\n")),
     ("python-route-rows", _py_routes, _run("", "app.add_url_rule('a')\n")),
     ("python-unclosed-include-router", _py_routes, _run("", "a.include_router(a,")),
     (
@@ -506,18 +511,42 @@ WALKS: list[tuple[str, Callable[[str], object], Callable[[int], str]]] = [
 _WALK_N = 100_000
 
 
-def walk_cost(name: str) -> tuple[float, float]:
-    """The best of three times of the walk at N and 4N characters."""
+def walk_cost(
+    name: str, *, floor: float = 0.0, diagnostics: list[dict[str, object]] | None = None
+) -> tuple[float, float]:
+    """The times of the walk at N and 4N characters: the pair `middle` reads of three, each
+    taken back to back. A pair is over at `floor` seconds or more at 4N and RATIO times
+    its N time or more."""
     walk, text = next((w[1], w[2]) for w in WALKS if w[0] == name)
 
-    def cost(n: int) -> float:
+    def timed_cost(n: int) -> float:
         t = text(n)
         with untraced():  # a full collection costs in proportion to the heap, not to the text
             t0 = time.process_time()  # CPU time: a loaded host stretches wall time, not this
             walk(t)
             return time.process_time() - t0
 
-    return min(cost(_WALK_N) for _ in range(3)), min(cost(4 * _WALK_N) for _ in range(3))
+    def cost(n: int) -> float:
+        if diagnostics is None:
+            return timed_cost(n)
+        before = linear_sample_context()
+        cpu_s = None
+        try:
+            cpu_s = timed_cost(n)
+            return cpu_s
+        finally:
+            diagnostics.append(
+                {"n": n, "cpu_s": cpu_s, "before": before, "after": linear_sample_context()}
+            )
+
+    def over(small: float, big: float) -> bool:
+        return big >= floor and big >= RATIO * small
+
+    # Not judged: the first call loads the lane's imports, grammar and caches, which cost
+    # several walks at N, and the first at each size what a walk keeps per text (`_edges`).
+    timed_cost(_WALK_N)
+    timed_cost(4 * _WALK_N)
+    return middle([(cost(_WALK_N), cost(4 * _WALK_N)) for _ in range(3)], over)
 
 
 # The class guard: every lane parser in the ingest's registry (`ingest_parse._PARSERS`)
@@ -539,10 +568,13 @@ SAMPLES: dict[str, tuple[str, str, str]] = {
     "astro": ("a.astro", "", "typescript"),
     "angular_template": ("a.component.html", "", "typescript"),
     "proto": ("a.proto", "", "proto"),
+    "thrift": ("a.thrift", "", "thrift"),
     "gotemplate": ("chart/templates/a.yaml", "{{ .Values.a }}\n", "gotemplate"),
     "hcl": ("a.tf", "", "hcl"),
     "k8s": ("a.yaml", "apiVersion: v1\nkind: ConfigMap\n", "k8s"),
     "jsonnet": ("a.jsonnet", "", "jsonnet"),
+    "lua": ("a.lua", "", "lua"),
+    "graphql": ("a.graphql", "", "graphql"),
     "tla": ("a.tla", "---- MODULE a ----\n", "tla"),
     "tla_config": ("a.cfg", "INIT Init\n", "tla_config"),
     "flatbuffers": ("a.fbs", "", "flatbuffers"),
@@ -619,7 +651,9 @@ class _Names:
         }
 
 
-def _extract(path: str, source: bytes) -> tuple[object, bool]:
+def _extract(
+    path: str, source: bytes, *, diagnostics: dict[str, str] | None = None
+) -> tuple[object, bool]:
     """What the ingest derives from one file without the store: the parse, its chunks
     and facets, its call edges, and a tree-less lane's own edges against a name table,
     under the recursion limit the edge stage retries with. A parse that fails or a walk
@@ -639,32 +673,46 @@ def _extract(path: str, source: bytes) -> tuple[object, bool]:
     from server.code.domain.extract.lang_prisma import prisma_edges
 
     pf, err = parse_for_ingest(path, source)
+    if diagnostics is not None and err:
+        diagnostics["parse"] = err
     if err.startswith("parse: MemoryError"):
         raise MemoryError(err)  # the parse reports it as a failed file
     if pf is None:
         return None, False
     repo = _Names()
     steps = [
-        lambda: _chunks_for(pf, path, source, 6000),
-        lambda: extract_edges_and_misses(pf, {}, None),
+        ("chunks", lambda: _chunks_for(pf, path, source, 6000)),
+        ("edges", lambda: extract_edges_and_misses(pf, {}, None)),
     ]
     if pf.lang in _LANE_INCLUDE_LANGS:
-        steps.append(lambda: asyncio.run(ingest_edges._simple_lane_edges(repo, "o", "n", pf)))  # type: ignore[arg-type]
+        steps.append(
+            (
+                "simple_lane_edges",
+                lambda: asyncio.run(ingest_edges._simple_lane_edges(repo, "o", "n", pf)),
+            )
+        )  # type: ignore[arg-type]
     if pf.lang in LANE_UNIT_LANGS:
-        steps.append(lambda: asyncio.run(ingest_edges._lane_site_edges(repo, "o", "n", pf)))  # type: ignore[arg-type]
+        steps.append(
+            (
+                "lane_site_edges",
+                lambda: asyncio.run(ingest_edges._lane_site_edges(repo, "o", "n", pf)),
+            )
+        )  # type: ignore[arg-type]
     if pf.lang == "prisma":
-        steps.append(lambda: prisma_edges(pf))
+        steps.append(("prisma_edges", lambda: prisma_edges(pf)))
     finished = True
     before = sys.getrecursionlimit()
     sys.setrecursionlimit(ingest_edges._DEEP_RECURSION_LIMIT)
     try:
-        for step in steps:
+        for name, step in steps:
             try:
                 step()
             except MemoryError:
                 raise
-            except Exception:  # noqa: BLE001 — the guard times walks; a crash is another test's
+            except Exception as error:  # noqa: BLE001 — the guard times walks; a crash is another test's
                 finished = False
+                if diagnostics is not None:
+                    diagnostics[name] = type(error).__name__
     finally:
         sys.setrecursionlimit(before)
     return pf, finished and not err
@@ -672,7 +720,7 @@ def _extract(path: str, source: bytes) -> tuple[object, bool]:
 
 _REGISTRY_N = 5_000
 # Shared with test_code_regex_cost.py: RATIO and BOUND_S judge every timing test there,
-# LANE_FLOOR_S the class guard (`_lane_over`).
+# LANE_FLOOR_S the class guard (`lane_over`).
 RATIO = 8.0
 LANE_FLOOR_S = 0.05
 BOUND_S = 2.0
@@ -686,6 +734,11 @@ N_MAX_S = 1.0
 RETRY_FLOOR_S = 0.02
 
 
+def lane_over(small: float, big: float) -> bool:
+    """Whether a shape grows over linear from `small` to `big`, at 4 times the size."""
+    return big > BOUND_S or (big > LANE_FLOOR_S and big > RATIO * small)
+
+
 def judged_step(
     cost: Callable[[int], tuple[float, int, bool, bool]], n: int, listed: bool
 ) -> tuple[str, float, float, int, int] | None:
@@ -693,20 +746,25 @@ def judged_step(
     read as another lane; the time at its two sizes; the bytes tree-sitter parsed at each)
     of one shape, or None when its text at `n` does not read as the lane. `cost(n)` is
     (the time, the bytes parsed, whether the text read as the lane, whether every parse and
-    walk finished). An unlisted shape still over linear after the best of three, from
-    LANE_FLOOR_S to STEP_MAX_S at 4N and under 16 times its N time (pure quadratic growth,
-    which no cache step reaches), is judged from 4N to 16N instead."""
+    walk finished). A step that looks over linear is timed twice more, its two sizes back
+    to back, and is over when most of the pairs are (`middle`, by `lane_over`). An unlisted
+    shape still over linear then, from LANE_FLOOR_S to STEP_MAX_S at 4N and under 16 times
+    its N time (pure quadratic growth, which no cache step reaches), is judged from 4N to
+    16N instead."""
     small, bs, lane, _ = cost(n)
     if not lane:
         return None
     if small > N_MAX_S:
         return "N", small, float("inf"), bs, bs
     big, bb, _, _ = cost(4 * n)
-    if (listed and big < LANE_FLOOR_S) or (
-        not listed and big > RETRY_FLOOR_S and big > RATIO * small
-    ):
+    if listed and big < LANE_FLOOR_S:
+        # The minima: the guard on a listed shape asks whether it is linear now, not
+        # whether it is over.
         small = min(small, cost(n)[0], cost(n)[0])
         big = min(big, cost(4 * n)[0], cost(4 * n)[0])
+    elif not listed and big > RETRY_FLOOR_S and big > RATIO * small:
+        pairs = [(small, big)] + [(cost(n)[0], cost(4 * n)[0]) for _ in range(2)]
+        small, big = middle(pairs, lane_over)
     in_window = LANE_FLOOR_S < big < STEP_MAX_S
     in_band = RATIO * small < big < 16 * small
     if listed or not (in_window and in_band):
@@ -717,13 +775,19 @@ def judged_step(
     huge, bh, lane, finished = cost(16 * n)
     if not (lane and finished):  # a parse or walk that stopped early looks cheap
         return "N, 16N unread", small, big, bs, bb
-    if RATIO * big < huge < BOUND_S:  # timed twice more when it looks over linear
-        again = (cost(16 * n), cost(16 * n))
-        huge = min([huge] + [t for t, _, read, done in again if read and done])
+    if RATIO * big < huge < BOUND_S:  # two more pairs when it looks over linear
+        pairs = [(big, huge)]
+        for _ in range(2):
+            again, (t, _, read, done) = cost(4 * n)[0], cost(16 * n)
+            if read and done:
+                pairs.append((again, t))
+        big, huge = middle(pairs, lane_over)
     return "4N", big, huge, bb, bh
 
 
-def registry_cost(lang: str) -> list[tuple[str, str, float, float, int, int]]:
+def registry_cost(
+    lang: str, *, diagnostics: dict[str, list[dict[str, object]]] | None = None
+) -> list[tuple[str, str, float, float, int, int]]:
     """`judged_step` per shape the lane reads as its own (a manifest shape can read as a
     template), with the shape's name first. The parses' time is not counted, since each
     has its own CPU deadline (`bounded_parse`); the bytes they read are returned, so a walk
@@ -734,14 +798,17 @@ def registry_cost(lang: str) -> list[tuple[str, str, float, float, int, int]]:
     real = bounded_parse.parse
     # the tree-sitter parses of one file: their time, the bytes they read, whether one raised
     parse_s, parse_bytes, parse_raised = 0.0, 0, False
+    errors: dict[str, str] = {}
 
     def timed(parser: object, source: bytes) -> object:
         nonlocal parse_s, parse_bytes, parse_raised
         t0 = time.process_time()
         try:
             return real(parser, source)
-        except BaseException:
+        except BaseException as error:
             parse_raised = True
+            if diagnostics is not None:
+                errors.setdefault("native_parse", type(error).__name__)
             raise
         finally:
             parse_s += time.process_time() - t0
@@ -749,15 +816,40 @@ def registry_cost(lang: str) -> list[tuple[str, str, float, float, int, int]]:
 
     bounded_parse.parse = timed  # type: ignore[assignment]
 
-    def cost(text: Callable[[int], str], n: int) -> tuple[float, int, bool, bool]:
-        nonlocal parse_s, parse_bytes, parse_raised
+    def cost(
+        text: Callable[[int], str], n: int, *, samples: list[dict[str, object]] | None = None
+    ) -> tuple[float, int, bool, bool]:
+        nonlocal parse_s, parse_bytes, parse_raised, errors
         source = (head + text(n)).encode()
         parse_s, parse_bytes, parse_raised = 0.0, 0, False
+        errors = {}
+        # These boundaries include untraced setup and restoration, outside the timed walk.
+        before = linear_sample_context() if samples is not None else None
         with untraced():
             t0 = time.process_time()  # CPU time, as in `walk_cost`
-            pf, walked = _extract(path, source)
+            if samples is None:
+                pf, walked = _extract(path, source)
+            else:
+                pf, walked = _extract(path, source, diagnostics=errors)
             took = time.process_time() - t0 - parse_s
-        return took, parse_bytes, getattr(pf, "lang", "") == as_lang, walked and not parse_raised
+        lane, finished = getattr(pf, "lang", "") == as_lang, walked and not parse_raised
+        if samples is not None:
+            # Keep every attempt: the judge reads one pair of them.
+            samples.append(
+                {
+                    "n": n,
+                    "source_bytes": len(source),
+                    "cpu_s": took,
+                    "before": before,
+                    "after": linear_sample_context(),
+                    "parsed_bytes": parse_bytes,
+                    "lane": lane,
+                    "finished": finished,
+                    "tree": getattr(pf, "tree", None) is not None,
+                    "errors": errors,
+                }
+            )
+        return took, parse_bytes, lane, finished
 
     cost(lambda n: "a\n", 1)  # the first file of a lane loads its grammar and imports
     out = []
@@ -766,7 +858,8 @@ def registry_cost(lang: str) -> list[tuple[str, str, float, float, int, int]]:
         # speed, under the timer's floor at 20,000 characters
         n = 4 * _REGISTRY_N if name.startswith("numbered") else _REGISTRY_N
         listed = name in KNOWN_SLOW.get(lang, ())
-        got = judged_step(functools.partial(cost, text), n, listed)
+        samples = diagnostics.setdefault(name, []) if diagnostics is not None else None
+        got = judged_step(functools.partial(cost, text, samples=samples), n, listed)
         if got is not None:
             out.append((name, *got))
     return out

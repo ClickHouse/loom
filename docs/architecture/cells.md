@@ -43,6 +43,31 @@ zombie leader with other threads is unproved. Known-zero tagged queries remain a
 separate requirement before retirement; kernel process exit does not settle a
 query still executing in a store.
 
+Permanent completion drains application work and buffered writes before sealing
+Postgres openings. Pool construction, connection initialization, acquisition and
+native control tasks remain owned until they actually finish. Completion closes
+its pool within the remaining shutdown deadline; a later disconnect does not
+start another cleanup wait.
+
+Under the Postgres authority, every authority session carries the participant
+UUID in its startup `application_name`, including dedicated and unmarked sessions.
+Retirement verifies the deployment and epoch against the exact ClickHouse and
+Postgres pair, then requires no other backend with that participant tag. Idle
+backends count too. The metadata verifier excludes only its own backend and must
+finish closing within the same deadline. Local abort, cancellation and an
+unacknowledged close leave the participant unretired; later positive backend
+absence can resolve it. Manual retirement, reaped-child recovery and dead-process
+sweeps use the same store checks. The proof relies on the deployment's existing
+[primary endpoint and fencing requirements](../operations/postgres.md#self-hosted-postgres).
+
+Builds without participant session tags use the generic authority application name
+`loom`. Recertifying their retained identities requires all such Postgres backends
+to be absent, including idle pools; stop and drain the remaining legacy authority
+clients before that census. Unrelated tagged participants can remain live. A
+deployment whose verified, immutable authority is ClickHouse needs only its
+ClickHouse settlement checks, including during recovery of a legacy participant.
+A missing authority record or a mismatched configuration never selects that path.
+
 The capability identifies installed code; it does not prove that every older
 process or unsafe retirement client has disappeared.
 
@@ -59,9 +84,9 @@ the deployment's upgrade record. No CLI flag or stored acknowledgement substitut
 for that evidence, and the runtime census does not verify the external inventory.
 
 Census retained legacy rows while unsafe writers are stopped. Recertify a retained
-identity only after exact verifiable physical death and known-zero cross-replica
-queries. Keep empty or unknown proofs quarantined. If the legacy inventory is
-incomplete, stop all accepting/native-command and retirement/pruning processes,
+identity only after exact verifiable physical death and positive settlement in
+every authority store. Keep empty or unknown proofs quarantined. If the legacy
+inventory is incomplete, stop all accepting/native-command and retirement/pruning processes,
 positively terminate or fence every runtime that could execute an old binary, and
 prevent old restarts. Only after that physical quiescence may the operator request
 an exact audited cleanup of selected unknown legacy participant identities. There
@@ -335,42 +360,68 @@ require assignment and to deactivate on unassignment. Each cell keeps its SCIM u
 deactivations and tombstones exactly as a single deployment does ([SSO and
 SCIM](../operations/sso.md)); the router holds no identity.
 
-A cell in `enforced` with SCIM on requires SCIM: a person acts in the cell only while
-its SCIM holds an active row for them. The check is on the person's account, not on how
-a subject is spelled: `scim.refuses_subject(subject)` takes the subject's own email
-spellings and the contact and verified emails of the active accounts it owns, password
-accounts included, and refuses if any of them has no active row (the row whose id is
-`scim.user_id(email)`; an inactive or deleted row with that id always refuses, and an
-email with no row of its own passes only as a work address of an active row whose
-primary email is one of the subject's own spellings). A principal outside SCIM is one of
-a closed list: a bot (a subject whose `sa:<name>` before any further `:` names a
-`loom.machine_identities` row: the bot and its agents, as `check_acted_for` parses it),
-a machine or workload subject, an end user (`user:`). Any other `sa:` subject, a
-personal service account, is checked through its creator (`service_accounts.sa_creator`)
-and every subject its row's `lineage` lists, so acting for it is acting for the person
-who made it; every other subject on these paths is a person, and is refused unless it
-has an email spelling or owns an account with one. A SCIM read that fails raises
-`SignInUnavailable`, as `scim.deactivated` does, never an `OAuthError`, so a refresh
-puts its token back and no session ends on an outage. Every path that admits a person
-uses it:
+A cell in `enforced` with SCIM on admits a person only while its SCIM data
+qualifies that person's complete identity graph. `scim.refuses_subject` checks the
+primary subject, token creator, every parent and any acted-for subject together, in
+the concrete target org before grants or placement. A wildcard token supplies no
+guessed org; the concrete operation checks the complete graph again.
 
-- an SSO sign-in, before the account is found or made (JIT), with the email the identity
-  provider verified;
-- every refresh of a session (`_refresh_session`), with the verified email the grant
-  stores, or, for a grant without one, the subject's accounts;
-- an act on a person's behalf (`authz.check_acted_for`), whatever the subject's
-  spelling;
-- a gateway token's subject, checked when verified and remembered as verification's
-  other answers are;
-- the creator of a delegated token or personal service account (`authz._check_creator`),
-  cached as the acted-for check is, so a token made by a person never provisioned is
-  refused once the cell is `enforced`.
+A person's signed email and the verified email from their OIDC sign-in are positive
+ownership witnesses. In the target org, the check resolves one normalized owner from
+an active account's owner or its verified contact pair (`VERIFIED_EMAIL_SQL`). Two
+different owners refuse. An email-shaped canonical owner is both mandatory and a
+positive witness. Every contact on every active account of that owner is mandatory,
+including an unlinked password contact; that unverified contact cannot supply a
+positive witness or resolve another owner. At least one positive witness is required.
+Every mandatory address needs its own active, undeleted `scim.user_id(email)` row.
+Only a missing own row may pass as a work address of an active primary row belonging
+to this person's positive witnesses. An inactive or deleted own row always refuses.
+One person's verified email never qualifies a different root or service-account
+ancestor.
 
-SCIM on already closes password sign-in and self-signup (`oauth_login_provider=oidc`),
-and the device flow signs in through SSO, so through the same check. Principals without
-an email are outside SCIM and deprovisioned by whoever made them: bots and minted tokens
-by an operator, end-user issuers' users by the service that signs for them, workload
-trust by its rule.
+Exemptions are closed: an active registered bot and its agents, including machine or
+workload exchanges backed by that registration, and a signed end user whose issuer
+and end-user metadata were verified. A prefix, an admin role or the absence of email
+creates no exemption. An actual bearer naming another `sa:` subject uses the current
+personal service-account row: it must exist, remain unrevoked and unexpired, and have a creator. Its creator
+and every persisted lineage subject must qualify, even when grant inheritance is
+disabled. This security read bypasses the grant-inheritance metadata cache. Cycles
+refuse; a shared ancestor completed on another path is checked once. A trusted caller
+acts for an `sa:` subject only when it names an active registered bot or its agent;
+a personal row cannot prove the token's, session's or parent credentials' liveness.
+
+One decision allows at most 1,024 supplied roots, distinct subjects, examined lineage
+edges, account rows and distinct emails in each dimension. Repeated root entries
+count before deduplication, and repeated lineage edges count as examined work. Input
+and serialized query parameters each fit 65,536 bytes; account and ancestry bytes
+transferred across the decision share that bound. SQL returns overflow counts and
+bounded projections rather than accepting a truncated prefix. Unsupported sizes
+refuse before admission. The traversal costs O(S + E) for S subjects and E examined
+edges, plus the bounded account data; resolving an owner still scans that org's
+account rows.
+
+A complete cold decision has one finite 30-second deadline, reduced by a smaller
+positive `LOOM_CH_TIMEOUT_READ_S`. Setting that field to zero leaves general reads
+unbounded but does not remove the SCIM deadline. Queries use the remaining decision
+budget through the normal ClickHouse statement limits; a tighter scoped or query-class
+limit still applies. A read failure or deadline raises `SignInUnavailable`, which
+becomes retryable 503 rather than deactivation. The refresh path checks this policy
+before rotating the provider's credential and puts the same token and family back
+on an outage. Positive refusal and an unavailable read are different outcomes.
+
+Only a completed whole-graph result is memoized, in authorization's existing final
+memo. Its key includes deployment and cell identity, concrete org, exact primary
+subject, normalized verified email and canonical additional roots. No inner subject
+or ancestry cache supplies a security answer. `LOOM_GRANT_CACHE_TTL_SECONDS` is counted
+from the complete read's start, not its finish or a cache hit. Identity, account,
+link, machine and lineage writes invalidate through the existing forget hook before
+the attempt and in `finally`, so an overtaken read cannot install its stale result.
+Across processes, an already-running decision can observe a change within at most
+`max(grant_cache_ttl_seconds, decision_s)`, where `decision_s` is the finite complete
+decision budget. This is not a globally atomic identity snapshot; ordinary revocation
+checks retain their separate rules. Standalone deployments and cells without the
+required policy retain deactivation checking without installing a positive-provisioning
+permit. The global cell gate still refuses unknown or unread identity.
 
 **Break-glass.** Every cell holds a key-proof platform-admin bot
 (`loom bot create --platform-admin`), which has no email and which SCIM never revokes,
@@ -388,10 +439,14 @@ unique in the directory). A token that starts with `lsc_` names a cell and must 
 without that prefix names no cell. With `LOOM_CELL` set, a SCIM token has the form
 `lsc_<cell>_<secret>`, as `loom cell scim-token new --cell <name>` makes it (it runs
 offline): exactly three fields split on `_`, the middle one equal to `LOOM_CELL`, and a
-secret of at least 32 lowercase hex characters (128 bits).
+secret of at least 32 lowercase hex characters. The offline command draws 32 random
+bytes and prints 64 lowercase hex characters; a configured token's length alone does
+not establish its randomness.
 
-One parser beside `scim.tokens()` returns a token's cell name or nothing, and its
-callers compare that with `LOOM_CELL` and the cell's `first` row (below).
+The pure parser and configuration policy in `server.core.scim_tokens` share the token
+splitter exposed as `scim.tokens()`. Core admission and authentication use the same
+policy without a second identity query or cache. Callers compare the token's name
+with `LOOM_CELL` and the full immutable `first` tuple (below).
 `scim_settings_problem` takes both, so boot and `loom doctor` refuse through one
 function, and with `LOOM_CELL` set they refuse a third configured token (two allow a
 rotation). One function, `scim.authorized(presented)`, holds the constant-time
@@ -400,6 +455,19 @@ unset it compares against the configured tokens as a single deployment does and 
 nothing. With it set it compares against the tokens the parser admits for `LOOM_CELL`
 and the `first` row; while that row is unread it raises as `AuthUnavailable` does, so
 the routes answer 503 with `Retry-After` and the identity provider retries.
+
+The cell admission gate derives token policy before returning a cached readiness
+verdict. A late first successful identity read cannot admit an invalid configuration.
+Server and worker startup check known identity before starting writers; unknown
+identity keeps the process unready while its deployment probe remains available for
+prepare. Doctor grades policy from its own bounded state query, including both fields
+of the first tuple. Unread identity fails the configured SCIM check.
+
+Store generated tokens in the operator's secret store and configure the identity
+provider for that cell's host. To rotate, configure current and replacement tokens,
+switch the identity provider to the replacement, verify requests, then remove the old
+entry. Two configured entries are allowed per cell, including duplicate entries in
+that count. Standalone deployments retain their existing configured-token behavior.
 
 - A process refuses to boot with a SCIM token that names another cell, and `/scim/v2`
   answers 401 to one.
@@ -481,8 +549,12 @@ replaces a later cell's under the directory lock after the same check and a fres
 echo. The first cell's probe and upstream addresses are copied from the router's
 configuration at registration, and `loom cell update` replaces them from it, once every
 router replica runs the new values, after the same probe and a check that the new
-upstream reports the cell's deployment id. A prepare rerun never moves an address: it
-refuses while the router replica it reaches is configured with others.
+upstream reports the cell's deployment id. The generation/address CAS does not prove
+all-router agreement: an old router can read fresh expected values and reverse the
+addresses. Keep old endpoints reachable until every router refreshes its routing table
+or restarts after the directory write; config rollout alone does not flush the cache,
+which can persist indefinitely during directory failure. A prepare rerun never moves
+an address: it refuses while the router replica it reaches is configured with others.
 
 **The `first` row.** Prepare writes an explicit, immutable `first` row into every cell's
 Postgres (`loom.cell_first`: a row trigger refuses its update and delete and a statement
@@ -589,27 +661,43 @@ directory, both values of `loom.cell_self`. A prepared cell's issuers and org pa
 are reserved nowhere: the router routes no issuer to it and takes no placement from it
 until attach has run its overlap refusals and written its directory row.
 
-A change to what a cell accepts goes through `loom cell update --config <file>`, under
-the same directory lock as attach; it computes `next` from that configuration with the
-same function the processes use, and refuses while a different `next` is pending; rerun
-with the same configuration, or `--finish`, first writes `next` wherever it is missing.
-It reruns attach's overlap refusals against every other cell's directory row, counting
-both values of each, writes the new fingerprint as `next` to the directory and then to
-`loom.cell_self`, so old and new processes both serve while the new configuration rolls
-out. Finalization first narrows the cell's accepted value durably while the directory
-keeps both reservations. It then requires a complete post-cutoff participant census,
+A change to what a cell accepts goes through `loom cell update --config <file>`
+([operator procedure](../operations/cell-update.md)). The nonsecret settings file
+overlays the CLI's effective settings without installing them. It computes `next`
+with the same function the processes use and refuses while a different `next` is
+pending. Under the directory lock, overlap checks count both values of every other
+cell. Configured placements, their counts, issuer routing and the directory pair
+commit together before local tenancy repair and acceptance of the pair.
+
+`--finish` selects next; `--revert` selects current. Each repairs local tenancy from
+actual same-cell immutable placement winners for both reserved values, using an
+operator read fenced by the generation, exact registration and pair, locked
+root-secret fingerprint, audit and synchronous WAL acknowledgement. First-cell
+lookup fallback is not evidence of a placement. The attaching first cell may still
+lack placements for its preexisting configured orgs; other missing placements
+require directory metadata recovery.
+
+Finalization durably narrows local acceptance while the directory keeps both
+reservations. It then takes a complete post-cutoff participant census and requires
 permanent guarded retirement or verified exact death for every captured identity,
-and a serving target replacement outside that captured set. Heartbeat expiry and
-request deadlines do not prove this. Only afterward may the directory release its
-old reservation. Online finalization needs the [lifecycle baseline](#participant-lifecycle-baseline)
-and controller fencing; SCIM-on changes remain gated on actual per-cell SCIM support. A widened issuer or
-pattern is reserved in the directory before any process accepts it, and a narrowed one
-is released only after none does. A refusal or a wait that runs out keeps both values
-and prints the processes not yet reporting `next`; rerunning resumes, and
-`loom cell update --revert` waits the same way until no live process matches only `next`
-(refusing when `--wait` runs out), then drops `next`, in `loom.cell_self` first, under
-the same lock; a configured org the update placed stays placed in the cell (a placement
-is never deleted).
+including target processes, and a serving target replacement outside that set.
+Only then may the directory release its old reservation. Heartbeat expiry,
+request deadlines, missing participant rows and workers-only replacements do not
+prove this. Online finalization needs the
+[lifecycle baseline](#participant-lifecycle-baseline) and controller fencing.
+For a SCIM-on target, the CLI runs the shared fresh provisioning census before
+claiming the generation, after durable acceptance, and after participant turnover
+before reservation release. It uses the target cell's configured SCIM credentials,
+OIDC login and required authentication. `--revoke-unprovisioned` permits the same
+reported, irreversible SCIM cutoffs as attach; without it, an unqualified live
+subject refuses. Revert to SCIM-off current requires no provisioning census.
+
+A timeout after cutoff keeps local acceptance single and the directory dual; the
+command reports incomplete turnover. Repeating the selected action takes a fresh
+census. An identical `--config` repairs directory-first interruption and can widen
+local acceptance again; subsequent finalization takes another cutoff and census.
+A singleton no-op still proves local synchronous durability. Every configured org
+placed by an update stays placed and retains its tenancy row after revert.
 
 A new SCIM token changes no fingerprint and needs no `loom cell update`. A cell changes
 its identity provider application as a single deployment does ([SSO and
@@ -869,13 +957,26 @@ read-only scope, lists any tenancy row the directory does not place.
   it, unless the cell is the first and its mode reads `recording`, and an org-free command
   never uses it; a leaked one is stopped by `loom cell limit --closed`, which needs none of
   the cell's stores, and replaced by `loom cell credential` (below).
-  `loom cell place --org <org>` (declared org-free: it writes the org's placement and
-  tenancy row, which is how an org comes to be held), with the router's operator credential,
+  `loom cell place --cell <cell> --org <org>` (declared org-free: it writes the org's
+  placement and tenancy row, which is how an org comes to be held), with the router's operator credential,
   places an org for a command that writes a new one (a bot, an import), through the router's
   placement API and in its order, as attach's placement of configured orgs does: it inserts
   the placement and reads back the winner, writes the cell's tenancy row only if the winner
   is this cell (otherwise it refuses and writes nothing), and reports success only once the
-  row is written, so a rerun is idempotent. For an org the directory does not place yet it
+  row commits synchronously. The CLI holds the attach lock on a direct marked Postgres
+  session, requires a full enforced local cell state and the full accepted configuration
+  fingerprint, and checks both again before inserting. A transactional durability message
+  makes even a no-op insert flush an earlier primary-only tenancy row to the standby.
+  Opening the session, initial checks and the local transaction through COMMIT each have
+  a separate client deadline derived from `LOOM_PG_STATEMENT_TIMEOUT_MS`; the directory
+  request keeps its own transport timeout. Each local phase reserves cleanup inside its
+  original deadline. On failure the shared control owner closes the exact backend before
+  cancelling or reaping its work, deferring repeated signals within that same deadline.
+  Successful exit and failures outside a local phase have a separate cleanup allowance
+  derived from the same setting. An unknown outcome names rerunning the same command;
+  the permanent directory winner and idempotent local insert let that rerun finish. The
+  route checks directory state; a direct operator API caller is trusted to check local
+  Postgres mode as the CLI does. For an org the directory does not place yet it
   passes the placement API's gate (below): refused while the directory is unavailable, for a
   cell the gate does not accept, closed, or when the fingerprint of the CLI's own
   configuration of the cell (with the deployment id read from the stores it connects to)
@@ -922,11 +1023,10 @@ read-only scope, lists any tenancy row the directory does not place.
   `enforced` with the orgs held. Every Loom write on a cell is marked, so it pays the
   setting lookup alone, measured on the statements with the triggers on and off (no cost
   distinguishable from zero: six rounds range from −0.36 to 0.49 µs a row, [benchmark
-  results](../benchmarks/results.md)), which predicts the gate holds by a wide margin. The
-  gate itself is an end-to-end `memory.set` and delivery-pass measurement on a cell, which
-  needs attach and is checked with it; until then the triggers, which a later cell gets from
-  prepare's next migrating boot, ship on the statement-level measurement. `loom.tenancy`
-  itself has its own guard, since a tenancy row makes an org held: `tenancy_record`, a
+  results](../benchmarks/results.md)). These statement timings do not establish either
+  gate. Both require the end-to-end `memory.set` and delivery-pass acceptance workload on
+  an attached cell. `loom.tenancy` itself has its own guard, since a tenancy row makes an
+  org held: `tenancy_record`, a
   row-level `AFTER INSERT OR UPDATE OF org` origin trigger with the same marker `WHEN`,
   calls `loom.tenancy_refuse_unmarked()` (migration 012), which refuses, `LT001`, an
   unmarked session's tenancy row, or an update that moves one to another org, in every state
@@ -974,9 +1074,12 @@ read-only scope, lists any tenancy row the directory does not place.
   safe, since the read-back makes it idempotent. For an org the directory already
   places, a cell's call is checked only for its credential (against the cells' hashes
   the router caches for `LOOM_ROUTER_DIRECTORY_CACHE_S`, default 5 s) and the cell's
-  rate, and a `loom cell place` only for the operator credential; both answer the winner
-  whatever the cell's state, quota or fingerprint, adding no placement (the winner is
-  public through the lookup anyway); a request refused past its cell's rate answers 503
+  rate. An operator's `loom cell place` checks its deployment id and fingerprint against
+  the requested cell's locked row even for an org already placed there; an org placed
+  elsewhere answers that winner and the CLI refuses without inserting local tenancy.
+  Existing placements bypass closed and quota checks. Every successful call writes an
+  audit row before its synchronous commit, including a retry of an existing winner, so
+  the returned winner survives failover. A request refused past its cell's rate answers 503
   with `Retry-After` (at most a minute), and its retry is admitted by the replica that
   answers it once the cell's calls there are under the rate. An org the cell already
   holds needs no call, so serving it never depends on the router.
@@ -1097,10 +1200,28 @@ refuses on any failure, naming it:
   revocation prefix, so a person the identity provider provisions later is admitted,
   since it will never deprovision a person it does not count as assigned.
 
+The provisioning census reads active accounts, current unexpired refresh families and
+unrevoked, unexpired personal service accounts in bounded pages of 128 rows and 65,536
+bytes of projected string metadata. It uses each table's actual row key to continue, refuses an oversized
+page, and shares one finite scan budget. The same bounded person and ancestry reader
+checks every root freshly, including while the cell is recording; an authentication
+memo or a deactivation-only check cannot establish this precondition. A current refresh
+family supplies only its own stored verified email. Registered machine identities keep
+their existing closed exemption; a subject prefix or an absent creator grants nothing.
+
+With `--revoke-unprovisioned`, each accepted cutoff uses SCIM's own subject lease and
+revocation prefix. An outright revocation or a newer cutoff is retained. The command
+never creates a provisioned user, changes the operator's revocation row, or revokes a
+registered machine identity. An accepted cutoff is reported before confirmation and
+audit; a later failure leaves it in force and the census incomplete. Rerun with the same
+flag to finish. A dry run and a serving rerun never revoke.
+
 The first attach (`loom cell attach`, its procedure on
 [attaching the first cell](../operations/cell-attach.md)) turns the existing deployment
 into the first cell. It aliases nothing (an `oauth_issuer_host` on another host refuses at
-`attach/begin`), and refuses with SCIM on until per-cell SCIM ships. A run holds an
+`attach/begin`). With SCIM on, it freshly checks the complete provisioning precondition
+while still recording, before each mode-commit try, after enforcement and before serving.
+A serving rerun repeats that check without changing revocations. A run holds an
 advisory lock, `cell.ATTACH_LOCK_KEY`, on a session of its own for its life (prepare
 takes the same lock), after checking that the session is one direct
 backend that keeps the tenancy marker: a lock left on a pooler's server connection would
@@ -1231,9 +1352,10 @@ included and never longer than what is left, but for a floor of 100 ms: every tr
 before the wait is judged spent, so `--wait 0` is one try of each wait with no retry;
 `--scan-budget` (default 2 hours) bounds each full scan, which `--wait` does not count.
 `--dry-run` runs the refusals and the scan, prints what would be placed and skipped and the
-scan's time, and writes nothing; the router's checks at `attach/begin` do not run. On a
-`serving` row attach first verifies that the connected authority, configured cell and
-bucket match the directory registration. It then reads the cell's mode: `enforced` is
+scan's time. Cell state, tenancy triggers and placements stay unchanged; normal participant
+enrollment and retirement are still recorded. The router's checks at `attach/begin` do not
+run. On a `serving` row attach first verifies that the connected authority, configured cell
+and bucket match the directory registration. It then reads the cell's mode: `enforced` is
 done (exit 0), and any other mode refuses: the directory and the cell's Postgres disagree,
 as after a restore of one of them, and attach lowers and repairs neither.
 
@@ -1387,6 +1509,12 @@ that the same backend still holds ATTACH. A COMMIT, rollback or ownership-check 
 never becomes a busy retry. After attempting the mode update, the diagnostic stays
 unknown until rollback plus ownership or COMMIT is acknowledged.
 
+Placement and cell control bind their cleanup owner synchronously inside the shared
+Postgres connector, before deployment or codec initialization can wait. A closed owner
+refuses initialization and closes a late session within its original deadline. Process
+admission, participant attribution and retirement seals still apply. Callers without an
+explicit owner retain connector cleanup until initialization finishes.
+
 Directory control mutations supervise the complete callback transaction independently,
 including acquisition and COMMIT. One 131-second bound includes public close, child
 settlement and pool-context exit, with cleanup time reserved inside it. Both a failed
@@ -1402,30 +1530,38 @@ operation or cleanup failure.
 The shared directory pool opens physical sessions only for foreground acquisitions;
 pool object creation does not establish connectivity. Healthy released sessions are
 cached under the existing size cap, recycling and idle expiry. A later cold acquisition
-opens a new session. Fixed JSON codec initialization quarantines its never-borrowed raw
-session on failure; native interruptions return to that foreground consumer after driver
-cleanup, with no autonomous opening or replenishment task. If quarantine fails, the
-original failure records that session closure is unknown.
+opens a new session. On fixed JSON codec initialization failure, an uncancelled
+acquisition awaits the driver's disconnect acknowledgment before locally aborting the
+never-borrowed raw session and running driver cleanup. An interrupted acquisition starts
+no new close allowance; an unacknowledged close records that closure is unknown. Native
+interruptions return to the foreground consumer after driver cleanup, with no autonomous
+opening or replenishment task.
 
 The source census for acceptance and operator directory writes is checked by
 `tests/unit/test_cell_control_census.py`, including dynamic cleanup tables, guarded
 entry points and the named exceptions:
 
-| Writer                                                                                  | Fence                                                                                              |
-| --------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
-| `cell_prepare._write_rows`                                                              | Fresh claim, observed local rows, exact lock backend                                               |
-| `cell_attach_pg._mode_transaction`                                                      | Attach's claim, supervised mode try, recording/first/fingerprint comparison, exact lock backend    |
-| `cell_control.backout`                                                                  | Fresh claim, fenced close and zero-placement read, observed local rows, exact lock backend         |
-| `cell_automation.provision`, `directory.set_administration`                             | Fresh claim, paired authority, two live bot proofs, fenced public metadata and operator audit     |
-| `directory.attach_begin`, `attach_place`, `attach_enforced`, `attach_serving`, `remove` | Claimed generation, full registration and exact pair, including retries/no-ops                     |
-| `directory.set_limit`, `rotate_credential`                                              | Read and compare the current generation/registration/pair; do not claim or rotate                  |
-| `directory.register`                                                                    | Bootstrap default or immutable rerun lookup; never replaces existing acceptance or generation      |
-| `directory.place`                                                                       | Immutable placement only; keeps its org/cell locks and quota checks; never writes local acceptance |
+| Writer                                                                                  | Fence                                                                                                                                                                                                          |
+| --------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `cell_prepare._write_rows`                                                              | Fresh claim, observed local rows, exact lock backend                                                                                                                                                           |
+| `cell_attach_pg._mode_transaction`                                                      | Attach's claim, supervised mode try, recording/first/fingerprint comparison, exact lock backend                                                                                                                |
+| `cell_control.backout`                                                                  | Fresh claim, fenced close and zero-placement read, observed local rows, exact lock backend                                                                                                                     |
+| `cell_automation.provision`, `directory.set_administration`                             | Fresh claim, paired authority, two live bot proofs, fenced public metadata and operator audit                                                                                                                  |
+| `cell_update_pg.write.change`                                                           | Fresh directory claim; owner's bounded transaction on the exact ATTACH backend, paired registration and exact observed local identity/pair before tenancy repair and acceptance write                          |
+| `directory.attach_begin`, `attach_place`, `attach_enforced`, `attach_serving`, `remove` | Claimed generation, full registration and exact pair, including retries/no-ops                                                                                                                                 |
+| `directory.update_addresses`                                                            | Claimed generation, full registration and exact pair under directory/row locks; commit-time address check, audit and synchronous WAL acknowledgement in one bounded transaction                                |
+| `directory.update_configuration`, `_configuration_commit`                               | Claimed generation, full registration and exact pair under ordered org/directory/row locks; root-secret and reservation checks, placements, audit and acceptance commit in one bounded synchronous transaction |
+| `directory.configuration_placements`                                                    | Claimed generation, full registration and exact pair under directory/row locks; root-secret and actual winner checks with audit and synchronous WAL acknowledgement in one bounded transaction                 |
+| `directory.set_limit`, `rotate_credential`                                              | Read and compare the current generation/registration/pair; do not claim or rotate                                                                                                                              |
+| `directory.register`                                                                    | Bootstrap default or immutable rerun lookup; never replaces existing acceptance or generation                                                                                                                  |
+| `directory.place`                                                                       | Immutable placement only; keeps its org/cell locks and quota checks; never writes local acceptance                                                                                                             |
 
-Read-only routes are exempt. Router migrations and an offline directory restore are
-maintenance operations. Future restore/update acceptance writers must use the same
-claim and lock-session helpers; a new directory mutation must use the common comparison
-before its no-op branch as well. Direct privileged SQL is not an online control writer.
+Ordinary read-only routes are exempt; `configuration_placements` is an audited,
+WAL-fenced proof before local tenancy repair. Router migrations and an offline
+directory restore are maintenance operations. Update acceptance writers use the
+same claim and lock-session helpers; any additional acceptance writer must do so
+as well. A directory mutation uses the common comparison before its no-op branch.
+Direct privileged SQL is not an online control writer.
 The [control upgrade and recovery procedure](../operations/cell-control.md) defines the
 required fleet turnover and offline restore of generations. N-1 data-plane builds can
 read and insert on the additive schema; old control clients and router handlers cannot
@@ -1636,7 +1772,7 @@ from its cache ([upgrades](../operations/upgrades.md#upgrade-procedure)).
   cluster listing the same, and the distinct orgs of each table outside `LOG_TABLES`;
   `server/cli/cell_writers.py`: the ClickHouse writer check (the users, user directories,
   objects and replicas outside the operator's allow lists);
-  `server/cli/cell_ch.py`: what both share (the cluster's hosts, the per-host reads);
+  `server/core/cell_ch.py`: what both share (the cluster's hosts, the per-host reads);
 - `schemas/pg_migrations/008_cells.sql`, `schemas/pg_migrations/009_cell_probe.sql` and
   `schemas/migrations/094_cell_heartbeats.sql`: the cell's tables;
 - `server/auth/tenancy.py` (`ensure_held`): the tenancy check and the placement call,
@@ -1944,10 +2080,12 @@ An integration test with two cells and a router in CI's Postgres job:
   value, a winner of this cell's name under another deployment id answers 503 and writes
   no tenancy row, and a process whose configuration differs from its cell's row places
   nothing;
-- a cell attached with SCIM off and switched on by `loom cell update` refuses while an
-  agent-signup token is live, one minted while the update rolls out included, and a
-  process configured with another cell's issuer answers 503 to every bearer request,
-  reached through the router or directly;
+- `loom cell update --config` and `--finish` freshly qualify a SCIM-on target before
+  any generation claim or acceptance write and recheck after local durability and
+  participant turnover; without explicit `--revoke-unprovisioned`, an unqualified
+  live subject refuses with no cutoff write; reverting a SCIM-on pending
+  value to SCIM-off current remains supported; a process configured with another
+  cell's issuer answers 503 to every bearer request, through the router or directly;
 - during a `loom cell update`, processes on the old and the new configuration both
   serve, `--finish` releases a narrowed issuer only after no process accepts it, an
   update that dies after its directory write keeps the widened issuer reserved, and
@@ -1961,7 +2099,8 @@ An integration test with two cells and a router in CI's Postgres job:
   refused, and a cell that starts accepting another cell's issuer takes no placements;
 - a process matching neither value of its row answers 503 to sign-in, refresh, the OAuth
   token and device endpoints, the sign-in callback and signup, and its probe route still
-  echoes prepare's nonce; `--revert` waits for processes matching only `next`;
+  echoes prepare's nonce; `--revert` requires permanent retirement of every captured
+  participant, including ones already on current;
   `update --config` refuses while a different `next` is pending, and an update that died
   before its `loom.cell_self` write resumes forward; prepare refuses while a pre-N
   process is live; a configuration change while `attaching` goes through
