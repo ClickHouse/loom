@@ -304,12 +304,11 @@ describe("SourcesList", () => {
     render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} connectedManageable />);
     await userEvent.click(await screen.findByRole("button", { name: "Actions for own-files" }));
     const menu = await screen.findByRole("menu", { name: "Actions for own-files" });
-    expect(within(menu).getAllByRole("menuitem").map((item) => item.textContent)).toEqual([
-      "Check",
-      "Manage connection",
-      "Sync now",
-      "Retire",
-    ]);
+    expect(
+      within(menu)
+        .getAllByRole("menuitem")
+        .map((item) => item.textContent),
+    ).toEqual(["Check", "Manage connection", "Sync now", "Retire"]);
     expect(screen.getByText("Sync state is not available to you")).toBeVisible();
   });
 

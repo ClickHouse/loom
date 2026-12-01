@@ -55,7 +55,7 @@ describe("SourceDetailsDialog", () => {
     });
     render(<SourceDetailsDialog org="acme" namespace="code-x" name="design-docs" onClose={() => {}} />);
     expect(await screen.findByText("The documents are not available to you.")).toBeInTheDocument();
-    expect(screen.getAllByText("Not available to you")).toHaveLength(2);
+    expect(screen.getAllByText("Not available to you")).toHaveLength(3);
     expect(screen.queryByText("Never synced")).toBeNull();
     expect(screen.queryByText("No document yet.")).toBeNull();
   });

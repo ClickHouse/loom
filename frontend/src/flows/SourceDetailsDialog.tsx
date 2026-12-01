@@ -59,7 +59,9 @@ export function SourceDetailsDialog({
             </MetaRow>
             {/* What it reads: its items; a recording source's config, or an older
                 server's, which answers no items. */}
-            {detail.items?.length ? (
+            {hidden ? (
+              <MetaRow label="Reads">{UNAVAILABLE}</MetaRow>
+            ) : detail.items?.length ? (
               <MetaRow label="Reads" mono>
                 {detail.items.map((item) => (
                   <div key={sourceItemText(item)}>{sourceItemText(item)}</div>

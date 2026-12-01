@@ -220,7 +220,7 @@ async def test_normal_source_list_never_marks_redacted_connected_details_as_owne
     assert entry["items"] == entry["include"] == []
     assert entry["config"] == {}
     assert entry["sync"]["status"] == ""
-    assert canonical_reads == ([] if refused == "unmarked" else [True, True])
+    assert canonical_reads == ([] if refused == "unmarked" else [True])
     assert account_reads == (
         [("team", "canonical-person", "gdrive")] if refused in {"missing", "standing"} else []
     )
@@ -278,22 +278,74 @@ async def test_inspect_answers_ownership_and_details_separately(
         assert (org, namespace, name) == ("team", "docs", "selected")
         return source
 
-    async def allowed(_source: Any) -> bool:
-        return details
-
-    async def owner(_source: Any) -> bool:
-        return owned
+    async def access(_source: Any, _caller: Any) -> tuple[bool, bool]:
+        return owned, details
 
     async def no_titles(*_args: Any, **_kwargs: Any) -> list[Any]:
         return []
 
     monkeypatch.setattr(sources.source_access, "prepare", prepare)
     monkeypatch.setattr(sources, "_source_or_404", found)
-    monkeypatch.setattr(sources, "_details_allowed", allowed)
-    monkeypatch.setattr(sources, "_owned_by_caller", owner)
+    monkeypatch.setattr(sources, "_source_access", access)
     monkeypatch.setattr(sources.source_titles, "collect", no_titles)
     result = await sources.handle_knowledge_source_inspect(
         KnowledgeSourceInspectInput(org="team", namespace="docs", name="selected")
     )
     assert result.owned_by_caller is owned
     assert (result.created_by == "private-creator") is details
+
+
+@pytest.mark.parametrize("raised", [AuthInsufficientError("not a person"), RuntimeError("down")])
+async def test_an_unverifiable_caller_owns_no_connected_source(
+    normal_source_list: tuple[Any, SimpleNamespace],
+    monkeypatch: pytest.MonkeyPatch,
+    raised: Exception,
+) -> None:
+    sources, _source = normal_source_list
+
+    async def canonical(_auth: Any) -> tuple[str, str]:
+        raise raised
+
+    monkeypatch.setattr(accounts, "own_subject", canonical)
+    result = await sources.handle_knowledge_source_list(
+        KnowledgeSourceListInput(org="team", namespace="docs")
+    )
+    entry = result.model_dump()["sources"][0]
+    assert entry["owned_by_caller"] is False and entry["items"] == []
+
+
+async def test_a_list_reads_the_caller_once_for_every_connected_source(
+    normal_source_list: tuple[Any, SimpleNamespace], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.knowledge.store import connected_accounts as account_store
+
+    sources, source = normal_source_list
+    second = SimpleNamespace(**{**vars(source), "name": "second"})
+    reads = []
+
+    async def listed(_org: str, _namespace: str) -> list[Any]:
+        return [source, second]
+
+    async def states(_org: str, _namespace: str, _names: list[str]) -> dict[str, Any]:
+        return {}
+
+    async def canonical(_auth: Any) -> tuple[str, str]:
+        reads.append(True)
+        return "team", "canonical-person"
+
+    async def get(*_args: Any) -> Any:
+        return object()
+
+    async def standing(*_args: Any) -> None:
+        return None
+
+    monkeypatch.setattr(sources.store, "list_sources", listed)
+    monkeypatch.setattr(sources.store, "read_states", states)
+    monkeypatch.setattr(accounts, "own_subject", canonical)
+    monkeypatch.setattr(account_store, "get", get)
+    monkeypatch.setattr(accounts, "_source_standing", standing)
+    result = await sources.handle_knowledge_source_list(
+        KnowledgeSourceListInput(org="team", namespace="docs")
+    )
+    assert [e["owned_by_caller"] for e in result.model_dump()["sources"]] == [True, True]
+    assert reads == [True]

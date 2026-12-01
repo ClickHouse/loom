@@ -133,7 +133,11 @@ function sourceRow(complete: boolean) {
     owner_subject: SUBJECT,
     owned_by_caller: true,
     config: {},
-    items: [],
+    // A verified owner is answered the items they selected.
+    items: [
+      { type: "file", id: "selected-file" },
+      { type: "file", id: "selected-doc" },
+    ],
     created_by: SUBJECT,
     created_at: "2026-01-01T00:00:00Z",
     sync: {
@@ -317,6 +321,7 @@ for (const width of [1400, 375]) {
       await expect(rows).toContainText("2 documents listed · 2 written");
       await rows.getByRole("button", { name: "Actions for selected-reading", exact: true }).click();
       await expect(page.getByRole("menuitem", { name: "Manage connection", exact: true })).toBeVisible();
+      await expect(page.getByRole("menuitem", { name: "Edit items", exact: true })).toBeVisible();
       await expect(page.getByRole("menuitem", { name: "Rotate credential", exact: true })).toHaveCount(0);
       await expect(page.getByRole("menuitem", { name: "Push notifications", exact: true })).toHaveCount(0);
       await page.keyboard.press("Escape");

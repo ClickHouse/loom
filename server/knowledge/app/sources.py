@@ -412,40 +412,49 @@ def _sync(src: KnowledgeSource, state: dict[str, str] | None) -> KnowledgeSource
     return KnowledgeSourceSync(**domain.sync_shown(src, (state or {}).get("detail", "")))
 
 
-async def _details_allowed(src: KnowledgeSource) -> bool:
+class _Caller:
+    """The caller's canonical (org, subject), read at most once per request, inside private
+    work, and only once a connected source needs it."""
+
+    def __init__(self) -> None:
+        self._read = False
+        self._owner: tuple[str, str] | None = None
+
+    async def owner(self) -> tuple[str, str] | None:
+        if not self._read:
+            self._read = True
+            from server.knowledge.app import connected_accounts as accounts
+
+            with private_work():
+                try:
+                    self._owner = await accounts.own_subject(current_auth())
+                except Exception:  # noqa: BLE001 — an unverifiable caller owns nothing
+                    self._owner = None
+        return self._owner
+
+
+async def _source_access(src: KnowledgeSource, caller: _Caller) -> tuple[bool, bool]:
+    """(owned, details) for the caller. `owned`: the caller is a connected source's canonical
+    owner. `details`: its private details may be shown, which also needs the account's
+    standing; a shared source's details are the namespace's."""
     if src.credential_mode == "shared":
-        return True
+        return False, True
     if src.credential_mode != "connected" or not request_work.mark_mirrored():
-        return False
+        return False, False
+    if await caller.owner() != (src.org, src.owner_subject):
+        return False, False
     from server.knowledge.app import connected_accounts as accounts
     from server.knowledge.store import connected_accounts as account_store
 
     with private_work():
         try:
-            org, owner = await accounts.own_subject(current_auth())
-            if org != src.org or owner != src.owner_subject:
-                return False
-            account = await account_store.get(org, owner, src.kind)
+            account = await account_store.get(src.org, src.owner_subject, src.kind)
             if account is None:
-                return False
+                return True, False
             await accounts._source_standing(src, account)
-            return True
+            return True, True
         except Exception:  # noqa: BLE001 — unverifiable personal-source details stay private
-            return False
-
-
-async def _owned_by_caller(src: KnowledgeSource) -> bool:
-    """Whether the caller is a connected source's canonical owner: the check the owner's
-    sync, check and retire rest on. Its private details may still be withheld."""
-    if src.credential_mode != "connected" or not request_work.mark_mirrored():
-        return False
-    from server.knowledge.app import connected_accounts as accounts
-
-    try:
-        org, owner = await accounts.own_subject(current_auth())
-    except Exception:  # noqa: BLE001 — an unverifiable caller owns nothing
-        return False
-    return org == src.org and owner == src.owner_subject
+            return True, False
 
 
 async def handle_knowledge_source_list(
@@ -455,8 +464,9 @@ async def handle_knowledge_source_list(
     found = await store.list_sources(input.org, input.namespace)
     states = await store.read_states(input.org, input.namespace, [s.name for s in found])
     entries = []
+    caller = _Caller()
     for s in found:
-        details = await _details_allowed(s)
+        owned, details = await _source_access(s, caller)
         entries.append(
             KnowledgeSourceEntry(
                 name=s.name,
@@ -464,7 +474,7 @@ async def handle_knowledge_source_list(
                 credential_mode=s.credential_mode,
                 access=s.access,
                 owner_subject=s.owner_subject if details else "",
-                owned_by_caller=await _owned_by_caller(s),
+                owned_by_caller=owned,
                 items=s.items if details else [],
                 include=_answered_include(s) if details else [],
                 config=(domain.id_list_config(s) or {}) if details else {},
@@ -488,14 +498,14 @@ async def handle_knowledge_source_inspect(
     with private_work() if plan.marked else contextlib.nullcontext():
         src = await _source_or_404(input.org, input.namespace, input.name)
         states = await store.read_states(src.org, src.namespace, [src.name])
-        details = await _details_allowed(src)
+        owned, details = await _source_access(src, _Caller())
         output = KnowledgeSourceInspectOutput(
             name=src.name,
             kind=src.kind,
             credential_mode=src.credential_mode,
             access=src.access,
             owner_subject=src.owner_subject if details else "",
-            owned_by_caller=await _owned_by_caller(src),
+            owned_by_caller=owned,
             items=src.items if details else [],
             include=_answered_include(src) if details else [],
             config=(domain.id_list_config(src) or {}) if details else {},
