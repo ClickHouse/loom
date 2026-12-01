@@ -908,3 +908,54 @@ def test_a_parent_module_does_not_convert_its_nested_modules_payloads(tmp_path: 
     for line in root_conversions:
         assert "child/" not in line, line
     assert any("--prefix child" in line for line in root_conversions)
+
+
+def test_a_non_root_parent_does_not_convert_its_child_payloads(tmp_path: Path) -> None:
+    """The semanticdb walk runs inside the module, so payload dirs are
+    module-relative while DIRS is repository-relative. A non-root parent
+    with its own sources must still exclude its child's payloads — the
+    root-only comparison missed this and pinned the child's qualified names
+    under the parent's prefix."""
+    import subprocess
+
+    work = tmp_path / "work"
+    work.mkdir()
+    _git(work, "init", "-q", "-b", "main")
+    (work / "parent").mkdir()
+    (work / "parent" / "pom.xml").write_text(_POM.replace("__ARTIFACT__", "parent"))
+    (work / "parent" / "root.scala").write_text("object Root {}\n")
+    (work / "parent" / "child").mkdir()
+    (work / "parent" / "child" / "pom.xml").write_text(_POM.replace("__ARTIFACT__", "child"))
+    (work / "parent" / "child" / "child.scala").write_text("object Child {}\n")
+    _git(work, "add", "-A")
+    _git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+    head = _git(work, "rev-parse", "HEAD")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for fname, body in (
+        ("python", _FAKE_PYTHON),
+        ("scip-java", _FAKE_SCIP_JAVA),
+        ("mvn", _FAKE_MVN),
+    ):
+        (bin_dir / fname).write_text(body)
+        (bin_dir / fname).chmod(0o755)
+    delta = tmp_path / "delta.json"
+    done = subprocess.run(
+        ["bash", str(_SCRIPT), str(work), "--full", head],
+        env={
+            **os.environ,
+            "CALLS": str(tmp_path / "calls"),
+            "PYTHON": str(bin_dir / "python"),
+            "SCIP_JAVA": str(bin_dir / "scip-java"),
+            "MAVEN": str(bin_dir / "mvn"),
+            "DELTA_OUT": str(delta),
+        },
+        capture_output=True,
+        text=True,
+    )
+    done.check_returncode()
+    calls = (tmp_path / "calls").read_text()
+    for line in calls.splitlines():
+        if "semanticdb_to_scip.py" in line and "--prefix parent" in line:
+            assert "--semanticdb-dir ./child/" not in line, line
+    assert any("--prefix parent/child" in line for line in calls.splitlines())

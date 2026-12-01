@@ -337,9 +337,19 @@ except Exception:  # a malformed pom must not kill the module: the fallback stan
     cd "$CHECKOUT/$dir" && find . -type d -path '*META-INF/semanticdb' | sort \
       | while IFS= read -r semdir; do
         skip=0
+        # `find` starts in $CHECKOUT/$dir, so $semdir is relative to that
+        # module; DIRS entries are repository-relative. A child module's
+        # directory relative to this module is the DIRS entry with the
+        # current module's prefix removed.
         for other in "${DIRS[@]}"; do
           [[ "$other" == "$dir" || "$other" == "." ]] && continue
-          if [[ "$dir" == "." && "$semdir" == "./${other}/"* ]]; then
+          local_rel=$other
+          if [[ "$dir" != "." && "$other" == "$dir/"* ]]; then
+            local_rel=${other#"$dir"/}
+          elif [[ "$dir" != "." ]]; then
+            continue # a sibling is outside this module's tree
+          fi
+          if [[ "$semdir" == "./$local_rel/"* ]]; then
             skip=1
             break
           fi
