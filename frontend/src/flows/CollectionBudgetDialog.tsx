@@ -83,7 +83,10 @@ export function CollectionBudgetDialog({
     const problems = [capProblem(cap), capProblem(userCap)];
     setCapError(problems[0]);
     setUserCapError(problems[1]);
-    if (problems.some(Boolean)) return;
+    if (problems.some(Boolean)) {
+      setError(null);
+      return;
+    }
     // The field shows the stored cap rounded, so an unedited field is compared as text.
     if (cap.trim() !== shownCap(stored.daily_cost_cap_usd)) patch.daily_cost_cap_usd = next.daily_cost_cap_usd;
     if (next.daily_user_cost_cap_usd !== stored.daily_user_cost_cap_usd)

@@ -95,6 +95,18 @@ it.each([
   expect(api.setCollectionBudget).not.toHaveBeenCalled();
 });
 
+it("a cap range error replaces an earlier server refusal", async () => {
+  vi.mocked(api.setCollectionBudget).mockRejectedValueOnce(new Error("Inbox belongs elsewhere"));
+  render(<CollectionBudgetDialog org="o" collection={entry("col-a")} onClose={vi.fn()} />);
+  fireEvent.change(await screen.findByLabelText("Budget warning inbox"), { target: { value: "other" } });
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save budget" })));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Inbox belongs elsewhere");
+  fireEvent.change(screen.getByLabelText("Daily cost cap (USD)"), { target: { value: "-1" } });
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save budget" })));
+  expect(screen.queryByText("Inbox belongs elsewhere")).toBeNull();
+  expect(screen.getByLabelText("Daily cost cap (USD)")).toHaveAttribute("aria-invalid", "true");
+});
+
 it("shows a cap that needs nine digits exactly", async () => {
   vi.mocked(api.getNamespace).mockResolvedValueOnce({
     namespace: "col-a",
