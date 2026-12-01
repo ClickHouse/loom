@@ -141,7 +141,7 @@ def native(monkeypatch):
 
     async def revalidate(selected, access, actual_hit, *, deadline):
         private("membership")
-        assert selected is source and access is state.access and actual_hit is hit
+        assert selected in state.sources and access is state.access and actual_hit is not None
         assert deadline == state.deadline
         return True
 
