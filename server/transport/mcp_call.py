@@ -32,7 +32,7 @@ from server.core.errors import (
 from server.core.errors import ValidationError as LoomValidationError
 from server.core.naming import named, present
 from server.identity.app.caller_home import home_namespace
-from server.observability import capture_consent, genai, invocation
+from server.observability import capture_consent, genai, invocation, otel
 from server.observability.consumer import ASSISTANT_CONSUMER
 from server.observability.ledger import required_call_exit, run_id_of
 from server.operations.base import Operation
@@ -331,12 +331,10 @@ async def _call_tool(
     # Set before the replay gate and the handler: a replay's span needs the
     # tenant's tags for erasure, and the handler's provider spans read this identity.
     try:
-        from server.observability import otel as _otel_pre
-
         span_identity = _span_identity(
             op, input_obj, auth, request_id, mcp_session_id, org=rl_org, namespace=rl_ns
         )
-        _otel_pre.set_loom_attributes(**span_identity, capture_level="off")
+        otel.set_loom_attributes(**span_identity, capture_level="off")
     except Exception:  # noqa: BLE001 — identity stamping must not fail a tool call
         # The identity could not be built: capture nothing, and name the op so its
         # spans stay findable. Its model calls name no org, so they skip the model

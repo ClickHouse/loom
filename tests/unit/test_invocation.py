@@ -591,7 +591,7 @@ def test_mcp_http_batch_counts_only_calls_and_keeps_their_context_separate(spans
     enclosing = [span.attributes.get("loom.call.enclosing") for span in wrappers]
     methods = [span.attributes["rpc_method"] for span in wrappers]
     assert enclosing == [True if m == "tools/call" else None for m in methods]
-    roots = [span for span in finished if span.attributes.get("loom.call.root")]
+    roots = call_roots(spans)
     assert len(roots) == 2
     assert len({span.context.trace_id for span in roots}) == 2
     assert len({span.context.span_id for span in roots}) == 2
@@ -949,7 +949,7 @@ def test_request_span_is_tagged_for_erasure_and_left_out_of_langfuse(
     keep = otel_langfuse._LangfuseSpanFilter().keep
     assert not keep(request)
     assert keep(call)
-    # Nothing else the request opened, its tail writes included, reaches Langfuse.
+    # Nothing else the request opened reaches Langfuse.
     assert [s.name for s in finished if keep(s)] == ["loom.http"]
 
 
@@ -1252,7 +1252,7 @@ def test_an_excluded_url_still_records_the_call_span(monkeypatch, client, captur
         assert http_client.post("/v1/memory.unlock", json=BODY, headers=headers).status_code == 200
     finished = exporter.get_finished_spans()
     assert not [s for s in finished if s.kind is trace.SpanKind.SERVER]
-    assert [s.name for s in finished if s.attributes.get("loom.call.root")] == ["loom.http"]
+    assert [s.name for s in call_roots(exporter)] == ["loom.http"]
 
 
 def _hidden_op():
@@ -1368,15 +1368,15 @@ def test_a_routed_loom_op_call_refused_after_routing_is_named_after_its_op(spans
     assert root.attributes["loom.call.outcome"] == "refusal"
 
 
-def test_a_handler_timeout_through_the_endpoint_is_a_timeout(client, spans):
+def test_a_handler_timeout_through_the_endpoint_is_a_timeout(monkeypatch, client, spans):
     from server.core.errors import BackendTimeoutError
     from server.transport import http
 
-    async def times_out(payload):
+    def times_out(**fields):
         raise BackendTimeoutError("slow")
 
-    # The fixture builds this op for the one test; its handler is swapped in place.
-    object.__setattr__(http.ALL_OPERATIONS[0], "handler", times_out)
+    # The fixture's handler builds its answer here, so it raises from the real handler.
+    monkeypatch.setattr(http.ALL_OPERATIONS[0].output_model, "model_construct", times_out)
     http_client, _rows, _ran = client
     answer = http_client.post(
         "/v1/memory.unlock", json=BODY, headers={"Authorization": "Bearer alice"}

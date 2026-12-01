@@ -350,12 +350,9 @@ async def _judge_one(item: dict[str, Any]) -> None:
     # judged namespace's consent. With no explicit level `set_identity` falls back
     # to the operator default, which would override a namespace's opt-out. Fails
     # closed like the transports: unresolvable consent captures nothing.
-    try:
-        from server.observability import capture_consent as _consent
+    from server.observability import capture_consent
 
-        capture_level = await _consent.resolve(item["org"], item["namespace"])
-    except Exception:  # noqa: BLE001 — fail closed, not open
-        capture_level = "off"
+    capture_level = await capture_consent.resolve_or_off(item["org"], item["namespace"])
     set_identity(
         org=item["org"],
         namespace=item["namespace"],

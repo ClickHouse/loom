@@ -19,7 +19,7 @@ from server.core.diagnostics import codes_only
 from server.core.errors import TIMEOUT_CODES, LoomServerError, error_class
 
 _ID = re.compile(r"[a-zA-Z0-9_.:-]{1,128}")
-_current: contextvars.ContextVar[dict[str, str] | None] = contextvars.ContextVar(
+_declared: contextvars.ContextVar[dict[str, str] | None] = contextvars.ContextVar(
     "loom_invocation", default=None
 )
 
@@ -86,15 +86,15 @@ def from_headers(headers: Mapping[str, str]) -> dict[str, str]:
 
 @contextlib.contextmanager
 def bind(values: Mapping[str, str]) -> Iterator[None]:
-    token = _current.set(dict(values))
+    token = _declared.set(dict(values))
     try:
         yield
     finally:
-        _current.reset(token)
+        _declared.reset(token)
 
 
 def stamp(span: Any) -> None:
-    for key, value in (_current.get() or {}).items():
+    for key, value in (_declared.get() or {}).items():
         span.set_attribute(_ATTRIBUTES[key], value)
         span.set_attribute("langfuse.trace.metadata.loom_" + key, value)
 

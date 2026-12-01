@@ -597,9 +597,9 @@ def set_loom_attributes(
             user_id=user_id or "",
             session_id=session_id or "",
             operation=op_name,
-            # Resolved by the caller (async, TTL-cached) so the LLM path never
-            # queries for it. Empty means unresolved, which falls back to the
-            # operator level rather than inventing a consent decision.
+            # The transports pass "off" here and grant the namespace's level
+            # after the replay gate (`genai.set_capture_level`). Empty means
+            # unresolved, which falls back to the operator level.
             capture_level=capture_level,
         )
     except Exception:  # noqa: BLE001 — identity is additive; never fail a request
