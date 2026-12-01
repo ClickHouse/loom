@@ -27,7 +27,7 @@ permissions:
 env:
   PYTHON_VERSION: "3.12"
   NODE_VERSION: "22"
-  RUST_CODEGEN_VERSION: "1.84.1"
+  RUST_CODEGEN_VERSION: "1.85.1"
   # The Python jobs install the exact versions in uv.lock with this uv.
   UV_VERSION: "0.12.19"
 
@@ -81,7 +81,7 @@ jobs:
         id: python
         with:
           python-version: ${{ env.PYTHON_VERSION }}
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: false
@@ -101,6 +101,13 @@ jobs:
         run: |
           python scripts/codegen/sdk_rust_gen.py --check
           python scripts/codegen/sdk_rust_gen.py --fixtures --check
+      - name: Install Go formatter for generated contracts
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.4"
+          cache: false
+      - name: generated Go contracts are current
+        run: python scripts/codegen/sdk_go_gen.py --check
       - name: ruff format
         run: ruff format --check .
       # The Python SDK's op table, TypedDicts and per-op client are generated
@@ -116,6 +123,14 @@ jobs:
       # bytes and the executable bit.
       - name: codex plugin copies are current (bytes and executable bit)
         run: python scripts/codegen/agent_plugin_sync.py --check
+      # The standalone skill bundles are the plugin's memory, code and status
+      # skills made portable; a change to one of those skills must regenerate them.
+      - name: standalone skill bundles are current
+        run: python scripts/codegen/standalone_skills.py --check
+      # The skills the MCP transport serves are generated from the Claude Code
+      # plugin's; a change to one of those must regenerate them.
+      - name: served skills are current
+        run: python scripts/codegen/served_skills.py --check
       # docs/reference/ (configuration and the generated tables) and
       # server/operations/reach_manifest.py are generated too; the unit suite
       # checks them, this step fails faster.
@@ -176,7 +191,7 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
           package-manager-cache: false
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: false
@@ -267,7 +282,7 @@ jobs:
         id: python
         with:
           python-version: ${{ env.PYTHON_VERSION }}
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: false
@@ -331,7 +346,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 2
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: false
@@ -361,7 +376,7 @@ jobs:
           done
           uvx --python "$PYTHON_VERSION" --from "$coverage_package" coverage lcov -o "$RUNNER_TEMP/python.lcov"
       - name: Report Python changed-line coverage
-        uses: ./.github/actions/patch-coverage
+        uses: ClickHouse/loom/.github/actions/patch-coverage@63aa00bd388a5636573edaa5b10f34224785e018
         with:
           component: Python server and SDK
           report: ${{ runner.temp }}/python.lcov
@@ -381,7 +396,7 @@ jobs:
         id: python
         with:
           python-version: ${{ env.PYTHON_VERSION }}
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: false
@@ -425,7 +440,7 @@ jobs:
         id: python
         with:
           python-version: ${{ env.PYTHON_VERSION }}
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: false
@@ -537,8 +552,8 @@ jobs:
           # Every optional object on, so each template renders at least once.
           on=(--set analyticsExport.enabled=true --set analyticsExport.bucket=ci --set analyticsExport.nameKeySecret.name=ci)
           extractor=(--set extractor.enabled=true --set secrets.extractorToken="$(openssl rand -hex 24)")
-          assistant=(--set assistant.enabled=true --set assistant.existingSecret=ci)
-          # TLS on Loom's port, which the assistant (in "all") cannot reach: its own render.
+          assistant=(--set assistant.nativeEnabled=true --set env.LOOM_ASSISTANT_PROVIDER=fake)
+          # TLS on Loom's port; native tools stay in process.
           tls=(--set tls.secretName=ci --set 'ingress.annotations.alb\.ingress\.kubernetes\.io/backend-protocol=HTTPS' --set workers.enabled=true --set networkPolicy.enabled=true "${on[@]}" "${extractor[@]}")
           all=(--set workers.enabled=true --set workers.replicaCount=2 --set autoscaling.enabled=true --set networkPolicy.enabled=true --set alerts.prometheusRule.enabled=true --set mustMatchChange.publish=ci --set cellProbe.port=8777 --set settingsFile.memory_ask_recency_weight=0.3 "${on[@]}" "${extractor[@]}" "${assistant[@]}")
           # The PrometheusRule's schema: the CRD catalog at a pinned commit.
@@ -575,8 +590,6 @@ jobs:
           refused "needs analyticsExport.bucket" "${on[@]}" --set analyticsExport.bucket=
           refused "needs analyticsExport.nameKeySecret.name" "${on[@]}" --set analyticsExport.nameKeySecret.name=
           refused "expectedBucketOwner must be a quoted string" "${on[@]}" --set analyticsExport.expectedBucketOwner=123456789012
-          refused "assistant.existingSecret is required" --set assistant.enabled=true
-          refused "assistant.enabled calls Loom's port over plain HTTP" "${assistant[@]}" --set tls.secretName=ci
           refused 'set ingress.annotations."alb.ingress.kubernetes.io/backend-protocol" to HTTPS' -f "$chart/values-eks.yaml" --set tls.secretName=ci
           # The release Secret (named after the release here) and envFrom Secrets reach every pod.
           shared="is a Secret every web and workers pod loads"
@@ -607,7 +620,7 @@ jobs:
       # No Loom pod reaches the instance metadata service, with the policy on or off.
       - name: metadata egress
         run: python3 scripts/gates/helm_metadata_egress.py
-      # What LibreChat and its MongoDB can be reached by and reach, read off the render.
+      # Native assistant enablement adds no workload, store or network access.
       - name: assistant isolation
         run: python3 scripts/gates/helm_assistant_isolation.py
       # The Postgres authority's DSN, password, CA mount and egress, and its refusals.
@@ -707,7 +720,7 @@ jobs:
       - name: Collect dashboard unit coverage
         run: npm run test -- --coverage --testTimeout=10000
       - name: Report dashboard changed-line coverage
-        uses: ./.github/actions/patch-coverage
+        uses: ClickHouse/loom/.github/actions/patch-coverage@63aa00bd388a5636573edaa5b10f34224785e018
         with:
           component: Dashboard
           working-directory: frontend
@@ -818,7 +831,7 @@ jobs:
         id: python
         with:
           python-version: ${{ env.PYTHON_VERSION }}
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: false
@@ -1087,7 +1100,7 @@ jobs:
         id: python
         with:
           python-version: ${{ env.PYTHON_VERSION }}
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: false
@@ -1199,7 +1212,6 @@ jobs:
           tests/integration/test_mirror_ask_http.py
           tests/integration/test_marked_admin_events_native.py
           tests/integration/test_marked_analytics_export_native.py
-          tests/integration/test_marked_assistant_ledger_native.py
           tests/integration/test_marked_cost_summary_native.py
           tests/integration/test_marked_derived_activity_native.py
           tests/integration/test_marked_event_readers_native.py
@@ -1358,7 +1370,7 @@ jobs:
         id: python
         with:
           python-version: ${{ env.PYTHON_VERSION }}
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: false
@@ -1385,7 +1397,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        rust: ["1.84.1", stable]
+        rust: ["1.85.1", stable]
         mode: [async, blocking]
     defaults:
       run:
@@ -1439,7 +1451,7 @@ jobs:
       - name: Report Rust SDK changed-line coverage
         if: steps.rust-coverage.outcome == 'success'
         continue-on-error: true
-        uses: ./.github/actions/patch-coverage
+        uses: ClickHouse/loom/.github/actions/patch-coverage@63aa00bd388a5636573edaa5b10f34224785e018
         with:
           component: Rust SDK
           working-directory: sdk/rust
@@ -1472,7 +1484,7 @@ jobs:
         id: python
         with:
           python-version: ${{ env.PYTHON_VERSION }}
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: false
@@ -1504,7 +1516,7 @@ jobs:
       - name: Report TypeScript SDK changed-line coverage
         if: github.event_name == 'pull_request'
         continue-on-error: true
-        uses: ./.github/actions/patch-coverage
+        uses: ClickHouse/loom/.github/actions/patch-coverage@63aa00bd388a5636573edaa5b10f34224785e018
         with:
           component: TypeScript SDK
           working-directory: sdk/typescript
@@ -1554,7 +1566,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python }}
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: ${{ env.UV_VERSION }}
       - name: Adapter tests and mypy --strict
@@ -1590,7 +1602,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python }}
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: ${{ env.UV_VERSION }}
       - name: Build wheel + sdist
@@ -1626,7 +1638,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python }}
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: ${{ env.UV_VERSION }}
       - name: Build the SDK and extension distributions

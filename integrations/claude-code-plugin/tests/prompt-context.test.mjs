@@ -87,6 +87,54 @@ test("the shared HTTP transport carries only the event's explicit prompt context
   assert.equal(JSON.stringify(a).includes("private prompt"), false);
 });
 
+test("shared hook scripts attribute both parsed and lazy payloads without retaining old IDs", () => {
+  const client = JSON.stringify(new URL("../lib/loom-client.mjs", import.meta.url).href);
+  const hook = `
+    import { readStdinJson, requestJson, runHookMain } from ${client};
+    runHookMain(async () => {
+      await readStdinJson();
+      await requestJson("http://127.0.0.1:1/v1/memory.get", {
+        fetchImpl: async (_url, { headers }) => {
+          console.log(JSON.stringify(headers));
+          return { status: 200, json: async () => ({}) };
+        },
+      });
+    });
+  `;
+  const url = JSON.stringify(`data:text/javascript,${encodeURIComponent(hook)}`);
+  const script = `
+    import { runHooksTogether } from ${client};
+    const hook = ${url};
+    await runHooksTogether("not JSON", [hook + "#prepared"], { session_id: "session", turn_id: "prepared" });
+    await runHooksTogether('{"session_id":"session","turn_id":"lazy"}', [hook + "#lazy"]);
+    await runHooksTogether('{"session_id":"session"}', [hook + "#no-id"]);
+  `;
+  const child = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+    encoding: "utf8",
+    timeout: 5000,
+    env: {
+      ...process.env,
+      LOOM_CONFIG_FILE: "/nonexistent/loom-config.json",
+      LOOM_API_KEY_FILE: "/nonexistent/loom-token",
+      LOOM_API_KEY: "test-secret-must-not-leak",
+      CLAUDE_PLUGIN_OPTION_TOKEN: "",
+    },
+  });
+  assert.equal(child.status, 0, child.stderr);
+  const captures = child.stdout
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  assert.deepEqual(
+    captures.map((headers) => headers["x-loom-prompt-id"]),
+    ["prepared", "lazy", undefined],
+  );
+  assert.deepEqual(
+    captures.map((headers) => headers["x-loom-conversation-id"]),
+    ["session", "session", "session"],
+  );
+});
+
 test("invocation origin survives a hook event without a host prompt", () => {
   const headers = promptHeaders({ session_id: "session-a", hook_event_name: "SessionStart" });
   assert.equal(headers["x-loom-call-origin"], "hook");

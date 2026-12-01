@@ -80,6 +80,23 @@ def review(*responses):
     return POLICY.review(REPOSITORY, BASE, HEAD, "test-token", Opener(*responses), REPOSITORY_ID)
 
 
+def missing_head(data):
+    warning = f"No snapshots were found for the head SHA {HEAD}.".encode()
+    return Response(
+        data,
+        headers={"x-github-dependency-graph-snapshot-warnings": base64.b64encode(warning).decode()},
+    )
+
+
+def comparison(paths, *, merge_base=BASE):
+    return Response(
+        {
+            "merge_base_commit": {"sha": merge_base},
+            "files": [{"filename": path, "status": "modified"} for path in paths],
+        }
+    )
+
+
 class DependencyReviewTests(unittest.TestCase):
     def test_added_high_and_critical_fail_but_lower_and_removed_pass(self):
         result = review(
@@ -148,6 +165,88 @@ class DependencyReviewTests(unittest.TestCase):
                 )
         with self.assertRaises(POLICY.ReviewError):
             review(Response([], headers={"x-github-dependency-graph-snapshot-warnings": "%%%"}))
+
+    def test_missing_head_snapshot_checks_advisories_when_inputs_are_unchanged(self):
+        opener = Opener(
+            missing_head([change()]),
+            comparison(["frontend/src/example.ts", "sdk/java/src/main/java/example.java"]),
+        )
+        result = POLICY.review(REPOSITORY, BASE, HEAD, "test-token", opener, REPOSITORY_ID)
+        self.assertEqual(result["blocked_advisories"], 1)
+        self.assertEqual(
+            opener.requests[1][0].full_url,
+            f"https://api.github.com/repos/{REPOSITORY}/compare/{BASE}...{HEAD}?per_page=1",
+        )
+
+    def test_missing_snapshot_requires_a_complete_diff_on_both_sides(self):
+        with self.assertRaises(POLICY.ReviewError):
+            review(missing_head([]), comparison(["docs/example.md"] * 300))
+        with self.assertRaises(POLICY.ReviewError):
+            review(
+                missing_head([]),
+                comparison(["docs/example.md"], merge_base="c" * 40),
+                comparison(["sdk/rust/Cargo.toml"], merge_base="c" * 40),
+            )
+        self.assertEqual(
+            review(
+                missing_head([]),
+                comparison(["docs/example.md"], merge_base="c" * 40),
+                comparison(["README.md"], merge_base="c" * 40),
+            )["blocked_advisories"],
+            0,
+        )
+
+    def test_missing_snapshot_refuses_modified_build_inputs(self):
+        for path in (
+            "sdk/java/pom.xml",
+            ".mvn/maven.config",
+            ".cargo/config.toml",
+            "sdk/rust/src/lib.rs",
+            ".github/scripts/rust-dependency-snapshot.py",
+            ".github/scripts/test_rust_dependency_snapshot.py",
+            ".github/workflows/maven-dependency-graph.yml",
+            "unittest/__init__.py",
+            "pathlib.py",
+            "sitecustomize.py",
+        ):
+            with self.subTest(path=path), self.assertRaises(POLICY.ReviewError):
+                review(missing_head([]), comparison([path]))
+
+    def test_missing_snapshot_accepts_only_the_scheduler_change_in_submission_workflows(self):
+        expression = "$" + "{{ "
+        condition = expression + "github.event_name == 'pull_request'"
+        patch = (
+            "@@ -1,2 +1,6 @@\n+concurrency:\n"
+            f"+  group: {expression}github.workflow }}}}-{condition} && github.ref || github.sha }}}}\n"
+            f"+  cancel-in-progress: {condition} }}}}\n+\n permissions:\n   contents: read"
+        )
+        file = {
+            "filename": ".github/workflows/rust-dependency-graph.yml",
+            "status": "modified",
+            "additions": 4,
+            "deletions": 0,
+            "patch": patch,
+        }
+        data = {"merge_base_commit": {"sha": BASE}, "files": [file]}
+        self.assertEqual(review(missing_head([]), Response(data))["snapshot_inputs"], "unchanged")
+        for changes in (
+            {"patch": None},
+            {"deletions": 1},
+            {"patch": patch.replace(" permissions:", " jobs:")},
+            {"status": "renamed", "previous_filename": "sdk/rust/Cargo.toml"},
+        ):
+            with self.subTest(changes=changes), self.assertRaises(POLICY.ReviewError):
+                review(missing_head([]), Response({**data, "files": [{**file, **changes}]}))
+
+    def test_missing_snapshot_checks_the_old_name_of_a_renamed_input(self):
+        data = {
+            "merge_base_commit": {"sha": BASE},
+            "files": [
+                {"filename": "example.txt", "status": "renamed", "previous_filename": "pom.xml"}
+            ],
+        }
+        with self.assertRaises(POLICY.ReviewError):
+            review(missing_head([]), Response(data))
 
     def test_http_and_timeout_fail_without_retry(self):
         for code in (403, 404, 429, 503):
