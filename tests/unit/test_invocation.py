@@ -447,11 +447,13 @@ def test_invocation_private_export_boundary_still_drops_call_metadata(monkeypatc
         )
     )
     monkeypatch.setattr(trace, "get_tracer", provider.get_tracer)
-    with private_work():
-        with tool_call({"_meta": {"loom": {"origin": "tool"}}}):
+    with tool_call({"_meta": {"loom": {"origin": "tool"}}}):
+        with private_work():
             with trace.get_tracer("test").start_as_current_span("private.child"):
                 pass
-    assert exporter.get_finished_spans() == ()
+    exported = exporter.get_finished_spans()
+    assert [s.name for s in exported] == ["mcp.tool"]
+    assert exported[0].attributes["loom.call.origin"] == "tool"
     provider.shutdown()
 
 
@@ -1205,3 +1207,38 @@ def test_a_supplied_parent_and_the_request_span_are_both_links(spans):
         int("2" * 16, 16),
         request.get_span_context().span_id,
     }
+
+
+def test_a_traceparent_header_parents_the_request_span_and_links_the_call(
+    monkeypatch, client, capture_lookups
+):
+    from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
+
+    from server.auth import bearer, jwt
+    from tests.unit.test_http_idempotency_after_auth import BODY
+
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    monkeypatch.setattr(trace, "get_tracer", provider.get_tracer)
+    monkeypatch.setattr(jwt, "authenticate_token", bearer.authenticate_token)
+    http_client, _rows, _ran = client
+    FastAPIInstrumentor.instrument_app(http_client.app, tracer_provider=provider)
+    headers = {
+        "Authorization": "Bearer alice",
+        "traceparent": "00-11111111111111111111111111111111-2222222222222222-01",
+    }
+    try:
+        assert http_client.post("/v1/memory.unlock", json=BODY, headers=headers).status_code == 200
+    finally:
+        FastAPIInstrumentor.uninstrument_app(http_client.app)
+    finished = exporter.get_finished_spans()
+    request = next(s for s in finished if s.kind is trace.SpanKind.SERVER)
+    call = next(s for s in finished if s.attributes.get("loom.call.root"))
+    assert request.parent.span_id == int("2" * 16, 16)
+    assert call.parent is None
+    assert {link.context.span_id for link in call.links} == {
+        int("2" * 16, 16),
+        request.context.span_id,
+    }
+    provider.shutdown()

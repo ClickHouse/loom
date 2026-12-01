@@ -201,7 +201,7 @@ Attributes, StartTimeUnix)`: a cumulative series' start time is the moment its
 process first observed it, so it separates the four workers that share one
 container `HOSTNAME` (and any restart starts a new series). Checked against
 `loom.search.top_similarity` for `memory.search` per 30 min over 3 h: this form
-read 39 / 26 / 27 / 16 searches, matching the `memory.search` root spans
+read 39 / 26 / 27 / 16 searches, matching the `memory.search` call roots
 exactly; the within-bucket form without `StartTimeUnix` read 276 / 291 / 312 /
 322 — seven times the traffic, from mixing four processes' totals.
 
@@ -222,8 +222,9 @@ differences consecutive points. The two Memory Health SQL tiles ("Mean top
 similarity", "Mean retrieval confidence") take the SQL below. The counter panels are labelled "rate/volume", not "exact",
 because a reset loses the interval in which it happened.
 
-Where an exact count matters, prefer **traces** — one parent span per request,
-with `Duration` carrying the true per-request value.
+Where an exact count matters, prefer **traces** — one call root
+(`SpanAttributes['loom.call.root'] = 'true'`) per call, with `Duration` carrying
+the true per-call value.
 
 ### Retrieval quality trend — the flagship panel
 
