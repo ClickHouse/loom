@@ -572,9 +572,10 @@ def test_mcp_http_batch_counts_only_calls_and_keeps_their_context_separate(spans
     wrappers = [span for span in finished if span.name == "mcp.batch.entry"]
     assert len(wrappers) == 3
     assert all(not span.attributes.get("loom.call.root") for span in wrappers)
-    # Each call runs under its entry span; the ping entry holds no call.
-    by_method = {span.attributes["rpc_method"]: span for span in wrappers}
-    assert by_method["ping"].attributes.get("loom.call.enclosing") is None
+    # Each call runs under its own entry span; the ping entry holds no call.
+    enclosing = [span.attributes.get("loom.call.enclosing") for span in wrappers]
+    methods = [span.attributes["rpc_method"] for span in wrappers]
+    assert enclosing == [True if m == "tools/call" else None for m in methods]
     roots = [span for span in finished if span.attributes.get("loom.call.root")]
     assert len(roots) == 2
     assert len({span.context.trace_id for span in roots}) == 2
@@ -919,7 +920,6 @@ async def test_mcp_replay_keeps_the_tenant_identity(monkeypatch, gated, spans, c
 def test_request_span_is_tagged_for_erasure_and_left_out_of_langfuse(
     monkeypatch, client, capture_lookups
 ):
-
     from server.observability import otel_langfuse
     from tests.unit.test_http_idempotency_after_auth import BODY
 
@@ -1131,7 +1131,6 @@ def test_in_open_mode_a_bad_bearer_still_records_the_mcp_call(spans, mcp_client)
 def test_authenticated_batch_request_span_carries_the_token_identity(
     monkeypatch, client, capture_lookups
 ):
-
     from server.auth import bearer, jwt
     from server.observability import otel_langfuse
     from server.transport import mcp
@@ -1154,12 +1153,14 @@ def test_authenticated_batch_request_span_carries_the_token_identity(
     assert request.attributes["loom.user_id"] == "alice"
     assert request.attributes["enduser.id"] == "alice"
     assert "loom.namespace" not in request.attributes
+    entry = next(s for s in finished if s.attributes.get("rpc_method") == "tools/call")
+    assert entry.attributes["loom.call.enclosing"] is True
+    assert entry.attributes["loom.org"] == "o"
     keep = otel_langfuse._LangfuseSpanFilter().keep
     assert [s.name for s in finished if keep(s)] == ["mcp.tool"]
 
 
 def test_x_trace_id_names_the_call_trace_also_for_a_refusal(monkeypatch, client, capture_lookups):
-
     from server.auth import bearer, jwt
     from tests.unit.test_http_idempotency_after_auth import BODY
 
@@ -1196,7 +1197,6 @@ def test_a_supplied_parent_and_the_request_span_are_both_links(spans):
 def test_a_traceparent_header_parents_the_request_span_and_links_the_call(
     monkeypatch, client, capture_lookups
 ):
-
     from server.auth import bearer, jwt
     from tests.unit.test_http_idempotency_after_auth import BODY
 
@@ -1219,11 +1219,12 @@ def test_a_traceparent_header_parents_the_request_span_and_links_the_call(
     }
 
 
-def test_trace_context_takes_both_keys_from_one_source():
-    from server.observability.invocation import _trace_context
-
-    header = {"traceparent": "00-" + "1" * 32 + "-" + "2" * 16 + "-01", "tracestate": "a=1"}
-    meta = {"traceparent": "00-" + "3" * 32 + "-" + "4" * 16 + "-01"}
-    assert _trace_context(header, meta) == meta
-    assert _trace_context(header, {}) == header
-    assert _trace_context({}, {}) == {}
+def test_a_meta_parent_never_takes_a_header_trace_state(spans, mcp_client):
+    meta_parent = "00-" + "3" * 32 + "-" + "4" * 16 + "-01"
+    headers = {"traceparent": "00-" + "1" * 32 + "-" + "2" * 16 + "-01", "tracestate": "a=1"}
+    params = {"name": "loom_op", "arguments": {"op": "help"}, "_meta": {"traceparent": meta_parent}}
+    call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}
+    assert mcp_client.post("/mcp", json=call, headers=headers).status_code == 200
+    root = next(s for s in spans.get_finished_spans() if s.attributes.get("loom.call.root"))
+    link = next(link for link in root.links if link.context.span_id == int("4" * 16, 16))
+    assert not link.context.trace_state

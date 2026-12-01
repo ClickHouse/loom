@@ -575,7 +575,7 @@ def set_loom_attributes(
     session_id: str | None = None,
     capture_level: str = "",
 ) -> None:
-    """Set loom.* attributes on the active span and the request span a call runs under.
+    """Set loom.* attributes on the active span and the span a call runs under.
 
     Called from `_make_endpoint` so every span carries enough identity
     to filter in HyperDX by tenant or op. No-op when no span is
@@ -607,7 +607,7 @@ def set_loom_attributes(
     try:
         from opentelemetry import trace
 
-        # The request span a call runs under is stamped too, so per-span
+        # The span a call runs under is stamped too, so ClickStack's per-span
         # erasure finds it by the same identity as the call's own trace.
         for span in (trace.get_current_span(), invocation.enclosing_span()):
             if span is None or not span.is_recording():

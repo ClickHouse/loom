@@ -204,7 +204,7 @@ async def _gate_and_observe(
     *,
     headers: Mapping[str, str],
     dispatch: Callable[[Any], Awaitable[dict[str, Any] | None]],
-    auth: Any = None,
+    auth: Any,
 ) -> dict[str, Any] | None:
     """Refuse an unsupported protocol version first, then dispatch; a
     `tools/call` runs in its own call span."""

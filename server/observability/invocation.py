@@ -244,10 +244,11 @@ def _trace_context(*sources: Mapping[str, Any]) -> dict[str, str]:
 def _start(
     name: str, carrier: Mapping[str, str], attributes: Mapping[str, str]
 ) -> tuple[Any, Any, Any]:
-    """Enter a new root span linked to the caller's span and the request span.
+    """Enter a new root span linked to the caller's span and the span the call
+    runs under.
 
-    Returns the span's context manager, the span and the enclosing request
-    span; all None when tracing is unavailable.
+    Returns the span's context manager, the span and the span it runs under;
+    all None when tracing is unavailable.
     """
     try:
         from opentelemetry import context, trace
@@ -274,7 +275,7 @@ def _start(
     except Exception:  # noqa: BLE001 — optional tracing must not fail a call
         return None, None, None
     if enclosing is not None:
-        # Langfuse drops the request span: the call's own trace replaces it there.
+        # Langfuse drops the span the call runs under: the call's trace replaces it.
         enclosing.set_attribute("loom.call.enclosing", True)
     return manager, span, enclosing
 
