@@ -66,7 +66,10 @@ nothing that says the change exists. Two checks decide, one per source.
 repository. For them a commit counts when the indexed head of the addressed namespace
 contains it, or the indexed head of another namespace of the same repository that the
 caller may read: a release-branch commit asked of the trunk, which that branch's own
-namespace would answer too.
+namespace would answer too. `code.first_build` does not ask the tracker for the builds
+of a change the ledger or the mirror holds outside those heads. The default start of a
+`code.blame_range` window, the oldest release cut, counts only inside the addressed
+namespace's own head.
 
 A namespace at its branch tip reads the whole ledger and every commit of its branch:
 each is inside the head. The `history_until` row is resolved again on every ingest pass,

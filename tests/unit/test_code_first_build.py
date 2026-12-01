@@ -201,16 +201,20 @@ class _Repo:
         self.calls: list[tuple[int, str]] = []
         # namespace -> its indexed head; none = nothing indexed, nothing to bound
         self.heads: dict[str, str] = {}
+        # changes the ledger holds that merged after the indexed head
+        self.later: dict[int, dict[str, Any]] = {}
 
     async def all_state(self, org, ns):
         head = self.heads.get(ns, "")
         return {"git_head": {"value": head}} if head else {}
 
-    async def pr_merge_facts(self, org, ns, *, pr_number=0, merge_sha=""):
-        self.calls.append((pr_number, merge_sha))
+    async def pr_merge_facts(self, org, ns, *, pr_number=0, merge_sha="", within_head=True):
+        if within_head:
+            self.calls.append((pr_number, merge_sha))
+        rows = self.ledger if within_head else {**self.ledger, **self.later}
         if pr_number:
-            return self.ledger.get(pr_number)
-        for row in self.ledger.values():
+            return rows.get(pr_number)
+        for row in rows.values():
             if row["merge_sha"].decode() == merge_sha:
                 return row
         return None
@@ -496,6 +500,24 @@ async def test_a_commit_the_indexed_head_does_not_contain_is_a_sha_nobody_knows(
     assert _answer(later) == _answer(unknown)
     assert repo.calls == [(0, "")], "the ledger is keyed by a full sha"
     assert ("branch", NEXT) not in git.calls
+
+    # The tracker's runs name the later change, by its commit and by its PR. It is not
+    # asked about a change the ledger or the mirror holds outside the head.
+    repo.later[118800] = {"pr_number": 118800, "merge_sha": NEXT.encode(), "merged_at": T0}
+    src.naming = [_row(NEXT, MERGE, 118800, 30)]
+    never = await h.handle_code_first_build(
+        CodeFirstBuildInput(org=ORG, namespace=NS, pr_number=424242)
+    )
+    src.calls.clear()
+    for subject in ({"sha": NEXT}, {"sha": NEXT[:10]}, {"pr_number": 118800}):
+        out = await h.handle_code_first_build(CodeFirstBuildInput(org=ORG, namespace=NS, **subject))
+        assert (out.verdict, out.causes) == ("unknown", ["sha_unknown"]), subject
+        assert out.first_build == {} and out.own_builds == [] and not out.ledger_known
+    assert src.calls == [], "no tracker read for a change outside the head"
+    assert out.model_dump(exclude={"trace_run_id", "pr_number"}) == never.model_dump(
+        exclude={"trace_run_id", "pr_number"}
+    )
+    src.naming = []
 
     for inside in (MERGE, STALE):
         out = await h.handle_code_first_build(
