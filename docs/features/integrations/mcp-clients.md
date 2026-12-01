@@ -12,9 +12,9 @@ server and recall decisions saved in a namespace they have permission to read.
 Loom serves its operations as MCP tools at `<loom>/mcp`. A streamable-HTTP client connects
 with a URL and a bearer token (none on a single-user server; see local setup for
 [Cursor](cursor.md#mcp-tools) and [VS Code](vscode.md#local-single-user-server)); a
-stdio-only client goes through the
-`mcp-remote` bridge. A tool call runs the same auth, rate limit, audit and idempotency
-path as `POST /v1/<op>`. The protocol is in the [MCP reference](../../reference/mcp.md).
+stdio-only client goes through the `mcp-remote` bridge. A tool call runs the same auth,
+rate limit, audit and idempotency path as `POST /v1/<op>`. The protocol is in the
+[MCP reference](../../reference/mcp.md).
 
 ## Plugin or plain MCP
 
@@ -28,13 +28,13 @@ path as `POST /v1/<op>`. The protocol is in the [MCP reference](../../reference/
 | an agent driven through its SDK or its headless command line     | [headless bots](../../guides/headless-bots.md#3-connect-the-runtime)       | the plugin's tools, hooks and skills when it is loaded by path, else the tools alone                                                             |
 | an orchestrator running several agents                           | one MCP mount per agent ([frameworks.md](frameworks.md))                   | shared memory across the agents                                                                                                                  |
 
-A plain MCP entry does not install session hooks or the code shunt. The
-`loom_activate` tool can load the session primer on demand. Loom
-still records an implicit run per MCP session and names the agent after the client's
-`clientInfo.name` (`Cursor` becomes `cursor`). To teach the agent when to call the tools,
-add the [agent instructions](agent-instructions.md) block to a coding client's rule file,
-with `?toolset=coding` on the entry's URL (`--toolset coding` with `loom install`, the
-default only for Claude Code, Codex, Cursor, Gemini CLI and OpenCode).
+A plain MCP entry does not install session hooks or the code shunt. The `loom_activate`
+tool can load the session primer on demand. Loom still records an implicit run per MCP
+session and names the agent after the client's `clientInfo.name` (`Cursor` becomes
+`cursor`). To teach the agent when to call the tools, add the
+[agent instructions](agent-instructions.md) block to a coding client's rule file, with
+`?toolset=coding` on the entry's URL (`--toolset coding` with `loom install`, the default
+only for Claude Code, Codex, Cursor, Gemini CLI and OpenCode).
 
 ### Skills from the server
 
@@ -111,7 +111,7 @@ that only reads can use a `viewer` token; see
 | ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------- | ----------------------------------------------------------------------- |
 | `claude-desktop` | `~/.config/Claude/claude_desktop_config.json`                                                                                                        | `mcpServers`      | `npx mcp-remote` bridge                                                 |
 | `cursor`         | `~/.cursor/mcp.json`                                                                                                                                 | `mcpServers`      | `url` + `headers`                                                       |
-| `vscode`         | `~/.config/Code/User/mcp.json` (a separate file, so `settings.json` is left alone)                                                                   | `servers`         | `url` + `headers` + `type: "http"`                                      |
+| `vscode`         | `~/.config/Code/User/mcp.json`, the default Stable profile (`settings.json` is left alone); for Copilot see [VS Code](vscode.md)                     | `servers`         | `url` + `headers` + `type: "http"`                                      |
 | `cline`          | `~/.config/Code/User/globalStorage/saoudrizwan.claude-dev/settings/cline_mcp_settings.json`                                                          | `mcpServers`      | `npx mcp-remote` bridge                                                 |
 | `windsurf`       | `~/.codeium/windsurf/mcp_config.json`                                                                                                                | `mcpServers`      | `url` + `headers`                                                       |
 | `zed`            | `~/.config/zed/settings.json`                                                                                                                        | `context_servers` | `url` + `headers`                                                       |
@@ -248,18 +248,14 @@ Two more URL parameters shape a connection:
   register `loom-tracker` at `?toolset=tracker` beside `loom` at `?toolset=coding`, for
   example with `loom install --client cursor --name loom-tracker --toolset tracker`.
 
-`loom install --client vscode` writes to the [default Stable editor profile](vscode.md#editor-profile-for-the-local-harness)
-at the standard user data location. For a native Copilot configuration, follow the
-[VS Code setup](vscode.md).
-
 ## Other editors and agents
 
-[`loom install`](#what-it-writes-per-client) covers the clients in its table. Each client below reaches
-`<loom>/mcp` with its own config. In the entries, `URL` is `http://localhost:7777/mcp` for
-a single-user server on the same machine (no header needed) or
-`https://loom.example.com/mcp` with a token; add `?toolset=coding` for a coding agent that
-uses the code index ([choosing a toolset](#choosing-a-toolset)). Restart or reload the
-client afterwards.
+[`loom install`](#what-it-writes-per-client) covers the clients in its table. Each client
+below reaches `<loom>/mcp` with its own config. In the entries, `URL` is
+`http://localhost:7777/mcp` for a single-user server on the same machine (no header
+needed) or `https://loom.example.com/mcp` with a token; add `?toolset=coding` for a coding
+agent that uses the code index ([choosing a toolset](#choosing-a-toolset)). Restart or
+reload the client afterwards.
 
 | Client                                                              | Where                                                                                                                                                                                                                                                                              | Entry                                                                                                                                                                                                                                                                                                                                                               | Checked                                                            |
 | ------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |

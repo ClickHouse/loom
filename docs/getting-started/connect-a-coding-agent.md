@@ -124,7 +124,7 @@ use the [Cursor install link](../features/integrations/cursor.md#mcp-tools) or f
 [VS Code setup](../features/integrations/vscode.md#local-single-user-server). To connect
 the Copilot harness to another Loom server, use its
 [personal MCP configuration](../features/integrations/vscode.md#any-other-server).
-For configurations managed by the editor, in the dashboard,
+For any other client with a token, in the dashboard,
 open **Settings → Tokens**, fill in the **New token** form (press **New token** first if a
 token exists) and press **Create token**, then choose your client under **Connect**.
 The dialog shows the entry for its config file, with the token in it. The **VS Code**
