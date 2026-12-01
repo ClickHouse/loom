@@ -371,7 +371,8 @@ async def test_official_sdk_sources_read_selected_content(
         discovery = await source.discover()
         page = await (source.list_resources() if kind == "resources" else source.search("selected"))
         assert {item.resource_id for item in page.items} == {APPROVED, EXTRA}
-        assert page.complete is True
+        # A search mapping without a cursor path cannot show that its page is the last.
+        assert page.complete is (kind == "resources")
         assert all(item.receipt is None for item in page.items)
         if kind == "tools":
             assert discovery.tools == ("read_document", "search_documents")

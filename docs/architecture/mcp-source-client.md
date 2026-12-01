@@ -1,6 +1,6 @@
 # Outbound MCP source client
 
-The outbound MCP source client reads resources through a configured remote HTTP endpoint.
+The outbound MCP source client reads resources through a configured remote HTTPS endpoint.
 It provides protocol discovery and normalized evidence without storing documents, authorizing
 Loom readers or running an agent. Source lifecycle and publication remain responsibilities
 of the [document source layer](document-sources.md).
@@ -61,18 +61,26 @@ Schema drift refuses the configured operation. A catalog change before the final
 check completes also refuses tool discovery and mapped results.
 Returned resource links are evidence, never instructions to fetch an arbitrary URL.
 Listing and search do not expand the explicitly approved resource identities. An empty
-selection grants no read authority.
+selection grants no read authority. A listing leaves out a resource whose URI the SDK would
+respell, and that page is then not complete. A search page is complete only when its
+mapping names a cursor path and the response omits the cursor. The caller's access check
+runs before each request and on every received chunk, so it must be cheap.
 
 The qualified content profile is text resources and mapped structured tool output. Binary
 resource blobs and tools that return only unstructured text are unsupported. Approved
-tool schemas use a bounded subset with closed objects, bounded arrays and strings,
-and no references, regular expressions or combinatorial validators.
-Keywords must belong to the schema's declared type. External schema retrieval is
-disabled independently of configuration validation.
+tool schemas use a bounded subset: typed nodes with no references (`$ref`, `$defs`),
+regular expressions or combinatorial validators (`anyOf`, `oneOf`, `allOf`).
+Keywords must belong to the schema's declared type. Size bounds and a closed
+`additionalProperties` are optional, since every value is also capped by its byte
+budget, and a top-level 2020-12 or draft-07 `$schema` is accepted as an annotation.
+Schemas generated from nested or optional Python models use `$ref` and `anyOf`, so
+those tools are unsupported. External schema retrieval is disabled independently of
+configuration validation. A mapping or selection that can never succeed is refused
+with `config` when the client is constructed.
 
 Each read produces normalized evidence: resource identity, citation URI, title, media
 type, content and any supplied revision. A read receipt binds the requested identity,
-configured operation and returned text; listing metadata and search snippets have no
+configured operation, returned text and the configuration fingerprint; listing metadata and search snippets have no
 successful resource-read receipt. Identity is scoped by the source connection;
 the same upstream identifier on another connection denotes separate evidence. A caller
 that persists a document must retain the connection and resource identity with its

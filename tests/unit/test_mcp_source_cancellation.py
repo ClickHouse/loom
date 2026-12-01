@@ -1460,7 +1460,7 @@ async def test_accepted_notification_does_not_allow_accepted_read_request(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("status", [202, 404, 500])
+@pytest.mark.parametrize("status", [202, 500])
 async def test_status_cursor_delete_unexpected_status_is_not_silently_ignored(
     monkeypatch: pytest.MonkeyPatch, status: int
 ) -> None:
@@ -1698,10 +1698,12 @@ async def test_native_resource_identity_is_not_normalized(
     async with source.MCPSourceClient(
         config, None, validate_access=access, _transport=FixtureTransport(fixture)
     ) as remote:
-        with pytest.raises(source.MCPSourceError, match="unsupported"):
-            if phase == "list":
-                await remote.list_resources()
-            else:
+        if phase == "list":
+            # The respelled row leaves the page, which cannot then claim completeness.
+            page = await remote.list_resources()
+            assert page.items == () and not page.complete
+        else:
+            with pytest.raises(source.MCPSourceError, match="unsupported"):
                 await remote.read(selected)
     assert fixture.reads == (1 if phase == "response" else 0)
 

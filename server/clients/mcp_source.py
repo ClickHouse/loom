@@ -24,12 +24,12 @@ from jsonschema import Draft202012Validator, SchemaError
 from mcp import ClientSession, types
 from mcp.client.streamable_http import streamable_http_client
 from mcp.shared.exceptions import McpError
-from pydantic import AnyUrl, field_validator
+from pydantic import AnyUrl, Field, field_validator, model_validator
 from referencing import Registry
 from referencing.exceptions import Unresolvable
 
 from server.core.diagnostics import private_work
-from server.core.webhooks import pinned_target
+from server.core.webhooks import pinned_target, tls
 
 ErrorCode = Literal[
     "config", "unsupported", "denied", "protocol", "schema", "limit", "timeout", "closed"
@@ -85,7 +85,8 @@ def _check_response(method: str, response: httpx.Response, body: bytes) -> None:
     if status == 405 and method in {"GET", "DELETE"}:
         return
     if method == "DELETE":
-        if status not in {200, 204}:
+        # A server that already ended the session answers 404.
+        if status not in {200, 204, 404}:
             raise MCPSourceError("protocol")
         return
     if method == "POST" and status in {200, 202}:
@@ -121,7 +122,27 @@ def _check_resource_uris(rows: Any) -> Any:
 
 
 class _ListResourcesResult(types.ListResourcesResult):
-    _check_uris = field_validator("resources", mode="before")(_check_resource_uris)
+    # Rows whose URI the SDK would respell cannot be read, so they leave the page
+    # and the page cannot claim to be complete.
+    skipped_resources: int = Field(default=0, exclude=True)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _skip_respelled_uris(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        data = {key: value for key, value in data.items() if key != "skipped_resources"}
+        rows = data.get("resources")
+        if isinstance(rows, list):
+            kept = []
+            for row in rows:
+                try:
+                    _check_resource_uris([row])
+                except (MCPSourceError, ValueError):
+                    continue
+                kept.append(row)
+            data["resources"], data["skipped_resources"] = kept, len(rows) - len(kept)
+        return data
 
 
 class _ReadResourceResult(types.ReadResourceResult):
@@ -282,7 +303,11 @@ def _origin(url: str) -> tuple[str, str, int]:
 
 
 # This subset has no references, regular expressions or combinatorial validators.
-_SCHEMA_KEYS = frozenset({"type", "enum", "const", "title", "description"})
+# Size bounds are optional: every value is also capped by its byte budget.
+_SCHEMA_KEYS = frozenset({"type", "enum", "const", "title", "description", "default"})
+_SCHEMA_DIALECTS = frozenset(
+    {"https://json-schema.org/draft/2020-12/schema", "http://json-schema.org/draft-07/schema#"}
+)
 _SCHEMA_TYPE_KEYS = {
     "object": {"properties", "required", "additionalProperties"},
     "array": {"items", "maxItems", "minItems"},
@@ -309,7 +334,7 @@ def _schema(schema: dict[str, Any]) -> None:
         if set(node) - (_SCHEMA_KEYS | _SCHEMA_TYPE_KEYS[kind]):
             raise MCPSourceError("schema")
         if node["type"] == "object":
-            if node.get("additionalProperties") is not False:
+            if not isinstance(node.get("additionalProperties", False), bool):
                 raise MCPSourceError("schema")
             properties = node.get("properties", {})
             if not isinstance(properties, dict) or len(properties) > 32:
@@ -318,24 +343,35 @@ def _schema(schema: dict[str, Any]) -> None:
                 _string(name, 128)
                 visit(child, depth + 1)
         if node["type"] == "array":
-            if type(node.get("maxItems")) is not int or not 0 <= node["maxItems"] <= 1000:
+            if "maxItems" in node and (
+                type(node["maxItems"]) is not int or not 0 <= node["maxItems"] <= 1000
+            ):
                 raise MCPSourceError("schema")
             visit(node.get("items"), depth + 1)
         if node["type"] == "string":
-            if type(node.get("maxLength")) is not int or not 0 <= node["maxLength"] <= 4_000_000:
+            if "maxLength" in node and (
+                type(node["maxLength"]) is not int or not 0 <= node["maxLength"] <= 4_000_000
+            ):
                 raise MCPSourceError("schema")
         if "enum" in node and (not isinstance(node["enum"], list) or len(node["enum"]) > 32):
             raise MCPSourceError("schema")
 
-    visit(schema, 0)
+    if not isinstance(schema, dict):
+        raise MCPSourceError("schema")
+    # A top-level dialect annotation is accepted; validation always uses 2020-12.
+    body = {key: value for key, value in schema.items() if key != "$schema"}
+    if "$schema" in schema and schema["$schema"] not in _SCHEMA_DIALECTS:
+        raise MCPSourceError("schema")
+    visit(body, 0)
     try:
-        Draft202012Validator.check_schema(schema)
+        Draft202012Validator.check_schema(body)
     except (SchemaError, ValueError, TypeError, RecursionError):
         raise MCPSourceError("schema") from None
 
 
 def _validate(schema: dict[str, Any], value: Any, maximum: int) -> None:
     _json(value, maximum)
+    schema = {key: rule for key, rule in schema.items() if key != "$schema"}
     try:
         # An explicit empty registry never retrieves external schema resources.
         valid = Draft202012Validator(schema, registry=Registry()).is_valid(value)
@@ -410,7 +446,7 @@ class _PinnedTransport(httpx.AsyncBaseTransport):
         self.inner = (
             transport
             if transport is not None
-            else httpx.AsyncHTTPTransport(retries=0, trust_env=False)
+            else httpx.AsyncHTTPTransport(verify=tls(), retries=0, trust_env=False)
         )
         self.received, self.requests = 0, 0
         self.target: tuple[str, str, str] | None = None
@@ -613,71 +649,76 @@ class MCPSourceClient:
         self._test_transport = _transport
         self.credential = credential
         self.validate_access = validate_access
-        origin = _origin(config.endpoint)
-        if credential is None:
-            if config.bearer_audience is not None:
+        # Any refusal here is the operator's configuration, never the remote server.
+        try:
+            origin = _origin(config.endpoint)
+            if credential is None:
+                if config.bearer_audience is not None:
+                    raise MCPSourceError("config")
+            elif (
+                config.bearer_audience is None
+                or origin != _origin(config.bearer_audience)
+                or credential.audience != config.bearer_audience
+                or not isinstance(credential.token, str)
+                or not 0 < len(credential.token) <= 8192
+                or any(not 33 <= ord(c) <= 126 for c in credential.token)
+            ):
                 raise MCPSourceError("config")
-        elif (
-            config.bearer_audience is None
-            or origin != _origin(config.bearer_audience)
-            or credential.audience != config.bearer_audience
-            or not isinstance(credential.token, str)
-            or not 0 < len(credential.token) <= 8192
-            or any(not 33 <= ord(c) <= 126 for c in credential.token)
-        ):
-            raise MCPSourceError("config")
-        if len(config.approved_tools) > 2 or len(set(config.approved_tools)) != len(
-            config.approved_tools
-        ):
-            raise MCPSourceError("config")
-        mappings = [m for m in (self._config.search, self._config.read) if m is not None]
-        if set(config.approved_tools) != {m.name for m in mappings}:
-            raise MCPSourceError("config")
-        read = self._config.read
-        # A read makes one call and keeps its whole response, so it takes no cursor.
-        if (
-            read is not None
-            and (
-                not read.text_path
-                or read.cursor_argument is not None
-                or read.next_cursor_path is not None
+            if len(config.approved_tools) > 2 or len(set(config.approved_tools)) != len(
+                config.approved_tools
+            ):
+                raise MCPSourceError("config")
+            mappings = [m for m in (self._config.search, self._config.read) if m is not None]
+            if set(config.approved_tools) != {m.name for m in mappings}:
+                raise MCPSourceError("config")
+            read = self._config.read
+            # A read makes one call and keeps its whole response, so it takes no cursor.
+            if (
+                read is not None
+                and (
+                    not read.text_path
+                    or read.cursor_argument is not None
+                    or read.next_cursor_path is not None
+                )
+            ) or (self._config.search is not None and not self._config.search.items_path):
+                raise MCPSourceError("config")
+            for mapping in mappings:
+                _validate_tool_mapping(mapping)
+            self._privacy: ExitStack | None = None
+            self._owner_task: asyncio.Task[None] | None = None
+            self._ready: asyncio.Future[None] | None = None
+            self._closing = False
+            self._draining = False
+            self._owner_failure: ErrorCode | None = None
+            self._session: ClientSession | None = None
+            self._transport: _PinnedTransport | None = None
+            self._operation_failure: ErrorCode | None = None
+            self._deadline = 0.0
+            self._discovery: MCPDiscovery | None = None
+            self._tools_supported = False
+            self._tool_catalog_generation = 0
+            self._tool_dispatch_lock = asyncio.Lock()
+            self._tool_dispatch_generation: int | None = None
+            self._pages, self._results = 0, 0
+            self._issued_cursors: set[tuple[tuple[str, str], str]] = set()
+            self._used_cursors: set[tuple[tuple[str, str], str]] = set()
+            if len(config.approved_resource_ids) > config.limits.max_results:
+                raise MCPSourceError("config")
+            self._selected_ids = frozenset(
+                _string(identity) for identity in config.approved_resource_ids
             )
-        ) or (self._config.search is not None and not self._config.search.items_path):
-            raise MCPSourceError("config")
-        for mapping in mappings:
-            _validate_tool_mapping(mapping)
-        self._privacy: ExitStack | None = None
-        self._owner_task: asyncio.Task[None] | None = None
-        self._ready: asyncio.Future[None] | None = None
-        self._closing = False
-        self._draining = False
-        self._owner_failure: ErrorCode | None = None
-        self._session: ClientSession | None = None
-        self._transport: _PinnedTransport | None = None
-        self._operation_failure: ErrorCode | None = None
-        self._deadline = 0.0
-        self._discovery: MCPDiscovery | None = None
-        self._tools_supported = False
-        self._tool_catalog_generation = 0
-        self._tool_dispatch_lock = asyncio.Lock()
-        self._tool_dispatch_generation: int | None = None
-        self._pages, self._results = 0, 0
-        self._issued_cursors: set[tuple[tuple[str, str], str]] = set()
-        self._used_cursors: set[tuple[tuple[str, str], str]] = set()
-        if len(config.approved_resource_ids) > config.limits.max_results:
-            raise MCPSourceError("config")
-        self._selected_ids = frozenset(
-            _string(identity) for identity in config.approved_resource_ids
-        )
-        if config.read is None:
-            # Resource reads send each selected id as a URI, so it must keep its spelling.
-            for identity in self._selected_ids:
-                try:
-                    _resource_uri(identity)
-                except (MCPSourceError, ValueError):
-                    raise MCPSourceError("config") from None
-        self._resource_titles: dict[str, str] = {}
-        self._config_sha256 = hashlib.sha256(_json(asdict(self._config), 131_072)).hexdigest()
+            if config.read is None:
+                # Resource reads send each selected id as a URI, so it must keep its spelling.
+                for identity in self._selected_ids:
+                    try:
+                        _resource_uri(identity)
+                    except (MCPSourceError, ValueError):
+                        raise MCPSourceError("config") from None
+            self._resource_titles: dict[str, str] = {}
+            self._config_sha256 = hashlib.sha256(_json(asdict(self._config), 4_194_304)).hexdigest()
+
+        except MCPSourceError:
+            raise MCPSourceError("config") from None
 
     def __repr__(self) -> str:
         return "MCPSourceClient(<redacted>)"
@@ -996,7 +1037,12 @@ class MCPSourceClient:
             raise MCPSourceError("limit")
 
     def _page(
-        self, items: list[MCPEvidence], cursor: str | None, scope: tuple[str, str]
+        self,
+        items: list[MCPEvidence],
+        cursor: str | None,
+        scope: tuple[str, str],
+        *,
+        complete: bool = True,
     ) -> MCPPage:
         self._results += len(items)
         if self._results > self._config.limits.max_results:
@@ -1007,7 +1053,7 @@ class MCPSourceClient:
             if key in self._issued_cursors:
                 raise MCPSourceError("protocol")
             self._issued_cursors.add(key)
-        return MCPPage(tuple(items), cursor, cursor is None)
+        return MCPPage(tuple(items), cursor, complete and cursor is None)
 
     async def list_resources(self, cursor: str | None = None) -> MCPPage:
         async def action(session: ClientSession) -> MCPPage:
@@ -1026,7 +1072,12 @@ class MCPSourceClient:
                 title = _string(resource.title or resource.name)
                 items.append(MCPEvidence(identity, identity, title))
                 self._resource_titles[identity] = title
-            return self._page(items, result.nextCursor, ("resources", ""))
+            return self._page(
+                items,
+                result.nextCursor,
+                ("resources", ""),
+                complete=result.skipped_resources == 0,
+            )
 
         return await self._run(action)
 
@@ -1101,6 +1152,8 @@ class MCPSourceClient:
                 items,
                 None if next_cursor is _MISSING_CURSOR else _string(next_cursor),
                 ("search", query),
+                # Without a cursor mapping a page cannot show that it is the last.
+                complete=mapping.next_cursor_path is not None,
             )
 
         return await self._run(action, pins_tools=self._config.search is not None)

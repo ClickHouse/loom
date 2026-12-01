@@ -257,7 +257,8 @@ async def test_sdk_resources_and_mapped_tools_yield_the_same_evidence(
             remote.config_sha256,
         )
         assert all(item.receipt is None for item in page.items)
-        assert page.complete and page.next_cursor is None
+        # A search without a cursor mapping cannot show that its page is the last.
+        assert page.complete is not tools and page.next_cursor is None
         assert discovery.tools == (("fetch", "find") if tools else ())
         assert all(request["url"] == "https://93.184.216.34/mcp" for request in state["requests"])
         assert all(request["headers"]["host"] == "source.example" for request in state["requests"])
@@ -590,11 +591,13 @@ async def test_list_and_search_cannot_grant_read_authority(
         assert len(state["calls"]) == before
 
 
-def test_configuration_must_fit_receipt_fingerprint_before_contact() -> None:
-    ids = tuple(f"doc://workspace/{index}/" + "x" * 1900 for index in range(73))
-    assert len(client(config(approved_resource_ids=ids[:64])).config_sha256) == 64
-    with pytest.raises(source.MCPSourceError, match="limit"):
-        client(config(approved_resource_ids=ids))
+def test_largest_selection_fits_the_receipt_fingerprint() -> None:
+    limits = source.MCPLimits(max_results=1000)
+    ids = tuple(f"doc://workspace/{index:04}/" + "x" * 2000 for index in range(1001))
+    selected = config(approved_resource_ids=ids[:1000], limits=limits)
+    assert len(client(selected).config_sha256) == 64
+    with pytest.raises(source.MCPSourceError, match="^MCP source config$"):
+        client(config(approved_resource_ids=ids, limits=limits))
 
 
 @pytest.mark.asyncio
@@ -839,7 +842,7 @@ async def test_existing_pin_helper_is_used_once_and_transport_strips_foreign_hea
 def test_schema_hardening_rejects_type_inapplicable_keywords(node: dict[str, Any]) -> None:
     read = mapping("fetch")
     read.output_schema["properties"]["text"] = node
-    with pytest.raises(source.MCPSourceError, match="schema"):
+    with pytest.raises(source.MCPSourceError, match="^MCP source config$"):
         client(source.MCPSourceConfig(ENDPOINT, ENDPOINT, approved_tools=("fetch",), read=read))
 
 
@@ -890,6 +893,60 @@ def test_schema_hardening_retains_supported_subset_validation() -> None:
     for invalid in ({"rows": [], "count": 1}, {"rows": ["one"], "count": 3}):
         with pytest.raises(source.MCPSourceError, match="schema"):
             source._validate(schema, invalid, 1024)
+
+
+def test_schemas_without_optional_bounds_and_with_a_dialect_are_accepted() -> None:
+    # The shape the TypeScript SDK emits: a dialect, no size bounds, optional fields.
+    schema = {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+            "id": {"type": "string"},
+            "tags": {"type": "array", "items": {"type": "string"}},
+            "limit": {"type": "integer", "default": 10},
+        },
+        "required": ["id"],
+        "additionalProperties": False,
+    }
+    source._schema(schema)
+    source._validate(schema, {"id": "a", "tags": ["b"]}, 1024)
+    with pytest.raises(source.MCPSourceError, match="limit"):
+        source._validate(schema, {"id": "a" * 2000}, 1024)
+
+
+@pytest.mark.parametrize(
+    "schema",
+    [
+        {"$schema": "https://elsewhere.example/schema", "type": "string"},
+        {"type": "object", "additionalProperties": {"type": "string"}},
+        {"type": "object", "properties": {"a": {"$ref": "#/$defs/a"}}, "$defs": {}},
+        {"anyOf": [{"type": "string"}, {"type": "null"}]},
+    ],
+    ids=["unknown-dialect", "schema-additional", "local-ref", "any-of"],
+)
+def test_schemas_outside_the_subset_are_still_refused(schema: dict[str, Any]) -> None:
+    with pytest.raises(source.MCPSourceError, match="schema"):
+        source._schema(schema)
+
+
+def test_tool_mapping_refusals_at_construction_are_config_errors() -> None:
+    read = replace(mapping("fetch"), name="")
+    with pytest.raises(source.MCPSourceError, match="^MCP source config$"):
+        client(source.MCPSourceConfig(ENDPOINT, ENDPOINT, approved_tools=("",), read=read))
+
+
+def test_listing_skips_uris_the_sdk_would_respell() -> None:
+    raw = {
+        "resources": [
+            {"uri": IDENTITY, "name": "One"},
+            {"uri": "HTTPS://Docs.example/a", "name": "Respelled"},
+            {"uri": "https://user:secret@docs.example/b", "name": "Credentialed"},
+        ],
+        "skipped_resources": 0,
+    }
+    result = source._ListResourcesResult.model_validate(raw)
+    assert [str(row.uri) for row in result.resources] == [IDENTITY]
+    assert result.skipped_resources == 2
 
 
 def paginated_config() -> source.MCPSourceConfig:
