@@ -8,7 +8,7 @@ from typing import Any
 from uuid import UUID
 
 from server.core.cell import normalise_host
-from server.core.ch_bounded import decode_json
+from server.core.strict_json import decode_json
 
 MAX_CELLS = 4096  # not a setting: coordinator and directory share one finite fleet protocol
 MAX_CENSUS_BYTES = 4 * 1024 * 1024  # not a setting: the client refuses larger census documents

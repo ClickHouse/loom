@@ -223,7 +223,6 @@ async def test_an_invalid_argument_refuses_before_the_started_audit(
     from fastapi import FastAPI
 
     from server.cli import cell_each_http
-    from server.core import settings_overrides
     from server.core.hashing import sha256_value
     from server.insights.app import cell_admin_routes as routes
     from server.insights.app.cell_admin_auth import (
@@ -238,7 +237,7 @@ async def test_an_invalid_argument_refuses_before_the_started_audit(
         auth, AutomationBinding("alpha", "deploy-alpha", "automation-alpha", "A" * 43)
     )
     monkeypatch.setattr(routes, "verify_automation", AsyncMock(return_value=verified))
-    monkeypatch.setattr(settings_overrides, "is_secret_field", lambda name: secret)
+    monkeypatch.setattr(routes.actions, "is_secret_field", lambda name: secret)
     business = AsyncMock(side_effect=AssertionError("business reached"))
     audit = AsyncMock(side_effect=AssertionError("audit reached"))
     owner = routes.security_actions if hasattr(routes.security_actions, action) else routes.actions

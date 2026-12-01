@@ -45,7 +45,7 @@ async def test_blacklist_add_stamps_the_caller(
 
     rows: list[dict[str, Any]] = []
 
-    async def _insert(row: dict[str, Any], **_: Any) -> None:
+    async def _insert(row: dict[str, Any]) -> None:
         rows.append(row)
 
     async def _bump(**_k: Any) -> None:
@@ -167,7 +167,7 @@ async def test_with_auth_off_the_body_names_the_author(monkeypatch: pytest.Monke
 
     rows: list[dict[str, Any]] = []
 
-    async def _insert(row: dict[str, Any], **_: Any) -> None:
+    async def _insert(row: dict[str, Any]) -> None:
         rows.append(row)
 
     async def _bump(**_k: Any) -> None:
@@ -189,7 +189,7 @@ async def test_a_service_account_is_stamped_as_a_process(monkeypatch: pytest.Mon
 
     rows: list[dict[str, Any]] = []
 
-    async def _insert(row: dict[str, Any], **_: Any) -> None:
+    async def _insert(row: dict[str, Any]) -> None:
         rows.append(row)
 
     async def _bump(**_k: Any) -> None:

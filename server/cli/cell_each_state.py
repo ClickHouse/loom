@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
-from server.core.ch_bounded import decode_json
+from server.core.strict_json import decode_json
 
 if TYPE_CHECKING:
     from server.cli.cell_each import Command

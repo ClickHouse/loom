@@ -5,15 +5,15 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 
 from server.auth.context import current_auth_var
 from server.auth.jwt import AuthInfo
-from server.core.ch import set_query_tag, statement_timeout
-from server.core.ch_bounded import BoundedReadError
+from server.core.ch import set_query_tag, statement_ceilings, statement_timeout
 from server.core.hashing import sha256_value
 from server.insights.api.models_cell_admin import (
     CellActionInput,
@@ -74,17 +74,46 @@ _REFUSALS = frozenset(
 )
 
 
+# Not settings: the fixed envelope every cell reports through cell.capabilities.
+ACTION_TIMEOUT_S = 30.0
+MAX_RESPONSE_BYTES = 2 * 1024**2
+# Each ClickHouse statement an action issues, in whatever owner, stops at this time
+# and these ceilings: a read past one fails the action instead of running long.
+STATEMENT_TIMEOUT_S = 2.0
+STATEMENT_CEILINGS = {
+    "max_memory_usage": 256 * 1024**2,
+    "max_rows_to_read": 10_000_000,
+    "max_bytes_to_read": 1024**3,
+    "max_result_rows": 100_000,
+    "max_result_bytes": 64 * 1024**2,
+}
+
+
+class CellActionError(ValueError):
+    """The action cannot answer within the cell administration envelope."""
+
+
+@asynccontextmanager
+async def bounded(deadline: float) -> AsyncIterator[None]:
+    """The one bounded context every cell action runs its ordinary owners in: the
+    action's deadline, and a time limit and ceilings on each ClickHouse statement.
+    Postgres statements keep the pool's statement timeout under the same deadline."""
+    async with asyncio.timeout_at(deadline):
+        with statement_timeout(STATEMENT_TIMEOUT_S), statement_ceilings(**STATEMENT_CEILINGS):
+            yield
+
+
 def _encode(value: Any, maximum: int) -> bytes:
     raw = json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
     if len(raw) > maximum:
-        raise BoundedReadError("Cell administration response exceeds its allowance")
+        raise CellActionError("Cell administration response exceeds its allowance")
     return raw
 
 
 def _audit_subject(subject: dict[str, Any]) -> None:
     # audit_row uses this ASCII JSON representation, including its spaces.
     if len(json.dumps(subject, sort_keys=True, default=str).encode()) > 2048:
-        raise BoundedReadError("Cell administration audit exceeds its allowance")
+        raise CellActionError("Cell administration audit exceeds its allowance")
 
 
 def _intent(body: CellActionInput, action: str) -> None:
@@ -95,17 +124,11 @@ def _intent(body: CellActionInput, action: str) -> None:
         raise HTTPException(422, detail={"code": "invalid_arguments"})
 
 
-async def _audit(event: str, actor: str, subject: dict[str, Any], deadline: float) -> str:
+async def _audit(event: str, actor: str, subject: dict[str, Any]) -> str:
     _audit_subject(subject)
-    remaining = min(2.0, deadline - time.monotonic())
-    if remaining <= 0:
-        raise BoundedReadError("Cell administration allowance exhausted")
-    with statement_timeout(remaining):
-        row_hash = await audit.emit_strict(
-            event, org="-", namespace="-", actor=actor, subject=subject
-        )
+    row_hash = await audit.emit_strict(event, org="-", namespace="-", actor=actor, subject=subject)
     if not row_hash:
-        raise BoundedReadError("Cell administration audit was not confirmed")
+        raise CellActionError("Cell administration audit was not confirmed")
     return row_hash
 
 
@@ -136,11 +159,11 @@ async def _perform(
     action: str,
     handler: Callable[..., Awaitable[dict[str, Any]]],
 ) -> Response:
-    deadline = time.monotonic() + 30.0
+    deadline = time.monotonic() + ACTION_TIMEOUT_S
     subject = {"context": body.context.model_dump(), "action": action}
     token = current_auth_var.set(auth)
     try:
-        async with asyncio.timeout_at(deadline):
+        async with bounded(deadline):
             try:
                 refuse_browser_reach(request, "cell administration")
                 _intent(body, action)
@@ -148,23 +171,17 @@ async def _perform(
                 actions.check_arguments(body)
                 set_query_tag("cell.each." + action)
                 _audit_subject({**subject, "started_audit": "0" * 64, "result_digest": "0" * 64})
-                started = await _audit(
-                    "cell.each_started", verified.auth.subject, subject, deadline
-                )
+                started = await _audit("cell.each_started", verified.auth.subject, subject)
             except Exception as error:  # noqa: BLE001 — only this pre-business block may certify refusal
                 return _refusal(body, action, error)
-            options: dict[str, Any] = {"deadline": deadline}
-            if action == "settings_set":
-                options["actor"] = verified.auth.subject
             # Every failure from this invocation onward remains unsettled to the client.
-            result = await handler(body, **options)
-            _encode(result, 2 * 1024**2)
+            result = await handler(body)
+            _encode(result, MAX_RESPONSE_BYTES)
             digest = sha256_value(result)
             completed = await _audit(
                 "cell.each_completed",
                 verified.auth.subject,
                 {**subject, "started_audit": started, "result_digest": digest},
-                deadline,
             )
             metadata = {
                 "version": 1,
@@ -176,7 +193,7 @@ async def _perform(
             }
             _encode(metadata, 2048)
             return Response(
-                _encode({**metadata, "result": result}, 2 * 1024**2),
+                _encode({**metadata, "result": result}, MAX_RESPONSE_BYTES),
                 media_type="application/json",
             )
     finally:
@@ -189,17 +206,17 @@ async def cell_capabilities(
     auth: Annotated[AuthInfo, Depends(require_cell_admin)],
 ) -> Response:
     """Report this verified cell's supported administration actions and fixed limits."""
-    deadline = time.monotonic() + 30.0
-    async with asyncio.timeout_at(deadline):
+    deadline = time.monotonic() + ACTION_TIMEOUT_S
+    async with bounded(deadline):
         await verify_automation(auth, body.context, deadline=deadline)
         value = {
             "version": 1,
             "context": body.context.model_dump(),
             "actions": list(AVAILABLE_ACTIONS),
             "limits": {
-                "action_timeout_s": 30,
+                "action_timeout_s": int(ACTION_TIMEOUT_S),
                 "max_body_bytes": 65536,
-                "max_response_bytes": 2097152,
+                "max_response_bytes": MAX_RESPONSE_BYTES,
             },
         }
         return Response(_encode(value, 8192), media_type="application/json")
@@ -210,7 +227,9 @@ async def cell_bot_identity(
     auth: Annotated[AuthInfo, Depends(require_cell_admin)],
 ) -> dict[str, Any]:
     """Report the calling bot's fresh public identity; it grants no automation purpose."""
-    return await registered_bot_identity(auth)
+    deadline = time.monotonic() + ACTION_TIMEOUT_S
+    async with bounded(deadline):
+        return await registered_bot_identity(auth)
 
 
 @cell_admin_router.post("/cell.settings_list")
@@ -239,7 +258,7 @@ async def cell_settings_history(
     body: CellSettingsHistoryInput,
     auth: Annotated[AuthInfo, Depends(require_cell_admin)],
 ) -> Response:
-    """Read the bounded change history of one live setting in this verified cell."""
+    """Read the newest changes of one live setting in this verified cell."""
     return await _perform(request, body, auth, "settings_history", actions.settings_history)
 
 
@@ -319,7 +338,7 @@ async def cell_subject_revoke(
     body: CellSubjectRevokeInput,
     auth: Annotated[AuthInfo, Depends(require_cell_admin)],
 ) -> Response:
-    """Revoke one exact global subject through the bounded ordinary security owner."""
+    """Revoke one exact global subject through the ordinary subject revocation owner."""
     return await _perform(request, body, auth, "subject_revoke", security_actions.subject_revoke)
 
 
@@ -329,7 +348,7 @@ async def cell_blacklist_global_list(
     body: CellBlacklistGlobalListInput,
     auth: Annotated[AuthInfo, Depends(require_cell_admin)],
 ) -> Response:
-    """List bounded exact-global blacklist rows and report whether more rows exist."""
+    """List exact-global blacklist rows and report whether more rows exist."""
     return await _perform(
         request, body, auth, "blacklist_global_list", security_actions.blacklist_global_list
     )

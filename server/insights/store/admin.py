@@ -6,10 +6,8 @@ dicts; the handler builds the wire Pydantic shape on top.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from server.core.ch_bounded import BoundedReadError, decode_json, read_rows
 from server.core.ch_names import SCHEMA, database, logical, telemetry_database
 from server.core.event_source import ALL_EVENTS
 from server.core.naming import not_mirror_sql
@@ -94,81 +92,6 @@ async def setting_changes(
         """,
         params={"event": event_type, "name": name, "limit": int(limit)},
     )
-
-
-# The characters of a value's JSON text the bounded setting history returns. Longer
-# text returns its prefix, with a truncated flag, so a value of any length fits.
-_HISTORY_CHARS = 2048
-_HISTORY_TEXT = ("actor", "value_json", "previous_json", "source_json", "cleared_json")
-_HISTORY_KEYS = {"ts_ms", "value_truncated", "previous_truncated", *_HISTORY_TEXT}
-
-
-async def setting_changes_bounded(
-    event_type: str,
-    name: str,
-    limit: int,
-    *,
-    deadline: float,
-    ch: _CHClient | None = None,
-) -> list[dict[str, Any]]:
-    """The requested newest changes of setting `name`. `value` and `previous` are the
-    decoded values, or the first characters of their JSON text with `value_truncated`
-    or `previous_truncated`."""
-    if not name or not 1 <= limit <= 50:
-        raise BoundedReadError("Unsupported setting-history selection")
-    # JSONEachRow writes at most six bytes a character (a control character as \u00XX):
-    # two values and a source stay within this, with 2 KiB for the time, actor and flags.
-    row_bytes = 6 * (2 * _HISTORY_CHARS + 256) + 2048
-    fields = ", ".join(
-        f"substringUTF8(JSONExtractRaw(subject, '{field}'), 1, {_HISTORY_CHARS}) AS {field}_json, "
-        f"lengthUTF8(JSONExtractRaw(subject, '{field}')) > {_HISTORY_CHARS} AS {field}_truncated"
-        for field in ("value", "previous")
-    )
-    rows = await read_rows(
-        f"SELECT toUnixTimestamp64Milli(ts) AS ts_ms, actor, {fields}, "
-        "substringUTF8(JSONExtractRaw(subject, 'previous_source'), 1, 256) AS source_json, "
-        "JSONExtractRaw(subject, 'cleared') AS cleared_json FROM loom.audit_log "
-        "WHERE org = '-' AND namespace = '-' AND event_type = {event:String} "
-        "AND JSONExtractString(subject, 'name') = {name:String} "
-        "ORDER BY ts DESC LIMIT {limit:UInt32} FORMAT JSONEachRow",
-        {"event": event_type, "name": name, "limit": limit},
-        ch=ch or _default_client(),
-        deadline=deadline,
-        row_bytes=row_bytes,
-        total_bytes=limit * row_bytes,
-        max_rows=limit,
-        tag="cell.each.setting_history",
-    )
-    out = []
-    for row in rows:
-        if (
-            set(row) != _HISTORY_KEYS
-            or type(row["ts_ms"]) is not int
-            or any(type(row[key]) is not str for key in _HISTORY_TEXT)
-            or any(row[key] not in (0, 1) for key in ("value_truncated", "previous_truncated"))
-        ):
-            raise BoundedReadError("Malformed setting-history row")
-        source, cleared = decode_json(row["source_json"]), decode_json(row["cleared_json"])
-        if type(cleared) is not bool or source is not None and type(source) is not str:
-            raise BoundedReadError("Malformed setting-history subject")
-        try:
-            ts = datetime(1970, 1, 1, tzinfo=UTC) + timedelta(milliseconds=row["ts_ms"])
-        except OverflowError:
-            raise BoundedReadError("Invalid setting-history timestamp") from None
-        change: dict[str, Any] = {
-            "ts": ts,
-            "actor": row["actor"],
-            "name": name,
-            "previous_source": source,
-            "cleared": cleared,
-        }
-        for field in ("value", "previous"):
-            truncated = bool(row[f"{field}_truncated"])
-            text = row[f"{field}_json"]
-            change[field] = text if truncated else decode_json(text)
-            change[f"{field}_truncated"] = truncated
-        out.append(change)
-    return out
 
 
 async def events_tail(

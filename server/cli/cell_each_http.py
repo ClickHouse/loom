@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import quote, urlsplit
 
 from server.cli import cell_each_state as history
-from server.core.ch_bounded import decode_json
+from server.core.strict_json import decode_json
 
 if TYPE_CHECKING:
     import httpx
