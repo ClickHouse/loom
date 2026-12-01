@@ -123,10 +123,11 @@ The warehouse counts each installation once per period. It prefers completed
 daily request totals over overlapping snapshots. Earlier snapshots report only
 the requests attributed to namespaces and can supply a partial count while a day
 is in progress. Full snapshots supply installation-wide requests and active
-users. Snapshots stay eligible for two hours from observation. The last complete
-day's report supplies distinct active user counts for each supported window. A
-row uses matching counts from its active installations and reports how many
-contributed. Software versions and database hosting labels use the row's
+users. Snapshots stay eligible for two hours from observation. Each active
+installation contributes the larger of the distinct active user count for the
+window from one of its last two complete days and its highest daily user count
+on a day with successful requests, the lowest the window count can be. A row
+adds these counts and reports how many installations contributed. Software versions and database hosting labels use the row's
 latest active day in the window. The warehouse retains the installation
 identifier and date of an unassigned snapshot for 410 days so a later snapshot
 cannot relabel that day's activity. Account identifiers and serving process

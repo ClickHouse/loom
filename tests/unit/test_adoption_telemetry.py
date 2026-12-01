@@ -1181,3 +1181,41 @@ def test_directory_users_take_the_larger_of_a_stale_window_count_and_a_recent_da
     assert users[30, "limited.example"] == 30
     assert users[90, "limited.example"] == 30
     assert users[365, "limited.example"] == 30
+
+
+def test_directory_users_ignore_a_window_count_from_an_earlier_window() -> None:
+    """A window count reported weeks ago covers a window that ended then, so a larger
+    one must not stand for the current window: the recent daily peak does."""
+    telemetry = ROOT / "deploy" / "telemetry"
+    today = datetime.now(UTC).date()
+    old, recent = today - timedelta(days=29), today - timedelta(days=2)
+    clock = f"toDateTime('{today} 01:30:00', 'UTC')"
+    warehouse = (telemetry / "warehouse.sql").read_text().strip().removesuffix(";")
+    rows = ", ".join(
+        f"('limited', '{day} 12:00:00', '{day + timedelta(days=1)} 00:00:00', '{day}',"
+        f" 3, '1.3.0', 'oss', '26.1.0', 'cloud', '17.5', 9, 9, 9, true, {users},"
+        f" [('limited.example', {users}, 9)], [('limited.example', {users}, 9, 1)], {window})"
+        for day, users, window in [(old, 40, "50, 50, 50"), (recent, 5, "NULL, NULL, NULL")]
+    )
+    [report] = run(
+        [
+            warehouse.replace("now('UTC')", clock),
+            f"""
+            INSERT INTO loom_product_analytics.adoption_reports
+                (installation_id, window_start, window_end, day, schema_version,
+                 loom_version, clickhouse_hosting, clickhouse_version, postgres_hosting, postgres_version,
+                 requests, successful_requests,
+                 daily_successful_requests, auth_required, active_accounts, user_domains, domain_activity,
+                 active_accounts_30d, active_accounts_90d, active_accounts_365d)
+            VALUES {rows}
+            """,
+        ],
+        (telemetry / "public-adoption.sql").read_text(),
+    )
+    users = {
+        (row["range_days"], row["domain"]): row["active_accounts"]
+        for row in map(json.loads, report["domain_accounts"])
+    }
+    # The old day's own daily users (40) are still in every window, so they are the floor.
+    assert users[30, "limited.example"] == 40
+    assert users[90, "limited.example"] == 40

@@ -442,13 +442,15 @@ WITH
         FROM loom_product_analytics.loom_adoption_installation_domains AS activity
         WHERE activity.successful_requests > 0 AND (activity.domain = '-' OR activity.installation_scope)
     ),
-    -- Each installation's users in the window: the larger of its latest window count and
-    -- its peak daily users on days with successful requests. A build that sends no window
-    -- count, or whose count read hit its limit, still sends daily users, and distinct
-    -- users are at least that many. One with neither stays unknown.
+    -- Each installation's users in the window: the larger of its window count, taken from
+    -- one of the last two complete days so that it covers this window, and its peak daily
+    -- users on days with successful requests. A build that sends no window count, or whose
+    -- count read hit its limit, still sends daily users, and distinct users are at least
+    -- that many. One with neither stays unknown.
     measured AS (
         SELECT installation_id, range_days,
-               argMaxOrNullIf(window_accounts, day, isNotNull(window_accounts)) AS window_count,
+               argMaxOrNullIf(window_accounts, day,
+                              isNotNull(window_accounts) AND day >= today_utc - 2) AS window_count,
                maxOrNullIf(active_accounts, successful_requests > 0) AS daily_peak,
                if(isNull(window_count), daily_peak,
                   if(isNull(daily_peak), window_count, greatest(window_count, daily_peak))) AS period_accounts
