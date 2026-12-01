@@ -44,7 +44,7 @@ export async function* listPages(
     // A truncated page never completes the list (its total is cached apart from the page, so
     // it can lag): paging goes on while rows are read, and an empty truncated page ends it incomplete.
     if (n === 0) version = page.namespace_version;
-    const stable = page.namespace_version === version;
+    const stable = n === 0 || (!!version && page.namespace_version === version);
     const done = stable && !page.truncated && (offset >= page.total || !read);
     yield { ...page, done };
     if (done || !read || !stable) return;

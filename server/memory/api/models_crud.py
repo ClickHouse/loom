@@ -923,7 +923,8 @@ class MemoryListOutput(BaseModel):
     # The namespace's newest memory version (any
     # agent, any status — every write moves it). Send it back as
     # `known_version` to learn cheaply whether anything changed. "" when the
-    # namespace has no rows, the read did not compute it, or a write landed while the rows were read.
+    # namespace has no rows, the read did not compute it, or a write landed while the
+    # rows were read.
     namespace_version: str = ""
     # True when `known_version` matched: entries, total and today were not
     # read and are their defaults.
