@@ -119,6 +119,7 @@ def _verify_task_source(task, binding, roots):
         "paths_sha256": digest(sorted(indexed)),
         "file_count": len(indexed),
     }
+    # The empty-tree and task-digest checks refuse forged or hand-built inputs.
     if (
         not indexed
         or proof.get("verified") is not True
@@ -185,8 +186,8 @@ def stage_task(plan, task_id, output, build_image):
             git(workspace, "checkout", "--quiet", "--detach", "FETCH_HEAD")
             # FETCH_HEAD names the host mirror path and the reflog the host account;
             # the agent image must carry neither.
-            (workspace / ".git/FETCH_HEAD").unlink(missing_ok=True)
-            shutil.rmtree(workspace / ".git/logs", ignore_errors=True)
+            (workspace / ".git/FETCH_HEAD").unlink()
+            shutil.rmtree(workspace / ".git/logs")
             git(workspace, "remote", "add", "origin", "https://github.com/pallets/flask.git")
             if git(workspace, "rev-parse", "HEAD").decode().strip() != task.base_commit:
                 raise PermissionError("Native checkout differs from the frozen task base")
