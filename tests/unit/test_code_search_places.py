@@ -244,6 +244,22 @@ def test_a_short_word_matches_a_whole_word_or_identifier_part_not_inside_a_word(
     assert longer["results"][0]["lines"] == ["14: free_symbols = offset"]
 
 
+def test_search_places_limit_the_query_words_used_for_matching(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rows = [_unit("a.py", "cache = {}\nreturn relationship\n"), _unit("b.py", "x = 1\n")]
+    query = {"query": "cache relationship"}
+    assert lean_code("code.search", _reply(rows), query)["results"][0]["lines"] == [
+        "10: cache = {}",
+        "11: return relationship",
+    ]
+
+    monkeypatch.setattr(settings, "code_search_places_query_max_words", 1)
+    assert lean_code("code.search", _reply(rows), query)["results"][0]["lines"] == [
+        "11: return relationship",
+    ]
+
+
 def test_the_first_place_carries_short_source_only_when_nothing_competes() -> None:
     query = {"query": "save"}
     alone = lean_code("code.search", _reply([_unit("a.py", SAVE, via="symbol")]), query)
