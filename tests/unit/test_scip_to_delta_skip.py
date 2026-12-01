@@ -197,6 +197,63 @@ def test_failed_files_are_listed_as_skipped(tmp_path: Path) -> None:
     assert window["skipped_files"] == ["pkg/b.ts"]
 
 
+def _ts_index(tmp_path: Path, *, with_b: bool) -> tuple[Path, Path]:
+    """pkg/a/`a.ts` defines run(), which calls the arrow-function constant `helper` of
+    pkg/b/`b.ts`. Without b's document the index cannot say `helper` is a function."""
+    root = tmp_path / "checkout"
+    (root / "pkg" / "a").mkdir(parents=True, exist_ok=True)
+    (root / "pkg" / "b").mkdir(parents=True, exist_ok=True)
+    (root / "package.json").write_text('{"name": "fx", "version": "0.0.0"}')
+    (root / "pkg" / "a" / "a.ts").write_text(
+        'import { helper } from "../b/b.js";\nexport function run() {\n  return helper();\n}\n'
+    )
+    (root / "pkg" / "b" / "b.ts").write_text("export const helper = () => 1;\n")
+    pkg = "scip-typescript npm fx 0.0.0 "
+    run, helper = pkg + "pkg/a/`a.ts`/run().", pkg + "pkg/b/`b.ts`/helper."
+    pb = _pb()
+    index = pb.Index()
+    index.metadata.project_root = root.as_uri()
+    a = index.documents.add()
+    a.relative_path = "pkg/a/a.ts"
+    a.occurrences.add(range=[1, 16, 19], symbol=run, symbol_roles=1, enclosing_range=[1, 0, 3, 1])
+    a.occurrences.add(range=[2, 9, 15], symbol=helper)
+    a.symbols.add(symbol=run)
+    if with_b:
+        b = index.documents.add()
+        b.relative_path = "pkg/b/b.ts"
+        b.occurrences.add(range=[0, 13, 19], symbol=helper, symbol_roles=1)
+        b.symbols.add(symbol=helper)
+    out = tmp_path / "index.scip"
+    out.write_bytes(index.SerializeToString())
+    return out, root
+
+
+def test_a_document_that_calls_into_a_failed_member_is_skipped_too(tmp_path: Path) -> None:
+    """Converted without the failed member's definitions, pkg/a/a.ts would lose its
+    `calls` edge to `helper`, which the index with b's document writes. It keeps its
+    rows instead, marked stale, like the failed member's own files."""
+    conv = _converter()
+    index, root = _ts_index(tmp_path, with_b=True)
+    whole = conv.convert(str(index), {"pkg/a/a.ts"}, [], "h" * 40, "b" * 40, source_root=str(root))
+    assert [e["to_qualified_name"] for e in whole["files"][0]["edges"]] == ["pkg.b.b::helper"]
+    index, root = _ts_index(tmp_path, with_b=False)
+    delta = conv.convert(
+        str(index),
+        {"pkg/a/a.ts"},
+        [],
+        "h" * 40,
+        "b" * 40,
+        source_root=str(root),
+        failed=["pkg/b/b.ts"],
+    )
+    assert delta["files"] == []
+    assert delta["skipped_files"] == ["pkg/a/a.ts"]
+    # with no failed member it converts as before, without the edge
+    plain = conv.convert(str(index), {"pkg/a/a.ts"}, [], "h" * 40, "b" * 40, source_root=str(root))
+    assert [f["path"] for f in plain["files"]] == ["pkg/a/a.ts"]
+    assert plain["files"][0]["edges"] == []
+
+
 def test_a_window_lists_only_its_own_failed_documents(tmp_path: Path) -> None:
     """The index-wide passes meet a bad document the window does not hold: it is warned
     about and counted, but not listed, so the server marks only what the window asked."""

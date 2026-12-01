@@ -49,6 +49,7 @@ import tempfile
 import time
 import uuid
 from pathlib import Path
+from typing import Any
 
 _HERE = Path(__file__).resolve().parent
 _VENDOR = _HERE / "vendor"
@@ -269,6 +270,41 @@ def _ts_descriptors(desc: str) -> list[tuple[str, str, str]]:
             else:
                 out.append((name, m.group("term") or "", ""))
     return out
+
+
+def _ts_symbol_file(symbol: str) -> str | None:
+    """The workspace file a scip-typescript symbol is defined in; None for locals,
+    externals and a symbol with no file."""
+    ctx = _TS
+    if ctx is None or symbol.startswith("local "):
+        return None
+    parts = symbol.split(" ", 4)
+    if len(parts) < 5 or parts[1] != "npm" or parts[2] not in ctx.pkg_dirs:
+        return None
+    segs: list[str] = []
+    for name, suffix, _disamb in _ts_descriptors(parts[4]):
+        if suffix != "/":
+            return None
+        segs.append(name)
+        if name.endswith(_TS_CODE_EXTS):
+            pkg_dir = ctx.pkg_dirs[parts[2]]
+            return f"{pkg_dir}/{'/'.join(segs)}" if pkg_dir else "/".join(segs)
+    return None
+
+
+def _ts_needs_failed_kind(doc: Any, failed: set[str]) -> bool:
+    """`doc` refers to a term defined in one of the `failed` files whose kind the index
+    does not hold. A term's kind decides whether a reference is a `calls` edge, and
+    only its definition gives it (`_ts_prepass`)."""
+    if _TS is None:
+        return False
+    for occ in doc.occurrences:
+        symbol = occ.symbol
+        if occ.symbol_roles & 0x1 or not symbol.endswith(".") or symbol.endswith(")."):
+            continue
+        if symbol not in _TS.def_kinds and _ts_symbol_file(symbol) in failed:
+            return True
+    return False
 
 
 def _parse_ts_symbol(symbol: str) -> tuple[str, str, str] | None:
@@ -1279,7 +1315,8 @@ class DeltaStream:
         data = _read_index(index_path)
         self._skips = _Skips(stop_on_failed_document, whole=changed is None)
         # files whose indexer run failed: in no index, their rows stay, marked stale
-        self._skips.paths.update(failed or ())
+        self._failed = set(failed or ())
+        self._skips.paths.update(self._failed)
         self._changed = changed
         self._run = _prepare(
             data, scip_pb2, source_root, exclude_generated, path_prefix, self._skips
@@ -1302,6 +1339,12 @@ class DeltaStream:
     def _files(self, data, scip_pb2, changed: set[str] | None):
         for i, doc in _indexed_documents(data, scip_pb2, self._skips, changed, True):
             if changed is not None and doc.relative_path not in changed:
+                continue
+            if self._failed and _ts_needs_failed_kind(doc, self._failed):
+                # Converted, it would lose the `calls` edges into the failed files that a
+                # complete index writes: its rows stay instead, marked stale.
+                failure = ValueError("refers to a definition in a file whose indexer failed")
+                self._skips.add(doc.relative_path, failure, i)
                 continue
             try:
                 entry = _convert_document(doc, self._run)
