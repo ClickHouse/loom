@@ -709,6 +709,10 @@ def test_a_reporter_the_directory_cannot_fold_is_refused(
                     )
                 )
             )
+    # A maintainer reads every report, so a failed fold costs them only the reporter match.
+    _as(monkeypatch, "maria", Role.ADMIN)
+    assert _get(rid).found and _get("0" * 32).found is False
+    _as(monkeypatch, "Alice@Example.test")
     monkeypatch.setattr(reports_app, "folded_person", folded)
     out = _get(rid)
     assert out.found and out.report.reporter == "alice@example.test"

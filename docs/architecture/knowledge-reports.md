@@ -43,7 +43,8 @@ behind, such as an agent's own account, reports under its own principal. When th
 directory cannot be read the request is a 503 to retry, and a token tied to two accounts
 is a 403; neither is filed or matched under another spelling, since the report id and the
 reporter checks would stop matching once the person folds. Reads and evidence resolve the
-caller before the report, so neither answer says whether it exists. The body's `user_id`
+caller before the report, so neither answer says whether it exists; a namespace admin whose
+person cannot be folded still reads as a maintainer, unmatched as the reporter. The body's `user_id`
 and `agent` are the identity tuple of the row, not the reporter.
 
 The caller must be able to read the target: a memory key is read as `memory.get` reads it

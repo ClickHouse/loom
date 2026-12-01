@@ -338,11 +338,18 @@ async def handle_knowledge_reports_get(
     """One report for its reporter or a maintainer; anyone else is answered not found. A
     maintainer who cannot read the target now sees the report without its words."""
     # Resolved before the read, so a refusal never says whether the report exists.
-    person = await _person(input.org)
+    person: str | None
+    try:
+        person = await _person(input.org)
+    except (AuthInsufficientError, BackendUnavailableError):
+        # A maintainer reads any report, so only the reporter match is lost.
+        if not await _maintainer(input.org, input.namespace):
+            raise
+        person = None
     row = await reports_store.latest(input.org, input.namespace, input.report_id)
     if row is None:
         return KnowledgeReportsGetOutput(found=False)
-    mine = row["reporter"] == (person or row["agent"])
+    mine = person is not None and row["reporter"] == (person or row["agent"])
     # The admin check reads grants: it is asked only where the answer depends on it.
     admin = False
     if not mine or _cites_gaps(row["evidence"]):
