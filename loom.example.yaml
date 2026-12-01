@@ -3119,14 +3119,16 @@ settings:
   # directory. [restart]
   # knowledge_source_worker_routes_file: ""
 
-  # Seconds a live read may spend on authority checks and its worker request. [restart]
+  # Seconds a live read may spend on authority checks and its worker request. At most 8,
+  # the default: a value can only shorten it. [restart]
   # knowledge_source_worker_live_timeout_s: 8.0
 
-  # Seconds reserved after a live read for accounting and delivery. [restart]
+  # Seconds reserved after a live read for accounting and delivery. At most 2, the
+  # default: a value can only shorten it. [restart]
   # knowledge_source_worker_publication_timeout_s: 2.0
 
-  # Seconds one response frame may spend acquiring authority locks and sending. The
-  # remaining publication deadline can shorten this bound. [restart]
+  # Seconds one response frame may spend acquiring authority locks and sending. At most
+  # 1, the default; the remaining publication deadline can shorten it further. [restart]
   # knowledge_source_worker_frame_timeout_s: 1.0
 
   # Concurrent worker access checks when proving a selection for setup. [restart]

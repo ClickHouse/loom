@@ -3738,21 +3738,21 @@
           "exclusiveMinimum": 0,
           "maximum": 1.0,
           "type": "number",
-          "description": "Seconds one response frame may spend acquiring authority locks and sending. The remaining publication deadline can shorten this bound."
+          "description": "Seconds one response frame may spend acquiring authority locks and sending. At most 1, the default; the remaining publication deadline can shorten it further."
         },
         "knowledge_source_worker_live_timeout_s": {
           "default": 8.0,
           "exclusiveMinimum": 0,
           "maximum": 8.0,
           "type": "number",
-          "description": "Seconds a live read may spend on authority checks and its worker request."
+          "description": "Seconds a live read may spend on authority checks and its worker request. At most 8, the default: a value can only shorten it."
         },
         "knowledge_source_worker_publication_timeout_s": {
           "default": 2.0,
           "exclusiveMinimum": 0,
           "maximum": 2.0,
           "type": "number",
-          "description": "Seconds reserved after a live read for accounting and delivery."
+          "description": "Seconds reserved after a live read for accounting and delivery. At most 2, the default: a value can only shorten it."
         },
         "knowledge_source_worker_routes_file": {
           "default": "",
