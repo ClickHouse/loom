@@ -75,14 +75,26 @@ async def placed(
     return not (pr_number and await repo.merged_past_head(org, ns, pr_number))
 
 
-async def pull_head(repo: Any, org: str, ns: str, git_dir: str, branch: str, pr_number: int) -> str:
-    """The mirror's `refs/pull/N/head` for a read of an unmerged change; '' when the
-    mirror lacks it, and for a pull request merged after the indexed head (`placed`).
-    One git process reads the pull head and the branch tip."""
+async def pull_tips(
+    repo: Any, org: str, ns: str, git_dir: str, branch: str, pr_number: int
+) -> tuple[str, str]:
+    """(pull head, branch tip) of a read of an unmerged change. The head is the mirror's
+    `refs/pull/N/head`; '' when the mirror lacks it, and for a pull request merged after
+    the indexed head (`placed`). The tip is the mirror's `refs/heads/<branch>`, '' when
+    it lacks the branch. One git process reads both."""
     pull, base = gitrepo.pull_head_ref(pr_number), f"refs/heads/{branch}"
     tips = await gitrepo.ref_tips(git_dir, pull, base)
     head, tip = tips.get(pull, ""), tips.get(base, "")
-    return head if head and await placed(repo, org, ns, git_dir, tip, head, pr_number) else ""
+    placed_head = (
+        head if head and await placed(repo, org, ns, git_dir, tip, head, pr_number) else ""
+    )
+    return placed_head, tip
+
+
+async def pull_head(repo: Any, org: str, ns: str, git_dir: str, branch: str, pr_number: int) -> str:
+    """The pull head of `pull_tips`: '' when the mirror lacks it, and for a pull request
+    merged after the indexed head."""
+    return (await pull_tips(repo, org, ns, git_dir, branch, pr_number))[0]
 
 
 async def resolve(cfg: Any, repo: Any, head: str) -> int:

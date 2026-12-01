@@ -368,9 +368,14 @@ def parsable_paths(
 
 # ---- the load ------------------------------------------------------------------
 
-# ("<org>/<ns>@<mirror>", PR) -> (head sha, overlay): a pushed head misses at once. A
-# posted post-image keys on ("posted:<org>/<ns>", PR) with its digest as the head.
-_CACHE: TtlCache[tuple[str, int], tuple[str, PrOverlay]] = TtlCache(
+# One overlay per what it depends on, so any of those moving misses at once:
+#   ("<org>/<ns>@<mirror>", PR, PR head, target branch tip, indexed commit, path scope, diff cut)
+# The tip fixes the merge-base and so the diff; the indexed commit fixes the name table
+# that classifies the functions and binds the calls; the scope and the cut fix which files
+# and how much of the diff is read. A posted post-image keys on
+#   ("posted:<org>/<ns>", PR, content digest, head, base, indexed commit, path scope, diff cut)
+# An overlay whose indexed commit did not read is not kept.
+_CACHE: TtlCache[tuple[Any, ...], PrOverlay] = TtlCache(
     lambda: settings.code_pr_overlay_cache_ttl_s, maxsize=_CACHE_MAX
 )
 
@@ -398,10 +403,10 @@ async def load_pr_overlay(
     mirror lacks, a PR merged after the indexed head (`history_bound.pull_head`: the
     same answer), or a range with no merge-base, returns an overlay whose
     `reason` says so and whose `ok` is False. Cached for
-    `code_pr_overlay_cache_ttl_s` per (mirror, namespace, PR) keyed on the head sha, so
+    `code_pr_overlay_cache_ttl_s` under everything the result depends on (`_CACHE`), so
     the brief's impact read parses once, unless it left changed files unreached. The
-    namespace is in the key because the overlay classifies against its index, and the
-    branches of one repository share the mirror."""
+    branches of one repository share the mirror, so the key carries the namespace the
+    overlay classifies against and the target branch's tip."""
     from server.code.app.index import gitrepo, history_bound
 
     ov = PrOverlay(pr_number=int(pr_number))
@@ -409,19 +414,32 @@ async def load_pr_overlay(
         ov.reason = NO_REPO
         return ov
     try:
-        head = await history_bound.pull_head(repo, org, ns, git_dir, branch, pr_number)
+        head, tip = await history_bound.pull_tips(repo, org, ns, git_dir, branch, pr_number)
     except Exception as e:  # noqa: BLE001 — a head the mirror or the store cannot place is not read
         logger.warning("pr_overlay: head of PR %s not placed: %s", pr_number, e)
-        head = ""
+        head, tip = "", ""
     if not head:
         ov.reason = HEAD_NOT_IN_MIRROR
         return ov
-    key = (f"{org}/{ns}@{git_dir}", int(pr_number))
-    hit = _CACHE.get(key)
-    if hit is not None and hit[0] == head:
-        return hit[1]
+    index_head = await _index_head(repo, org, ns)
+    key = (
+        (
+            f"{org}/{ns}@{git_dir}",
+            int(pr_number),
+            head,
+            tip,
+            index_head,
+            path_prefixes,
+            diff_max_bytes,
+        )
+        if index_head is not None
+        else None
+    )
+    hit = _CACHE.get(key) if key else None
+    if hit is not None:
+        return hit
     ov.head_sha = head
-    base = await gitrepo.merge_base(git_dir, head, f"refs/heads/{branch}")
+    base = await gitrepo.merge_base(git_dir, head, tip or f"refs/heads/{branch}")
     if not base:
         ov.reason = NO_MERGE_BASE
         return ov
@@ -444,9 +462,11 @@ async def load_pr_overlay(
         except gitrepo.BlobTooLarge:
             return None  # not parsed either way
 
-    await _parse_post_image(repo, org, ns, ov, read=from_mirror, path_prefixes=path_prefixes)
-    if not ov.unreached:  # the next request finishes a partial one
-        _CACHE.put(key, (head, ov))
+    await _parse_post_image(
+        repo, org, ns, ov, read=from_mirror, path_prefixes=path_prefixes, index_head=index_head
+    )
+    if key and not ov.unreached:  # the next request finishes a partial one
+        _CACHE.put(key, ov)
     return ov
 
 
@@ -461,14 +481,28 @@ async def load_posted_overlay(
 ) -> PrOverlay:
     """The overlay of one PR from the post-image its caller sent: no git read.
     The sent files are the post-image; the diff's hunks classify `modified` and
-    its paths add the deletions. Cached for `code_pr_overlay_cache_ttl_s` on the
-    content's digest, so the calls of one review parse once, unless it left changed
-    files unreached. Never raises."""
+    its paths add the deletions. Cached for `code_pr_overlay_cache_ttl_s` under the
+    content's digest and the rest of what the result depends on (`_CACHE`), so the calls
+    of one review parse once, unless it left changed files unreached. Never raises."""
     digest = img.digest()
-    key = (f"{POSTED_PREFIX}{org}/{ns}", int(img.pr_number))
-    hit = _CACHE.get(key)
-    if hit is not None and hit[0] == digest:
-        return hit[1]
+    index_head = await _index_head(repo, org, ns)
+    key = (
+        (
+            f"{POSTED_PREFIX}{org}/{ns}",
+            int(img.pr_number),
+            digest,
+            img.head_sha,
+            img.base_sha,
+            index_head,
+            path_prefixes,
+            diff_max_bytes,
+        )
+        if index_head is not None
+        else None
+    )
+    hit = _CACHE.get(key) if key else None
+    if hit is not None:
+        return hit
     ov = PrOverlay(
         pr_number=int(img.pr_number),
         head_sha=img.head_sha or f"{POSTED_PREFIX}{digest[:12]}",
@@ -484,9 +518,11 @@ async def load_posted_overlay(
         text = img.files.get(path)
         return None if text is None else text.encode()
 
-    await _parse_post_image(repo, org, ns, ov, read=from_request, path_prefixes=path_prefixes)
-    if not ov.unreached:
-        _CACHE.put(key, (digest, ov))
+    await _parse_post_image(
+        repo, org, ns, ov, read=from_request, path_prefixes=path_prefixes, index_head=index_head
+    )
+    if key and not ov.unreached:
+        _CACHE.put(key, ov)
     return ov
 
 
@@ -668,9 +704,11 @@ async def _parse_post_image(
     *,
     read: Callable[[str], Awaitable[bytes | None]],
     path_prefixes: tuple[str, ...],
+    index_head: str | None,
 ) -> None:
-    """Parse the post-image into `ov`. An overlay starts no parse once
-    `code_pr_overlay_parse_window_s` have passed since it began."""
+    """Parse the post-image into `ov`, classifying and binding against the name table
+    of the indexed commit `index_head` (None: it did not read). An overlay starts no
+    parse once `code_pr_overlay_parse_window_s` have passed since it began."""
     paths = parsable_paths(ov.changed_paths, path_prefixes, ov.hunks)
     if not paths:
         return
@@ -700,7 +738,9 @@ async def _parse_post_image(
     # one name-keyed read serves both questions: which post-image functions
     # the index already defines (classification) and what the files' call
     # sites may bind to (edges)
-    master_table = await _name_table(repo, org, ns, sorted(names), pr_number=ov.pr_number)
+    master_table = await _name_table(
+        repo, org, ns, sorted(names), pr_number=ov.pr_number, index_head=index_head
+    )
     indexed = {c[1] for cands in master_table.values() for c in cands}
     for p, (_, _, _, symbols, _) in files.items():
         ov.symbols.extend(classify_symbols(list(symbols), indexed, ov.hunks.get(p, [])))
@@ -750,6 +790,7 @@ async def _name_table(
     names: list[str],
     *,
     pr_number: int,
+    index_head: str | None,
 ) -> dict[str, list[tuple[str, str, str]]]:
     """`CodeRepo.name_candidates` over `names` in chunks (bare name →
     [(symbol_id, qualified_name, kind)], repo-wide, both tiers); a failed
@@ -757,11 +798,10 @@ async def _name_table(
     name's answer is kept per index head, so a later review of the same PR
     reads only the names it has not asked about at this head."""
     names = names[:MAX_NAMES]
-    head = await _index_head(repo, org, ns)
     table: dict[str, list[tuple[str, str, str]]] = {}
     missing: list[str] = []
     for n in names:
-        hit = _NAMES.get((org, ns, head, n)) if head else None
+        hit = _NAMES.get((org, ns, index_head, n)) if index_head else None
         if hit is None:
             missing.append(n)
         elif hit:
@@ -777,18 +817,19 @@ async def _name_table(
             rows = list(got.get(n) or [])
             if rows:
                 table.setdefault(n, []).extend(rows)
-            if head:
-                _NAMES.put((org, ns, head, n), tuple(rows))
+            if index_head:
+                _NAMES.put((org, ns, index_head, n), tuple(rows))
     return table
 
 
-async def _index_head(repo: Any, org: str, ns: str) -> str:
-    """The indexed commit the name answers are kept under; '' (no keeping) when
-    it does not read."""
+async def _index_head(repo: Any, org: str, ns: str) -> str | None:
+    """The indexed commit the name answers and the overlay are kept under: '' when the
+    namespace indexes nothing (the names are read, not kept), None when the head does not
+    read (nothing is kept)."""
     try:
         return str(await repo.get_state(org, ns, "git_head") or "")
     except Exception:  # noqa: BLE001 — unknown head: read the names, keep nothing
-        return ""
+        return None
 
 
 async def overlay_for_namespace(repo: Any, org: str, ns: str, pr_number: int) -> PrOverlay:
