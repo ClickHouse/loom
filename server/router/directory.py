@@ -595,6 +595,8 @@ async def register(reg: Registration) -> tuple[Cell, bool]:
                 "bucket_prefix": reg.bucket_prefix,
                 "probe_url": reg.probe_url,
                 "upstream_url": reg.upstream_url,
+                "keys_fp": reg.keys_fp,
+                "fingerprints_written": not reg.is_first,
             },
         )
         written = await conn.fetchrow(f"{_CELL} WHERE cell = $1", reg.cell)

@@ -167,3 +167,18 @@ async def test_later_registration_records_its_pair_and_root_secret_fingerprint(m
     [(sql, args)] = [w for w in conn.writes if w[0].startswith("INSERT INTO loom_router.cells ")]
     assert "upstream_url, current_fp, next_fp, keys_fp)" in sql
     assert args[-3:] == (reg.current_fp, reg.next_fp, "keys-eu-2")
+
+
+async def test_later_registration_audits_its_root_secret_fingerprint(monkeypatch):
+    reg, rows, _ = _scenario("disjoint")
+    conn = _InsertingConnection(reg, rows)
+
+    @contextlib.asynccontextmanager
+    async def connection(**_kwargs):
+        yield conn
+
+    monkeypatch.setattr(directory, "_connection", connection)
+    await directory.register(reg)
+    [(_, args)] = [w for w in conn.writes if w[0].startswith("INSERT INTO loom_router.audit ")]
+    assert args[0] == "register"
+    assert args[1]["keys_fp"] == "keys-eu-2" and args[1]["fingerprints_written"] is True
