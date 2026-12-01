@@ -41,7 +41,7 @@ from server.cli import cell as cell_cli
 from server.cli import cell_control
 from server.cli._ch import writes
 from server.core import cell, deployment_config
-from server.router import directory, routing
+from server.router import fingerprints, routing
 from server.router.limits import MAX_BODY_BYTES, json_exceeds
 from server.settings import settings
 
@@ -206,23 +206,21 @@ def _beat_fields(beats: list[_Beat], rows: _CellRows) -> list[dict[str, Any]]:
     return out
 
 
-def _keys_fp(beats: list[_Beat], *, registered: bool = False) -> str:
-    """This command's root-secret fingerprint, or Refused naming a live process that
-    reports another: registration records it, and `loom cell update` and a prepare rerun
-    are checked against it."""
-    mine = deployment_config.fingerprints(settings)["keys_fp"]
+def _keys_fp() -> str:
+    """This command's root-secret fingerprint: registration records it, and `loom cell
+    update` and a prepare rerun are checked against it."""
+    return deployment_config.fingerprints(settings)["keys_fp"]
+
+
+def _refuse_other_keys_fp(beats: list[_Beat], remedy: str) -> None:
+    """Refused naming the live processes that report another root-secret fingerprint."""
+    mine = _keys_fp()
     other = [b.instance_id for b in beats if b.keys_fp != mine]
     if other:
-        remedy = (
-            "run every process on the root secret the cell was registered with"
-            if registered
-            else "finish the root-secret rollout first"
-        )
         raise Refused(
             f"live process(es) {', '.join(other[:5])} report another root-secret fingerprint "
             f"(keys_fp) than this command's configuration: {remedy}"
         )
-    return mine
 
 
 def _state_rows(rows: _CellRows) -> int:
@@ -524,10 +522,8 @@ def _add_registration_pair(
     one configuration; refused when the router would refuse it."""
     current, nxt = _own_rows(rows, {}, every)
     body.update(current_fp=current, next_fp=nxt)
-    if reason := directory.registration_pair_refusal(
-        {**body, "cell": cell_name, "is_first": False}
-    ):
-        if reason == directory.CONFIGURED_ORGS_REFUSAL:
+    if reason := fingerprints.later_pair_refusal({**body, "cell": cell_name, "is_first": False}):
+        if reason == fingerprints.CONFIGURED_ORGS_REFUSAL:
             # Prepare cannot tell the first cell from a later one; the flags make it a later one.
             reason = f"for the first cell, drop --probe-url and --upstream-url; {reason}"
         raise Refused(reason)
@@ -568,7 +564,8 @@ async def _prepare_locked(
     if later:
         body["upstream_url"] = routing.cell_address(args.upstream_url)
         # The row records it; `loom cell update` is checked against it.
-        body["keys_fp"] = _keys_fp(beats)
+        _refuse_other_keys_fp(beats, "finish the root-secret rollout first")
+        body["keys_fp"] = _keys_fp()
         _add_registration_pair(body, rows, every, args.cell)
     body["nonces"] = _new_nonces()
     if later and json_exceeds(body, MAX_BODY_BYTES):
@@ -586,7 +583,9 @@ async def _prepare_locked(
     beats = await _read_beats(ch)
     every = _beat_fields(beats, rows)
     if later:
-        _keys_fp(beats, registered=True)  # refuses a live process on another root secret
+        _refuse_other_keys_fp(
+            beats, "run every process on the root secret the cell was registered with"
+        )
     if problem := _answer_problem(rows, answer, beats):
         raise Refused(problem)
     current, nxt = _own_rows(rows, answer, every)

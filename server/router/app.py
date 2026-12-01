@@ -823,9 +823,10 @@ class Router:
         if isinstance(expected, JSONResponse):
             return expected
         orgs = body.get("orgs")
+        keys_fp = _text(body, "keys_fp", needed=True)
         if (
             set(body) != {"orgs", "keys_fp"}
-            or _text(body, "keys_fp", needed=True) is None
+            or keys_fp is None
             or not isinstance(orgs, list)
             or any(cell_state.named_org(org) is None for org in orgs)
         ):
@@ -836,7 +837,7 @@ class Router:
             return _refused(400, "a configured org name is too long", code="ORG_TOO_LONG")
         return await _answered(
             lambda: directory.configuration_placements(
-                request.path_params["cell"], orgs, expected=expected, keys_fp=body["keys_fp"]
+                request.path_params["cell"], orgs, expected=expected, keys_fp=keys_fp
             ),
             lambda held: {"cell": request.path_params["cell"], "orgs": held},
         )
@@ -850,10 +851,11 @@ class Router:
             return expected
         if set(body) != {"action", "target_fp", "keys_fp", "nonces"}:
             return _refused(400, "configuration requires action, target_fp, keys_fp and nonces")
-        action, target, keys_fp = body["action"], body["target_fp"], body["keys_fp"]
+        action, target = body["action"], body["target_fp"]
+        keys_fp = _text(body, "keys_fp", needed=True)
         if action not in ("config", "finish", "revert") or not fingerprints.readable(target):
             return _refused(400, "configuration requires a supported action and readable target_fp")
-        if _text(body, "keys_fp", needed=True) is None:
+        if keys_fp is None:
             return _refused(400, f"keys_fp is text of 1 to {_TEXT_MAX} characters, no NUL")
         if not _nonces_shaped(body["nonces"]):
             return _refused(400, _NONCES_REFUSAL)
@@ -1355,6 +1357,7 @@ def _registration(
         # The upstream may be '': only a new row copies it (the directory refuses one
         # without it), and a rerun probes and answers without it.
         upstream = routing.cell_address(settings.router_upstream_url) or ""
+        keys_fp = ""
     else:
         # Before the upgrade check: an older prepare always sent probe_url.
         if not probe_address:
@@ -1367,7 +1370,8 @@ def _registration(
             )
         if not {"current_fp", "next_fp"} <= body.keys():
             return _refused(400, "a later cell names current_fp and next_fp explicitly")
-        if _text(body, "keys_fp", needed=True) is None:
+        later_keys_fp = _text(body, "keys_fp", needed=True)
+        if later_keys_fp is None:
             return _refused(400, f"a later cell names keys_fp: text of 1 to {_TEXT_MAX} characters")
         proposed = _text(body, "upstream_url", needed=True)
         normalized = routing.cell_address(proposed) if proposed else None
@@ -1377,6 +1381,7 @@ def _registration(
         if upstream == probe_address:
             return _refused(400, "the main-port upstream_url must differ from probe_url")
         address = probe_address
+        keys_fp = later_keys_fp
     reg = directory.Registration(
         cell=cell,
         host=host,
@@ -1389,13 +1394,13 @@ def _registration(
         upstream_url=upstream,
         current_fp=body.get("current_fp"),
         next_fp=body.get("next_fp"),
-        keys_fp=body.get("keys_fp", ""),
+        keys_fp=keys_fp,
         tenancy_rows=held["tenancy_rows"],
         state_rows=held["state_rows"],
         prefix_objects=held["prefix_objects"],
         processes_without_cell=held["processes_without_cell"],
     )
-    if reason := directory.registration_pair_refusal(vars(reg)):
+    if reason := fingerprints.later_pair_refusal(vars(reg)):
         return _refused(400, reason)
     return reg, dict(nonces)
 

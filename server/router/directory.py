@@ -34,7 +34,7 @@ from server.core import cell as cell_state
 from server.core import pg
 from server.core.paths import ROUTER_MIGRATIONS_DIR
 from server.router import fingerprints
-from server.router.limits import MAX_BODY_BYTES, MAX_CELLS, MAX_CENSUS_BYTES, json_exceeds
+from server.router.limits import MAX_BODY_BYTES, MAX_CELLS, MAX_CENSUS_BYTES
 from server.settings import settings
 
 # The directory's own migration lock: never the memory authority's.
@@ -476,36 +476,6 @@ class Registration:
     keys_fp: str = ""
 
 
-CONFIGURED_ORGS_REFUSAL = (
-    "a later cell registers no configured_orgs: remove configured_orgs from the "
-    "cell's configuration before `loom cell prepare`"
-)
-
-
-def registration_pair_refusal(reg: Mapping[str, Any]) -> str:
-    """A later registration reserves one bounded, readable, store-matching pair that names
-    no configured org."""
-    current, pending = reg.get("current_fp"), reg.get("next_fp")
-    if reg["is_first"]:  # the router's parser refuses a first cell's pair fields
-        return ""
-    try:
-        if json_exceeds((current, pending), MAX_BODY_BYTES):
-            return f"the registration fingerprint pair exceeds {MAX_BODY_BYTES // 1024} KiB"
-    except (ValueError, RecursionError):
-        return "the registration fingerprint pair is unreadable"
-    if (
-        current is None
-        or not fingerprints.readable(current)
-        or (pending is not None and not fingerprints.readable(pending))
-    ):
-        return "the registration fingerprint pair is unreadable"
-    # `update_configuration` refuses a later cell's configured org that no placement holds,
-    # and no attach places a later cell's orgs: a pair naming one could never update.
-    if any(value["fields"].get("configured_orgs") for value in (current, pending) if value):
-        return CONFIGURED_ORGS_REFUSAL
-    return fingerprints.registration_pair_refusal(reg, current, pending)
-
-
 _REGISTRATION_RESERVATIONS = """
 WITH candidates AS MATERIALIZED (
     SELECT cell, current_fp, next_fp, keys_fp,
@@ -652,7 +622,7 @@ def _rerun_refusal(held: Mapping[str, Any], reg: Registration) -> str:
             "replica's LOOM_ROUTER_UPSTREAM_URL to it"
         )
     if not reg.is_first:
-        if registration_pair_refusal(held):
+        if fingerprints.later_pair_refusal(held):
             return (
                 "the later cell has no readable registered fingerprint pair; "
                 "prepare never repairs it"
