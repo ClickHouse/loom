@@ -612,9 +612,8 @@ memory the workers process has. The full index of such a tree takes about an hou
   the mirrors (below). Every git command a tier runs in a checkout has auto-gc and
   background maintenance off, so no fetch starts a repack.
 - **C/C++ entry locks.** The `code_scip_full` and `code_scip_delta` workers never work
-  on the same entry at once: each takes the entry's lock file in
-  `LOOM_CODE_SCIP_LOCK_DIR` (`var/cron/locks`),
-  `scip.<org>.<namespace>.lock` with both names percent-encoded
+  on the same entry at once: each takes the entry's lock file in `LOOM_CODE_SCIP_LOCK_DIR`
+  (`var/cron/locks`), `scip.<org>.<namespace>.lock` with both names percent-encoded
   (`loom code scip-lock-path --org ORG --namespace NS` prints it). A full pass waits for
   a delta already on its entry; a delta skips an entry a full pass holds and names it
   under `skipped` ("entry lock held (full pass running)"). Different entries run side by
