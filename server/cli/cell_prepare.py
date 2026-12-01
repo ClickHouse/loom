@@ -216,7 +216,7 @@ async def _prefix_objects() -> int:
     return sum(1 for o in page.objects if o.key != probe)
 
 
-def _new_nonces() -> dict[str, str | None]:
+def new_nonces() -> dict[str, str | None]:
     return {
         "postgres": secrets.token_hex(16),
         "clickhouse": secrets.token_hex(16),
@@ -227,7 +227,7 @@ def _new_nonces() -> dict[str, str | None]:
 Execute = Callable[..., Awaitable[Any]]
 
 
-def _nonce_location() -> Any:
+def nonce_location() -> Any:
     from server.core import cell_probe, object_store
 
     return object_store.Location(
@@ -235,7 +235,7 @@ def _nonce_location() -> Any:
     )
 
 
-async def _write_nonces(
+async def write_nonces(
     ch: Any, nonces: dict[str, str | None], *, execute: Execute | None = None
 ) -> None:
     """Write each probe nonce; `execute` runs the Postgres write on a caller's session
@@ -259,10 +259,10 @@ async def _write_nonces(
     if nonces["bucket"] is not None:
         data = nonces["bucket"].encode()
         async with object_store.transfer() as lease:
-            await object_store.put(_nonce_location(), data, hashlib.sha256(data).hexdigest(), lease)
+            await object_store.put(nonce_location(), data, hashlib.sha256(data).hexdigest(), lease)
 
 
-async def _delete_nonces(
+async def delete_nonces(
     ch: Any, nonces: dict[str, str | None], *, execute: Execute | None = None
 ) -> None:
     """Delete each nonce only while it holds this run's value; one that stays is named.
@@ -282,7 +282,7 @@ async def _delete_nonces(
         await ch.execute(leases.LOCK_RELEASE, {"name": name, "me": nonces["clickhouse"]})
 
     async def _bucket() -> None:
-        loc = _nonce_location()
+        loc = nonce_location()
         data = await object_store.read(loc)
         if data is not None and data.decode("utf-8", "replace") == nonces["bucket"]:
             await object_store.delete(loc.bucket, [loc.key])
@@ -531,16 +531,16 @@ async def _prepare_locked(
     }
     if args.probe_url:
         body["probe_url"] = args.probe_url
-    body["nonces"] = _new_nonces()
+    body["nonces"] = new_nonces()
     try:
-        await _write_nonces(ch, body["nonces"])
+        await write_nonces(ch, body["nonces"])
         answer = await _register(args, router, body, transport)
     except BaseException:  # Nonce cleanup preserves the first failure or cancellation.
         with contextlib.suppress(BaseException):
-            await _delete_nonces(ch, body["nonces"])
+            await delete_nonces(ch, body["nonces"])
         raise
     else:
-        await _delete_nonces(ch, body["nonces"])
+        await delete_nonces(ch, body["nonces"])
     # The processes may have changed while the probe was retried: judge the ones live now.
     beats = await _read_beats(ch)
     every = _beat_fields(beats, rows)

@@ -830,7 +830,7 @@ async def transaction() -> AsyncIterator[Any]:
 
 # A transactional logical message: the commit that carries it writes WAL, so it waits
 # for the synchronous standbys even when the transaction wrote nothing else.
-_DURABLE_MESSAGE = "SELECT pg_logical_emit_message(true, 'loom.durable', '')"
+DURABLE_MESSAGE = "SELECT pg_logical_emit_message(true, 'loom.durable', '')"
 
 
 @asynccontextmanager
@@ -846,14 +846,14 @@ async def durable_transaction() -> AsyncIterator[Any]:
     to send."""
     async with transaction() as conn:
         yield conn
-        await conn.execute(_DURABLE_MESSAGE)
+        await conn.execute(DURABLE_MESSAGE)
 
 
 async def check_durable_message() -> None:
     """Write the logical message `durable_transaction` commits, in a transaction rolled
     back so nothing waits for a standby: raises for a role that may not."""
     async with rolled_back() as conn:
-        await conn.execute(_DURABLE_MESSAGE)
+        await conn.execute(DURABLE_MESSAGE)
 
 
 @asynccontextmanager

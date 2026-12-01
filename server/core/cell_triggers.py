@@ -298,7 +298,7 @@ async def ensure_restore_missing_own_table(
     lock_timeout: str = LOCK_TIMEOUT,
 ) -> Outcome:
     """A stopped restore adds backstops without inventing an absent own approval."""
-    row = await conn.fetchrow(cell._STATE)
+    row = await conn.fetchrow(cell.STATE_READ)
     if (
         row["cell"] != cell_name
         or row["is_first"] != is_first

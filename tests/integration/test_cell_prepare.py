@@ -346,10 +346,10 @@ async def test_a_later_cell_registers_after_the_first_as_enforced(
 async def test_a_run_deletes_only_its_own_nonces(stores) -> None:
     """Another run that started meanwhile replaced them, and its probe still needs them."""
     ch, _live_ids = stores
-    mine, theirs = cell_prepare._new_nonces(), cell_prepare._new_nonces()
-    await cell_prepare._write_nonces(ch, mine)
-    await cell_prepare._write_nonces(ch, theirs)
-    await cell_prepare._delete_nonces(ch, mine)
+    mine, theirs = cell_prepare.new_nonces(), cell_prepare.new_nonces()
+    await cell_prepare.write_nonces(ch, mine)
+    await cell_prepare.write_nonces(ch, theirs)
+    await cell_prepare.delete_nonces(ch, mine)
     assert await cell_probe.nonces() == {**theirs, "bucket": None}
-    await cell_prepare._delete_nonces(ch, theirs)
+    await cell_prepare.delete_nonces(ch, theirs)
     assert await _nonces_left(ch) == (0, 0)

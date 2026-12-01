@@ -242,7 +242,7 @@ async def test_local_noop_insert_still_commits_durability_message(local):
     assert await invoke_place() == {"org": "acme", "cell": "eu-1", "deployment_id": "dep-eu-1"}
     assert conn.committed and conn.closed and not conn.terminated
     assert conn.calls[0:2] == ["lock", "directory"]
-    assert conn.calls[-2:] == [pg._DURABLE_MESSAGE, "close"]
+    assert conn.calls[-2:] == [pg.DURABLE_MESSAGE, "close"]
 
 
 @pytest.mark.parametrize(

@@ -394,7 +394,7 @@ async def backout(owner: Owner, call: Call, row: dict[str, Any]) -> None:
             before, sort_keys=True
         ):
             raise _refused("local acceptance changed: cleanup refused; the cell remains closed")
-        await conn.execute("SELECT pg_advisory_xact_lock($1)", pg_migrate._LOCK_KEY)
+        await conn.execute("SELECT pg_advisory_xact_lock($1)", pg_migrate.LOCK_KEY)
         await conn.execute("ALTER TABLE loom.cell_first DISABLE TRIGGER cell_first_immutable")
         for table in ("cell_first", "tenancy_mode", "cell_self", "tenancy"):
             await conn.execute(f"DELETE FROM loom.{table}")
@@ -408,7 +408,7 @@ async def backout(owner: Owner, call: Call, row: dict[str, Any]) -> None:
     # Once state is open, a migrating boot cannot recreate the org triggers. The same
     # session still holds ATTACH; a retry repeats the durable state cleanup first.
     async def clear_triggers() -> None:
-        await conn.execute("SELECT pg_advisory_xact_lock($1)", pg_migrate._LOCK_KEY)
+        await conn.execute("SELECT pg_advisory_xact_lock($1)", pg_migrate.LOCK_KEY)
         triggers = await conn.fetch(
             "SELECT t.tgname, c.relname FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid "
             "JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'loom' "

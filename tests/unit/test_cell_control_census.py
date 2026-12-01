@@ -168,7 +168,7 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/tracker/store/github_feed.py": {
         ("create_table", "CREATE TABLE IF NOT EXISTS", "{name}"): 1
     },
-    "server/cli/cell_prepare.py": {("_write_nonces", "INSERT INTO", "{leases.LOCK_TABLE}"): 1},
+    "server/cli/cell_prepare.py": {("write_nonces", "INSERT INTO", "{leases.LOCK_TABLE}"): 1},
     "server/code/store/index/prefix_twin.py": {("fill_sql", "INSERT INTO", "{table}"): 1},
     "server/core/ch.py": {("_fenced_statement", "INSERT INTO", "{qualify(table)}"): 1},
     "server/core/leases.py": {

@@ -79,15 +79,15 @@ async def nonces(ch: Any, conn: Any) -> None:
     """Each store returns a fresh probe nonce written on restore's own session."""
     from server.cli import cell_prepare
 
-    values = cell_prepare._new_nonces()
+    values = cell_prepare.new_nonces()
     try:
-        await cell_prepare._write_nonces(ch, values, execute=conn.execute)
+        await cell_prepare.write_nonces(ch, values, execute=conn.execute)
         await _read_nonces(ch, conn, values)
     except BaseException:  # Nonce cleanup preserves the first failure or cancellation.
         with contextlib.suppress(BaseException):
-            await cell_prepare._delete_nonces(ch, values, execute=conn.execute)
+            await cell_prepare.delete_nonces(ch, values, execute=conn.execute)
         raise
-    await cell_prepare._delete_nonces(ch, values, execute=conn.execute)
+    await cell_prepare.delete_nonces(ch, values, execute=conn.execute)
 
 
 async def _read_nonces(ch: Any, conn: Any, values: dict[str, str | None]) -> None:
@@ -105,6 +105,6 @@ async def _read_nonces(ch: Any, conn: Any, values: dict[str, str | None]) -> Non
     if found is None or found["holder"] != values["clickhouse"]:
         raise ValueError("ClickHouse did not return the fresh restore nonce")
     if values["bucket"] is not None:
-        data = await object_store.read(cell_prepare._nonce_location())
+        data = await object_store.read(cell_prepare.nonce_location())
         if data != values["bucket"].encode():
             raise ValueError("the bucket did not return the fresh restore nonce")

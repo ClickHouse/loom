@@ -14,7 +14,7 @@ async def repair(conn: Any, descriptor: dict[str, Any]) -> None:
     if not await apg.lock_held(conn):
         raise ValueError("restore lost its operator lock before trigger repair")
     # Migrate's own try-lock poll, so the --wait deadline bounds the wait.
-    await pg_migrate._lock(conn, pg_migrate._LOCK_KEY)
+    await pg_migrate.lock(conn, pg_migrate.LOCK_KEY)
     rows = await conn.fetch("SELECT filename, checksum FROM loom.pg_migrations")
     if pg_migrate.plan({r["filename"]: r["checksum"] for r in rows}, pg_migrate.migration_files()):
         raise ValueError("Postgres schema is still pending before trigger repair")
@@ -23,7 +23,7 @@ async def repair(conn: Any, descriptor: dict[str, Any]) -> None:
     if defects:
         raise ValueError("; ".join(d.text for d in defects))
     await local.transaction(conn, local.nothing)
-    await pg_migrate._unlock(conn, pg_migrate._LOCK_KEY)
+    await pg_migrate.unlock(conn, pg_migrate.LOCK_KEY)
 
 
 async def _tables(conn: Any, descriptor: dict[str, Any]) -> None:

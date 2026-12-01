@@ -142,7 +142,7 @@ def test_the_lock_key_the_troubleshooting_drop_step_prints_is_the_migration_lock
     page = (
         Path(pg.__file__).resolve().parents[2] / "docs/operations/troubleshooting.md"
     ).read_text()
-    assert page.count(str(pg_migrate._LOCK_KEY)) >= 2  # the state transaction and the drop step
+    assert page.count(str(pg_migrate.LOCK_KEY)) >= 2  # the state transaction and the drop step
 
 
 # The migration rules the triggers rest on (.claude/rules/migrations.md).

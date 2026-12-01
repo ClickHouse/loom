@@ -42,7 +42,7 @@ async def transaction(conn: Any, work: Callable[[], Awaitable[Any]]) -> Any:
     tx = conn.transaction()
     await tx.start()
     result = await work()
-    await conn.execute(pg._DURABLE_MESSAGE)
+    await conn.execute(pg.DURABLE_MESSAGE)
     await tx.commit()
     return result
 
@@ -63,7 +63,7 @@ async def tenancy(
 
 
 async def read_rows(conn: Any) -> dict[str, Any]:
-    return dict(await conn.fetchrow(cell._READ))
+    return dict(await conn.fetchrow(cell.READ))
 
 
 def target_mode(local: str | None, descriptor: dict[str, Any]) -> str:
