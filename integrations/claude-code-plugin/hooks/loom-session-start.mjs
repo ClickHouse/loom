@@ -73,7 +73,6 @@ import {
   applyPluginOptions,
   claudeCodeHooks,
   endpointModeNotice,
-  entryIsFixed,
   helperEnvHidden,
   installTokenNotice,
   saveInstall,
@@ -143,15 +142,15 @@ async function main() {
     })
     .catch(() => "");
 
-  // The model must not log turns itself: the Stop hook does when the owner's
-  // Record conversations switch is on. The plugin's own entry says it only
-  // where its toolset lists the tools that would.
   // The endpoint the hooks themselves use (`claudeEntryInUse`).
   const endpoint = claudeEntryInUse() ? claudeEndpoint() : null;
   const memory = planeEnabled("memory");
   const code = planeEnabled("code");
-  // An unnamed toolset is the server's default, which may be `all`: an extra
-  // line costs less than a turn logged twice.
+  // The model must not log turns itself: the Stop hook does when the owner's
+  // Record conversations switch is on. The plugin's own entry says it only
+  // where its toolset lists the tools that would: `all`, or a toolset the URL
+  // leaves to the server, whose default may be `all` (an extra line costs less
+  // than a turn logged twice).
   const conversationTools = memory && (!endpoint || endpoint.toolset === "all" || endpoint.toolset === null);
 
   // The primer's parts are independent bounded reads: run them side by side,

@@ -264,8 +264,9 @@ test("an invalid installed endpoint hands nothing off and leaves no file", async
     // An origin-only server_url, the state of an install made before the full endpoint.
     const invalid = { CLAUDE_PLUGIN_ROOT: root, CLAUDE_PLUGIN_OPTION_SERVER_URL: loom.url };
     for (const event of ["UserPromptSubmit", "PostToolUse", "Stop", "SessionEnd"]) {
+      // The user's default: no hook debug output.
       const r = await runHook(event, box, loom.url, { ...invalid, LOOM_HOOK_DEBUG: "off" });
-      assert.equal(r.code, 0, event);
+      assert.deepEqual([r.code, r.stdout, r.stderr], [0, "", ""], event);
     }
     await new Promise((resolve) => setTimeout(resolve, 300));
     assert.deepEqual(handedOff(box), []);
