@@ -292,3 +292,28 @@ def test_merge_drops_root_docs_when_sibling_app_configs_share_the_owner_scope(
         "packages/app/src/a.spec.ts": "from-test",
         "src/main.ts": "from-root",
     }
+
+
+def test_merge_prefers_a_one_character_member_over_a_root_tsconfig(tmp_path: Path) -> None:
+    """A root scope '.' must not tie a one-character member directory."""
+    root = tmp_path / "root.scip"
+    member = tmp_path / "a.scip"
+    root.write_bytes(
+        _index_with_docs(
+            ["src/main.ts", "a/src/a.ts"],
+            ["from-root", "from-root-ref"],
+        )
+    )
+    member.write_bytes(_index_with_docs(["a/src/a.ts"], ["from-a"]))
+    out = tmp_path / "merged.scip"
+    _MOD.merge_indexes(
+        [root, member],
+        out,
+        projects=["tsconfig.app.json", "a"],
+        known_projects=["tsconfig.app.json", "a"],
+    )
+    scip_pb2 = _MOD._ensure_scip_pb2()
+    merged = scip_pb2.Index()
+    merged.ParseFromString(out.read_bytes())
+    docs = {d.relative_path: d.text for d in merged.documents}
+    assert docs == {"src/main.ts": "from-root", "a/src/a.ts": "from-a"}
