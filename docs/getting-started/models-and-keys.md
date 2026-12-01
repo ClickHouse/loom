@@ -163,7 +163,7 @@ GEMINI_API_KEY=<your Gemini API key>
 # Or the bundled local embedder, with no embedding key
 LOOM_EMBEDDING_PROVIDER=local
 LOOM_EMBEDDING_MODEL=local
-LOOM_EMBEDDING_DIM=384
+# Delete any LOOM_EMBEDDING_DIM line: a local model sets its own width (384 here).
 ```
 
 The server image carries the local model; a source install needs the `local-embedder`

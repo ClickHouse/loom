@@ -148,9 +148,9 @@ rows stop matching until they are re-embedded.
 
 `loom reembed` (`server/memory/app/reembed.py`, `reembed_all`) rewrites every row whose
 `embedding_model` differs from the served one in `memory_embeddings`, `entity_vectors`
-and `conversation_embeddings`. It regenerates vectors from stored content and keeps
-every other column. In `memory_embeddings` and `conversation_embeddings` the model is in
-the sorting key, so old and new rows coexist until `--delete-old`. `entity_vectors`
+and `conversation_embeddings`. It regenerates vectors from stored content and keeps every
+other column. In `memory_embeddings` and `conversation_embeddings` the model is in the
+sorting key, so old and new rows coexist until `--delete-old`. `entity_vectors`
 (`ReplacingMergeTree(created_at)`) is replaced in place. Flags: `--org`, `--namespace`,
 `--batch-size`, `--dry-run`, `--key-only`, `--resume`, and `--in-database <named
 collection>`, which computes embeddings through ClickHouse's `aiEmbed`. Memory vectors
