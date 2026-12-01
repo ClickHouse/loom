@@ -373,3 +373,15 @@ def test_definitions_keep_their_own_module_scope_on_a_chain_collision():
     (edge,) = out["edges"]  # module two's caller reaches module two's row
     assert edge["from_qualified_name"] == "two.src.main.java.example.Driver::Driver.run"
     assert edge["to_qualified_name"] == "two.src.main.java.example.App::App.main"
+
+
+def test_the_jvm_batch_carries_version_two():
+    """Version 2 is the marker that keeps JVM batches out of an older apply
+    worker's reach during a rolling upgrade: a v1-only worker rejects the
+    batch instead of advancing the C++ watermark on a producer it does not
+    know. Other producers stay on version 1."""
+    import sys
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts" / "scip_harness"))
+    delta = c.convert("/dev/null", set(), [], "c" * 40, "", delta_version=2, producer="scip-jvm")
+    assert delta["delta_version"] == 2

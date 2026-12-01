@@ -782,7 +782,11 @@ def test_a_pom_only_change_reindexes_the_modules_it_touches(tmp_path: Path) -> N
     head = _git(work, "rev-parse", "HEAD")
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    for fname, body in (("python", _FAKE_PYTHON), ("scip-java", _FAKE_SCIP_JAVA), ("mvn", _FAKE_MVN)):
+    for fname, body in (
+        ("python", _FAKE_PYTHON),
+        ("scip-java", _FAKE_SCIP_JAVA),
+        ("mvn", _FAKE_MVN),
+    ):
         (bin_dir / fname).write_text(body)
         (bin_dir / fname).chmod(0o755)
     delta = tmp_path / "delta.json"

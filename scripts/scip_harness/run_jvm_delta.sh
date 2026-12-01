@@ -160,7 +160,7 @@ if [[ -n "$BASE" ]]; then
     : >"$WORK/index.scip"
     convert_delta --index "$WORK/index.scip" --commit "$HEAD_SHA" --base "$BASE" \
       --changed-files "$WORK/changed.txt" --deleted-files "$WORK/deleted.txt" \
-      --source-root "$CHECKOUT" --producer scip-jvm
+      --source-root "$CHECKOUT" --producer scip-jvm --delta-version 2
     exit 0
   fi
   # A pom can change what the compiler emits from UNCHANGED sources —
@@ -190,7 +190,7 @@ if [[ -n "$BASE" ]]; then
     : >"$WORK/index.scip"
     convert_delta --index "$WORK/index.scip" --commit "$HEAD_SHA" --base "$BASE" \
       --changed-files "$WORK/changed.txt" --deleted-files "$WORK/deleted.txt" \
-      --source-root "$CHECKOUT" --producer scip-jvm
+      --source-root "$CHECKOUT" --producer scip-jvm --delta-version 2
     exit 0
   fi
 else
@@ -369,4 +369,4 @@ fi
 
 # upload mode addresses the entry the watermark was read for (ORG / NS)
 convert_delta --index "$INDEX" --commit "$HEAD_SHA" ${BASE:+--base "$BASE"} \
-  "${CHANGED_ARGS[@]}" --source-root "$CHECKOUT" --producer scip-jvm
+  "${CHANGED_ARGS[@]}" --source-root "$CHECKOUT" --producer scip-jvm --delta-version 2

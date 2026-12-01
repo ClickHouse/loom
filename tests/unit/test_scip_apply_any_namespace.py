@@ -100,3 +100,82 @@ def test_the_poll_caps_batches_per_namespace_in_the_statement() -> None:
     src = inspect.getsource(ScipStagingMixin.pending_scip_batches)
     assert "LIMIT {per_ns:UInt32} BY b.org, b.namespace" in src
     assert "parts.org = b.org AND parts.namespace = b.namespace" in src
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "producer,version,key",
+    [
+        ("scip-jvm", 2, "scip_commit_jvm"),
+        ("scip-java", 2, "scip_commit_jvm"),
+        ("scip-clang", 1, "scip_commit"),
+        ("scip-python", 1, "scip_commit_py"),
+    ],
+)
+async def test_a_version_2_batch_applies_and_advances_only_its_own_watermark(
+    monkeypatch, producer: str, version: int, key: str
+) -> None:
+    """The JVM producer writes version 2 deltas: an older apply worker
+    rejects them (its v1-only gate) during a mixed-version rollout, so it
+    cannot advance the C++ watermark on a batch it does not understand.
+    The new worker accepts both versions and keys the watermark by producer."""
+    batch = _batch("code-x", "b1")
+    batch["producer"] = producer
+    repo = _Repo([batch])
+    monkeypatch.setattr("server.code.store.index.CodeRepo", lambda: repo)
+    import server.code.app.index.scip_delta as sd
+
+    monkeypatch.setattr(
+        sd.ScipDelta,
+        "model_validate_json",
+        classmethod(lambda cls, payload, v=version: SimpleNamespace(delta_version=v)),
+    )
+
+    async def fake_apply(repo_, org, ns, delta):
+        return SimpleNamespace(files=0, symbols_new=0, edges_new=0)
+
+    monkeypatch.setattr(sd, "apply_delta", fake_apply)
+    result = w.CodeScipApplyResult()
+    await w._run(result)
+    assert result.batches_applied == 1
+    assert repo.states == [("code-x", key, w._fixed_str(batch["commit_sha"]))]
+
+
+@pytest.mark.asyncio
+async def test_a_mixed_build_poll_orders_v1_and_v2_batches_without_crossing_watermarks(
+    monkeypatch,
+) -> None:
+    """A new worker polls one queue holding both a v1 batch from an older
+    producer and a v2 JVM batch: each applies and advances only its own key,
+    so a mixed rollout cannot let the JVM batch move the C++ watermark."""
+    v1 = _batch("code-cpp", "b1")  # producer scip-python in the helper, override
+    v1["producer"] = "scip-clang"
+    v2 = _batch("code-jvm", "b2")
+    v2["producer"] = "scip-jvm"
+    repo = _Repo([v1, v2])
+    monkeypatch.setattr("server.code.store.index.CodeRepo", lambda: repo)
+    import server.code.app.index.scip_delta as sd
+
+    versions = {"b1": 1, "b2": 2}
+
+    def validate(payload, version=None):
+        return SimpleNamespace(delta_version=versions[payload or "b1"])
+
+    monkeypatch.setattr(
+        sd.ScipDelta,
+        "model_validate_json",
+        classmethod(
+            lambda cls, payload: SimpleNamespace(delta_version=versions.get(str(payload), 1))
+        ),
+    )
+
+    async def fake_apply(repo_, org, ns, delta):
+        return SimpleNamespace(files=0, symbols_new=0, edges_new=0)
+
+    monkeypatch.setattr(sd, "apply_delta", fake_apply)
+    result = w.CodeScipApplyResult()
+    await w._run(result)
+    assert result.batches_applied == 2
+    assert ("code-cpp", "scip_commit", w._fixed_str(v1["commit_sha"])) in repo.states
+    assert ("code-jvm", "scip_commit_jvm", w._fixed_str(v2["commit_sha"])) in repo.states
+    assert not any(k == "scip_commit" and ns == "code-jvm" for ns, k, _ in repo.states)

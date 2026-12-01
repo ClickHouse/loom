@@ -44,7 +44,7 @@ def watermark_key_for(producer: str) -> str:
         return "scip_commit_ts"
     if low in ("go", "scip-go") or low.startswith("scip-go"):
         return "scip_commit_go"
-    if low in ("jvm", "scip-jvm") or low.startswith("scip-jvm"):
+    if low in ("jvm", "scip-jvm") or low.startswith(("scip-jvm", "scip-java")):
         return "scip_commit_jvm"
     return "scip_commit"
 
@@ -91,7 +91,11 @@ async def _run(result: CodeScipApplyResult) -> None:
                 # The uploader reads `code.scip_status`: the first bad field, not its value.
                 where = ".".join(str(x) for x in e.errors()[0]["loc"]) or "the top"
                 raise ValidationError(f"the batch is not a SCIP delta (at {where})") from e
-            if delta.delta_version != 1:
+            # Version 2 is the JVM tier's marker: an older worker, whose
+            # only gate was `!= 1`, rejects those batches during a mixed
+            # rollout instead of advancing the C++ watermark on a producer
+            # it does not know. This worker accepts both versions.
+            if delta.delta_version not in (1, 2):
                 raise ValidationError(f"unsupported delta_version {delta.delta_version}")
             stats = await apply_delta(repo, org, ns, delta)
             await repo.upsert_scip_batch(
