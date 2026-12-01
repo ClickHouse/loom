@@ -100,12 +100,13 @@ the same routes), and the curated `agent.deployment` methods over them.
 | `POST /v1/admin/audit.summary` | `platform_admin` | Aggregate audit_log by event_type in a window. |
 | `POST /v1/admin/bots.create` | `platform_admin` | Register a bot. |
 | `POST /v1/admin/bots.disable` | `platform_admin` | Disable a bot: its proofs are refused and the tokens it holds revoked. |
-| `POST /v1/admin/bots.list` | `platform_admin` | Every registered bot, or with self_only the caller's fresh bounded public identity. |
+| `POST /v1/admin/bots.list` | `platform_admin` | Every registered bot: its namespaces and roles, key or issuer, and limits. |
 | `POST /v1/admin/bots.provision_agent` | `platform_admin` | Make the namespace of a trust's agent before its first exchange, as that exchange would, so grants can name the agent first. |
 | `POST /v1/admin/budget.set` | `platform_admin` | Install or clear a per-operation latency-budget override. |
 | `POST /v1/admin/budget.violations` | `platform_admin` | Aggregate recent `budget.violated` events (loom.events) for ops alerting. |
 | `POST /v1/admin/cell.blacklist_global_add` | `platform_admin automation bot` | Add one exact global blacklist pattern with the verified bot as its author. |
 | `POST /v1/admin/cell.blacklist_global_list` | `platform_admin automation bot` | List bounded exact-global blacklist rows and report whether more rows exist. |
+| `POST /v1/admin/cell.bot_identity` | `platform_admin automation bot` | Report the calling bot's fresh public identity; it grants no automation purpose. |
 | `POST /v1/admin/cell.budget_set` | `platform_admin automation bot` | Change one latency budget through this verified cell's ordinary budget owner. |
 | `POST /v1/admin/cell.capabilities` | `platform_admin automation bot` | Report this verified cell's supported administration actions and fixed limits. |
 | `POST /v1/admin/cell.ratelimit_namespace_set` | `platform_admin automation bot` | Change a namespace-label rate override through the cell's ordinary limiter. |

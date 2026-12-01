@@ -57,8 +57,9 @@ def _inputs(cell: str, deployment_id: str, automation: BotKey, recovery: BotKey)
         raise _refuse()
 
 
-def _whoami(answer: dict[str, Any], name: str) -> str:
-    if answer.keys() != {
+# A newer server may add whoami fields; only these are proved.
+_WHOAMI_KEYS = frozenset(
+    {
         "authenticated",
         "subject",
         "org",
@@ -68,7 +69,12 @@ def _whoami(answer: dict[str, Any], name: str) -> str:
         "kid",
         "exp",
         "iat",
-    }:
+    }
+)
+
+
+def _whoami(answer: dict[str, Any], name: str) -> str:
+    if not _WHOAMI_KEYS <= answer.keys():
         raise _refuse()
     expires, issued = answer["exp"], answer["iat"]
     if (
@@ -149,8 +155,9 @@ async def _one(
     status, answer = await transport._request(
         client,
         "POST",
-        origin + "/v1/admin/bots.list?self_only=true",
+        origin + "/v1/admin/cell.bot_identity",
         bearer=token,
+        body={},
         limit=2048,
         deadline=deadline,
     )

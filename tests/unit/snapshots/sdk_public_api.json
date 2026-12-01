@@ -2473,6 +2473,9 @@
             "cell_blacklist_global_list": [
               "body"
             ],
+            "cell_bot_identity": [
+              "body"
+            ],
             "cell_budget_set": [
               "body"
             ],

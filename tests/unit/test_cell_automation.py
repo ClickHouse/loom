@@ -234,3 +234,24 @@ async def test_configured_authority_mismatch_prevents_claim_and_key_proof(monkey
     assert request.await_count == 1
     assert request.call_args.kwargs == {"method": "GET"}
     proof.assert_not_awaited()
+
+
+def test_bot_proof_accepts_a_whoami_with_fields_it_does_not_prove() -> None:
+    import time
+
+    now = int(time.time())
+    answer = {
+        "authenticated": True,
+        "subject": "sa:automation",
+        "org": "acme",
+        "namespaces": ["*"],
+        "roles": ["PLATFORM_ADMIN"],
+        "is_service_account": True,
+        "kid": "default",
+        "exp": now + 50,
+        "iat": now - 5,
+        "added_later": "ignored",
+    }
+    assert cell_bot_proof._whoami(answer, "automation") == "acme"
+    with pytest.raises(ValueError):
+        cell_bot_proof._whoami({k: v for k, v in answer.items() if k != "kid"}, "automation")
