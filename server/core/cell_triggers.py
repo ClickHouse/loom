@@ -156,6 +156,30 @@ async def expected_definitions(conn: Any, names: tuple[str, ...]) -> dict[str, s
         await tx.rollback()
 
 
+async def _expected_first(conn: Any) -> dict[str, str]:
+    tx = conn.transaction()
+    await tx.start()
+    try:
+        await conn.execute("CREATE TEMP TABLE loom_first_probe (org text)")
+        out = {}
+        for name in CELL_FIRST_TRIGGERS:
+            event = "UPDATE OR DELETE" if name == "cell_first_immutable" else "TRUNCATE"
+            level = "ROW" if name == "cell_first_immutable" else "STATEMENT"
+            await conn.execute(
+                f"CREATE TRIGGER {name} BEFORE {event} ON loom_first_probe "
+                f"FOR EACH {level} EXECUTE FUNCTION loom.cell_first_immutable()"
+            )
+            definition = await conn.fetchval(
+                "SELECT pg_get_triggerdef(oid) FROM pg_trigger "
+                "WHERE tgrelid='loom_first_probe'::regclass AND tgname=$1",
+                name,
+            )
+            out[name] = definition.replace(" ON loom_first_probe ", " ON loom.cell_first ")
+        return out
+    finally:
+        await tx.rollback()
+
+
 def expected_functions(function: str) -> list[tuple[str, list[str]]]:
     """`function`'s body and settings as each migration file that defines it writes them: a
     function changes only through a numbered file (rolling-upgrades rule 47), so any other
@@ -295,17 +319,14 @@ async def ensure_restore_missing_own_table(
     cell_name: str,
     is_first: bool,
     mode: str,
-    lock_timeout: str = LOCK_TIMEOUT,
 ) -> Outcome:
-    """A stopped restore adds backstops without inventing an absent own approval."""
+    """A stopped restore adds backstops without inventing an absent own approval. The
+    restore's state repair has already written `mode` (a later cell's as `enforced`)."""
     row = await conn.fetchrow(cell.STATE_READ)
     if (
         row["cell"] != cell_name
         or row["is_first"] != is_first
-        or row["mode"] != mode
         or row["has_own"]
-        or mode not in cell.MODES
-        or (not is_first and mode != "enforced")
         or cell.state(
             first=(is_first, cell_name),
             mode=mode,
@@ -315,7 +336,7 @@ async def ensure_restore_missing_own_table(
         != "partial"
     ):
         raise RuntimeError("cell restore triggers require exactly first/mode with own absent")
-    return await _ensure_planned_table(conn, table, lock_timeout, 1)
+    return await _ensure_planned_table(conn, table, LOCK_TIMEOUT, 1)
 
 
 async def _ensure_planned_table(conn: Any, table: str, lock_timeout: str, attempts: int) -> Outcome:
@@ -516,49 +537,6 @@ async def missing(conn: Any) -> list[Defect]:
     return found
 
 
-def _function_defects(function: str, fn: Any) -> list[Defect]:
-    """What a trigger function lacks: it exists, is VOLATILE, not SECURITY DEFINER, and has
-    a body and settings a migration file writes."""
-    if fn is None:
-        return [Defect("function", f"{function}() is absent")]
-    found = []
-    if fn["volatile"] != "v":
-        found.append(Defect("function", f"{function}() is not VOLATILE"))
-    if fn["definer"]:
-        found.append(Defect("function", f"{function}() is SECURITY DEFINER"))
-    if (fn["body"], list(fn["config"])) not in expected_functions(function):
-        found.append(Defect("function", f"{function}() has a body or settings no migration writes"))
-    return found
-
-
-def readiness_check() -> readiness.CheckResult:
-    """The `cell_marker` readiness check of a process with LOOM_CELL set: whether its
-    pooled sessions keep the tenancy marker, as the cell-state read found it
-    (`cell.marked`). Without it the cell's triggers judge this process's writes as an
-    unchecked writer's, so it fails in `enforced` and `partial`; in `recording` it passes
-    with a warning, so a first cell behind a pooler does not stall its rollout before
-    attach. Missing triggers are named by `loom doctor` and attach, not here: a first cell
-    in `recording` has none."""
-    marked = cell.marked()
-    if marked is not False:
-        return readiness.CheckResult(True)
-    lost = (
-        "this process's pooled Postgres sessions do not keep the tenancy marker "
-        f"{pg.TENANCY_MARKER} (a connection pooler between this process and Postgres?)"
-    )
-    refused = (
-        "its writes for an org the cell does not hold, and the tenancy row of each newly placed org"
-    )
-    state = cell.reported_mode()
-    if state == "recording":
-        return readiness.CheckResult(
-            True, f"{lost}; once attach raises the mode, the cell's triggers refuse {refused}"
-        )
-    if state in ("enforced", "partial"):
-        return readiness.CheckResult(False, f"{lost}; the cell's triggers refuse {refused}")
-    return readiness.CheckResult(True)
-
-
 async def first_missing(conn: Any) -> list[Defect]:
     """Restore verifies the immutable first guards' definitions and function too;
     missing() reports an absent or disabled guard."""
@@ -608,25 +586,44 @@ def _first_bodies() -> list[str]:
     ]
 
 
-async def _expected_first(conn: Any) -> dict[str, str]:
-    tx = conn.transaction()
-    await tx.start()
-    try:
-        await conn.execute("CREATE TEMP TABLE loom_first_probe (org text)")
-        out = {}
-        for name in CELL_FIRST_TRIGGERS:
-            event = "UPDATE OR DELETE" if name == "cell_first_immutable" else "TRUNCATE"
-            level = "ROW" if name == "cell_first_immutable" else "STATEMENT"
-            await conn.execute(
-                f"CREATE TRIGGER {name} BEFORE {event} ON loom_first_probe "
-                f"FOR EACH {level} EXECUTE FUNCTION loom.cell_first_immutable()"
-            )
-            definition = await conn.fetchval(
-                "SELECT pg_get_triggerdef(oid) FROM pg_trigger "
-                "WHERE tgrelid='loom_first_probe'::regclass AND tgname=$1",
-                name,
-            )
-            out[name] = definition.replace(" ON loom_first_probe ", " ON loom.cell_first ")
-        return out
-    finally:
-        await tx.rollback()
+def _function_defects(function: str, fn: Any) -> list[Defect]:
+    """What a trigger function lacks: it exists, is VOLATILE, not SECURITY DEFINER, and has
+    a body and settings a migration file writes."""
+    if fn is None:
+        return [Defect("function", f"{function}() is absent")]
+    found = []
+    if fn["volatile"] != "v":
+        found.append(Defect("function", f"{function}() is not VOLATILE"))
+    if fn["definer"]:
+        found.append(Defect("function", f"{function}() is SECURITY DEFINER"))
+    if (fn["body"], list(fn["config"])) not in expected_functions(function):
+        found.append(Defect("function", f"{function}() has a body or settings no migration writes"))
+    return found
+
+
+def readiness_check() -> readiness.CheckResult:
+    """The `cell_marker` readiness check of a process with LOOM_CELL set: whether its
+    pooled sessions keep the tenancy marker, as the cell-state read found it
+    (`cell.marked`). Without it the cell's triggers judge this process's writes as an
+    unchecked writer's, so it fails in `enforced` and `partial`; in `recording` it passes
+    with a warning, so a first cell behind a pooler does not stall its rollout before
+    attach. Missing triggers are named by `loom doctor` and attach, not here: a first cell
+    in `recording` has none."""
+    marked = cell.marked()
+    if marked is not False:
+        return readiness.CheckResult(True)
+    lost = (
+        "this process's pooled Postgres sessions do not keep the tenancy marker "
+        f"{pg.TENANCY_MARKER} (a connection pooler between this process and Postgres?)"
+    )
+    refused = (
+        "its writes for an org the cell does not hold, and the tenancy row of each newly placed org"
+    )
+    state = cell.reported_mode()
+    if state == "recording":
+        return readiness.CheckResult(
+            True, f"{lost}; once attach raises the mode, the cell's triggers refuse {refused}"
+        )
+    if state in ("enforced", "partial"):
+        return readiness.CheckResult(False, f"{lost}; the cell's triggers refuse {refused}")
+    return readiness.CheckResult(True)
