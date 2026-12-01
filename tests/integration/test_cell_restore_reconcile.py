@@ -149,7 +149,19 @@ async def write_and_erase(org, ns):
             ns,
             uuid.uuid4(),
             hashlib.sha256(value.encode()).hexdigest(),
-            {"tags": [], "value": value, "actor": "restore-fixture", "source_class": "imported"},
+            # A stored row carries its identity, as a real write's does.
+            {
+                "org": org,
+                "namespace": ns,
+                "agent": "fixture",
+                "user_id": "user",
+                "session_id": "session",
+                "memory_key": "key",
+                "tags": [],
+                "value": value,
+                "actor": "restore-fixture",
+                "source_class": "imported",
+            },
         )
     output = await handlers.handle_erasure_request(
         ErasureRequestInput(
