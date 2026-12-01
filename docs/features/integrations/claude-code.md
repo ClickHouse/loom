@@ -129,15 +129,16 @@ day. They can remain longer, especially when no new session starts. The log of w
 tool calls the plugin redirected or let through (no prompt or file content) stays until
 you remove it (`LOOM_SHUNT_LOG=off` stops it).
 
-Where the code plane is on and `LOOM_MCP_CODE_SCOPE` is not off, Claude Code's SessionStart
-also writes `loom-mcp-project-<hash>.json` in the system temp directory (normally `/tmp/loom-mcp-project-<hash>.json` on Linux), mode 0600.
-It holds the checkout's absolute working directory, session ID, native client PID,
-parent PID, process name and OS process creation marker. It contains no credential
-or transcript. The MCP header helper uses it to find this client's checkout and
-code namespace. It survives SessionEnd. A later Claude Code SessionStart checks a file
-that is over 12 hours old, removes it once its client has exited and refreshes it while
-the client runs. This is best-effort cleanup, with no deletion deadline.
-Codex does not write or read this artifact.
+Where the code plane is on and `LOOM_MCP_CODE_SCOPE` is not off, Claude Code's
+SessionStart also writes `loom-mcp-project-<hash>.json` in the system temp directory
+(normally `/tmp/loom-mcp-project-<hash>.json` on Linux), mode 0600. It holds the
+checkout's absolute working directory, session ID, native client PID, parent PID,
+process name and OS process creation marker. It contains no credential or transcript.
+The MCP header helper uses it to find this client's checkout and code namespace. It
+survives SessionEnd. A later Claude Code SessionStart checks a file that is over 12
+hours old, removes it once its client has exited and refreshes it while the client runs.
+This is best-effort cleanup, with no deletion deadline. Codex does not write or read
+this artifact.
 
 To match that native client identity, the plugin reads `/proc/<pid>/stat` and
 `/proc/sys/kernel/random/boot_id` on Linux. On macOS it runs:
@@ -232,8 +233,9 @@ The endpoint query chooses the listing, for example `?toolset=coding+tracker`, a
 [mode](#modes). Without a recognized toolset the server chooses its configured default.
 The hooks do not infer that default.
 
-An origin-only `server_url` needs reconfiguration with `/mcp?toolset=coding&schema_profile=plugin` appended
-(after any proxy prefix). The SessionStart hook reports an invalid endpoint. Hooks
+An origin-only `server_url` needs reconfiguration with
+`/mcp?toolset=coding&schema_profile=plugin` appended (after any proxy prefix). The
+SessionStart hook reports an invalid endpoint. Hooks
 make no requests until the endpoint is valid, but Claude Code can still attempt an
 unauthenticated MCP connection.
 

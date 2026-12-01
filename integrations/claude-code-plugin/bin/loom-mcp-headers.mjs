@@ -47,7 +47,7 @@ import {
   resolveToken,
 } from "../lib/loom-client.mjs";
 import { claudeEndpoint, EndpointError } from "../lib/mcp-endpoint.mjs";
-import { entryIsFixed } from "../lib/plugin-options.mjs";
+import { entryIsFixed, sessionContextOn } from "../lib/plugin-options.mjs";
 import { projectReceiptKey, sessionProject } from "../lib/mcp-project.mjs";
 import { noteHeaderScope, readCache, resolveIndexedRepo, scopeHeader, scopeKey } from "../lib/repo-scope.mjs";
 
@@ -144,8 +144,8 @@ async function main() {
     const fixed = entryIsFixed();
     token = resolveToken() || (await hookToken()) || (await signedUpToken());
     const code = planeEnabled("code");
-    // SessionStart writes no context with the scope off: waiting for one would only delay the connection.
-    const project = code && !fixed && envSwitch("LOOM_MCP_CODE_SCOPE", true) ? await sessionProject() : null;
+    // Wait only where SessionStart publishes a context: elsewhere waiting only delays the connection.
+    const project = sessionContextOn() ? await sessionProject() : null;
     const scope = code ? await checkoutScope(fixed ? process.cwd() : project?.cwd || "", { token }) : null;
     out = headersFor(token, scope);
     if (project && scope && claudeEntryInUse()) {

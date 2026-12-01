@@ -71,11 +71,13 @@ import { readRecording, recordingFromNamespace, recordingPrimerLine, writeRecord
 import { teamRulesLine } from "../lib/file-context.mjs";
 import {
   applyPluginOptions,
+  claudeCodeHooks,
   endpointModeNotice,
   entryIsFixed,
   helperEnvHidden,
   installTokenNotice,
   saveInstall,
+  sessionContextOn,
 } from "../lib/plugin-options.mjs";
 import { cacheIsFresh, countsBody, renderTaskLine, summarizeCounts } from "../lib/task-inbox.mjs";
 import { listBody, renderCollectionsLine, toolsetAllows } from "../lib/collections-line.mjs";
@@ -84,16 +86,13 @@ import { readJsonFile, sweepStaleStateFiles, tmpStatePath, writeJsonFile } from 
 
 async function main() {
   const payload = await readStdinJson();
+  // First, for the headers helper waiting on it (an invalid endpoint has no code plane).
+  const project = sessionContextOn() ? publishProject(payload) : null;
   // Every Claude Code start cleans up, also one in memory mode, with the scope
   // off or with an invalid endpoint: the cleanup makes no request.
-  if (hookClient() === "claude-code" && !entryIsFixed()) removeExitedProjects();
+  if (claudeCodeHooks()) removeExitedProjects();
   // An invalid endpoint throws here, before any request.
   saveInstall();
-  // Only the headers helper reads the context, and only to scope code calls.
-  const project =
-    hookClient() === "claude-code" && !entryIsFixed() && planeEnabled("code") && envSwitch("LOOM_MCP_CODE_SCOPE", true)
-      ? publishProject(payload)
-      : null;
   // A token in LOOM_API_KEY, in the file LOOM_API_KEY_FILE names or given at
   // `claude plugin install --config token=…` reaches the hooks but never the
   // MCP header helper of Claude Code's plugin; write it once to
@@ -149,7 +148,9 @@ async function main() {
   const endpoint = ownsMcpEntry() && !entryIsFixed() ? claudeEndpoint() : null;
   const memory = planeEnabled("memory");
   const code = planeEnabled("code");
-  const conversationTools = memory && (!endpoint || endpoint.toolset === "all");
+  // An unnamed toolset is the server's default, which may be `all`: an extra
+  // line costs less than a turn logged twice.
+  const conversationTools = memory && (!endpoint || endpoint.toolset === "all" || endpoint.toolset === null);
 
   // The primer's parts are independent bounded reads: run them side by side,
   // so a hung server costs the session one request bound, not one per part

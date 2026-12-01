@@ -218,6 +218,18 @@ test("with the scope off the helper does not wait for a session context SessionS
   assert.deepEqual(parsed, { Authorization: "Bearer env.tok" });
   // The context wait is 1.5 s; a process start alone stays well under it.
   assert.ok(Date.now() - started < 1200, `took ${Date.now() - started} ms`);
+  // Nor under another client name, where SessionStart publishes none either.
+  const other = Date.now();
+  run(
+    {
+      LOOM_API_KEY: "env.tok",
+      LOOM_CLIENT: "cursor",
+      CLAUDE_PLUGIN_ROOT: "/plugin",
+      CLAUDE_CODE_MCP_SERVER_URL: "http://127.0.0.1:9/mcp?toolset=coding",
+    },
+    box,
+  );
+  assert.ok(Date.now() - other < 1200, `took ${Date.now() - other} ms`);
 });
 
 test("loadingHeader defers tools for the code-enabled plugin endpoint without a checkout", () => {

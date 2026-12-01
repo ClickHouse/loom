@@ -242,11 +242,9 @@ test("in a checkout no index holds, a session at the default sends the code requ
       [],
     );
   }
-  // `on` sends no search there either: its hook reads the same answer.
-  assert.deepEqual(
-    codeRequests(on).map((r) => r.op),
-    codeRequests(off).map((r) => r.op),
-  );
+  // `on` sends no search there either: its hook reads the same answer. (The
+  // number of lookups depends on whether the hook or the headers helper asks first.)
+  assert.deepEqual([...new Set(codeRequests(on).map((r) => r.op))], ["code.repos"]);
   // Memory mode asks the code index nothing, not the lookup either.
   assert.deepEqual(codeRequests(memory), []);
 });

@@ -239,11 +239,8 @@ async function replay(event, jobPath) {
   } catch {
     /* missing, or not a file of ours: nothing to record */
   }
-  try {
-    if (raw !== null) await run(raw, RECORDERS[event]);
-  } finally {
-    removeFile(jobPath);
-  }
+  if (raw !== null) await run(raw, RECORDERS[event]);
+  removeFile(jobPath);
 }
 
 const [, script, event, client, jobPath] = process.argv;

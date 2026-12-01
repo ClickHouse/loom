@@ -21,12 +21,14 @@ import { claudeEndpoint, EndpointError, parseEndpoint } from "./mcp-endpoint.mjs
 import {
   agentMode,
   claudeEntryInUse,
+  envSwitch,
   hookClient,
   loomConfigPath,
   loomTokenPath,
   MODES,
   normalizeUrl,
   optionBase,
+  planeEnabled,
   pluginDefaults,
   pluginMode,
   promptPointersSetting,
@@ -53,8 +55,14 @@ export function mcpServerUrl(env = process.env) {
 
 /** Whether these are Claude Code's hooks with its configurable entry, not
  *  Codex's fixed one. */
-function claudeCodeHooks(env) {
+export function claudeCodeHooks(env = process.env) {
   return !entryIsFixed() && hookClient(process.argv, env) === "claude-code";
+}
+
+/** Whether SessionStart publishes the checkout context and the headers helper
+ *  waits for it: the helper reads it only to scope code calls. */
+export function sessionContextOn(env = process.env) {
+  return claudeCodeHooks(env) && planeEnabled("code", env) && envSwitch("LOOM_MCP_CODE_SCOPE", true, env);
 }
 
 /** The Codex plugin ships a fixed MCP entry (`plugin-defaults.json`), which
@@ -135,7 +143,7 @@ export function saveInstall(env = process.env, { tmp } = {}) {
  *  the variable is unset or agrees, and under Codex, where it is the mode. The
  *  endpoint is never echoed: its query may hold a credential. */
 export function endpointModeNotice(env = process.env) {
-  if (entryIsFixed() || !claudeEntryInUse(env)) return "";
+  if (!claudeEntryInUse(env)) return "";
   const asked = String(env.LOOM_MODE || "")
     .trim()
     .toLowerCase();
