@@ -932,10 +932,6 @@ Raised in `server/knowledge/app/writes.py`.
 
 Raised in `server/knowledge/app/sources.py`, `server/tracker/app/sources.py`.
 
-#### `SUBJECT_REVOCATION_INCOMPLETE`
-
-Raised in `server/insights/app/cell_admin_security_actions.py`.
-
 #### `SUBSTRING_NOT_FOUND`
 
 Raised in `server/memory/app/profile.py`, `server/memory/app/working_memory.py`.

@@ -54,9 +54,7 @@ async def test_subject_completion_requires_connected_account_cleanup(
     monkeypatch: pytest.MonkeyPatch, cleanup_fails: bool
 ) -> None:
     """The cell action runs the ordinary `record` and `finish`; a failure after the
-    revocation is recorded answers SUBJECT_REVOCATION_INCOMPLETE, never success."""
-    from fastapi import HTTPException
-
+    revocation is recorded propagates, never success."""
     from server.auth import (
         account_lifecycle,
         oauth_store,
@@ -110,10 +108,8 @@ async def test_subject_completion_requires_connected_account_cleanup(
     monkeypatch.setattr(subject_revocation, "audit_revocation", audit)
     command = SimpleNamespace(subject=subject, reason="retire")
     if cleanup_fails:
-        with pytest.raises(HTTPException) as caught:
+        with pytest.raises(ConnectionError):
             await actions.subject_revoke(command)
-        assert caught.value.status_code == 503
-        assert caught.value.detail == {"code": "SUBJECT_REVOCATION_INCOMPLETE", "recorded": True}
         assert events == ["recorded", "cleanup"]
     else:
         result = await actions.subject_revoke(command)

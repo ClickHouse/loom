@@ -7,8 +7,6 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import HTTPException
-
 from server.auth import keyring, subject_revocation
 from server.auth.context import current_auth
 from server.core.ch import get_client
@@ -133,16 +131,11 @@ async def blacklist_global_add(input: CellBlacklistGlobalAddInput) -> dict[str, 
 async def subject_revoke(input: CellSubjectRevokeInput) -> dict[str, Any]:
     by = _subject()
     row, kept = await subject_revocation.record(input.subject, by=by, reason=input.reason)
-    # From here the revocation is in force: a failure says so, never success.
-    incomplete = HTTPException(
-        status_code=503, detail={"code": "SUBJECT_REVOCATION_INCOMPLETE", "recorded": True}
-    )
-    try:
-        result = await subject_revocation.finish(input.subject, row, kept, by=by, org="-")
-    except Exception as error:  # a recorded revocation must not answer as success
-        raise incomplete from error
+    # The revocation is in force from here: any failure, the action deadline included,
+    # leaves the client's outcome unsettled, and running the command again finishes it.
+    result = await subject_revocation.finish(input.subject, row, kept, by=by, org="-")
     if not result.outright:
-        raise incomplete
+        raise ValueError("the subject revocation is not yet in force outright")
     return {
         "subject": input.subject.strip(),
         "recorded": True,

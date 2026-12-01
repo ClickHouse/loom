@@ -78,10 +78,11 @@ does not fall back to an older API.
 Each action calls the code that `loom settings`, `loom signing-key`,
 `loom revoke-token`, `/v1/admin/budget.set`, `/v1/admin/ratelimit.set` and
 `blacklist.add` call, with the same checks. The cell runs it inside one bounded
-context: a thirty-second deadline for the whole action, and a two-second limit and
-fixed memory, rows-read and result ceilings on each ClickHouse statement. Postgres statements keep the cell's
-statement timeout. A read that hits a ceiling fails the action rather than returning
-part of an answer. The answer is capped at 2 MiB.
+context: a thirty-second deadline for the whole action, a two-second limit on each
+ClickHouse statement, and fixed memory, rows-read and result ceilings on each
+ClickHouse read. Inserts, the audits included, get only the time limit. Postgres
+statements keep the cell's statement timeout. A read that hits a ceiling fails the
+action rather than returning part of an answer. The answer is capped at 2 MiB.
 
 Long text is shortened only in what an action answers, never in what it reads or
 stores. `blacklist global list` shows the first 512 characters of each reason and 256
@@ -94,7 +95,9 @@ A cell refuses before its started audit, with no business work, when the bot or 
 cannot be verified or an argument can never be valid: an unknown, secret or
 startup-only setting, a value the setting refuses, an unknown rate-limit class or
 operation, a subject no token carries, or a regex that does not compile. Any failure
-after the started audit, a deadline or ceiling included, answers as unsettled.
+after the started audit, a deadline or ceiling included, answers as unsettled. A
+subject revocation that is recorded but does not finish is unsettled too; running
+`loom revoke-token` again on that cell finishes it.
 
 The command runs one cell at a time. It reads the directory before the run, again for
 each target, and once after all attempts. Exit zero requires every target to have a

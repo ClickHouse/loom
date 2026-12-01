@@ -372,14 +372,8 @@ async def test_recorded_revocation_without_finished_cleanup_remains_unsettled(
     _preflight(monkeypatch)
 
     async def partial(*args: Any, **kwargs: Any) -> tuple[int, dict[str, Any]]:
-        return 503, {
-            "detail": {
-                "code": "SUBJECT_REVOCATION_INCOMPLETE",
-                "recorded": True,
-                "sessions_at_least": 2,
-                "tokens_at_least": 1,
-            }
-        }
+        # A deadline inside `finish`, after `record`, answers as any server failure.
+        return 500, {"detail": "Internal Server Error"}
 
     monkeypatch.setattr(client, "_request", partial)
     manifest = {"keys": {("alpha", "deploy-alpha"): directory / "unused.pem"}}

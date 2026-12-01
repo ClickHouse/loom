@@ -100,7 +100,7 @@ async def test_verified_platform_role_does_not_replace_the_positive_bot_guard(
 ) -> None:
     from fastapi import FastAPI
 
-    from server.insights.app.admin_routes import require_admin
+    from server.insights.app import cell_admin_auth
     from server.settings import settings
     from tests.unit.principals import principal
 
@@ -116,12 +116,12 @@ async def test_verified_platform_role_does_not_replace_the_positive_bot_guard(
     }
     auth = principal("platform_admin", **options)
 
-    async def verified_admin() -> Any:
+    async def verified_admin(request: Any) -> Any:
         return auth
 
+    monkeypatch.setattr(cell_admin_auth, "require_admin", verified_admin)
     app = FastAPI()
     app.include_router(routes.cell_admin_router)
-    app.dependency_overrides[require_admin] = verified_admin
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="https://cell.example.com"
     ) as client:

@@ -437,9 +437,11 @@ _DDL_LEADS = (
 _WRITE_LEADS = ("INSERT", "UPDATE")
 _LEAD_RE = re.compile(LEADING_COMMENTS + r"([A-Za-z]+)")
 
-# A block that knows it runs long (a CLI mutation that waits on
-# `mutations_sync = 2`, a backfill) raises the bound for every statement it
-# issues, without touching the class defaults. Tasks spawned inside inherit it.
+# A block sets the bound for every statement it issues, lower or higher than the
+# class default: a CLI mutation that waits on `mutations_sync = 2` raises it, a
+# cell administration action lowers it. A statement that sets its own
+# `max_execution_time` keeps it (`_apply_class_timeout`). Tasks spawned inside
+# inherit the scope.
 statement_timeout_var: ContextVar[float] = ContextVar("ch_statement_timeout", default=0.0)
 
 

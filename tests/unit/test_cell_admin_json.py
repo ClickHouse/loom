@@ -9,8 +9,8 @@ import httpx
 import pytest
 from fastapi import FastAPI
 
+from server.insights.app import cell_admin_auth
 from server.insights.app import cell_admin_routes as routes
-from server.insights.app.admin_routes import require_admin
 from server.settings import settings
 from tests.unit.principals import principal
 
@@ -34,7 +34,7 @@ async def test_authenticated_raw_json_is_strict_before_security_reads(monkeypatc
     async def authenticated():
         return auth
 
-    app.dependency_overrides[require_admin] = authenticated
+    monkeypatch.setattr(cell_admin_auth, "require_admin", lambda request: authenticated())
     raw = '{"context":' + json.dumps(context) + extra + "}"
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="https://cell.example"
@@ -60,7 +60,7 @@ async def test_bot_identity_has_its_own_route(monkeypatch):
     async def authenticated():
         return auth
 
-    app.dependency_overrides[require_admin] = authenticated
+    monkeypatch.setattr(cell_admin_auth, "require_admin", lambda request: authenticated())
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="https://cell.example"
     ) as client:

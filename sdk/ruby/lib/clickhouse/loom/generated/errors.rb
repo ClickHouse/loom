@@ -900,11 +900,6 @@ module ClickHouse
       CODE = "SOURCE_UNREACHABLE"
     end
 
-    # `SUBJECT_REVOCATION_INCOMPLETE`: Server code
-    class SubjectRevocationIncomplete < Error
-      CODE = "SUBJECT_REVOCATION_INCOMPLETE"
-    end
-
     # `SUBSTRING_NOT_FOUND`: Server code
     class SubstringNotFound < Error
       CODE = "SUBSTRING_NOT_FOUND"
@@ -985,7 +980,7 @@ module ClickHouse
       CODE = "WRONG_CELL"
     end
 
-    # The Error subclass for each server code (196 codes); a code not
+    # The Error subclass for each server code (195 codes); a code not
     # listed raises Error itself.
     ERROR_CLASSES = {
       "ACTIVITY_UNAVAILABLE" => ActivityUnavailable,
@@ -1167,7 +1162,6 @@ module ClickHouse
       "SOURCE_REPLACED" => SourceReplaced,
       "SOURCE_TAGS_LOCKED" => SourceTagsLocked,
       "SOURCE_UNREACHABLE" => SourceUnreachable,
-      "SUBJECT_REVOCATION_INCOMPLETE" => SubjectRevocationIncomplete,
       "SUBSTRING_NOT_FOUND" => SubstringNotFound,
       "TASK_NOT_BLOCKABLE" => TaskNotBlockable,
       "TASK_NOT_DEFERRABLE" => TaskNotDeferrable,

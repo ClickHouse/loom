@@ -9,13 +9,13 @@ import re
 import ssl
 import time
 from dataclasses import dataclass
-from typing import Annotated, Any, cast
+from typing import Any, cast
 from urllib.parse import quote, urlsplit
 
 import httpx
 import jwt
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
-from fastapi import Depends, HTTPException, Request
+from fastapi import HTTPException, Request
 
 from server.auth import keyring, machines, revocation
 from server.auth.jwt import AuthInfo
@@ -86,17 +86,23 @@ def _principal(auth: AuthInfo | None) -> AuthInfo:
     return auth
 
 
-async def require_cell_admin(
-    request: Request,
-    auth: Annotated[AuthInfo | None, Depends(require_admin)],
-) -> AuthInfo:
+class CellRefusal(HTTPException):
+    """A refusal of the request gate, before any cell action runs."""
+
+
+async def require_cell_admin(request: Request) -> AuthInfo:
     """Require a bot and strict JSON before a cell action can do business work."""
-    principal = _principal(auth)
+    try:
+        principal = _principal(await require_admin(request))
+    except HTTPException as error:
+        raise CellRefusal(
+            error.status_code, detail={"code": "automation_required"}, headers=error.headers
+        ) from None
     # The front-door middleware caps bytes; retain raw fields for duplicate detection.
     try:
         decode_json((await request.body()).decode("utf-8"))
     except (StrictJSONError, UnicodeError):
-        raise _refuse("invalid_arguments", 400) from None
+        raise CellRefusal(400, detail={"code": "invalid_arguments"}) from None
     return principal
 
 

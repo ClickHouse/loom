@@ -5,17 +5,20 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
 from contextlib import asynccontextmanager
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi.exceptions import RequestValidationError
+from fastapi.routing import APIRoute
 
 from server.auth.context import current_auth_var
 from server.auth.jwt import AuthInfo
 from server.core.ch import set_query_tag, statement_ceilings, statement_timeout
 from server.core.hashing import sha256_value
 from server.insights.api.models_cell_admin import (
+    CellActionContext,
     CellActionInput,
     CellBlacklistGlobalAddInput,
     CellBlacklistGlobalListInput,
@@ -34,15 +37,12 @@ from server.insights.app import cell_admin_actions as actions
 from server.insights.app import cell_admin_security_actions as security_actions
 from server.insights.app.admin_routes import refuse_browser_reach
 from server.insights.app.cell_admin_auth import (
+    CellRefusal,
     registered_bot_identity,
     require_cell_admin,
     verify_automation,
 )
 from server.observability import audit
-
-cell_admin_router = APIRouter(
-    prefix="/v1/admin", tags=["admin"], dependencies=[Depends(require_cell_admin)]
-)
 
 AVAILABLE_ACTIONS = (
     "settings_list",
@@ -93,6 +93,47 @@ class CellActionError(ValueError):
     """The action cannot answer within the cell administration envelope."""
 
 
+def _sent_context(raw: bytes) -> CellActionContext | None:
+    try:
+        return CellActionContext.model_validate(json.loads(raw)["context"])
+    except (ValueError, TypeError, KeyError, RecursionError):
+        return None
+
+
+class _CellActionRoute(APIRoute):
+    """An action's refusal before its endpoint runs (the request gate, the request
+    model) answers with the same before-business envelope as `_perform`'s refusals,
+    so the coordinator records it as no action rather than as unsettled."""
+
+    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+        handler = super().get_route_handler()
+        action = self.path.rpartition("/cell.")[2]
+        if action not in AVAILABLE_ACTIONS:
+            return handler
+
+        async def refusing(request: Request) -> Response:
+            try:
+                return await handler(request)
+            except (CellRefusal, RequestValidationError) as error:
+                context = _sent_context(await request.body())
+                if context is None:
+                    raise
+                if isinstance(error, CellRefusal):
+                    return _refusal(context, action, error)
+                invalid = HTTPException(422, detail={"code": "invalid_arguments"})
+                return _refusal(context, action, invalid)
+
+        return refusing
+
+
+cell_admin_router = APIRouter(
+    prefix="/v1/admin",
+    tags=["admin"],
+    dependencies=[Depends(require_cell_admin)],
+    route_class=_CellActionRoute,
+)
+
+
 @asynccontextmanager
 async def bounded(deadline: float) -> AsyncIterator[None]:
     """The one bounded context every cell action runs its ordinary owners in: the
@@ -132,7 +173,7 @@ async def _audit(event: str, actor: str, subject: dict[str, Any]) -> str:
     return row_hash
 
 
-def _refusal(body: CellActionInput, action: str, error: Exception) -> Response:
+def _refusal(context: CellActionContext, action: str, error: Exception) -> Response:
     code = (
         error.detail.get("code")
         if isinstance(error, HTTPException) and isinstance(error.detail, dict)
@@ -144,12 +185,17 @@ def _refusal(body: CellActionInput, action: str, error: Exception) -> Response:
         "version": 1,
         "status": "refused",
         "phase": "before_business",
-        "context": body.context.model_dump(),
+        "context": context.model_dump(),
         "action": action,
         "code": code,
     }
-    status = error.status_code if isinstance(error, HTTPException) else 503
-    return Response(_encode(value, 2048), status_code=status, media_type="application/json")
+    if isinstance(error, HTTPException):
+        status, headers = error.status_code, error.headers
+    else:
+        status, headers = 503, None
+    return Response(
+        _encode(value, 2048), status_code=status, headers=headers, media_type="application/json"
+    )
 
 
 async def _perform(
@@ -173,7 +219,7 @@ async def _perform(
                 _audit_subject({**subject, "started_audit": "0" * 64, "result_digest": "0" * 64})
                 started = await _audit("cell.each_started", verified.auth.subject, subject)
             except Exception as error:  # noqa: BLE001 — only this pre-business block may certify refusal
-                return _refusal(body, action, error)
+                return _refusal(body.context, action, error)
             # Every failure from this invocation onward remains unsettled to the client.
             result = await handler(body)
             _encode(result, MAX_RESPONSE_BYTES)
