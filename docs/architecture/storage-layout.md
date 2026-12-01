@@ -183,6 +183,20 @@ The rewrites:
 | **Split per store**             | one check reads a table in each store while its tables move in different waves | the sign-up check that refuses a name an existing principal holds (`_refuse_empowered` in `server/auth/self_signup.py`): each part reads its store, under the claim that guards it today, until every table it reads is in Postgres |
 | **Move together**               | two tables are always read together                                            | `session_briefs` with its revisions                                                                                                                                                                                                 |
 
+Wave 1 moves namespace budget policy reads to Postgres and keeps spend reads in
+ClickHouse. In `server/observability/budget.py`, `budget_snapshot` reads
+`daily_cost_cap_usd`, `daily_user_cost_cap_usd` and `budget_alert_inbox` from
+`namespaces`. For worker batches, `namespaces_over_cap` reads caps from Postgres
+for the requested namespaces and matches them to grouped ClickHouse spend by
+`(org, namespace)`. It does not enforce caps from the ClickHouse namespace mirror.
+A missing cap still takes the configured default; a failed read keeps the
+caller's existing error policy.
+
+Namespace registration and alert delivery use `inbox_owned_by` in
+`server/tasks/app/budget_notifications.py` to check the configured inbox's org
+and namespace. That check reads from ClickHouse until wave 2 moves `task_inboxes`
+to Postgres. It needs no cross-store foreign key or transaction.
+
 The nested claims that guard grant, group, collection and repository changes today
 (`grant_change`, `admins_change` and the other claims in `server/auth/grant_claims.py`)
 become row locks, taken in today's order, once the rows they guard are in Postgres; a

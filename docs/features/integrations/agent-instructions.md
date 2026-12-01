@@ -117,8 +117,12 @@ block in `AGENTS.md` and add no `CLAUDE.md`: one holding only the block would re
 repository's own instructions. In a repository with both, the block goes in `CLAUDE.md`,
 or in `AGENTS.md` where `CLAUDE.md` imports it with the line `@AGENTS.md`. Where a
 `CLAUDE.md` of your own in a folder above the repository (not `~/.claude/CLAUDE.md`, which
-Claude Code reads beside `AGENTS.md`) or a `CLAUDE.local.md` keeps `AGENTS.md` unread, add
-a `CLAUDE.md` that imports it.
+Claude Code reads beside `AGENTS.md`) or a `CLAUDE.local.md` holds text and does not
+import `AGENTS.md`, that file is unread: add a `CLAUDE.md` that imports it. Claude Code
+has the rule from 2.1.277 (2.1.281 on every model provider), as the default of its
+**Project instructions** setting in `/config`: on an older client, or where that setting
+reads `CLAUDE.md` alone, `AGENTS.md` is read only through a `CLAUDE.md` holding the line
+`@AGENTS.md`.
 
 Kiro includes a steering file with no front matter in every interaction, and a custom
 agent reads steering only when its `resources` list `file://.kiro/steering/**/*.md`

@@ -18,9 +18,9 @@ const number = new Intl.NumberFormat("en-US");
 <div id="adoption-domain-overview" class="domain-overview">
   {names !== null && <Text size="sm" color="muted">Totals across the {days}-day domain directory</Text>}
   <div class="metrics">
-    {stats.map(({ label, value, lowerBound, note }) => (
+    {stats.map(({ label, value, note }) => (
       <Panel className="adoption-stat" orientation="vertical" alignItems="start" padding="md" gap="xs" hasBorder fillWidth>
-        <BigStat className="metric-value" height="auto" order="titleBottom" size="lg" {label} title={value === null ? "—" : (lowerBound ? "≥ " : "") + number.format(value)} />
+        <BigStat className="metric-value" height="auto" order="titleBottom" size="lg" {label} title={value === null ? "—" : number.format(value)} />
         <Text size="sm" color="muted">{note}</Text>
       </Panel>
     ))}

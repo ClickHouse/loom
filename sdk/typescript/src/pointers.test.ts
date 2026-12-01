@@ -83,6 +83,18 @@ describe("the pointer block", () => {
     expect(agent.namespace).toBe("memory-home");
   });
 
+  it("with serverDefaults names neither the reranker nor the model-backed legs, and builds the same block", async () => {
+    const c = SHARED.cases.find((one) => one.name === "an issue is searched whole and gets its places to edit") as Case;
+    const { rerank, llm_legs, ...rest } = pointerRequest(c.prompt) as PointerRequest;
+    expect([rerank, llm_legs]).toEqual(["none", "none"]);
+    expect(pointerRequest(c.prompt, { serverDefaults: true })).toEqual(rest);
+    const { agent, calls } = harness(replyOf(c));
+    expect(await agent.pointerBlock(c.prompt, { namespace: "code-repo", serverDefaults: true })).toBe(c.block);
+    expect(calls[0].body).toMatchObject({ ...rest, org: "acme", namespace: "code-repo" });
+    expect(calls[0].body).not.toHaveProperty("rerank");
+    expect(calls[0].body).not.toHaveProperty("llm_legs");
+  });
+
   it("writes the checkout prefix before each path and lists as many as asked", async () => {
     const c = SHARED.cases.find((one) => one.name === "the caller's count lists up to five") as Case;
     const { agent, calls } = harness(replyOf(c));

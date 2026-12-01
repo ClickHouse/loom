@@ -228,10 +228,13 @@ export class Agent {
 
   /**
    * The code pointer block for a task prompt, to put above it before a coding agent
-   * starts: the block the coding-agent plugins' prompt hook builds for the same prompt
-   * and indexed commit, or `""` when the index does not stand behind its answer or the
-   * prompt is one the hook sends no pointer search for. One `code.search` on the code
-   * namespace `namespace` with no reranker and no model-backed leg. It sends at most
+   * starts, built by the rule of the coding-agent plugins' prompt hook: the same query,
+   * and the same gate and text for the same answer. `""` when the index does not stand
+   * behind its answer or the prompt is one the hook sends no pointer search for. A
+   * plugin also sends a request of several lines with its lines, so its answer for such
+   * a prompt can differ. One `code.search` on the code namespace `namespace` with no
+   * reranker and no model-backed leg; with `serverDefaults` the search runs the ones
+   * the deployment configures, a model call each for every block. It sends at most
    * 2,000 characters of the request inside the prompt, with credentials replaced
    * (`pointerRequest(prompt)` is the body). `topK` is the most pointers listed (1 to 5,
    * default 3); `checkoutPrefix` is written before each path (`repo/`); `org` is the
@@ -239,9 +242,9 @@ export class Agent {
    */
   async pointerBlock(
     prompt: string,
-    opts: { namespace: string; topK?: number; checkoutPrefix?: string; org?: string },
+    opts: { namespace: string; topK?: number; checkoutPrefix?: string; org?: string; serverDefaults?: boolean },
   ): Promise<string> {
-    const request = searchRequest(prompt, { topK: opts.topK });
+    const request = searchRequest(prompt, { topK: opts.topK, serverDefaults: opts.serverDefaults });
     if (!request) return "";
     const scope = { namespace: opts.namespace, ...(opts.org ? { org: opts.org } : {}) };
     const reply = await this.call("code.search", { ...request, ...scope } as Body<"code.search">);

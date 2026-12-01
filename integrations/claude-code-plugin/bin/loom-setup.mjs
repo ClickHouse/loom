@@ -41,12 +41,16 @@ const SAID = {
   moved:
     "deleted the CLAUDE.md that held only the Loom block, which kept Claude Code from reading " +
     "the repository's own instructions; the block is in",
-  imported:
-    "added a CLAUDE.md that imports AGENTS.md, which Claude Code does not read by itself beside a " +
-    "CLAUDE.local.md or below a CLAUDE.md of your own; the block is in",
   removed: "removed the Loom block from",
   absent: "no Loom block in",
 };
+
+/** What a run that added the import line says: the file that holds the line,
+ *  the CLAUDE.md it deleted when that is another file, and the block's file. */
+const imported = ({ file, importer, line, deleted }) =>
+  `${importer} now holds the line \`${line}\`: Claude Code does not read ${file} by itself beside a ` +
+  "CLAUDE.local.md or below a CLAUDE.md of your own" +
+  `${deleted ? `; deleted ${deleted}, which held only the Loom block` : ""}; the block is in ${file}`;
 
 const args = process.argv.slice(2);
 const remove = args.includes("--remove");
@@ -61,7 +65,7 @@ if (args.some((a) => a !== "--remove")) {
   process.stdout.write(`loom: ${reason}: nothing written\n`);
 } else {
   try {
-    const { file, action } = applyInstructions(root, {
+    const done = applyInstructions(root, {
       client: entryIsFixed() ? "codex" : "claude-code",
       remove,
       pointers: blockPointers(
@@ -69,7 +73,9 @@ if (args.some((a) => a !== "--remove")) {
         ownIndexed(lastLookup(root, undefined, asked)),
       ),
     });
-    process.stdout.write(`loom: ${SAID[action]} ${file}\n`);
+    process.stdout.write(
+      `loom: ${done.action === "imported" ? imported(done) : `${SAID[done.action]} ${done.file}`}\n`,
+    );
   } catch (e) {
     process.stderr.write(`loom: could not change the instruction file: ${e.message}\n`);
     process.exitCode = 1;

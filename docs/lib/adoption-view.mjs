@@ -184,27 +184,20 @@ export function firstDailyAccountReport(rows, start, end) {
 }
 
 /**
- * The note for user counts where `floors` installations gave their daily peak, or null.
- * @param {number} floors
- */
-export function lowerBoundNote(floors) {
-  if (!(floors > 0)) return null;
-  const count = new Intl.NumberFormat("en-US").format(floors);
-  return `Includes a lower bound for ${count} ${floors === 1 ? "installation" : "installations"}`;
-}
-
-/**
  * @param {readonly string[] | null} names
- * @param {Record<string, {active_accounts: number | null, account_reporting_installations: number, floor_installations: number, active_installations: number, successful_requests: number}>} metrics
+ * @param {Record<string, {active_accounts: number | null, account_reporting_installations: number, active_installations: number, successful_requests: number}>} metrics
  */
 export function domainOverviewStats(names, metrics = {}) {
   const number = new Intl.NumberFormat("en-US");
   const rows = (names ?? []).map((domain) => (Object.hasOwn(metrics, domain) ? metrics[domain] : undefined));
   const installations = rows.reduce((total, row) => total + (row?.active_installations ?? 0), 0);
   const reporting = rows.reduce((total, row) => total + (row?.account_reporting_installations ?? 0), 0);
-  const floors = rows.reduce((total, row) => total + (row?.floor_installations ?? 0), 0);
   const counts = [
-    ["Active users", "active_accounts", "Each identity counts once per organization and installation"],
+    [
+      "Users",
+      "active_accounts",
+      "Signed-up users, or for an installation that has not reported them, contact addresses at domains with requests on its latest complete day",
+    ],
     ["Active installations", "active_installations", "Each installation counts once"],
     ["Successful requests", "successful_requests", "Through the last complete UTC day"],
   ];
@@ -222,17 +215,12 @@ export function domainOverviewStats(names, metrics = {}) {
       return {
         label,
         value: values.reduce((total, value) => total + value, 0),
-        lowerBound: key === "active_accounts" && floors > 0,
-        note: [
+        note:
           key === "active_accounts" && reporting < installations
             ? `Counts available for ${number.format(reporting)} of ${number.format(installations)} installations`
             : values.length === rows.length
               ? note
               : `Counts available for ${number.format(values.length)} of ${number.format(rows.length)} rows`,
-          key === "active_accounts" && lowerBoundNote(floors),
-        ]
-          .filter(Boolean)
-          .join(". "),
       };
     }),
   ];

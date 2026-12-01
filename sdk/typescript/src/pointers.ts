@@ -63,8 +63,9 @@ export interface PointerRequest {
   bodies: "none";
   annotate: false;
   include_lessons: false;
-  rerank: "none";
-  llm_legs: "none";
+  /** Absent with `serverDefaults`: the deployment's reranker and model-backed legs run. */
+  rerank?: "none";
+  llm_legs?: "none";
 }
 
 /** The first `units` characters of `text`, never half of a surrogate pair. */
@@ -242,8 +243,16 @@ function redactHead(text: string, max: number): string {
  * prompt that is sent: at most 2,000 characters of `searchQuery(prompt)`, with
  * credentials replaced first. The server keeps it in its search trace. Null too when
  * replacing the credentials leaves no text: the server refuses an empty query.
+ *
+ * The body names no reranker and no model-backed leg. With `serverDefaults` it names
+ * neither field, so the search runs what the deployment configures for `code.search`:
+ * its default reranker and its hypothetical-answer and concept-expansion models, a
+ * model call each for every block.
  */
-export function searchRequest(prompt: string, opts: { topK?: number } = {}): PointerRequest | null {
+export function searchRequest(
+  prompt: string,
+  opts: { topK?: number; serverDefaults?: boolean } = {},
+): PointerRequest | null {
   const topK = opts.topK ?? DEFAULT_POINTERS;
   if (!Number.isInteger(topK) || topK < 1 || topK > MAX_POINTERS)
     throw new LoomError(`topK must be 1 to ${MAX_POINTERS}`);
@@ -258,8 +267,7 @@ export function searchRequest(prompt: string, opts: { topK?: number } = {}): Poi
     annotate: false,
     include_lessons: false,
     // No model beyond the query embedding, whatever the deployment configures:
-    rerank: "none",
-    llm_legs: "none",
+    ...(opts.serverDefaults ? {} : { rerank: "none" as const, llm_legs: "none" as const }),
   };
 }
 

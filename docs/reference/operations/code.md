@@ -436,7 +436,7 @@ The repository's recurring maintainer checks as facts over one PR's diff: a sett
 | `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
 | `consumer` | `str` | `''` | trace attribution: which integration is calling (clickgap\|claude-code\|…) |
 | `pr_number` | `int` | `0` | A merged PR in the ledger: its title, labels and merge commit's diff are checked; 0 = none. |
-| `head_sha` | `str` | `''` | A commit the mirror holds: the diff from its merge-base with the branch tip is checked; falls back to the ledger's merge commit when the mirror lacks it. |
+| `head_sha` | `str` | `''` | A commit the mirror holds: the diff from its merge-base with the branch tip is checked; falls back to the ledger's merge commit when the mirror lacks it, or when it is of a change merged after the indexed head. |
 | `files` | `list[str]` | *(computed)* | An open PR's changed paths; with `diff` they replace any ledger file list. |
 | `diff` | `str` | `''` | An open PR's unified diff; its hunks are what the rules check (with `files`). |
 | `rules` | `list[str]` | *(computed)* | The rules to run (names from the conventions rule table); empty = every rule. |
@@ -459,7 +459,7 @@ The repository's recurring maintainer checks as facts over one PR's diff: a sett
 | `rules` | `list[dict[str, Any]]` | [{rule, verdict: violated\|satisfied\|not_applicable\|unknown\|unusual, evidence: [{path, line, text, ...}], epistemic: exact\|lower_bound, note}] |
 | `summary` | `dict[str, int]` | verdict -> count over `rules` |
 | `control` | `dict[str, Any]` | {coverage_symbol, ok, ran}: the coverage control rule 7 depends on |
-| `notes` | `list[str]` | Why part of the answer is weaker: PR not in the ledger, merged into another branch, commit not in the mirror, diff cut, supplied-diff pre-image; empty when none applies. |
+| `notes` | `list[str]` | Why part of the answer is weaker: PR not in the ledger, merged into another branch, commit not in the mirror, `head_sha` not placed against the indexed head (a state or record read failed), diff cut, supplied-diff pre-image; empty when… |
 | `trace_run_id` | `str` | Id of this call's trace row; pass it to `code.outcome`. |
 
 ## `code.coverage`
@@ -1234,7 +1234,7 @@ Operator repair: move the git watermark (e.g. back N commits after a bad pass, o
 
 Add a repository's branch as a new read-only index.
 
-`POST /v1/code.repo.add` · MCP `loom_code_repo_add` · role `viewer` · write · audited · not listed under the MCP `all` toolset
+`POST /v1/code.repo.add` · MCP `loom_code_repo_add` · role `writer` · write · audited · not listed under the MCP `all` toolset
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |

@@ -392,6 +392,23 @@ test("a bare LOOM_CODE_REPO name matches the one readable repository of that nam
   assert.equal(amb.indexed, false);
 });
 
+test("a fork on another host with no upstream remote sends owner and name alone: no request names its host", async () => {
+  for (const origin of [
+    "git@git.internal.example:someone/ClickHouse.git",
+    "https://token@git.internal.example:8443/someone/ClickHouse.git",
+    "ssh://git@github.com.internal.example/someone/ClickHouse",
+  ]) {
+    const dir = checkout([["origin", origin]], "fix-1");
+    const { calls, post } = server([]);
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "loom-fork-cache-"));
+    const { entry } = await lookupIndexedRepo(dir, { env: NO_OVERRIDE, token: "t", post, tmp });
+    assert.equal(entry.indexed, false, origin);
+    // What the server is told is all a lookup could pass on to a code host.
+    assert.deepEqual(calls[0][1].repos, ["someone/clickhouse"], origin);
+    assert.doesNotMatch(JSON.stringify(calls), /internal\.example|github\.com/, origin);
+  }
+});
+
 // ---- whose index it is: the checkout's own repository, host included ----
 
 test("an index's name is reduced as the server matches it: the last two segments", () => {

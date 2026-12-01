@@ -13,7 +13,7 @@
 // checking).
 import { existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, relative, sep } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 
 import { planeEnabled, pluginMode, promptPointersSetting } from "./loom-client.mjs";
 import { cachedUnindexed } from "./repo-scope.mjs";
@@ -131,8 +131,8 @@ const ownText = (file) => read(file).replace(BLOCK_RE, "").trim();
  *  CLAUDE.md. A Loom block is text: its markers are comments, its lines not. */
 const hasText = (file) =>
   read(file)
-    .replace(/<!--[\s\S]*?-->/g, "")
-    .trim() !== "";
+    .split(/<!--[\s\S]*?-->/)
+    .some((part) => part.trim() !== "");
 /** The line of `claude` that imports `agents`: its path from that file's folder. */
 const importLine = (claude, agents) => `@${relative(dirname(claude), agents).split(sep).join("/")}`;
 
@@ -153,15 +153,35 @@ function real(file) {
   }
 }
 
+/** Whether a line of `file` imports `target`: `@` and the path, from the
+ *  file's folder, from the home folder (`~/`) or whole. A line inside a
+ *  fenced code block is none: Claude Code evaluates no import there. */
+function imports(file, target) {
+  let fence = "";
+  return read(file)
+    .split(/\r?\n/)
+    .some((line) => {
+      const text = line.trim();
+      const mark = /^(?:`{3,}|~{3,})/.exec(text)?.[0];
+      // A fence ends at a run of its own character, at least as long.
+      if (mark && !fence) fence = mark;
+      else if (mark?.startsWith(fence)) fence = "";
+      const to = !mark && !fence && /^@(\S+)$/.exec(text)?.[1];
+      return Boolean(to) && real(resolve(dirname(file), to.replace(/^~(?=\/)/, homedir()))) === real(resolve(target));
+    });
+}
+
 /** The file outside the repository's CLAUDE.md that makes Claude Code leave
- *  its AGENTS.md unread, undefined where there is none: a CLAUDE.local.md at
- *  the root, or a CLAUDE.md (also under `.claude/`) or a CLAUDE.local.md in
- *  a folder above the root, with text in it. The CLAUDE.md of the client's
- *  own configuration folder (`~/.claude`, or the one CLAUDE_CONFIG_DIR
- *  names) is not one, also above the checkout: the client reads it in every
- *  checkout, and AGENTS.md beside it. Checked on Claude Code 2.1.333, whose
- *  listing of loaded files shows the rule. */
-function agentsUnreadFor(root) {
+ *  the repository's `agents` file unread, undefined where there is none: a
+ *  CLAUDE.local.md at the root, or a CLAUDE.md (also under `.claude/`) or a
+ *  CLAUDE.local.md in a folder above the root, with text in it. Where one
+ *  of them imports `agents`, the client reads it through that line and
+ *  there is none. The CLAUDE.md of the client's own configuration folder
+ *  (`~/.claude`, or the one CLAUDE_CONFIG_DIR names) is not one, also above
+ *  the checkout: the client reads it in every checkout, and AGENTS.md
+ *  beside it. Checked on Claude Code 2.1.333, whose listing of loaded files
+ *  shows the rule. */
+function agentsUnreadFor(root, agents) {
   const names = ["CLAUDE.md", join(".claude", "CLAUDE.md"), "CLAUDE.local.md"];
   const files = [join(root, "CLAUDE.local.md")];
   let dir = root;
@@ -170,14 +190,15 @@ function agentsUnreadFor(root) {
     files.push(...names.map((name) => join(dir, name)));
   }
   const user = real(join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"), "CLAUDE.md"));
-  return files.find((file) => hasText(file) && real(file) !== user);
+  const own = files.filter((file) => hasText(file) && real(file) !== user);
+  return own.some((file) => imports(file, agents)) ? undefined : own[0];
 }
 
 /** The file the block belongs in, the same one on every machine: no file
  *  outside the repository changes it. Codex reads AGENTS.md. Claude Code
  *  reads CLAUDE.md at the root or under `.claude/`, and an AGENTS.md that
- *  file imports (a line `@AGENTS.md`, the path from the CLAUDE.md's folder),
- *  so a repository both agents work in keeps one copy. Where it finds no
+ *  file imports (`imports`: a line `@AGENTS.md`, the path from the
+ *  CLAUDE.md's folder), so a repository both agents work in keeps one copy. Where it finds no
  *  CLAUDE.md with text, Claude Code reads the repository's AGENTS.md, and a
  *  block in a CLAUDE.md beside that file would end it: the block goes in the
  *  AGENTS.md. Of the files Claude Code reads, the one that already holds a
@@ -192,10 +213,7 @@ export function instructionFile(root, client) {
     if (repoAgents) return repoAgents;
     return files.find((f) => existsSync(f)) || files[0];
   }
-  const lines = read(own)
-    .split(/\r?\n/)
-    .map((line) => line.trimEnd());
-  const shared = [agents, join(root, ".claude", "AGENTS.md")].find((f) => lines.includes(importLine(own, f)));
+  const shared = [agents, join(root, ".claude", "AGENTS.md")].find((f) => imports(own, f));
   return [...files, ...(shared ? [shared] : [])].find(holdsBlock) || shared || own;
 }
 
@@ -217,8 +235,9 @@ function blockOnlyClaude(root, client) {
  *  the layout is one to commit. */
 function missingImport(root, client) {
   const files = claudeFiles(root);
-  const unread = client !== "codex" && !files.some(hasText) && agentsFile(root) && agentsUnreadFor(root);
-  return unread ? files[0] : "";
+  const agents = agentsFile(root);
+  if (client === "codex" || !agents || files.some(hasText)) return "";
+  return agentsUnreadFor(root, agents) ? files[0] : "";
 }
 
 /** The install's mode as a script in the agent's shell knows it. Claude Code
@@ -284,9 +303,10 @@ const ACTION = { current: "unchanged", missing: "written", outdated: "updated" }
  *  AGENTS.md holds the block and the CLAUDE.md that held only the block
  *  beside it is deleted, so Claude Code reads the repository's instructions
  *  again. "imported": the AGENTS.md holds the block and the root's CLAUDE.md
- *  ends with the line that imports it (`missingImport`), in a new file or
- *  after the comments the file held. A removal leaves that line: a person
- *  may have written it. Throws, with the files untouched, when the block's
+ *  (`importer`) ends with the line that imports it (`line`, see
+ *  `missingImport`), in a new file or after the comments the file held;
+ *  `deleted` is the other CLAUDE.md that held only the block, when there
+ *  was one. A removal leaves that line: a person may have written it. Throws, with the files untouched, when the block's
  *  file holds a marker outside a whole block (a start marker whose end was
  *  lost, or the reverse) or more than one block: where the block ends, and
  *  which one stays, is the person's to say. Throws when the file cannot be
@@ -317,8 +337,9 @@ export function applyInstructions(root, { client, remove = false, pointers = fal
   const importer = missingImport(root, client);
   if (!importer) return { file, action: alone ? "moved" : ACTION[state] };
   const kept = read(importer).trimEnd();
-  writeFileSync(importer, `${kept}${kept && "\n"}${importLine(importer, file)}\n`);
-  return { file, action: "imported" };
+  const line = importLine(importer, file);
+  writeFileSync(importer, `${kept}${kept && "\n"}${line}\n`);
+  return { file, action: "imported", importer, line, ...(alone && alone !== importer ? { deleted: alone } : {}) };
 }
 
 /** What a check says about a repository without the current block, with the
@@ -328,7 +349,7 @@ export function missingBlockMessage(file, state, client) {
   if (state === "alone")
     return `${file} holds only the Loom instruction block, so Claude Code reads it and not this repository's AGENTS.md; \`${run}\` moves the block into AGENTS.md`;
   if (state === "unread")
-    return `${file} holds the Loom instruction block, and Claude Code does not read that file on this machine, where a CLAUDE.local.md or a CLAUDE.md above the checkout holds text; \`${run}\` adds a CLAUDE.md that imports it`;
+    return `${file} holds the Loom instruction block, and Claude Code does not read that file on this machine, where a CLAUDE.local.md or a CLAUDE.md above the checkout holds text; \`${run}\` adds the line that imports it to the root's CLAUDE.md`;
   return state === "outdated"
     ? `${file} holds a Loom instruction block from an older plugin, for the other state of the prompt's code pointers or with edits; \`${run}\` updates it`
     : `${file} has no Loom instruction block, so the agent rarely calls Loom's code tools here; \`${run}\` writes it`;

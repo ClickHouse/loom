@@ -298,6 +298,31 @@ authenticated call, from `gates.authorize` in both transports:
 The `all_mine` fan-out and the org-wide rollups use the same predicate, so they never
 exceed the gate.
 
+`code.repo.add` names no namespace, so no grant is read for it (a grant is per
+namespace, and step 8 has none to read) and the token's own role decides. It asks for
+`writer`: the op makes a namespace, its caller's admin grant there and an indexing job
+that clones, stores and embeds a repository and can run its build code. A sign-in
+(password, OIDC, the device grant) and a sign-up (self-signup, agent sign-up) mint
+`writer`, or `platform_admin` for a name in `LOOM_PLATFORM_ADMINS`, so any member adds
+a repository. A token whose own role is `viewer` does not, and neither does a token
+scoped to namespaces (step 1). The ops on an existing index (`code.repo.add_branch`,
+`code.repo.set_access`, `code.repo.set_source`, `code.repo.remove`) ask for `admin` of
+its namespace. The server cannot tell a coding agent that runs on a member's token from
+the member, so the role keeps an agent from adding a repository only where the agent
+holds a read-only token; `LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY` leaves adding to
+platform admins
+([repositories](../features/code-index/repositories.md#self-service-repositories)).
+
+The tracker source writes name no namespace either (`tracker.source.add`,
+`tracker.source.set_mapping`, `tracker.source.rotate`, `tracker.source.remove`) and ask
+for `writer` the same way: `add` stores a credential and makes the source's namespaces
+and its caller's admin grant on them, and the other three change what every namespace of
+the source reads. A token whose own role is `viewer` is refused at the gate, whatever
+grants its subject holds, and so is a token scoped to namespaces (step 1). Their
+handlers decide the rest while `LOOM_TRACKER_SELF_SERVICE_ENABLED` is on: `add` takes
+any such principal of the org, and the other three take an admin of every namespace of
+the source.
+
 ### Row-scoped operations
 
 An op addressed by an org-wide id alone (a `memory_id`, `erasure_id` or blacklist
@@ -1658,6 +1683,14 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
   `sha256:<digest>/<length>`, not text (`server/observability/event_args.py`).
 - **Errors.** A 500 carries only the request id, never exception text.
 - **Repository.** `make lint` runs `scripts/gates/check_no_secrets.py` over tracked files.
+- **TypeScript SDK credentials.** When a token provider sets an `origin` (`MachineLogin`
+  always does), `Transport.providerBearer` (`sdk/typescript/src/transport.ts`) refuses its
+  token for a request to another origin, before reading the token. The constructor drops an
+  `Authorization` header of any letter case from `TransportOptions.headers`. `redactHeaders`
+  (`sdk/typescript/src/logging.ts`) prepares every logged header value. `toJSON` shows the
+  credential only as `apiKeyHint`, and the key lives in a private field that `inspect` does
+  not show. These hold for `post` in the
+  [transport property tests](../development/testing.md#sdk-transport-properties).
 
 ## Invariants
 

@@ -472,7 +472,8 @@ in.
   instructions reach no session until setup moves the block into AGENTS.md.
   It also names a current block in an AGENTS.md that Claude Code leaves
   unread on this machine, for a CLAUDE.local.md or a CLAUDE.md above the
-  checkout: setup adds the CLAUDE.md that imports it.
+  checkout that does not import it: setup adds the line that imports it to
+  the root's CLAUDE.md.
   The block names a code tool, so the line is printed only
   when this session's own repository lookup found the checkout in an index:
   silent in memory mode and with `LOOM_CODE_MAP=false` (no lookup runs), in a
@@ -887,8 +888,9 @@ in.
   the test and, for a pytest command, what the checkout proves of the
   command. A file
   with no such test gets nothing: no list of other tests the index
-  reaches, no test named by path without a command, and no changed
-  definition named as having no linked test. The checks:
+  reaches and no changed definition named as having no linked test. A
+  test is named by its path without a command in one case, under "The
+  checkout proves the runner". The checks:
   - **The test is the file's own.** It is the one tracked file named after
     the edited file (`sameStemTest`: `test_<stem>.py` or `<stem>_test.py`
     for Python, `<stem>_test.go`, `<stem>_test.rs`, and
@@ -905,7 +907,18 @@ in.
     pytest.ini, .pytest.ini, pytest.toml, .pytest.toml, a conftest.py,
     a `[tool.pytest…]` table in pyproject.toml, `[pytest]` in tox.ini or
     `[tool:pytest]` in setup.cfg in the test's
-    folder or one above it, up to the checkout's root.
+    folder or one above it, up to the checkout's root. Without them the
+    line gives no command. Where the root holds a file of tox, nox or
+    make (`otherRunner`: tox.ini with a `[tox]` or `[testenv…]` section,
+    noxfile.py, or a Makefile with a target whose name starts with
+    `test`; a make assignment such as `tests := a` is none), it names
+    the test by its path and says what was found (`renderNamed`):
+    `Loom test for <file>: <test path>`, then what the index knows of
+    the test and ``No command is given: the checkout configures no
+pytest for it, and its tox.ini has a `[tox]` or `[testenv…]`
+section.`` The words claim no more than the match: what the file
+    runs is not read, so a target named `testdata` counts. Where the
+    root holds none, nothing is sent.
   - **The command can be copied.** An interpreter was found for a pytest
     command (`checkoutPython`), and the command is at most 200 characters.
   - **The person did not rule the run out.** The latest prompt does not end
@@ -924,7 +937,8 @@ in.
     sets no `addopts` (`pytestAddopts`: the first of pytest.toml,
     .pytest.toml, pytest.ini, .pytest.ini, pyproject.toml, tox.ini and
     setup.cfg, with its section, in the test's folder or one above it;
-    a TOML list or string and an ini value over several lines are read).
+    a TOML list or string and an ini value over several lines are read,
+    and an ini file's `addopts:` as its `addopts =`).
     Where the repository set options the line adds none to them.
   - the repository's `-n` form, where pytest-xdist is installed for the
     interpreter and `addopts` does not set the workers itself. Installed
@@ -941,12 +955,24 @@ in.
     the words between `pytest` and it are options, their values and
     paths, so the `-n` of another program on the same line is not read
     (`workers`). A command the repository does not run is passed over:
-    one with a comment marker before it on its line (`#`, `<!--`, a
-    leading `..` or `;`), and one a sentence rules out with `not`,
-    `never`, `no`, `avoid`, `without` or a word in `n't`, before the
-    command on its line or in what it says of the command after its code
-    span, up to the next clause (``Never use `pytest -n auto` ``,
-    `` `pytest -n auto` is not safe here``). The line names the file:
+    one with a comment marker before it on its line (`#` at the line's
+    start or after a space and not before a digit, `<!--`, a leading `;`,
+    or a leading `..` on a line with no `::`), and one a sentence rules
+    out with `not`, `never`, `no`, `cannot`, `avoid`, `without` or a word
+    in `n't`. The word is read anywhere before the command on its line,
+    whatever ends a sentence there (``Do not use xdist here. `pytest -n
+auto` deadlocks.``, ``Never run tests in parallel (xdist etc.) with
+`pytest -n auto`.``); in a Markdown or reStructuredText file, also on
+    the lines above it in the command's sentence and before a code block
+    the sentence introduces with `:`, at most 1,024 characters back; and
+    in what the sentence says of the command after its code span, up to
+    the next clause (``Never use `pytest -n auto` ``,
+    `` `pytest -n auto` is not safe here``). So a word on the command's
+    line that belongs to another sentence leaves `-n` out too (``This is
+not hard. Run `pytest -n auto`.``). A prohibition in a sentence that
+    ended on a line above, in another list item, or in other words, is
+    not read. A name that is no regular file is not opened. The line
+    names the file:
     `CLAUDE.md runs pytest with -n auto.` Both are read at the session's
     first line for the checkout and kept in the test gate's session state.
 
@@ -958,8 +984,10 @@ in.
   command that names the file, whatever its other options and wherever
   they stand (`pytest -n auto <path>`, `pytest <path> -x`), does; a run of
   a part of the file (`pytest <path>::test_one`, or one with `-k`, `-m`,
-  `--lf`, `--last-failed`, `--sw`, `--stepwise`, `--deselect`, `--co` or
-  `--collect-only`), a path that is the value of `--ignore`, a run in a
+  `--lf`, `--last-failed`, `--sw`, `--stepwise`, `--deselect`, `--co`,
+  `--collect-only`, `--setup-only`, `--setup-plan`, `--fixtures`,
+  `--markers`, `--cache-show`, `--help` or `--version`), a path that is
+  the value of `--ignore`, a run in a
   container and a command that only prints do not. The line costs no model
   request.
   A shell command that only reads wrote no file, so it starts no git

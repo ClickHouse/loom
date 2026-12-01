@@ -102,6 +102,7 @@ OpName = Literal[
     "code.trace",
     "code.verify",
     "code.verify_citations",
+    "collection.budget_set",
     "collection.create",
     "collection.delete",
     "collection.list",
@@ -483,6 +484,7 @@ OP_NAMES: tuple[str, ...] = (
     "code.trace",
     "code.verify",
     "code.verify_citations",
+    "collection.budget_set",
     "collection.create",
     "collection.delete",
     "collection.list",
@@ -1323,7 +1325,7 @@ OPS: dict[str, OpSpec] = {
         "CodeRepoAddBody",
         "CodeRepoAddOutput",
         False,
-        "viewer",
+        "writer",
         "stable",
         30000,
         True,
@@ -1556,6 +1558,18 @@ OPS: dict[str, OpSpec] = {
         1500,
         False,
         True,
+    ),
+    "collection.budget_set": OpSpec(
+        "collection.budget_set",
+        "CollectionBudgetSetInput",
+        "CollectionBudgetSetBody",
+        "CollectionBudgetSetOutput",
+        True,
+        "admin",
+        "experimental",
+        80,
+        True,
+        False,
     ),
     "collection.create": OpSpec(
         "collection.create",
@@ -5115,7 +5129,7 @@ OPS: dict[str, OpSpec] = {
         "TrackerSourceAddBody",
         "TrackerSourceAddOutput",
         False,
-        "viewer",
+        "writer",
         "experimental",
         30000,
         True,
@@ -5163,7 +5177,7 @@ OPS: dict[str, OpSpec] = {
         "TrackerSourceRemoveBody",
         "TrackerSourceRemoveOutput",
         True,
-        "viewer",
+        "writer",
         "experimental",
         30000,
         True,
@@ -5175,7 +5189,7 @@ OPS: dict[str, OpSpec] = {
         "TrackerSourceRotateBody",
         "TrackerSourceRotateOutput",
         False,
-        "viewer",
+        "writer",
         "experimental",
         30000,
         True,
@@ -5187,7 +5201,7 @@ OPS: dict[str, OpSpec] = {
         "TrackerSourceSetMappingBody",
         "TrackerSourceSetMappingOutput",
         True,
-        "viewer",
+        "writer",
         "experimental",
         30000,
         True,
@@ -8354,6 +8368,34 @@ class CodeVerifyCitationsOutput(TypedDict, total=False):
     as_of: NotRequired[dict[str, Any]]
     note: NotRequired[str]
     trace_run_id: NotRequired[str]
+
+
+class CollectionBudgetSetInput(TypedDict, total=False):
+    "Change only a collection's spend caps and warning destination."
+
+    org: Required[str]
+    namespace: Required[str]
+    daily_cost_cap_usd: NotRequired[Optional[float]]
+    daily_user_cost_cap_usd: NotRequired[Optional[float]]
+    budget_alert_inbox: NotRequired[Optional[str]]
+
+
+class CollectionBudgetSetBody(TypedDict, total=False):
+    "Change only a collection's spend caps and warning destination."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    daily_cost_cap_usd: NotRequired[Optional[float]]
+    daily_user_cost_cap_usd: NotRequired[Optional[float]]
+    budget_alert_inbox: NotRequired[Optional[str]]
+
+
+class CollectionBudgetSetOutput(TypedDict, total=False):
+    namespace: Required[str]
+    changed: Required[bool]
+    daily_cost_cap_usd: Required[float]
+    daily_user_cost_cap_usd: Required[float]
+    budget_alert_inbox: Required[str]
 
 
 class CollectionCreateInput(TypedDict, total=False):

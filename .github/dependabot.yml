@@ -42,6 +42,16 @@ updates:
     ignore:
       - dependency-name: "*"
         update-types: [version-update:semver-major]
+      # The TypeScript SDK's development pins sit in the peer bands it declares; a new
+      # minor is a new band, declared once CI qualifies it.
+      - dependency-name: "@anthropic-ai/sdk"
+        update-types: [version-update:semver-minor]
+      - dependency-name: "@google/adk"
+        update-types: [version-update:semver-minor]
+      - dependency-name: "@mastra/core"
+        update-types: [version-update:semver-minor]
+      - dependency-name: "@openai/agents"
+        update-types: [version-update:semver-minor]
     groups:
       npm-dependencies:
         patterns: ["*"]
