@@ -979,6 +979,7 @@ def test_publish_release_reuses_existing_draft(tmp_path: Path, outcome: str) -> 
         "release/python/clickhouse-loom.whl",
         "release/npm/clickhouse-loom.tgz",
         "release/plugins/loom.zip",
+        "release/skills/loom-skills.zip",
         "release/stack/loom-stack.tar.gz",
         "release/agent/agent-setup.txt",
     ]

@@ -10,7 +10,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use clickhouse_loom::{Client, Error, RetryPolicy, RetryTimeouts, SearchRequest, SetRequest};
+use clickhouse_loom::{
+    Client, Error, ErrorCategory, ErrorKind, RetryPolicy, RetryTimeouts, SearchRequest, SetRequest,
+};
 use serde_json::{json, Value};
 use tokio::{
     process::Command,
@@ -40,8 +42,14 @@ mod update_filters;
 #[path = "review_regressions/mod.rs"]
 mod review_regressions;
 
+#[path = "onboarding_review/mod.rs"]
+mod onboarding_review;
+
 #[path = "routes/mod.rs"]
 mod routes;
+
+#[path = "retry_scope/mod.rs"]
+mod retry_scope;
 
 #[cfg(feature = "blocking")]
 #[path = "blocking_cases/mod.rs"]
@@ -367,6 +375,232 @@ async fn values_preserve_all_supported_json_shapes() {
     ));
 }
 
+fn brief() -> Value {
+    json!({
+        "org": "org",
+        "namespace": "ns",
+        "agent": "bot",
+        "window_seconds": 604800,
+        "computed_at": "2026-01-01T00:00:00Z",
+        "sessions": 12,
+        "hints": (0..4)
+            .map(|n| {
+                json!({"code": format!("hint-{n}"), "severity": "info", "text": format!("hint {n}")})
+            })
+            .collect::<Vec<_>>(),
+    })
+}
+
+#[tokio::test]
+async fn guide_and_mentor_ask_their_operations_for_this_identity() {
+    let server = Server::new(vec![
+        response(
+            200,
+            json!({"version": "1", "part": "skill", "text": "# Loom"}),
+            "",
+        ),
+        response(200, brief(), ""),
+        response(200, brief(), ""),
+        response(200, "{}", ""),
+    ]);
+    let client = Client::builder("org", "ns", "bot")
+        .base_url(&server.url)
+        .api_key("")
+        .build()
+        .unwrap();
+    assert_eq!(
+        client
+            .guide(clickhouse_loom::MentorGuideInputPart::Skill)
+            .await
+            .unwrap(),
+        "# Loom"
+    );
+    let mentor = client.mentor().await.unwrap();
+    assert_eq!(mentor.hints.len(), 4);
+    assert_eq!(mentor.hints[3].text, "hint 3");
+    let brief = client.mentor_with_window(3600).await.unwrap();
+    assert_eq!(brief.window_seconds, 604800_i64.into());
+    assert_eq!(brief.hints.len(), 4);
+    let guide = server.request().await;
+    assert_eq!(guide.body, json!({"org": "org", "part": "skill"}));
+    let default = server.request().await;
+    assert_eq!(
+        default.body,
+        json!({"org": "org", "namespace": "ns", "agent": "bot"})
+    );
+    let window = server.request().await;
+    assert_eq!(
+        window.body,
+        json!({"org": "org", "namespace": "ns", "agent": "bot", "window_seconds": 3600})
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_millis(300), server.request())
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn authenticated_calls_omit_empty_namespaces_and_keep_explicit_targets() {
+    let server = Server::new(
+        (0..6)
+            .map(|_| response(200, json!({"version": 1}), ""))
+            .collect(),
+    );
+    let client = Client::builder("acme", "", "bot")
+        .base_url(&server.url)
+        .api_key("writer-token")
+        .build()
+        .unwrap();
+    client.set(SetRequest::new("key", "fact")).await.unwrap();
+    for namespace in ["", " \t ", "\u{2003}"] {
+        client
+            .memory_set(clickhouse_loom::MemorySetInput::new("key", "fact").namespace(namespace))
+            .await
+            .unwrap();
+    }
+    client
+        .memory_set(clickhouse_loom::MemorySetInput::new("key", "fact").namespace("target"))
+        .await
+        .unwrap();
+    client
+        .memory_set(clickhouse_loom::MemorySetInput::new("key", "fact").namespace(" target "))
+        .await
+        .unwrap();
+    for _ in 0..4 {
+        let request = server.request().await;
+        assert_eq!(request.headers["authorization"], "Bearer writer-token");
+        assert!(!request.body.as_object().unwrap().contains_key("namespace"));
+    }
+    assert_eq!(server.request().await.body["namespace"], "target");
+    assert_eq!(server.request().await.body["namespace"], " target ");
+}
+
+#[tokio::test]
+async fn an_empty_org_and_namespace_are_left_to_the_server() {
+    let server = Server::new(vec![
+        response(200, json!({"found": false}), ""),
+        response(200, json!({"version": 1}), ""),
+        response(200, json!({"version": 1}), ""),
+        response(200, "{}", ""),
+        response(200, "{}", ""),
+    ]);
+    let client = Client::builder(" ", "", "bot")
+        .base_url(&server.url)
+        .api_key("")
+        .build()
+        .unwrap();
+    client.get("key").await.unwrap();
+    client.set(SetRequest::new("key", "fact")).await.unwrap();
+    client
+        .memory_set(
+            clickhouse_loom::MemorySetInput::new("key", "fact")
+                .org("mine")
+                .namespace("other"),
+        )
+        .await
+        .unwrap();
+    for body in [json!({"org": "mine"}), json!({"namespace": "other"})] {
+        client
+            .call::<Value>("future.op", &body, clickhouse_loom::CallOptions::default())
+            .await
+            .unwrap();
+    }
+    for _ in 0..2 {
+        let request = server.request().await;
+        assert_eq!(request.body["org"], "");
+        assert!(!request.body.as_object().unwrap().contains_key("namespace"));
+    }
+    let explicit = server.request().await.body;
+    assert_eq!(explicit["org"], "mine");
+    assert_eq!(explicit["namespace"], "other");
+    assert_eq!(server.request().await.body, json!({"org": "mine"}));
+    assert_eq!(
+        server.request().await.body,
+        json!({"org": "", "namespace": "other"})
+    );
+}
+
+#[tokio::test]
+async fn explicit_builder_agents_keep_their_memory_list_scope() {
+    let agents = ["*", "-", " bot "];
+    let server = Server::new(
+        agents
+            .iter()
+            .map(|_| response(200, json!({"entries": [], "truncated": false}), ""))
+            .collect(),
+    );
+    let mut sent = Vec::new();
+    for agent in agents {
+        let client = Client::builder("org", "ns", agent)
+            .base_url(&server.url)
+            .api_key("")
+            .build()
+            .unwrap();
+        client
+            .memory_list(clickhouse_loom::MemoryListInput::new())
+            .await
+            .unwrap();
+        sent.push(server.request().await.body["agent"].clone());
+    }
+    assert_eq!(sent, agents.map(|agent| json!(agent)));
+}
+
+#[tokio::test]
+async fn a_consumer_label_is_stamped_on_bodies_that_name_none() {
+    let bodies = [
+        (json!({"q": 1}), json!("crm")),
+        (json!({"q": 1, "consumer": null}), json!("crm")),
+        (json!({"q": 1, "consumer": ""}), json!("crm")),
+        (json!({"q": 1, "consumer": " - "}), json!("crm")),
+        (json!({"q": 1, "consumer": "\u{200b}"}), json!("crm")),
+        (json!({"q": 1, "consumer": "\u{e000}"}), json!("crm")),
+        (
+            json!({"q": 1, "consumer": "\u{200b}東京"}),
+            json!("\u{200b}東京"),
+        ),
+        (json!({"q": 1, "consumer": "own"}), json!("own")),
+        (json!({"q": 1, "consumer": 7}), json!(7)),
+    ];
+    let server = Server::new(bodies.iter().map(|_| response(200, "{}", "")).collect());
+    let client = Client::builder("org", "ns", "bot")
+        .base_url(&server.url)
+        .api_key("")
+        .consumer("  crm\u{b}\n ")
+        .build()
+        .unwrap();
+    for (body, _) in &bodies {
+        client
+            .call::<Value>("future.op", body, clickhouse_loom::CallOptions::default())
+            .await
+            .unwrap();
+    }
+    for (_, expected) in bodies {
+        assert_eq!(server.request().await.body["consumer"], expected);
+    }
+
+    // With no label, the body goes out as given.
+    let server = Server::new(vec![response(200, "{}", "")]);
+    let client = Client::builder("org", "ns", "bot")
+        .base_url(&server.url)
+        .api_key("")
+        .consumer(" - ")
+        .build()
+        .unwrap();
+    client
+        .call::<Value>(
+            "future.op",
+            &json!({"q": 1, "consumer": null}),
+            clickhouse_loom::CallOptions::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        server.request().await.body,
+        json!({"org": "org", "namespace": "ns", "q": 1, "consumer": null})
+    );
+}
+
 #[tokio::test]
 async fn get_then_set_preserves_arbitrary_precision_json_integers() {
     let integers = [
@@ -463,6 +697,15 @@ async fn api_errors_preserve_categories_and_retry_hints() {
         assert_eq!(error.retry_after.as_deref(), Some("8"));
         assert_eq!(error.request_id.as_deref(), Some("request-1"));
         assert_eq!(error.detail["custom"], 42);
+        // A name the SDK does not know falls back to the status rule.
+        let expected = if category == "future" {
+            "capacity"
+        } else {
+            category
+        };
+        assert_eq!(error.category().as_str(), expected);
+        assert!(!error.retryable());
+        assert_eq!(error.kind(), ErrorKind::RateLimited);
     }
 }
 
@@ -490,6 +733,11 @@ async fn nonstandard_http_errors_keep_the_status() {
         assert_eq!(error.category, None);
         assert_eq!(error.retryable, None);
         assert_eq!(error.retry_after_s, Some(3.0));
+        assert_eq!(error.kind(), ErrorKind::BackendUnavailable);
+        assert_eq!(
+            (error.category(), error.retryable()),
+            (ErrorCategory::Dependency, true)
+        );
     }
 }
 
@@ -505,7 +753,94 @@ async fn unknown_error_codes_and_date_retry_headers_survive() {
     };
     assert_eq!(error.code, "FUTURE_CONFLICT");
     assert_eq!(error.retry_after_s, Some(0.0));
+    assert_eq!(error.kind(), ErrorKind::PreconditionFailed);
+    assert_eq!(
+        (error.category(), error.retryable()),
+        (ErrorCategory::Input, false)
+    );
     assert!(error.retry_after.unwrap().contains("GMT"));
+}
+
+#[tokio::test]
+async fn a_final_5xx_is_retryable_only_where_nothing_could_have_written() {
+    for (op, idempotent) in [
+        ("assistant.ask", false),
+        ("future.op", false),
+        ("memory.get", true),
+    ] {
+        for (detail, retryable) in [
+            (json!({"code": "OVERLOADED"}), idempotent),
+            (json!({"code": "OVERLOADED", "retryable": true}), true),
+            (json!({"code": "OVERLOADED", "retryable": false}), false),
+            (json!({"code": "AUTH_UNAVAILABLE"}), true),
+        ] {
+            let server = Server::new(vec![
+                response(503, json!({"detail": detail}), ""),
+                response(200, "{}", ""),
+            ]);
+            let client = Client::builder("org", "ns", "bot")
+                .base_url(&server.url)
+                .api_key("")
+                .retry(RetryPolicy::disabled())
+                .build()
+                .unwrap();
+            let failure = client
+                .call::<Value>(op, &json!({}), clickhouse_loom::CallOptions::default())
+                .await
+                .unwrap_err();
+            let error = &failure.error;
+            assert_eq!(error.category(), ErrorCategory::Dependency, "{op} {detail}");
+            assert_eq!(error.retryable(), retryable, "{op} {detail}");
+            server.request().await;
+            assert!(
+                tokio::time::timeout(Duration::from_millis(300), server.request())
+                    .await
+                    .is_err()
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn precondition_and_wrong_cell_answers_expose_their_details() {
+    let server = Server::new(vec![
+        response(
+            409,
+            json!({"detail": {"code": "PRECONDITION_FAILED", "message": "stale",
+                "current_sha256": "live"}}),
+            "",
+        ),
+        response(
+            409,
+            json!({"detail": {"code": "WRONG_CELL", "message": "elsewhere",
+                "org": "acme", "cell": "eu"}}),
+            "",
+        ),
+    ]);
+    let client = server.client();
+    let Error::Api(error) = client
+        .set(SetRequest::new("key", json!({})).if_match_sha256("stale"))
+        .await
+        .unwrap_err()
+    else {
+        panic!("expected API error");
+    };
+    assert_eq!(error.kind(), ErrorKind::PreconditionFailed);
+    assert_eq!(error.current_sha256(), Some("live"));
+    assert_eq!(
+        (error.category(), error.retryable()),
+        (ErrorCategory::Input, false)
+    );
+    assert_eq!((error.org(), error.cell()), (None, None));
+    server.request().await;
+
+    let Error::Api(error) = client.get("key").await.unwrap_err() else {
+        panic!("expected API error");
+    };
+    assert_eq!(error.kind(), ErrorKind::WrongCell);
+    assert_eq!((error.org(), error.cell()), (Some("acme"), Some("eu")));
+    assert_eq!(error.current_sha256(), None);
+    server.request().await;
 }
 
 #[tokio::test]
@@ -579,7 +914,6 @@ fn invalid_configuration_and_debug_never_expose_credentials() {
         assert!(matches!(error, Error::Configuration(_)));
         assert!(!format!("{error:?} {error}").contains("secret"));
     }
-    assert!(Client::builder("", "ns", "bot").build().is_err());
     assert!(Client::builder("org", "ns", "bot")
         .timeout(Duration::ZERO)
         .build()

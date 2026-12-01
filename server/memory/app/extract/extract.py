@@ -169,16 +169,23 @@ def _extraction_system_prompt(
     custom_instructions: str,
     agent_learnings: bool = False,
     coding_session: bool = False,
+    fix_record: bool = False,
 ) -> str:
-    """The extractor's system prompt: the base prompt under the strict-examples
-    preamble, the fence note, the namespace's categories and the caller's
-    instructions. Each call appends the operator's policy after it
-    (`with_policy`)."""
-    system_prompt = with_strict_examples_preamble(
-        _extraction_base_prompt(
-            compact, agent_learnings=agent_learnings, coding_session=coding_session
-        )
+    """The extractor's system prompt: the base prompt (under the strict-examples
+    preamble when it is the conversation prompt), the fence note, the namespace's
+    categories and the caller's instructions. Each call appends the operator's
+    policy after it (`with_policy`)."""
+    system_prompt = _extraction_base_prompt(
+        compact,
+        agent_learnings=agent_learnings,
+        coding_session=coding_session,
+        fix_record=fix_record,
     )
+    # The preamble binds the reply to numbered examples and rules out judging
+    # whether a case is worth a fact; a coding session's prompt has no such
+    # examples and asks for exactly that judgement.
+    if not coding_session:
+        system_prompt = with_strict_examples_preamble(system_prompt)
     if existing_memories:
         from server.memory.domain.prompt_fence import FENCE_NOTE
 
@@ -477,6 +484,15 @@ def _no_messages_result() -> ExtractionResult:
     )
 
 
+def _log_parse_discards(discards: list[str]) -> None:
+    if discards:
+        log.info(
+            "extraction parser discarded %d fact object(s): %s",
+            len(discards),
+            ", ".join(discards[:8]),
+        )
+
+
 @staged("extract")
 async def extract_from_messages(
     messages: list[dict[str, object]],
@@ -498,6 +514,7 @@ async def extract_from_messages(
     compact_prompt: bool | None = None,  # None = judge `messages`
     agent_learnings: bool = False,
     coding_session: bool = False,
+    fix_record: bool = False,
 ) -> ExtractionResult:
     """Run one LLM completion to extract memorable facts from messages.
 
@@ -533,8 +550,9 @@ async def extract_from_messages(
     `agent_learnings` asks the same call for the assistant's standing rules about
     itself, returned as facts with `about="agent"` (`_split_agent_rules`).
 
-    `coding_session` marks a coding plugin's session capture: the base prompt ends
-    with the coding-session rules, under which zero facts is an answer, not a misfire.
+    `coding_session` marks a coding plugin's session capture: its system prompt is the
+    coding-session prompt alone, under which zero facts is an answer, not a misfire.
+    `fix_record` adds that prompt's rules for the record of a change its tests passed on.
     """
     if not messages:
         return _no_messages_result()
@@ -555,6 +573,7 @@ async def extract_from_messages(
         custom_instructions=custom_instructions,
         agent_learnings=agent_learnings,
         coding_session=coding_session,
+        fix_record=fix_record,
     )
     system_prompt = with_policy(base_prompt, operator_policy)
     # JSON mode constrains the model to valid JSON; the try/except below
@@ -659,12 +678,7 @@ async def extract_from_messages(
             messages, facts, accumulated, observation_date=observation_date, client=client
         )
 
-    if parse_discards:
-        log.info(
-            "extraction parser discarded %d fact object(s): %s",
-            len(parse_discards),
-            ", ".join(parse_discards[:8]),
-        )
+    _log_parse_discards(parse_discards)
     return ExtractionResult(
         facts=facts,
         llm_result=accumulated,

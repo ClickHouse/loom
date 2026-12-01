@@ -128,7 +128,7 @@ the [configuration reference](../../reference/configuration.md#code).
 A file's language comes from `treesitter.lang_for_path` (C/C++, Python, shell, SQL,
 docs, config), then `lang_detect.LANG_BY_EXTENSION` for the lane languages, then
 shebangs and shell detection. "Edges" are what `code.callers` / `code.callees` walk.
-`code.impact` adds mapped tests and co-change partners, so a language without call edges
+`code.impact` adds linked tests and co-change partners, so a language without call edges
 still gets file-level impact.
 
 | Language (extensions)                                                                  | Symbols               | Fast-tier edges                                                               | Compiler tier     |
@@ -271,8 +271,15 @@ generated from the same schemas.
   | `below_threshold`, `low_calibrated_confidence` | nothing the search trusts for the question                                            | rephrase, or grep an identifier you hold   |
   | `off_domain`                                   | no file of this namespace is near the question                                        | check the namespace                        |
 
-- **`retrieval_risk`** (`low`, `medium`, `high`, `abstain`) is the search's calibrated
-  confidence. Treat `high` as leads to verify.
+- **`retrieval_risk`** (`low`, `medium`, `high`, `abstain`) bands
+  `retrieval_confidence`, the search's estimate that the index holds an answer to the
+  question. `low`: the best semantic match is about as close as a confident hit for
+  the embedding model. `high`: it is little closer than unrelated text, as is usual
+  for a question about another repository, though some of those still read `low`. A
+  search with no semantic leg reads `medium`. `abstain`: the search abstained, which
+  it decides apart from the confidence (`abstain_code` says why). The band does not
+  say which result is right: verify the results at any band
+  ([how it is computed](../../architecture/code-index-architecture.md#query-patterns)).
 - **Coverage is a floor.** `coverage_floor: true` means the index holds every chunk the
   chunker admitted, not every byte. Files over `LOOM_CODE_INGEST_MAX_FILE_BYTES`,
   vendored and generated trees, and excluded paths are absent. An empty grep does not

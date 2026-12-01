@@ -1012,6 +1012,35 @@ def test_org_level_lookups_do_not_bypass_the_namespace(control_plane_url, seed, 
         assert r.status_code in _OK_STATUSES and not seed.leaked(r.text)
 
 
+def test_a_viewer_adds_no_repository(control_plane_url, seed, tokens) -> None:
+    """`code.repo.add` names no namespace, so the token's own role decides: it makes a
+    namespace, its caller's admin grant and an indexing job. Tenant B's viewer and a
+    principal of another org get the gate's 403 before the handler reads the body, so a
+    remote nobody could add and one a member could are refused alike. A writer of the
+    org passes the gate and is answered by the handler, which refuses a local path, a
+    deployment that takes no adds, or, where adding is left to platform admins
+    (`LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY`), the member with a 403 that names
+    that setting, which the gate's refusal never does."""
+    admin_only = "LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY"
+    for who in ("b_viewer", "other_org"):
+        answers = [
+            _post(control_plane_url, tokens[who], "code.repo.add", {"org": seed.org, "repo": repo})
+            for repo in ("/etc", "acme/widgets")
+        ]
+        assert [r.status_code for r in answers] == [403, 403], f"{who}: {answers[0].text[:200]}"
+        assert answers[0].json()["detail"]["code"] == answers[1].json()["detail"]["code"]
+        assert admin_only not in answers[0].text + answers[1].text, f"{who} reached the handler"
+    r = _post(
+        control_plane_url, tokens["b_writer"], "code.repo.add", {"org": seed.org, "repo": "/etc"}
+    )
+    detail = r.json()["detail"]
+    if admin_only in detail["message"]:
+        assert r.status_code == 403, r.text[:200]
+    else:
+        assert r.status_code not in (200, 403), r.text[:200]
+        assert detail["code"] != "AUTH_INSUFFICIENT", r.text[:200]
+
+
 def test_a_dash_org_is_the_tokens_own_org(control_plane_url, seed, tokens) -> None:
     """An org of "-" is absent to the gate, which authorizes the call in the
     token's org; the write lands there, and another org's token naming "-"
@@ -2041,3 +2070,167 @@ def test_loom_search_under_a_code_scope_serves_no_decision_to_a_non_reader(
     r = _loom_search_in_checkout(control_plane_url, tok, d)
     assert r.status_code == 200, r.text
     assert d.nonce not in r.text, f"{who} read the repository's decision"
+
+
+# ---- memory.for_file where the default scope is all_mine: the caller's rows elsewhere ----
+
+_SCOPE_SETTING = "memory_search_default_namespace_scope"
+
+
+@dataclasses.dataclass
+class _FileRow:
+    org: str
+    home: str  # the namespace the owner's file lookups address
+    records: str  # another namespace of the owner's, which holds the canary
+    path: str
+    repo: str  # the canary's `repo:` tag
+    nonce: str
+    owner: str  # the owner's token: it names both namespaces
+
+
+def _set_default_scope(base: str, operator: str, body: dict[str, Any]) -> None:
+    """Set or clear the deployment's default scope (a live setting)."""
+    r = httpx.post(
+        f"{base}/v1/admin/settings.set",
+        json={"name": _SCOPE_SETTING, **body},
+        headers={"Authorization": f"Bearer {operator}"},
+        timeout=30.0,
+    )
+    assert r.status_code == 200, r.text
+
+
+# Each web process answers some of the calls; the count covers them.
+_FILE_LOOKUPS = 6
+
+
+def _owner_is_served(base: str, row: _FileRow) -> list[bool]:
+    """Whether each of the owner's lookups served the canary."""
+    return [row.nonce in _for_file(base, row.owner, row).text for _ in range(_FILE_LOOKUPS)]
+
+
+@pytest.fixture
+def file_row(control_plane_url: str, mint_test_token) -> typing.Iterator[_FileRow]:
+    """A canary the owner wrote about a file of a repository, in a namespace beside the
+    one their file lookups address, on a deployment whose default scope is `all_mine`
+    for the length of the test: the setting is deployment-wide, so a platform admin
+    sets it and clears it afterwards. Yields once every server process serves the owner
+    the canary (the setting is adopted, the row is readable), and returns once none
+    does."""
+    org, tail = unique_org("leak-file"), uuid.uuid4().hex[:6]
+    row = _FileRow(
+        org=org,
+        home=f"session-{tail}",
+        records=f"records-{tail}",
+        path=f"src/leak_{tail}/widget.py",
+        repo=f"repo:{uuid.uuid4().hex[:10]}",
+        nonce=_canary(),
+        owner="",
+    )
+    row.owner = mint_test_token(
+        org=org, namespaces=[row.home, row.records], roles=["writer"], subject="pat"
+    )
+    r = _post(
+        control_plane_url,
+        row.owner,
+        "memory.set",
+        {
+            "org": org,
+            "namespace": row.records,
+            "agent": "pat",
+            "memory_key": f"lesson_{tail}",
+            "value": f"The widget keeps its lock while it retries; {row.nonce} measured it.",
+            "memory_type": "semantic",
+            "files": [row.path],
+            "tags": [row.repo],
+        },
+    )
+    assert r.status_code == 200, r.text
+    operator = mint_test_token(org="*", roles=["platform_admin"], subject="leak-operator")
+    _set_default_scope(control_plane_url, operator, {"value": "all_mine"})
+    try:
+        wait_until(
+            lambda: all(_owner_is_served(control_plane_url, row)),
+            max_wait=30.0,
+            interval=0.5,
+            description="every server process to serve the owner the canary",
+        )
+        yield row
+    finally:
+        _set_default_scope(control_plane_url, operator, {"clear": True})
+        wait_until(
+            lambda: not any(_owner_is_served(control_plane_url, row)),
+            max_wait=30.0,
+            interval=0.5,
+            description="every server process to read the shipped scope again",
+        )
+
+
+def _for_file(base: str, token: str, row: _FileRow, **over: Any) -> httpx.Response:
+    """The lookup a coding plugin sends for a file of a checkout with a remote: the
+    caller's own namespace, the path and the checkout's `repo:` tag."""
+    body = {"org": row.org, "namespace": row.home, "path": row.path, "tags": [row.repo]}
+    return _post(base, token, "memory.for_file", body | over)
+
+
+def test_positive_control_the_owner_reads_their_row_of_another_namespace_for_its_file(
+    control_plane_url, file_row
+) -> None:
+    for _ in range(_FILE_LOOKUPS):
+        r = _for_file(control_plane_url, file_row.owner, file_row)
+        assert r.status_code == 200, r.text
+        assert file_row.nonce in r.text, "the wider read served nothing: the suite is vacuous"
+        assert [h["namespace"] for h in r.json()["hits"]] == [file_row.records]
+
+
+@pytest.mark.parametrize(
+    "who",
+    [
+        "another_principal",
+        "another_principal_org_wide",
+        "token_without_the_namespace",
+        "other_org",
+        "no_repo_tag",
+        "another_repo_tag",
+    ],
+)
+def test_the_file_lookups_wider_read_serves_only_the_callers_own_rows(
+    control_plane_url, file_row, mint_test_token, who
+) -> None:
+    """`memory.for_file` under `all_mine` reads the caller's other namespaces for the rows
+    the caller wrote, for a request that names the row's repository. Another principal
+    who views the namespace, the owner under a token that does not name it, a principal
+    of another org, and a request with no `repo:` tag or another repository's each get
+    nothing."""
+    d, tail = file_row, uuid.uuid4().hex[:6]
+    token, body = d.owner, {}
+    if who == "another_principal":
+        # A viewer of the namespace reads its rows by naming it; here it is one of
+        # the caller's fan-out, and the row is not the caller's.
+        body = {"namespace": f"session-b-{tail}"}
+        token = mint_test_token(
+            org=d.org, namespaces=[body["namespace"], d.records], roles=["viewer"], subject="quinn"
+        )
+    elif who == "another_principal_org_wide":
+        body = {"namespace": f"session-b-{tail}"}
+        token = mint_test_token(org=d.org, namespaces=["*"], roles=["viewer"], subject="quinn")
+    elif who == "token_without_the_namespace":
+        token = mint_test_token(org=d.org, namespaces=[d.home], roles=["writer"], subject="pat")
+    elif who == "other_org":
+        body = {"org": unique_org("leak-file-other")}
+        token = mint_test_token(
+            org=body["org"], namespaces=[d.home, d.records], roles=["writer"], subject="pat"
+        )
+    elif who == "no_repo_tag":
+        body = {"tags": []}
+    else:
+        body = {"tags": [f"repo:{uuid.uuid4().hex[:10]}"]}
+    for _ in range(_FILE_LOOKUPS):
+        r = _for_file(control_plane_url, token, d, **body)
+        assert r.status_code == 200, r.text
+        assert d.nonce not in r.text, f"{who} read the owner's row: {r.text[:500]}"
+        assert r.json()["total"] == 0, r.text
+    if who == "other_org":
+        # The owner's org named by another org's token is refused, not answered.
+        r = _for_file(control_plane_url, token, d)
+        assert r.status_code == 403, r.text
+        assert d.nonce not in r.text

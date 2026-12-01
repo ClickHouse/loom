@@ -129,29 +129,32 @@ async def _ids_in_scope(
     return {str(r["mid"]) for r in rows}
 
 
-async def count_conflicted(
+async def count_review(
     org: str,
     namespace: str,
     *,
     scope: ReadFilters,
     ch: _CHClient | None = None,
-) -> int:
-    """The badge's number: live conflicted rows in the namespace, under FINAL
-    like the listing so a resolved pair is not counted from a stale version —
-    but without the value column, which reads 33 MB per tick on a namespace
-    of large values."""
+) -> tuple[int, int]:
+    """The Review queue badge's numbers, live conflicted rows and pending proposals in
+    the namespace, from one read under FINAL like the listings so a resolved pair or a
+    decided proposal is not counted from a stale version — but without the value column,
+    which reads 33 MB per tick on a namespace of large values."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "ns": namespace}
     rows = await ch.query_all(
         f"""
-        SELECT count() AS n
+        SELECT countIf(status = 'conflicted') AS conflicted,
+               countIf(status = 'proposed') AS proposed
         FROM loom.memory FINAL
         WHERE org = {{org:String}} AND namespace = {{ns:String}}
-          AND status = 'conflicted' AND tombstoned_at IS NULL{scope_and(scope, params)}
+          AND status IN ('conflicted', 'proposed')
+          AND tombstoned_at IS NULL{scope_and(scope, params)}
         """,
         params=params,
     )
-    return int((rows[0] if rows else {}).get("n") or 0)
+    row = rows[0] if rows else {}
+    return int(row.get("conflicted") or 0), int(row.get("proposed") or 0)
 
 
 async def conflicted_keys(

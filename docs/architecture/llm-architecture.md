@@ -104,7 +104,12 @@ The `Embedder` protocol is `model_name`, `dim`, `async embed(text)` and
   the startup probe) has no org to scope by and skips the cache: a worker's identity
   carries the org of the row it last worked on, which is no scope for the next text.
   Batch entries use a separate key over the raw text, so the paths never serve each
-  other. A cache failure falls through to the provider.
+  other. A cache failure falls through to the provider. The local embedder reads it too:
+  an inference holds every ONNX thread the process has, so the sections of one
+  `context.pack` and the legs of one search, which embed the same query at the same
+  moment, run one. Its entries are keyed by the model's alias and pinned revision. With
+  `LOOM_EMBEDDING_CACHE_SHARED` on, a first-seen query costs it one read of
+  `loom.embedding_cache` before the inference and one insert after it.
 - **Batches.** OpenAI and Gemini take up to 100 inputs per request; `memory.set` embeds
   value and key in one request.
 - **Second vector legs.** `prefix:<dim>:<model>` (a Matryoshka prefix,
@@ -689,7 +694,8 @@ call a model reads `reads_llm_free()`:
 - Reranking: a reranker is a model call, and an LLM-free read makes only the ones it names. A
   namespace's `rerank_endpoint` and the code and knowledge search defaults
   (`LOOM_CODE_SEARCH_RERANK_DEFAULT`, `LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT`) do not run; a
-  reranker the request names runs, except `builtin:openai`, which keeps the fused order.
+  reranker the request names runs, except `builtin:openai` and code.search's
+  `builtin:pick`, which keep the fused order.
 - `tracker.duplicate_check` and `tracker.answer`: no rerank or uncertainty judge; `code.bisect_candidates`:
   no rerank. Each keeps the deterministic answer it already falls back to.
 - `memory.ask` and `code.ask` answer 409 `READS_LLM_FREE` naming the setting unless the request

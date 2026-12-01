@@ -317,6 +317,8 @@ def test_outcome_pass_reason_is_the_source_from_a_fixed_vocabulary() -> None:
         "cap_spent",  # Read-window cap budget spent
         "symbol_grep_spent",  # Single-file symbol grep budget spent
         "budget_unrecorded",  # A denial budget's spend could not be written
+        "compound_command",  # A Bash command of several parts is never refused
+        "index_unanswered",  # The index did not answer the lookup in full
     }
     # The plugin's vocabulary is the same list, in the same order of concern.
     plugin = (
@@ -575,6 +577,12 @@ class _GraphRepo:
     async def test_map_for(self, org, ns, paths):
         return [{"test_path": "tests/t.cpp", "src_path": "src/A.cpp", "confidence": 0.9}]
 
+    async def test_files_calling(self, org, ns, definitions, *, limit):
+        return []
+
+    async def coverage_files_for(self, org, ns, paths):
+        return {}
+
     async def pr_history_for(self, org, ns, *, paths, limit):
         return []
 
@@ -786,7 +794,7 @@ def test_context_pack_traces_precomputed_and_orientation(
             return None
 
     async def _map(repo, org, ns, prefix, budget):
-        return "# Repo map\n- **src/** (included by 3)"
+        return hc._MapArtifact("# Repo map\n- **src/** (included by 3)", "abc")
 
     monkeypatch.setattr(hc, "_render_map", _map)
     with patch.object(hc, "CodeRepo", return_value=_Repo()):

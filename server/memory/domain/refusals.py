@@ -85,6 +85,7 @@ EXTRACTION_CONTENT_FIELDS = frozenset(
         "messages",
         "last_messages",
         "session_values",
+        "changed_files",
         "extra_tags",
         "recalled_keys",
         "extraction_instructions",
@@ -148,6 +149,11 @@ def transcript_content(payload: Mapping[str, Any]) -> list[Any]:
                 result.append(role)
     for field in ("session_values", "extra_tags", "recalled_keys"):
         result.extend(payload.get(field) or [])
+    for changed_file in payload.get("changed_files") or []:
+        result.extend(
+            changed_file[field] for field in ("path", "modified_at") if changed_file.get(field)
+        )
+        result.extend(changed_file.get("definitions") or [])
     for field in ("extraction_instructions", "observation_date", "memory_key"):
         if payload.get(field):
             result.append(payload[field])

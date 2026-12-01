@@ -304,6 +304,10 @@ jobs:
           zip -q "release/plugins/loom-claude-code-plugin-v${VERSION}.zip" LICENSE NOTICE THIRD_PARTY_NOTICES
           zip -q "release/plugins/loom-codex-plugin-v${VERSION}.zip" LICENSE NOTICE THIRD_PARTY_NOTICES
           ls -la release/*
+      # The memory, code and status skills for a client without the plugin: a zip
+      # of each and one of all three, under names that do not carry the version.
+      - name: Zip the standalone skill bundles
+        run: python scripts/codegen/standalone_skills.py --zip release/skills
       # docs/getting-started/agent-setup.md with this release's version and commit.
       - name: Render agent-setup.txt
         run: |
@@ -450,6 +454,10 @@ jobs:
               print(f"::error::{e}")
           sys.exit(1 if errors else 0)
           PY
+      # The four skill zips hold what this commit's plugin skills generate, at the
+      # server's version, and nothing else.
+      - name: Skill bundles are the ones the source generates
+        run: python scripts/codegen/standalone_skills.py --check --zip release/skills
       # The wheel alone in a clean venv: it imports, talks through a mocked
       # transport, and ships py.typed and the license.
       - name: Smoke-test the wheel
@@ -843,7 +851,7 @@ jobs:
           PRERELEASE: ${{ needs.version.outputs.prerelease }}
           LATEST: ${{ steps.latest.outputs.latest }}
         run: |
-          files=(release/python/* release/npm/*.tgz release/plugins/*.zip release/stack/* release/agent/agent-setup.txt)
+          files=(release/python/* release/npm/*.tgz release/plugins/*.zip release/skills/*.zip release/stack/* release/agent/agent-setup.txt)
           for file in "${files[@]}"; do
             test -f "$file" || { echo "::error::Missing release file $file"; exit 1; }
           done

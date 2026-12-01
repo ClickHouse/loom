@@ -133,6 +133,14 @@ def _explained(arguments: dict[str, Any] | None) -> bool:
     return assistant_call() or bool(arguments and arguments.get("explain"))
 
 
+def search_reply_is_places(arguments: dict[str, Any] | None) -> bool:
+    """Whether a `code.search` call is answered with places: it asked for neither the
+    full output nor source."""
+    from server.transport.code_lean import search_as_places
+
+    return not _explained(arguments) and search_as_places(arguments)
+
+
 # What an MCP client reads of a context.pack. The op's
 # output carries the same text three times — `rendered`, `sections{}` and
 # `blocks[].rendered` — plus per-section accounting (`section_meta`, the
@@ -393,7 +401,8 @@ def lean_search_result(
     """`lean_result` for `loom_search`: the structured memory hits drop
     `similarity` (rank_score carries the order), `status` (always active on a
     served row), `source_class`, `version` (a write receipt, not a read),
-    `created_at` when the row carries a `valid_at` or `temporal_anchor`, and
+    `created_at` when the row carries a `valid_at` or `temporal_anchor` and no
+    `code_state` (the day a memory that names code was written), and
     `namespace` when it is the caller's home namespace; the memory section
     drops its zero counters. `explain=true` adds a `why` per hit to that shape
     when `why` is given."""
@@ -415,7 +424,7 @@ def lean_search_result(
             continue
         for k in SEARCH_HIT_DROP:
             h.pop(k, None)
-        if h.get("valid_at") or h.get("temporal_anchor"):
+        if (h.get("valid_at") or h.get("temporal_anchor")) and not h.get("code_state"):
             h.pop("created_at", None)
         if home_ns and str(h.get("namespace") or "") == home_ns:
             h.pop("namespace", None)

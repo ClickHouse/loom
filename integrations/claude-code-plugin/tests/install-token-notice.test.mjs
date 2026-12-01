@@ -24,7 +24,8 @@ const CODEX = [CODEX_HOOK, "SessionStart", "codex"];
 const GENERIC = [HOOK, "SessionStart"];
 const SAVED_FOR = "https://a.example";
 
-/** A Loom stand-in; `sent` holds the Authorization header of each request. */
+/** A Loom stand-in with one memory to prime a session with, so a hook that ran to
+ *  its end prints something; `sent` holds the Authorization header of each request. */
 async function server() {
   const sent = [];
   const srv = http.createServer((req, res) => {
@@ -33,7 +34,11 @@ async function server() {
     req.on("end", () => {
       res.writeHead(200, { "content-type": "application/json" });
       res.end(
-        req.url.startsWith("/oauth/token") ? JSON.stringify({ access_token: "agent.tok", expires_in: 3600 }) : "{}",
+        req.url.startsWith("/oauth/token")
+          ? JSON.stringify({ access_token: "agent.tok", expires_in: 3600 })
+          : req.url === "/v1/context.pack"
+            ? JSON.stringify({ rendered: "A saved fact." })
+            : "{}",
       );
     });
   });
@@ -121,15 +126,16 @@ test("an install token written over a config that named another server is saved 
     assert.equal(first.includes(NOTICE), false, "the session that writes the token says nothing");
     const written = JSON.parse(fs.readFileSync(path.join(dir, ".loom", "config.json"), "utf8"));
     assert.deepEqual(written, { url, token: "opt.tok" });
-    // the hook saved the install URL for the status script, in this session's tmp
+    // the hook saved the install URL and the recall option for the status script, and
+    // the setting of the prompt's code pointers for the setup script, in this session's tmp
     const stateFile = () => fs.readdirSync(dir).find((f) => /^loom-install-[0-9a-f]{12}\.json$/.test(f));
     const state = () => JSON.parse(fs.readFileSync(path.join(dir, stateFile()), "utf8"));
-    assert.deepEqual(state(), { url, plugin: true });
+    assert.deepEqual(state(), { url, plugin: true, mode: "", pointers: "auto", context: "", recall: "" });
     const second = await run(dir, env);
     assert.equal(second.includes(NOTICE), false, "the saved token is the one the MCP entry sends");
     // a session without the option drops the saved URL, and a hand-wired one the file
     await run(dir, { LOOM_BASE_URL: url });
-    assert.deepEqual(state(), { url: "", plugin: true });
+    assert.deepEqual(state(), { url: "", plugin: true, mode: "", pointers: "auto", context: "", recall: "" });
     await run(dir, { LOOM_BASE_URL: url }, GENERIC);
     assert.equal(stateFile(), undefined);
   } finally {

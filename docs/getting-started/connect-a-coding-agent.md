@@ -61,6 +61,20 @@ session. Loom's session primer arrives at the top, and from then on:
   a fact, when to search, and how to use the code index;
 - `loom_search`, `loom_memory_set` and the code tools are available as MCP tools.
 
+Then set Loom up in each repository you work in: in a session there, run
+`/loom:loom-setup`. It writes a short block into the repository's `CLAUDE.md`: where
+the Loom you connect to indexes the repository, the code index's pointers arrive with a
+prompt and Loom's code search is for a task they do not cover.
+Without that block the agent rarely searches the index
+([the instruction block](../features/integrations/claude-code.md#the-instruction-block)).
+The plugin adds recalled memory to the first prompt of a session and, where the Loom
+you connect to indexes the checkout's own repository, the code index's pointers to each
+prompt. In any other checkout it sends no prompt text to the code index.
+`--config prompt_pack=off` stops the pointers, `/loom:loom-status` says why they do or
+do not arrive, and
+`--config prompt_context=false` stops everything it adds to a prompt
+([what a prompt gets](../features/integrations/claude-code.md#what-a-prompt-gets)).
+
 Everything the plugin installs, and how to configure it, is on the
 [Claude Code](../features/integrations/claude-code.md) page.
 
@@ -84,6 +98,11 @@ The plugin's MCP entry points at `http://localhost:7777`. For another server, wr
 and your token to `~/.loom/config.json` and override the MCP entry in
 `~/.codex/config.toml`, as shown in [Codex: the server](../features/integrations/codex.md#the-server).
 
+Then set Loom up in each repository you work in: in a session there, run the
+`loom-setup` skill (`$loom-setup`). It writes the
+[instruction block](../features/integrations/claude-code.md#the-instruction-block) into
+the repository's `AGENTS.md`; without it the agent rarely searches Loom's code index.
+
 The Codex plugin ships the same hooks and skills; the differences are on the
 [Codex](../features/integrations/codex.md) page. Don't also run `codex mcp add loom` with
 the plugin installed: an entry with the same name replaces the plugin's.
@@ -97,8 +116,8 @@ add the agent instructions linked below. The tools save and recall facts; captur
 the session transcript also needs the client's hook integration.
 
 On a Cursor Teams or Enterprise plan, a team admin can import the [Cursor
-plugin](../features/integrations/cursor.md#plugin) (untested in Cursor), which carries the
-MCP entry and Loom's skills.
+plugin](../features/integrations/cursor.md#plugin) for a Loom server with OAuth.
+The plugin carries the MCP entry and Loom's skills.
 
 For Cursor or VS Code against a single-user server on the same machine, no token is needed:
 use the [Cursor install link](../features/integrations/cursor.md#mcp-tools) or follow the
@@ -118,7 +137,7 @@ loom install --client cursor --server-url https://loom.example.com --token "$LOO
 ```
 
 Restart the client afterwards. `--client` also takes `claude-desktop`, `vscode`, `cline`,
-`windsurf`, `zed`, `gemini` and `opencode`; without it, `loom install` wires every client it finds. These clients
+`windsurf`, `zed`, `gemini`, `opencode` and `kiro`; without it, `loom install` wires every client it finds. These clients
 get the tools; transcript capture needs a hook, which [Cursor](../features/integrations/cursor.md)
 has and the others take from a [transcript template](../features/integrations/index.md#transcript-capture-hooks).
 [MCP clients](../features/integrations/mcp-clients.md) covers toolsets and the entry the
@@ -287,8 +306,9 @@ The plugin attaches the code index only when the session starts inside a git che
 an indexed repository:
 
 - It reads the checkout's remotes (`origin`, then `upstream`, then the others) and looks
-  them up among the repositories the server indexes. A fork with no index of its own uses
-  its parent's index.
+  them up among the repositories the server indexes. A fork on github.com with no index
+  of its own uses its parent's index; a fork on another host does when one of its remotes
+  (`upstream`, by convention) names the parent.
 - You need read access to that repository's code namespace. The dashboard's
   **Repositories** page shows what you can read and lets you join.
 - On a match, the session's code questions are scoped to that repository, and grep and
