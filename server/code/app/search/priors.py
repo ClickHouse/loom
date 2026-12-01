@@ -19,7 +19,7 @@ from server.code.domain.extract.lang_detect import detect_by_extension
 from server.code.domain.extract.tokenize import code_tokens
 from server.code.domain.extract.treesitter import lang_for_path
 from server.code.domain.idents import embedded_idents
-from server.code.domain.search_scope import glob_to_re2
+from server.code.domain.search_scope import glob_to_re2, split_globs
 from server.code.domain.units import CodeUnit
 from server.code.store.index import is_generated_path
 from server.core.datetimes import naive_utc_now
@@ -167,9 +167,10 @@ def _generated_penalty(*, eligible: bool) -> float:
 @lru_cache(maxsize=4)
 def _generated_globs(csv: str) -> tuple[re.Pattern[str], ...]:
     """`code_search_generated_globs` compiled; a glob `glob_to_re2` refuses is logged
-    and left out, so a typo in the setting does not fail every search."""
+    and left out, so a typo in the setting does not fail every search. An unclosed `{`
+    leaves out the globs after it too."""
     out: list[re.Pattern[str]] = []
-    for glob in filter(None, (g.strip() for g in csv.split(","))):
+    for glob in split_globs(csv):
         try:
             out.append(re.compile(glob_to_re2(glob)))
         except (ValidationError, re.error) as e:

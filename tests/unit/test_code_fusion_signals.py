@@ -277,6 +277,57 @@ def test_a_glob_the_scope_parser_refuses_is_left_out(monkeypatch) -> None:
     assert not is_generated_file("api/http.py")
 
 
+def test_a_brace_alternative_in_a_generated_glob_keeps_its_comma(monkeypatch) -> None:
+    from server.code.app.search.priors import is_generated_file
+
+    monkeypatch.setattr(settings, "code_search_generated_globs", "clients/{web,mobile}/api.py")
+    assert is_generated_file("clients/web/api.py")
+    assert is_generated_file("clients/mobile/api.py")
+    assert not is_generated_file("clients/desktop/api.py")
+    assert not is_generated_file("api/http.py")
+
+
+def test_globs_around_a_brace_alternative_are_still_listed(monkeypatch) -> None:
+    from server.code.app.search.priors import is_generated_file
+
+    monkeypatch.setattr(
+        settings, "code_search_generated_globs", "sdk/**, clients/{web,mobile}/api.py ,**/*.gen.go"
+    )
+    assert is_generated_file("sdk/go/client.go")
+    assert is_generated_file("clients/mobile/api.py")
+    assert is_generated_file("internal/store/store.gen.go")
+    assert not is_generated_file("clients/desktop/api.py")
+
+
+def test_an_unclosed_brace_swallows_the_rest_and_is_left_out(monkeypatch) -> None:
+    from server.code.app.search.priors import is_generated_file
+
+    monkeypatch.setattr(
+        settings, "code_search_generated_globs", "clients/{web,mobile/api.py,sdk/**"
+    )
+    assert not is_generated_file("clients/web/api.py")
+    assert not is_generated_file("sdk/go/client.go")
+
+
+def test_an_unclosed_bracket_does_not_pair_with_a_later_glob(monkeypatch) -> None:
+    from server.code.app.search.priors import is_generated_file
+
+    monkeypatch.setattr(settings, "code_search_generated_globs", "gen[x,sdk/**,z]q")
+    assert is_generated_file("sdk/go/client.go")
+    assert is_generated_file("gen[x")
+    assert not is_generated_file("genxq")
+
+
+def test_a_comma_in_a_character_class_stays_in_its_glob(monkeypatch) -> None:
+    from server.code.app.search.priors import is_generated_file
+
+    monkeypatch.setattr(settings, "code_search_generated_globs", "a/[,.]x,sdk/**")
+    assert is_generated_file("a/,x")
+    assert is_generated_file("a/.x")
+    assert is_generated_file("sdk/go/client.go")
+    assert not is_generated_file("a/bx")
+
+
 def test_a_mock_keeps_its_score_on_a_test_question(monkeypatch) -> None:
     monkeypatch.setattr(settings, "code_search_generated_globs", "")
     units = [_u("internal/store/mocks/store.go", 0.030), _u("internal/store/helper.go", 0.029)]

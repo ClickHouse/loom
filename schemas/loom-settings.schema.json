@@ -2107,7 +2107,7 @@
         "code_search_generated_globs": {
           "default": "",
           "type": "string",
-          "description": "CSV of rg-style globs (`clients/**`, `**/openapi.json`) naming more generated files for code_search_generated_penalty; empty = the built-in path shapes only."
+          "description": "CSV of rg-style globs (`clients/**`, `**/openapi.json`) naming more generated files for code_search_generated_penalty; a comma inside `{...}` stays in its glob (`clients/{web,mobile}/api.py`); empty = the built-in path shapes only."
         },
         "code_search_generated_penalty": {
           "default": 1.0,

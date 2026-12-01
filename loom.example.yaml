@@ -2161,7 +2161,8 @@ settings:
   # code_search_generated_penalty: 1.0
 
   # CSV of rg-style globs (`clients/**`, `**/openapi.json`) naming more generated files
-  # for code_search_generated_penalty; empty = the built-in path shapes only. [restart]
+  # for code_search_generated_penalty; a comma inside `{...}` stays in its glob
+  # (`clients/{web,mobile}/api.py`); empty = the built-in path shapes only. [restart]
   # code_search_generated_globs: ""
 
   # Chunk-kind ranking prior when the request names none: structural boosts the kind
