@@ -282,8 +282,8 @@ def test_wrong_automation_key_is_refused_before_signing(monkeypatch: pytest.Monk
         raise AssertionError("a foreign key must not sign a client assertion")
 
     monkeypatch.setattr(jwt, "encode", forbidden)
+    automation = _target()["automation"]
     with pytest.raises(ValueError):
-        automation = _target()["automation"]
         client.bot_assertion(
             pem,
             name=automation["name"],
