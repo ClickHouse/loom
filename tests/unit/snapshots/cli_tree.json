@@ -430,7 +430,7 @@
            "nargs": null,
            "type": "builtins:int",
            "required": false,
-           "help": "files ingested at once (default: 4)",
+           "help": "files each process ingests at once (default: 4)",
            "metavar": null
           },
           {
@@ -439,13 +439,13 @@
            ],
            "dest": "workers",
            "action": "_StoreAction",
-           "default": 1,
+           "default": null,
            "const": null,
            "choices": null,
            "nargs": null,
            "type": "server.cli.ops:_positive_int",
            "required": false,
-           "help": "--phase index: processes that index the cursor batches and run the edge pass, each with its own connection and --concurrency (1: this process)",
+           "help": "--phase index: processes that index the cursor batches and run the edge pass, each with its own connection and --concurrency (1: this process; default: LOOM_CODE_BACKFILL_WORKERS, else sized from the host's CPUs and free memory and from the number of files, for a run that runs the edge pass anyway)",
            "metavar": null
           },
           {
@@ -475,7 +475,7 @@
            "nargs": 0,
            "type": null,
            "required": false,
-           "help": "skip the implied second pass of a first full backfill",
+           "help": "skip the implied second pass of a first full backfill; the run then stays in one process unless --workers or LOOM_CODE_BACKFILL_WORKERS names a count. A pass owed by batches written side by side, in this run or an earlier one whose count was sized or set, cannot be declined",
            "metavar": null
           },
           {
