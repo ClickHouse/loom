@@ -103,6 +103,8 @@ const PICK_TIMEOUT_MS = Math.round(envNumber("LOOM_PROMPT_PACK_PICK_TIMEOUT_MS",
 const TEST_LINE = gateAdvises();
 
 const CONSUMER = "claude-code-prompt-pack";
+// The lookups a session makes as it starts: SessionStart's, and the MCP headers helper's.
+const START_LOOKUPS = new Set(["claude-code-session-start", "claude-code-mcp-headers"]);
 
 /** The index the prompt is searched in: the resolver every hook shares
  *  (lib/repo-scope.mjs — its cache, its candidates), which names the
@@ -113,18 +115,19 @@ const CONSUMER = "claude-code-prompt-pack";
  *  `auto`: only the index of the checkout's own repository (`ownIndexed`).
  *  Where the last lookup answered that the server holds none this caller
  *  reads, nothing is asked, at any age of that answer: the hooks that keep
- *  the entry renew it. Where no lookup has answered (none ran, or
- *  SessionStart's ran out of time) the hook asks once itself, so the one
- *  prompt of a headless run is not left without pointers; its own unanswered
- *  lookup is not repeated until that entry lapses. A lookup that fails
- *  leaves the prompt unsent. */
+ *  the entry renew it. Where no lookup has answered (none ran, or the
+ *  session's own at its start ran out of time) the hook asks once itself, so
+ *  the one prompt of a headless run is not left without pointers. Any other
+ *  unanswered lookup, its own included, is not repeated until that entry
+ *  lapses: a server that is away costs a prompt no second bound. A lookup
+ *  that fails leaves the prompt unsent. */
 async function indexedRepo(root) {
   const lookup = { consumer: CONSUMER, timeoutMs: TIMEOUT_MS };
   if (POINTERS === "on") return resolveIndexedRepo(root, lookup);
   const last = lastLookup(root);
   if (last && !last.unresolved && !ownIndexed(last)) return { indexed: false };
   const entry =
-    last?.unresolved && last.by !== CONSUMER
+    last?.unresolved && START_LOOKUPS.has(last.by)
       ? (await lookupIndexedRepo(root, lookup)).entry
       : await resolveIndexedRepo(root, lookup);
   return ownIndexed(entry) ? entry : { indexed: false };

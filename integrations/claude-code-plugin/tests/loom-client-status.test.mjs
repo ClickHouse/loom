@@ -445,6 +445,9 @@ test("pointers: an index still being built, or stopped, warns with its stage and
   );
   assert.equal(slow.section.stage, "embedding");
   assert.equal(slow.section.search.risk, "medium");
+  // A stage with nothing embedded yet names no share.
+  const queued = await pointersFixture(t, { repos: [{ ...LISTED, stage: "queued" }] });
+  assert.match((await queued.check()).detail, /which is still being indexed \(stage queued\); a test search/);
   const stopped = await pointersFixture(t, { repos: [{ ...LISTED, stage: "error" }] });
   const failed = await stopped.check();
   assert.equal(failed.grade, "WARN");

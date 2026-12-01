@@ -609,7 +609,7 @@ async function askIndexedRepo(
     }
     if (match.unresolved) {
       // `by` names the hook whose lookup went unanswered: the prompt hook asks
-      // again after another hook's, and not after its own.
+      // again after one a session made as it started, and after no other.
       entry = { ts: now(), indexed: false, unresolved: true, by: consumer };
     } else if (match.hit) {
       const left = Math.max(MIN_STATUS_MS, deadline - Date.now());

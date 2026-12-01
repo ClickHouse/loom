@@ -419,6 +419,14 @@ test("a host-qualified index matches its own host's remote in every form, and no
   const configured = [{ slug: "team/app", via: "configured", name: "team/app" }];
   assert.equal(candidateLookupOutcome({ repos: [INTERNAL] }, configured, "main").via, "configured");
   assert.equal(repoLookupOutcome({ repos: [INTERNAL] }, "team/app").hit.namespace, "code-app");
+  // A repository a `gh` command names is GitHub's: the shunt's tracker search takes no other host's index for it.
+  assert.deepEqual(repoLookupOutcome({ repos: [INTERNAL] }, "team/app", "", "github.com/team/app"), {
+    indexed: false,
+  });
+  assert.equal(
+    repoLookupOutcome({ repos: [CH] }, "clickhouse/clickhouse", "", "github.com/clickhouse/clickhouse").hit.namespace,
+    "code-clickhouse",
+  );
 });
 
 test("a GitHub remote matches its owner/name index as before", () => {

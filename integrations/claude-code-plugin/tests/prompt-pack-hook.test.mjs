@@ -430,6 +430,10 @@ const UNANSWERED = [
     { cached: { indexed: false, unresolved: true, by: "claude-code-session-start" } },
   ],
   [
+    "the MCP headers helper's lookup went unanswered a moment ago",
+    { cached: { indexed: false, unresolved: true, by: "claude-code-mcp-headers" } },
+  ],
+  [
     "a lookup went unanswered and that entry lapsed",
     { cached: { indexed: false, unresolved: true, by: "claude-code-prompt-pack" }, age: UNRESOLVED_TTL_MS + 1000 },
   ],
@@ -470,6 +474,15 @@ test("auto: a lookup the server does not answer in time sends nothing, and is no
     assert.equal(slow.entry().by, "claude-code-prompt-pack");
     assert.deepEqual(await slow.ask({}), SILENT);
     assert.deepEqual(slow.seen, ["/v1/code.repos"]);
+  }
+});
+
+test("auto: an unanswered lookup of a hook that runs mid-session is not asked again by the prompt until it lapses", async (t) => {
+  // A server that is away: the read's lookup a moment ago went unanswered, as the prompt's own would.
+  for (const by of ["claude-code-shunt", "claude-code-file-context", "claude-code-prompt-pack", undefined]) {
+    const { seen, ask } = await listening(t, { cached: { indexed: false, unresolved: true, by }, repos: [LISTED] });
+    assert.deepEqual(await ask({}), SILENT, String(by));
+    assert.deepEqual(seen, [], String(by));
   }
 });
 

@@ -59,11 +59,9 @@ function searchedIn(entry, standing, search) {
   const read = `a test search answered in ${search.ms} ms and read ${search.risk} risk`;
   if (standing === "error") return ["WARN", `${where}, whose first index stopped on an error; ${read}`];
   if (standing === "building") {
-    const stage = [
-      entry.stage && `stage ${entry.stage}`,
-      `${Math.floor(entry.coverage * 100)}% of its chunks embedded`,
-    ];
-    return ["WARN", `${where}, which is still being indexed (${stage.filter(Boolean).join(", ")}); ${read}`];
+    const embedded = entry.coverage < 1 ? `${Math.floor(entry.coverage * 100)}% of its chunks embedded` : "";
+    const stage = [entry.stage && `stage ${entry.stage}`, embedded].filter(Boolean).join(", ");
+    return ["WARN", `${where}, which is still being indexed${stage ? ` (${stage})` : ""}; ${read}`];
   }
   return ["PASS", `${where}; ${read}; a prompt gets pointers when its own answer reads low`];
 }
