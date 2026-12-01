@@ -297,9 +297,9 @@ export function provenRuns(tests, root) {
  *  `maxNames` as `list`, with a count of the rest, and how many there are in
  *  `total`. */
 function unlinkedNames(gate, maxNames = 4) {
-  const unlinked = gate && Array.isArray(gate.unlinked) ? gate.unlinked : [];
+  const unlinked = Array.isArray(gate.unlinked) ? gate.unlinked : [];
   const names = [...new Set(unlinked.map((u) => short(u.qualified_name)))].filter(Boolean);
-  const total = (gate && gate.unlinked_total) || names.length;
+  const total = gate.unlinked_total || names.length;
   return { list: listed(names, maxNames, total), total };
 }
 
