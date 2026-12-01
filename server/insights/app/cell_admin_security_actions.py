@@ -62,7 +62,8 @@ async def signing_keys_rotate(input: CellSigningKeysRotateInput) -> dict[str, An
 
 
 async def signing_keys_retire(input: CellSigningKeysRetireInput) -> dict[str, Any]:
-    # `check_arguments` found the key before the started audit: one gone since is unsettled.
+    # `check_arguments` found the key and a signer left before the started audit: a change
+    # since is unsettled.
     if not await keyring.retire(input.kid, ch=get_client()):
         raise ValueError(f"no signing key {input.kid!r}")
     return {"kid": input.kid, "retired": True}

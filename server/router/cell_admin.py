@@ -22,6 +22,10 @@ class InvalidAdministration(ValueError):
 class Unprovisioned(InvalidAdministration):
     """The cell's row holds no administration identities yet (`loom cell automation`)."""
 
+    def __init__(self, cell: str = "") -> None:
+        super().__init__("No administration identities are registered")
+        self.cell = cell
+
 
 def _text(value: Any, maximum: int) -> str:
     if not is_text(value, maximum):
@@ -37,7 +41,7 @@ def public_pair(raw: str) -> dict[str, dict[str, str]]:
     except ValueError as error:
         raise InvalidAdministration("Invalid administration metadata") from error
     if entries == []:
-        raise Unprovisioned("No administration identities are registered")
+        raise Unprovisioned()
     if type(entries) is not list or len(entries) != 2:
         raise InvalidAdministration("Two administration identities are required")
     answer: dict[str, dict[str, str]] = {}
@@ -65,12 +69,12 @@ def identity(row: Any) -> dict[str, Any]:
     cell = row["cell"]
     if not is_cell_name(cell):
         raise InvalidAdministration("Invalid cell")
-    return {
-        "version": 1,
-        "cell": cell,
-        "deployment_id": _text(row["deployment_id"], IDENTITY_BYTES),
-        **public_pair(row["administration"]),
-    }
+    deployment_id = _text(row["deployment_id"], IDENTITY_BYTES)
+    try:
+        pair = public_pair(row["administration"])
+    except Unprovisioned:
+        raise Unprovisioned(cell) from None
+    return {"version": 1, "cell": cell, "deployment_id": deployment_id, **pair}
 
 
 def selected_record(raw: Any) -> dict[str, Any]:

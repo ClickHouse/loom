@@ -165,7 +165,7 @@ def _router_origin() -> str:
     except ValueError:
         valid = False
     if not valid or not settings.cell_router_token:
-        raise _refuse("automation_unprovisioned", 503)
+        raise _refuse("automation_unprovisioned", 409)
     return f"https://{parsed.netloc}"
 
 
@@ -225,7 +225,7 @@ async def _authority(context: CellTargetContext, deadline: float) -> AutomationB
                     response.status_code != 200
                     or response.headers.get("content-encoding", "identity").lower() != "identity"
                 ):
-                    raise _refuse("automation_unprovisioned", 503)
+                    raise _refuse("automation_unprovisioned", 409)
                 data = bytearray()
                 async for chunk in response.aiter_raw():
                     if len(data) + len(chunk) > 8192:

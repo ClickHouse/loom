@@ -78,6 +78,10 @@ class RateLimited(Refused):
     """A 429 answer: the call was refused before any work and may be run again later."""
 
 
+class Unprovisioned(Refused):
+    """The router's census names a cell that `loom cell automation` has not provisioned."""
+
+
 def _refuse() -> Refused:
     return Refused("Cell administration refused")
 
@@ -283,6 +287,15 @@ async def _census(
         limit=4 * 1024 * 1024,
         deadline=deadline,
     )
+    if (
+        status == 404
+        and answer.get("code") == "ADMINISTRATION_UNPROVISIONED"
+        and is_cell_name(answer.get("cell"))
+    ):
+        raise Unprovisioned(
+            f"Cell {answer['cell']} has no administration identities; "
+            "run `loom cell automation` for it, then run this again"
+        )
     if (
         status != 200
         or not {"version", "cells"} <= answer.keys()
@@ -763,6 +776,9 @@ def execute(
     """
     try:
         return asyncio.run(_execute(router, credentials, state_path, command, state))
+    except Unprovisioned as e:
+        print(e, file=sys.stderr)
+        return 1
     except Exception:  # noqa: BLE001 — custody and transport failures must never print private details
         print("Cell administration stopped without complete confirmation", file=sys.stderr)
         return 1

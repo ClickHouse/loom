@@ -289,3 +289,38 @@ def test_an_unprovisioned_cell_is_told_so_not_to_retry(monkeypatch: pytest.Monke
     )
     assert answer.status_code == 404
     assert answer.json()["code"] == "ADMINISTRATION_UNPROVISIONED"
+
+
+def test_an_unprovisioned_cell_in_the_census_or_point_read_is_named_not_an_outage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    operator = "lco_" + "7" * 128
+    monkeypatch.setattr(
+        settings, "router_operator_sha256", hashlib.sha256(operator.encode()).hexdigest()
+    )
+    record = _row(administration="[]")
+    for key in ("closed", "credential_sha256", "credential_next_sha256"):
+        record.pop(key)
+    record["mutation_generation"] = str(record["mutation_generation"])
+    payload = {"payload": json.dumps(record)}
+
+    class Connection:
+        async def fetchrow(self, _sql: str, *args: Any, **options: Any) -> Any:
+            return payload
+
+        async def cursor(self, _sql: str, **options: Any) -> Any:
+            yield payload
+
+    @asynccontextmanager
+    async def connection() -> Any:
+        yield Connection()
+
+    monkeypatch.setattr(directory, "_administration_read", connection)
+    client = TestClient(router_app.build_app(router_app.Router()))
+    headers = {"Authorization": f"Bearer {operator}"}
+    for path in ["/cells/v1/operator/cells", "/cells/v1/operator/cells/later/administration"]:
+        answer = client.get(path, headers=headers)
+        assert answer.status_code == 404
+        body = answer.json()
+        assert (body["code"], body["cell"]) == ("ADMINISTRATION_UNPROVISIONED", "later")
+        assert "loom cell automation" in body["error"]

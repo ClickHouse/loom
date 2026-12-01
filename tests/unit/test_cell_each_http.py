@@ -560,6 +560,36 @@ async def test_router_fields_a_newer_router_adds_are_left_out_of_the_target(
     await client._point(None, router, "unit-root", _target(), deadline)
 
 
+def test_a_census_naming_an_unprovisioned_cell_says_to_run_cell_automation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import ssl
+
+    async def request(*args: Any, **kwargs: Any) -> tuple[int, dict[str, Any]]:
+        return 404, {"error": "-", "code": "ADMINISTRATION_UNPROVISIONED", "cell": "alpha"}
+
+    monkeypatch.setattr(client, "_manifest", lambda path: {"keys": {}})
+    monkeypatch.setattr(client, "_router_token", lambda manifest: "unit-root")
+    monkeypatch.setattr(client, "tls_context", lambda manifest: ssl.create_default_context())
+    monkeypatch.setattr(client, "request_json", request)
+    path = tmp_path / "state.json"
+    assert (
+        client.execute(
+            router="https://router.example.com",
+            credentials=tmp_path,
+            state_path=path,
+            command=None,
+            state=None,
+        )
+        == 1
+    )
+    err = capsys.readouterr().err
+    assert "Cell alpha has no administration identities" in err
+    assert "`loom cell automation`" in err
+    assert "stopped without complete confirmation" not in err
+    assert not path.exists()
+
+
 def test_the_coordinators_envelope_mirrors_the_cells() -> None:
     from server.auth.machines import MIN_TOKEN_TTL
     from server.insights.api.models_cell_admin import MAX_BODY_BYTES

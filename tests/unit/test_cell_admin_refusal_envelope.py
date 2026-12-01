@@ -211,6 +211,36 @@ async def test_retiring_a_key_the_cell_does_not_hold_is_a_known_no_action(
     retire.assert_not_awaited()
 
 
+async def test_retiring_the_only_signer_is_a_known_no_action(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from datetime import UTC, datetime
+
+    from server.insights.app import cell_admin_actions
+
+    keyring = cell_admin_actions.keyring
+    _authenticated(monkeypatch)
+    emit = _verified(monkeypatch)
+    monkeypatch.setattr(cell_admin_actions, "get_client", lambda: object())
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+    held = keyring.SigningKey("k-held", "HS256", "secret", "", now)
+    view = keyring._View(keys={"k-held": held}, retired=frozenset({keyring.ROOT_KID}))
+    monkeypatch.setattr(keyring, "_read", AsyncMock(return_value=view))
+    monkeypatch.setattr(keyring, "_ch_now", AsyncMock(return_value=now))
+    listing = AsyncMock(return_value=[{"kid": "k-held"}])
+    monkeypatch.setattr(keyring, "listing", listing)
+    retire = AsyncMock(side_effect=AssertionError("business reached"))
+    monkeypatch.setattr(routes.security_actions.keyring, "retire", retire)
+    body, state = _sent("signing_keys_retire", {"kid": "k-held"})
+    response = await _post(_app(), "signing_keys_retire", body)
+    assert response.status_code == 422
+    answer = response.json()
+    assert answer["phase"] == "before_business"
+    assert cell_each_http._no_action(answer, _TARGET, state) == "INVALID_ARGUMENTS"
+    emit.assert_not_awaited()
+    retire.assert_not_awaited()
+
+
 async def test_a_rotate_too_soon_is_a_known_no_action(monkeypatch: pytest.MonkeyPatch) -> None:
     from server.insights.app import cell_admin_actions
 
@@ -243,6 +273,7 @@ async def test_a_key_retired_elsewhere_after_the_check_is_unsettled(
     monkeypatch.setattr(routes.security_actions, "get_client", lambda: object())
     listing = AsyncMock(return_value=[{"kid": "k-held"}])
     monkeypatch.setattr(cell_admin_actions.keyring, "listing", listing)
+    monkeypatch.setattr(cell_admin_actions.keyring, "retire_refusal", AsyncMock(return_value=None))
     retire = AsyncMock(return_value=False)
     monkeypatch.setattr(routes.security_actions.keyring, "retire", retire)
     body, state = _sent("signing_keys_retire", {"kid": "k-held"})

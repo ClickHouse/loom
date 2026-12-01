@@ -814,6 +814,32 @@ async def retire(kid: str, *, ch: _CHClient) -> bool:
         raise ValueError(_LOST) from None
 
 
+def _signers_left(kid: str, view: _View, now: datetime) -> str | None:
+    """Why retiring `kid` would leave the deployment unable to sign, or None."""
+    signers = {k.kid for k in _keys(view).values() if k.activate_at <= now}
+    if _root_signs(view.retired):
+        signers.add(ROOT_KID)
+    if signers <= {kid}:
+        return f"retiring {kid!r} would leave no key to sign with; rotate first"
+    rsa = {k.kid for k in _active_rs256(view, now)}
+    if settings.inference_token_audience and rsa == {kid}:
+        # The inference gateway verifies only RS256: model calls would stop.
+        return (
+            f"retiring {kid!r} would leave no RS256 key to sign the inference gateway's "
+            "identity tokens (LOOM_INFERENCE_TOKEN_AUDIENCE is set here); rotate one with "
+            "--algorithm RS256 first"
+        )
+    return None
+
+
+async def retire_refusal(kid: str, *, ch: _CHClient) -> str | None:
+    """The signer check `retire` makes, on a fresh read and without its claim, so a
+    caller can refuse before it records anything. None when the read failed: the
+    retire itself then decides."""
+    view = await _read(ch=ch)
+    return None if view is None else _signers_left(kid, view, await _ch_now(ch))
+
+
 async def _retire(kid: str, *, ch: _CHClient, held: Callable[[], bool]) -> bool:
     view = await _same_root(ch)
     row = await ch.query_one(
@@ -823,19 +849,8 @@ async def _retire(kid: str, *, ch: _CHClient, held: Callable[[], bool]) -> bool:
     if row is None and kid != ROOT_KID:
         return False
     now = await _ch_now(ch)
-    signers = {k.kid for k in _keys(view).values() if k.activate_at <= now}
-    if _root_signs(view.retired):
-        signers.add(ROOT_KID)
-    if signers <= {kid}:
-        raise ValueError(f"retiring {kid!r} would leave no key to sign with; rotate first")
-    rsa = {k.kid for k in _active_rs256(view, now)}
-    if settings.inference_token_audience and rsa == {kid}:
-        # The inference gateway verifies only RS256: model calls would stop.
-        raise ValueError(
-            f"retiring {kid!r} would leave no RS256 key to sign the inference gateway's "
-            "identity tokens (LOOM_INFERENCE_TOKEN_AUDIENCE is set here); rotate one with "
-            "--algorithm RS256 first"
-        )
+    if refusal := _signers_left(kid, view, now):
+        raise ValueError(refusal)
     if not held():
         raise ValueError(_LAPSED)
     row = row or {**_root_row_values(), "sealed_key": _root_record()}

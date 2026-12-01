@@ -762,6 +762,17 @@ class Router:
             )
         except directory.NoSuchCell as e:
             return _refused(404, e.reason, code="NO_SUCH_CELL")
+        except cell_admin.Unprovisioned as e:
+            # Not an outage: no retry passes until `loom cell automation` runs for the cell.
+            return JSONResponse(
+                {
+                    "error": f"cell {e.cell!r} has no administration identities; "
+                    "run `loom cell automation`",
+                    "code": "ADMINISTRATION_UNPROVISIONED",
+                    "cell": e.cell,
+                },
+                status_code=404,
+            )
         except (directory.DirectoryUnavailable, cell_admin.InvalidAdministration):
             return _refused(503, "cell administration census is unavailable")
 

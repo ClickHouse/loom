@@ -168,6 +168,9 @@ could have sent: a cross-site `Origin` or `Sec-Fetch-Site`, or a remote call wit
 authentication off. `SECURITY_UNAVAILABLE` is a bot or cell that could not be verified, and
 `CELL_UNAVAILABLE` a cell whose identity is not live, or a store or audit failure after
 verification and before the started audit is confirmed; both answer 503 and can be retried.
+`AUTOMATION_UNPROVISIONED` answers 409: the router names no automation bot for the cell, and
+no retry passes until `loom cell automation` runs for it. A census that holds such a cell
+stops the run before any action, with a message that names the cell.
 A `known-no-action` cell is attempted again on resume; `dispatching` and `UNSETTLED` stop
 resume as described above.
 

@@ -58,7 +58,7 @@ def _selected(name: str) -> bool:
 
 async def check_arguments(input: CellActionInput) -> None:
     """Refuse an argument no stored state can make valid, or a key to retire the cell
-    does not hold, before the started audit."""
+    does not hold or cannot spare, before the started audit."""
     from server.operations.registry import OPERATIONS_BY_NAME
 
     try:
@@ -83,9 +83,12 @@ async def check_arguments(input: CellActionInput) -> None:
                 raise ValidationError("LOOM_JWT_SECRET here is the dev default")
             if problem := await keyring.too_soon(input.activate_in, ch=get_client()):
                 raise ValidationError(problem)
-        elif isinstance(input, CellSigningKeysRetireInput) and input.kid != keyring.ROOT_KID:
-            if input.kid not in {row["kid"] for row in await keyring.listing(ch=get_client())}:
+        elif isinstance(input, CellSigningKeysRetireInput):
+            listed = {row["kid"] for row in await keyring.listing(ch=get_client())}
+            if input.kid != keyring.ROOT_KID and input.kid not in listed:
                 raise ValidationError(f"no signing key {input.kid!r}")
+            if problem := await keyring.retire_refusal(input.kid, ch=get_client()):
+                raise ValidationError(problem)
         elif isinstance(input, CellBlacklistGlobalAddInput) and input.pattern_type == "regex":
             compile_regex(input.pattern)
     except (ValidationError, ValueError, TypeError, OverflowError) as error:
