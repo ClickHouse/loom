@@ -363,7 +363,8 @@ async def administration_cells(name: str | None = None) -> dict[str, Any]:
         cells: list[dict[str, Any]] = []
         size = len(b'{"version":1,"cells":[]}')
         query = _administration_projection("ORDER BY cell LIMIT 4097")
-        async for row in conn.cursor(query, prefetch=1, timeout=_ADMINISTRATION_READ_S):
+        # Rows are at most 1 KiB, so a batch of 128 costs little past an unsupported cell.
+        async for row in conn.cursor(query, prefetch=128, timeout=_ADMINISTRATION_READ_S):
             target = cell_admin.target(cell_admin.selected_record(row["payload"]))
             size += len(
                 json.dumps(target, ensure_ascii=True, separators=(",", ":")).encode()

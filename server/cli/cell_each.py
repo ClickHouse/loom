@@ -178,7 +178,8 @@ def _revoke(tokens: list[str]) -> Command:
     if "--subject" not in options:
         raise _refuse()
     subject = _text(options["--subject"], 512)
-    if "/user:" in subject or revocation_refusal(subject):
+    # A padded subject is refused, not stripped, so the request digest is the key's.
+    if subject != subject.strip() or "/user:" in subject or revocation_refusal(subject):
         raise _refuse()
     return _command(
         "subject_revoke",

@@ -204,9 +204,10 @@ class Router:
         self._probe_transport = probe_transport
         self.placements = Limiter(settings.router_placements_per_minute, clock=clock)
         self.lookups = Limiter(settings.router_lookups_per_minute, clock=clock)
-        # A cell's fresh administration identity reads share lookup admission's configured
-        # per-address budget, with separate counters so they do not consume ordinary
-        # lookups. The operator's administration reads, like its other routes, are unlimited.
+        # A cell's fresh administration identity reads, per authenticated cell, share lookup
+        # admission's configured budget, with separate counters so they do not consume
+        # ordinary lookups. The operator's administration reads, like its other routes, are
+        # unlimited.
         self._administration = Limiter(settings.router_lookups_per_minute, clock=clock)
         # The cells' credential hashes, read from the directory at most once per
         # LOOM_ROUTER_DIRECTORY_CACHE_S: a call with a wrong credential reads nothing.
@@ -705,29 +706,27 @@ class Router:
             return _refused(400, "this call's body is a JSON object")
         return body
 
-    def _administration_limit(self, request: Request) -> JSONResponse | None:
-        key = request.client.host if request.client else "unknown"
-        if not self._administration.admit(key):
-            return _refused(
-                429,
-                "administration read limit reached",
-                {"Retry-After": str(self._administration.wait_s(key))},
-            )
-        return None
-
     async def administration_identity(self, request: Request) -> JSONResponse:
         """Return only this freshly authenticated cell's two public bot identities."""
         if refusal := _malformed_cell_refusal(request):
             return refusal
+        name = request.path_params["cell"]
         token = _bearer(request)
         if not token.startswith("lcr_") or len(token) > 256:
             return _refused(401, "the cell credential is not this cell's")
-        if refusal := self._administration_limit(request):
-            return refusal
-        try:
-            answer = await directory.administration_identity(
-                request.path_params["cell"], hashlib.sha256(token.encode()).hexdigest()
+        # The cached credential check comes first, so a stranger neither reads the
+        # directory nor spends the limit of a cell it does not hold.
+        presented = await self._authenticated(request, name)
+        if isinstance(presented, JSONResponse):
+            return presented
+        if not self._administration.admit(name):
+            return _refused(
+                429,
+                "administration read limit reached",
+                {"Retry-After": str(self._administration.wait_s(name))},
             )
+        try:
+            answer = await directory.administration_identity(name, presented)
         except (directory.DirectoryUnavailable, cell_admin.InvalidAdministration):
             return _refused(503, "cell administration identity is unavailable")
         if answer is None:

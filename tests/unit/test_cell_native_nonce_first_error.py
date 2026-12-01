@@ -145,7 +145,7 @@ def native_call(monkeypatch, nonce_edges, exchange):
 @pytest.fixture(autouse=True)
 def selected_normalization(monkeypatch, nonce_edges):
     original_prepare = cell_prepare.Refused
-    original_control = cell_control._refused
+    original_control = cell_control.refused
 
     class PrepareRefused(original_prepare):
         def __init__(self, message):
@@ -158,7 +158,7 @@ def selected_normalization(monkeypatch, nonce_edges):
         return selected
 
     monkeypatch.setattr(cell_prepare, "Refused", PrepareRefused)
-    monkeypatch.setattr(cell_control, "_refused", control_refused)
+    monkeypatch.setattr(cell_control, "refused", control_refused)
 
 
 def assert_first(state, exchange, caller, first_kind, owned, outcome):

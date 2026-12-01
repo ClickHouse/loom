@@ -93,13 +93,14 @@ async def test_a_missing_bearer_is_a_known_no_action(monkeypatch: pytest.MonkeyP
     business.assert_not_awaited()
 
 
+@pytest.mark.parametrize("subject", ["acme/user:alice", " user:abc", "everyone ", " sa:retired"])
 async def test_a_request_model_refusal_is_a_known_no_action(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, subject: str
 ) -> None:
     _authenticated(monkeypatch)
     verify = AsyncMock(side_effect=AssertionError("verification reached"))
     monkeypatch.setattr(routes, "verify_automation", verify)
-    arguments = {"subject": "acme/user:alice", "reason": "retire"}
+    arguments = {"subject": subject, "reason": "retire"}
     body, state = _sent("subject_revoke", arguments)
     response = await _post(_app(), "subject_revoke", body)
     assert response.status_code == 422

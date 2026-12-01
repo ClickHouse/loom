@@ -117,7 +117,7 @@ def operator_router(args: argparse.Namespace) -> httpx.URL | str:
     return router
 
 
-def _cell_router(args: argparse.Namespace) -> httpx.URL | int:
+def cell_router(args: argparse.Namespace) -> httpx.URL | int:
     """The router an operator command on `--cell` calls, or its exit code (2) once the
     refusal is printed."""
     if not NAME.fullmatch(args.cell or ""):
@@ -162,7 +162,7 @@ def _operator_call(
     `NO_SUCH_CELL` (`coded_404`), a 404 without it is a router replica that does not answer
     the route: nothing was done."""
     if router is None:
-        found = _cell_router(args)
+        found = cell_router(args)
         if isinstance(found, int):
             return found
         router = found
@@ -330,7 +330,7 @@ def _read_row(router: httpx.URL, cell: str) -> dict[str, Any] | str:
 
 
 def _cmd_remove(args: argparse.Namespace) -> int:
-    router = _cell_router(args)
+    router = cell_router(args)
     if isinstance(router, int):
         return router
     row = _read_row(router, args.cell)
@@ -382,12 +382,12 @@ async def _remove_locked(
         # Re-read under the local lock; the earlier read only checked eligibility.
         row = await cell_control.request(router, args.cell, transport, "", method="GET")
         if reason := remove_refusal(args.cell, row["state"], row["placed_orgs"]):
-            raise cell_control._refused(reason)
+            raise cell_control.refused(reason)
         await cell_control.paired(conn, row)
         if row["is_first"]:
             state, _ = await owner.transaction(lambda: cell.read_state_if_present(conn))
             if state != "open":
-                raise cell_control._refused(
+                raise cell_control.refused(
                     f"the first cell's Postgres reads {state}: run the full-state cleanup "
                     f"({TROUBLESHOOTING}) before removing its directory row"
                 )

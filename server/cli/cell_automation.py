@@ -25,7 +25,7 @@ async def provision(
 
     row = await cell_control.request(router, args.cell, transport, "", method="GET")
     if row.get("state") != "serving" or row.get("mode") != "enforced":
-        raise cell_control._refused("automation provisioning requires a serving, enforced cell")
+        raise cell_control.refused("automation provisioning requires a serving, enforced cell")
     row = await cell_control.claim(owner.conn, call, row)
     automation = cell_bot_proof.BotKey(
         args.automation_bot, args.automation_thumbprint, args.automation_key
@@ -46,16 +46,14 @@ async def provision(
     answer = await cell_control.mutate(owner.conn, call, row, "/administration", {"bots": bots})
     expected = {"version": 1, "cell": row["cell"], "deployment_id": row["deployment_id"], **public}
     if answer != expected:
-        raise cell_control._refused(
-            "automation metadata reply unknown: stop and read the directory"
-        )
+        raise cell_control.refused("automation metadata reply unknown: stop and read the directory")
     return answer
 
 
 def command(args: argparse.Namespace) -> int:
     from server.cli import cell
 
-    router = cell._cell_router(args)
+    router = cell.cell_router(args)
     if isinstance(router, int):
         return router
     try:

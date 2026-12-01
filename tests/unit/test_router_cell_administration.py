@@ -158,7 +158,6 @@ async def test_census_stops_reading_at_first_unsupported_cell(
 
     class Connection:
         async def cursor(self, _sql: str, **options: Any) -> Any:
-            assert options["prefetch"] == 1
             for name, state in [
                 ("later", "serving"),
                 ("other", "attaching"),
@@ -201,3 +200,47 @@ def test_operator_reads_over_many_cells_do_not_draw_on_the_lookup_budget(
     paths = ["/cells/v1/operator/cells"]
     paths += [f"/cells/v1/operator/cells/cell-{i}/administration" for i in range(5)]
     assert [client.get(path, headers=headers).status_code for path in paths] == [200] * 6
+
+
+def _identity_client(monkeypatch: pytest.MonkeyPatch, reads: list[str]) -> TestClient:
+    hashes = {
+        name: (hashlib.sha256(f"lcr_{name}".encode()).hexdigest(),) for name in ("alpha", "beta")
+    }
+
+    async def credentials() -> dict[str, tuple[str, ...]]:
+        return hashes
+
+    async def administration_identity(name: str, presented: str) -> dict[str, Any]:
+        reads.append(name)
+        return {"version": 1, "cell": name}
+
+    monkeypatch.setattr(directory, "credentials", credentials)
+    monkeypatch.setattr(directory, "administration_identity", administration_identity)
+    monkeypatch.setattr(settings, "router_lookups_per_minute", 2)
+    return TestClient(router_app.build_app(router_app.Router()))
+
+
+def _identity(client: TestClient, name: str, token: str) -> int:
+    path = f"/cells/v1/cells/{name}/administration"
+    return client.get(path, headers={"Authorization": f"Bearer {token}"}).status_code
+
+
+def test_a_wrong_credential_reads_nothing_and_spends_no_cell_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    reads: list[str] = []
+    client = _identity_client(monkeypatch, reads)
+    assert [_identity(client, "alpha", "lcr_stranger") for _ in range(5)] == [401] * 5
+    assert reads == []
+    assert [_identity(client, "alpha", "lcr_alpha") for _ in range(3)] == [200, 200, 429]
+    assert reads == ["alpha", "alpha"]
+
+
+def test_one_cells_identity_limit_leaves_another_cells(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    reads: list[str] = []
+    client = _identity_client(monkeypatch, reads)
+    assert [_identity(client, "alpha", "lcr_alpha") for _ in range(3)] == [200, 200, 429]
+    assert [_identity(client, "beta", "lcr_beta") for _ in range(2)] == [200, 200]
+    assert reads == ["alpha", "alpha", "beta", "beta"]

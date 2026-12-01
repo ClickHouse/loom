@@ -142,7 +142,10 @@ def test_global_subject_input_cannot_be_widened_or_restore_access(extra: str) ->
         )
 
 
-@pytest.mark.parametrize("subject", ["", "acme/user:member", "sa:bad\x00key", "s" * 513])
+@pytest.mark.parametrize(
+    "subject",
+    ["", "acme/user:member", "sa:bad\x00key", "s" * 513, " user:abc", "everyone ", "sa:x "],
+)
 def test_global_subject_input_rejects_ambiguous_or_oversized_subjects(subject: str) -> None:
     from pydantic import ValidationError
 

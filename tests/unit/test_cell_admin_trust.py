@@ -8,6 +8,7 @@ import time
 
 import httpx
 import pytest
+from fastapi import HTTPException
 
 from server.insights.api.models_cell_admin import CellTargetContext
 from server.insights.app import cell_admin_auth as authority
@@ -51,3 +52,34 @@ async def test_router_authority_uses_explicit_default_trust_without_proxies(monk
     assert len(observed) == 1
     assert str(observed[0].url) == "https://router.example/cells/v1/cells/alpha/administration"
     assert observed[0].headers["Authorization"] == "Bearer private-cell-token"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status", "code"),
+    [
+        (429, "security_unavailable"),
+        (500, "security_unavailable"),
+        (503, "security_unavailable"),
+        (401, "automation_unprovisioned"),
+        (404, "automation_unprovisioned"),
+    ],
+)
+async def test_router_identity_refusal_says_whether_a_retry_may_pass(monkeypatch, status, code):
+    context = CellTargetContext(
+        version=1, expected_cell="alpha", expected_deployment_id="deployment", expected_bot="auto"
+    )
+    monkeypatch.setattr(settings, "cell", "alpha")
+    monkeypatch.setattr(settings, "cell_router_url", "https://router.example")
+    monkeypatch.setattr(settings, "cell_router_token", "private-cell-token")
+    original = httpx.AsyncClient
+
+    def client(**kwargs):
+        transport = httpx.MockTransport(lambda request: httpx.Response(status))
+        return original(**kwargs, transport=transport)
+
+    monkeypatch.setattr(httpx, "AsyncClient", client)
+    with pytest.raises(HTTPException) as refused:
+        await authority._authority(context, time.monotonic() + 5)
+    assert refused.value.status_code == 503
+    assert refused.value.detail == {"code": code}

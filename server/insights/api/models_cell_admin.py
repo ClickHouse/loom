@@ -172,6 +172,8 @@ class CellSubjectRevokeInput(CellActionInput):
     def _global_subject(cls, value: str) -> str:
         if "/user:" in value:
             raise ValueError("An org-qualified end user is not a global subject")
+        if value != value.strip():
+            raise ValueError("A subject has no leading or trailing whitespace")
         return value
 
 
