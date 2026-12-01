@@ -88,29 +88,34 @@ a section the unit of retrieval, and the breadcrumb tells a hit where it came fr
 All operations are in the [knowledge group](../reference/operations.md#knowledge) of
 the operations reference.
 
-| Operation                   | Role   | Does                                                                                   |
-| --------------------------- | ------ | -------------------------------------------------------------------------------------- |
-| `knowledge.add`             | writer | Store one document and its chunks.                                                     |
-| `knowledge.bulk_add`        | writer | Store up to 500 documents in one call; the same per-document behaviour as `add`.       |
-| `knowledge.upsert`          | writer | Add or replace the document at a `source_uri`; earlier chunks are superseded.          |
-| `knowledge.search`          | viewer | Hybrid passage search (vector, BM25 and exact keys fused).                             |
-| `knowledge.get`             | viewer | One document's full text and metadata by `source_uri`.                                 |
-| `knowledge.list`            | viewer | Documents of one or more namespaces in cursor pages, filterable by tag and URI prefix. |
-| `knowledge.outline`         | viewer | A document's table of contents, and optionally one section's assembled text.           |
-| `knowledge.synthesize`      | viewer | Complete a task over whole documents, or calculate over datasets, with the LLM.        |
-| `knowledge.update_metadata` | writer | Edit `title`, `description` or `tags`; `reindex=true` rewrites the chunks' context.    |
-| `knowledge.delete`          | writer | Supersede a document and its chunks.                                                   |
-| `knowledge.bulk_delete`     | writer | The same for up to 500 `source_uris`.                                                  |
-| `knowledge.restore`         | writer | Undo a delete: the document's last version and its chunks are live again.              |
-| `knowledge.reads`           | viewer | How often agents opened each document over the last `days` (1–30).                     |
-| `knowledge.inspect`         | viewer | A report on the namespace's documents ([below](#inspecting-a-namespaces-documents)).   |
-| `knowledge.dedup_list`      | admin  | Documents (and, optionally, chunks) of the namespace with identical content hashes.    |
-| `knowledge.dedup_resolve`   | admin  | Supersede one side of a duplicate pair.                                                |
-| `knowledge.ingest`          | writer | Extract an uploaded file and publish it as a document revision (a job).                |
-| `knowledge.ingest_status`   | viewer | A job's state, stage, coverage, warnings, failure and published revision.              |
-| `knowledge.ingest_cancel`   | writer | Stop a job before it publishes.                                                        |
-| `knowledge.formats`         | viewer | The formats an ingest reads, the names that select each, and the upload's limits.      |
-| `knowledge.gaps.list`       | admin  | Questions several users asked that nothing answered ([below](#knowledge-gaps)).        |
+| Operation                    | Role   | Does                                                                                                           |
+| ---------------------------- | ------ | -------------------------------------------------------------------------------------------------------------- |
+| `knowledge.add`              | writer | Store one document and its chunks.                                                                             |
+| `knowledge.bulk_add`         | writer | Store up to 500 documents in one call; the same per-document behaviour as `add`.                               |
+| `knowledge.upsert`           | writer | Add or replace the document at a `source_uri`; earlier chunks are superseded.                                  |
+| `knowledge.search`           | viewer | Hybrid passage search (vector, BM25 and exact keys fused).                                                     |
+| `knowledge.get`              | viewer | One document's full text and metadata by `source_uri`.                                                         |
+| `knowledge.list`             | viewer | Documents of one or more namespaces in cursor pages, filterable by tag and URI prefix.                         |
+| `knowledge.outline`          | viewer | A document's table of contents, and optionally one section's assembled text.                                   |
+| `knowledge.synthesize`       | viewer | Complete a task over whole documents, or calculate over datasets, with the LLM.                                |
+| `knowledge.update_metadata`  | writer | Edit `title`, `description` or `tags`; `reindex=true` rewrites the chunks' context.                            |
+| `knowledge.delete`           | writer | Supersede a document and its chunks.                                                                           |
+| `knowledge.bulk_delete`      | writer | The same for up to 500 `source_uris`.                                                                          |
+| `knowledge.restore`          | writer | Undo a delete: the document's last version and its chunks are live again.                                      |
+| `knowledge.reads`            | viewer | How often agents opened each document over the last `days` (1–30).                                             |
+| `knowledge.inspect`          | viewer | A report on the namespace's documents ([below](#inspecting-a-namespaces-documents)).                           |
+| `knowledge.dedup_list`       | admin  | Documents (and, optionally, chunks) of the namespace with identical content hashes.                            |
+| `knowledge.dedup_resolve`    | admin  | Supersede one side of a duplicate pair.                                                                        |
+| `knowledge.ingest`           | writer | Extract an uploaded file and publish it as a document revision (a job).                                        |
+| `knowledge.ingest_status`    | viewer | A job's state, stage, coverage, warnings, failure and published revision.                                      |
+| `knowledge.ingest_cancel`    | writer | Stop a job before it publishes.                                                                                |
+| `knowledge.formats`          | viewer | The formats an ingest reads, the names that select each, and the upload's limits.                              |
+| `knowledge.gaps.list`        | admin  | Questions several users asked that nothing answered ([below](#knowledge-gaps)).                                |
+| `knowledge.reports.submit`   | writer | Report a memory claim or document as wrong or outdated, or knowledge as missing ([below](#knowledge-reports)). |
+| `knowledge.reports.get`      | viewer | One report, for its reporter or an admin.                                                                      |
+| `knowledge.reports.list`     | admin  | The namespace's report queue, without anyone's words.                                                          |
+| `knowledge.reports.update`   | admin  | Take, release, ask for evidence on, resolve, dismiss or reopen a report.                                       |
+| `knowledge.reports.evidence` | writer | The reporter adds evidence references to their own report.                                                     |
 
 `knowledge.search` and `knowledge.reads` are hidden from MCP: neither is listed, and
 `loom_op` refuses them too. An agent reaches the knowledge plane through
@@ -1722,6 +1727,24 @@ curl -s localhost:7777/v1/knowledge.gaps.list -H "Authorization: Bearer $LOOM_AP
 
 How misses are recorded and grouped, their erasure and their rolling-upgrade notes are in
 [knowledge gaps](../architecture/knowledge-gaps.md).
+
+## Knowledge reports
+
+An agent or client that finds a memory claim or a document wrong or outdated, or finds
+knowledge missing, files a report with `knowledge.reports.submit`. A report never edits
+its target. The namespace's admins read the queue with `knowledge.reports.list`, open a
+report with `knowledge.reports.get`, and take, resolve with the revision that fixed the
+target, or dismiss it with `knowledge.reports.update`. A reporter adds evidence to their
+own report with `knowledge.reports.evidence`.
+
+```bash
+curl -s localhost:7777/v1/knowledge.reports.submit -H "Authorization: Bearer $LOOM_API_KEY" \
+  -H 'content-type: application/json' \
+  -d '{"org":"dev","namespace":"local","agent":"cli","kind":"outdated","target_kind":"memory","target_key":"pricing/plan","problem":"The plan price changed."}'
+```
+
+The reporter, the read checks, the states and their erasure are in
+[knowledge reports](../architecture/knowledge-reports.md).
 
 ## Settings
 

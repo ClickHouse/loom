@@ -1,0 +1,119 @@
+# Knowledge reports
+
+A knowledge report says that a memory claim or a document is incorrect or outdated, or
+that the namespace is missing knowledge. Agents and clients file one with
+`knowledge.reports.submit` when they find the problem while they work. A namespace's
+admins are its maintainers: they read the queue with `knowledge.reports.list`, take a
+report, ask for evidence, resolve it with the revision that corrected the target, or
+dismiss it with a reason. A report never edits its target; the fix is an ordinary memory
+or document write.
+
+```mermaid
+flowchart LR
+    A["agent or client"] -->|"knowledge.reports.submit"| R["loom.knowledge_reports"]
+    R -->|"knowledge.reports.list / get"| M["maintainers (admins)"]
+    M -->|"knowledge.reports.update"| R
+    A -->|"knowledge.reports.evidence"| R
+```
+
+## Filing a report
+
+A report has a kind (`missing`, `incorrect` or `outdated`), the problem in the reporter's
+words, an optional suggested correction and, except for missing knowledge, a target:
+
+| Target     | `target_key`   | `target_version`   | `target_sha256`         |
+| ---------- | -------------- | ------------------ | ----------------------- |
+| `memory`   | the memory key | the memory version | the served content hash |
+| `document` | the source URI | the revision       | SHA-256 of its content  |
+
+A target the reporter did not say they read is stamped with what is there at submit.
+Evidence is references only, `gap:<id>`, `reflection:<id>` or `run:<id>`, at most 20,
+never copied text. Related reports name other report ids of the namespace, which must
+exist. The rules are in `server/knowledge/domain/reports.py`; a broken report is a 422.
+
+The reporter is the person the token stands for, as knowledge gaps count askers
+(`token_person` and `one_person` in `server/knowledge/app/people.py`): the token's end
+user, else its creator, folded onto one spelling per person. A token no person stands
+behind, such as an agent's own account, reports under its own principal. The body's
+`user_id` and `agent` are the identity tuple of the row, not the reporter.
+
+The caller must be able to read the target: a memory key is read as `memory.get` reads it
+under the report's identity tuple (`readable_version` in `server/memory/app/handlers.py`,
+which serves nothing of the row), a document as `knowledge.get` reads it. A target the
+caller cannot read answers 404, as a missing one does.
+
+The report id is a hash of the org, namespace, reporter, kind, target and problem text
+(whitespace folded), so the same reporter filing the same problem about the same target
+gets the same report back, with or without an Idempotency-Key.
+
+## Reading reports
+
+`knowledge.reports.get` serves a report to its reporter and to the namespace's admins;
+anyone else is answered not found. Every read checks the target again: `target_changed`
+is true when its version or hash differs from what the report holds, or it is gone. An
+admin who cannot read the target now sees the report with `target_readable` false and
+without the problem and the correction, since a reporter may quote the target in them;
+the reporter always sees their own words.
+
+`knowledge.reports.list` is the admins' queue, newest change first, filtered by state,
+kind, target, assignee or reporter. Its rows carry no one's words: the problem, the
+correction and the reasons are read one report at a time.
+
+## Maintainers' actions
+
+`knowledge.reports.update` (admin, audited) applies one action and may link related
+reports:
+
+| Action             | From                          | To               | Needs                 |
+| ------------------ | ----------------------------- | ---------------- | --------------------- |
+| `take`             | any but resolved or dismissed | `taken`          | sets the assignee     |
+| `release`          | `taken`                       | `open`           | clears the assignee   |
+| `request_evidence` | any but resolved or dismissed | `needs_evidence` | a reason              |
+| `resolve`          | any but resolved or dismissed | `resolved`       | `resolution_revision` |
+| `dismiss`          | any but resolved or dismissed | `dismissed`      | a reason              |
+| `reopen`           | `resolved` or `dismissed`     | `open`           | a reason              |
+
+`resolution_revision` names the published revision that corrected the target, not a
+draft or a recommendation. `expected_version` refuses an update made from a stale read
+(409). A report whose target changed or is gone can still be resolved or dismissed.
+
+`knowledge.reports.evidence` lets the reporter add references to their own report; any
+other caller is answered not found. A report waiting for evidence goes back to `taken`
+when a maintainer holds it, else to `open`.
+
+## Storage
+
+`loom.knowledge_reports` is a `ReplacingMergeTree(version)` sorted by
+`(org, namespace, report_id)`: submit writes version 1 and every change the next version
+of the whole row, read with `FINAL` (`server/knowledge/store/reports.py`). Each change is
+a read, then a write, under the report's claim (`leases.holding`), so two writers never
+both build on the same version; the second is told to retry (503). Inserts wait for the
+async insert, so the next read on any replica sees the change.
+
+## Read scope
+
+A token bounded below the namespace (`read_scope` `own_user` or `own_session`) cannot call
+`knowledge.reports.*` (`NARROW_REFUSED_PREFIXES` in `server/identity/domain/read_scope.py`):
+the queue and a report hold other people's words.
+
+## Erasure
+
+A user erasure deletes every version of the reports the user filed, as reporter or under
+their `user_id`, by the same spellings it erases knowledge gaps with, and clears the user's
+name from the reports they took (`delete_knowledge_reports_by_user` in
+`server/erasure/store/steps_ledgers.py`). A namespace erasure deletes the namespace's
+reports. The residue census counts both scopes.
+
+## Rolling upgrades
+
+An older build's erasure saga has no step for `loom.knowledge_reports`, so no report is
+written while such a replica serves: while any live replica's schema is below the
+migration that adds the table, or no heartbeat can be read, submit, update and evidence
+answer 503 (`every_replica_stores_reports` in `server/knowledge/app/reports.py`), as
+knowledge gaps do ([rolling upgrades](rolling-upgrades.md)). Before a rollback, the
+operator deletes the table's rows, and again after the first older replica serves.
+
+## Dashboard
+
+No dashboard page serves reports: maintainers read and act on them through the API, the
+SDKs and `loom_op` (`NOT_IN_DASHBOARD` in `server/operations/dashboard.py`).

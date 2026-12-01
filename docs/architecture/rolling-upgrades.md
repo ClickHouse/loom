@@ -1000,6 +1000,14 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     step leaves them until ClickHouse holds the head; an N-1 policy step that reads the
     old head in that window drops them, and the linker then makes them `fresh`.
     `renamed` is one more number in the pass outcome. No gate holds the rollout.
+68. **Knowledge reports** (`loom.knowledge_reports`, migration 118): N-1's erasure saga
+    has no step for the table. So while any live replica's schema version is below 118,
+    or no heartbeat has been read, `knowledge.reports.submit`, `update` and `evidence`
+    answer 503, as knowledge gaps do under rule 48; N-1 serves no `knowledge.reports.*`
+    op. Before a rollback, delete the table's rows, then delete again after the first
+    N-1 replica serves ([knowledge reports](knowledge-reports.md#rolling-upgrades)).
+    `tests/unit/test_knowledge_reports.py` checks the refusal; the mixed-version gate does
+    not.
 
 ## What checks them
 
