@@ -1017,8 +1017,11 @@ def test_a_viewer_adds_no_repository(control_plane_url, seed, tokens) -> None:
     namespace, its caller's admin grant and an indexing job. Tenant B's viewer and a
     principal of another org get the gate's 403 before the handler reads the body, so a
     remote nobody could add and one a member could are refused alike. A writer of the
-    org passes the gate and is answered by the handler, which refuses a local path (or
-    a deployment that takes no adds) before any remote job or write."""
+    org passes the gate and is answered by the handler, which refuses a local path, a
+    deployment that takes no adds, or, where adding is left to platform admins
+    (`LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY`), the member with a 403 that names
+    that setting, which the gate's refusal never does."""
+    admin_only = "LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY"
     for who in ("b_viewer", "other_org"):
         answers = [
             _post(control_plane_url, tokens[who], "code.repo.add", {"org": seed.org, "repo": repo})
@@ -1026,11 +1029,16 @@ def test_a_viewer_adds_no_repository(control_plane_url, seed, tokens) -> None:
         ]
         assert [r.status_code for r in answers] == [403, 403], f"{who}: {answers[0].text[:200]}"
         assert answers[0].json()["detail"]["code"] == answers[1].json()["detail"]["code"]
+        assert admin_only not in answers[0].text + answers[1].text, f"{who} reached the handler"
     r = _post(
         control_plane_url, tokens["b_writer"], "code.repo.add", {"org": seed.org, "repo": "/etc"}
     )
-    assert r.status_code not in (200, 403), r.text[:200]
-    assert r.json()["detail"]["code"] != "AUTH_INSUFFICIENT", r.text[:200]
+    detail = r.json()["detail"]
+    if admin_only in detail["message"]:
+        assert r.status_code == 403, r.text[:200]
+    else:
+        assert r.status_code not in (200, 403), r.text[:200]
+        assert detail["code"] != "AUTH_INSUFFICIENT", r.text[:200]
 
 
 def test_a_dash_org_is_the_tokens_own_org(control_plane_url, seed, tokens) -> None:

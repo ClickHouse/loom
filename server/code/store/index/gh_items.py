@@ -5,7 +5,8 @@ The sync follows the forge to now, whatever commit the index is at. A read that 
 about a number leaves out a pull request merged after the namespace's indexed head
 (`_head_until`), as the ledger reads do: it reads as a number the mirror does not hold.
 An issue is not a change and an unmerged pull request is outside every head, so both
-are read whole.
+are read whole. A read that asks about the forge and not the index (when a number was
+opened) takes the whole table (`within_head=False`).
 """
 
 from __future__ import annotations
@@ -14,6 +15,15 @@ from typing import Any
 
 from server.code.store.index.base import CodeRepoBase
 from server.code.store.index.sql import _head_until
+
+
+def _merged_inside_head(within_head: bool = True) -> str:
+    """The predicate that leaves a pull request merged after the namespace's indexed
+    head out of a `code_gh_items` read; `within_head=False` = no predicate. Rendered
+    into the SQL text; it binds the statement's own {org:String} and {ns:String}."""
+    if not within_head:
+        return ""
+    return f"AND (NOT is_pr OR merged_at IS NULL OR merged_at <= {_head_until()})"
 
 
 class GhItemsMixin(CodeRepoBase):
@@ -156,15 +166,16 @@ class GhItemsMixin(CodeRepoBase):
     async def gh_pr_head(self, org: str, ns: str, number: int) -> dict[str, Any] | None:
         """One PR's ledger row with its head: title, state,
         author, head_sha, base_sha, files. None when the ledger lacks the
-        number or it is not a PR."""
+        number, it is not a PR, or the PR was merged after the indexed head."""
         if int(number) <= 0:
             return None
         row = await self._ch.query_one(
-            """
+            f"""
             SELECT number, state, author, title, labels, head_sha, base_sha, files, updated_at
             FROM loom.code_gh_items FINAL
-            WHERE org = {org:String} AND namespace = {ns:String}
-              AND tombstoned_at IS NULL AND is_pr AND number = {n:UInt32}
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND tombstoned_at IS NULL AND is_pr AND number = {{n:UInt32}}
+              {_merged_inside_head()}
             LIMIT 1
             """,
             {"org": org, "ns": ns, "n": int(number)},
@@ -172,13 +183,14 @@ class GhItemsMixin(CodeRepoBase):
         return dict(row) if row else None
 
     async def items_by_number(
-        self, org: str, ns: str, numbers: list[int]
+        self, org: str, ns: str, numbers: list[int], *, within_head: bool = True
     ) -> dict[int, dict[str, Any]]:
         """Issue / PR facts from loom.code_gh_items (any state) keyed by
         number: is_pr, state, state_reason, author, title, opened_at,
         closed_at, merged_at. The source of record for existence, kind and
         state-as-of; code_pr_history stays the record for merged PRs' files. A PR
-        merged after the indexed head is left out."""
+        merged after the indexed head is left out; `within_head=False` reads it too,
+        for a caller that asks when a number was opened."""
         nums = sorted({int(n) for n in numbers if int(n) > 0})[:64]
         if not nums:
             return {}
@@ -189,7 +201,7 @@ class GhItemsMixin(CodeRepoBase):
             FROM loom.code_gh_items FINAL
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
               AND tombstoned_at IS NULL AND number IN {{nums:Array(UInt32)}}
-              AND (NOT is_pr OR merged_at IS NULL OR merged_at <= {_head_until()})
+              {_merged_inside_head(within_head)}
             """,
             {"org": org, "ns": ns, "nums": nums},
         )

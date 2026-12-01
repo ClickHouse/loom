@@ -261,6 +261,8 @@ async def _prs(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.merge_shas_page(ORG, NS, below_pr=100 if c["before"] else 0, limit=500)
     await repo.recent_prs(ORG, NS, days=30, limit=10)
     await repo.items_by_number(ORG, NS, [1, 2])
+    # The memory gate dates a number from the whole items sync
+    await repo.items_by_number(ORG, NS, [1, 2], within_head=False)
     # The ledger row behind a bisect candidate's marks
     await repo.pr_records_by_number(ORG, NS, [1, 2])
     await repo.gh_item_titles(ORG, NS, [1, 2])

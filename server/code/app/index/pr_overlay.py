@@ -410,8 +410,8 @@ async def load_pr_overlay(
         return ov
     try:
         head = await history_bound.pull_head(repo, org, ns, git_dir, branch, pr_number)
-    except Exception as e:  # noqa: BLE001 — a head that cannot be placed is not read
-        logger.info("pr_overlay: head of PR %s not placed: %s", pr_number, e)
+    except Exception as e:  # noqa: BLE001 — a head the mirror or the store cannot place is not read
+        logger.warning("pr_overlay: head of PR %s not placed: %s", pr_number, e)
         head = ""
     if not head:
         ov.reason = HEAD_NOT_IN_MIRROR

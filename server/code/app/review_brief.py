@@ -404,8 +404,8 @@ async def _open_head(repo: CodeRepo, org: str, ns: str, pr_number: int) -> tuple
         return "", gap
     try:
         head = await history_bound.pull_head(repo, org, ns, git_dir, cfg.git_branch, pr_number)
-    except Exception as e:  # noqa: BLE001 — a mirror that cannot answer is a missing head
-        logger.info("code.review_brief: head of open PR %s unknown: %s", pr_number, e)
+    except Exception as e:  # noqa: BLE001 — a head the mirror or the store cannot place is missing
+        logger.warning("code.review_brief: head of open PR %s not placed: %s", pr_number, e)
         head = ""
     return head, ("" if head else po.HEAD_NOT_IN_MIRROR)
 
@@ -419,8 +419,9 @@ async def _build_open(
     head_sha: str,
     store: bool,
 ) -> dict[str, Any] | None:
-    """The brief of an open PR's head against its merge-base, title from the items ledger
-    when it has the number."""
+    """The brief of an open PR's head against its merge-base, title and author from the
+    items ledger when it has the number and does not record it as merged after the indexed
+    head (`gh_pr_head`), whether the head is the mirror's or a posted post-image."""
     from server.code.app.index import gitrepo
     from server.code.domain.index.repos import repo_for_namespace
 

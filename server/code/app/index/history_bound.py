@@ -18,9 +18,10 @@ A read that names a commit asks the mirror the same question directly (`contains
 namespace answers about a commit only when its indexed head contains it, and a commit
 outside it reads as one the mirror does not hold.
 
-A read of an unmerged pull request's head (`pull_head`) is of a change outside every
-head, read against the index. The mirror keeps that ref after the merge, so a pull
-request merged after the indexed head reads as one whose head the mirror lacks.
+A read of an unmerged change's head, a pull request's (`pull_head`) or a commit the
+caller names (`placed`), is of a change outside every head, read against the index.
+The mirror keeps a pull request's ref after the merge and holds the branch past the
+indexed head, so a head merged after the indexed head reads as one the mirror lacks.
 """
 
 from __future__ import annotations
@@ -53,20 +54,28 @@ async def holds(repo: Any, org: str, ns: str, git_dir: str, sha: str) -> bool:
     return await contains(git_dir, await repo.get_state(org, ns, "git_head"), sha)
 
 
+async def placed(
+    repo: Any, org: str, ns: str, git_dir: str, branch: str, sha: str, pr_number: int = 0
+) -> bool:
+    """Whether `sha` is read as the head of an unmerged change. It is when the indexed
+    head contains it (a change merged inside the head), or when it is off the
+    namespace's branch and neither the ledger nor the items sync records `pr_number` as
+    merged after the indexed head (a squash or a rebase leaves the head off the
+    branch). A commit on the branch outside the indexed head is of a change merged
+    after it, and one the mirror cannot place against the branch is not read either. A
+    state or record read that fails raises."""
+    if await holds(repo, org, ns, git_dir, sha):
+        return True
+    if await gitrepo.is_ancestor(git_dir, sha, f"refs/heads/{branch}") is not False:
+        return False  # on the branch after the indexed head, or git gave no answer
+    return not (pr_number and await repo.merged_past_head(org, ns, pr_number))
+
+
 async def pull_head(repo: Any, org: str, ns: str, git_dir: str, branch: str, pr_number: int) -> str:
     """The mirror's `refs/pull/N/head` for a read of an unmerged change; '' when the
-    mirror lacks it, and for a pull request merged after the indexed head: one whose
-    head is on the namespace's branch outside the indexed head, or one the ledger or
-    the items sync records as merged after it (a squash or a rebase leaves the head
-    off the branch). A head the indexed head contains is of a change merged inside
-    it and is returned. A head the mirror cannot place against the branch is not
-    returned, and a state or record read that fails raises."""
+    mirror lacks it, and for a pull request merged after the indexed head (`placed`)."""
     head = await gitrepo.pull_head_sha(git_dir, pr_number)
-    if not head or await holds(repo, org, ns, git_dir, head):
-        return head
-    if await gitrepo.is_ancestor(git_dir, head, f"refs/heads/{branch}") is not False:
-        return ""  # on the branch after the indexed head, or git gave no answer
-    return "" if await repo.merged_past_head(org, ns, pr_number) else head
+    return head if head and await placed(repo, org, ns, git_dir, branch, head, pr_number) else ""
 
 
 async def resolve(cfg: Any, repo: Any, head: str) -> int:

@@ -8,6 +8,7 @@ byte for byte what it was."""
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from typing import Any
 from unittest.mock import patch
@@ -221,11 +222,12 @@ async def test_load_overlay_head_missing_or_no_merge_base(monkeypatch) -> None:
 
 
 async def test_the_overlay_of_a_pr_merged_after_the_indexed_head_is_a_head_the_mirror_lacks(
-    monkeypatch,
+    monkeypatch, caplog
 ) -> None:
     """The mirror keeps the pull head of a merged PR. One the records place after the
     indexed head, or whose placing fails, is answered as a head the mirror lacks, with
-    no diff or file read."""
+    no diff or file read. A record read that fails is logged as a warning: the answer
+    is then the store's fault, not the PR's."""
 
     class _Indexed:
         def __init__(self, merged_later):
@@ -258,10 +260,13 @@ async def test_the_overlay_of_a_pr_merged_after_the_indexed_head_is_a_head_the_m
     monkeypatch.setattr(gitrepo, "merge_base", base)
     monkeypatch.setattr(commit_coverage, "covered", outside)
     unknown = po.PrOverlay(pr_number=1, reason=po.HEAD_NOT_IN_MIRROR)
-    for repo in (_Indexed(True), _Indexed(None)):
+    for repo, logged in ((_Indexed(True), []), (_Indexed(None), [logging.WARNING])):
         po.reset_cache_for_tests()
-        ov = await po.load_pr_overlay(repo, ORG, NS, git_dir="/g", pr_number=1, branch="master")
+        caplog.clear()
+        with caplog.at_level(logging.INFO, logger="loom.code_index.pr_overlay"):
+            ov = await po.load_pr_overlay(repo, ORG, NS, git_dir="/g", pr_number=1, branch="master")
         assert ov == unknown and ov.disclosure()["overlay_head_sha"] == ""
+        assert [r.levelno for r in caplog.records] == logged  # a merged PR is no failure
     po.reset_cache_for_tests()
     ov = await po.load_pr_overlay(
         _Indexed(False), ORG, NS, git_dir="/g", pr_number=1, branch="master"
@@ -575,6 +580,36 @@ async def test_callers_without_pr_number_is_byte_for_byte_what_it_was(intel) -> 
 
 
 # ---- the review brief's open path ------------------------------------------------
+
+
+async def test_an_open_head_the_store_cannot_place_is_missing_and_logged(
+    monkeypatch, caplog
+) -> None:
+    """The head of an open PR is placed with the namespace's state and merge records. A
+    read of them that fails answers as a head the mirror lacks, never as an open PR,
+    and is logged as a warning."""
+    import server.code.app.review_brief as h
+    from server.code.domain.index import repos as repos_mod
+
+    class _Unreachable:
+        async def get_state(self, org, ns, key):
+            raise ConnectionError("the store did not answer")
+
+    async def mirror(cfg):
+        return "/g", ""
+
+    async def head(git_dir, n):
+        return HEAD
+
+    cfg = type("Cfg", (), {"git_dir": "/g", "git_branch": "master"})()
+    monkeypatch.setattr(repos_mod, "repo_for_namespace", lambda org, ns: cfg)
+    monkeypatch.setattr(h, "history_dir", mirror)
+    monkeypatch.setattr(gitrepo, "pull_head_sha", head)
+    with caplog.at_level(logging.INFO, logger=h.logger.name):
+        assert await h._open_head(_Unreachable(), ORG, NS, 1) == ("", po.HEAD_NOT_IN_MIRROR)
+    assert [(r.levelno, "the store did not answer" in r.getMessage()) for r in caplog.records] == [
+        (logging.WARNING, True)
+    ]
 
 
 async def test_review_brief_open_requires_pr_number_and_keys_by_head(monkeypatch) -> None:
