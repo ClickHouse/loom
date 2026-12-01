@@ -150,8 +150,9 @@ async def test_a_stop_cancelled_while_joining_the_watcher_kills_the_child(
             await watching()
         except asyncio.CancelledError:
             joining.set()
-            # Held until the stop is cancelled: gather then cancels this wait.
-            await asyncio.Event().wait()
+            # Held until the stop is cancelled, when gather cancels this sleep;
+            # bounded so a cleanup stop_all cannot hang on it.
+            await asyncio.sleep(5)
 
     monkeypatch.setattr(workers, "_keep_running", slow_watch)
     stopping: asyncio.Task[None] | None = None
