@@ -21,16 +21,16 @@ The released Docker installation embeds with `local` (bge-small, 384 dimensions,
 from files the image carries) and selects the `fake-echo-1` LLM, unless the installer
 set a local model server ([a model server on your
 machine](#a-model-server-on-your-machine-no-api-key)). It boots without provider keys or
-network: storage, the dashboard, structural code indexing and semantic search work. The
-fake LLM does not produce meaningful extracted facts, summaries or generated answers. A
+network: storage, the dashboard, structural code indexing and semantic search work,
+though a hosted embedder retrieves better on paraphrase-heavy questions. The fake LLM
+does not produce meaningful extracted facts, summaries or generated answers. A
 checkout's `.env` selects `fake-ngram-3072` embeddings, which match on character
 overlap. An upgraded installation keeps the embedder its `~/.loom/.env` names; switching
 it to `local` is a model change like any other, and re-embeds what is stored.
 
 To choose another embedding model, configure a supported local or hosted provider and
 [evaluate retrieval on your content](evaluate.md). For automatic fact extraction,
-summaries and generated answers, configure an
-LLM too. An LLM alone does not replace an embedding model; an embedding model alone does
+summaries and generated answers, configure an LLM too. An LLM alone does not replace an embedding model; an embedding model alone does
 not generate answers. With no embedding configured, a checkout's server uses its fake
 embedder; it does not skip embedding.
 
@@ -160,8 +160,10 @@ GEMINI_API_KEY=<your Gemini API key>
 ```
 
 ```dotenv
-# Or the bundled local embedder, with no embedding key (384 dimensions)
+# Or the bundled local embedder, with no embedding key
+LOOM_EMBEDDING_PROVIDER=local
 LOOM_EMBEDDING_MODEL=local
+LOOM_EMBEDDING_DIM=384
 ```
 
 The server image carries the local model; a source install needs the `local-embedder`
@@ -852,18 +854,17 @@ The `local` embedder makes no provider call and emits no `embed.provider` span. 
 that `/v1/health` reports `fake_embedding: false` and that a search for a known test
 memory returns it.
 
-To check the LLM, use
-[repository Q&A](../guides/repository-questions.md) on a readable indexed namespace with
-`synthesize: true` and `no_cache: true`. When `LOOM_READS_LLM_FREE=true`, this
-request returns HTTP 409 `READS_LLM_FREE` without synthesis. A spend cap can skip
-synthesis while retrieval still returns results. An abstention can also skip synthesis.
-The probe bypasses answer cache reads, but Loom can still store an eligible answer.
-Use a separate indexed test namespace if the probe must not affect shared cache entries.
-Use the response's `X-Trace-Id` to find a successful [generation span](../features/observability/telemetry.md#traces-and-logs)
-for the intended provider and model with `loom.llm.stage=code_answer`. A request span
-alone does not prove the model ran, and a successful call before synthesis verifies
-provider access only.
-Without a successful synthesis span, leave answer synthesis unverified.
+To check the LLM, use [repository Q&A](../guides/repository-questions.md) on a readable
+indexed namespace with `synthesize: true` and `no_cache: true`. When
+`LOOM_READS_LLM_FREE=true`, this request returns HTTP 409 `READS_LLM_FREE` without
+synthesis. A spend cap can skip synthesis while retrieval still returns results. An
+abstention can also skip synthesis. The probe bypasses answer cache reads, but Loom can
+still store an eligible answer. Use a separate indexed test namespace if the probe must
+not affect shared cache entries. Use the response's `X-Trace-Id` to find a successful
+[generation span](../features/observability/telemetry.md#traces-and-logs) for the
+intended provider and model with `loom.llm.stage=code_answer`. A request span alone does
+not prove the model ran, and a successful call before synthesis verifies provider access
+only. Without a successful synthesis span, leave answer synthesis unverified.
 
 For a memory-only installation, call
 [`memory.ask`](../reference/operations/memory.md#memoryask) with a fresh question about

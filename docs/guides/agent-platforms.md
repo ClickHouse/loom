@@ -1,7 +1,8 @@
 # Offer Loom in an agent platform or factory
 
-An agent platform or factory can offer Loom as an optional shared memory and code
-retrieval service through MCP, HTTP or the SDKs. Start with a
+An agent platform, or a factory that runs agents through fixed stages such as plan,
+implement and review, can offer Loom as an optional shared memory and code retrieval
+service through MCP, HTTP or the SDKs. Start with a
 running [Loom deployment](../operations/deployment.md), credentials for the intended
 namespaces, and an explicit choice of which application stages call it.
 
@@ -35,15 +36,13 @@ plugin hooks and model choices; no particular factory controller is required.
 For an agent framework, the [framework adapters](../features/integrations/frameworks.md)
 expose Loom as that framework's tools, for example the
 [OpenAI Agents SDK](../features/integrations/frameworks.md#openai-agents-sdk). The
-[Claude Agent SDK](headless-bots.md) loads Loom as an MCP
-server. To call an operation directly from application code:
+[Claude Agent SDK](headless-bots.md) loads Loom as an MCP server; that page lists the
+ways a session can load it. To call an operation directly from application code:
 
 Install the [Python SDK](../reference/python-sdk.md) and set `LOOM_BASE_URL` to the
 deployment and `LOOM_API_KEY` to a token with namespace-wide read access to
 `team-context`. Replace the example organization and namespace with scopes that token
-permits. For a user- or session-scoped integration, supply the required identity;
-`agent="*"` matches writers but does not widen the token's
-[read scope](../concepts/identities-and-namespaces.md#read-scope-inside-a-namespace):
+permits. For a user- or session-scoped integration, supply the required identity:
 
 ```python
 import asyncio
@@ -77,8 +76,8 @@ This application call runs without asking a model to select a tool. Inspect the 
 hits or `abstain` before adding evidence to the prompt; an abstention is an expected
 outcome when no memory qualifies. Authentication or transport errors need their own
 handling. `namespace_scope="this"` limits the search to `team-context` regardless of
-the deployment default. `agent="*"` searches across writers there without widening
-user access. The [memory operation reference](../reference/operations/memory.md#memorysearch)
+the deployment default. `agent="*"` searches across writers there without widening the token's
+[read scope](../concepts/identities-and-namespaces.md#read-scope-inside-a-namespace). The [memory operation reference](../reference/operations/memory.md#memorysearch)
 defines the response. Use `call_with_meta` when recording the request ID and timings
 ([request correlation](../features/integrations/index.md#joining-a-request-across-systems)).
 

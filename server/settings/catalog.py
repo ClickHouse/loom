@@ -945,8 +945,7 @@ class CodeSettings(BaseModel):
     # --- repository access ---
     # True lets every authenticated principal of the org read every configured
     # standard (not restricted) code namespace (right for public or org-internal
-    # repos); false leaves reads
-    # to the namespace's own visibility and grants.
+    # repos); false leaves reads to the namespace's own visibility and grants.
     # Writes stay grant-driven. Per-entry "org_readable" in LOOM_CODE_REPOS_JSON.
     code_org_readable: bool = False
     # The scalar repo entry is public: its namespace registers join_policy=open
@@ -1341,9 +1340,10 @@ class CodeSettings(BaseModel):
     code_crossref_enabled: bool = True
     # Seconds between crossref passes.
     code_crossref_interval_seconds: int = 1800
-    # Directory of the per-entry lock files every compiler-tier pass on this
-    # host takes (`scip.<org>.<namespace>.lock`): a full re-index and a delta
-    # never work on one entry at once; different entries run side by side.
+    # Directory of the per-entry lock files the C/C++ code_scip_full and
+    # code_scip_delta passes on this host take (`scip.<org>.<namespace>.lock`): a
+    # full re-index and a delta never work on one entry at once; different
+    # entries run side by side.
     # `loom code entry-lock` takes the same lock.
     code_scip_lock_dir: str = "var/cron/locks"
     # TypeScript compiler-tier deltas: scip-typescript over an entry with
