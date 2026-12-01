@@ -197,21 +197,21 @@ class _NothingIndexed:
 
 
 async def test_load_overlay_head_missing_or_no_merge_base(monkeypatch) -> None:
-    async def no_head(git_dir, n):
-        return ""
+    async def no_head(git_dir, *refs):
+        return {}
 
     repo = _NothingIndexed()
-    monkeypatch.setattr(gitrepo, "pull_head_sha", no_head)
+    monkeypatch.setattr(gitrepo, "ref_tips", no_head)
     ov = await po.load_pr_overlay(repo, ORG, NS, git_dir="/g", pr_number=1, branch="master")
     assert ov.reason == po.HEAD_NOT_IN_MIRROR and not ov.ok
 
-    async def head(git_dir, n):
-        return HEAD
+    async def head(git_dir, *refs):
+        return {refs[0]: HEAD}
 
     async def no_base(git_dir, a, b):
         return ""
 
-    monkeypatch.setattr(gitrepo, "pull_head_sha", head)
+    monkeypatch.setattr(gitrepo, "ref_tips", head)
     monkeypatch.setattr(gitrepo, "merge_base", no_base)
     po.reset_cache_for_tests()
     ov = await po.load_pr_overlay(repo, ORG, NS, git_dir="/g", pr_number=1, branch="master")
@@ -241,22 +241,18 @@ async def test_the_overlay_of_a_pr_merged_after_the_indexed_head_is_a_head_the_m
                 raise RuntimeError("ledger unread")
             return self.merged_later
 
-    async def head(git_dir, n):
-        return HEAD
+    async def head(git_dir, *refs):
+        return {refs[0]: HEAD}
 
     async def outside(git_dir, commit, watermark):
-        return False  # the indexed head does not contain the pull head
-
-    async def off_branch(git_dir, ancestor, descendant, **kw):
-        return False
+        return False  # neither the indexed head nor the branch contains the pull head
 
     async def base(git_dir, a, b):
         return ""
 
     from server.code.app.index import commit_coverage
 
-    monkeypatch.setattr(gitrepo, "pull_head_sha", head)
-    monkeypatch.setattr(gitrepo, "is_ancestor", off_branch)
+    monkeypatch.setattr(gitrepo, "ref_tips", head)
     monkeypatch.setattr(gitrepo, "merge_base", base)
     monkeypatch.setattr(commit_coverage, "covered", outside)
     unknown = po.PrOverlay(pr_number=1, reason=po.HEAD_NOT_IN_MIRROR)
@@ -599,13 +595,13 @@ async def test_an_open_head_the_store_cannot_place_is_missing_and_logged(
     async def mirror(cfg):
         return "/g", ""
 
-    async def head(git_dir, n):
-        return HEAD
+    async def head(git_dir, *refs):
+        return {refs[0]: HEAD}
 
     cfg = type("Cfg", (), {"git_dir": "/g", "git_branch": "master"})()
     monkeypatch.setattr(repos_mod, "repo_for_namespace", lambda org, ns: cfg)
     monkeypatch.setattr(h, "history_dir", mirror)
-    monkeypatch.setattr(gitrepo, "pull_head_sha", head)
+    monkeypatch.setattr(gitrepo, "ref_tips", head)
     with caplog.at_level(logging.INFO, logger=h.logger.name):
         assert await h._open_head(_Unreachable(), ORG, NS, 1) == ("", po.HEAD_NOT_IN_MIRROR)
     logged = [r for r in caplog.records if r.name == h.logger.name]

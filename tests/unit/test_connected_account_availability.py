@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 
+from server.core import diagnostics
 from server.core.errors import AuthInsufficientError, ValidationError
 from server.knowledge.api.models_connections import ConnectionListInput
 from server.knowledge.api.models_sources import KnowledgeSourceListInput, KnowledgeSourceSync
@@ -330,7 +331,7 @@ async def test_a_list_reads_the_caller_once_for_every_connected_source(
         return {}
 
     async def canonical(_auth: Any) -> tuple[str, str]:
-        reads.append(True)
+        reads.append(diagnostics.codes_only())  # read inside private work
         return "team", "canonical-person"
 
     async def get(*_args: Any) -> Any:
@@ -344,6 +345,7 @@ async def test_a_list_reads_the_caller_once_for_every_connected_source(
     monkeypatch.setattr(accounts, "own_subject", canonical)
     monkeypatch.setattr(account_store, "get", get)
     monkeypatch.setattr(accounts, "_source_standing", standing)
+    monkeypatch.setattr(sources, "private_work", diagnostics.private_work)
     result = await sources.handle_knowledge_source_list(
         KnowledgeSourceListInput(org="team", namespace="docs")
     )
