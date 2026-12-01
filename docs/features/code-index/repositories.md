@@ -87,8 +87,9 @@ dashboard, `loom call` and the SDKs.
 it. A token whose role is `viewer` adds no repository on any transport, so a coding-agent
 session given a read-only token cannot add one. A session that runs on a member's own
 sign-in, or on any other `writer` token, can still add one from a shell: the server
-cannot tell the agent's call from the member's. `LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY=true`
-(below) leaves adding to platform admins on every transport.
+cannot tell the agent's call from the member's.
+`LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY=true` (below) leaves adding to platform
+admins on every transport.
 
 Rules:
 
