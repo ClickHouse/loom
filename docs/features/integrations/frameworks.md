@@ -480,26 +480,67 @@ established beyond its history, give the model `loom_remember`, or send the turn
 | `key_prefix`           | `openai-agents` | the items' key prefix                                           |
 | `session_settings`     | the SDK's       | `limit`: the default number of latest items `get_items` returns |
 
-For the TypeScript tools without `LoomSession`, install the published SDK and its
-supported peer in your application:
+For a TypeScript tool without `LoomSession`, install the published SDK, the
+supported OpenAI Agents SDK peer and Zod:
 
 ```bash
-npm install @clickhouse/loom@1.3.0 '@openai/agents@>=0.22.0 <0.23.0'
+npm install @clickhouse/loom@1.3.0 '@openai/agents@>=0.22.0 <0.23.0' zod@4
 ```
 
-In TypeScript, `loomTools(agent, scope)` from `@clickhouse/loom/integrations/openai-agents`
-returns the same tools built with `tool()` from `@openai/agents`, an optional peer
-dependency:
+`loomTools(agent, scope)` from `@clickhouse/loom/integrations/openai-agents` exposes
+the stock tools described above. The read-only tool below instead searches only
+preferences for the connected agent and authenticated user, and does not pass
+abstaining or below-threshold matches to the model.
 
 ```ts
-import { Agent as OpenAIAgent, run } from "@openai/agents";
-import { loomTools } from "@clickhouse/loom/integrations/openai-agents";
+import type { Agent as LoomAgent } from "@clickhouse/loom";
+import { Agent as OpenAIAgent, type Model, tool } from "@openai/agents";
+import { z } from "zod";
 
-const assistant = new OpenAIAgent({
-  name: "assistant",
-  tools: loomTools(agent, { userId: "alice" }),
-});
-const result = await run(assistant, "Book my usual seat to Lisbon");
+function createSeatAssistant(loomAgent: LoomAgent, model: Model, userId: string) {
+  if (!userId || userId === "-" || userId === "*" || userId !== userId.trim()) {
+    throw new Error("An authenticated user ID is required");
+  }
+
+  const recallSeatPreference = tool({
+    name: "recall_seat_preference",
+    description: "Look up the authenticated user's seat preference.",
+    parameters: z.object({ query: z.string() }),
+    async execute({ query }) {
+      const { abstain, results } = await loomAgent.call(
+        "memory.search",
+        {
+          query,
+          memory_type: "preference",
+          scope: "private",
+          namespace_scope: "this",
+          auto_touch: false,
+        },
+        { userId },
+      );
+      const match = abstain
+        ? undefined
+        : results.find((hit) => !hit.below_threshold && hit.content_excerpt);
+      return match?.content_excerpt ?? "No reliable seat preference found.";
+    },
+  });
+
+  return new OpenAIAgent({
+    name: "assistant",
+    model,
+    instructions: "Use recall_seat_preference. If it finds no reliable preference, say so.",
+    tools: [recallSeatPreference],
+  });
+}
+```
+
+Pass your connected Loom agent, configured model and authenticated user ID:
+
+```ts
+import { run } from "@openai/agents";
+
+const assistant = createSeatAssistant(agent, model, userId);
+const result = await run(assistant, "What type of seat do I usually prefer?");
 ```
 
 For the TypeScript session example, build and install the SDK from the same checkout as
@@ -512,8 +553,8 @@ their bytes and media information when stored and read back:
 ```ts
 import { LoomSession } from "@clickhouse/loom/integrations/openai-agents";
 
-const session = new LoomSession(agent, "trip-42", { userId: "alice" });
-const result = await run(assistant, "Book my usual seat to Lisbon", { session });
+const session = new LoomSession(agent, "trip-42", { userId });
+const result = await run(assistant, "What type of seat do I usually prefer?", { session });
 ```
 
 ## CrewAI
