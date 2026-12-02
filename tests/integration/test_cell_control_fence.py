@@ -453,7 +453,7 @@ async def test_backout_closure_serializes_queued_placement(
     async def call(path, body):
         response = await client.post("/cells/v1/operator/cells/first" + path, json=body)
         if response.status_code != 200:
-            raise cell_control._refused(response.json()["error"])
+            raise cell_control.refused(response.json()["error"])
         return response.json()
 
     async def wait_for_lock(key):
