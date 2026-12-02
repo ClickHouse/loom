@@ -29,6 +29,7 @@ from server.code.app.index.repo_modes import PRIVATE_DIR_MODE, set_repo_dir_mode
 from server.code.app.index.sandbox import JobOptions, run_job, sandbox_available
 from server.code.app.index.untrusted_files import FileRefused
 from server.code.domain.index.repos import checkout_for
+from server.code.domain.index.tier_health import REFUSAL_HELD
 from server.core.errors import caller_text
 from server.settings import settings
 from server.workers import pass_context
@@ -54,6 +55,11 @@ class BaseUnknown(RuntimeError):
 class TierDegraded(tier_health.ToolOutputError):
     """The entry's run finished and moved its watermark, but part of it failed (a Go
     module that would not build): the tier's record says failing, the pass is no error."""
+
+
+class TierRefused(TierDegraded):
+    """A refusal still holds the entry's run, but its failing record is gone (another
+    writer cleared it): the record is the refusal's kind and fix again."""
 
 
 class TierResult(Protocol):
@@ -523,9 +529,7 @@ async def refusal_held(
     held = await repo.get_state(cfg.org, cfg.namespace, f"{watermark}_refused")
     if _refusal_hold(base, target, delta_caps(), shape) not in _holds(held):
         return False
-    result.skipped.append(
-        f"{cfg.namespace}: delta refused at {target[:12]}; held until its inputs change"
-    )
+    result.skipped.append(f"{cfg.namespace}: delta refused at {target[:12]}; {REFUSAL_HELD}")
     return True
 
 

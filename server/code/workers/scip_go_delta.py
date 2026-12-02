@@ -55,6 +55,7 @@ from typing import TYPE_CHECKING
 from server.code.app.index.compiler_tier import (
     BaseUnknown,
     TierDegraded,
+    TierRefused,
     checkout_fetch_args,
     compiler_target,
     git,
@@ -75,6 +76,7 @@ from server.code.app.index.gitrepo import (
 from server.code.app.index.sandbox import tool_mounts
 from server.code.app.index.tier_health import note_unavailable
 from server.code.domain.index.tier_health import (
+    REFUSAL_HELD,
     module_failures,
     split_module_failures,
     without_module_failures,
@@ -346,7 +348,7 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResu
         # at this commit, or a record dropped while the entry was not run) fails again.
         record = await _tier_record(repo, cfg)
         if record is None or not record.failing:
-            raise TierDegraded("; ".join(unreachable + held))
+            raise TierRefused("; ".join(unreachable + held))
         return False  # the unreachable run again with the held module
     if unreachable:
         await note_unavailable(repo, cfg.org, cfg.namespace, PRODUCER, "; ".join(unreachable))
@@ -377,8 +379,7 @@ async def _build(
         if modules and await refusal_held(repo, cfg, WATERMARK, base, target, result, shape):
             still_failing.update(dict.fromkeys(modules, base))  # still owed from that base
             held.extend(
-                f"{m}: delta refused at {target[:12]}; held until its inputs change"
-                for m in sorted(modules)
+                f"{m}: delta refused at {target[:12]}; {REFUSAL_HELD}" for m in sorted(modules)
             )
             continue
         with tempfile.TemporaryDirectory(prefix="scip_go_delta_") as tmp:

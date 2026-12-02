@@ -205,6 +205,10 @@ def redact(text: str) -> str:
 # ssh's refusal, which names the methods it offered: (publickey), (password,...)
 _SSH_REFUSED = re.compile(r"permission denied \([a-z-]+(?:,[a-z-]+)*\)", re.IGNORECASE)
 
+# What a refusal that holds a run says of it (`refusal_held`): the words the record of a
+# held run that no refusal's record backs any more is classified and fixed by.
+REFUSAL_HELD = "held until its inputs change"
+
 # The Go harness's line for a module it skipped because it would not build.
 _MODULE_FAILED = re.compile(r"go mod download failed|scip-go failed", re.IGNORECASE)
 
@@ -235,7 +239,8 @@ _KINDS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("submodule_url", re.compile(r"transport 'file' not allowed", re.IGNORECASE)),
     # a file the server refused to read (`untrusted_files`): over its cap, a link, not a
     # regular file, or changed while read
-    ("file_refused", re.compile(r"^FileRefused: ", re.MULTILINE)),
+    # (`TierRefused`: a held refusal whose own record is gone, `compiler_tier`)
+    ("file_refused", re.compile(r"^(?:FileRefused|TierRefused): ", re.MULTILINE)),
     # A full disk also cuts a transfer short ("the remote end hung up"): before network.
     ("disk", re.compile(r"no space left on device|disk quota exceeded", re.IGNORECASE)),
     # the C/C++ harness's CMake configure failed: CMake's own last lines come before
@@ -461,6 +466,15 @@ def fix_for(kind: str, text: str, *, name_where: bool = True) -> str:
         return (
             "A file the tier reads changed while it was read: something was still writing "
             "it. The tier retries next pass; nothing in the repository needs to change."
+        )
+    if kind == "file_refused" and REFUSAL_HELD in text:
+        return (
+            "The compiler tier refused a delta and holds its run until its inputs change; "
+            "the record that named the refusal was cleared by another writer, so which cap "
+            "it exceeded is gone. Raise LOOM_CODE_SCIP_DELTA_FILE_MAX_MB with "
+            "LOOM_CODE_SCIP_DELTA_MAX_NODES, or LOOM_CODE_SCIP_DELTA_ROUND_MAX_NODES, "
+            "within the memory the sizing in code-index-operations.md gives: a raised cap "
+            "releases the hold."
         )
     if kind == "file_refused" and not _OVER_CAP.search(text):
         return (

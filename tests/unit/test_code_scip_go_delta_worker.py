@@ -911,6 +911,7 @@ async def test_a_held_retry_keeps_the_tier_failing_whatever_its_window_does(
         assert json.loads(state["scip_commit_go_retry"])["svc"] == "a" * 40
     if held and window == "broken":
         assert "svc" in record.error and "lib" in record.error
+        assert record.kind == "module"  # the broken module's line classifies the record
     # the cap is raised: the hold releases, and every module still owed runs again
     monkeypatch.setattr(w.settings, "code_scip_delta_max_nodes", 1000)
     with p1, p2:
@@ -961,3 +962,5 @@ async def test_a_held_retry_fails_a_record_another_writer_cleared(
     assert calls == [("a" * 40, "c" * 40, ["svc"])]  # held: no harness run
     record = tier_health.parse("go", state["tier_health:go"])
     assert record is not None and record.failing and "svc" in record.error
+    # the refusal's own kind and its cap-raising fix, not the generic one
+    assert record.kind == "file_refused" and "LOOM_CODE_SCIP_DELTA_FILE_MAX_MB" in record.fix
