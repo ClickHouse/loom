@@ -187,6 +187,20 @@ class Unmasked:
                 split.append(shown)
         return sorted(broken), sorted(unreachable)
 
+    def module_dirs(self) -> tuple[list[str], list[str]]:
+        """The module dirs of `module_failures`, as the harness printed them and in the
+        same split: for the retry map, which says which module runs again. A dir is a
+        path of the indexed checkout, which the index holds anyway; the map is never
+        shown, and what is shown or stored as text stays masked."""
+        broken: list[str] = []
+        unreachable: list[str] = []
+        for line in self.__printed.splitlines():
+            text = line.decode("utf-8", "replace")
+            if tier_health.is_module_line(text):
+                split = unreachable if tier_health.dependency_unavailable(text[5:]) else broken
+                split.append(tier_health.failed_dir(text[5:]))
+        return sorted(broken), sorted(unreachable)
+
     def __shown(self, begin: int, end: int) -> str:
         """Bytes `begin` to `end` of the output, masked, widened to the whole of each
         span they cut."""

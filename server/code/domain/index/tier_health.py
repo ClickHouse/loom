@@ -326,6 +326,15 @@ def is_module_line(line: str) -> bool:
     return line.startswith("skip ") and bool(_MODULE_FAILED.search(line))
 
 
+_FAILED_DIR = re.compile(r"(.*?): (?:go mod download|scip-go) failed")
+
+
+def failed_dir(line: str) -> str:
+    """The module dir of a module line without `skip `: `<dir>: go mod download failed: ...`."""
+    found = _FAILED_DIR.match(line)
+    return found.group(1) if found else line
+
+
 def module_failures(text: str) -> list[str]:
     """The module lines in `text`, without `skip `."""
     return [line[5:] for line in text.splitlines() if is_module_line(line)]
