@@ -1,4 +1,5 @@
-"""Bounded transformations for the team's GitHub record."""
+"""Bounded transformations for the team's tracker record, shared by its GitHub and Linear
+providers."""
 
 from __future__ import annotations
 

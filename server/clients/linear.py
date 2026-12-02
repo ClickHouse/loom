@@ -39,9 +39,7 @@ PAGE_SIZE = 50  # not a setting: the API's page size, the same on every deployme
 # Seconds between listing pages, so a long list stays under the API's hourly
 # request limit per key.
 PAGE_PACE_S = 0.5  # not a setting: the API's limit, the same on every deployment
-# The pause between pages; a test replaces it here alone. The tracker feed's client
-# (`linear_feed`) pages with it too.
-_sleep = asyncio.sleep
+_sleep = asyncio.sleep  # the pause between pages; a test replaces it here alone
 # A bound on one listing page's answer (50 nodes of ids, titles, stamps and links).
 _PAGE_MAX_BYTES = 4 * 1024 * 1024  # not a setting: far above any real page
 # The tracker's ids are UUIDs.
@@ -208,7 +206,6 @@ def _raise_for(status: int, body: Any, what: str) -> None:
         raise LinearError(what, "graphql_error", status=status)
 
 
-# The tracker feed's client (`linear_feed`) sends through this too, with `strict`.
 async def _query(
     api_key: Credential,
     query: str,
