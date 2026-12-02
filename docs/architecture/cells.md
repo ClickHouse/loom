@@ -1166,8 +1166,7 @@ refuses on any failure, naming it:
   `loom.cell_self` `current` or `next` (attach names any that does not);
 - no other cell records the same (OIDC issuer, client id) pair (the directory row
   records them, and `loom cell update` counts them in its overlap refusals);
-- with SCIM on, every SCIM token it holds names it (`lsc_<cell>_…`), or, on the first cell
-  only, names no cell;
+- with SCIM on, every SCIM token it holds names it (`lsc_<cell>_…`) or names no cell;
 - its `LOOM_PUBLIC_BASE_URL` is set (a process with `LOOM_CELL` set refuses to boot
   without it, so no URL it hands out comes from a request's Host), and the hosts of it
   and of `LOOM_OAUTH_ISSUER` (an empty one resolves to the public base URL) equal its
