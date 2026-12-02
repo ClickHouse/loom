@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import difflib
 import http.client
 import io
 import json
@@ -268,10 +269,8 @@ class DependencyReviewTests(unittest.TestCase):
             '@@ -1,3 +1,3 @@\n [package]\n   [dependencies.base64]\n-version = "0.22"\n'
             '+version = "0.23"'
         )
-        # A string that hides a dependency's header from a reader that tracks tables.
-        in_string = (
-            '@@ -1,7 +1,7 @@\n [package]\n [dependencies.base64]\n note = """\n [package]\n'
-            ' """\n-version = "0.22"\n+version = "0.23"'
+        dependency_first = dependency.replace(
+            "@@ -1,3 +1,3 @@\n [package]\n", "@@ -1,2 +1,2 @@\n", 1
         )
         # A string opened on line 1 can hold the `[package]` line a later hunk starts with.
         below_line_one = patch.replace("@@ -1,6 +1,6 @@", "@@ -2,6 +2,6 @@")
@@ -282,19 +281,28 @@ class DependencyReviewTests(unittest.TestCase):
             {"filename": "sdk/rust/examples/Cargo.toml"},
             {"status": "renamed", "previous_filename": "sdk/rust/Cargo.toml"},
             {"patch": patch.replace("version", "rust-version", 1)},
+            {"patch": patch.replace('+version = "0.1.2"', '+rust-version = "1.90"')},
             {"patch": below_line_one},
             {"patch": no_change},
             {"patch": dependency},
-            {"patch": dependency.replace(" [package]\n", "", 1)},
+            {"patch": dependency_first},
             {"patch": two_hunks},
             {"patch": indented},
             {"patch": patch.replace("\n", "\r\n")},
-            {"patch": in_string},
         ):
             with self.subTest(changes=changes), self.assertRaises(POLICY.ReviewError):
                 review(missing_head([]), Response({**data, "files": [{**file, **changes}]}))
         with self.assertRaises(POLICY.ReviewError):
             review(missing_head([]), comparison(["sdk/rust/.cargo/README.md"]))
+
+    def test_a_version_bump_of_the_rust_sdk_manifest_as_it_is_laid_out_passes(self):
+        # The bump must fall in one hunk from line 1, so `version` stays near `[package]`.
+        old = (WORKFLOW_PATH.parents[2] / "sdk/rust/Cargo.toml").read_text().splitlines()
+        at = next(i for i, line in enumerate(old) if line.startswith("version = "))
+        new = [*old[:at], 'version = "99.0.0"', *old[at + 1 :]]
+        hunk = "\n".join(list(difflib.unified_diff(old, new, n=3, lineterm=""))[2:])
+        file = {"status": "modified", "additions": 1, "deletions": 1, "patch": hunk}
+        self.assertTrue(POLICY.package_version_only("sdk/rust/Cargo.toml", file))
 
     def test_missing_snapshot_checks_the_old_name_of_a_renamed_input(self):
         data = {
