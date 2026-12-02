@@ -580,8 +580,15 @@ async def _erase_stopped_owners(
             if owner in held:
                 continue
             async with account_lease(account.org, account.subject, account.kind):
+                # Re-read under the lease: a retried call may have stopped it again or
+                # erased it since this call stopped it.
+                current = await store.get(account.org, account.subject, account.kind)
+                if current is None:
+                    continue
+                if current.active or current.credential_enc:
+                    raise unavailable()
                 try:
-                    await _erase_locked(account, keep_marker=False)
+                    await _erase_locked(current, keep_marker=False)
                 except PreconditionFailedError:
                     # Worker history written since the listing: hold it too.
                     held.add(owner)

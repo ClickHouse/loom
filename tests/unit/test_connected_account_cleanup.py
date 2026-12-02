@@ -242,7 +242,23 @@ async def test_owner_erasure_of_a_native_only_owner_completes(monkeypatch):
     _held(monkeypatch, set())
     await connections.stop_subjects(["person"], org="team", erase_owner=True)
     assert ("team", "person", "gdrive") not in world.accounts
-    assert ("provider", "gdrive") in world.events
+    # Erased only after the provider revocation: the last erase follows it.
+    last_erase = max(i for i, event in enumerate(world.events) if event == ("erase", "gdrive"))
+    assert world.events.index(("provider", "gdrive")) < last_erase
+
+
+@pytest.mark.asyncio
+async def test_an_account_a_retry_already_erased_is_skipped(monkeypatch):
+    world = _World(monkeypatch)
+    _held(monkeypatch, set())
+
+    async def erased_meanwhile(account, **_kw):
+        world.events.append(("provider", account.kind))
+        world.accounts.pop((account.org, account.subject, account.kind), None)
+
+    monkeypatch.setattr(connections, "_revoke", erased_meanwhile)
+    await connections.stop_subjects(["person"], org="team", erase_owner=True)
+    assert ("team", "person", "gdrive") not in world.accounts
 
 
 @pytest.mark.asyncio

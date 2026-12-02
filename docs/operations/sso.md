@@ -654,9 +654,9 @@ What Loom does with each request:
 - **Deleting** deactivates and the user answers 404 from then on
   (`auth.scim_deleted` is audited). While the user owns source worker history,
   which this build cannot erase, the delete stops and revokes their connected
-  accounts and service accounts and then answers 409, and so does each retry. The provider creating them again
-  reactivates them, answering after the same wait; a retry of that create
-  waits out the rest, then answers 409.
+  accounts and service accounts and then answers 409, and so does each retry.
+  The provider creating them again reactivates them, answering after the same
+  wait; a retry of that create waits out the rest, then answers 409.
 
 SCIM keeps its revocations apart from an operator's. Each subject a
 deactivation revokes gets a SCIM revocation of its own, beside the one
