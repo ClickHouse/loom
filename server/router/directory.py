@@ -132,14 +132,13 @@ class Cell:
 
     def holds(self, presented: str) -> bool:
         """Whether `presented` (a credential's SHA-256) is this cell's, current or next."""
-        hashes = (self.credential_sha256, self.credential_next_sha256)
-        return holds(presented, [h for h in hashes if h])
+        return holds(presented, (self.credential_sha256, self.credential_next_sha256))
 
 
-def holds(presented: str, hashes: Iterable[str]) -> bool:
-    """Whether `presented` (a credential's SHA-256) is one of `hashes` (each set), in
-    constant time each."""
-    return any(hmac.compare_digest(presented, h) for h in hashes)
+def holds(presented: str, hashes: Iterable[str | None]) -> bool:
+    """Whether `presented` (a credential's SHA-256) is one of `hashes`, in constant time
+    each; an unset hash (no rotation pending) matches nothing."""
+    return any(h and hmac.compare_digest(presented, h) for h in hashes)
 
 
 class Refusal(RuntimeError):
@@ -356,8 +355,7 @@ async def administration_identity(name: str, presented: str) -> dict[str, Any] |
             timeout=_ADMINISTRATION_READ_S,
         )
         if row is None or not holds(
-            presented,
-            [value for value in (row["credential_sha256"], row["credential_next_sha256"]) if value],
+            presented, (row["credential_sha256"], row["credential_next_sha256"])
         ):
             return None
         cell_admin.ready_host(row)
@@ -402,8 +400,19 @@ async def set_administration(
     public = cell_admin.public_pair(encoded)
 
     async def change_locked(conn: Any, found: Attaching) -> dict[str, Any]:
-        if found.row.state != "serving" or found.row.mode != "enforced":
-            raise OperatorRefused("automation provisioning requires a serving, enforced cell")
+        context = {
+            **vars(found.row),
+            **{name: getattr(found, name) for name in _ATTACH_EXTRA},
+            "placed_orgs": found.row.placed,
+        }
+        if reason := cell_admin.provisioning_refusal(context):
+            raise OperatorRefused(reason)
+        if found.row.state == "attaching":
+            first = await conn.fetchrow(
+                "SELECT state, mode FROM loom_router.cells WHERE is_first LIMIT 1"
+            )
+            if first is None or first["state"] != "serving" or first["mode"] != "enforced":
+                raise OperatorRefused("the first cell must be serving and enforced")
         await conn.execute(
             "UPDATE loom_router.cells SET break_glass = $2, updated_at = now() WHERE cell = $1",
             cell_name,
@@ -722,8 +731,9 @@ def _rerun_refusal(held: Mapping[str, Any], reg: Registration) -> str:
         )
     if (held["deployment_id"], held["host"]) != (reg.deployment_id, reg.host):
         return f"cell {cell!r} is registered with another deployment id or host"
-    hashes = [h for h in (held["credential_sha256"], held["credential_next_sha256"]) if h]
-    if not holds(reg.credential_sha256, hashes):
+    if not holds(
+        reg.credential_sha256, (held["credential_sha256"], held["credential_next_sha256"])
+    ):
         return f"that credential hash is not cell {cell!r}'s: rotate it with `loom cell credential`"
     if (held["bucket"], held["bucket_prefix"]) != (reg.bucket, reg.bucket_prefix):
         return (
@@ -934,6 +944,35 @@ async def first_cell_named(cell_name: str) -> Cell | None:
     async with _reading(), _connection() as conn:
         row = await conn.fetchrow(f"{_CELL} WHERE is_first AND cell = $1", cell_name)
     return _cell(row) if row else None
+
+
+@dataclass(frozen=True)
+class Capacity:
+    """One cell's placement limits, its credential hashes and when the statement read them."""
+
+    cell: str
+    deployment_id: str
+    placed: int
+    placements_max: int | None
+    closed: bool
+    credential_sha256: str
+    credential_next_sha256: str | None
+    observed_at: datetime
+
+    def holds(self, presented: str) -> bool:
+        return holds(presented, (self.credential_sha256, self.credential_next_sha256))
+
+
+async def capacity(cell_name: str) -> Capacity | None:
+    """One named cell's placement limits, reading no fingerprint."""
+    async with _reading(), _connection() as conn:
+        row = await conn.fetchrow(
+            "SELECT cell, deployment_id, placed, placements_max, closed, credential_sha256, "
+            "credential_next_sha256, statement_timestamp() AS observed_at "
+            "FROM loom_router.cells WHERE cell = $1",
+            cell_name,
+        )
+    return Capacity(**dict(row)) if row else None
 
 
 async def place(
