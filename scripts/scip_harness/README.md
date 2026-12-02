@@ -189,7 +189,14 @@ What the converter makes of a scip-typescript symbol
   definition (spans only — never the nearest-preceding fallback scip-clang
   needs); a reference to a type is a `uses_type` edge; `is_implementation`
   relationships are `inherits` (types, interfaces included) / `overrides`
-  (methods).
+  (methods);
+- a reference to a `x.` term whose definition the index does not hold (a delta
+  that indexed one member, the term in another) is read as a function only
+  by the store: the converter writes the edge with `target_unresolved`, and
+  the apply keeps it when the target's stored compiler-tier row is a function
+  and drops it otherwise (`edges_dropped_unresolved`), so a one-member delta
+  writes the `calls` edges a full pass writes into the arrow consts of the
+  members it did not index.
 
 Requirements: node 22 or 24, `npm i -g @sourcegraph/scip-typescript@0.4.0`, the
 checkout `install`ed (`pnpm install --frozen-lockfile --ignore-scripts` is
