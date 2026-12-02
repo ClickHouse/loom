@@ -100,6 +100,16 @@ function recordedInHook(event, env = process.env) {
   return event === "PreCompact" || (event === "SessionEnd" && envSwitch("LOOM_SESSION_END_WAIT", false, env));
 }
 
+// Why a test failed rides the test command whose output was cut. It reads the
+// session's own report and sends nothing, so it runs in every mode.
+const TEST_REPORT = {
+  script: "loom-test-report",
+  tools: "Bash",
+  planes: ["ledger"],
+  on: testReportOn,
+  when: (payload) => startsRunner(commandText(payload.tool_input)),
+};
+
 /** The scripts whose answer the host waits for, in the order their answers
  *  are joined: they run in the hook. `tools` is the matcher a script has as a
  *  hook of its own, read as Claude Code reads one (names take the whole tool
@@ -129,16 +139,11 @@ export const WAITED = {
       planes: ["code"],
       when: (payload) => !readsOnly(commandText(payload.tool_input)),
     },
-    // Why a test failed rides the test command whose output was cut. It reads the
-    // session's own report and sends nothing, so it runs in every mode.
-    {
-      script: "loom-test-report",
-      tools: "Bash",
-      planes: ["ledger"],
-      on: testReportOn,
-      when: (payload) => startsRunner(commandText(payload.tool_input)),
-    },
+    TEST_REPORT,
   ],
+  // A test command that exits non-zero is a failed call: its report is read here,
+  // so that no later command's result carries its digest.
+  PostToolUseFailure: [TEST_REPORT],
   Stop: [
     // A held stop is one more model request: only where the install asks for it.
     { script: "loom-test-gate", planes: ["code"], on: gateHoldsStop },

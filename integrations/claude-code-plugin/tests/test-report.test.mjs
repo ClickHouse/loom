@@ -20,7 +20,13 @@ import {
   testReportOn,
   wantsReport,
 } from "../lib/test-report.mjs";
-import { sessionStatePath, writeJsonFile, writePrivateFile } from "../lib/tmp-state.mjs";
+import {
+  STALE_STATE_MS,
+  sessionStatePath,
+  sweepStaleStateFiles,
+  writeJsonFile,
+  writePrivateFile,
+} from "../lib/tmp-state.mjs";
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 const WINDOWS = process.platform === "win32";
@@ -85,7 +91,8 @@ const ONE_FAILED = report(
 
 test("the report is a private file of the session, and the line adds one option where that file can be written", () => {
   const file = reportPath("session-1", { tmp: "/tmp" });
-  assert.match(file, /^\/tmp\/loom-pytest-report-[0-9a-f]{12}\.xml$/);
+  assert.equal(path.dirname(file), path.normalize("/tmp"));
+  assert.match(path.basename(file), /^loom-pytest-report-[0-9a-f]{12}\.xml$/);
   assert.equal(reportPath("session-1", { tmp: "/tmp" }), file);
   assert.notEqual(reportPath("session-2", { tmp: "/tmp" }), file);
   assert.equal(
@@ -263,14 +270,15 @@ test("a passing run, a cut-off file and text that is no result file give no dige
 test("the scan's time is in proportion to the file's size, whatever a test wrote into it", () => {
   const timed = (xml) => {
     const from = process.cpuUsage();
-    assert.equal(digest(xml), "");
+    digest(xml);
     const used = process.cpuUsage(from);
     return (used.user + used.system) / 1000;
   };
   const size = 2 * 1024 * 1024;
   const fill = (unit) => unit.repeat(Math.ceil(size / unit.length)).slice(0, size);
   const whole = (body) => `<testsuite tests="1" failures="1">${body}</testsuite>`;
-  // Tags that never end, quotes that never close, and elements with no failure in them.
+  // Tags that never end, quotes that never close, elements with no failure in them,
+  // and names and character references as long as the file.
   for (const body of [
     fill("<testcase "),
     fill('<testcase name="'),
@@ -278,6 +286,9 @@ test("the scan's time is in proportion to the file's size, whatever a test wrote
     fill("<testcase><skipped/></testcase>"),
     fill("<testcase><failure "),
     fill("<testsuite "),
+    `<testcase ${"a".repeat(size)}><failure message="m">x</failure></testcase>`,
+    `<testcase name="t"><failure ${"a ".repeat(size / 2)}>x</failure></testcase>`,
+    `<testcase name="t"><failure message="${"&#x41".repeat(size / 5)}">x</failure></testcase>`,
   ]) {
     const ms = timed(whole(body));
     assert.ok(ms < 2000, `${body.slice(0, 24)}: ${Math.round(ms)} ms`);
@@ -364,6 +375,11 @@ test("output that names a failure's reason needs no digest", () => {
   assert.equal(shownAlready("E   ValueError: x"), true);
   assert.equal(shownAlready("FAILED tests/test_a.py::test_a - assert 1 == 2\n1 failed in 0.5s"), true);
   assert.equal(shownAlready("ERROR tests/test_a.py::test_s - RuntimeError: died\n1 error in 0.5s"), true);
+  // pytest cuts a summary line's message to the terminal's width, 80 columns in a pipe: a cut reason is not shown.
+  const cut = "FAILED tests/test_core.py::test_refund - ValueError: quantity must not be neg...";
+  assert.equal(shownAlready(`${cut}\n1 failed, 1 passed in 0.02s`), false);
+  assert.equal(shownAlready(`FAILED tests/test_a.py::test_a - assert 1 == 2\n${cut}\n2 failed in 0.02s`), false);
+  assert.equal(shownAlready(`E   ValueError: x\n${cut}\n1 failed in 0.02s`), true);
   assert.equal(shownAlready(""), false);
   assert.equal(shownAlready(undefined), false);
 });
@@ -533,10 +549,51 @@ test("a pytest that refuses the option loses it for the rest of the session, and
   assert.deepEqual(await afterCommand(box, { output }), { code: 0, stdout: "", stderr: "" });
 });
 
+/** The launcher after a shell command of the session that exited non-zero. */
+function afterFailedCommand(box, error, command = "python -m pytest tests -q") {
+  return run("loom-record.mjs", ["PostToolUseFailure"], env(box), {
+    hook_event_name: "PostToolUseFailure",
+    session_id: SESSION,
+    cwd: box.cwd,
+    tool_name: "Bash",
+    tool_input: { command },
+    error,
+  });
+}
+
+test("a test command that exits non-zero has its report read, so no later command gets its digest", {
+  skip: WINDOWS,
+}, async (t) => {
+  const quiet = { code: 0, stdout: "", stderr: "" };
+  // Its whole output is in the error text: the reason is shown, and the report is seen.
+  const shown = sandbox(t);
+  written(shown, ONE_FAILED);
+  const whole = "Exit code 1\n>       assert 1 == 2\nE       assert 1 == 2\n1 failed, 1 passed in 0.58s";
+  assert.deepEqual(await afterFailedCommand(shown, whole), quiet);
+  // A later command of another runner wrote no report: the earlier run's failure is not its own.
+  assert.deepEqual(
+    await afterCommand(shown, { command: "python -m unittest tests.test_app 2>&1 | tail -1", output: "OK" }),
+    quiet,
+  );
+
+  // A failed command whose output was cut gets the digest, as its event's answer.
+  const cut = sandbox(t);
+  written(cut, ONE_FAILED);
+  const r = await afterFailedCommand(cut, "Exit code 1\n1 failed, 1 passed in 0.58s", `${COMMAND}; exit 1`);
+  assert.deepEqual({ code: r.code, stderr: r.stderr }, { code: 0, stderr: "" });
+  assert.equal(JSON.parse(r.stdout).hookSpecificOutput.hookEventName, "PostToolUseFailure");
+  assert.equal(context(r), ONE_FAILED_DIGEST);
+  assert.deepEqual(await afterCommand(cut), quiet);
+});
+
 test("the launcher loads the report's script for a command that starts a test runner, in every mode", () => {
-  const after = (command, mode, more = {}) =>
-    waitedScripts("PostToolUse", { tool_name: "Bash", tool_input: { command } }, { LOOM_MODE: mode, ...more });
+  const after = (command, mode, more = {}, event = "PostToolUse") =>
+    waitedScripts(event, { tool_name: "Bash", tool_input: { command } }, { LOOM_MODE: mode, ...more });
   for (const mode of ["both", "memory", "code"]) {
+    // After a command that exited non-zero it is the one script loaded.
+    assert.deepEqual(after("pytest -q tests", mode, {}, "PostToolUseFailure"), ["loom-test-report"], mode);
+    assert.deepEqual(after("git status", mode, {}, "PostToolUseFailure"), [], mode);
+    assert.deepEqual(after(COMMAND, mode, { LOOM_TEST_REPORT: "off" }, "PostToolUseFailure"), [], mode);
     assert.ok(after(COMMAND, mode).includes("loom-test-report"), mode);
     assert.ok(after("uv run pytest -q -k lambda 2>&1 | tail -5", mode).includes("loom-test-report"), mode);
     for (const other of [
@@ -651,4 +708,15 @@ test("the session's end removes the report", { skip: WINDOWS }, async (t) => {
   assert.equal(fs.existsSync(box.report), false);
   // Only this session's.
   assert.equal(fs.existsSync(other), true);
+});
+
+test("a report its session left behind is removed with the other stale state files", (t) => {
+  const tmp = folder(t);
+  const left = reportPath("gone-session", { tmp });
+  const live = reportPath("live-session", { tmp });
+  for (const file of [left, live]) fs.writeFileSync(file, ONE_FAILED);
+  const old = new Date(Date.now() - STALE_STATE_MS - 60000);
+  fs.utimesSync(left, old, old);
+  assert.equal(sweepStaleStateFiles({ tmp }), 1);
+  assert.deepEqual(fs.readdirSync(tmp), [path.basename(live)]);
 });

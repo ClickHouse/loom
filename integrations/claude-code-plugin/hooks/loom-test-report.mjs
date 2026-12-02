@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// loom-test-report: PostToolUse on a shell command that starts a test runner.
+// loom-test-report: PostToolUse and PostToolUseFailure on a shell command that
+// starts a test runner.
 //
 // A session that pipes pytest into `tail` sees the totals and not why a test
 // failed, and runs the tests again to read it. The SessionStart hook has
@@ -8,7 +9,9 @@
 // failure's reason, this hook adds a digest of the file to the tool result as
 // additionalContext: the totals, the failures grouped by reason, each
 // group's first test and where it was raised. At most 700 characters, redacted
-// before they are cut.
+// before they are cut. Claude Code runs PostToolUseFailure after a command that
+// exits non-zero: the report is read there too, so that it is never left for a
+// later command.
 //
 // A pytest that refuses the option (one started with `-p no:junitxml`) is
 // answered once: the hook removes the session's result file, which is what
@@ -29,12 +32,12 @@ import {
   runHookMain,
   scheduleExit,
 } from "../lib/loom-client.mjs";
-import { advicePayload } from "../lib/test-gate.mjs";
 import {
   digest,
   endReport,
   newReport,
   rejectsOption,
+  reportContext,
   reportPath,
   seenReport,
   shownAlready,
@@ -45,11 +48,12 @@ const ENABLED = planeEnabled("ledger") && testReportOn();
 const REFUSED =
   "Loom: this pytest does not accept the report option Loom added; it is removed for the rest of this session. Run the command again.";
 
-/** What the session saw of a shell command: its output streams as text. */
-function visibleOutput(response) {
-  if (typeof response === "string") return response;
-  if (!response || typeof response !== "object") return "";
-  return [response.stdout, response.stderr, response.output].filter((part) => typeof part === "string").join("\n");
+/** What the session saw of the shell command: its output streams, and the
+ *  error text of a call that failed. */
+function visibleOutput(payload) {
+  const r = payload.tool_response;
+  const parts = typeof r === "string" ? [r] : r && typeof r === "object" ? [r.stdout, r.stderr, r.output] : [];
+  return [...parts, payload.error].filter((part) => typeof part === "string").join("\n");
 }
 
 /** The hook's answer for `payload`, or null. */
@@ -57,15 +61,16 @@ function answer(payload) {
   const sessionId = payload.session_id;
   const seen = sessionId ? seenReport(sessionId) : null;
   if (!seen) return null;
-  const output = visibleOutput(payload.tool_response);
+  const output = visibleOutput(payload);
   if (rejectsOption(output, reportPath(sessionId))) {
     endReport(sessionId);
-    return advicePayload(REFUSED);
+    return reportContext(payload, REFUSED);
   }
+  // Read whatever the output shows: a report left unread would be the next command's.
   const report = newReport(sessionId, seen);
   if (!report || shownAlready(output)) return null;
   const cwd = payload.cwd || process.cwd();
-  return advicePayload(digest(report.xml, { root: gitToplevel(cwd) || cwd, cwd, redact: redactSecrets }));
+  return reportContext(payload, digest(report.xml, { root: gitToplevel(cwd) || cwd, cwd, redact: redactSecrets }));
 }
 
 async function main() {

@@ -137,15 +137,27 @@ export function endReport(sessionId) {
 }
 
 /** True when the visible output of a test command names a failure's reason:
- *  one of pytest's error lines, or a short-summary line with its message. */
+ *  one of pytest's error lines, or short-summary lines with their messages,
+ *  none of them cut. pytest cuts a summary line's message to the terminal's
+ *  width, 80 columns in a pipe, and ends a cut one with `...`. */
 export function shownAlready(output) {
   const text = String(output ?? "");
-  return /^E\s/m.test(text) || /^(?:FAILED|ERROR) \S+ - /m.test(text);
+  if (/^E\s/m.test(text)) return true;
+  const reasons = text.match(/^(?:FAILED|ERROR) \S+ - .*$/gm) || [];
+  return reasons.length > 0 && !reasons.some((line) => line.trimEnd().endsWith("..."));
 }
 
 /** True when `output` is pytest refusing the option that writes `file`. */
 export function rejectsOption(output, file) {
-  return /unrecognized arguments:.*--junitxml=(\S+)/.exec(String(output ?? ""))?.[1] === file;
+  const text = String(output ?? "");
+  return text.includes("unrecognized arguments:") && text.includes(`--junitxml=${file}`);
+}
+
+/** The hook's answer after a tool call of `payload`'s event: additional
+ *  context only, never a decision; null for no text. */
+export function reportContext(payload, text) {
+  const event = payload.hook_event_name === "PostToolUseFailure" ? "PostToolUseFailure" : "PostToolUse";
+  return text ? { hookSpecificOutput: { hookEventName: event, additionalContext: text } } : null;
 }
 
 // --- the digest ---------------------------------------------------------------
@@ -189,10 +201,13 @@ function* startTags(xml, name) {
   }
 }
 
-/** The attributes of a start tag, decoded, by name. */
+/** The attributes of a start tag, decoded, by name. A name starts only where
+ *  no name character is before it, so a long run that no `=` follows is read
+ *  once, not once from each of its characters. */
 function attributes(attrs) {
   const out = {};
-  for (const m of attrs.matchAll(/([\w:.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) out[m[1]] ??= decode(m[2] ?? m[3]);
+  const pair = /(?<![\w:.-])([\w:.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
+  for (const m of attrs.matchAll(pair)) out[m[1]] ??= decode(m[2] ?? m[3]);
   return out;
 }
 

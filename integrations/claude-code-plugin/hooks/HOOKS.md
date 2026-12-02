@@ -144,7 +144,7 @@ receives on stdout.
 | PostToolUse loom tools, in loom-record                        | loom-mentor-hint      | tool_name, tool_response           | JSON additionalContext                              | none                                                                                                                                                                                                                                                                                                                                             | `LOOM_MENTOR_HINTS=off`            |
 | PostToolUse Edit\|Write\|MultiEdit, in loom-record            | loom-blast-radius     | tool_input, cwd, transcript        | JSON additionalContext                              | code.impact; code.test_gate for a file's first edit (`LOOM_TEST_GATE=off` or `block` stops that one)                                                                                                                                                                                                                                             | `LOOM_BLAST_RADIUS=off`            |
 | PostToolUse Bash\|PowerShell, in loom-record                  | loom-test-gate        | tool_input, cwd, transcript        | JSON additionalContext                              | code.test_gate for each changed file the command names, once per file; not loaded for a command that only reads                                                                                                                                                                                                                                  | `LOOM_TEST_GATE=off` or `block`    |
-| PostToolUse Bash, in loom-record                              | loom-test-report      | tool_input, tool_response, cwd     | JSON additionalContext                              | none: reads the result file a pytest run of the command wrote for the session, at most 2 MB; not loaded for a command that starts no test runner                                                                                                                                                                                                 | `LOOM_TEST_REPORT=off`             |
+| PostToolUse, PostToolUseFailure Bash, in loom-record          | loom-test-report      | tool_input, tool_response, error   | JSON additionalContext                              | none: reads the result file a pytest run of the command wrote for the session, at most 2 MB; not loaded for a command that starts no test runner                                                                                                                                                                                                 | `LOOM_TEST_REPORT=off`             |
 | PostToolUse, PostToolUseFailure, PreCompact, Stop, SessionEnd | loom-record           | the payload                        | the one answer of the event's `in loom-record` rows | starts one detached process for the event's `detached` rows, after a tool call only where loom-capture records something of the call, and runs the event's `in loom-record` rows itself; before a compaction, it runs all of them itself; at SessionEnd it removes the session's test report                                                     | each script's own                  |
 | PostToolUse, PostToolUseFailure, detached                     | loom-capture          | tool_*, session_id, cwd            | none                                                | observe.record; code.outcome; the recalled-keys stash; started only for a call it records something of                                                                                                                                                                                                                                           | no token                           |
 | PreCompact, in loom-record                                    | loom-capture          | session_id                         | none                                                | observe.crystallize                                                                                                                                                                                                                                                                                                                              | no token                           |
@@ -1108,7 +1108,7 @@ not hard. Run `pytest -n auto`.``). A prohibition in a sentence that
     owner-only, in the temp folder (`loom-pytest-report-<hash>.xml`) and
     adds one line to the file Claude Code names in `CLAUDE_ENV_FILE`. Claude
     Code reads that file once and runs its text before each shell command
-    of the session. The line appends `--junitxml=<the file>` to
+    of the session (checked on Claude Code 2.1.334). The line appends `--junitxml=<the file>` to
     `PYTEST_ADDOPTS`, after the options the variable already holds, and
     only where the command can write the file. It sets no other variable,
     and no hook rewrites a command or runs a test. The line is written once
@@ -1123,13 +1123,15 @@ not hard. Run `pytest -n auto`.``). A prohibition in a sentence that
     sandbox cannot write the temp folder, so the line adds nothing to it
     and pytest runs as it would without the plugin.
   - **The digest.** After a Bash command that starts a test runner (the
-    test gate's `startsRunner`), the hook reads the result file only when a
+    test gate's `startsRunner`), whether it exited 0 (PostToolUse) or not
+    (PostToolUseFailure, which Claude Code runs instead), the hook reads the result file only when a
     run wrote it since the session last saw it (its modification time or
     size changed), so a command that ran no pytest prints nothing. It reads
     at most 2 MB, and nothing of a larger file. It prints nothing where the
-    visible output already names a reason (one of pytest's `E` lines, or a
-    `FAILED` or `ERROR` summary line with its message), where no test
-    failed and where the file is not a whole result file. Otherwise it
+    visible output already names a reason (one of pytest's `E` lines, or
+    `FAILED` or `ERROR` summary lines with their messages, none of them cut:
+    pytest cuts a summary line's message to 80 columns in a pipe and ends
+    it with `...`), where no test failed and where the file is not a whole result file. Otherwise it
     prints, as additionalContext on that tool result, the totals, then at
     most three groups of failures that share a message, the most frequent
     first: the count, the message as one line cut at 200 characters, the
@@ -1147,11 +1149,11 @@ not hard. Run `pytest -n auto`.``). A prohibition in a sentence that
   - **A pytest that refuses the option** (one started with
     `-p no:junitxml`) prints `unrecognized arguments` with the session's
     file: the hook removes the file, which is what the line checks for, so
-    no later command gets the option, and says so once. It sees that only
-    after a command that exits 0, as one piped into `tail` does.
+    no later command gets the option, and says so once.
   - **The file's end.** The launcher removes the result file at
     SessionEnd, by its path. One left by a session that did not end is
-    removed with the other state files a day after its last write.
+    removed with the other state files a day after its last write; so is
+    a running session's, which then gets no option and no digest.
   - LOOM_TEST_REPORT=off, or the `test_report` option set to false, stops
     both from the session's next start.
 - **loom-usage.** Reads the transcript's last MiB, dedupes assistant turns
