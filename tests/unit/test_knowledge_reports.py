@@ -417,6 +417,7 @@ def test_each_version_is_stamped_with_the_token_that_wrote_it(
     [
         ((3, "a" * 64), "3", "not newer"),  # the target is unchanged
         ((7, "b" * 64), "draft-8", "revision number"),
+        ((7, "b" * 64), "²", "revision number"),  # a digit to isdigit(), not to int()
         ((7, "b" * 64), "8", "not published"),
         (None, "7", "target is gone"),
     ],

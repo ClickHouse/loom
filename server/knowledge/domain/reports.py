@@ -112,7 +112,8 @@ def check_resolution(revision: str, reported: int, served: int | None) -> None:
     the reported one: readers are served that revision now, or a later one."""
     if served is None:
         raise ReportRefused("the target is gone, so no published revision corrects it")
-    if not revision.isdigit():
+    # isdigit() alone passes digits int() refuses, such as '²'.
+    if not (revision.isascii() and revision.isdigit()):
         raise ReportRefused("resolution_revision is the target's revision number")
     if int(revision) <= reported:
         raise ReportRefused(f"revision {revision} is not newer than reported revision {reported}")
