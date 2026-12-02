@@ -129,9 +129,9 @@ store.
 A profile's `config` may set these `limits` up to the ceiling shown, each with
 its default first:
 
-- `timeout_seconds` (30, 120) and `request_seconds` (10, 30): the MCP session
+- `timeout_seconds` (30, 30) and `request_seconds` (10, 30): the MCP session
   and each upstream request. A read never runs longer than
-  `read_limits.timeout_seconds` (at most 30) or its grant.
+  `read_limits.timeout_seconds` or its grant.
 - `max_pages` (8, 32): `tools/list` discovery pages.
 - `max_results` (100, 1000): tools in discovery, per page and in total, and
   content parts of a `resources/read` reply.

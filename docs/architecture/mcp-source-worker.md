@@ -17,11 +17,13 @@ with its own non-JSON error page, whose statuses the
 [README](../../source_worker/README.md#resource-profile-and-credential-example) lists.
 
 Each request carries one grant: an Ed25519-signed token from a pinned issuer that lives
-at most 30 seconds. It names the worker, the operation, the requester, the tenant, the
-connection and its generation, the approved profile digest and the selected resource.
-The worker refuses a grant that names anything else, and a grant never authorizes a
-stored write. The issuer must check the selection and the requester's authority before
-it issues a grant and again before it delivers a result.
+at most 30 seconds. It names the worker, the operation, the requester, the
+organization, the connection and its generation, the approved profile digest and the
+selected resource, and the worker refuses one whose fields disagree with its own
+identity or the connection record. The grant also carries the namespace, source and
+selection generation, which only the issuer can check: it must check them, the
+selection and the requester's authority before it issues a grant and again before it
+delivers a result. A grant never authorizes a stored write.
 
 ## Credentials
 

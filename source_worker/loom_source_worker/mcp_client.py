@@ -138,7 +138,7 @@ class MCPLimits:
     max_requests: int = 64
 
     def __post_init__(self) -> None:
-        for value, ceiling in ((self.timeout_seconds, 120), (self.request_seconds, 30)):
+        for value, ceiling in ((self.timeout_seconds, 30), (self.request_seconds, 30)):
             if (
                 type(value) not in (int, float)
                 or not math.isfinite(value)
