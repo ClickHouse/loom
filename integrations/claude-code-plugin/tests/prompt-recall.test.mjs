@@ -197,7 +197,7 @@ test("a record linked to a file of the checkout is one line at the prompt: its k
   assert.doesNotMatch(text, /dropped the last row/);
   // The key is in the session: a later prompt does not get the line again.
   assert.deepEqual(seen, ["memory:ns/fix"]);
-  assert.deepEqual(renderRecall(pack, seen, { defer }), { text: "", seen });
+  assert.deepEqual(renderRecall(pack, seen, { defer }), { text: "", seen, whole: [] });
   // Without the hook's answer (no checkout, the file hook off, a prompt that asks memory) it is delivered whole.
   const whole = renderRecall(pack, []).text;
   assert.match(whole, /dropped the last row/);
@@ -205,6 +205,35 @@ test("a record linked to a file of the checkout is one line at the prompt: its k
   const brief = "- [memory:ns/fix] `load_rows` drops the last row.";
   const short = linked([["memory:ns/fix", brief]], PLACES, "why does the nightly import lose a row?");
   assert.deepEqual(recalled(renderRecall(short.pack, [], { defer: short.defer }).text), [OWN, brief]);
+});
+
+test("renderRecall names the records it gave with all of their text, which the file hook does not print again", () => {
+  // A record's line as the pack writes it: its labels, the stored text as a JSON string, its key.
+  const line = (key, value, end = ` (#${key})`) =>
+    `- [memory:ns/${key} source=fact code_state=fresh rev=3d6f0b4c2a1e] ${value}${end}`;
+  const said = JSON.stringify('`load_rows` reads "rows" in batches (#512). It drops the last one.');
+  const pack = memories([
+    ["memory:ns/whole", line("whole", said)],
+    ["memory:ns/unkeyed", line("unkeyed", said, "")],
+    // The server cut the stored text at its excerpt's length: the string does not close.
+    ["memory:ns/long", line("long", said.slice(0, -9))],
+    // A value that is no string, and a record whose text follows a note.
+    ["memory:ns/object", line("object", '{"rows": 512}')],
+    ["memory:ns/moved", line("moved", `(code moved: now at src/b.py) ${said}`)],
+    ["memory:ns/fix", LINKED],
+  ]);
+  const { whole, seen } = renderRecall(pack, [], { maxChars: 4000 });
+  assert.deepEqual(whole, ["memory:ns/whole", "memory:ns/unkeyed"]);
+  assert.equal(seen.length, 6, "every record was shown");
+  // A record left to the file hook is one line at the prompt: the read of its file prints it.
+  const left = linked([["memory:ns/fix", line("fix", JSON.stringify(LINKED))]], PLACES, "why is a row lost?");
+  assert.deepEqual(renderRecall(left.pack, [], { defer: left.defer }).whole, []);
+  assert.deepEqual(renderRecall(left.pack, []).whole, ["memory:ns/fix"]);
+  // Nor is a record cut to the cap, or one a later prompt does not get again.
+  const cut = memories([["memory:ns/whole", line("whole", JSON.stringify("x ".repeat(1500)))]]);
+  assert.match(renderRecall(cut, []).text, /cut here/);
+  assert.deepEqual(renderRecall(cut, []).whole, []);
+  assert.deepEqual(renderRecall(pack, seen, { maxChars: 4000 }).whole, []);
 });
 
 test("a prompt that names a record's file or definition gets the record", () => {
@@ -299,7 +328,7 @@ test("a fix record the checkout already holds stays the one line that names its 
   ]);
   // A cause the checkout's commit removed is left out, with no line to its file.
   pack.section_meta.memories.session_changes["memory:ns/fix"] = { commit };
-  assert.deepEqual(renderRecall(pack, [], { defer, holds: () => true }), { text: "", seen: [] });
+  assert.deepEqual(renderRecall(pack, [], { defer, holds: () => true }), { text: "", seen: [], whole: [] });
 });
 
 test("the records beside one left to the file hook are recalled under the header", () => {
@@ -339,7 +368,7 @@ test("a record longer than the cap is cut to it when no record fits whole", () =
   // The model was given the citation: the record is not offered again.
   assert.deepEqual(seen, ["memory:ns/long"]);
   // A cap with no room for the record's labels: a citation cut short names no record.
-  assert.deepEqual(renderRecall(long, [], { maxChars: 330 }), { text: "", seen: [] });
+  assert.deepEqual(renderRecall(long, [], { maxChars: 330 }), { text: "", seen: [], whole: [] });
   // Prose is cut at the end of the last sentence that fits, a text without one at a word.
   const sentence = "The loader reads rows in batches of 512, and src/a.py holds the bound.";
   const prose = memories([["memory:ns/prose", `- [memory:ns/prose] ${`${sentence} `.repeat(40).trim()}`]]);
@@ -409,7 +438,7 @@ test("a block's only record that the server cut is recalled as a cut record", ()
   assert.ok(short.length <= 700 && short.includes(`promote it.${CUT_MARK("decision:ns/d1")}`), short);
   // A cut that fell inside the labels leaves no record to name.
   const labels = { ...decision, blocks: [{ ...decision.blocks[0], rendered: "- [ns/d1 by=al\n...[truncated]" }] };
-  assert.deepEqual(renderRecall(labels, []), { text: "", seen: [] });
+  assert.deepEqual(renderRecall(labels, []), { text: "", seen: [], whole: [] });
   // Citations that do not line up with the items: the mark names the key the line's label holds.
   const unlined = { ...decision, blocks: [{ ...decision.blocks[0], citations: [] }] };
   assert.ok(renderRecall(unlined, []).text.includes(CUT_MARK("ns/d1")));

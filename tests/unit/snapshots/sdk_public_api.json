@@ -2096,6 +2096,7 @@
           "symbol_id",
           "path",
           "limit",
+          "offset",
           "reviews_per_pr"
         ],
         "impact": [

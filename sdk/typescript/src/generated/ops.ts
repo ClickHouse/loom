@@ -1088,6 +1088,8 @@ export interface CodeHistoryInput {
   path?: string;
   numbers?: number[];
   limit?: number;
+  /** Skip this many of the newest PRs (path / symbol lookups, at most 10,000); a ledger change between pages can shift a row. */
+  offset?: number;
   /** review comments per PR row on the queried file (0 = none) */
   reviews_per_pr?: number;
 }
@@ -6093,6 +6095,13 @@ export interface MemoryForFileHit {
   code_moved?: CodeLink[];
 }
 
+export interface MemoryForFilePrintedRow {
+  namespace: string;
+  memory_key: string;
+  line: string;
+  binding?: boolean;
+}
+
 export interface MemoryForFileOutput {
   path: string;
   total: number;
@@ -6100,6 +6109,7 @@ export interface MemoryForFileOutput {
   rendered?: string;
   tokens_estimate?: number;
   truncated?: boolean;
+  printed?: MemoryForFilePrintedRow[];
 }
 
 export interface MemoryGetInput {

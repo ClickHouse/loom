@@ -686,6 +686,9 @@ class _IngestRepo:
     async def set_state(self, org: str, ns: str, key: str, value: str, **k: Any) -> None:
         self.state[key] = value
 
+    async def rewrite_state(self, org: str, ns: str, key: str, value: str, **k: Any) -> None:
+        self.state[key] = value  # the reconcile's owed-dependents record
+
     async def live_file_hashes(self, org: str, ns: str) -> dict[str, str]:
         return {"a.py": "old", "b.py": "old"}
 

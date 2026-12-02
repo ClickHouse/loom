@@ -43,6 +43,7 @@ import {
   runHookMain,
   scheduleExit,
 } from "../lib/loom-client.mjs";
+import { holdPromptRecords } from "../lib/file-context.mjs";
 import { codeLookup, memoryRequested, searchQuery, shouldRecall } from "../lib/prompt-pack.mjs";
 import {
   acceptPack,
@@ -164,13 +165,19 @@ async function main() {
   const held = await heldCommits(res, cwd);
   const holds = (commit) => held.has(commit);
   const defer = fileHookDefers(res, prompt, cwd, scope, asksMemory);
-  const { text, seen: nextSeen } = renderRecall(res, readJsonFile(sp, []), {
+  const {
+    text,
+    seen: nextSeen,
+    whole,
+  } = renderRecall(res, readJsonFile(sp, []), {
     cap: 3,
     maxChars: MAX_CHARS,
     holds,
     defer,
   });
   writeJsonFile(sp, nextSeen);
+  // A record given whole here is not printed again at a read of its file.
+  if (FILE_HOOK) holdPromptRecords(payload.session_id, whole);
   scheduleExit(0);
   return text ? recallPayload(text) : undefined;
 }
