@@ -5,7 +5,6 @@ import ipaddress
 import json
 import logging
 from collections.abc import AsyncIterator
-from contextlib import AsyncExitStack
 from dataclasses import FrozenInstanceError, replace
 from typing import Any
 
@@ -693,61 +692,6 @@ async def test_resource_parser_bounds_cover_metadata_and_extensions(
 
 
 @pytest.mark.asyncio
-async def test_revocation_is_checked_after_a_mapped_tool_error(pin: list[str]) -> None:
-    source, mapping = _mapped_source()
-    source.tool_result = {"isError": True, "content": [{"type": "text", "text": "private error"}]}
-
-    async def validate_access() -> None:
-        if any(method == "tools/call" for _, method in source.calls):
-            raise MCPSourceError("denied")
-
-    config = MCPSourceConfig(_ENDPOINT, read=mapping, approved_resource_ids=(_DOCUMENT,))
-    async with MCPSourceClient(
-        config, None, validate_access=validate_access, _transport=source
-    ) as client:
-        with pytest.raises(MCPSourceError, match="^MCP source denied$"):
-            await client.read(_DOCUMENT)
-    assert source.closed
-
-
-@pytest.mark.asyncio
-async def test_revocation_wins_over_initialization_reconnect(pin: list[str]) -> None:
-    source = _Source()
-    source.initialize_error = 401
-
-    async def validate_access() -> None:
-        if any(method == "initialize" for _, method in source.calls):
-            raise MCPSourceError("denied")
-
-    config = MCPSourceConfig(_ENDPOINT, approved_resource_ids=(_DOCUMENT,))
-    with pytest.raises(MCPSourceError, match="^MCP source denied$"):
-        async with MCPSourceClient(
-            config, None, validate_access=validate_access, _transport=source
-        ):
-            pytest.fail("read became available after revocation")
-    assert [method for _, method in source.calls] == ["initialize"]
-    assert source.closed
-
-
-@pytest.mark.asyncio
-async def test_revocation_wins_over_upstream_reconnect(pin: list[str]) -> None:
-    source = _Source()
-    source.resource_error = 401
-
-    async def validate_access() -> None:
-        if source.read_started.is_set():
-            raise MCPSourceError("denied")
-
-    config = MCPSourceConfig(_ENDPOINT, approved_resource_ids=(_DOCUMENT,))
-    async with MCPSourceClient(
-        config, None, validate_access=validate_access, _transport=source
-    ) as client:
-        with pytest.raises(MCPSourceError, match="^MCP source denied$"):
-            await client.read(_DOCUMENT)
-    assert source.closed
-
-
-@pytest.mark.asyncio
 async def test_revocation_after_remote_read_is_reported_without_waiting_for_timeout(
     pin: list[str],
 ) -> None:
@@ -818,83 +762,6 @@ async def test_cancel_joins_sdk_and_only_terminates_current_session(
         assert sum(method == "DELETE" for _, method in source.calls) == int(not revoked)
         with pytest.raises(MCPSourceError, match="^MCP source closed$"):
             await client.read(_DOCUMENT)
-
-
-@pytest.mark.asyncio
-async def test_established_failure_rechecks_authority_after_sdk_cleanup(pin: list[str]) -> None:
-    source = _Source()
-    source.resource_rpc_error = True
-    source.release_close = asyncio.Event()
-    revoked = False
-    after_drain = False
-
-    async def current_authority() -> None:
-        nonlocal after_drain
-        if revoked:
-            after_drain = source.closed
-            raise MCPSourceError("denied")
-
-    config = MCPSourceConfig(_ENDPOINT, approved_resource_ids=(_DOCUMENT,))
-    async with MCPSourceClient(
-        config, None, validate_access=current_authority, _transport=source
-    ) as client:
-        read = asyncio.create_task(client.read(_DOCUMENT))
-        try:
-            await asyncio.wait_for(source.close_started.wait(), timeout=2)
-            revoked = True
-        finally:
-            source.release_close.set()
-        with pytest.raises(MCPSourceError, match="^MCP source denied$"):
-            await read
-    assert after_drain
-    assert [method for _, method in source.calls].count("resources/read") == 1
-
-
-@pytest.mark.asyncio
-async def test_failed_session_delete_rechecks_authority_after_close(pin: list[str]) -> None:
-    revoked = False
-
-    class FailingTermination(_Source):
-        async def respond(self, request: httpx.Request) -> httpx.Response:
-            if request.method == "DELETE":
-                self.calls.append((request, request.method))
-                return httpx.Response(500)
-            return await super().respond(request)
-
-        async def aclose(self) -> None:
-            nonlocal revoked
-            revoked = True
-            await super().aclose()
-
-    source = FailingTermination()
-    after_drain = False
-
-    async def current_authority() -> None:
-        nonlocal after_drain
-        if revoked:
-            after_drain = source.closed
-            raise MCPSourceError("denied")
-
-    config = MCPSourceConfig(_ENDPOINT, _AUDIENCE, approved_resource_ids=(_DOCUMENT,))
-    async with AsyncExitStack() as stack:
-        client = await stack.enter_async_context(
-            MCPSourceClient(
-                config,
-                MCPBearer("synthetic", _AUDIENCE),
-                validate_access=current_authority,
-                _transport=source,
-            )
-        )
-        assert (await client.read(_DOCUMENT)).text == source.resource_text
-        with pytest.raises(MCPSourceError, match="^MCP source denied$"):
-            await stack.aclose()
-
-    assert after_drain
-    assert [
-        (method, request.headers.get("mcp-session-id"))
-        for request, method in source.calls
-        if method in {"resources/read", "DELETE"}
-    ] == [("resources/read", "synthetic-session"), ("DELETE", "synthetic-session")]
 
 
 @pytest.mark.asyncio

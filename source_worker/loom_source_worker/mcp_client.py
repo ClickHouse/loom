@@ -878,23 +878,10 @@ class MCPSourceClient:
         except Exception as error:  # noqa: BLE001 — only fixed initialization failures reach callers
             try:
                 await self._close()
-                code = await self._recheck_after_close(self._owner_failure or _error_code(error))
+                code = self._owner_failure or _error_code(error)
             finally:
                 self._leave_private()
             raise MCPSourceError(code) from None
-
-    async def _recheck_after_close(self, code: ErrorCode) -> ErrorCode:
-        """Report current authority after the SDK owner drains, without another upstream call."""
-        if self._transport is None or code in {"denied", "closed", "timeout"}:
-            return code
-        if asyncio.get_running_loop().time() >= self._deadline:
-            return code
-        try:
-            async with asyncio.timeout_at(self._deadline):
-                await self._validate_access()
-        except Exception as current:  # noqa: BLE001 — expose only the current fixed refusal
-            return _error_code(current)
-        return code
 
     async def _serve_session(self) -> None:
         # SDK AnyIO scopes are entered and exited by this one lifecycle owner.
@@ -987,7 +974,7 @@ class MCPSourceClient:
             await self._close()
             failure = self._owner_failure
             if error is None and failure is not None and self._operation_failure is None:
-                raise MCPSourceError(await self._recheck_after_close(failure))
+                raise MCPSourceError(failure)
         finally:
             self._leave_private()
 
@@ -1026,11 +1013,7 @@ class MCPSourceClient:
                 await self._authorize()
                 self._check_state(require_session=True)
                 epoch = self._tool_epoch
-                try:
-                    result = await self._request(action)
-                except Exception:  # Check authority before reporting an upstream error.
-                    await self._validate_access()
-                    raise
+                result = await self._request(action)
                 await self._authorize()
                 self._check_state(require_session=True)
                 if self._config.read is not None and epoch != self._tool_epoch:
@@ -1055,8 +1038,6 @@ class MCPSourceClient:
                     raise
             if isinstance(error, asyncio.CancelledError):
                 raise
-            code = await self._recheck_after_close(self._operation_failure or code)
-            self._operation_failure = code
             raise MCPSourceError(code) from None
 
     async def _discover(self, session: ClientSession, read: MCPToolMapping) -> int:

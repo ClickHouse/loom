@@ -240,6 +240,19 @@ class TestReadService(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(frames[0]["status"], 200)
                 self.assertEqual(response.json()["document"]["text"], self.backend.payload)
 
+    async def test_http_query_or_body_is_invalid_not_denied(self) -> None:
+        app = create_app(self._service(timeout=3))
+        auth = {"authorization": "Bearer " + self._token(self._live())}
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://worker.test"
+        ) as client:
+            for reply in (
+                await client.post("/v1/live?x=1", headers=auth),
+                await client.post("/v1/live", headers=auth, content=b"x"),
+            ):
+                self.assertEqual(reply.status_code, 400)
+                self.assertEqual(reply.json(), {"status": "invalid"})
+
     async def test_http_body_backpressure_holds_the_org_slot(self) -> None:
         app = create_app(self._service(timeout=3))
         sending = asyncio.Event()

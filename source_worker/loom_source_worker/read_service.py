@@ -156,7 +156,9 @@ class ReadService:
                     fetched_at = int(time.time())
                     content_sha256 = self._check_document(binding, document)
                 except ReadFailure as failure:
-                    if failure.code == "unsupported":
+                    # The one check after a failed read: a refusal of current authority
+                    # outranks the failure the upstream or the document caused.
+                    if failure.code != "timeout":
                         await require_current()
                     raise
                 await require_current()

@@ -46,7 +46,7 @@ class _ReadRoute:
             or request.headers.get("content-length", "0") != "0"
             or "transfer-encoding" in request.headers
         ):
-            await _error("denied", 400)(scope, receive, send)
+            await _error("invalid", 400)(scope, receive, send)
             return
         auth = request.headers.getlist("authorization")
         if len(auth) != 1 or not auth[0].startswith("Bearer "):

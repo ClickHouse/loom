@@ -309,7 +309,8 @@ mismatched record `denied`. DNS timeouts and a credential lookup past
 `vault.timeout_seconds` return `timeout`. Prohibited addresses return `denied`,
 as does an endpoint name that does not resolve or resolves to no address. Any
 retry needs current authority and a new session; the worker does not retry
-inside the failed read. The handler refuses a body or query with `400`.
+inside the failed read. The handler refuses a body or query with `400` and
+`invalid`.
 
 The handler's `429 overloaded` means no read slot is available. The listener
 enforces a separate connection and task limit before the handler runs. When that

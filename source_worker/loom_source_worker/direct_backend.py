@@ -93,14 +93,12 @@ class _MCPReader:
         bearer = self._bearer()
         if bearer is not None and bearer.token in resource_id:
             raise ReadFailure("denied")
-        refusal: ReadFailure | None = None
 
         async def require_current() -> None:
-            nonlocal refusal
             try:
                 await authorize()
-            except ReadFailure as error:
-                refusal = error
+            except ReadFailure:
+                # The read service reports the current refusal once the client has closed.
                 raise MCPSourceError("denied") from None
 
         try:
@@ -109,8 +107,6 @@ class _MCPReader:
             ) as client:
                 item = await client.read(self.resource_id)
         except MCPSourceError as error:
-            if refusal is not None:
-                raise refusal from None
             raise ReadFailure(_FAILURES.get(error.code, "unsupported")) from None
         returned = (item.text, item.title, item.uri, item.mime_type, item.revision or "")
         if bearer is not None and any(bearer.token in value for value in returned):

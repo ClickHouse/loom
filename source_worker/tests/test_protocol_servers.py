@@ -406,6 +406,9 @@ async def test_upstream_http_refusal_at_sdk_boundary(
         ("dns-unavailable", 503, "unavailable"),
         ("dns-timeout", 504, "timeout"),
         ("dns-prohibited", 403, "denied"),
+        # Revoked while the upstream fails: the current refusal outranks the failure.
+        ("revoked-at-upstream-503", 403, "denied"),
+        ("revoked-at-expired-session", 403, "denied"),
     ],
 )
 async def test_signed_route_distinguishes_transport_failure_from_unsupported(
@@ -422,6 +425,7 @@ async def test_signed_route_distinguishes_transport_failure_from_unsupported(
     upstream_requests: list[str] = []
     queries: list[str] = []
     manager = _resource_server(lambda: None, stateless=False)
+    upstream_fault = fault.removeprefix("revoked-at-")
 
     class Resolver:
         async def resolve(self, host: str, family: str, **options: Any) -> list[dns.rdata.Rdata]:
@@ -449,16 +453,21 @@ async def test_signed_route_distinguishes_transport_failure_from_unsupported(
         body = await Request(scope, receive).body()
         method = json.loads(body)["method"]
         session = dict(scope["headers"]).get(b"mcp-session-id")
+        if faulted and fault != upstream_fault:
+            # A reconnect elsewhere: the next generation replaces this grant's connection.
+            record = accounts.records[binding.connection_id]
+            newer = record.binding.model_copy(update={"generation": 2})
+            accounts.records[binding.connection_id] = record.model_copy(update={"binding": newer})
         if method == "initialize" and faulted and fault == "network":
             raise httpx.ConnectError("synthetic private network detail")
         refused = None
         upstream = {"upstream-503": 503, "upstream-429": 429, "missing-endpoint": 404}
-        if method == "initialize" and faulted and fault in upstream:
+        if method == "initialize" and faulted and upstream_fault in upstream:
             assert session is None
-            refused = upstream[fault]
+            refused = upstream[upstream_fault]
         elif method == "resources/read":
             assert session
-            if faulted and fault == "expired-session":
+            if faulted and upstream_fault == "expired-session":
                 stale_session = session
                 refused = 404
             else:
@@ -505,12 +514,13 @@ async def test_signed_route_distinguishes_transport_failure_from_unsupported(
         profile_digest=profile.digest,
         resource_id=_DOC,
     )
+    accounts = _SyntheticAccounts(binding)
     key = Ed25519PrivateKey.generate()
     service = ReadService(
         worker_id=binding.worker_id,
         issuer="loom",
         verifier=key.public_key(),
-        backend=DirectBackend(_SyntheticAccounts(binding), (profile,)),
+        backend=DirectBackend(accounts, (profile,)),
         limits=ReadLimits(
             concurrent=4, concurrent_per_org=2, timeout_seconds=4, content_bytes=2048
         ),
@@ -540,6 +550,7 @@ async def test_signed_route_distinguishes_transport_failure_from_unsupported(
         if fault.startswith("dns-"):
             assert upstream_requests == []
         faulted = False
+        accounts.add(binding, "synthetic-alice")
         succeeded = await worker.post(f"/v1/{route}", headers=headers())
         assert succeeded.status_code == 200
         assert (succeeded.json()["document"] is not None) == (route == "live")

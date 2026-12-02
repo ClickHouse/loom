@@ -167,30 +167,20 @@ async def test_bounded_discovery_pages_without_the_sdk_caching_helper(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("method", ["initialize", "resources/read"])
-@pytest.mark.parametrize("revoked_on_close", [False, True])
-async def test_malformed_json_finishes_rpc_and_rechecks_access_after_sdk_close(
-    method: str, revoked_on_close: bool, caplog: pytest.LogCaptureFixture
+async def test_malformed_json_finishes_rpc_before_sdk_close(
+    method: str, caplog: pytest.LogCaptureFixture
 ) -> None:
     caplog.set_level(logging.DEBUG)
     source = _Source()
     source.malformed_method = method
-    checked_after_close = False
-
-    async def validate_access() -> None:
-        nonlocal checked_after_close
-        if source.closed:
-            checked_after_close = True
-            if revoked_on_close:
-                raise MCPSourceError("denied")
 
     config = MCPSourceConfig(
         _ENDPOINT,
         limits=MCPLimits(timeout_seconds=20, request_seconds=15),
         approved_resource_ids=(_DOCUMENT,),
     )
-    client = MCPSourceClient(config, None, validate_access=validate_access, _transport=source)
-    code = "denied" if revoked_on_close else "protocol"
-    with pytest.raises(MCPSourceError, match=f"^MCP source {code}$"):
+    client = MCPSourceClient(config, None, validate_access=_authorized, _transport=source)
+    with pytest.raises(MCPSourceError, match="^MCP source protocol$"):
         async with asyncio.timeout(3), client:
             assert method == "resources/read"
             await client.read(_DOCUMENT)
@@ -200,7 +190,7 @@ async def test_malformed_json_finishes_rpc_and_rechecks_access_after_sdk_close(
         if method == "initialize"
         else ["initialize", "notifications/initialized", "resources/read"]
     )
-    assert source.closed and checked_after_close
+    assert source.closed
     assert _PRIVATE_MARKER not in caplog.text
 
 
