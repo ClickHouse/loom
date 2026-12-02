@@ -75,7 +75,9 @@ are copied without their text (see below).
 Every stream checks that the workspace URL key and exactly one unarchived team match the
 configured name before copying. The check sends the team key as the source's allowlist
 spells it. A failed check hides the team's rows, and they expire 15 minutes after the
-last successful check if scheduling stops.
+last successful check if scheduling stops. Each issue and comment row must name the
+configured team; a row that names another team, or none, refuses the turn and hides the
+team.
 
 The feed reads only what the shared API key can see. Per-user connected accounts are
 not used: a connected account's access is bound to one person's knowledge source and

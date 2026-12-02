@@ -162,7 +162,9 @@ whose team key matches exactly. It sends the team key as the allowlist spells it
 `configure` stored, whatever `--repo` spelling a turn is given.
 
 Linear scans filter by team id and an inclusive `updatedAt` window and list newest
-first; a scan whose stamps increase is refused rather than skipping rows. Each stream's
+first; a scan whose stamps increase is refused rather than skipping rows. Each issue and
+comment row must name the configured team; a row that names another team, or none,
+refuses the turn and hides the team. Each stream's
 cursor is `{"since"}`, with `until` and `next` added during a backfill. A complete scan
 moves `since` to its newest stamp. A spent page budget sets `until` to the lowest stamp
 read, replayed inclusively on the next turn, and keeps the first turn's newest stamp as
