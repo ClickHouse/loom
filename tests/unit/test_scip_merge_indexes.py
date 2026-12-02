@@ -678,7 +678,7 @@ _DOCUMENT_PATH_PAYLOADS = {
 def test_document_path_is_what_the_protobuf_parser_reads(how: str) -> None:
     payload = _DOCUMENT_PATH_PAYLOADS[how]
     doc = _scip_pb2().Document.FromString(payload)
-    assert _MOD._document_path(payload) == doc.relative_path
+    assert _MOD._converter._document_path(payload) == doc.relative_path
 
 
 _REPEATED_METADATA = {
@@ -709,3 +709,16 @@ def test_the_converter_and_merge_read_repeated_metadata_as_the_parser_does(
     out = tmp_path / "merged.scip"
     _MOD.merge_indexes([part], out)
     assert _scip_pb2().Index.FromString(out.read_bytes()).metadata == parsed.metadata
+
+
+def test_merge_returns_the_kept_paths_as_text(tmp_path: Path) -> None:
+    """The paths a caller matches against its own member paths are text, while the
+    merge keys its documents on raw bytes: a stray 0xff byte reads as U+FFFD."""
+    plain = tmp_path / "plain.scip"
+    plain.write_bytes(_index_with_docs(["pkg/a.ts"]))
+    odd = tmp_path / "odd.scip"
+    odd.write_bytes(_record(2, _record(1, b"pkg/b\xff.ts")))
+    out = tmp_path / "merged.scip"
+    kept = _MOD.merge_indexes([plain, odd], out)
+    assert kept == {"pkg/a.ts", "pkg/b\ufffd.ts"}
+    assert all(isinstance(path, str) for path in kept)

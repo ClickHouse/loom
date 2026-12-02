@@ -51,7 +51,6 @@ project_scope = _ts_projects.project_scope
 _converter = _load_harness_module("scip_to_delta")
 _read_index = _converter._read_index
 _top_level_records = _converter._top_level_records
-_document_path = _converter._document_path
 _document_path_bytes = _converter._document_path_bytes
 
 _METADATA, _DOCUMENT, _EXTERNAL_SYMBOL = 1, 2, 3
@@ -115,7 +114,8 @@ def merge_indexes(
     output: Path,
     projects: list[str] | None = None,
     known_projects: list[str] | None = None,
-) -> None:
+) -> set[str]:
+    """Write the merged index; return the paths whose document it holds, as text."""
     if projects is not None and len(projects) != len(paths):
         raise SystemExit("--project count must match the number of indexes")
     owners = known_projects if known_projects is not None else (projects or [])
@@ -162,6 +162,7 @@ def merge_indexes(
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
+    return {raw.decode("utf-8", "replace") for raw in documents}
 
 
 def main(argv: list[str] | None = None) -> int:
