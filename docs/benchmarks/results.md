@@ -1320,8 +1320,8 @@ host's CPU count; the cap is the container's and is not recorded there. Each of 
 model arms ran three times; quality was identical in every run, as the models are
 deterministic on CPU, so only the timings vary. The chat row is a fourth run, with the
 current reply parser; it stores each reply in its run file, and its scores match the first
-three except denied relations: those store no replies and counted denials with endpoint
-types (none), so only this run is rescored by edge.
+three except denied relations: the first three runs store no replies and counted denials
+with endpoint types (none), so only this run is rescored by edge.
 
 | Measure (240 notes)       | Writer | Rules | GLiNER2 base | GLiNER2 large |  Chat | Loom stated |
 | ------------------------- | -----: | ----: | -----------: | ------------: | ----: | ----------: |
@@ -1361,9 +1361,10 @@ endpoint differently from the label.
 
 A denied relation counts by its direction, relation and endpoint spans, whatever types the
 endpoints were given; types count in precision only. The chat and Loom extract counts are
-rescored that way from the replies and triples their run files store. The GLiNER2 and Loom
-stated runs store no candidates and were counted with endpoint types too, so their counts
-are lower bounds.
+rescored that way from the replies and triples their run files store. The GLiNER2 runs
+store no candidate spans, and Loom stated stores its triples but not the typed entities
+they are read against; both were counted with endpoint types too, so their counts are
+lower bounds.
 
 **Compute.** Mean over three runs, the range in brackets:
 
@@ -1389,8 +1390,9 @@ written, with the right entities). It wrote 16 triples of a declared relation; t
 accepts 8, all correct, so its precision of 1.000 is over accepted triples only. It
 rejects the other 8 as they fit no declared signature: 7 `own_by` triples name the owner,
 a team or a person, as the subject, which read the other way round are the labeled
-relation (7 wrong directions); the eighth names the wrong service. The server keeps the direction a writer passes on `memory.set`, so
-the reversal is the model's. Loom's extraction prompt is about 2,500 tokens against the
+relation (`loom_rejected.reversed`: 7); the eighth misspells the service
+(`notifications_service`). The server keeps the direction a writer passes on
+`memory.set`, so the reversal is the model's. Loom's extraction prompt is about 2,500 tokens against the
 chat arm's 150: a note takes 13–15 s when the model server reuses the cached prompt and
 100–136 s when the relation backfill call has evicted it.
 
