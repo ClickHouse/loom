@@ -737,8 +737,8 @@ async def _grep_lead(
     caller's `deadline_ms` leave less the reserve for the lessons read after the handler.
     A definition the pattern names leads before one that only holds a match. [] on a
     continuation page (`offset`), a related answer (`related_pattern`), a page without
-    bodies, or `lead: false`; the `neighbours` block's callers and tests are not read
-    twice."""
+    bodies, `lead: false`, or when no leg started; the `neighbours` block's callers and
+    tests are not read twice."""
     definitions = bodies.get("definitions") or []
     if not (input.lead and definitions) or offset or related_pattern:
         return []
@@ -746,8 +746,7 @@ async def _grep_lead(
     from server.observability.budget_shape import note_budget_shape
 
     patterns = [input.pattern] if isinstance(input.pattern, str) else input.pattern
-    named = [r for r in definitions if r.get("symbol") and any(r["symbol"] in p for p in patterns)]
-    rows = named + [r for r in definitions if r not in named]
+    rows = code_lead.named_first(definitions, patterns)
     cap_s = budget.left_ms() / 1000.0 - code_lead.RESERVE_S if budget is not None else math.inf
     legs = code_lead.legs_beside(neighbours=bool(input.neighbours), brief=False)
     with code_span("grep.lead", results=len(definitions)):

@@ -6913,12 +6913,16 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
 OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # "lead" (code.grep and code.symbol): the answer with its `lead` block, whose legs
     # (code.callers, code.coverage_claim, code.symbol_history, run together) get what
-    # the budget leaves after the time spent. Priced from the legs' declared budgets, not
-    # a served p99: the base plus the 1200 ms of code.coverage_claim, the slowest leg
-    # without a tracker read, rounded up; a leg still running then says `unread: deadline`.
+    # the budget leaves after the time spent. Not measured: each adds to the base about
+    # what code.callers (400 ms) takes, so the block costs a few hundred ms. code.symbol's
+    # legs start with its body reads (+350 ms), code.grep's once its page is read
+    # (+400 ms). code.coverage_claim (1200 ms) and code.symbol_history (1800 ms) answer
+    # when they are fast and say `unread: deadline` otherwise. A deployment whose legs
+    # need longer raises the op's budget: `latency_budget_overrides` ("2x" scales the
+    # base and the shapes) or `admin/budget.set`.
     "code.grep": {
         "files": 600,
-        "lead": 1800,
+        "lead": 1000,
         "message": 2000,
     },
     "code.search": {
@@ -6930,7 +6934,7 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # mention leg. Those two are priced from their served p99; `lead` (above) is
     # priced from its legs' declared budgets until a served p99 replaces it.
     "code.symbol": {
-        "lead": 1500,
+        "lead": 600,
         "ranked": 3000,
         "uses_brief": 1500,
     },

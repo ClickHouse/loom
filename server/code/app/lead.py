@@ -14,17 +14,21 @@ Each leg is its op's own handler, called in-process as the consumer `<op>_lead`
 op, so the numbers are the ones the op gives and its trace row is attributable. The
 callers and history legs read the definition by its symbol id.
 
-The block is best effort and never competes with the request's own reads:
+The block is best effort, and its share of the request's resources is bounded:
 
-- One definition, so a call runs at most three legs (`LEAD_DEFINITIONS`).
+- One definition, so a call runs at most three legs.
 - Its statements hold at most `lead_slots()` ClickHouse pool slots between them,
   process-wide, and never wait for one (`server.core.ch.best_effort`): a leg that finds
   none free reads `unread: busy`.
 - The legs share one wall: what the op's latency budget for its `lead` shape leaves after
   the time already spent, less a reserve for the rest of the answer. Each statement is
-  bounded near the wall on the server (`statement_timeout`), so a leg cancelled at the
-  wall does not keep ClickHouse working; a cancelled leg reads `unread: deadline`, one
-  that raised `unread: failed`.
+  bounded near the wall on the server and in the client (the lane's deadline), so a leg
+  cancelled at the wall does not keep ClickHouse working; a cancelled leg reads
+  `unread: deadline`, one that raised `unread: failed`.
+- The policy gate runs outside the lane and its deadline, and runs to its end when the
+  wall cancels its leg: it may flush the process's queued events, which are every
+  request's. Work a leg starts for others (a shared load, a deferred write) leaves the
+  lane too (`server.core.ch.shared_context`).
 - The legs run their ops' own reads, never under code.grep's caller-shaped ceilings.
 
 A leg that did not answer is noted on the request's degradations and named in the
@@ -35,20 +39,25 @@ and at most `LEAD_ROWS` rows, each with a path.
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 import math
+import re
 import time
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from typing import Any
 
+from server.code.api.models_grep import CodeGrepInput
+from server.code.api.models_symbol import CodeSymbolInput
 from server.code.app.spans import code_span
 from server.code.app.symbol.neighbours import is_doc_path
 from server.code.domain.index.test_gate import is_test_path
-from server.code.domain.units import estimate_json_tokens
+from server.code.domain.units import estimate_json_tokens, head_tokens
 from server.core import ch, request_work
 from server.core.errors import NotFoundError
 from server.core.logging_config import request_id_var
+from server.core.shielded import shielded
 from server.observability import degradations
 from server.observability.budgets import effective_budget_ms
 from server.settings import settings
@@ -56,12 +65,8 @@ from server.settings.catalog import OP_SHAPE_BUDGETS_P99_MS
 
 logger = logging.getLogger(__name__)
 
-# The budget shape a request that served the block is priced by (OP_SHAPE_BUDGETS_P99_MS).
+# The budget shape a request whose legs ran is priced by (OP_SHAPE_BUDGETS_P99_MS).
 LEAD_SHAPE = "lead"
-# Definitions the block covers. One: an exact name resolves one definition in the common
-# case, and the other definitions an answer lists are a call away by path:line; each more
-# would add three legs and their statements to every call.
-LEAD_DEFINITIONS = 1
 # Rows per leg: where to look first; the counts carry the totals.
 LEAD_ROWS = 3
 # Callers one hop reads before it says `truncated` (code.callers' `max_nodes`).
@@ -96,8 +101,7 @@ LEAD_KINDS = frozenset(
 # than the index's answer about the name (`ambiguous`, `unresolved`).
 _DEGRADED = frozenset({"deadline", "failed", "busy", "policy"})
 
-# The pool slots the lead's statements hold between them, process-wide.
-_SLOTS = ch.BestEffortSlots(limit=0)
+Identity = CodeSymbolInput | CodeGrepInput
 
 
 def lead_slots() -> int:
@@ -108,32 +112,40 @@ def lead_slots() -> int:
     return max(1, size // 8) if size > 0 else 8
 
 
-def lead_definitions(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The first `LEAD_DEFINITIONS` distinct qualified names of `rows` (resolved symbol
-    rows or a grep page's enclosing definitions) that a caller, a test or a PR can reach,
-    each with its symbol id when the row has one."""
-    out: list[dict[str, Any]] = []
-    seen: set[str] = set()
+@functools.cache
+def _slots() -> ch.BestEffortSlots:
+    """The lead's share of the pool, sized once: the pool's size is read at startup."""
+    return ch.BestEffortSlots(limit=lead_slots())
+
+
+def lead_definition(rows: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The first of `rows` (resolved symbol rows or a grep page's enclosing definitions)
+    that a caller, a test or a PR can reach, with its symbol id when the row has one."""
     for r in rows:
         name = str(r.get("qualified_name") or "")
         path = str(r.get("path") or "")
         kind = str(r.get("kind") or "function")
-        if not name or name in seen or kind not in LEAD_KINDS:
-            continue
-        if is_test_path(path) or is_doc_path(path):
-            continue
-        seen.add(name)
-        out.append(
-            {
+        if name and kind in LEAD_KINDS and not (is_test_path(path) or is_doc_path(path)):
+            return {
                 "symbol": name,
                 "path": path,
                 "line": int(r.get("start_line") or 0),
                 "symbol_id": str(r.get("symbol_id") or ""),
             }
-        )
-        if len(out) >= LEAD_DEFINITIONS:
-            break
-    return out
+    return None
+
+
+def named_first(rows: list[dict[str, Any]], patterns: list[str]) -> list[dict[str, Any]]:
+    """`rows` (enclosing definitions, each with its short name as `symbol`) with those a
+    pattern names as a whole identifier first: `read_all` for `reader.read_all(`, not
+    `read`."""
+
+    def named(r: dict[str, Any]) -> bool:
+        name = str(r.get("symbol") or "")
+        word = re.compile(rf"(?<![\w$]){re.escape(name)}(?![\w$])")
+        return bool(name) and any(word.search(p) for p in patterns)
+
+    return sorted(rows, key=lambda r: not named(r))
 
 
 def wall_s(op_name: str, started: float) -> float:
@@ -302,43 +314,48 @@ async def _policy(op: str, query: Any) -> None:
     await gate(OPERATIONS_BY_NAME[op], identity, raw_args, request_id=request_id_var.get() or "")
 
 
-async def _leg(name: str, base: dict[str, Any], d: dict[str, Any]) -> dict[str, Any]:
+async def _leg(
+    name: str, base: dict[str, Any], d: dict[str, Any], deadline_s: float
+) -> dict[str, Any]:
     from server.identity.app.policy_gate import PolicyForbiddenError
 
     op, fields, compact = LEGS[name]
     model, handler = _ops()[op]
     query = model(**base, **fields(d))
-    claim = ch.BestEffortClaim(_SLOTS)
-    with code_span(f"lead.{name}"), ch.best_effort(claim):
+    claim = ch.BestEffortClaim(_slots(), deadline_s=deadline_s)
+    with code_span(f"lead.{name}"):
         try:
-            await _policy(op, query)
-            out = await handler(query)
+            # outside the lane, and to its end if the wall cancels the leg: the gate
+            # may flush every request's queued events
+            await shielded(_policy(op, query), name=f"lead-{name}-policy")
+            with ch.best_effort(claim):
+                out = await handler(query)
         except ch.BusyError:
             return {"unread": "busy"}
         except PolicyForbiddenError:
             return {"unread": "policy"}
         except NotFoundError:
             return {"unread": "unresolved"}
-    # an op that swallowed the refusal answered short
+    # An op that swallowed a refused read answers as if the read found nothing (no
+    # callers, untested), so its answer is not shown.
     return {"unread": "busy"} if claim.refused else compact(out)
 
 
 @contextmanager
-def _leg_scope(wall: float) -> Iterator[None]:
-    """The context the legs start in, which their tasks copy: every statement bounded
-    near the wall on the server, and outside a caller-shaped block (code.grep's), since
-    the legs run their ops' own reads, not ones the caller's pattern shapes."""
+def _unshaped() -> Iterator[None]:
+    """The context the legs start in, which their tasks copy: outside a caller-shaped
+    block (code.grep's), since the legs run their ops' own reads, not ones the caller's
+    pattern shapes."""
     shaped = ch.caller_shaped_var.set(False)
     try:
-        with ch.statement_timeout(wall + _MARGIN_S):
-            yield
+        yield
     finally:
         ch.caller_shaped_var.reset(shaped)
 
 
-def _answer(task: asyncio.Future[dict[str, Any]] | None) -> tuple[dict[str, Any], str]:
+def _answer(task: asyncio.Future[dict[str, Any]]) -> tuple[dict[str, Any], str]:
     """(the leg's entry, why it did not answer when that is a degradation, else '')."""
-    if task is None or task.cancelled():
+    if task.cancelled():
         return {"unread": "deadline"}, "deadline"
     error = task.exception()
     if error is not None:
@@ -349,6 +366,12 @@ def _answer(task: asyncio.Future[dict[str, Any]] | None) -> tuple[dict[str, Any]
     return entry, unread if unread in _DEGRADED else ""
 
 
+def _retrieved(task: asyncio.Future[Any]) -> None:
+    # read here, so a leg that raised after its call was cancelled is not logged as lost
+    if not task.cancelled():
+        task.exception()
+
+
 def legs_beside(*, neighbours: bool, brief: bool) -> tuple[str, ...]:
     """The legs to read beside an answer's other blocks: the neighbours block already lists
     the definition's callers and tests, the uses brief its callers, so the lead leaves
@@ -357,13 +380,26 @@ def legs_beside(*, neighbours: bool, brief: bool) -> tuple[str, ...]:
     return tuple(name for name in LEGS if name not in skip)
 
 
-def fit(lead: list[dict[str, Any]], token_budget: int, spent: int) -> tuple[list[Any], int]:
-    """The block and its tokens within `token_budget` (0 = none) after `spent`: withheld
-    whole when it does not fit, as the uses brief is, so the answer stays in budget."""
+def fit(
+    lead: list[dict[str, Any]], units: list[Any], token_budget: int, spent: int
+) -> tuple[list[Any], int]:
+    """The block and its tokens within `token_budget` (0 = none) after `spent` and the
+    card of the first of `units` (the definitions before the budget trims them): withheld
+    whole when it does not fit, as the uses brief is, so it never takes a definition's
+    place; [] when the answer does not serve its definition (`served`)."""
+    lead = served(lead, units)
     tokens = estimate_json_tokens(lead) if lead else 0
-    if token_budget and spent + tokens > token_budget:
+    card = head_tokens(units[0]) if token_budget and units else 0
+    if token_budget and spent + card + tokens > token_budget:
         return [], 0
     return lead, tokens
+
+
+def served(lead: list[dict[str, Any]], units: list[Any]) -> list[dict[str, Any]]:
+    """The block when the answer serves its definition, else []: the legs start with the
+    body reads, before `min_fan_in` and `token_budget` pick the definitions served."""
+    at = [(e["symbol"], e["path"], e["line"]) for e in lead]
+    return lead if any((u.symbol, u.path, u.start_line) in at for u in units) else []
 
 
 def unread_of(lead: list[dict[str, Any]]) -> str:
@@ -382,22 +418,22 @@ async def definition_leads(
     op_name: str,
     org: str,
     ns: str,
-    identity: Any,
+    identity: Identity,
     rows: list[dict[str, Any]],
     *,
     started: float,
     cap_s: float = math.inf,
     legs: tuple[str, ...] = tuple(LEGS),
 ) -> list[dict[str, Any]]:
-    """The block for `rows`: one entry per `lead_definitions` row with each of `legs`'
+    """The block for `rows`: one entry, for their `lead_definition`, with each of `legs`'
     answer (a leg another block of the same answer already reads is left out by the
-    caller). `identity` carries the request's `agent` and `user_id`; `cap_s` is a
-    caller's own deadline. Never raises but on cancellation, which cancels every leg."""
-    picked = lead_definitions(rows)
-    if not picked or not legs:
-        return []
+    caller); [] when no leg starts. `identity` is the op's input, whose `agent` and
+    `user_id` the legs carry; `cap_s` is a caller's own deadline. Never raises but on
+    cancellation, which cancels every leg."""
+    picked = lead_definition(rows)
     wall = min(wall_s(op_name, started), cap_s)
-    _SLOTS.limit = lead_slots()
+    if picked is None or not legs or wall <= 0:
+        return []
     base = {
         "org": org,
         "namespace": ns,
@@ -405,29 +441,20 @@ async def definition_leads(
         "user_id": identity.user_id,
         "consumer": f"{op_name.removeprefix('code.')}_lead",
     }
-    tasks: dict[tuple[int, str], asyncio.Future[dict[str, Any]]] = {}
-    if wall > 0:
-        with _leg_scope(wall):
-            for i, d in enumerate(picked):
-                for name in legs:
-                    tasks[(i, name)] = asyncio.ensure_future(_leg(name, base, d))
+    tasks: dict[str, asyncio.Future[dict[str, Any]]] = {}
+    with _unshaped():
+        for name in legs:
+            tasks[name] = asyncio.ensure_future(_leg(name, base, picked, wall + _MARGIN_S))
+            tasks[name].add_done_callback(_retrieved)
     try:
-        if tasks:
-            await asyncio.wait(tasks.values(), timeout=wall)
+        await asyncio.wait(tasks.values(), timeout=wall)
     finally:
         for task in tasks.values():
             task.cancel()
-    if tasks:
-        await asyncio.gather(*tasks.values(), return_exceptions=True)
-    unread: dict[str, str] = {}
-    out: list[dict[str, Any]] = []
-    for i, d in enumerate(picked):
-        entry = {k: d[k] for k in ("symbol", "path", "line")}
-        for name in legs:
-            entry[name], why = _answer(tasks.get((i, name)))
-            if why:
-                unread.setdefault(name, why)
-        out.append(entry)
-    for name, why in unread.items():
-        degradations.note(op_name, f"lead_{name}_unread", why, health=False)
-    return out
+    await asyncio.gather(*tasks.values(), return_exceptions=True)
+    entry = {k: picked[k] for k in ("symbol", "path", "line")}
+    for name, task in tasks.items():
+        entry[name], why = _answer(task)
+        if why:
+            degradations.note(op_name, f"lead_{name}_unread", why, health=False)
+    return [entry]

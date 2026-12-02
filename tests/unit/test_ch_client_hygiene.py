@@ -452,6 +452,45 @@ async def test_best_effort_work_is_refused_at_once_when_the_pool_is_full(
     assert [key for k, key, _s in fake.calls if k == "query"] == ["SELECT slow", "SELECT later"]
 
 
+async def test_a_cancelled_best_effort_statement_gives_its_slots_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake = _FakeAsync(plan={"SELECT slow": [5.0]})
+    c = _client(monkeypatch, fake, ch_pool_maxsize=2, ch_pool_wait_ms=500, ch_timeout_read_s=30.0)
+    claim = ch_mod.BestEffortClaim(ch_mod.BestEffortSlots(limit=1))
+
+    async def _leg() -> None:
+        with ch_mod.best_effort(claim):
+            await c.query_all("SELECT slow")
+
+    leg = asyncio.create_task(_leg())
+    await asyncio.sleep(0.02)
+    assert claim.slots.in_use == 1 and ch_mod.pool_reading()["in_use"] == 1
+    leg.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await leg
+    assert claim.slots.in_use == 0 and ch_mod.pool_reading()["in_use"] == 0
+    assert not claim.refused
+
+
+async def test_work_shared_beyond_a_best_effort_block_runs_outside_it() -> None:
+    """A deferred write or a held task a best-effort block starts outlives it: it takes
+    neither the block's share of the pool nor its deadline, while a `statement_timeout()`
+    around the block (a claim's bound) still reaches it."""
+    from server.core.background import TaskSet, create_deferred_task
+
+    async def _scope() -> tuple[Any, float]:
+        return ch_mod._best_effort_var.get(), ch_mod.class_timeout_s("write")
+
+    claim = ch_mod.BestEffortClaim(ch_mod.BestEffortSlots(limit=1), deadline_s=0.3)
+    with ch_mod.statement_timeout(5.0), ch_mod.best_effort(claim):
+        inside = await asyncio.ensure_future(_scope())
+        held = await TaskSet().spawn(_scope(), name="t")
+        deferred = await create_deferred_task(_scope(), name="d")
+    assert inside == (claim, 0.3)
+    assert held == deferred == (None, 5.0)
+
+
 async def test_an_open_stream_holds_no_pool_slot_and_streams_have_their_own_gate(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

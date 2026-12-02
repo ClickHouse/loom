@@ -385,7 +385,7 @@ def budget_units(
     # Bodyless cards already carry the pointer the caller will receive.
     if bodies != "none":
         units = [_without_repeated_context(u) for u in units]
-    heads = [estimate_unit_tokens(_card_of(u) if u.body else u) for u in units]
+    heads = [head_tokens(u) for u in units]
     kept = 0
     reserved = 0
     for h in heads:
@@ -406,6 +406,12 @@ def budget_units(
         else:
             out.append(_card_of(u))
     return out, used
+
+
+def head_tokens(u: CodeUnit) -> int:
+    """What `budget_units` reserves for `u` before any body: its elided card, or the
+    unit whole when it has no body."""
+    return estimate_unit_tokens(_card_of(u) if u.body else u)
 
 
 def _card_of(u: CodeUnit) -> CodeUnit:

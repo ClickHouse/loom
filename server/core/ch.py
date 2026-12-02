@@ -18,7 +18,7 @@ import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Set
 from contextlib import asynccontextmanager, contextmanager
-from contextvars import ContextVar
+from contextvars import Context, ContextVar, copy_context
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from types import FrameType
@@ -475,8 +475,12 @@ def statement_class(sql: str) -> str:
 
 def class_timeout_s(cls: str) -> float:
     """The deadline for `cls` in seconds; 0 means unbounded. A
-    `statement_timeout()` scope wins over the class default."""
+    `statement_timeout()` scope wins over the class default, and a `best_effort()`
+    block's deadline lowers either."""
     scoped = statement_timeout_var.get()
+    claim = _best_effort_var.get()
+    if claim is not None and claim.deadline_s > 0:
+        scoped = min(scoped, claim.deadline_s) if scoped > 0 else claim.deadline_s
     if scoped > 0:
         return scoped
     if cls == "write":
@@ -552,7 +556,8 @@ STREAM_SLOTS = 4
 
 
 class BusyError(OverloadedError):
-    """A best-effort statement found no pool slot free at once (`best_effort()`)."""
+    """A best-effort statement was refused before it was sent (`best_effort()`): its kind
+    already held its share of the pool, or the pool had no slot free at once."""
 
 
 @dataclass
@@ -565,11 +570,13 @@ class BestEffortSlots:
 
 @dataclass
 class BestEffortClaim:
-    """One best-effort task's share of its kind's slots. `refused` is set once one of its
-    statements found none, so a caller whose op swallowed the BusyError still knows the
-    answer is short."""
+    """One best-effort task's share of its kind's slots. `deadline_s` (0 = none) bounds
+    each of its statements on the server and in the client, so work cut at its caller's
+    wall stops on ClickHouse too. `refused` is set once one of its statements found no
+    slot, so a caller whose op swallowed the BusyError still knows the answer is short."""
 
     slots: BestEffortSlots
+    deadline_s: float = 0.0
     refused: bool = False
 
 
@@ -587,6 +594,17 @@ def best_effort(claim: BestEffortClaim) -> Iterator[None]:
         yield
     finally:
         _best_effort_var.reset(token)
+
+
+def shared_context() -> Context:
+    """A copy of the current context without its `best_effort()` block, for work that
+    outlives the block or is shared beyond it: a load other requests join, a deferred
+    write, a flush of the process's queue. Its statements hold no slot of the block's
+    share, are never refused for it and keep no deadline of the block's; a
+    `statement_timeout()` around the block (a claim's bound) still applies."""
+    ctx = copy_context()
+    ctx.run(_best_effort_var.set, None)
+    return ctx
 
 
 def _short_of_memory(op_name: str, e: BaseException) -> OverloadedError:

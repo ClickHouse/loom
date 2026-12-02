@@ -657,6 +657,7 @@ async def _edit_context_for_target(
             **input.model_dump(exclude={"name", "clues", "names", "include_related_source"}),
             name=target.name,
             include_history=False,
+            lead=False,
             test_examples_only=True,
             example_context_lines=EDIT_TEST_CONTEXT_LINES,
         ),
@@ -1045,17 +1046,20 @@ async def handle_code_symbol(
 
     from server.code.domain.units import estimate_json_tokens, remaining_token_budget
 
-    # the compact block and the lead are budgeted before the bodies are trimmed
+    # the compact block and the lead are budgeted before the bodies are trimmed, the
+    # lead after the first definition's card
     uses_tokens = estimate_json_tokens(brief) if brief else 0
     brief_omitted = bool(input.token_budget and uses_tokens > input.token_budget)
     if brief_omitted:
         brief, uses_tokens = {}, 0
-    lead, lead_tokens = code_lead.fit(lead, input.token_budget, uses_tokens)
+    ran = lead
+    lead, lead_tokens = code_lead.fit(lead, units, input.token_budget, uses_tokens)
     with code_span("symbol.budget"):
         budgeted, tokens, lessons_left_out = _budget_definitions(
             units, remaining_token_budget(input.token_budget, uses_tokens + lead_tokens)
         )
-    tokens += uses_tokens + lead_tokens
+    lead = code_lead.served(lead, budgeted)
+    tokens += uses_tokens + (lead_tokens if lead else 0)
     if documented_in:
         tokens += estimate_json_tokens(documented_in)
     tokens += block_tokens
@@ -1084,7 +1088,7 @@ async def handle_code_symbol(
     )
     if matched_members:
         route = "edit_context_members"
-    shape = _served_shape(input, brief, lead)
+    shape = _served_shape(input, brief, ran)
     note_budget_shape(shape)
     tokens += estimate_json_tokens(hierarchy) if hierarchy else 0
     trace_run_id = _symbol_trace(
@@ -1110,7 +1114,7 @@ async def handle_code_symbol(
             near_paths_n=len(input.near_paths) or None,
             picked_by=picked_by or None,
             shape=shape or None,
-            lead_unread=code_lead.unread_of(lead) or None,
+            lead_unread=code_lead.unread_of(ran) or None,
         ),
     )
     set_code_span_attributes(
@@ -1122,7 +1126,7 @@ async def handle_code_symbol(
         abstain=not budgeted,
         retrieval_risk="low" if budgeted else "abstain",
         consumer=input.consumer,
-        lead_unread=code_lead.unread_of(lead),
+        lead_unread=code_lead.unread_of(ran),
     )
     return CodeSymbolOutput(
         lead=lead,
@@ -1147,15 +1151,16 @@ async def handle_code_symbol(
     )
 
 
-def _served_shape(input: CodeSymbolInput, brief: dict[str, Any], lead: list[Any]) -> str:
+def _served_shape(input: CodeSymbolInput, brief: dict[str, Any], ran: list[Any]) -> str:
     """The shape this call served: it prices the request's budget and is written on the
     trace row, so each shape's p99 is measurable. A ranked lookup and the compact uses
-    block keep their own budgets, which cover the lead block they may carry."""
+    block keep their own budgets, which cover the lead legs they may run; `ran` is the
+    lead block before a token budget or the served definitions withheld it."""
     if input.near_paths or input.pr_number:
         return "ranked"
     if brief:
         return "uses_brief"
-    return code_lead.LEAD_SHAPE if lead else ""
+    return code_lead.LEAD_SHAPE if ran else ""
 
 
 def _symbol_trace(

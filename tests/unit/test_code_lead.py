@@ -6,8 +6,10 @@ answer says why and notes a degradation."""
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import math
+from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
@@ -22,6 +24,7 @@ from server.code.api.models_symbol import (
 )
 from server.code.api.models_testing import CodeCoverageClaimOutput
 from server.code.app import lead
+from server.code.domain.units import CodeUnit, head_tokens
 from server.core import ch
 from server.observability import degradations
 from server.settings import settings
@@ -55,9 +58,21 @@ def test_the_block_covers_the_first_reachable_definition_with_its_id():
         {"qualified_name": "A::f", "path": "src/a.cpp", "start_line": 3, "symbol_id": "s1"},
         {"qualified_name": "A::B", "path": "src/b.cpp", "start_line": 5, "kind": "class"},
     ]
-    assert lead.lead_definitions(rows) == [
-        {"symbol": "A::f", "path": "src/a.cpp", "line": 3, "symbol_id": "s1"},
-    ]
+    assert lead.lead_definition(rows) == {
+        "symbol": "A::f",
+        "path": "src/a.cpp",
+        "line": 3,
+        "symbol_id": "s1",
+    }
+    assert lead.lead_definition(rows[:3]) is None
+
+
+def test_a_grep_leads_with_the_definition_its_pattern_names_as_a_whole_identifier():
+    rows = [{"symbol": "read"}, {"symbol": "get"}, {"symbol": "read_all"}, {"symbol": ""}]
+    picked = lead.named_first(rows, ["reader.read_all(", "cache.get_or_load("])
+    assert [r["symbol"] for r in picked] == ["read_all", "read", "get", ""]
+    picked = lead.named_first(rows, ["x = get(key)"])
+    assert [r["symbol"] for r in picked] == ["get", "read", "read_all", ""]
 
 
 def test_the_pool_share_is_an_eighth_of_the_pool(monkeypatch):
@@ -72,13 +87,25 @@ def test_a_leg_another_block_reads_is_left_out():
     assert lead.legs_beside(neighbours=True, brief=True) == ("changed_by",)
 
 
-def test_the_block_is_withheld_whole_past_the_token_budget():
-    block = [{"symbol": "A::f", "callers": {"count": 1}}]
-    tokens = lead.fit(block, 0, 0)[1]
-    assert tokens > 0
-    assert lead.fit(block, tokens + 10, 10) == (block, tokens)
-    assert lead.fit(block, tokens + 10, 11) == ([], 0)
-    assert lead.fit([], 5, 0) == ([], 0)
+def _unit(symbol: str, line: int) -> CodeUnit:
+    return CodeUnit(path="src/a.cpp", start_line=line, symbol=symbol, body="void f() {}\n" * 20)
+
+
+def test_the_block_never_takes_the_first_definitions_place():
+    block = [{"symbol": "A::f", "path": "src/a.cpp", "line": 3, "callers": {"count": 1}}]
+    units = [_unit("A::f", 3), _unit("A::g", 9)]
+    tokens, card = lead.fit(block, units, 0, 0)[1], head_tokens(units[0])
+    assert tokens > 0 and card > 0
+    assert lead.fit(block, units, tokens + card + 10, 10) == (block, tokens)
+    assert lead.fit(block, units, tokens + card + 10, 11) == ([], 0)
+    assert lead.fit([], units, 5, 0) == ([], 0)
+
+
+def test_the_block_rides_only_beside_its_definition():
+    block = [{"symbol": "A::f", "path": "src/a.cpp", "line": 3}]
+    assert lead.served(block, [_unit("A::g", 9), _unit("A::f", 3)]) == block
+    assert lead.served(block, [_unit("A::g", 9)]) == []
+    assert lead.fit(block, [_unit("A::g", 9)], 0, 0) == ([], 0)
 
 
 # ------------------------------------------------------------------ compaction
@@ -230,7 +257,8 @@ class _Ops:
                 if how == "hang":
                     await asyncio.sleep(30)
                 if callable(how):
-                    return how(query)
+                    answer = how(query)
+                    return await answer if asyncio.iscoroutine(answer) else answer
                 out_model, fields = real[op]
                 return out_model(**fields)
 
@@ -346,11 +374,88 @@ def test_only_the_legs_asked_for_run(monkeypatch):
     assert list(out[0]) == ["symbol", "path", "line", "changed_by"]
 
 
-def test_no_time_left_starts_no_leg(monkeypatch):
+def test_no_time_left_starts_no_leg_and_serves_no_block(monkeypatch):
     ops = _Ops()
-    out, _ = _run_leads(monkeypatch, ops, wall=0.0, op_name="code.grep")
-    assert ops.queries == {}
-    assert out[0]["callers"] == out[0]["tested"] == out[0]["changed_by"] == {"unread": "deadline"}
+    out, notes = _run_leads(monkeypatch, ops, wall=0.0, op_name="code.grep")
+    assert ops.queries == {} and out == [] and notes == []
+
+
+def test_the_policy_gate_runs_outside_the_lane_and_to_its_end(monkeypatch):
+    """The gate may flush the process's queued events (every request's): it takes no
+    best-effort slot, keeps the class deadlines, and is not cut at the wall."""
+    from server.identity.app import policy_gate
+
+    seen: list[tuple[Any, ...]] = []
+
+    async def gate(op, identity, raw_args, *, request_id=""):
+        seen.append(("start", ch._best_effort_var.get(), ch.class_timeout_s("write")))
+        await asyncio.sleep(0.3)
+        seen.append(("end",))
+
+    monkeypatch.setattr(policy_gate, "gate", gate)
+    monkeypatch.setattr(lead, "_ops", _Ops())
+    monkeypatch.setattr(lead, "wall_s", lambda op, started: 0.1)
+
+    async def go() -> list[dict[str, Any]]:
+        out = await lead.definition_leads("code.symbol", "o", "n", _Identity(), _ROWS, started=0)
+        await asyncio.sleep(0.4)
+        return out
+
+    (entry,) = asyncio.run(go())
+    assert entry["callers"] == entry["tested"] == entry["changed_by"] == {"unread": "deadline"}
+    unbounded = ("start", None, settings.ch_timeout_write_s)
+    assert seen.count(unbounded) == 3 and seen.count(("end",)) == 3
+
+
+def test_a_load_a_leg_starts_for_others_runs_outside_the_lane(monkeypatch):
+    """A shared grant read a leg happens to start runs as every joiner's read would: a
+    refusal or the wall's short bound would fail the requests that join it."""
+    from server.core import grant_cache
+
+    seen: dict[str, tuple[Any, ...]] = {}
+
+    async def load() -> dict[str, Any]:
+        seen["load"] = (ch._best_effort_var.get(), ch.class_timeout_s("read"))
+        return {}
+
+    async def callers(query: Any) -> Any:
+        seen["leg"] = (ch._best_effort_var.get() is not None, ch.class_timeout_s("read"))
+        await grant_cache._shared_load({}, ("o", "k"), 0, load)
+        return CodeCallersOutput(edges=[], seed_symbols=[])
+
+    _run_leads(monkeypatch, _Ops(**{"code.callers": callers}), wall=0.5)
+    assert seen["leg"] == (True, pytest.approx(0.75))
+    assert seen["load"] == (None, settings.ch_timeout_read_s)
+
+
+def test_a_cancelled_block_retrieves_a_leg_that_raised(monkeypatch):
+    import gc
+
+    ops = _Ops(
+        **{
+            "code.callers": RuntimeError("down"),
+            "code.coverage_claim": "hang",
+            "code.symbol_history": "hang",
+        }
+    )
+    monkeypatch.setattr(lead, "_ops", ops)
+    monkeypatch.setattr(lead, "wall_s", lambda op, started: 30.0)
+    lost: list[dict[str, Any]] = []
+
+    async def go() -> None:
+        asyncio.get_running_loop().set_exception_handler(lambda loop, ctx: lost.append(ctx))
+        task = asyncio.ensure_future(
+            lead.definition_leads("code.symbol", "o", "n", _Identity(), _ROWS, started=0)
+        )
+        await asyncio.sleep(0.05)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        await asyncio.sleep(0.05)
+        gc.collect()
+
+    asyncio.run(go())
+    assert "code.callers" in ops.queries and lost == []
 
 
 def test_a_caller_deadline_caps_the_wall(monkeypatch):
@@ -361,12 +466,12 @@ def test_a_caller_deadline_caps_the_wall(monkeypatch):
 
 
 def test_the_wall_is_the_lead_budget_less_the_time_spent(monkeypatch):
-    monkeypatch.setattr(lead.time, "monotonic", lambda: 100.5)
+    monkeypatch.setattr(lead.time, "monotonic", lambda: 100.2)
     monkeypatch.setattr(lead.request_work, "age_s", lambda: 0.0)
     monkeypatch.setattr(lead, "effective_budget_ms", lambda op, declared: declared)
-    assert lead.wall_s("code.symbol", 100.0) == pytest.approx(1.5 - 0.5 - 0.1)
-    assert lead.wall_s("code.grep", 100.0) == pytest.approx(1.8 - 0.5 - 0.1)
-    assert lead.wall_s("code.symbol", 98.0) == 0.0
+    assert lead.wall_s("code.symbol", 100.0) == pytest.approx(0.6 - 0.2 - 0.1)
+    assert lead.wall_s("code.grep", 100.0) == pytest.approx(1.0 - 0.2 - 0.1)
+    assert lead.wall_s("code.symbol", 99.0) == 0.0
 
 
 # ------------------------------------------------------------------ the wire
@@ -445,12 +550,27 @@ def _intel_on(monkeypatch):
     monkeypatch.setattr(settings, "code_namespace", "n")
 
 
+_LED = {
+    "symbol": "DB::Foo::bar",
+    "path": "src/Foo.cpp",
+    "line": 10,
+    "callers": {"count": 2, "top": []},
+}
+
+
 def _recorder(seen: list[dict[str, Any]]) -> Any:
     async def leads(op_name, org, ns, identity, rows, *, started, cap_s=math.inf, legs=()):
         seen.append({"op": op_name, "rows": [r["qualified_name"] for r in rows], "legs": legs})
         seen[-1]["cap_s"] = cap_s
         first = rows[0]
-        return [{"symbol": first["qualified_name"], "callers": {"count": 2, "top": []}}]
+        return [
+            {
+                "symbol": first["qualified_name"],
+                "path": first["path"],
+                "line": first["start_line"],
+                "callers": {"count": 2, "top": []},
+            }
+        ]
 
     return leads
 
@@ -502,7 +622,7 @@ def test_code_symbol_leads_by_default_and_prices_the_lead_shape(monkeypatch):
     ]
     dump = out.model_dump()
     assert list(dump)[0] == "lead"
-    assert dump["lead"] == [{"symbol": "DB::Foo::bar", "callers": {"count": 2, "top": []}}]
+    assert dump["lead"] == [_LED]
     assert shape == lead.LEAD_SHAPE
 
 
@@ -524,13 +644,26 @@ def test_code_symbol_reads_no_leg_its_other_blocks_read(monkeypatch):
 
 @pytest.mark.usefixtures("_intel_on")
 def test_a_token_budget_the_block_does_not_fit_withholds_it(monkeypatch):
-    tokens = lead.fit([{"symbol": "DB::Foo::bar", "callers": {"count": 2, "top": []}}], 0, 0)[1]
-    out, seen, shape = _symbol(monkeypatch, name="DB::Foo::bar", token_budget=tokens - 1)
-    assert len(seen) == 1 and "lead" not in out.model_dump() and shape == ""
-    assert out.tokens_returned <= tokens - 1
-    out, _, shape = _symbol(monkeypatch, name="DB::Foo::bar", token_budget=600)
-    assert "lead" in out.model_dump() and shape == lead.LEAD_SHAPE
-    assert out.tokens_returned <= 600
+    from server.code.domain.units import estimate_json_tokens
+
+    whole, _, _ = _symbol(monkeypatch, name="DB::Foo::bar")
+    block, card = estimate_json_tokens([_LED]), head_tokens(whole.definitions[0])
+    # room for the block but not for the block and the definition's card: the
+    # definition is served and the block withheld, though its legs ran
+    out, seen, shape = _symbol(monkeypatch, name="DB::Foo::bar", token_budget=block + card - 1)
+    assert len(seen) == 1 and "lead" not in out.model_dump() and shape == lead.LEAD_SHAPE
+    assert [d.symbol for d in out.definitions] == ["DB::Foo::bar"]
+    assert out.tokens_returned <= block + card - 1
+    out, _, shape = _symbol(monkeypatch, name="DB::Foo::bar", token_budget=block + card + 50)
+    assert out.model_dump()["lead"] == [_LED] and out.definitions
+    assert out.tokens_returned <= block + card + 50
+
+
+@pytest.mark.usefixtures("_intel_on")
+def test_a_block_whose_definition_is_not_served_is_left_out(monkeypatch):
+    out, seen, shape = _symbol(monkeypatch, name="DB::Foo::bar", min_fan_in=5)
+    assert len(seen) == 1 and not out.definitions and "lead" not in out.model_dump()
+    assert shape == lead.LEAD_SHAPE
 
 
 def _grep(monkeypatch, **fields: Any) -> tuple[Any, list[dict[str, Any]], str]:
@@ -623,3 +756,38 @@ def test_code_grep_leads_no_continuation_or_related_answer(monkeypatch):
         args = ("o", "n", query, bodies, 0.0, None, offset, related)
         assert asyncio.run(grep._grep_lead(*args)) == []
     assert seen == []
+
+
+# ------------------------------------------------------------------ callers inside Loom
+
+_INPUTS = {"CodeSymbolInput": "code.symbol", "CodeGrepInput": "code.grep"}
+
+
+def _call_name(node: ast.expr) -> str:
+    return node.attr if isinstance(node, ast.Attribute) else getattr(node, "id", "")
+
+
+def test_every_caller_inside_loom_says_whether_it_wants_the_block():
+    """A unit test stubs the legs out (tests/unit/conftest.py), so a caller inside Loom
+    that forgot `lead` would pass and run three legs a call in production: every input it
+    builds for code.symbol or code.grep, and every by-name call of them with literal
+    arguments, names `lead`."""
+    missing = []
+    for path in sorted(Path("server").rglob("*.py")):
+        if path.parts[1] == "transport":
+            continue
+        for node in ast.walk(ast.parse(path.read_text(), str(path))):
+            if isinstance(node, ast.Call) and _call_name(node.func) in _INPUTS:
+                if not any(k.arg == "lead" for k in node.keywords):
+                    missing.append(f"{path}:{node.lineno}")
+            elif (
+                isinstance(node, ast.Tuple)
+                and len(node.elts) == 2
+                and isinstance(node.elts[0], ast.Constant)
+                and node.elts[0].value in _INPUTS.values()
+                and isinstance(node.elts[1], ast.Dict)
+            ):
+                keys = {k.value for k in node.elts[1].keys if isinstance(k, ast.Constant)}
+                if "lead" not in keys:
+                    missing.append(f"{path}:{node.lineno}")
+    assert missing == []

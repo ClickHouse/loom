@@ -29,7 +29,7 @@ import itertools
 import logging
 import time
 from collections import OrderedDict, defaultdict
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Iterable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -127,7 +127,7 @@ def _served(hit: _Entry, writes: int | None) -> bool:
 
 
 async def _shared_load(
-    loading: _Loading, key: _Key, writes: int | None, start: Callable[[], Awaitable[Any]]
+    loading: _Loading, key: _Key, writes: int | None, start: Callable[[], Coroutine[Any, Any, Any]]
 ) -> Any:
     """One read per key at a time. A request joins the read in flight when it
     began at the mark the request reads at; a stale watermark (a negative mark)
@@ -138,7 +138,10 @@ async def _shared_load(
     if pending is not None and (pending[1] == writes or (_unread(writes) and _unread(pending[1]))):
         task = pending[0]
     else:
-        task = asyncio.ensure_future(start())
+        from server.core.ch import shared_context
+
+        # shared: the read runs outside the starter's best-effort block
+        task = asyncio.get_running_loop().create_task(start(), context=shared_context())
         loading[key] = (task, writes)
         _running.add(task)
         task.add_done_callback(functools.partial(_loaded, loading, key))

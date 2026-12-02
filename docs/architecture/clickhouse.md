@@ -874,6 +874,15 @@ errors get the one reconnect-retry. A statement that gets no pool slot within
 `LOOM_CH_POOL_WAIT_MS` fails with 503 `OVERLOADED` (`LOOM_CH_POOL_MAXSIZE` slots per
 process).
 
+Best-effort work a request adds beside its own reads, such as the code ops' `lead`
+block, runs in a lane of its own (`best_effort()`). Its statements hold at most their
+kind's share of the pool (an eighth of `LOOM_CH_POOL_MAXSIZE` for the `lead` block) and
+never wait for a slot: a statement past the share, or one that finds no slot free at
+once, raises `BusyError` before it is sent and the work reads as not done. The lane's
+deadline bounds each of its statements like a `statement_timeout()`. Work such a block
+starts for others (a load other requests join, a deferred write, a flush of the
+process's queued events) runs outside the lane and its deadline (`shared_context()`).
+
 Reads also carry per-traffic-class settings from `LOOM_CH_SETTINGS_BY_TRAFFIC_CLASS`
 (`production`, `interactive`, `bench`, `background`): `priority`, `max_threads`, and for
 background work a filesystem-cache bypass. They apply only to `SELECT`/`WITH` and never

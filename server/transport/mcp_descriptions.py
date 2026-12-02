@@ -1380,8 +1380,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "Find indexed text. Batch code and test prefixes in `pattern`. "
         "Path filters scope the batch. Bodies are on by default. "
         "Set `include_body: false` for excerpts, `context_lines: 0` for locations. "
-        "Bodies lead with the callers, tests and changing PRs of the definition the "
-        "pattern names. "
+        "With bodies, a `lead` block first names the callers, tests and changing PRs of "
+        "the definition the pattern names. "
         "Omitted match text is in its excerpt at the same path and line. "
         "Use code.search for behavior. "
         "Use literal strings or one RE2 string with `regex: true`. "
@@ -2189,7 +2189,7 @@ CODING_TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "code.grep": (
         "Batch exact code and test literals with path_globs. Keep default bodies for edits; "
-        "they lead with callers, tests and PRs. "
+        "the `lead` lists callers, tests, PRs. "
         "For excerpts, set `include_body: false` and `context_lines`. "
         "Omitted match text is in its excerpt. "
         "Use mode=files for paths only and regex=true for RE2.\n\n"

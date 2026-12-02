@@ -92,9 +92,11 @@ underscores. Toolsets: [MCP reference](../../reference/mcp.md#toolsets).
 
 `code.symbol` and `code.grep` start their answer with a `lead` block: what a
 text search cannot answer about the definition they found. It covers one
-definition outside test files and documents: for `code.symbol` the first one
-served, for `code.grep` the enclosing definition of a first page's bodies that
-the pattern names, else the first. Its entry carries `symbol`, `path` and
+definition outside test files and documents. For `code.symbol` it is the first
+definition the name resolves to, and the block is left out when the answer does
+not serve that definition (`min_fan_in`, `token_budget`). For `code.grep` it is
+the enclosing definition of a first page's bodies whose name the pattern holds
+as a whole identifier, else the first. Its entry carries `symbol`, `path` and
 `line` and three answers:
 
 | Key          | From                                                                           | Holds                                                                                                                                                         |
@@ -107,10 +109,17 @@ The three answers run at once: in `code.symbol` beside the op's own reads, in
 `code.grep` once the page's reads are done. Each passes the history policy gate
 its op has. They share what the op's `lead` latency budget leaves after the time
 already spent (under `deadline_ms`, at most the caller's deadline), and
-ClickHouse stops their statements soon after. The block is best effort: its
-statements hold at most an eighth of the server's ClickHouse pool
-(`ch_pool_maxsize`) and never wait for a slot. An answer that does not come back
-reads `{"unread": why}`, and the rest of the response is served:
+ClickHouse stops their statements soon after. The `lead` budget is the op's own
+plus a few hundred milliseconds: 600 ms for `code.symbol` and 1000 ms for
+`code.grep`. These values are not measured. They let `code.callers` answer in
+the common case, while `code.coverage_claim` and `code.symbol_history` answer
+when they are fast and read `deadline` otherwise. A deployment whose answers need
+longer raises the op's budget with `LOOM_LATENCY_BUDGET_OVERRIDES` (for example
+`{"code.symbol": "2x"}`, which scales the `lead` budget too) or
+`POST /v1/admin/budget.set`. The block is best effort: its statements hold at
+most an eighth of the server's ClickHouse pool (`ch_pool_maxsize`) and never
+wait for a slot. An answer that does not come back reads `{"unread": why}`, and
+the rest of the response is served:
 
 | `unread`     | Why                                                       |
 | ------------ | --------------------------------------------------------- |
@@ -123,9 +132,10 @@ reads `{"unread": why}`, and the rest of the response is served:
 
 An answer another block of the same response reads is left out: with `neighbours`, the
 `callers` and `tested` keys; with a `uses_brief` block, `callers`. A
-`token_budget` the block does not fit beside the uses block withholds it whole.
-`lead: false` leaves the block out. `code.edit_context` has no `lead` block; it
-reads the definition's tests itself.
+`token_budget` the block does not fit beside the uses block and the first
+definition's card withholds it whole. When no answer can start in time the
+block is left out. `lead: false` leaves the block out. `code.edit_context` has
+no `lead` block; it reads the definition's tests itself.
 
 Pass `pattern` as a list of exact strings to find any of them in one scan. For
 example, `["parse(", "parse_async("]` matches both fragments without escaping
