@@ -5,6 +5,7 @@ queue without anyone's words, and the rollout gate."""
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -374,9 +375,42 @@ def test_a_target_version_above_uint64_is_refused_before_any_write() -> None:
     body = {"org": ORG, "namespace": NS, "kind": "incorrect", "problem": "Wrong."}
     target = {"target_kind": "memory", "target_key": "pricing/plan"}
     top = 2**64 - 1  # loom.knowledge_reports.target_version is UInt64
-    assert KnowledgeReportsSubmitInput(**body, **target, target_version=top).target_version == top
-    with pytest.raises(PydanticValidationError, match="target_version"):
-        KnowledgeReportsSubmitInput(**body, **target, target_version=top + 1)
+    for sent in (top, str(top)):
+        submitted = KnowledgeReportsSubmitInput(**body, **target, target_version=sent)
+        assert submitted.target_version == top
+    for bad in (top + 1, str(top + 1), -1, "-1", "1e3", " 7", "١٢", ""):
+        with pytest.raises(PydanticValidationError, match="target_version"):
+            KnowledgeReportsSubmitInput(**body, **target, target_version=bad)
+
+
+def test_a_memory_version_above_2_53_stays_exact_from_submit_to_get(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A nanosecond memory version: a JavaScript number would read it as ...000.
+    exact = 1_800_000_000_000_000_001
+    _as(monkeypatch, "alice")
+    _target(monkeypatch, (exact, "a" * 64))
+    body = {
+        "org": ORG,
+        "namespace": NS,
+        "agent": "claude-code",
+        "kind": "outdated",
+        "target_kind": "memory",
+        "target_key": "pricing/plan",
+        "target_version": str(exact),
+        "problem": "The plan price changed in March.",
+    }
+    submitted = KnowledgeReportsSubmitInput.model_validate_json(json.dumps(body))
+    rid = asyncio.run(reports_app.handle_knowledge_reports_submit(submitted)).report_id
+    assert store.rows[rid]["target_version"] == exact
+    _as(monkeypatch, "maria", Role.ADMIN)
+    report = json.loads(_get(rid).model_dump_json())["report"]
+    assert report["target_version_text"] == str(exact)
+    assert report["target_changed"] is False
+    listed = asyncio.run(
+        reports_app.handle_knowledge_reports_list(KnowledgeReportsListInput(org=ORG, namespace=NS))
+    )
+    assert json.loads(listed.model_dump_json())["reports"][0]["target_version_text"] == str(exact)
 
 
 def test_a_missing_knowledge_report_names_no_target(

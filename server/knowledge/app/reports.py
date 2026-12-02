@@ -307,7 +307,7 @@ def _first_version(
         "state": "open",
         "target_kind": input.target_kind,
         "target_key": input.target_key,
-        "target_version": input.target_version,
+        "target_version": int(input.target_version),  # the validator made it an int
         "target_sha256": input.target_sha256,
         "problem": problem,
         "suggested_correction": input.suggested_correction.strip(),
@@ -361,7 +361,7 @@ async def handle_knowledge_reports_submit(
         raise NotFoundError(f"{input.target_kind} {input.target_key[:200]!r} was not found")
     row["related"] = await _linked(input.org, input.namespace, report_id, [], input.related)
     # What the reporter read, else what is there now.
-    row["target_version"] = input.target_version or target.version
+    row["target_version"] = int(input.target_version) or target.version
     row["target_sha256"] = input.target_sha256 or target.sha256
     await _check_cited(row, _cited(evidence, input.run_id))
     async with _claim(input.org, input.namespace, report_id) as held:

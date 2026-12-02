@@ -26,7 +26,10 @@ words, an optional suggested correction and, except for missing knowledge, a tar
 | `memory`   | the memory key | the memory version | the served content hash |
 | `document` | the source URI | the revision       | SHA-256 of its content  |
 
-A target the reporter did not say they read is stamped with what is there at submit.
+A target the reporter did not say they read is stamped with what is there at submit. A
+memory version is a nanosecond timestamp above 2^53, which a JavaScript number rounds, so
+`target_version` also takes a decimal string and a report carries `target_version_text`,
+the same version as a string, as `memory.get` carries `version_text`.
 Evidence is references only, `gap:<id>`, `reflection:<id>` or `run:<id>`, at most 20
 distinct ones, never copied text. Each reference, and the report's `run_id`, is checked as
 the caller would read what it points at (`server/knowledge/app/report_refs.py`): a run of

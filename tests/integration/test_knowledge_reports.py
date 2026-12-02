@@ -27,6 +27,9 @@ from server.knowledge.api.models_reports import (  # noqa: E402
 )
 from server.knowledge.app import reports as reports_app  # noqa: E402
 from server.knowledge.store import reports as reports_store  # noqa: E402
+from server.memory.api.models_crud import MemoryGetInput, MemorySetInput  # noqa: E402
+from server.memory.app.handlers import handle_memory_get  # noqa: E402
+from server.memory.app.write import handle_memory_set  # noqa: E402
 from server.tasks.api.models_run import RunBeginInput  # noqa: E402
 from server.tasks.app.run import handle_run_begin  # noqa: E402
 from tests.integration._resources import unique_org  # noqa: E402
@@ -180,6 +183,38 @@ async def test_handlers_file_take_and_add_evidence_under_the_claim(
     # With auth off no person stands behind the maintainer: the identity's sentinel.
     assert (report.reporter, report.assignee, report.evidence) == ("cli", "-", ["run:r9"])
     assert report.problem == "No refund policy." and report.target_readable
+
+
+async def test_a_memory_version_above_2_53_is_filed_and_read_back_exactly(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    org = unique_org("reportsv")
+    monkeypatch.setattr(reports_app, "every_replica_stores_reports", AsyncMock(return_value=True))
+    key = {"org": org, "namespace": NS, "agent": "cli", "memory_key": "pricing/plan"}
+    await handle_memory_set(MemorySetInput(**key, value="The plan is $20 a month."))
+    read = await handle_memory_get(MemoryGetInput(**key))
+    # A nanosecond version, which a JavaScript number rounds: the client sends the text.
+    assert read.version_text is not None and int(read.version_text) > 2**53
+    out = await reports_app.handle_knowledge_reports_submit(
+        KnowledgeReportsSubmitInput(
+            org=org,
+            namespace=NS,
+            agent="cli",
+            kind="outdated",
+            target_kind="memory",
+            target_key="pricing/plan",
+            target_version=read.version_text,
+            problem="The plan is $25 a month now.",
+        )
+    )
+    row = await reports_store.latest(org, NS, out.report_id)
+    assert row is not None and row["target_version"] == int(read.version_text)
+    got = await reports_app.handle_knowledge_reports_get(
+        KnowledgeReportsGetInput(org=org, namespace=NS, report_id=out.report_id)
+    )
+    assert got.report is not None
+    report = got.report
+    assert (report.target_version_text, report.target_changed) == (read.version_text, False)
 
 
 async def test_a_user_erasure_deletes_filed_reports_and_clears_the_taker() -> None:

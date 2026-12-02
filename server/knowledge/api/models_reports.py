@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 ReportKindWire = Literal["missing", "incorrect", "outdated"]
 ReportStateWire = Literal["open", "taken", "needs_evidence", "resolved", "dismissed"]
@@ -34,12 +34,13 @@ class KnowledgeReportsSubmitInput(BaseModel):
     target_key: str = Field(
         default="", max_length=512, description="The memory key, or the document's source URI."
     )
-    # The column is UInt64: a larger number must fail here, not at the insert.
-    target_version: int = Field(
+    # The column is UInt64: a larger number must fail here, not at the insert. A decimal
+    # string is accepted, as memory.delete_version's version: a memory version is a
+    # nanosecond timestamp above 2^53, which a JavaScript number rounds.
+    target_version: int | str = Field(
         default=0,
-        ge=0,
-        le=2**64 - 1,
-        description="The memory version or document revision you read.",
+        description="The memory version or document revision you read; a decimal string"
+        " keeps a memory version exact in JavaScript.",
     )
     target_sha256: str = Field(
         default="",
@@ -52,6 +53,17 @@ class KnowledgeReportsSubmitInput(BaseModel):
     related: list[str] = Field(
         default_factory=list, description="Other report ids about the same problem."
     )
+
+    @field_validator("target_version")
+    @classmethod
+    def _decimal(cls, v: int | str) -> int:
+        if isinstance(v, str):
+            if not (v.isascii() and v.isdigit()):
+                raise ValueError("`target_version` is a version number")
+            v = int(v)
+        if not 0 <= v < 2**64:
+            raise ValueError("`target_version` is a version number")
+        return v
 
 
 class KnowledgeReportsSubmitOutput(BaseModel):
@@ -77,12 +89,20 @@ class KnowledgeReport(BaseModel):
     target_kind: TargetKindWire = ""
     target_key: str = ""
     target_version: int = 0
+    # The same version as a decimal string, exact for a JavaScript caller (a memory
+    # version is above 2^53, which JSON.parse rounds). Set from `target_version`.
+    target_version_text: str = ""
     # True when the target changed or was deleted since the report was filed.
     target_changed: bool = False
     reporter: str
     assignee: str = ""
     created_at: datetime
     updated_at: datetime
+
+    @model_validator(mode="after")
+    def _target_version_text(self) -> KnowledgeReport:
+        self.target_version_text = str(self.target_version)
+        return self
 
 
 class KnowledgeReportDetail(KnowledgeReport):

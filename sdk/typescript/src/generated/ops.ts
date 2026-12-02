@@ -4436,6 +4436,7 @@ export interface KnowledgeReportDetail {
   target_kind?: "" | "memory" | "document";
   target_key?: string;
   target_version?: number;
+  target_version_text?: string;
   target_changed?: boolean;
   reporter: string;
   assignee?: string;
@@ -4476,6 +4477,7 @@ export interface KnowledgeReport {
   target_kind?: "" | "memory" | "document";
   target_key?: string;
   target_version?: number;
+  target_version_text?: string;
   target_changed?: boolean;
   reporter: string;
   assignee?: string;
@@ -4500,8 +4502,8 @@ export interface KnowledgeReportsSubmitInput {
   target_kind?: "" | "memory" | "document";
   /** The memory key, or the document's source URI. */
   target_key?: string;
-  /** The memory version or document revision you read. */
-  target_version?: number;
+  /** The memory version or document revision you read; a decimal string keeps a memory version exact in JavaScript. */
+  target_version?: number | string;
   /** Hash of the content you read, when you have it. */
   target_sha256?: string;
   /** What is wrong or missing. */
