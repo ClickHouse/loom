@@ -28,22 +28,22 @@ saved in Claude Code](#verify-shared-memory-between-claude-code-and-codex).
 - **The server URL**, for example `https://loom.example.com`, or `http://localhost:7777`
   for a stack started with `loom up`.
 - **A writer token for your namespace**, except against a single-user server on the same
-  machine: there the plugins and the install links for
+  machine: there the plugins and the local connections for
   [Cursor](../features/integrations/cursor.md#mcp-tools) and
-  [VS Code](../features/integrations/vscode.md#local-single-user-server) connect without one.
-  Create one in the dashboard at
-  `<server>/settings` → **Tokens**, or ask an operator to run
-  `loom mint-token --subject you --org <org> --namespaces <namespace> --roles writer`.
-  On a server with self-signup open, the Claude Code plugin can sign the machine up by
-  itself on the first session. See [what happens with no credential](#no-token-yet).
+  [VS Code](../features/integrations/vscode.md#local-single-user-server) connect without
+  one. Create one in the dashboard at `<server>/settings` → **Tokens**, or ask an operator
+  to run
+  `loom mint-token --subject you --org <org> --namespaces <namespace> --roles writer`. On
+  a server with self-signup open, the Claude Code plugin can sign the machine up by itself
+  on the first session. See [what happens with no credential](#no-token-yet).
 
 <a id="claude-code"></a>
 
 ## How do I give Claude Code shared memory?
 
 Install the Loom plugin with the server URL and a writer token for the namespace you
-want to share. The plugin loads relevant memories at session start and gives the agent
-tools to save and search facts.
+want to share. The plugin loads a primer at session start, recalls the memories relevant
+to the first prompt, and gives the agent tools to save and search facts.
 
 ```bash
 claude plugin marketplace add ClickHouse/loom
@@ -119,13 +119,17 @@ On a Cursor Teams or Enterprise plan, a team admin can import the [Cursor
 plugin](../features/integrations/cursor.md#plugin) for a Loom server with OAuth.
 The plugin carries the MCP entry and Loom's skills.
 
-For Cursor or VS Code against a single-user server on the same machine, no token is needed:
-use the [Cursor](../features/integrations/cursor.md#mcp-tools) or
-[VS Code](../features/integrations/vscode.md#local-single-user-server) install link. Otherwise, in the dashboard,
-open **Settings → Tokens**, fill in the **New token** form (press **New token** first if a
-token exists) and press **Create token**, then choose your client (Cursor, VS Code, Cline,
-Windsurf, Zed, Gemini CLI, OpenCode or Claude Desktop) under **Connect**: the dialog shows the entry for its
-config file, with the token in it. For any other MCP client, copy the entry from
+For Cursor or VS Code against a single-user server on the same machine, no token is
+needed: use the [Cursor install link](../features/integrations/cursor.md#mcp-tools) or
+follow the [VS Code setup](../features/integrations/vscode.md#check-for-an-existing-entry).
+To connect the Copilot harness to another Loom server, use the
+[Copilot configuration file](../features/integrations/vscode.md#remote-or-authenticated-server).
+For a server that needs a token, in the dashboard, open **Settings → Tokens**, fill in the
+**New token** form (press **New token** first if a token exists) and press
+**Create token**, then choose your client (Cursor, VS Code, Cline, Windsurf, Zed,
+Gemini CLI, OpenCode or Claude Desktop) under **Connect**. The dialog shows the entry for
+its config file, with the token in it. The **VS Code** option gives you the editor profile
+entry. For any other MCP client, copy the entry from
 [MCP clients](../features/integrations/mcp-clients.md). With the `loom` CLI installed
 (`pip install -e .` from a clone of the repository), one command writes the entry instead:
 

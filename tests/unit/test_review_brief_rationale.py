@@ -326,6 +326,39 @@ async def test_decisions_for_paths_keeps_the_first_paths_commit_on_a_tie(
 
 
 @pytest.mark.asyncio
+async def test_decisions_for_paths_names_a_fix_record_by_its_links_on_every_path(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A constraint that is also a fix record, found on two paths: its line names the
+    definition that the second path's link is at."""
+    from server.memory.app import code_link_reads, for_file
+
+    async def _readable(org: str, nss: set[str]) -> set[str]:
+        return nss
+
+    text = "`load` reads a closed cursor" + ", then the next page" * 12 + ". Fixed in `load`."
+    link = {
+        "path": "src/b.py",
+        "qualified_name": "src.b.load",
+        "start_line": 12,
+        "end_line": 40,
+        "state": "fresh",
+    }
+
+    async def _rows(inp: Any, *, whole_only: bool = False) -> tuple[list[dict[str, Any]], bool]:
+        hit = _hit("rules/load", tags=["constraint", "fix-record"]).model_dump()
+        links = [link] if inp.path == "src/b.py" else []
+        return [hit | {"value": json.dumps(text), "memory_id": "m1", "links": links}], False
+
+    monkeypatch.setattr(code_link_reads, "readable_namespaces", _readable)
+    monkeypatch.setattr(for_file, "listing_rows", _rows)
+    rows, *_ = await code_plane_reads.decisions_for_paths(
+        "acme", "code-widgets", ["src/a.py", "src/b.py"], limit=5
+    )
+    assert ": fixed earlier in load (lines 12-40); before the fix: `load` reads" in rows[0]["line"]
+
+
+@pytest.mark.asyncio
 async def test_decisions_for_paths_merges_paths_worst_state_and_orders_constraints_first(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

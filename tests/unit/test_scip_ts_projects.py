@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 _SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "scip_harness" / "scip_ts_projects.py"
@@ -139,9 +142,21 @@ def test_discover_preserves_explicit_tsconfig_file_references(tmp_path: Path) ->
     assert discover_umbrella_projects(tmp_path) == ["packages/app/tsconfig.build.json"]
 
 
-def test_delta_falls_back_when_any_typescript_path_is_unowned() -> None:
+def test_a_typescript_path_no_member_owns_selects_no_member() -> None:
+    """The merge keeps a document only from a member that owns it, so no member's
+    index can hold an unowned path: indexing every member for it converts nothing."""
+    projects = ["packages/app", "packages/lib"]
+    assert select_projects_for_delta(projects, ["tools/build.ts"]) == []
+    assert select_projects_for_delta(projects, ["tools/build.ts", "README.md"]) == []
+
+
+def test_an_unowned_path_beside_a_selecting_one_keeps_the_full_set() -> None:
+    """The converter reads definition kinds from every member it is given: a narrower
+    set would write fewer `calls` edges for the window's owned files than the full set."""
     projects = ["packages/app", "packages/lib"]
     assert select_projects_for_delta(projects, ["packages/app/src/a.ts", "outside.ts"]) == projects
+    # an unowned manifest beside it rebuilds every member, as before
+    assert select_projects_for_delta(projects, ["tools/build.ts", "tools/package.json"]) == projects
     assert select_projects_for_delta(
         ["packages/app/tsconfig.build.json", "packages/lib"],
         ["packages/app/src/a.ts"],
@@ -206,3 +221,34 @@ def test_delta_selects_a_root_tsconfig_for_a_root_source_change() -> None:
         "tsconfig.app.json",
         "packages/lib",
     ]
+
+
+def test_filter_reads_and_prints_names_that_are_not_utf8(tmp_path: Path) -> None:
+    """Window lists carry raw git names; a member path is printed back byte for byte."""
+    changed = tmp_path / "changed.txt"
+    changed.write_bytes(b"packages/caf\xe9/src/a.ts\npackages/lib/caf\xe9.md\n")
+    # A UTF-8 locale other than C gives stdout the strict error handler;
+    # pin it so the test does not depend on the host's locale.
+    env = {**os.environ, "PYTHONIOENCODING": "utf-8:strict"}
+    env.pop("PYTHONUTF8", None)
+    out = subprocess.run(
+        [
+            sys.executable,
+            os.fsencode(_SCRIPT),
+            b"filter",
+            b"--changed-file-list",
+            os.fsencode(changed),
+            b"--",
+            b"packages/caf\xe9",
+            b"packages/lib",
+        ],
+        env=env,
+        check=True,
+        capture_output=True,
+    )
+    assert out.stdout == b"packages/caf\xe9\n"
+    changed.write_bytes(b"caf\xe9.md\npackage.json\n")
+    for cmd in (b"has-config", b"has-shared"):
+        argv = [sys.executable, os.fsencode(_SCRIPT), cmd, b"--changed-file-list"]
+        rc = subprocess.run([*argv, os.fsencode(changed)], env=env, capture_output=True)
+        assert rc.returncode == 0, rc.stderr
