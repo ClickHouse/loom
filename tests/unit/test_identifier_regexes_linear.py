@@ -32,6 +32,17 @@ CASES = [
     # an opening fence that never ends its line, and blocks that never close
     pytest.param(lambda s: spelled_names(s, 32), "```" + " " * 20000 + "x", id="code-search-fence"),
     pytest.param(lambda s: spelled_names(s, 32), "~~~py\n```py\n" * 20000, id="code-search-open"),
+    # a Python block of exception lines, and one of lines that never get to their colon
+    pytest.param(
+        lambda s: spelled_names(s, 32),
+        "```py\n" + "E  a.b: f_x(\n" * 20000,
+        id="code-search-raised",
+    ),
+    pytest.param(
+        lambda s: spelled_names(s, 32),
+        "```py\n" + ("E" + " " * 200 + "a" * 200 + "\n") * 500,
+        id="code-search-unraised",
+    ),
     pytest.param(extract_anchors, "Ab" + "0" * 25 + "_", id="tracker-anchors"),
     pytest.param(lambda s: sort_mentions([s], s), "Ab" + "A" * 27 + "_", id="decision-mentions"),
     pytest.param(fake._CAMEL_RE.findall, "Ab" + "A" * 27 + "_", id="fake-mentions"),

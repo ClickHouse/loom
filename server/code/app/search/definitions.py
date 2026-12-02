@@ -23,6 +23,7 @@ from server.code.app.symbol.trace import (
     python_frames,
     text_outside_python_traces,
 )
+from server.code.domain.extract.name_scope import LANGUAGE_EXTENSIONS
 from server.code.domain.idents import spelled_names
 from server.code.domain.search_scope import SearchScope
 from server.code.domain.units import CodeUnit, unit_from_chunk
@@ -113,13 +114,13 @@ def _matching(name: tuple[str, ...], rows: list[dict[str, Any]]) -> list[dict[st
 
 def _reached_by_bare_call(path: str, qualified_name: str) -> bool:
     """Whether a call written without a receiver in pasted Python can be a call of
-    the definition `qualified_name` in `path`. A Python definition is one when it is a
-    function or a class of its module (`pkg.signing::dumps`): a method is called on
-    its object, and a function nested in another only inside it. `len(rows)` in a
-    reproducer is the builtin, not the `len` method of a class of the repository. A
-    definition in any other language stays: this reads how Python calls and how its
-    qualified names are scoped."""
-    python = path.lower().endswith((".py", ".pyi"))
+    the definition `qualified_name` in `path`. A definition of a file read as Python,
+    a stub and a notebook among them, is one when it is a function or a class of its
+    module (`pkg.signing::dumps`): a method is called on its object, and a function
+    nested in another only inside it. `len(rows)` in a reproducer is the builtin, not
+    the `len` method of a class of the repository. A definition in any other language
+    stays: this reads how Python calls and how its qualified names are scoped."""
+    python = path.lower().endswith(LANGUAGE_EXTENSIONS["python"])
     return not python or qualified_name.count("::") == 1
 
 

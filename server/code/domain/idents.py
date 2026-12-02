@@ -52,10 +52,17 @@ _WORD_RE = re.compile(r"\w")
 _EXTENSION_RE = re.compile(r"\.\w+(?![\w(])")  # `query.py`, not the call `obj.save()`
 # A fenced block marked as Python, to its closing fence or to the end of a text that
 # was cut inside it. A fence that names no language may hold output, where `save()` is
-# an error message's spelling of a method.
+# an error message's spelling of a method. Only a fence that starts a line closes the
+# block: one written after the last line of the code does not, and the block then runs
+# to the next fence or to the end, with the prose in between read as its code.
 _PYTHON_FENCE_RE = re.compile(
     r"^[ \t]*(```|~~~)[ \t]*py(?:thon)?3?[ \t\r]*\n.*?(?:^[ \t]*\1|\Z)", re.I | re.M | re.S
 )
+# A line that leads with an exception's class and a colon, as the interpreter and
+# pytest (`E   `) print what was raised: output pasted under the code, where `save()`
+# is again the message's spelling. An annotated assignment (`rows: list = load()`) has
+# the same shape, so its call is read as one outside a block.
+_RAISED_LINE_RE = re.compile(r"^[ \t]*(?:E[ \t]+)?[A-Za-z_][\w.]*:.*", re.M)
 _DEFINES_RE = re.compile(r"\b(?:def|class)[ \t]+$")  # `def save(` defines, it does not call
 
 
@@ -73,12 +80,25 @@ def _path_runs(query: str) -> list[tuple[int, int]]:
     return runs
 
 
-def _pasted_call(query: str, at: int, fences: list[tuple[int, int]]) -> bool:
+def _pasted_python(query: str) -> list[tuple[int, int]]:
+    """The spans of the code a query pastes as Python, in text order: each block of
+    `_PYTHON_FENCE_RE` without its lines of `_RAISED_LINE_RE`."""
+    spans = []
+    for block in _PYTHON_FENCE_RE.finditer(query):
+        at = block.start()
+        for raised in _RAISED_LINE_RE.finditer(query, at, block.end()):
+            spans.append((at, raised.start()))
+            at = raised.end()
+        spans.append((at, block.end()))
+    return spans
+
+
+def _pasted_call(query: str, at: int, pasted: list[tuple[int, int]]) -> bool:
     """Whether the name called at `at` is called from pasted Python: inside one of
-    `fences`, the spans of its blocks in text order, and not on the `def` or `class`
-    line that defines it."""
-    block = bisect_right(fences, (at, at)) - 1  # the last block that opens before `at`
-    inside = block >= 0 and at < fences[block][1]
+    the spans of `_pasted_python`, and not on the `def` or `class` line that defines
+    it."""
+    span = bisect_right(pasted, (at, at)) - 1  # the last span that opens before `at`
+    inside = span >= 0 and at < pasted[span][1]
     return inside and not _DEFINES_RE.search(query, max(at - 16, 0), at)
 
 
@@ -105,10 +125,12 @@ def spelled_names(
     (`len(rows)` in a reproducer), up to its end and not only up to the last name
     kept. A call like that reaches a function or a class of a module and never a
     method. A name the prose spells too, or the code calls on a receiver
-    (`self.len()`) or defines (`def len(self):`), is not one."""
+    (`self.len()`) or defines (`def len(self):`), is not one, and neither is one a
+    line of the block calls in the message of an exception
+    (`ValueError: save() prohibited`)."""
     found: dict[tuple[str, ...], bool] = {}
     paths, at = _path_runs(query), 0
-    fences = [m.span() for m in _PYTHON_FENCE_RE.finditer(query)]
+    python = _pasted_python(query)
     for m in _SPELLED_RE.finditer(query):
         ahead, after = query[max(m.start() - 2, 0) : m.start()], query[m.end() : m.end() + 4]
         before = ahead[-1:]
@@ -133,6 +155,6 @@ def spelled_names(
             continue
         if parts not in found and len(found) >= limit:
             continue  # a later mention of a name already found still says how it is used
-        pasted = called and not lead and len(parts) == 1 and _pasted_call(query, m.start(), fences)
+        pasted = called and not lead and len(parts) == 1 and _pasted_call(query, m.start(), python)
         found[parts] = found.get(parts, True) and pasted
     return list(found), frozenset(parts for parts, pasted in found.items() if pasted)

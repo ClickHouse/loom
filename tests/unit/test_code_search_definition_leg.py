@@ -213,6 +213,30 @@ def test_only_a_fenced_block_marked_as_python_is_pasted_python() -> None:
     assert _pasted_calls("len(rows) fails") == []
 
 
+def test_the_message_of_an_exception_in_a_python_block_is_no_pasted_python() -> None:
+    def raised(line: str, indent: str = "") -> list[str]:
+        lines = ["```python", ">>> obj.save(force=True)", line, "```"]
+        return _pasted_calls("\n".join(indent + each for each in lines))
+
+    # a session or an error pasted under the reproducer: the interpreter's line, one
+    # with the module of its class, pytest's, and each in a block under a list item
+    assert raised("ValueError: save() prohibited to prevent data loss") == []
+    assert raised("pkg.errors.Unsaved: save() prohibited") == []
+    assert raised("E   ValueError: save() prohibited") == []
+    assert raised("ValueError: save() prohibited", indent="  ") == []
+    # a traceback with no frame in a file is not taken out before the names are read
+    stdin = 'Traceback (most recent call last):\n  File "<stdin>", line 1, in <module>'
+    assert raised(f"{stdin}\nValueError: save() prohibited") == []
+    # the code around such a line is still pasted Python, and so is a call in a line
+    # that only has a colon further in
+    assert raised("ValueError: save() prohibited\nlen(rows)") == ["len"]
+    assert raised("for row in rows: save(row)") == ["save"]
+    assert raised("print(f'saved: {save(row)}')") == ["print", "save"]
+    # an annotated assignment has the shape of such a line: its call is read as one
+    # outside a block
+    assert raised("rows: list = load(path)") == []
+
+
 # ---- the definitions read for them --------------------------------------------------
 
 
@@ -408,6 +432,9 @@ def test_a_name_only_called_from_pasted_python_names_no_method() -> None:
     assert _reached("```\nlen(rows)\n```", symbols) == method
     assert _reached("`len` is off by one\n```python\nlen(rows)\n```", symbols) == method
     assert _reached("```python\nself.len()\n```", symbols) == method
+    # and so does the message of an exception pasted under the code
+    session = "```python\n>>> rows.len()\nTypeError: len() takes no arguments\n```"
+    assert _reached(session, symbols) == method
     # a function nested in another, or a class in a class, is not reached either
     nested = [
         _sym("helper", "pkg.a::outer::helper", "pkg/a.py"),
@@ -415,6 +442,12 @@ def test_a_name_only_called_from_pasted_python_names_no_method() -> None:
     ]
     assert _reached("```python\nhelper(Meta())\n```", nested) == []
     assert _reached("helper(Meta())", nested) == ["pkg.a::outer::helper", "pkg.a::Model::Meta"]
+    # a notebook is Python too: its method is left out and its function is named
+    notebook = [
+        _sym("len", "nb.__notebook__::Rows::len", "nb.ipynb"),
+        _sym("load", "nb.__notebook__::load", "nb.ipynb"),
+    ]
+    assert _reached("```python\nlen(load(path))\n```", notebook) == ["nb.__notebook__::load"]
     # a definition in another language stays: the rule reads Python's scopes
     other = [_sym("len", "pkg::Buffer::len", "src/buffer.cpp")]
     assert _reached("```python\nlen(rows)\n```", other) == ["pkg::Buffer::len"]
