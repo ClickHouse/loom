@@ -149,12 +149,12 @@ async def protected_live_read(
                         raise WorkerReadRefused("timeout")
                     # Tagged as this op's fence, not the mirror publication around it.
                     async with asyncio.timeout_at(end):
-                        with query_tag("knowledge.source.live.fence"), sequential_reads():
-                            await check()
-                        # The fence rereads the source under the source lock that
-                        # source writes hold exclusively, so a change committed after
-                        # this check still stops the frame.
                         with query_tag("knowledge.source.live.fence"):
+                            with sequential_reads():
+                                await check()
+                            # The fence rereads the source under the source lock that
+                            # source writes hold exclusively, so a change committed
+                            # after this check still stops the frame.
                             await fence_delivery(scope, deliver, end, recheck_source)
 
             await _retain(auth, fence, retain_until)

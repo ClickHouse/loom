@@ -221,3 +221,58 @@ async def test_large_live_body_fits_the_publication_budget_without_repeat_lookup
         await response
         assert sent == len(body)
         assert checks == transactions + 1
+
+
+@pytest.mark.asyncio
+async def test_the_fence_tags_its_checks_as_the_live_fence(monkeypatch):
+    from types import SimpleNamespace
+
+    from starlette.responses import Response
+
+    from server.core import request_tail
+    from server.core.ch import current_query_tag
+    from server.knowledge.app import mcp_worker_protected as protected
+
+    tags: list[tuple[str, str]] = []
+    retained = False
+
+    async def check():
+        if retained:
+            tags.append(("check", current_query_tag()))
+
+    async def fence(scope, deliver, deadline, recheck_source):
+        tags.append(("fence", current_query_tag()))
+        await deliver()
+
+    async def live_read(*, resolve, worker, retain, deadline):
+        nonlocal retained
+        retained = True
+        await retain(_SCOPE, check, deadline)
+
+    async def app(scope, receive, send):
+        await protected.protected_live_read(
+            SimpleNamespace(org=_SCOPE.org),
+            SimpleNamespace(
+                fence_delivery=fence,
+                source=None,
+                connection=None,
+                enrollment=None,
+                worker=None,
+                worker_approval=None,
+            ),
+            deadline=asyncio.get_running_loop().time() + 5,
+        )
+        await Response(b"body")(scope, receive, send)
+
+    async def send(message):
+        return None
+
+    auth = SimpleNamespace(org=_SCOPE.org)
+    monkeypatch.setattr(protected, "current_auth", lambda: auth)
+    monkeypatch.setattr(protected, "_require_context", lambda org, auth: None)
+    monkeypatch.setattr(protected, "read_selected_live", live_read)
+    monkeypatch.setattr(protected.request_work, "mark_mirrored", lambda: True)
+    monkeypatch.setattr(protected.session_admission, "require", AsyncMock())
+    await request_tail.RequestTailMiddleware(app)({"type": "http"}, None, send)
+    assert tags and {tag for _, tag in tags} == {"knowledge.source.live.fence"}
+    assert {kind for kind, _ in tags} == {"check", "fence"}

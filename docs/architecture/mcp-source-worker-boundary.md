@@ -18,13 +18,15 @@ stores opaque worker and connection identifiers, their generations and the appro
 profile digest. The worker resolves the connection within its own credential
 authority. Neither side uses the other side's credential at the upstream endpoint.
 
-No operation runs enrollment in this build; the store and verification it will use
-ship here. Enrollment matches a short worker-signed statement to a challenge issued
-for the authenticated owner and current approved profile. The statement contains
-opaque connection metadata only. Loom verifies the worker's separate enrollment key,
-consumes the challenge with the link write, and never uses an enrollment statement
-to authorize a read. A newer connection generation replaces older authority without
-erasing a copy or moving it to another account.
+This build serves only the live read. No operation yet writes a collection approval,
+links a team reader, runs enrollment or the selection proof, or registers a worker
+source; the stores and checks those operations will use ship here, and this page
+describes what they require. Enrollment matches a short worker-signed statement to a
+challenge issued for the authenticated owner and current approved profile. The
+statement contains opaque connection metadata only. Loom verifies the worker's
+separate enrollment key, consumes the challenge with the link write, and never uses
+an enrollment statement to authorize a read. A newer connection generation replaces
+older authority without erasing a copy or moving it to another account.
 
 ## Worker provisioning
 
@@ -123,15 +125,14 @@ credential export. An agent's own integration does not establish that authority.
 
 ## Account enrollment
 
-No operation runs this flow in this build; it describes what the shipped enrollment
-store and verifier require. An authenticated owner selects an externally provisioned
-connection. Loom issues a short challenge for its exact organization, owner, worker,
-profile, nonce, opaque connection ID and generation. The worker has a separate key
-for signing its statement about the current account. Neither the challenge nor the
-statement includes the token or endpoint. Loom verifies the statement and checks
-approval again under the same store locks as it consumes the challenge. A retired
-generation cannot be restored by replaying a proof. Team readers still enroll their
-own accounts separately for the selected source.
+An authenticated owner selects an externally provisioned connection. Loom issues a
+short challenge for its exact organization, owner, worker, profile, nonce, opaque
+connection ID and generation. The worker has a separate key for signing its
+statement about the current account. Neither the challenge nor the statement
+includes the token or endpoint. Loom verifies the statement and checks approval
+again under the same store locks as it consumes the challenge. A retired generation
+cannot be restored by replaying a proof. Team readers still enroll their own
+accounts separately for the selected source.
 
 The Postgres enrollment records contain only scoped identity, provenance,
 bindings, generation and expiry. Expired challenges can be removed in bounded
