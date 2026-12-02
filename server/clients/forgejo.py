@@ -18,6 +18,7 @@ differs from GitHub's:
 
 from __future__ import annotations
 
+import logging
 from datetime import UTC, datetime
 from typing import Any
 
@@ -32,6 +33,8 @@ from server.clients.github import (
     pr_base_ref,
 )
 from server.settings import settings
+
+logger = logging.getLogger("loom.clients.forgejo")
 
 # Forgejo caps a page at its own MAX_RESPONSE_ITEMS (50 by default), so a larger value
 # would change nothing.
@@ -66,9 +69,8 @@ async def _get_page(
     except httpx.RequestError as e:
         raise GitHubError(f"GET {url} -> {type(e).__name__}") from e
     except OSError as e:  # the CA bundle cannot be read
-        raise GitHubError(
-            f"LOOM_CODE_GIT_CA_FILE {settings.code_git_ca_file} cannot be read: {e.strerror or e}"
-        ) from e
+        logger.warning("LOOM_CODE_GIT_CA_FILE %s cannot be read: %s", settings.code_git_ca_file, e)
+        raise GitHubError("LOOM_CODE_GIT_CA_FILE cannot be read") from e
     if resp.status_code == 429:
         raise RateLimited(f"rate limited; retry after {resp.headers.get('Retry-After', '?')}s")
     if resp.status_code >= 400:

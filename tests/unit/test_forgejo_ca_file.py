@@ -5,7 +5,7 @@ host, and against the default roots when none is set."""
 from __future__ import annotations
 
 import asyncio
-import re
+import logging
 import ssl
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -72,11 +72,16 @@ async def test_a_certificate_the_bundle_does_not_vouch_for_is_refused(
             await forgejo._get_page(_pulls(server), "", {})
 
 
-async def test_an_unreadable_bundle_is_a_github_error(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+async def test_an_unreadable_bundle_is_a_github_error_that_names_only_the_setting(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     missing = str(tmp_path / "missing.pem")
     monkeypatch.setattr(settings, "code_git_ca_file", missing)
-    message = f"LOOM_CODE_GIT_CA_FILE {missing} cannot be read: No such file or directory"
-    with pytest.raises(GitHubError, match=re.escape(message)):
-        await forgejo._get_page("https://127.0.0.1:1/api/v1/repos/a/b/pulls", "", {})
+    with caplog.at_level(logging.WARNING, logger="loom.clients.forgejo"):
+        with pytest.raises(GitHubError) as raised:
+            await forgejo._get_page("https://127.0.0.1:1/api/v1/repos/a/b/pulls", "", {})
+    assert str(raised.value) == "LOOM_CODE_GIT_CA_FILE cannot be read"
+    [record] = [r for r in caplog.records if r.name == "loom.clients.forgejo"]
+    assert record.levelno == logging.WARNING
+    assert missing in record.getMessage()
+    assert "No such file or directory" in record.getMessage()
