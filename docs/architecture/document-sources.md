@@ -39,13 +39,14 @@ A source ends with its namespace: `code.repo.remove`, `namespace.delete`,
 `collection.delete` and a namespace erasure each retire the namespace's sources under
 its source lease, clearing their credentials, as `code.repo.remove` does today, so no
 source outlives its namespace with a sealed credential or writes back what an erasure
-took. A worker source registration goes inactive with its stored bytes and no queued
-cleanup. Native mirror retirement finds a source's copies by the sync worker's actor and
-the source's `source-id` tag, which a worker's copies need not carry, so it cannot find
-them. A namespace erasure still purges every mirror the namespace has had, worker
-copies included; after `namespace.delete`, `collection.delete` or `code.repo.remove`,
-which retire sources without erasing, copies a later build wrote for a worker source
-stay until a build with worker cleanup removes them.
+took. A worker source registration goes inactive with its config and items unchanged,
+its credentials cleared, as are a crawl row's selected addresses, approval and
+registrant, and no queued cleanup. Native mirror retirement finds a source's copies by
+the sync worker's actor and the source's `source-id` tag, which a worker's copies need
+not carry, so it cannot find them. A namespace erasure still purges every mirror the
+namespace has had, worker copies included; after `namespace.delete`, `collection.delete`
+or `code.repo.remove`, which retire sources without erasing, copies a later build wrote
+for a worker source stay until a build with worker cleanup removes them.
 
 `knowledge.source.check`, `remove`, `update`, `rotate`, `sync_now`, `push_configure`,
 `push_status` and `push_confirm` refuse a worker source with `SOURCE_WORKER_OWNED`,

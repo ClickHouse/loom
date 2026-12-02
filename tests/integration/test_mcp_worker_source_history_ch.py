@@ -25,6 +25,7 @@ NAMESPACE = "selected"
 OWNER = "fixture-owner"
 RAW_CONFIG = ' {"unknown": '
 RAW_ITEMS = '[{"selected": 1}, '
+RAW_OPTIONS = '{"addresses": ["https://docs.example.test/"]'
 
 
 @dataclass
@@ -50,6 +51,7 @@ class Registry:
         active: bool = False,
         shared: bool = False,
         sealed: bool = False,
+        crawl: bool = False,
         owner: str = OWNER,
     ) -> tuple[str, str, str]:
         source_id = str(uuid4())
@@ -76,6 +78,13 @@ class Registry:
         }
         if sealed:
             row |= {"credential_enc": "sealed-credential", "secret_enc": "sealed-secret"}
+        if crawl:
+            row |= {
+                "credential_mode": "crawl",
+                "options_json": RAW_OPTIONS,
+                "approval_enc": "sealed-approval",
+                "registrant_subject": OWNER,
+            }
         async with self.locked(kind, namespace):
             await self.ch.insert("loom.knowledge_sources", [row])
         return source_id, kind, row["connection_id"]
@@ -134,12 +143,15 @@ def _unchanged(before: dict[str, Any], after: dict[str, Any], *changed: str) -> 
     }
 
 
+@pytest.mark.parametrize("crawl", [False, True])
 async def test_namespace_retirement_clears_a_worker_rows_credentials_only(
-    registry: Registry,
+    registry: Registry, crawl: bool
 ) -> None:
     set_query_tag("test.mcp-worker-source-history.retire")
-    namespace = "retiring"
-    await registry.seed("target", worker=True, namespace=namespace, active=True, sealed=True)
+    namespace = "retiring-crawl" if crawl else "retiring"
+    await registry.seed(
+        "target", worker=True, namespace=namespace, active=True, sealed=True, crawl=crawl
+    )
 
     before = await registry.raw("target", namespace)
     async with sources_lease(registry.org, namespace, ch=registry.ch):
@@ -147,7 +159,16 @@ async def test_namespace_retirement_clears_a_worker_rows_credentials_only(
     raw = await registry.raw("target", namespace)
     assert before is not None and raw is not None
     assert not raw["active"] and not raw["credential_enc"] and not raw["secret_enc"]
-    assert _unchanged(before, raw, "active", "credential_enc", "secret_enc")
+    cleared = ["active", "credential_enc", "secret_enc"]
+    if crawl:
+        # A crawl row's selected addresses, approval and registrant go too.
+        assert (raw["options_json"], raw["approval_enc"], raw["registrant_subject"]) == (
+            "{}",
+            "",
+            "",
+        )
+        cleared += ["options_json", "approval_enc", "registrant_subject"]
+    assert _unchanged(before, raw, *cleared)
 
 
 async def test_the_native_connected_inventory_leaves_out_a_legacy_marked_worker_row(
