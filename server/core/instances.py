@@ -151,7 +151,7 @@ async def beat(ch: Any, *, stopped: bool = False) -> None:
 
 def _attach_observation(participant_id: str) -> dict[str, Any] | None:
     """Unsupported lifecycle or sub-millisecond cadence reports no attach capability."""
-    from server.core.provider_process import has_certificate, participant_proof
+    from server.core.provider_process import participant_proof
     from server.core.retirement import get_gate
 
     role = get_gate().role
@@ -162,7 +162,8 @@ def _attach_observation(participant_id: str) -> dict[str, Any] | None:
     except ValueError:
         return None
     period = Decimal(str(settings.instance_heartbeat_seconds))
-    if not has_certificate(proof) or not period.is_finite():
+    # A role is installed, so the proof is certified or empty (/proc unreadable).
+    if not proof or not period.is_finite():
         return None
     numerator, denominator = period.as_integer_ratio()
     period_ms, remainder = divmod(numerator * 1000, denominator)
