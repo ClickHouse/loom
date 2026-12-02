@@ -26,13 +26,14 @@ last value, and while the key is `null` `router_why` names the last transient ca
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import time
 from datetime import datetime
 from typing import TYPE_CHECKING
 
 from server.core import cell
+from server.core.cell_identity import is_cell_name
+from server.core.strict_json import decode_json
 from server.settings import settings
 
 if TYPE_CHECKING:
@@ -243,7 +244,7 @@ async def placement_capacity() -> dict[str, object]:
         "reason": "placement evidence unavailable",
     }
     name, deployment_id = settings.cell, cell.deployment_id()
-    if not cell.NAME.fullmatch(name) or not deployment_id or unset():
+    if not is_cell_name(name) or not deployment_id or unset():
         return unknown
     if _capacity_reading:
         return {**unknown, "reason": "a capacity observation is already in progress"}
@@ -263,7 +264,7 @@ async def placement_capacity() -> dict[str, object]:
                     return unknown
                 raw = await read_capped(response, _CAPACITY_MAX_BYTES)
             answer = (
-                _placement_evidence(json.loads(raw), name, deployment_id)
+                _placement_evidence(decode_json(raw.decode()), name, deployment_id)
                 if raw is not None
                 else None
             )
