@@ -109,6 +109,24 @@ def test_route_file_errors_name_the_file_without_values(tmp_path) -> None:
 
 
 @pytest.mark.parametrize(
+    "profiles",
+    [
+        {"org": [{"digest": "F" * 64, "modes": ["live"]}]},
+        {"org": [{"digest": "f" * 64, "modes": []}]},
+        {"org": [{"digest": "f" * 64, "modes": ["write"]}]},
+        {"o" * 256: [{"digest": "f" * 64, "modes": ["live"]}]},
+    ],
+)
+def test_route_file_refuses_profiles_of_the_wrong_shape(tmp_path, profiles) -> None:
+    # The profile dataclass trusts the file model for these shapes.
+    path = tmp_path / "routes.json"
+    path.write_text(json.dumps({"version": 1, "workers": [{**_ROUTE, "profiles": profiles}]}))
+    with pytest.raises(ValueError, match="^invalid source worker route configuration") as error:
+        load_worker_routes(path)
+    assert "workers.0.profiles" in str(error.value)
+
+
+@pytest.mark.parametrize(
     ("field", "configured", "above_limit"),
     [
         ("knowledge_source_worker_frame_timeout_s", 0.25, 1.01),

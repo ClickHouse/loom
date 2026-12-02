@@ -7,7 +7,10 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from server.core import pg
-from server.knowledge.store.pg_worker_row_lock import fetchrow_for_share
+from server.knowledge.store.pg_worker_row_lock import (
+    fetchrow_for_share,
+    require_authority_transaction,
+)
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -112,8 +115,7 @@ async def replace_on(
 ) -> WorkerApproval | None:
     """Change only the exact approval the authorized admin observed, recording the admin
     as the row's writer (`actor`): an approval is the collection's, not the admin's."""
-    if not pg.enabled() or not conn.is_in_transaction():
-        raise RuntimeError("worker approval requires an authority transaction")
+    require_authority_transaction(conn)
     if (
         type(modes) is not int
         or not 0 <= modes <= _ALL_MODES

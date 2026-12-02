@@ -49,8 +49,6 @@ class WorkerRoute:
     def __post_init__(self) -> None:
         if not (
             self.worker_id.int
-            and self.tls.check_hostname
-            and self.tls.verify_mode == ssl.CERT_REQUIRED
             and self.issuer.isascii()
             and 0 < len(self.profiles) <= _MAX_PROFILES_PER_WORKER
             and len({(profile.org, profile.digest) for profile in self.profiles})

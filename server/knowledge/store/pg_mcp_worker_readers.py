@@ -7,7 +7,10 @@ from typing import TYPE_CHECKING
 
 from server.core import pg
 from server.knowledge.store.pg_mcp_worker_enrollment import WriteOrigin
-from server.knowledge.store.pg_worker_row_lock import fetchrow_for_share
+from server.knowledge.store.pg_worker_row_lock import (
+    fetchrow_for_share,
+    require_authority_transaction,
+)
 
 if TYPE_CHECKING:
     from uuid import UUID
@@ -100,8 +103,7 @@ async def set_on(
     origin: WriteOrigin,
 ) -> int | None:
     """The caller holds the current source, worker profile, and account authorizations."""
-    if not pg.enabled() or not conn.is_in_transaction():
-        raise RuntimeError("source reader link requires an authority transaction")
+    require_authority_transaction(conn)
     generations = (selection_generation, connection_generation)
     if not (
         all(type(value) is int and 0 < value < 2**63 for value in generations)
@@ -131,8 +133,7 @@ async def revoke_on(
     conn: Connection, key: LinkKey, *, expected_link_generation: int, origin: WriteOrigin
 ) -> bool:
     """Unlink the reader, recording the revoker as the row's last writer."""
-    if not pg.enabled() or not conn.is_in_transaction():
-        raise RuntimeError("source reader unlink requires an authority transaction")
+    require_authority_transaction(conn)
     if type(expected_link_generation) is not int or not 0 < expected_link_generation < 2**63:
         return False
     generation = await conn.fetchval(

@@ -6,7 +6,10 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from server.core import pg
-from server.knowledge.store.pg_worker_row_lock import fetchrow_for_share
+from server.knowledge.store.pg_worker_row_lock import (
+    fetchrow_for_share,
+    require_authority_transaction,
+)
 from server.settings import settings
 
 if TYPE_CHECKING:
@@ -185,20 +188,15 @@ def _origin_args(origin: WriteOrigin) -> tuple[str, str, str, str]:
     return origin.agent, origin.session_id, origin.actor, origin.source_class
 
 
-def _require_transaction(conn: Connection) -> None:
-    if not pg.enabled() or not conn.is_in_transaction():
-        raise RuntimeError("account enrollment requires an authority transaction")
-
-
 async def lock_account(conn: Connection, account: AccountKey) -> None:
     """Lock one account ID, including before its first write; use Read Committed."""
-    _require_transaction(conn)
+    require_authority_transaction(conn)
     await conn.execute(_LOCK, account.org, account.connection_id)
 
 
 async def issue_challenge(conn: Connection, challenge: Challenge, origin: WriteOrigin) -> bool:
     """Insert a fresh server-generated nonce under current owner and approval fences."""
-    _require_transaction(conn)
+    require_authority_transaction(conn)
     if not 0 < challenge.expires_at - challenge.issued_at <= 120 or challenge.issued_at < 0:
         return False
     await lock_account(conn, challenge.account)

@@ -61,8 +61,9 @@ async def test_routes_reject_duplicate_workers_and_insecure_credentials() -> Non
     with pytest.raises(ValueError, match="duplicate source worker id"):
         async with open_worker_routes((route, route)):
             pytest.fail("duplicate workers opened")
-    # An insecure or wildcard route cannot be built at all.
-    with pytest.raises(ValueError, match="invalid source worker route"):
-        replace(route, tls=ssl._create_unverified_context())
+    # An insecure route opens no channel; a wildcard profile cannot be built at all.
+    with pytest.raises(ValueError, match="TLS verification is required"):
+        async with open_worker_routes((replace(route, tls=ssl._create_unverified_context()),)):
+            pytest.fail("an unverified worker channel opened")
     with pytest.raises(ValueError, match="invalid source worker profile"):
         WorkerProfile("*", _PROFILE, frozenset({"live"}))

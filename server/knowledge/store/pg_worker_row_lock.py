@@ -1,5 +1,5 @@
-"""Read a source worker authority row FOR SHARE NOWAIT: a row a writer holds refuses at
-once instead of waiting."""
+"""The source worker authority stores' transaction rule, and their FOR SHARE NOWAIT
+read: a row a writer holds refuses at once instead of waiting."""
 
 from __future__ import annotations
 
@@ -7,8 +7,17 @@ from typing import TYPE_CHECKING, Any
 
 import asyncpg
 
+from server.core import pg
+
 if TYPE_CHECKING:
     from asyncpg import Connection, Record
+
+
+def require_authority_transaction(conn: Connection) -> None:
+    """A worker authority write or row lock runs in the caller's Postgres transaction;
+    outside one a lock would end with its statement."""
+    if not pg.enabled() or not conn.is_in_transaction():
+        raise RuntimeError("source worker authority requires an authority transaction")
 
 
 class WorkerRowBusy(Exception):
@@ -16,10 +25,8 @@ class WorkerRowBusy(Exception):
 
 
 async def fetchrow_for_share(conn: Connection, query: str, *args: Any) -> Record | None:
-    """The row, locked until the caller's transaction ends; outside one the lock would
-    end with the statement, so that is refused."""
-    if not conn.is_in_transaction():
-        raise RuntimeError("a worker authority row lock requires an authority transaction")
+    """The row, locked until the caller's transaction ends."""
+    require_authority_transaction(conn)
     try:
         return await conn.fetchrow(query + " FOR SHARE NOWAIT", *args)
     except asyncpg.LockNotAvailableError:
