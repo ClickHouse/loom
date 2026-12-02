@@ -108,17 +108,18 @@ def check_action(action: str, *, reason: str, resolution_revision: str) -> None:
 
 
 def check_resolution(revision: str, reported: int, served: int | None) -> None:
-    """A resolution of a report about a target names a published revision of it newer than
-    the reported one: readers are served that revision now, or a later one."""
+    """A resolution of a report about a target names the revision readers are served now,
+    which is newer than the reported one. Memory versions come from the clock, so a number
+    between the two may never have been published."""
     if served is None:
         raise ReportRefused("the target is gone, so no published revision corrects it")
     # isdigit() alone passes digits int() refuses, such as '²'.
     if not (revision.isascii() and revision.isdigit()):
         raise ReportRefused("resolution_revision is the target's revision number")
-    if int(revision) <= reported:
-        raise ReportRefused(f"revision {revision} is not newer than reported revision {reported}")
-    if int(revision) > served:
-        raise ReportRefused(f"revision {revision} is not published; readers get {served}")
+    if served <= reported:
+        raise ReportRefused(f"the target has no revision newer than reported revision {reported}")
+    if int(revision) != served:
+        raise ReportRefused(f"readers are served revision {served}, not {revision}")
 
 
 def after_evidence(state: ReportState, assignee: str) -> ReportState:

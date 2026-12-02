@@ -415,10 +415,12 @@ def test_each_version_is_stamped_with_the_token_that_wrote_it(
 @pytest.mark.parametrize(
     ("served", "revision", "message"),
     [
-        ((3, "a" * 64), "3", "not newer"),  # the target is unchanged
+        ((3, "a" * 64), "3", "no revision newer"),  # the target is unchanged
         ((7, "b" * 64), "draft-8", "revision number"),
         ((7, "b" * 64), "²", "revision number"),  # a digit to isdigit(), not to int()
-        ((7, "b" * 64), "8", "not published"),
+        ((7, "b" * 64), "8", "readers are served revision 7"),
+        # Memory versions come from the clock, so one between the two may never have existed.
+        ((7, "b" * 64), "5", "readers are served revision 7"),
         (None, "7", "target is gone"),
     ],
 )
@@ -437,9 +439,8 @@ def test_a_resolution_names_a_published_correcting_revision(
     with pytest.raises(ValidationError, match=message):
         _update(report_id=rid, action="resolve", resolution_revision=revision)
     assert store.rows[rid]["state"] == "open"
-    # An earlier published correction counts too.
     _target(monkeypatch, (9, "c" * 64))
-    assert _update(report_id=rid, action="resolve", resolution_revision="7").state == "resolved"
+    assert _update(report_id=rid, action="resolve", resolution_revision="9").state == "resolved"
 
 
 def test_a_reason_names_the_maintainer_who_wrote_it(

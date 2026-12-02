@@ -85,10 +85,11 @@ reports:
 | `reopen`           | `resolved` or `dismissed`     | `open`           | a reason              |
 
 `resolution_revision` names the published revision that corrected the target, not a
-draft or a recommendation: for a report about a memory claim or a document, a revision
-number newer than the reported one and no newer than what readers are served now, so an
-unchanged or gone target is not resolved (dismiss it with a reason). `expected_version` refuses an update made from a stale read
-(409). A report whose target changed can still be resolved; one whose target is gone can be dismissed.
+draft or a recommendation: for a report about a memory claim or a document, the revision
+number readers are served now, which must be newer than the reported one. Memory versions
+come from the clock, so a number between the two may never have been published. An
+unchanged or gone target is not resolved (dismiss it with a reason). `expected_version`
+refuses an update made from a stale read (409).
 
 `knowledge.reports.evidence` lets the reporter add references to their own report; any
 other caller is answered not found. A report waiting for evidence goes back to `taken`
