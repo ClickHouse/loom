@@ -24,6 +24,9 @@ Arms (`--arms`, comma-separated):
           each note through `memory.set_from_messages` on a Loom server
           (`--loom-url`), so the server's own extractor (`LOOM_LLM_PROVIDER`,
           `LOOM_LLM_MODEL`) writes the triples, read back with `facts.list`.
+          Both Loom arms count under `loom_rejected` the declared triples the
+          parse drops and those of them that are a labeled relation reversed;
+          precision is over the triples it accepts.
   loom-stated
           the spans arm's candidates written through `memory.set` as `entities`
           and `relations`, read back with `facts.list`; `round_trip_lost` lists
@@ -788,6 +791,25 @@ def parse_loom_facts(
     return Extraction(entities, relations)
 
 
+def rejected_rows(
+    note: Note, stated: tuple[Entity, ...] | list[Entity], rows: list[dict[str, Any]]
+) -> dict[str, int]:
+    """The declared-relation rows the parse drops, which precision does not see; read
+    subject for object, a dropped row that states a labeled relation is `reversed`."""
+    counts = {"declared": 0, "rejected": 0, "reversed": 0}
+    for row in rows:
+        if str(row["relation"]) not in _LOOM_RELATIONS:
+            continue
+        counts["declared"] += 1
+        if parse_loom_facts(note.text, stated, [row]).relations:
+            continue
+        counts["rejected"] += 1
+        flipped = {**row, "subject": row["object"], "object": row["subject"]}
+        back = parse_loom_facts(note.text, stated, [flipped]).relations
+        counts["reversed"] += any(_matches(r, g) for r in back for g in note.relations)
+    return counts
+
+
 def stated_facts(text: str, relations: list[Relation]) -> list[list[str]]:
     """Relations as `memory.set` takes them: (subject, relation, object) in the note's words."""
     return [
@@ -822,7 +844,10 @@ class LoomExtractArm:
         self._token = os.environ.get("LOOM_TOKEN", "")
         self._client: Any = None
         self.version = "loom"
-        self.extra: dict[str, Any] = {"loom_triples": {}}
+        self.extra: dict[str, Any] = {
+            "loom_triples": {},
+            "loom_rejected": {"declared": 0, "rejected": 0, "reversed": 0},
+        }
 
     def _post(self, op: str, body: dict[str, Any]) -> Any:
         from _http import post_json
@@ -877,6 +902,8 @@ class LoomExtractArm:
         self.extra["loom_triples"][note.id] = [
             [r["subject"], r["relation"], r["object"]] for r in rows
         ]
+        for k, n in rejected_rows(note, stated, rows).items():
+            self.extra["loom_rejected"][k] += n
         return parse_loom_facts(text, stated, rows)
 
 

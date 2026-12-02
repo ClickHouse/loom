@@ -263,6 +263,11 @@
         "undeclared-008": [],
         "undeclared-009": [],
         "undeclared-010": []
+      },
+      "loom_rejected": {
+        "declared": 16,
+        "rejected": 8,
+        "reversed": 7
       }
     }
   ]

@@ -287,6 +287,20 @@ def test_a_stored_name_takes_the_span_and_type_of_the_stated_entity_it_names() -
     assert got.relations == [lre.Relation(*stated[:1], "owned_by", stated[1])]
 
 
+def test_a_declared_triple_the_parse_rejects_is_counted_and_read_reversed() -> None:
+    owned = _note(OWNED.text, list(OWNED.entities), [lre.Relation(CART, "owned_by", TEAM)])
+    rows = [
+        _fact("payments team", "own_by", "cart-service"),
+        _fact("cart-service", "depend_on", "ledger-db"),
+        _fact("cart-service", "deploy_to", "ledger-db"),
+    ]
+    assert lre.rejected_rows(owned, owned.entities, rows) == {
+        "declared": 2,
+        "rejected": 1,
+        "reversed": 1,
+    }
+
+
 def test_stated_relations_are_written_as_the_note_words_them() -> None:
     rel = lre.Relation(CART, "owned_by", TEAM)
     assert lre.stated_facts(OWNED.text, [rel]) == [["cart-service", "owned_by", "payments team"]]

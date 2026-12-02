@@ -1383,11 +1383,13 @@ ClickHouse and server containers; its time is GLiNER2 large's plus a `memory.set
 `facts.list` a note.
 
 **Loom extract** ran on the first 10 notes of each category (60 notes; the 240 take
-about 5 hours on this hardware): relation precision 1.000, recall 0.138, no denied
-relation, 0.018 notes a second and a 188 s cold start. 46 of the 60 notes gave no triple
-at all (their memories were written, with the right entities). Of the 8 `own_by` triples
-it wrote, 7 name the owner, a team or a person, as the subject, and the harness drops them
-as they fit no declared signature; the eighth misspells the service. The server keeps the direction a writer passes on `memory.set`, so
+about 5 hours on this hardware): recall 0.138, no denied relation, 0.018 notes a second
+and a 188 s cold start. 46 of the 60 notes gave no triple at all (their memories were
+written, with the right entities). It wrote 16 triples of a declared relation; the harness
+accepts 8, all correct, so its precision of 1.000 is over accepted triples only. It
+rejects the other 8 as they fit no declared signature: 7 `own_by` triples name the owner,
+a team or a person, as the subject, which read the other way round are the labeled
+relation (7 wrong directions); the eighth names the wrong service. The server keeps the direction a writer passes on `memory.set`, so
 the reversal is the model's. Loom's extraction prompt is about 2,500 tokens against the
 chat arm's 150: a note takes 13–15 s when the model server reuses the cached prompt and
 100–136 s when the relation backfill call has evicted it.
