@@ -13,6 +13,7 @@ import pytest
 from server.code.app import admin
 from server.code.app.index import erasing
 from server.code.domain.index import repos as repos_mod
+from server.code.domain.index.state import STAGE_KEY
 from server.code.store import index as cr
 from server.code.workers import calibration as w
 from server.llm import customer
@@ -24,6 +25,8 @@ SERVED = "m-new"
 
 
 class _Cfg:
+    source = "config"
+
     def __init__(self, ns: str) -> None:
         self.org, self.namespace = ORG, ns
 
@@ -55,18 +58,32 @@ class _CH:
 
 
 class _Repo:
-    """Namespaces by name: `stubs` still to embed, `embedded` live vectors."""
+    """Namespaces by name: `stubs` still to embed and `embedded` live vectors, both under
+    the served model; `other_model` names those whose vectors are under another one, and
+    `stages` the bootstrap stage of a namespace (ready when not named)."""
 
-    def __init__(self, state: dict[str, tuple[int, int]]) -> None:
+    def __init__(
+        self,
+        state: dict[str, tuple[int, int]],
+        other_model: set[str] | None = None,
+        stages: dict[str, str] | None = None,
+    ) -> None:
         self.state = state
+        self.other_model = other_model or set()
+        self.stages = stages or {}
 
     async def pending_embed_chunks(
         self, org: str, ns: str, model: str, max_attempts: int, limit: int, **_: Any
     ) -> list[dict[str, Any]]:
         return [{}] * min(limit, self.state[ns][0])
 
-    async def chunk_embed_coverage(self, org: str, ns: str) -> tuple[int, int]:
-        return self.state[ns][1], self.state[ns][1]
+    async def has_embedded_chunk(self, org: str, ns: str, model: str) -> bool:
+        return self.state[ns][1] > 0 and ns not in self.other_model
+
+    async def get_state(self, org: str, ns: str, key: str) -> str:
+        if key == STAGE_KEY:
+            return self.stages.get(ns, "ready")
+        return "abc123"  # git_head: the first index is done
 
 
 class _Embedder:
@@ -113,10 +130,13 @@ def _namespaces(
     monkeypatch: pytest.MonkeyPatch,
     state: dict[str, tuple[int, int]],
     rows: dict[str, str],
+    *,
+    other_model: set[str] | None = None,
+    stages: dict[str, str] | None = None,
 ) -> None:
     """The configured namespaces (in `state` order), their chunks, their calibration rows."""
     monkeypatch.setattr(repos_mod, "configured_repos", lambda: [_Cfg(n) for n in state])
-    monkeypatch.setattr(cr, "CodeRepo", lambda: _Repo(state))
+    monkeypatch.setattr(cr, "CodeRepo", lambda: _Repo(state, other_model, stages))
     monkeypatch.setattr("server.core.ch.get_client", lambda: _CH(rows))
 
 
@@ -148,6 +168,24 @@ async def test_a_namespace_still_embedding_or_empty_is_left_alone(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _namespaces(monkeypatch, {"a": (3, 5), "b": (0, 0)}, {})
+    result = await _pass()
+    assert world.calibrated == [] and result.calibrated == ""
+
+
+async def test_vectors_only_under_another_embedder_are_not_calibrated(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """After an embedder change nothing is embedded under the served label yet."""
+    _namespaces(monkeypatch, {"a": (0, 5)}, {}, other_model={"a"})
+    result = await _pass()
+    assert world.calibrated == [] and result.calibrated == ""
+
+
+async def test_a_namespace_still_being_built_is_not_calibrated(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A first index built in slices has vectors and no stub between two slices."""
+    _namespaces(monkeypatch, {"a": (0, 5)}, {}, stages={"a": "indexing"})
     result = await _pass()
     assert world.calibrated == [] and result.calibrated == ""
 
