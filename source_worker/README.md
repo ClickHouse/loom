@@ -154,6 +154,7 @@ userinfo; any other spelling returns `unsupported` without sending
 `https://host/doc` and `mcp://Host:443/doc` are read as written, while
 `https://Host/doc`, `https://host:443/doc`, `https://host`, `file:/path` and
 `mcp://host/a b` are refused.
+
 A profile with `read` calls one approved tool instead. Replace the profile's
 `config` above with this one to read through a `read_document` tool:
 
