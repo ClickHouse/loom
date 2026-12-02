@@ -4,6 +4,7 @@ reads, not through their own statement on `loom.code_index_state`."""
 from __future__ import annotations
 
 import asyncio
+import time
 from pathlib import Path
 from typing import Any
 
@@ -168,3 +169,38 @@ def test_the_state_generation_moves_on_each_state_write_of_its_namespace(tmp_pat
     empty, headed, reconciled, other = asyncio.run(run())
     assert empty == 0
     assert 0 < headed < reconciled == other
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_a_state_write_moves_the_generation_past_a_writer_whose_clock_runs_ahead(
+    tmp_path: Path,
+) -> None:
+    """Two writers' clocks: a worker whose clock runs an hour ahead wrote `clone_head` and
+    `name_table`, then a worker on time records its repair. The repair still moves the
+    generation, and under FINAL its row replaces the ahead row of its own key."""
+    ch = clickhouse_local.KeptCH(tmp_path, clickhouse_local.ddl("code_index_state"))
+    repo = CodeRepo(ch)  # type: ignore[arg-type]
+    ahead = time.time_ns() + 3600 * 10**9
+
+    def row(key: str) -> dict[str, Any]:
+        return {
+            "org": "acme",
+            "namespace": "code-a",
+            "state_key": key,
+            "state_value": "h1",
+            "detail": "",
+            "updated_at": "2026-01-01 00:00:00",
+            "version": ahead,
+        }
+
+    async def run() -> tuple[int, int, str]:
+        await ch.insert("loom.code_index_state", [row("clone_head"), row("name_table")])
+        before = await repo.state_generation("acme", "code-a")
+        await repo.set_state("acme", "code-a", "name_table", "h1-repaired")
+        after = await repo.state_generation("acme", "code-a")
+        return before, after, await repo.get_state("acme", "code-a", "name_table")
+
+    before, after, value = asyncio.run(run())
+    assert before == ahead
+    assert after > before
+    assert value == "h1-repaired"

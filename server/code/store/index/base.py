@@ -13,10 +13,10 @@ from server.code.store.index.rows import (
     VERSION_INVARIANT_COLS,
     _mirror_row,
     namespace_blocks,
-    version_now,
 )
 from server.core.datetimes import naive_utc_now as _now
 from server.core.repo_base import _CHClient, _default_client
+from server.core.versions import next_version
 
 
 class CodeRepoBase:
@@ -77,16 +77,15 @@ class CodeRepoBase:
 
     async def state_generation(self, org: str, ns: str) -> int:
         """The newest version among the namespace's state rows, 0 when it has none. Each
-        `set_state` writes a newer one, and every writer of the name table records state
-        after its write: the stream's `git_head`, a bootstrap's or backfill's cursor and
-        `git_head`, every heal and a `--paths-file` repair (`name_table`, so the server's
-        reconcile and re-chunk and `loom code reconcile --heal`), the dependents drain
-        (`dependents_pending`), and the compiler tier's watermarks. So the value moves
-        when the name table does, also at a fixed indexed commit. Routine rows written on
-        every ingest pass (`clone_head`) move it too: name answers live about one ingest
-        interval. Versions are wall-clock nanoseconds, so a writer whose clock trails the
-        newest row's by more than the gap between them does not move it. A point read on
-        the namespace's few rows."""
+        `set_state` writes past it (`set_state`), whatever the writer's clock, and every
+        writer of the name table records state after its write: the stream's `git_head`,
+        a bootstrap's or backfill's cursor and `git_head`, every heal and a
+        `--paths-file` repair (`name_table`, so the server's reconcile and re-chunk and
+        `loom code reconcile --heal`), the dependents drain (`dependents_pending`), and
+        the compiler tier's watermarks. So the value moves when the name table does,
+        also at a fixed indexed commit. Routine rows written on every ingest pass
+        (`clone_head`) move it too: name answers live about one ingest interval. A point
+        read on the namespace's few rows."""
         row = await self._ch.query_one(
             """
             SELECT max(version) AS generation FROM loom.code_index_state
@@ -168,6 +167,13 @@ class CodeRepoBase:
         return out
 
     async def set_state(self, org: str, ns: str, key: str, value: str, detail: str = "") -> None:
+        """Write the `key` row at a version past the namespace's newest state row, on
+        ClickHouse's clock (`next_version`). Workers on several hosts write one
+        namespace's state, and a row written on a clock behind another's would neither
+        move `state_generation` nor, under FINAL, replace a newer row of its key."""
+        version = await next_version(
+            self._ch, "loom.code_index_state", {"org": org, "namespace": ns}
+        )
         await self._ch.insert(
             "loom.code_index_state",
             [
@@ -178,7 +184,7 @@ class CodeRepoBase:
                     "state_value": value,
                     "detail": detail,
                     "updated_at": _now(),
-                    "version": version_now(),
+                    "version": version,
                 }
             ],
         )
