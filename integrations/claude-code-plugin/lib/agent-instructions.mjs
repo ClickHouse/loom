@@ -32,13 +32,13 @@ const MARKER_RE = /<!-- loom:(?:start|end)/;
 const CHECK = "- The index holds committed code: check what it returns against the files.";
 // The read both texts name. An agent that can name the definitions it wants
 // spends a request locating them and another reading them; this call returns
-// their bodies and tests in one reply, and the server loads its schema up
-// front in an indexed checkout so the call needs no tool search. Only for two
-// or more: a single definition costs the agent one command of its own, and
-// the reply holds the whole body.
+// their bodies and tests in one reply. Only for two or more: a single
+// definition costs the agent one command of its own, and the reply holds the
+// whole body. The line names the tool and its argument and no more: the
+// client loads the schema, which says the rest, through its tool search.
 const READ_NAMED =
-  "- To read two or more definitions you can name, call `loom_code_edit_context` once with `names` " +
-  "(`path:symbol` where you know the file): one reply holds their bodies and tests.";
+  "- `loom_code_edit_context` with `names` (`path:symbol`) reads two or more definitions you can name, " +
+  "and their tests, in one call.";
 // The block has two texts, one for prompts that get the index's pointers and
 // one for prompts that do not (`blockPointers`). Without them nothing has
 // searched the index for the agent: the block says when a search of it is
@@ -55,11 +55,12 @@ const SEARCH_LINES = [
 // reads it (`lib/prompt-pack.mjs`), so the block asks for no first call: a
 // search for the same task is one more request for an answer whose pointers
 // the prompt already carries. It names the search for a task they do not
-// cover, and the read for the named definitions they did not bring.
+// cover, and the read for the named definitions they did not bring. The two
+// lines about the pointers are short: each pointer block says of itself what
+// to do with it, so they only say where it is and name the tool.
 const POINTER_LINES = [
-  "- Loom's code index sends its pointers for a prompt with the prompt, when it has any: " +
-    "paths and line ranges to read.",
-  "- Call `loom_code_search` only when none came or none fits the task.",
+  "- Loom's code pointers come with a prompt: paths and line ranges to read.",
+  "- Call `loom_code_search` only when none came or none fits.",
   READ_NAMED,
   CHECK,
 ];

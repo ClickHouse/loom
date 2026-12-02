@@ -74,7 +74,7 @@ test("without the prompt's pointers, the block names the search for after the ag
       "## Loom",
       "",
       "- Call `loom_code_search` only when your own search misses the code or the task names no file or symbol.",
-      "- To read two or more definitions you can name, call `loom_code_edit_context` once with `names` (`path:symbol` where you know the file): one reply holds their bodies and tests.",
+      "- `loom_code_edit_context` with `names` (`path:symbol`) reads two or more definitions you can name, and their tests, in one call.",
       "- `loom_code_callers` and `loom_code_impact` give a symbol's callers and tests.",
       "- The index holds committed code: check what it returns against the files.",
       "",
@@ -82,8 +82,8 @@ test("without the prompt's pointers, the block names the search for after the ag
     ].join("\n"),
   );
   assert.equal(instructionBlock(false), BLOCK);
-  assert.equal(words(BLOCK), 67);
-  assert.equal(sentBytes(BLOCK), 445);
+  assert.equal(words(BLOCK), 58);
+  assert.equal(sentBytes(BLOCK), 398);
   // Nothing arrives with the prompt, and the block does not say anything does.
   assert.doesNotMatch(BLOCK, /pointers|with the prompt/);
   // A session that obeys a line putting the search ahead of its own pays a tool
@@ -100,16 +100,16 @@ test("with the prompt's pointers on, the block says where the index's answer is 
       "",
       "## Loom",
       "",
-      "- Loom's code index sends its pointers for a prompt with the prompt, when it has any: paths and line ranges to read.",
-      "- Call `loom_code_search` only when none came or none fits the task.",
-      "- To read two or more definitions you can name, call `loom_code_edit_context` once with `names` (`path:symbol` where you know the file): one reply holds their bodies and tests.",
+      "- Loom's code pointers come with a prompt: paths and line ranges to read.",
+      "- Call `loom_code_search` only when none came or none fits.",
+      "- `loom_code_edit_context` with `names` (`path:symbol`) reads two or more definitions you can name, and their tests, in one call.",
       "- The index holds committed code: check what it returns against the files.",
       "",
       "<!-- loom:end -->",
     ].join("\n"),
   );
-  assert.equal(words(POINTED), 73);
-  assert.equal(sentBytes(POINTED), 446);
+  assert.equal(words(POINTED), 53);
+  assert.equal(sentBytes(POINTED), 347);
   // The prompt hook already searched the index with the prompt: no line asks for a
   // call before the agent's own lookups, and none for a second fetch of memory.
   assert.doesNotMatch(POINTED, /\bfirst\b|\bbefore\b|loom_context_pack|memory/);
@@ -123,7 +123,7 @@ test("either block names the pre-edit read once, for two or more definitions the
     assert.equal(lines.length, 1);
     assert.equal(block.split("loom_code_edit_context").length, 2);
     assert.match(lines[0], /two or more definitions you can name/);
-    assert.match(lines[0], /`names` \(`path:symbol` where you know the file\)/);
+    assert.match(lines[0], /`names` \(`path:symbol`\)/);
   }
 });
 

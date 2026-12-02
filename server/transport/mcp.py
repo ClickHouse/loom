@@ -352,8 +352,7 @@ async def _list_result(
     plugin connection in code mode, whose prompts and resources follow its URL
     alone. A plugin connection lists no resource in any mode (`_capabilities`).
     Its `tools/list` follows its `X-Loom-Tool-Loading`
-    header and, under it, the request's repository header (`on_demand_upfront`), so
-    only the client keeps that list."""
+    header, so only the client keeps that list."""
     private = lists_follow_code_scope(toolset, schema_profile) or (
         method == "tools/list" and tools_follow_loading_header(schema_profile)
     )
