@@ -126,14 +126,14 @@ schema guard's ledger read, a namespace's probe) run outside that share and are
 not counted in it. An answer that does not come back reads `{"unread": why}`,
 and the rest of the response is served:
 
-| `unread`     | Why                                                                         |
-| ------------ | --------------------------------------------------------------------------- |
-| `deadline`   | still running when the budget ran out                                       |
-| `busy`       | other calls held the share, or the pool had no slot free at once            |
-| `failed`     | the op raised                                                               |
-| `policy`     | a history policy rule denies the op                                         |
-| `ambiguous`  | the op refused an ambiguous name                                            |
-| `unresolved` | the op did not resolve the definition                                       |
+| `unread`     | Why                                                              |
+| ------------ | ---------------------------------------------------------------- |
+| `deadline`   | still running when the budget ran out                            |
+| `busy`       | other calls held the share, or the pool had no slot free at once |
+| `failed`     | the op raised                                                    |
+| `policy`     | a history policy rule denies the op                              |
+| `ambiguous`  | the op refused an ambiguous name                                 |
+| `unresolved` | the op did not resolve the definition                            |
 
 An answer another block of the same response serves for the definition is left
 out: the `callers` and `tested` keys when the `neighbours` block has an entry
