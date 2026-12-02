@@ -2591,7 +2591,7 @@ module ClickHouse
         end
 
         # `run.retract_credit` (writer, writes, Idempotency-Key, experimental).
-        # Cancel the usage credit of a run, or of the caller's labels over a window.
+        # Cancel the usage credit of one run, or of the caller's labels over at most 30 days.
         # Required: org, namespace.
         def retract_credit(body = nil, request_options: nil, **fields)
           call_op("run.retract_credit", body, fields, request_options)

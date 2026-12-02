@@ -11,7 +11,9 @@ from datetime import datetime
 from typing import Any
 
 import server.memory.store as memory_repo
+from server.core import leases
 from server.core.datetimes import naive_utc_now
+from server.core.errors import OverloadedError
 from server.memory.api.models_crud import MemorySetInput
 from server.memory.api.models_graph import MemoryLinkInput
 from server.memory.api.models_procedure import ProcedureRecordRunInput
@@ -77,28 +79,39 @@ async def retract_credit(
 ) -> CreditRetraction:
     """Cancel every label in scope that still counts: a run's (`run_id`), else the
     ones credited in [since, until), only `actors`' when given. Each non-zero net gets
-    one event of the opposite count, so a second call finds nothing left."""
+    one event of the opposite count, so a second call finds nothing left.
+
+    The namespace's retractions run one at a time, from the read to the insert, on every
+    replica: two over overlapping scopes (an admin's and a writer's on one run, two
+    windows) would read the same nets and both cancel them. OverloadedError (503) when
+    another keeps the claim past the wait; the lease store's refusal is a 503 too, and
+    neither writes."""
     # This process's buffered labels land first, within a request's flush bound, so a
     # retraction right after a run.complete on the same process cancels them too.
     await usage_store.drain(background=False)
-    groups = await usage_credit.net_credit(
-        org,
-        namespace,
-        ts_from=ts_from,
-        run_id=run_id,
-        since=since,
-        until=until,
-        actors=actors,
-        limit=limit + 1,
-        ch=ch,
-    )
-    more, groups = len(groups) > limit, groups[:limit]
-    rows = usage_credit.compensating_rows(org, namespace, groups, now=naive_utc_now())
-    if not dry_run:
-        await usage_credit.insert_compensation(rows, ch=ch)
+    async with leases.holding(
+        f"run.retract_credit/{org}/{namespace}", ttl_s=30, wait_s=10, ch=ch
+    ) as held:
+        if not held:
+            raise OverloadedError("another credit retraction is running in this namespace")
+        groups = await usage_credit.net_credit(
+            org,
+            namespace,
+            ts_from=ts_from,
+            run_id=run_id,
+            since=since,
+            until=until,
+            actors=actors,
+            limit=limit + 1,
+            ch=ch,
+        )
+        more, groups = len(groups) > limit, groups[:limit]
+        rows = usage_credit.compensating_rows(org, namespace, groups, now=naive_utc_now())
+        if not dry_run:
+            await usage_credit.insert_compensation(rows, ch=ch)
 
     def memories(kind: str) -> int:
-        # A group below zero is a racing over-cancel put back, not a credit retracted.
+        # A group below zero is an over-cancel put back, not a credit retracted.
         return len({str(g["mid"]) for g in groups if g["event_type"] == kind and g["net"] > 0})
 
     return CreditRetraction(

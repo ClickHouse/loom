@@ -1,6 +1,7 @@
 """run.retract_credit end to end on the auth-on server: a writer cancels only the labels
 its own principal posted on a run, a namespace admin's dry run sees every principal's, a
-second call writes nothing, and a run the namespace does not hold answers 404.
+second call writes nothing, a run the namespace does not hold answers 404, and an admin
+and a writer retracting one run at once cancel each label once.
 
 Needs a server that enforces auth (the isolation step of CI); skips otherwise, and without
 LOOM_BASE_URL (tests/integration/conftest.py).
@@ -8,6 +9,7 @@ LOOM_BASE_URL (tests/integration/conftest.py).
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 import httpx
@@ -100,3 +102,30 @@ async def test_a_runs_credit_is_retracted_per_principal_and_once(
             headers={"Authorization": f"Bearer {alice}"},
         )
         assert missing.status_code == 404, missing.text[:400]
+
+        # An admin and a writer at once: the namespace's claim runs them one after the
+        # other, so each label is cancelled once and no net goes below zero.
+        again_id = (await _ok(c, alice, "run.begin", {**base, "goal": "fix CI again"}))["run_id"]
+        await _ok(
+            c,
+            alice,
+            "run.complete",
+            {**base, "run_id": again_id, "status": "completed", "memories_used": ["ci/runner"]},
+        )
+        await _ok(
+            c,
+            bob,
+            "memory.outcome_run",
+            {**base, "run_id": again_id, "outcome": "used", "memory_keys": ["ci/runner"]},
+        )
+
+        async def relabelled() -> bool:
+            return _net(ch_client, org, again_id) == {mine: 2, theirs: 1}
+
+        await eventually(relabelled, description="the second run's labels to flush")
+        both = {**base, "run_id": again_id}
+        outs = await asyncio.gather(
+            _ok(c, admin, "run.retract_credit", both), _ok(c, alice, "run.retract_credit", both)
+        )
+        assert sum(o["events_written"] for o in outs) == 3
+        assert _net(ch_client, org, again_id) == {mine: 0, theirs: 0}

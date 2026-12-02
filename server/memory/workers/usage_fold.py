@@ -55,14 +55,17 @@ Two shapes matter for correctness and cost:
     statements instead of 2,000; on ClickHouse Cloud each lightweight UPDATE
     is a patch part and the cost is per statement, not per row.
 
-The watermark is process-local and retains the boundary second. Every pass
-compares totals with the destination counters: a concurrent full-version
-insert can carry counts read before a fold and must be repaired even when
-no usage timestamp changes. This is eventual reconciliation, not an atomic
-update of future versions. A cold start begins at the earliest discrepancy
-instead of the epoch. A cursor on bumped_at, fixed-width identity digests,
-and memory_id pages through ties and is saved in worker_status when the time
-budget is spent. Digests keep supported identity sizes within its cursor limit.
+The watermark retains the boundary second. Every pass compares totals with
+the destination counters: a concurrent full-version insert can carry counts
+read before a fold and must be repaired even when no usage timestamp changes.
+This is eventual reconciliation, not an atomic update of future versions. A
+cursor on bumped_at, fixed-width identity digests, and memory_id pages through
+ties and is saved in worker_status when the time budget is spent; a complete
+pass saves its watermark there as a cursor with empty digests. A cold start
+begins at the earlier of the earliest discrepancy and that saved watermark,
+so a new leader folds what the last one had not reached, a retraction
+included, which lowers totals and so shows as no discrepancy. Digests keep
+supported identity sizes within its cursor limit.
 """
 
 from __future__ import annotations
@@ -99,7 +102,8 @@ _LIGHTWEIGHT_UNSUPPORTED_CODES = (48, 62, 344)
 _UINT32_MAX = 2**32 - 1
 
 _Cursor = tuple[datetime, str, str, str]
-# Empty cursors preserve the supervisor's last value; an epoch cursor resets it.
+# Empty cursors preserve the supervisor's last value; an epoch cursor resets it (an
+# empty totals table).
 _RESET_CURSOR = json.dumps((UNIX_EPOCH.isoformat(), "", "", ""))
 
 _watermark: datetime = UNIX_EPOCH
@@ -525,8 +529,10 @@ async def _derive_watermark(ch: _CHClient, hwm: datetime) -> datetime:
 # beside run.retract_credit's compensations (its negative labels): their count, so a
 # memory whose every credit a retraction cancelled is refolded with every total at 0, and
 # the newest credit's time, which stands for the totals' `bumped_at` (a compensation's
-# own time) as the memory's last activity. The memory's events are one range of the sort
-# key, so the kinds beside `used_cited` cost no extra rows read.
+# own time) as the memory's last activity. A credit's time is its `credited_at`: a
+# label's own `ts`, and on the positive row that puts back an over-cancel, the
+# cancelled label's, so that row never counts as new activity. The memory's events are
+# one range of the sort key, so the kinds beside `used_cited` cost no extra rows read.
 IDENTITY_STATEMENT = f"""
         SELECT toString(m.memory_id) AS mid, m.org AS org, m.namespace AS namespace,
                m.agent AS agent, m.user_id AS user_id, m.memory_key AS memory_key,
@@ -543,7 +549,7 @@ IDENTITY_STATEMENT = f"""
             SELECT org, namespace, memory_id,
                    sumIf(event_count, event_type = 'used_cited') AS used_cited_total,
                    countIf(event_count < 0) AS retractions,
-                   maxIf(ts, event_count > 0) AS last_credited
+                   maxIf(credited_at, event_count > 0) AS last_credited
             FROM loom.memory_usage_events
             WHERE {_FOLD_SCOPE}
             GROUP BY org, namespace, memory_id
@@ -936,7 +942,10 @@ async def run_pass(
             cursor = await _fold_batch(ch, cfg, result, after)
             if cursor is None:
                 if not result.skipped_pending_mutations:
-                    pass_context.set_cursor(_RESET_CURSOR)
+                    # Rows from the watermark's next second on: what a new leader's cold
+                    # start resumes from, the same rows this process folds next.
+                    resume_at = _watermark + timedelta(seconds=1)
+                    pass_context.set_cursor(json.dumps((resume_at.isoformat(), "", "", "")))
                 break
             after = cursor
             pass_context.set_cursor(json.dumps((after[0].isoformat(), *after[1:])))

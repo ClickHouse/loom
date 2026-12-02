@@ -7,12 +7,13 @@
 -- to zero and both stay in the ledger. A label's `credited_at` is its own `ts`, the
 -- default, which existing rows and the build before this one read and write.
 --
--- A run's labels are found by (org, namespace, run_id); the index skips the granules
--- of the recall events that make up most of the table. Older months' parts keep
--- reading in full.
+-- A run's labels are found by (org, namespace, run_id), a window's by the principal
+-- that posted them (`actor`); each index skips the granules of the server's events
+-- (recalls) that make up most of the table. Older months' parts keep reading in full.
 ALTER TABLE loom.memory_usage_events
     ADD COLUMN IF NOT EXISTS run_id String DEFAULT '',
     ADD COLUMN IF NOT EXISTS actor LowCardinality(String) DEFAULT '',
     ADD COLUMN IF NOT EXISTS credited_at DateTime DEFAULT ts;
 ALTER TABLE loom.memory_usage_events
-    ADD INDEX IF NOT EXISTS run_id_bloom_idx run_id TYPE bloom_filter(0.01) GRANULARITY 1;
+    ADD INDEX IF NOT EXISTS run_id_bloom_idx run_id TYPE bloom_filter(0.01) GRANULARITY 1,
+    ADD INDEX IF NOT EXISTS actor_bloom_idx actor TYPE bloom_filter(0.01) GRANULARITY 1;

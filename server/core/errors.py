@@ -255,8 +255,8 @@ class GrantBusyError(LoomServerError):
 
 class OverloadedError(LoomServerError):
     """503 — too busy, retry: the ClickHouse pool or its streams, ClickHouse's shared
-    memory, the document bucket's transfers or streams, an override's lock, a
-    namespace's document-source lease or definition-promotion claim, the blacklist's
+    memory, the document bucket's transfers or streams, an override's lock, a namespace's
+    document-source lease, definition-promotion or credit-retraction claim, the blacklist's
     regex matchers, or a conversation delete or compaction stayed contended. The pool:
     every pooled connection was busy past `ch_pool_wait_ms`; ClickHouse's memory: a
     statement found the server's or the ClickHouse user's memory, which every query

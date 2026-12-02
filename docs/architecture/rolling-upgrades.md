@@ -1045,13 +1045,20 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     view, the fold, the search payload, the label gauge) sums `event_count`, so N-1 nets it
     as N does: nothing double counts and nothing new is parsed. Two differences while an
     N-1 process leads the fold: it skips a memory whose every total is zero after a
-    retraction and leaves its last folded boost until the memory's next event, and it takes
-    a compensation's time as the memory's last activity, so a retracted memory's decay
-    restarts. N counts the compensations, writes the base back and keeps the time of the
-    last credit. An erasure an N-1 process runs leaves the namespace's events, or the user's
-    principal on them; erasing the scope again once N serves everywhere removes them.
-    `tests/unit/test_usage_credit_retraction_sql.py` checks N's
-    side, and the mixed-version gate does not check this rule.
+    retraction and leaves its last folded boost, and it takes a compensation's time as the
+    memory's last activity, so a retracted memory's decay restarts. What it folded so stays
+    after N leads: no counter N compares is behind, so the memory is folded again only at
+    its next event. N counts the compensations, writes the base back and keeps the time of
+    the last credit. N saves its watermark as the fold's cursor at the end of every pass, so
+    an N leader that starts cold folds what the last one had not reached; an N-1 leader
+    reads that cursor as a partial scan's and resumes from it too, and N reads the reset an
+    N-1 pass leaves as no saved watermark. An erasure an N-1 process runs does not know the
+    columns, and its census does not count them, so it verifies clean while it leaves the
+    namespace's events, or the user's principal and run on the labels N stamped; step 19 of
+    the [upgrade procedure](../operations/upgrades.md#upgrade-procedure) and the rollback
+    note run those erasures again once N serves alone.
+    `tests/unit/test_usage_credit_retraction_sql.py` and `tests/unit/test_usage_fold_sql.py`
+    check N's side, and the mixed-version gate does not check this rule.
 
 ## What checks them
 

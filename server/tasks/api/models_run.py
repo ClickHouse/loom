@@ -231,19 +231,19 @@ class RunCompleteOutput(BaseModel):
 
 
 class RunRetractCreditInput(BaseModel):
-    """Cancel the usage credit of a run, or of the caller's labels over a window.
+    """Cancel the usage credit of one run, or of the caller's labels over at most 30 days.
 
-    Each label (`used`, `evidence`, `harm`) gets an event of the opposite count, so the
-    totals net to what they were before it and the ledger keeps both. Name exactly one
-    of `run_id` and `since`; `until` goes with `since`."""
+    Name exactly one of `run_id` and `since`; `until` goes with `since`. Each label
+    (`used`, `evidence`, `harm`) gets an event of the opposite count, so the totals net to
+    what they were before it and the ledger keeps both."""
 
     org: str
     namespace: str
-    # The run whose credit to cancel ("" = none): the caller's own labels on it, or
-    # every principal's for an admin of the namespace.
+    # The run whose credit to cancel ("" = none; set it or `since`, not both): the
+    # caller's own labels on it, or every principal's for an admin of the namespace.
     run_id: str = Field(default="", max_length=128)
-    # Start of the window (UTC): the caller's own labels credited at or after it, in
-    # any run or none. At most 30 days before `until`.
+    # Start of the window (UTC), at most 30 days before `until`; set it or `run_id`, not
+    # both: the caller's own labels credited at or after it, in any run or none.
     since: datetime | None = None
     # End of the window, exclusive (UTC); unset or later than now means now.
     until: datetime | None = None

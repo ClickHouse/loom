@@ -77,3 +77,41 @@ async def test_the_flush_loop_tags_its_inserts(monkeypatch: pytest.MonkeyPatch) 
     await asyncio.sleep(0.1)
     usage._reset_for_tests()
     assert tags == [usage.USAGE_FLUSH_QUERY_TAG]
+
+
+@pytest.mark.asyncio
+async def test_failed_labels_retry_outside_the_bound_a_request_waits_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A label insert that keeps failing (a table without the label columns) never fills
+    the buffer a request flushes: the server's events still flush once per 100, and each
+    flush retries the labels."""
+    calls: list[tuple[str, int]] = []
+
+    class _LabelsFail(_CH):
+        async def insert(self, table, rows, settings=None, **_):
+            labels = bool(rows[0]["actor"])
+            calls.append(("labels" if labels else "events", len(rows)))
+            if labels:
+                raise RuntimeError("no such column actor")
+
+    ch = _LabelsFail()
+    monkeypatch.setattr(usage, "_ensure_usage_flusher_started", lambda: None)
+    usage._reset_for_tests()
+    try:
+        for _ in range(usage._USAGE_BUFFER_MAX):
+            await usage.record_usage_event(
+                memory_id="m", org="o", namespace="n", event_type="used", actor="u", ch=ch
+            )
+        assert calls == [("labels", 100)]
+        for _ in range(usage._USAGE_BUFFER_MAX - 1):
+            await usage.record_usage_event(
+                memory_id="m", org="o", namespace="n", event_type="recall", ch=ch
+            )
+        assert calls == [("labels", 100)]
+        await usage.record_usage_event(
+            memory_id="m", org="o", namespace="n", event_type="recall", ch=ch
+        )
+        assert calls[1:] == [("events", 100), ("labels", 100)]
+    finally:
+        usage._reset_for_tests()

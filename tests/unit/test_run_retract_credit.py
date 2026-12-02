@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 import pytest
 
-from server.core.errors import NotFoundError, ValidationError
+from server.core.errors import NotFoundError, OverloadedError, ValidationError
 from server.memory.api.models_temporal import MemoryOutcomeInput, MemoryOutcomeRunInput
 from server.memory.app.run_feedback import CreditRetraction
 from server.memory.store import usage_credit
@@ -167,9 +167,9 @@ async def test_the_scope_is_one_run_or_one_bounded_window(env, body) -> None:
     assert calls == []
 
 
-def test_racing_retractions_of_one_scope_write_one_block() -> None:
-    """The dedup token names the rows less their `ts`: two calls that read the same nets
-    send the same token, and storage keeps one block."""
+def test_a_retried_compensation_names_the_same_block() -> None:
+    """The dedup token names the rows less their `ts`, so a retried insert of the same
+    block lands once."""
     groups = [
         {
             "mid": "m1",
@@ -199,6 +199,50 @@ async def test_the_compensation_is_a_committed_insert_under_its_token() -> None:
     assert settings["async_insert"] == 0
     assert settings["insert_deduplication_token"] == usage_credit.compensation_token(rows)
     assert ch.required == {"run_id", "actor", "credited_at"}
+
+
+@pytest.mark.parametrize("held", [True, False], ids=["claimed", "busy"])
+async def test_a_retraction_holds_its_namespaces_claim_or_writes_nothing(
+    monkeypatch: pytest.MonkeyPatch, held: bool
+) -> None:
+    """The read and the insert run under the namespace's claim; a call that cannot take
+    it answers 503 before reading anything."""
+    from contextlib import asynccontextmanager
+
+    from server.core import leases
+    from server.memory.app import run_feedback
+
+    names: list[str] = []
+
+    @asynccontextmanager
+    async def holding(name: str, **_: Any):
+        names.append(name)
+        yield held
+
+    monkeypatch.setattr(leases, "holding", holding)
+    ch = _FakeCH()
+    group = {
+        "mid": "m1",
+        "event_type": "used",
+        "net": 1,
+        "run_id": "r1",
+        "actor": "user:alice",
+        "agent": "bot",
+        "consumer": "",
+        "credited_at": STARTED,
+    }
+    ch.all = [[group]]
+    retract = run_feedback.retract_credit(
+        "o", "n", ts_from=STARTED, run_id="r1", dry_run=False, limit=10, ch=ch
+    )
+    if held:
+        assert (await retract).events_written == 1
+        assert [r["event_count"] for _, rows, _ in ch.inserted for r in rows] == [-1]
+    else:
+        with pytest.raises(OverloadedError):
+            await retract
+        assert ch.inserted == [] and ch.all == [[group]]
+    assert names == ["run.retract_credit/o/n"]
 
 
 # ---------------------------------------------------------------- the projection
@@ -524,3 +568,27 @@ async def test_the_sdk_run_scope_sends_what_it_delivered(agent) -> None:
     assert completes[0]["memories_delivered"] == ["shown"]
     assert completes[0]["memories_used"] == ["shown", "capped"]
     assert "memories_delivered" not in completes[1]
+
+
+async def test_the_keys_an_answer_cited_count_as_delivered(agent) -> None:
+    """memory.ask's cited keys were in front of the model, so a scope that bounds its
+    credit with `delivered()` still credits them, whichever came first."""
+    from loom.run import credit_answer
+
+    a, sent = agent
+    cited = {"source": "synthesized", "memory_keys": ["cited"]}
+    async with a.run.scope(goal="g") as run:
+        credit_answer(cited)
+        run.delivered("shown")
+    async with a.run.scope(goal="g") as run:
+        run.delivered("shown")
+        credit_answer(cited)
+    async with a.run.scope(goal="g"):
+        credit_answer(cited)
+    completes = [p for path, p in sent if path == "/v1/run.complete"]
+    assert [c.get("memories_delivered") for c in completes] == [
+        ["shown", "cited"],
+        ["shown", "cited"],
+        None,
+    ]
+    assert all(c["memories_used"] == ["cited"] for c in completes)

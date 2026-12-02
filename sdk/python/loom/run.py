@@ -466,6 +466,9 @@ class RunScope:
         self.used_keys: list[str] = []
         # The keys the client put in front of the model (`delivered()`); None bounds nothing.
         self.delivered_keys: list[str] | None = None
+        # The keys a memory.ask answer cited: the model read them, so they count as
+        # delivered once `delivered()` bounds the credit.
+        self.cited_keys: list[str] = []
         self.final_response: str = ""
         self.confidence: float = 0.0
         self.outcome: Literal["", "positive", "negative", "none"] = ""
@@ -530,7 +533,8 @@ class RunScope:
         )
 
     def note_cited(self, keys: list[str] | tuple[str, ...]) -> None:
-        self.used(*[str(k) for k in keys if k])
+        self.cited_keys += [str(k) for k in keys if k]
+        self.used(*self.cited_keys)
 
     async def __aenter__(self) -> RunScope:
         res = await self._client.begin(**self._begin_kwargs)
@@ -552,6 +556,8 @@ class RunScope:
                 outcome = "negative"
             elif status == "completed" and self.used_keys:
                 outcome = "positive"
+        if self.delivered_keys is not None:
+            self.delivered(*self.cited_keys)
         try:
             self.completed = await self._client.complete(
                 self.run_id,

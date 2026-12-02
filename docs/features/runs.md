@@ -123,6 +123,9 @@ boost fades by does not restart.
 - A second call over the same labels finds them at zero and writes nothing. A compensating
   event carries the cancelled label's credit time, so a window that covers a run already
   retracted finds that run at zero too.
+- A namespace's retractions run one at a time on every server process, so two over
+  overlapping labels never both cancel them. A call that waits more than 10 seconds for
+  another answers `503 OVERLOADED`, writes nothing, and is safe to resend.
 - `dry_run=true` reports the counts and writes nothing. One call cancels at most 5,000
   labels; `more=true` says some are left, and the next call continues.
 

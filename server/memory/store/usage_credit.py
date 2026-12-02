@@ -99,7 +99,8 @@ def compensating_rows(
 ) -> list[dict[str, Any]]:
     """One event of -net per group, under the group's own keys. Its `ts` is now, so
     the totals' `bumped_at` moves and the usage fold re-folds the memory; the fold
-    takes the memory's last activity from its credits, never from a compensation."""
+    takes the memory's last activity from its credits' `credited_at`, never from a
+    compensation, nor from the positive row that puts back an over-cancel."""
     return [
         {
             "memory_id": str(g["mid"]),
@@ -119,8 +120,8 @@ def compensating_rows(
 
 
 def compensation_token(rows: list[dict[str, Any]]) -> str:
-    """The insert's dedup token: the rows less their `ts`. Two retractions racing over
-    the same scope read the same nets and write one block between them."""
+    """The insert's dedup token: the rows less their `ts`, so a retried insert of the
+    same block lands once."""
     keyed = sorted(
         json.dumps({k: v for k, v in r.items() if k != "ts"}, default=str, sort_keys=True)
         for r in rows

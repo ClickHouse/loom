@@ -165,7 +165,7 @@ A page of a namespace's agent runs and their match count (`total`), filtered and
 
 ## `run.retract_credit`
 
-Cancel the usage credit of a run, or of the caller's labels over a window.
+Cancel the usage credit of one run, or of the caller's labels over at most 30 days.
 
 `POST /v1/run.retract_credit` · MCP `loom_run_retract_credit` · role `writer` · idempotent · audited · not listed under the MCP `all` toolset
 
@@ -173,8 +173,8 @@ Cancel the usage credit of a run, or of the caller's labels over a window.
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
-| `run_id` | `str` | `''` | The run whose credit to cancel ("" = none): the caller's own labels on it, or every principal's for an admin of the namespace. |
-| `since` | `datetime \| None` | `None` | Start of the window (UTC): the caller's own labels credited at or after it, in any run or none. |
+| `run_id` | `str` | `''` | The run whose credit to cancel ("" = none; set it or `since`, not both): the caller's own labels on it, or every principal's for an admin of the namespace. |
+| `since` | `datetime \| None` | `None` | Start of the window (UTC), at most 30 days before `until`; set it or `run_id`, not both: the caller's own labels credited at or after it, in any run or none. |
 | `until` | `datetime \| None` | `None` | End of the window, exclusive (UTC); unset or later than now means now. |
 | `dry_run` | `bool` | `False` | True reports what would be cancelled and writes nothing. |
 

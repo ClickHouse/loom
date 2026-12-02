@@ -48,20 +48,24 @@ _USAGE_FLUSH_TASK: asyncio.Task[None] | None = None
 # them re-reads the table, so a label lands with them or not at all. The server's own
 # events keep the projection, so a build ahead of its schema still records them.
 LABEL_COLUMNS = frozenset({"run_id", "actor"})
+# Labels whose insert failed: every flush retries them, but they never count toward the
+# buffer's bound. While the table lacks their columns they fail each time, and a request
+# that records the server's events must not wait on them.
+_LABEL_RETRY: list[dict[str, Any]] = []
 
 
 async def _flush_usage_buffer_now(ch: _CHClient | None = None, *, background: bool) -> None:
     """Drain the usage-event buffer: one CH insert of the server's events, one of the
     agents' labels. No-op when empty. `background=False` for the flush a request waits
     on (the buffer is full, a retraction reads right after)."""
-    global _USAGE_BUFFER
+    global _USAGE_BUFFER, _LABEL_RETRY
     async with _buffer_lock():
-        if not _USAGE_BUFFER:
+        if not _USAGE_BUFFER and not _LABEL_RETRY:
             return
-        batch = _USAGE_BUFFER
-        _USAGE_BUFFER = []
+        batch, _USAGE_BUFFER = _USAGE_BUFFER, []
+        retry, _LABEL_RETRY = _LABEL_RETRY, []
     ch = ch or _default_client()
-    labels = [e for e in batch if e["actor"]]
+    labels = retry + [e for e in batch if e["actor"]]
     events = [e for e in batch if not e["actor"]]
     for rows, required in ((events, frozenset[str]()), (labels, LABEL_COLUMNS)):
         if not rows:
@@ -82,7 +86,10 @@ async def _flush_usage_buffer_now(ch: _CHClient | None = None, *, background: bo
                 e,
             )
             async with _buffer_lock():
-                if len(_USAGE_BUFFER) + len(rows) <= _USAGE_BUFFER_MAX * 10:
+                if rows is labels:
+                    if len(_LABEL_RETRY) + len(rows) <= _USAGE_BUFFER_MAX * 10:
+                        _LABEL_RETRY = rows + _LABEL_RETRY
+                elif len(_USAGE_BUFFER) + len(rows) <= _USAGE_BUFFER_MAX * 10:
                     _USAGE_BUFFER = rows + _USAGE_BUFFER
 
 
@@ -147,8 +154,9 @@ def _reset_for_tests() -> None:
     client; the lock and task are dropped so the next recorder starts a
     fresh flusher.
     """
-    global _USAGE_BUFFER, _USAGE_BUFFER_LOCK, _USAGE_FLUSH_TASK
+    global _USAGE_BUFFER, _USAGE_BUFFER_LOCK, _USAGE_FLUSH_TASK, _LABEL_RETRY
     _USAGE_BUFFER = []
+    _LABEL_RETRY = []
     task = _USAGE_FLUSH_TASK
     _USAGE_FLUSH_TASK = None
     _USAGE_BUFFER_LOCK = None
@@ -186,7 +194,8 @@ async def record_usage_event(
     """Append a usage event for the SummingMergeTree totals. Buffered and
     flushed by the background loop; the call that fills the buffer waits for its
     flush (the short batched window). A failed flush requeues its batch, dropping it
-    when the buffer would pass 10x the bound.
+    when the buffer would pass 10x the bound; failed labels requeue apart, outside the
+    bound a request waits on.
 
     `agent` carries which client triggered the event (for per-agent recall
     breakdown); empty string is valid for paths without a clear agent.

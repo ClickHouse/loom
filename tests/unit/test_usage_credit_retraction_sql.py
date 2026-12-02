@@ -6,18 +6,21 @@ compensation as activity, and the erasure steps reach the labels' principal."""
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from server.core.schema.journal import split_statements
+from server.core import leases
 from server.erasure.store import steps_ledgers
 from server.erasure.store.predicates import LABEL_ACTOR
 from server.memory.app import run_feedback
 from server.memory.workers import usage_fold
-from tests.unit.clickhouse_local import CLICKHOUSE, ROOT, KeptCH, ddl, view
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, migration, view
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
 
@@ -28,20 +31,22 @@ NOW = datetime(2026, 2, 1, 12, 0, 0)
 ALICE, BOB = "user:alice", "user:bob"
 
 
-def _migration() -> list[str]:
-    """Migration 120's statements, split as the runner splits them, applied on the
-    table as schemas/schema.sql has it."""
-    text = (ROOT / "schemas/migrations/120_usage_label_provenance.sql").read_text()
-    return split_statements(text)
-
-
 @pytest.fixture
 def kept(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> KeptCH:
     monkeypatch.setattr(run_feedback, "naive_utc_now", lambda: NOW)
+    # The claim as one process sees it: a lock per name (the lease table needs a Keeper).
+    locks: dict[str, asyncio.Lock] = {}
+
+    @asynccontextmanager
+    async def holding(name: str, **_: Any) -> AsyncIterator[bool]:
+        async with locks.setdefault(name, asyncio.Lock()):
+            yield True
+
+    monkeypatch.setattr(leases, "holding", holding)
     return KeptCH(
         tmp_path,
         ddl("memory_usage_events"),
-        *_migration(),
+        *migration("120_usage_label_provenance.sql"),
         ddl("memory_usage_totals"),
         view("memory_usage_totals_mv"),
     )
@@ -163,9 +168,31 @@ async def test_more_says_credit_is_left_and_the_next_call_continues(kept: KeptCH
     assert await _totals(kept) == {M1: (1, 1, 1, 4), M2: (0, 0, 0, 0)}
 
 
-async def test_a_racing_double_cancel_is_repaired_by_the_next_retraction(kept: KeptCH) -> None:
-    """Two retractions over different scopes can both cancel one label; the next sees
-    its net below zero and puts it back to exactly zero."""
+async def test_an_admin_and_a_writer_retracting_one_run_at_once_cancel_each_label_once(
+    kept: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each read yields before its insert, where the other call would read the same nets;
+    the namespace's claim holds the second until the first's compensations landed."""
+    await _seed_run(kept)
+    read = kept.query_all
+
+    async def query_all(sql: str, params: Any = None, **kw: Any) -> list[dict[str, Any]]:
+        rows = await read(sql, params, **kw)
+        await asyncio.sleep(0)
+        return rows
+
+    monkeypatch.setattr(kept, "query_all", query_all)
+    admin, writer = await asyncio.gather(
+        _retract(kept, run_id="r1", ts_from=STARTED),
+        _retract(kept, run_id="r1", ts_from=STARTED, actors=[ALICE]),
+    )
+    assert await _totals(kept) == {M1: (1, 1, 0, 4), M2: (0, 0, 0, 0)}
+    assert admin.events_written + writer.events_written == 5
+
+
+async def test_a_double_cancel_is_repaired_by_the_next_retraction(kept: KeptCH) -> None:
+    """A label cancelled twice (a claim cut off after its insert was sent) nets below
+    zero; the next retraction puts it back to exactly zero."""
     await _seed_run(kept)
     cancel = (
         f"('{M2}', 'o', 'n', 'used', -3, 'r1', '{ALICE}', 'bot', 'pr-review', "
@@ -260,6 +287,32 @@ async def test_a_retraction_never_moves_the_decay_clock(kept: KeptCH) -> None:
     assert after.last_activity.replace(tzinfo=None) == datetime(2026, 1, 7, 10, 0, 0)
     assert after.reinforcement is not None and before.reinforcement is not None
     assert after.reinforcement < before.reinforcement
+
+
+async def test_putting_back_a_double_cancel_never_moves_the_decay_clock(kept: KeptCH) -> None:
+    """The row that puts back an over-cancel is positive and written at NOW, but carries
+    the cancelled label's credit time: M1's last activity stays r2's label."""
+    kept.create(ddl("memory"))
+    await kept.execute(
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+        f"memory_id, value, version, reinforcement_count) VALUES "
+        f"('o', 'n', 'bot', '-', '-', 'k1', '{M1}', 'v', 1, 1)"
+    )
+    await _seed_run(kept)
+    await kept.execute(
+        "INSERT INTO loom.memory_usage_events (memory_id, org, namespace, event_type, "
+        "event_count, run_id, actor, agent, consumer, ts, credited_at) VALUES "
+        + ", ".join(
+            f"('{M1}', 'o', 'n', 'used', -1, 'r1', '{ALICE}', 'bot', 'pr-review', '{ts}', "
+            "'2026-01-05 10:00:00')"
+            for ts in ("2026-01-20 00:00:00", "2026-01-20 00:00:01")
+        )
+    )
+    done = await _retract(kept, run_id="r1", ts_from=STARTED, actors=[ALICE])
+    # M2's used and both evidence labels are retracted; M1's used is put back.
+    assert (done.used, done.evidence) == (1, 2)
+    after = await _target(kept, M1)
+    assert after.last_activity.replace(tzinfo=None) == datetime(2026, 1, 7, 10, 0, 0)
 
 
 async def test_a_namespace_erasure_deletes_its_usage_events(kept: KeptCH) -> None:

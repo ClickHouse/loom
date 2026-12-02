@@ -19580,7 +19580,7 @@ class RunListOutput(TypedDict, total=False):
 
 
 class RunRetractCreditInput(TypedDict, total=False):
-    "Cancel the usage credit of a run, or of the caller's labels over a window."
+    "Cancel the usage credit of one run, or of the caller's labels over at most 30 days."
 
     org: Required[str]
     namespace: Required[str]
@@ -19591,7 +19591,7 @@ class RunRetractCreditInput(TypedDict, total=False):
 
 
 class RunRetractCreditBody(TypedDict, total=False):
-    "Cancel the usage credit of a run, or of the caller's labels over a window."
+    "Cancel the usage credit of one run, or of the caller's labels over at most 30 days."
 
     org: NotRequired[str]
     namespace: NotRequired[str]

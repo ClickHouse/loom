@@ -29,6 +29,13 @@ def ddl(table: str) -> str:
     return f"CREATE TABLE loom.{table}\n" + body.split(";", 1)[0]
 
 
+def migration(name: str) -> list[str]:
+    """The statements of `schemas/migrations/<name>`, split as the runner splits them."""
+    from server.core.schema.journal import split_statements
+
+    return split_statements((ROOT / "schemas" / "migrations" / name).read_text())
+
+
 def view(name: str) -> str:
     """The `CREATE MATERIALIZED VIEW` for `loom.<name>` as schema.sql has it."""
     schema = (ROOT / "schemas" / "schema.sql").read_text()

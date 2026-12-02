@@ -371,6 +371,22 @@ upgrade does not make older writers participate in those fences
     past attach's last scan. Name the new user with `--ch-allow-user`
     ([attaching the first cell](./cell-attach.md)).
 
+19. Moving to a build whose erasure reaches the usage labels' principal and run
+    (`120_usage_label_provenance.sql`), a roll forward after a rollback included: once the
+    newer build serves alone, run again each erasure that completed while a replica of an
+    older build served since the newer build first served. An older build's saga does not
+    know the label columns and its census does not count them, so it verifies clean while a
+    user erasure leaves the user's principal and run on the labels the newer build stamped
+    in `loom.memory_usage_events`, and a namespace erasure leaves the namespace's events
+    ([rolling upgrades](../architecture/rolling-upgrades.md), rule 70). As in step 10, a
+    user erasure requested again also erases what the user wrote since. This counts the
+    labels one user's principal is still on, for each spelling the erasure covers:
+
+    ```sql
+    SELECT count() FROM loom.memory_usage_events
+    WHERE org = '<org>' AND lowerUTF8(actor) IN ('human:<user_id>', 'human:user:<user_id>')
+    ```
+
 While a migration applies, the old build keeps serving: every migration is additive.
 The rules that let the two builds serve side by side are in
 [rolling upgrades](../architecture/rolling-upgrades.md).
@@ -397,6 +413,9 @@ once the newer build serves
 A user erasure the previous build runs leaves what a summary of the user's memories
 fed; request again each one run without `purge` once the newer build serves, as in step
 10; a purge it completed is not found again (rule 37).
+An erasure the previous build runs leaves the user's principal and run on the usage
+labels, or the namespace's usage events; run it again once the newer build serves, as in
+step 19 (rule 70).
 Do not roll back past the build that adds the document bucket while any catalog row
 names an object in it: an older build answers those downloads `410 BLOB_GONE`, its
 erasure deletes the rows and cannot reach their objects, and its sweep never walks the

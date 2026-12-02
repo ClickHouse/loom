@@ -10,13 +10,15 @@ from typing import Any
 import pytest
 
 from server.memory.workers import usage_fold
-from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, migration
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
 
 MID = "6b47c9b7-0000-0000-0000-000000000001"
 MID2 = "6b47c9b7-0000-0000-0000-000000000002"
 SEEN = datetime(2026, 1, 1, tzinfo=UTC)
+# The events table as N's migrations leave it (the identity read sums its credit columns).
+EVENTS = (ddl("memory_usage_events"), *migration("120_usage_label_provenance.sql"))
 
 
 async def _memory(kept: KeptCH, *rows: tuple[str, str, str, str]) -> None:
@@ -144,7 +146,7 @@ async def test_a_cold_start_resumes_at_the_namespace_still_behind(tmp_path: Path
 async def test_the_identity_read_returns_only_the_memories_of_the_batch(tmp_path: Path) -> None:
     """The pairs and ids of a batch also match other copies; only the batch's own
     memories come back, each with the `used_cited` sum of its own events."""
-    kept = KeptCH(tmp_path, ddl("memory"), ddl("memory_usage_events"))
+    kept = KeptCH(tmp_path, ddl("memory"), *EVENTS)
     await _memory(
         kept,
         ("o1", "a", "ka", MID),
@@ -177,7 +179,7 @@ def fold_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         tmp_path,
         ddl("memory"),
         ddl("memory_usage_totals"),
-        ddl("memory_usage_events"),
+        *EVENTS,
         ddl("memory_reinforcement"),
     )
     yield kept
@@ -392,5 +394,56 @@ async def test_saturated_counters_do_not_keep_rewinding_a_time_limited_scan(
         expected = (2**32 - 1, 1) if counter == "recall" else (1, 2**32 - 1)
         assert counters[("o", "a", mids[0])][:2] == expected
         assert counters[("o", "a", mids[-1])][:2] == (1, 1)
+    finally:
+        status_store.reset_for_tests()
+
+
+async def _used(kept: KeptCH, mid: str, n: int, ts: datetime) -> None:
+    """One `used` label of `n` on `mid`, credited at SEEN, written at `ts`, and the totals
+    row the view sums it into."""
+    seen, at = SEEN.replace(tzinfo=None), ts.replace(tzinfo=None)
+    await kept.execute(
+        "INSERT INTO loom.memory_usage_events (memory_id, org, namespace, event_type, "
+        "event_count, ts, credited_at, run_id, actor) VALUES "
+        f"('{mid}', 'o', 'a', 'used', {n}, '{at}', '{seen}', 'r1', 'process:sa:bot')"
+    )
+    await kept.insert(
+        "loom.memory_usage_totals",
+        [{"org": "o", "namespace": "a", "memory_id": mid, "used_count": n, "bumped_at": at}],
+    )
+
+
+async def test_a_cold_start_folds_a_retraction_the_last_leader_had_not_reached(
+    fold_db: KeptCH,
+) -> None:
+    """A retraction lowers totals, so no counter reads behind. A leader that starts cold
+    after it, once another memory was bumped later, resumes from the watermark the last
+    complete pass saved and writes the retracted memory's base back."""
+    from datetime import timedelta
+
+    from server.workers import status_store
+
+    kept = fold_db
+    kept.create(ddl("worker_status"))
+    await _memory(kept, ("o", "a", "k1", MID), ("o", "a", "k2", MID2))
+    await _used(kept, MID, 1, SEEN)
+    status_store.reset_for_tests(client=kept)
+    try:
+        assert (await _supervised_fold(kept)).folded == 1
+        boosted = await kept.query_all(
+            "SELECT reinforcement_count FROM loom.memory_reinforcement FINAL"
+        )
+        assert [int(r["reinforcement_count"]) for r in boosted] != [1]
+        await _used(kept, MID, -1, SEEN + timedelta(days=1))
+        await _usage(kept, mid=MID2, recall=1, at=SEEN + timedelta(days=2))
+        usage_fold.reset_watermark()  # The fold's leader moves to a new process.
+        await _supervised_fold(kept)
+        rows = await kept.query_all(
+            "SELECT memory_key, reinforcement_count FROM loom.memory_reinforcement FINAL"
+        )
+        assert {r["memory_key"]: int(r["reinforcement_count"]) for r in rows} == {
+            "k1": 1,
+            "k2": 2,
+        }
     finally:
         status_store.reset_for_tests()
