@@ -246,7 +246,8 @@ _TEST_INTENT_TOKENS = frozenset(
 # application called `test1`, a traceback path, `pytest: 7.1` in a version listing, a
 # `docs.` host, "the following test fails"), so only its opening can ask for tests or
 # documentation: the title of a report, or the request a long prompt starts with. A
-# title fits in 16 lexemes. The opening is of the question as sent: a template heading
+# title fits in 16 lexemes. The opening is of the text the search reads
+# (`query_trim.search_text`). Where that is the question as sent, a template heading
 # before the title (`Describe what's wrong`) spends lexemes of it, where the long
 # question trim reads the text without its headings, so a templated body is more often
 # ranked as a report.

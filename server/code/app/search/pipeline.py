@@ -17,8 +17,10 @@ from server.code.app.search.vector import _resolve_vector_arm
 from server.code.app.search.window import _order_window
 from server.code.app.search_legs import resolve_deadline_ms
 from server.code.domain import deadline as code_deadline
+from server.code.domain.index import query_trim
 from server.code.domain.search_scope import SearchScope
 from server.code.store.index import CodeRepo
+from server.settings import settings
 
 
 async def search(
@@ -27,7 +29,8 @@ async def search(
     ns: str,
     *,
     query: str,
-    # the text `query` opens, for the definition leg; "" = the query
+    # the text `query` opens, for the definition leg and a long report's prose; "" = the
+    # query
     report: str = "",
     top_k: int = 5,
     token_budget: int = 0,
@@ -81,6 +84,11 @@ async def search(
     )
     work = {"lexical_queries": 0, "vector_queries": 0, "symbol_queries": 0, "embedding_calls": 0}
     result.retrieval_work = work
+    # A long report is searched by its prose: the routes, the legs and the priors read
+    # one text. The definition leg reads the text as sent, for the names and the frames
+    # its pasted code holds, and a reranker reads the query as sent.
+    as_sent, asked = report or query, query
+    query = query_trim.search_text(query, report, settings.code_search_query_max_tokens, work)
     st = await _route_before_legs(
         repo,
         org,
@@ -109,7 +117,7 @@ async def search(
         ns,
         st,
         query=query,
-        report=report,
+        report=as_sent,
         embedder=embedder,
         vec_embedder=vec_embedder,
         shortlist_n=shortlist_n,
@@ -152,6 +160,7 @@ async def search(
         st,
         fused,
         query=query,
+        rerank_query=asked,
         top_k=top_k,
         min_fan_in=min_fan_in,
         sort_by=sort_by,

@@ -759,9 +759,22 @@ test path; documentation intent turns off the prose penalty. A
 question with more lexemes than `LOOM_CODE_SEARCH_QUERY_MAX_TOKENS` is an issue body,
 where such a word names where a fault showed: a traceback path, a version listing, a
 link. Only its first 16 lexemes are read for intent, which hold the title of a report
-or the request a long prompt opens with. They are counted in the question as sent, so a
-template's headings before the title are among them. A long prompt that states its
-request after that opening is ranked as a report.
+or the request a long prompt opens with. They are counted in the text the search
+reads. Where that is the question as sent, a template's headings before the title are
+among them. A long prompt that states its request after that opening is ranked as a
+report.
+
+A report that long is searched by its prose. The lexical leg keeps the 32 rarest
+lexemes of a long question, and in a report with a pasted reproducer those are the
+reporter's own variable names. The routes, the legs and the priors read the text
+without its fenced, `{{{ }}}` and `<details>` blocks, HTML comments, heading lines,
+indented code lines, interpreter prompt lines and task-list lines. A block with no
+close runs to the end of the text. The text is the request's `report` when it sends
+one, read no further than the length of `query`. The prose replaces the question only
+when the prose itself has more lexemes than the cap, so a report that is mostly code is
+searched as sent. The definition leg reads the text as sent: a name or a traceback
+frame inside the pasted code still gets its place. A reranker also reads the query as
+sent.
 
 Under the `functions_first` kind prior (`LOOM_CODE_SEARCH_KIND_PRIOR`, or `kind_prior`
 on a request) a question that long is ranked functions first: the fix of a report most

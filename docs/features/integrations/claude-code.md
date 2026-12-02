@@ -1048,7 +1048,8 @@ Two lookups can answer a prompt before the model reads it. Each sends the first 
 characters of the prompt, secrets redacted, to the server, and what comes back is added
 to the request as additional context. The code search also sends a prompt of more lines
 or characters with its lines, redacted and cut at 20,000 characters: the index reads the
-frames of a pasted traceback and the names a prompt spells as code from that text.
+frames of a pasted traceback and the names a prompt spells as code from that text, and
+searches a long bug report by its prose, without the code it pastes.
 
 | Install option   | Variable              | Default | Effect                                                                                                                                                                                                                                                                                       |
 | ---------------- | --------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

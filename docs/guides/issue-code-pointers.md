@@ -186,8 +186,11 @@ What the plugins do and the SDKs do not:
   (a request of several lines, or of more than 2,000 characters) a plugin sends up to
   20,000 characters of the request with its line breaks, credentials replaced
   (`report`). The index reads the definitions the text names from it: the frames of a
-  pasted traceback and the names spelled as code. The SDKs send the query alone, so
-  for such a task the two searches can answer differently.
+  pasted traceback and the names spelled as code. It also searches a long report by
+  the prose of that text, whose line breaks tell a pasted code block from a sentence
+  ([query patterns](../architecture/code-index-architecture.md#query-patterns)). The
+  SDKs send the query alone, so for such a task the two searches can answer
+  differently.
 - **Name themselves in the search trace.** A plugin's request carries
   `consumer: "claude-code-prompt-pack"`. An SDK's carries the consumer its Agent was
   built with and none otherwise: build the Agent with one (`consumer="issue-pointers"`)

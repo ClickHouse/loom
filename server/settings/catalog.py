@@ -1666,8 +1666,9 @@ class CodeSettings(BaseModel):
     # boost. Kill switch.
     code_fusion_signals: bool = True
     # Long-question trim: past this many lexemes the question is treated as an
-    # issue body (template headings stripped, the rarest 32 tokens gate, the
-    # first 512 cleaned words embed, a test or documentation word asks for
+    # issue body (searched by its prose, without pasted code, when the prose is
+    # itself past the cap; template headings stripped, the rarest 32 tokens gate,
+    # the first 512 cleaned words embed, a test or documentation word asks for
     # tests or docs only among the first 16 lexemes, and the functions_first
     # kind prior ranks functions first). Under the cap nothing changes. 0 = off.
     code_search_query_max_tokens: int = 48

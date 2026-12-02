@@ -22,11 +22,16 @@ This module is the plan for such a question, pure and unit-testable:
   nothing).
 * the vector leg embeds the first `EMBED_MAX_WORDS` words of the cleaned
   text instead of the raw body.
+* `search_text` is what the search reads in place of a long report: its prose
+  (`prose`), without the pasted reproducer, output and form scaffolding. The
+  rarest words of a report read whole are the reporter's own variable names,
+  and they take the gate's slots from the words that name the subject.
 
-Nothing here runs for a question whose tokenizer output fits the cap: the
-plan's `lexical_query`, `embed_text` and `tokens` are then the raw inputs,
-so every statement and the embedding cache key are byte-identical to the
-untrimmed path (asserted in tests/unit/test_code_search_query_trim.py).
+Nothing here changes a question whose tokenizer output fits the cap: the search
+text is the question, and the plan's `lexical_query`, `embed_text` and `tokens`
+are the raw inputs, so every statement and the embedding cache key are
+byte-identical to the untrimmed path (asserted in
+tests/unit/test_code_search_query_trim.py).
 """
 
 from __future__ import annotations
@@ -75,6 +80,19 @@ _QUALIFIED_RE = re.compile(
 # Tokens that cannot name a subject: a bare number, or a hex fragment of a
 # commit / fiddle hash (letters a–f with at least one digit, 4+ chars).
 _NOISE_RE = re.compile(r"^(?:[0-9]+|(?=.*[0-9])[0-9a-f]{4,})$")
+# What a report pastes beside its prose: a fenced block, a `{{{ }}}` block, a
+# `<details>` block and an HTML comment. A block with no close runs to the end of the
+# text (a text cut inside one), which also keeps the scan to one pass.
+_PASTED_BLOCK_RE = re.compile(
+    r"(```|~~~).*?(?:\1|\Z)"
+    r"|\{\{\{.*?(?:\}\}\}|\Z)"
+    r"|<details\b.*?(?:</details>|\Z)"
+    r"|<!--.*?(?:-->|\Z)",
+    re.DOTALL | re.IGNORECASE,
+)
+# A line that is not prose: a heading, an indented code line, an interpreter prompt
+# line, a task-list line.
+_NOT_PROSE_LINE_RE = re.compile(r"\s*#|    |\t|>>>|\s*[-*] \[[ xX]\]")
 
 
 @dataclass(frozen=True)
@@ -99,6 +117,35 @@ def strip_boilerplate(text: str) -> tuple[str, int]:
     if n == 0:
         return text, 0
     return " ".join(cleaned.split()), n
+
+
+def prose(text: str) -> str:
+    """`text` on one line without what a report pastes beside its prose: fenced,
+    `{{{ }}}` and `<details>` blocks, HTML comments, heading lines, indented code
+    lines, interpreter prompt lines and task-list lines."""
+    lines = _PASTED_BLOCK_RE.sub(" ", text).splitlines()
+    return " ".join(" ".join(ln for ln in lines if not _NOT_PROSE_LINE_RE.match(ln)).split())
+
+
+def search_text(query: str, report: str, max_tokens: int, work: dict[str, int]) -> str:
+    """The text the legs and the priors read for `query`: the query, or the prose of a
+    long report. `report` is the whole text when `query` is only its opening ("" = the
+    query is the whole text); its prose is read no further than the length the caller
+    cut `query` to. The prose replaces a query with more lexemes than `max_tokens`
+    (the deployment's code_search_query_max_tokens, <= 0 = off) only when the prose is
+    itself that long and holds other lexemes: a report that is mostly code, or one with
+    nothing pasted, is searched as sent. `work` receives the query's lexeme count when
+    the prose is read."""
+    cap = int(max_tokens)
+    tokens = code_tokens(query)
+    if cap <= 0 or len(tokens) <= cap:
+        return query
+    lead = prose(report or query)[: len(query)]
+    lead_tokens = code_tokens(lead)
+    if len(lead_tokens) <= cap or lead_tokens == tokens:
+        return query
+    work["query_prose_tokens_in"] = len(tokens)
+    return lead
 
 
 def identifier_forms(text: str) -> frozenset[str]:

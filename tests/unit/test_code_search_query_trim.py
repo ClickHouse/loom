@@ -1,7 +1,8 @@
 """A long question is asked with its rarest words and its first page
 : server/code/domain/index/query_trim.py and its seam in
 code_search.search — byte-identical inputs under the cap, the rarest-K gate
-and the cleaned embedding text over it, and the disclosure counters."""
+and the cleaned embedding text over it, the prose a long report is searched by,
+and the disclosure counters."""
 
 from __future__ import annotations
 
@@ -10,6 +11,7 @@ from typing import Any
 from unittest.mock import patch
 
 from server.code.app import search as cs
+from server.code.app.search import gather, pipeline
 from server.code.domain.extract.tokenize import code_tokens
 from server.code.domain.index import query_trim as qt
 from server.settings import settings
@@ -134,6 +136,116 @@ def test_embed_text_is_the_first_page() -> None:
     long = " ".join(f"w{i}" for i in range(600))
     assert qt.embed_text_for(long) == " ".join(f"w{i}" for i in range(512))
     assert qt.embed_text_for("short text") == "short text"
+
+
+# A report as its form renders it: a title, prose, a pasted reproducer and its output,
+# a checklist and a version listing. `zz*` names occur only in what is pasted.
+_SUBJECT = (
+    "Concatenating two datasets along a new dimension loads every variable into memory "
+    "when one of them was cast with astype, and the dask graph is computed eagerly. "
+    "The result also changes the dtype of the coordinate, which no longer matches the "
+    "index of the first dataset, so writing the result to the store fails afterwards."
+)
+_EXPECTED = (
+    "The concatenation should keep the arrays lazy and preserve each dtype without "
+    "reading the data, as the documentation of the combine functions says it does."
+)
+_REPORT = f"""concat fails on datasets with mixed dtypes
+
+### What happened?
+
+{_SUBJECT}
+
+```python
+zz_big_arr = zz_make_arr(10)
+print(zz_big_arr.chunk())
+```
+
+    zz_indented_call(zz_arg)
+>>> zz_prompt_call(1)
+
+- [x] zz_minimal example
+- [ ] zz_complete example
+
+<details>
+zz_installed versions
+</details>
+<!-- zz_template comment -->
+
+{{{{{{
+zz_wiki_code()
+}}}}}}
+
+## What did you expect?
+
+{_EXPECTED}
+"""
+_PROSE = f"concat fails on datasets with mixed dtypes {_SUBJECT} {_EXPECTED}"
+
+
+def _one_line(text: str, chars: int = 2000) -> str:
+    """The query a caller sends beside a report: its opening, on one line."""
+    return " ".join(text.split())[:chars]
+
+
+def test_prose_drops_pasted_blocks_and_the_lines_that_are_not_prose() -> None:
+    assert qt.prose(_REPORT) == _PROSE
+    assert "zz" not in qt.prose(_REPORT)
+    # a `#` inside a line and a list item are prose; a `~~~` fence is a fence
+    assert qt.prose("see #12 and\n- the first item\n~~~\nzz_code\n~~~\nafter") == (
+        "see #12 and - the first item after"
+    )
+
+
+def test_prose_reads_an_unclosed_block_to_the_end() -> None:
+    # a text cut inside a fence: what follows the opening is still the pasted code
+    assert qt.prose("the title\n```python\nzz_a = zz_b()\nzz_c(zz_a)") == "the title"
+    assert qt.prose("the title\n<details>\nzz_versions\nzz_more") == "the title"
+    # a closed block ends at its close
+    assert qt.prose("the title\n```\nzz_a\n```\nthe rest") == "the title the rest"
+
+
+def test_prose_drops_checklist_lines() -> None:
+    form = "- [x] zz_minimal example\n* [ ] zz_complete example\n  - [X] zz_nested\nthe subject"
+    assert qt.prose(form) == "the subject"
+
+
+def test_search_text_is_the_prose_of_a_long_report() -> None:
+    work: dict[str, int] = {}
+    query = _one_line(_REPORT)
+    assert qt.search_text(query, _REPORT, 48, work) == _PROSE
+    assert work == {"query_prose_tokens_in": len(code_tokens(query))}
+    # sent alone with its line breaks, the query is the report
+    assert qt.search_text(_REPORT, "", 48, {}) == _PROSE
+    # the prose is read no further than the length the caller cut the query to
+    cut = _one_line(_REPORT, 700)
+    assert qt.search_text(cut, _REPORT, 48, {}) == _PROSE[:700]
+
+
+def test_search_text_of_a_short_prose_lead_is_the_query() -> None:
+    # mostly code: the prose alone is under the cap, so the report is searched as sent
+    code = "\n".join(f"zz_name_{i} = zz_call_{i}(zz_arg_{i})" for i in range(30))
+    report = f"concat fails on datasets with mixed dtypes\n\n```python\n{code}\n```\n"
+    query = _one_line(report)
+    work: dict[str, int] = {}
+    assert len(code_tokens(query)) > 48 >= len(code_tokens(qt.prose(report)))
+    assert qt.search_text(query, report, 48, work) is query
+    assert qt.search_text(report, "", 48, work) is report
+    assert work == {}
+
+
+def test_search_text_of_a_report_with_no_code_is_the_query() -> None:
+    work: dict[str, int] = {}
+    report = f"concat fails on datasets with mixed dtypes\n\n{_SUBJECT}\n\n{_EXPECTED}\n"
+    query = _one_line(report)
+    assert len(code_tokens(query)) > 48
+    assert qt.search_text(query, report, 48, work) is query
+    # its own line breaks are kept: the embedding reads the text as sent
+    assert qt.search_text(report, "", 48, work) is report
+    # under the cap, and with the trim off, nothing is read but the query
+    assert qt.search_text("where is concat", _REPORT, 48, work) == "where is concat"
+    assert qt.search_text(_one_line(_REPORT), _REPORT, 0, work) == _one_line(_REPORT)
+    assert work == {}
 
 
 # ---- through the service ------------------------------------------------------
@@ -334,3 +446,44 @@ def test_the_setting_drives_the_trim_and_zero_turns_it_off() -> None:
             )
         )
     assert wide_repo.scan_tokens == code_tokens(_ISSUE)[:32]
+
+
+def test_a_long_report_is_searched_by_its_prose_and_named_from_the_text_as_sent() -> None:
+    """The lexical leg, the embedding and the priors read the prose of a long report;
+    the definition leg and a reranker read the text as sent, pasted code included."""
+    named: list[tuple[str, str]] = []
+    ranked: list[tuple[str, str]] = []
+
+    async def definition_leg(*a: Any, query: str, report: str, **k: Any) -> list[dict[str, Any]]:
+        named.append((query, report))
+        return []
+
+    rank_units = pipeline._rank_units
+
+    async def rank(*a: Any, query: str, rerank_query: str, **k: Any) -> Any:
+        ranked.append((query, rerank_query))
+        return await rank_units(*a, query=query, rerank_query=rerank_query, **k)
+
+    df = {t: 5 for t in code_tokens(_REPORT)}
+    query = _one_line(_REPORT)
+    # two computed searches compared read for read: bypass the corpus-statistics cache
+    with (
+        patch.object(gather, "_definition_leg", definition_leg),
+        patch.object(pipeline, "_rank_units", rank),
+        patch.object(settings, "code_corpus_stats_ttl_s", 0),
+    ):
+        repo, emb = _Repo(df), _Emb()
+        res = _run(repo, query, emb, report=_REPORT)
+        alone_repo, alone_emb = _Repo(df), _Emb()
+        _run(alone_repo, _REPORT, alone_emb)
+    assert repo.stats_tokens == alone_repo.stats_tokens == code_tokens(_PROSE)
+    assert not any(t.startswith("zz") for t in repo.scan_tokens)
+    assert {"concat", "dtypes", "astype", "dask", "memory"} <= set(repo.scan_tokens)
+    assert emb.texts == alone_emb.texts == [_PROSE]
+    # the priors read the prose; a reranker reads the query as sent
+    assert ranked == [(_PROSE, query), (_PROSE, _REPORT)]
+    # the names and frames of the pasted code are read from the text as sent
+    assert named == [(_PROSE, _REPORT), (_PROSE, _REPORT)]
+    w = res.retrieval_work
+    assert w["query_prose_tokens_in"] == len(code_tokens(query))
+    assert w["query_trimmed_tokens_in"] == len(code_tokens(_PROSE))
