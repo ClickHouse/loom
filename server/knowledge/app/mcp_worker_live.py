@@ -77,7 +77,7 @@ async def read_selected_live(
                 channel = worker(scope.worker_id)
                 if channel is None:
                     raise WorkerReadRefused("unavailable")
-                read = await channel.run(scope, "live", require_current=resolve)
+                read = await channel.run(scope, "live", require_current=resolve, resolved=True)
                 if read.document is None:
                     raise WorkerReadRefused("denied")
 

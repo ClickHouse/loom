@@ -279,14 +279,19 @@ class WorkerReadChannel:
         operation: WorkerOperation,
         *,
         require_current: Callable[[], Awaitable[WorkerReadScope]],
+        resolved: bool = False,
     ) -> WorkerReading:
+        """`resolved` says the caller resolved `scope` just before this call, so the first
+        check is skipped; the check after the worker's reply always runs."""
         if self._inflight >= self._max_inflight:
             raise WorkerReadRefused("overloaded")
         self._inflight += 1
         try:
             with private_work():
                 async with asyncio.timeout(self._seconds):
-                    if scope.worker_id != self._worker_id or await require_current() != scope:
+                    if scope.worker_id != self._worker_id or (
+                        not resolved and await require_current() != scope
+                    ):
                         raise WorkerReadRefused("denied")
                     issued = _issue(
                         scope,

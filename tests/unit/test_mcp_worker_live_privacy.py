@@ -353,3 +353,29 @@ def test_live_ledger_classifies_a_fail_closed_refusal_as_the_servers(monkeypatch
     assert event.status_class == "server"
     assert "grant read failed" not in str(event.args)
     assert "error_class" not in event.args and "error" not in event.args
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("path", "stored"),
+    [
+        ("/v1/knowledge.source.live", False),
+        ("/mcp", False),
+        ("/mcp/coding", False),
+        ("/v1/knowledge.search", True),
+        ("/v1/knowledge.source.live/extra", True),
+    ],
+)
+async def test_live_and_mcp_responses_are_never_stored(path: str, stored: bool) -> None:
+    from types import SimpleNamespace
+
+    from starlette.responses import Response
+
+    from server.main import _response_headers
+
+    async def call_next(_request):
+        return Response(headers={"Cache-Control": "private, max-age=60"})
+
+    request = SimpleNamespace(url=SimpleNamespace(path=path))
+    response = await _response_headers(request, call_next)
+    assert (response.headers["Cache-Control"] != "no-store") is stored

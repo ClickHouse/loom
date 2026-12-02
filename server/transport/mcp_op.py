@@ -366,7 +366,11 @@ def invalid_live_request_id(req: dict[str, Any]) -> bool:
     if name == LOOM_OP_TOOL_NAME:
         args = params.get("arguments")
         op = args.get("op") if isinstance(args, dict) else None
-        if not isinstance(op, str) or not retains_no_payload(op.strip().replace("_", ".", 1)):
+        if not isinstance(op, str):
+            return False
+        # The two spellings route() resolves: the exact name, then the first `_` as `.`.
+        named = op.strip()
+        if not (retains_no_payload(named) or retains_no_payload(named.replace("_", ".", 1))):
             return False
     elif name not in _PRIVATE_TOOLS:
         return False

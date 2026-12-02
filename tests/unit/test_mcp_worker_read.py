@@ -159,6 +159,17 @@ class TestWorkerReadChannel(unittest.IsolatedAsyncioTestCase):
             await self._channel().run(self.scope, "live", require_current=still_current)
         self.assertEqual(validations, 2)
 
+    async def test_a_scope_the_caller_just_resolved_is_checked_once_after_the_reply(self) -> None:
+        validations = 0
+
+        async def current() -> WorkerReadScope:
+            nonlocal validations
+            validations += 1
+            return self.scope
+
+        await self._channel().run(self.scope, "live", require_current=current, resolved=True)
+        self.assertEqual(validations, 1)
+
     async def test_different_requester_cannot_use_alices_connection(self) -> None:
         self.scope = replace(self.scope, requester="bob")
         with self.assertRaisesRegex(WorkerReadRefused, "^denied$"):
