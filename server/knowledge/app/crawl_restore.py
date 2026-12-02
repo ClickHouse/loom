@@ -8,20 +8,22 @@ from typing import Any
 from server.core.ch import get_client, set_query_tag
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.connected_restore import offline_refusal
-from server.knowledge.domain.sources import KnowledgeSource, is_worker_source
+from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import sources as source_store
 from server.settings import settings
 
 
 async def _retire(source: KnowledgeSource, *, ch: Any) -> None:
+    # Connected restore runs first and refuses any worker source history in the
+    # deployment, so no row reaching here carries a worker marker.
     async with source_ops.sources_lease(source.org, source.namespace):
-        latest = await source_store.latest_source(source.org, source.namespace, source.name, ch=ch)
-        current = latest if latest is not None and latest.source_id == source.source_id else None
-        # A worker row, in the version read or the one rewritten, queues no mirror cleanup,
-        # as in namespace retirement.
-        worker = is_worker_source(source) or (current is not None and is_worker_source(current))
-        pending = False if worker else await source_ops._queue_retirement(source)
-        if current is not None and current.credential_mode == "crawl":
+        pending = await source_ops._queue_retirement(source)
+        current = await source_store.latest_source(source.org, source.namespace, source.name, ch=ch)
+        if (
+            current is not None
+            and current.credential_mode == "crawl"
+            and current.source_id == source.source_id
+        ):
             retired = source_ops._retired(current, pending)
             await source_store.insert_source(
                 dataclasses.replace(retired, crawl_generation=""), ch=ch
