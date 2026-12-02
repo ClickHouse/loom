@@ -53,11 +53,13 @@ class MCPSourceError(Exception):
         super().__init__("MCP source " + code)
 
 
-# What each failure code means. A reply of the wrong type or shape is `schema`; a size,
-# count or depth past its bound is `limit`; content this worker does not serve, such as a
-# binary part or a part naming another resource, is `unsupported`; an error the upstream
-# reports, a returned identity that differs, or a JSON-RPC message that cannot be parsed
-# at all is `protocol`. The worker answers all four as `unsupported`.
+# What each failure code means for an upstream reply. A reply of the wrong type or shape,
+# or a tool catalog that changes during the read, is `schema`; a size, count or depth past
+# its bound is `limit`; content this worker does not serve, such as a binary part or a part
+# naming another resource, is `unsupported`; an error the upstream reports, a returned
+# identity that differs, or a reply that breaks Streamable HTTP or JSON-RPC framing is
+# `protocol`. The worker answers all four as `unsupported`. A profile refused at startup
+# is one StartupError, whatever its code.
 def _error_code(error: BaseException) -> ErrorCode:
     if isinstance(error, (AddressResolutionError, MCPSourceError)):
         return error.code
@@ -239,8 +241,6 @@ def _json(value: Any, maximum: int) -> bytes:
         encoded = json.dumps(
             value, ensure_ascii=False, allow_nan=False, separators=(",", ":"), sort_keys=True
         ).encode("utf-8")
-    except RecursionError:
-        raise MCPSourceError("limit") from None
     except (ValueError, TypeError):
         raise MCPSourceError("schema") from None
     if len(encoded) > maximum:
@@ -443,8 +443,6 @@ def _schema(schema: dict[str, Any], policy: MCPDataPolicy) -> None:
     visit(schema, 0, root=True)
     try:
         Draft202012Validator.check_schema(schema)
-    except RecursionError:
-        raise MCPSourceError("limit") from None
     except (SchemaError, ValueError, TypeError):
         raise MCPSourceError("schema") from None
 
@@ -454,8 +452,6 @@ def _validate(schema: dict[str, Any], value: Any, maximum: int, policy: MCPDataP
     try:
         # An explicit empty registry never retrieves external schema resources.
         valid = Draft202012Validator(schema, registry=Registry()).is_valid(value)
-    except RecursionError:
-        raise MCPSourceError("limit") from None
     except (Unresolvable, ValueError, TypeError):
         raise MCPSourceError("schema") from None
     if not valid:
