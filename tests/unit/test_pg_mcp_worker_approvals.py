@@ -28,7 +28,7 @@ class TestWorkerApprovals(unittest.IsolatedAsyncioTestCase):
         self.assertIn(
             "org = $1 AND namespace = $2 AND worker_id = $3 AND profile_digest = $4", query
         )
-        self.assertTrue(query.endswith(" FOR SHARE"))
+        self.assertTrue(query.endswith(" FOR SHARE NOWAIT"))
         self.assertEqual(tuple(args), self.key.arguments())
 
     async def test_stale_approval_cannot_write_or_reuse_generation(self) -> None:

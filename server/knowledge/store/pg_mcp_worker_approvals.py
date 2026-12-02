@@ -84,7 +84,8 @@ async def current_on(
         return None
     if lock and not conn.is_in_transaction():
         raise RuntimeError("worker approval lock requires an authority transaction")
-    query = _CURRENT + " FOR SHARE" if lock else _CURRENT
+    # Like the account and link rows: a change in progress withholds the frame at once.
+    query = _CURRENT + " FOR SHARE NOWAIT" if lock else _CURRENT
     return _result(await conn.fetchrow(query, *key.arguments()))
 
 
