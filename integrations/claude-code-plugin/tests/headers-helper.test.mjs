@@ -196,8 +196,7 @@ test("the plugin's entry asks for its tool schemas on demand, whatever the proje
     CLAUDE_CODE_MCP_SERVER_URL: `http://h/mcp?toolset=coding&schema_profile=plugin&mode=${mode}#${dir}`,
   });
   const repo = gitRepo();
-  // Nothing asks for a first Loom call: the server then loads the pre-edit read
-  // alone, and only where the connection carries the checkout's scope.
+  // Nothing asks for a first Loom call, so no schema is read on every request.
   assert.deepEqual(loadingHeader(plugin(repo)), ON_DEMAND);
   assert.deepEqual(loadingHeader(plugin(repo, "code")), ON_DEMAND);
   // an entry on another profile, or with none (Codex's): the server's own loading
