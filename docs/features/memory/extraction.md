@@ -447,16 +447,22 @@ serve the memory as written.
 
 Beside it, `section_meta.memories.code_places` lists, by citation, the code each record
 served is linked to and was found at (a link in state `fresh`, `moved` or `changed`):
-`path` and `name`, each place once, six at most for a record. The key is absent when no
-record served has such a link. Before a prompt, the plugins leave a listed record to the
-read of its file: when the checkout holds one of its paths as a file and the prompt
-names none of its places, the record is not added to the prompt, and
-[`memory.for_file`](../../reference/operations/memory.md#memoryfor_file) gives it, as
-one line under its key, when the session reads that file. A prompt names a place by its path, its file name, or the
-last segment of its definition's name when that has four characters or more, written as
-it is spelled and not inside a longer identifier. A prompt that asks memory, a session
-with `LOOM_FILE_CONTEXT=off` and a directory that is no checkout with a remote get the
-record at the prompt.
+`path`, `name` and `code_namespace`, each place once. A place is listed only for a
+record that [`memory.for_file`](../../reference/operations/memory.md#memoryfor_file)
+reads for that file: one in the request's namespace, or in the code namespace the link
+is in. A record with more than six places is listed with none, and the key is absent
+when no record served has a place.
+
+Before a prompt, the plugins shorten a listed record to one line, its key and its file,
+when the checkout holds one of its paths as a file, that place is in the code namespace
+of the checkout's own repository, and the prompt names none of its places. A prompt
+names a place by its path, its file name, or the last segment of its definition's name
+when that has four characters or more, in any letter case and not inside a longer
+identifier. `memory.for_file` gives the record, as one line of 220 characters at most
+under its key, at a local read or an edit of that file. A prompt that asks memory, a
+session with `LOOM_FILE_CONTEXT=off`, a directory that is no checkout with a remote and
+a record no longer than the line get the record whole at the prompt
+([what a prompt gets](../integrations/claude-code.md#what-a-prompt-gets)).
 
 What the mark does not cover:
 

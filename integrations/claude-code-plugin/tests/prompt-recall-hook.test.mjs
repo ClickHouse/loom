@@ -7,6 +7,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { cachePathFor } from "../lib/repo-scope.mjs";
 import { changeCommit } from "../lib/session-memory.mjs";
 import { hostEnv } from "./host-env.mjs";
 
@@ -27,7 +28,7 @@ async function fixture(t, response, mode = "first", switches = {}) {
     req.on("end", () => {
       requests.push({ url: req.url, body: JSON.parse(body) });
       res.setHeader("content-type", "application/json");
-      res.end(JSON.stringify(response));
+      res.end(JSON.stringify(typeof response === "function" ? response(req.url) : response));
     });
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -48,18 +49,20 @@ async function fixture(t, response, mode = "first", switches = {}) {
     LOOM_HOOK_DEBUG: "on",
     ...switches,
   });
-  const run = (prompt) =>
+  /** Start `hook` for `event` with `payload` as the session's next call. */
+  const start = (hook, event, payload) =>
     new Promise((resolve, reject) => {
-      const child = spawn(process.execPath, [HOOK, "UserPromptSubmit"], { cwd: tmp, env });
+      const child = spawn(process.execPath, [hook, event], { cwd: tmp, env });
       let out = "";
       let err = "";
       child.on("error", reject);
       child.stdout.on("data", (chunk) => (out += chunk));
       child.stderr.on("data", (chunk) => (err += chunk));
       child.on("close", (code) => resolve({ code, out, err }));
-      child.stdin.end(JSON.stringify({ cwd: tmp, session_id: "session", prompt }));
+      child.stdin.end(JSON.stringify({ cwd: tmp, session_id: "session", ...payload }));
     });
-  return { requests, run, tmp };
+  const run = (prompt) => start(HOOK, "UserPromptSubmit", { prompt });
+  return { requests, run, start, tmp, url: env.LOOM_BASE_URL };
 }
 
 for (const [name, response] of [
@@ -308,63 +311,129 @@ test("a pack cut at the deadline adds the sections that finished", async (t) => 
   assert.match(JSON.parse(first.out).hookSpecificOutput.additionalContext, /use the unit suite/);
 });
 
-const LINKED_PACK = {
+const FILE_HOOK = fileURLToPath(new URL("../hooks/loom-file-context.mjs", import.meta.url));
+// A record longer than the line that stands for it, as a session capture writes one.
+const FIX =
+  "- [memory:n/k source=fact code_state=fresh] `load_rows` dropped the last row of a file with no final " +
+  "newline. Fixed in src/loader.py. Tests: pytest tests/test_loader.py::test_last_row.";
+const POINTER =
+  "- [memory:n/k] is about src/loader.py and is not shown: read it by this key if the task touches that file.";
+/** A pack whose one record is linked to load_rows in src/loader.py of the
+ *  repository indexed under `codeNamespace`. */
+const linkedPack = (codeNamespace = "code-app") => ({
   section_meta: {
     memories: {
       abstain: false,
       retrieval_confidence: 0.8,
-      code_places: { "memory:n/k": [{ path: "src/loader.py", name: "pkg.loader::load_rows" }] },
+      code_places: {
+        "memory:n/k": [{ path: "src/loader.py", name: "pkg.loader::load_rows", code_namespace: codeNamespace }],
+      },
     },
   },
-  blocks: PACK.blocks,
+  blocks: [{ section: "memories", label: "recall.memories", rendered: FIX, citations: ["memory:n/k"] }],
+});
+// What memory.for_file renders for the record (server/memory/app/for_file.py).
+const FOR_FILE = {
+  total: 1,
+  rendered: "Loom: 1 memory anchored to src/loader.py — read before editing:\n- k: `load_rows` dropped the last row",
 };
 
-/** A fixture whose session runs in a git checkout that holds src/loader.py,
- *  a clone of `remote` when it names one. */
-async function checkoutFixture(t, switches = {}, remote = "https://git.example/acme/app.git") {
-  const made = await fixture(t, LINKED_PACK, "first", switches);
+/** A fixture whose session runs in a git checkout that holds src/loader.py:
+ *  a clone of `remote` when it names one, of the repository this Loom indexes
+ *  with `code-app` as its primary namespace when `indexed`. */
+async function checkoutFixture(t, { switches = {}, remote = "https://git.example/acme/app.git", indexed = true } = {}) {
+  const pack = linkedPack();
+  const made = await fixture(t, (url) => (url === "/v1/memory.for_file" ? FOR_FILE : pack), "first", switches);
   execFileSync("git", ["init", "-q"], { cwd: made.tmp });
   if (remote) execFileSync("git", ["remote", "add", "origin", remote], { cwd: made.tmp });
   fs.mkdirSync(path.join(made.tmp, "src"));
   fs.writeFileSync(path.join(made.tmp, "src/loader.py"), "def load_rows(): ...\n");
+  // The entry the session's repository lookup left for this server and token.
+  const entry = { ts: Date.now(), indexed, org: "o", namespace: "code-app-1", primaryNamespace: "code-app" };
+  fs.writeFileSync(
+    cachePathFor(made.tmp, made.tmp, { serverUrl: made.url, token: "test-token" }),
+    JSON.stringify(entry),
+  );
   return made;
 }
 
-test("a record linked to a file of the checkout is left to the read of that file", async (t) => {
-  const { requests, run, tmp } = await checkoutFixture(t);
-  assert.deepEqual(await run(QUESTIONS[0]), SILENT);
-  assert.equal(requests.length, 1, "the pack is still asked for: it holds decisions and procedures too");
-  // Left out, the record is still new to the session.
+const recalled = ({ out, err }) => {
+  assert.equal(err, "");
+  return JSON.parse(out).hookSpecificOutput.additionalContext;
+};
+
+test("a record linked to a file of the checkout is one line at the prompt, and a read of the file adds it", async (t) => {
+  const { requests, run, start, tmp } = await checkoutFixture(t);
+  const context = recalled(await run(QUESTIONS[0]));
+  assert.ok(context.includes(`<recall.memories>\n${POINTER}\n</recall.memories>`), context);
+  assert.doesNotMatch(context, /dropped the last row/);
+  // The key is in the session.
   const seen = fs.readdirSync(tmp).filter((name) => /prompt-recall-(?!first)/.test(name));
   assert.deepEqual(
     seen.map((name) => JSON.parse(fs.readFileSync(path.join(tmp, name), "utf8"))),
-    [[]],
+    [["memory:n/k"]],
   );
+  // The read of that file asks memory.for_file in the scope the pack listed the place for: the session's
+  // namespace and the place's code namespace.
+  const read = { tool_name: "Read", tool_input: { file_path: path.join(tmp, "src/loader.py") } };
+  const added = await start(FILE_HOOK, "PostToolUse", { ...read, tool_response: { type: "text" } });
+  assert.equal(added.err, "");
+  assert.match(JSON.parse(added.out).hookSpecificOutput.additionalContext, /- k: `load_rows` dropped the last row/);
+  const [pack, forFile] = requests;
+  assert.equal(requests.length, 2);
+  assert.equal(pack.url, "/v1/context.pack");
+  assert.equal(forFile.url, "/v1/memory.for_file");
+  const { namespace, path: asked, extra_namespaces: extra, tags } = forFile.body;
+  assert.deepEqual(
+    { namespace, asked, extra },
+    { namespace: pack.body.namespace, asked: "src/loader.py", extra: ["code-app"] },
+  );
+  assert.match(tags[0], /^repo:[0-9a-f]{10}$/);
 });
 
 for (const [name, prompt, switches] of [
   ["a prompt that names its file", "why does loader.py drop a row?", {}],
+  ["a prompt that names its file in another letter case", "Loader.py drops a row", {}],
   ["a prompt that names its definition", "why does load_rows drop a row?", {}],
   ["a prompt that asks memory", "what did we decide about the row loader?", {}],
   ["the file hook off", QUESTIONS[0], { LOOM_FILE_CONTEXT: "off" }],
 ]) {
-  test(`a record linked to a file of the checkout is recalled at the prompt: ${name}`, async (t) => {
-    const { run } = await checkoutFixture(t, switches);
-    const { out, err } = await run(prompt);
-    assert.equal(err, "");
-    assert.match(JSON.parse(out).hookSpecificOutput.additionalContext, /use the unit suite/);
+  test(`a record linked to a file of the checkout is recalled whole at the prompt: ${name}`, async (t) => {
+    const { run } = await checkoutFixture(t, { switches });
+    assert.match(recalled(await run(prompt)), /dropped the last row of a file with no final newline/);
   });
 }
 
-test("outside a clone of a repository, or without its file, a linked record is recalled at the prompt", async (t) => {
-  const outside = await fixture(t, LINKED_PACK);
+test("where no read of the file reaches the record, it is recalled whole at the prompt", async (t) => {
+  const whole = /dropped the last row of a file with no final newline/;
+  const outside = await fixture(t, linkedPack());
   fs.mkdirSync(path.join(outside.tmp, "src"));
   fs.writeFileSync(path.join(outside.tmp, "src/loader.py"), "def load_rows(): ...\n");
-  assert.match((await outside.run(QUESTIONS[0])).out, /use the unit suite/);
+  assert.match(recalled(await outside.run(QUESTIONS[0])), whole);
   // A checkout with no remote names no repository: the file hook's lookup follows no link.
-  const unnamed = await checkoutFixture(t, {}, "");
-  assert.match((await unnamed.run(QUESTIONS[0])).out, /use the unit suite/);
+  const unnamed = await checkoutFixture(t, { remote: "" });
+  assert.match(recalled(await unnamed.run(QUESTIONS[0])), whole);
   const without = await checkoutFixture(t);
   fs.rmSync(path.join(without.tmp, "src/loader.py"));
-  assert.match((await without.run(QUESTIONS[0])).out, /use the unit suite/);
+  assert.match(recalled(await without.run(QUESTIONS[0])), whole);
+  // A checkout this Loom does not index, and one no lookup has answered for: the read follows no link.
+  const unindexed = await checkoutFixture(t, { indexed: false });
+  assert.match(recalled(await unindexed.run(QUESTIONS[0])), whole);
+  const unasked = await checkoutFixture(t);
+  fs.rmSync(cachePathFor(unasked.tmp, unasked.tmp, { serverUrl: unasked.url, token: "test-token" }));
+  assert.match(recalled(await unasked.run(QUESTIONS[0])), whole);
+});
+
+test("a record of another repository that has a file at the same path is recalled whole", async (t) => {
+  const made = await checkoutFixture(t);
+  const other = await fixture(t, linkedPack("code-other"));
+  // The same checkout and repository entry, asked of a server whose record is linked into another code namespace.
+  for (const name of [".git", "src"])
+    fs.cpSync(path.join(made.tmp, name), path.join(other.tmp, name), { recursive: true });
+  const entry = { ts: Date.now(), indexed: true, org: "o", namespace: "code-app-1", primaryNamespace: "code-app" };
+  fs.writeFileSync(
+    cachePathFor(other.tmp, other.tmp, { serverUrl: other.url, token: "test-token" }),
+    JSON.stringify(entry),
+  );
+  assert.match(recalled(await other.run(QUESTIONS[0])), /dropped the last row of a file with no final newline/);
 });

@@ -7,9 +7,9 @@
 // memory is not abstaining and its retrieval_confidence clears the bar. Whole
 // records (one is cut, at a sentence and with its key, only when it is the one
 // record there is to give), and none that states code as it was before a
-// change the checkout's HEAD already holds, and none that is linked to a file
-// of the checkout the prompt does not name: loom-file-context adds that one
-// when the session reads the file (lib/prompt-recall.mjs).
+// change the checkout's HEAD already holds. A record linked to a file of the
+// checkout that the prompt does not name is one line, its key and that file:
+// loom-file-context adds the record at a read of the file (lib/prompt-recall.mjs).
 //
 //   LOOM_PROMPT_RECALL=first           (default) one attempt, on the first qualifying prompt
 //   LOOM_PROMPT_RECALL=on|off          every qualifying prompt | never
@@ -52,6 +52,7 @@ import {
   recallPayload,
   renderRecall,
 } from "../lib/prompt-recall.mjs";
+import { readCache } from "../lib/repo-scope.mjs";
 import { readJsonFile, sessionStatePath, writeCursor, writeJsonFile } from "../lib/tmp-state.mjs";
 
 // "first" recalls once, when the task is stated, and leaves later lookups to
@@ -80,19 +81,26 @@ function checkoutFile(root, rel) {
   }
 }
 
-/** `defer` for renderRecall: the records of the pack that the file hook adds
- *  when the session reads their file, so the prompt does not get them on
- *  likeness alone (leftToFileHook). None where no file hook follows, for a
- *  prompt that asks memory, and outside a checkout whose repository the
- *  scope names (`scope.repo`: memory.for_file follows a record's links only
- *  into the repository its request names); git is asked for the checkout only
- *  when the pack lists a place in code. */
+/** `defer` for renderRecall: for each record of the pack that the file hook
+ *  adds at a read of its file, that file, so the prompt gets its key and the
+ *  file and not the whole record on likeness alone (leftToFileHook). None
+ *  where no file hook follows, for a prompt that asks memory, and outside a
+ *  checkout of a repository this Loom indexes: memory.for_file follows a
+ *  record's links only into the code namespace of the repository its request
+ *  names, the checkout's own (the shared repository entry's primary
+ *  namespace, read from the cache as the file hook reads it), so a place in
+ *  another code namespace is no file of this checkout. git and the cache are
+ *  asked only when the pack lists a place in code. */
 function fileHookDefers(res, prompt, cwd, scope, asksMemory) {
   const places = res.section_meta?.memories?.code_places;
   if (!FILE_HOOK || asksMemory || !scope.repo || !places || !Object.keys(places).length) return undefined;
   const root = gitToplevel(cwd);
-  if (!root) return undefined;
-  return (cite) => leftToFileHook(places[cite], prompt, (rel) => checkoutFile(root, rel));
+  const entry = root ? readCache(root) : null;
+  const sameOrg = !entry?.org || entry.org === scope.org;
+  const codeNamespace = entry?.indexed && sameOrg ? String(entry.primaryNamespace || "") : "";
+  if (!codeNamespace) return undefined;
+  const isFile = (place) => place.code_namespace === codeNamespace && checkoutFile(root, String(place.path));
+  return (cite) => leftToFileHook(places[cite], prompt, isFile);
 }
 
 export function firstPromptDone(sessionId) {
