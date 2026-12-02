@@ -1119,7 +1119,9 @@ async def test_a_dependents_step_that_fails_before_it_runs_is_recorded_and_keeps
 
     assert got is None and ran == []
     assert _owed(repo) == owed, "the record stays for the next reconcile"
-    assert len(result.errors) == 1 and "OSError: denylist read" in result.errors[0]
+    assert result.errors == [f"{SHA[:12]} dependents: OSError"], (
+        "the error's kind is kept, its text only logged"
+    )
     assert any("denylist read" in r.getMessage() for r in caplog.records), "logged"
 
 

@@ -35,6 +35,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from server.code.domain.extract.extractor_stamp import STAGES
 from server.core.background import gather_or_cancel
+from server.core.errors import caller_text
 from server.llm import customer
 
 if TYPE_CHECKING:
@@ -259,7 +260,7 @@ async def resolve_heal_dependents(
         embedding_model = get_embedder().model_name
         denylist = await load_denylist(cfg, head, gitrepo.show_file)
     except Exception as e:
-        result.errors.append(f"{head[:12]} dependents: {type(e).__name__}: {e}")
+        result.errors.append(f"{head[:12]} dependents: {caller_text(e)}")
         logger.warning("reconcile: dependents at %s failed: %s: %s", head[:12], type(e).__name__, e)
         if reraise:
             raise
