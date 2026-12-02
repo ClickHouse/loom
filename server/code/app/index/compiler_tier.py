@@ -623,10 +623,13 @@ SCIP_HEAD_REF = "refs/loom/scip-head"
 def checkout_fetch_args(bare: Path | str, target: str) -> list[str]:
     """`git` arguments that fetch `target` from the local bare clone into a
     checkout: no submodule recursion, and the commit recorded on
-    `SCIP_HEAD_REF` so the next fetch sends only what is new."""
+    `SCIP_HEAD_REF` so the next fetch sends only what is new. A mirror of a remote
+    that serves truncated history is shallow, and without `--update-shallow` git
+    drops the ref and still exits 0."""
     return [
         "fetch",
         "--recurse-submodules=no",
+        "--update-shallow",
         *upload_pack_args(str(bare)),
         str(bare),
         f"+{target}:{SCIP_HEAD_REF}",
