@@ -246,10 +246,10 @@ async def decisions_for_paths(
     then pinned rows, then by confidence. Each is a `memory.for_file` hit with its
     `memory_id`, `code_state` the worst over its links on every path,
     `code_changed_since` the commit of that state, `code_rev` the commit the link in that
-    state was anchored at, `code_moved` its relocated links on every path, `line` (the
-    pre-edit block's line, the value cut) and `text` (the value as that read holds it:
-    cut at its ceiling when `value_truncated`). Each path's read keeps its top
-    PER_PATH_ROWS rows. `refused`, and nothing read, when the caller may not read
+    state was anchored at, `code_moved` its relocated links and `links` its links on every
+    path, `line` (the pre-edit block's line, the value cut) and `text` (the value as that
+    read holds it: cut at its ceiling when `value_truncated`). Each path's read keeps its
+    top PER_PATH_ROWS rows. `refused`, and nothing read, when the caller may not read
     `trunk_ns`."""
     from server.memory.api.models_for_file import MemoryForFileInput
     from server.memory.app.code_link_reads import readable_namespaces
@@ -286,6 +286,7 @@ async def decisions_for_paths(
                 row["code_rev"] = hit.get("code_rev", "")
             if row is not hit:
                 row["code_moved"] = [*row.get("code_moved", []), *hit.get("code_moved", [])]
+                row["links"] = [*row.get("links", []), *hit.get("links", [])]
     found = [r | {"line": listing_line(r), "text": value_text(r)} for r in rows.values()]
     found.sort(
         key=lambda r: (

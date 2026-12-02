@@ -625,6 +625,42 @@ def _session_changes(served: list[tuple[str, Any, tuple[str, ...]]]) -> dict[str
     return {"session_changes": changes} if changes else {}
 
 
+# A record with more places than this is listed with none: the list rides every pack
+# that serves it, and a part of it would not say which code the record is about.
+_PLACES_PER_RECORD = 6
+
+
+def _code_places(served: list[tuple[str, Any]], namespace: str) -> dict[str, Any]:
+    """`code_places` for the memories section's meta, absent when it lists nothing: by
+    citation, the `path`, `name` and `code_namespace` of the code each record served is
+    linked to and was found at (`code_change.LOCATED`, read from the hit's `_code_links`),
+    each place once, in path order. A client that holds the checkout reads from it which
+    records `memory.for_file` gives it at the read of one of those files, so a place is
+    listed only where that read reaches the record: `memory.for_file` reads the request's
+    own namespace (`namespace`, the pack's) and the code namespace it follows links into,
+    so a record in any other namespace has no place listed. `served` is (citation, hit)
+    in line order."""
+    places: dict[str, list[dict[str, str]]] = {}
+    for cite, hit in served:
+        home = str(getattr(hit, "namespace", "") or namespace)
+        found = sorted(
+            {
+                (
+                    str(link["path"]),
+                    str(link.get("qualified_name") or ""),
+                    str(link["code_namespace"]),
+                )
+                for link in getattr(hit, "_code_links", None) or ()
+                if link["state"] in code_change.LOCATED
+                and link["path"]
+                and home in (namespace, link["code_namespace"])
+            }
+        )
+        if 0 < len(found) <= _PLACES_PER_RECORD:
+            places[cite] = [{"path": p, "name": n, "code_namespace": c} for p, n, c in found]
+    return {"code_places": places} if places else {}
+
+
 async def _pack_decisions_from_hits(
     st: _PackState, decision_hits: list[Any], actors: _KeyWriters, *, abstained: bool
 ) -> None:
@@ -833,6 +869,7 @@ async def _pack_memories(st: _PackState) -> None:
                 **_session_changes(
                     [(c, hit_of[c], tags_of[id(hit_of[c])]) for c in packed.citations]
                 ),
+                **_code_places([(c, hit_of[c]) for c in packed.citations], input.namespace),
             },
         )
 

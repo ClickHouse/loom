@@ -716,6 +716,18 @@ test("a later prompt receives changed evidence even at the same indexed span", a
   assert.equal(seen.length, 2);
 });
 
+test("a host's notice that a background task ended sends no request and adds nothing", async (t) => {
+  const { ask, seen } = await contractFixture(t);
+  const notice =
+    "<task-notification>\n<task-id>b7</task-id>\n<status>completed</status>\n" +
+    '<summary>Background command "Run the parser checks" completed (exit code 0)</summary>\n</task-notification>';
+  assert.deepEqual(await ask(notice), SILENT);
+  assert.deepEqual(seen, []);
+  // The same words as a prompt someone typed are searched.
+  assert.match((await ask('Background command "Run the parser checks" completed, what did it check?')).out, /src\//);
+  assert.equal(seen.length, 1);
+});
+
 test("search pointers follow the index's own risk label unless a confidence is named", async (t) => {
   const replies = structuredClone(REPLIES);
   replies["code.search"].retrieval_risk = "medium";

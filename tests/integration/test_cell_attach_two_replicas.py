@@ -55,6 +55,7 @@ _WAIT_S = 45
 
 cell_clickhouse_databases = attach_fixtures.cell_clickhouse_databases
 cell_stores = attach_fixtures.cell_stores
+router_dsn = attach_fixtures.router_dsn
 
 
 @pytest.fixture

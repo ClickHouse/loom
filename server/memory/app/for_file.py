@@ -6,10 +6,12 @@ import asyncio
 import json
 import logging
 from collections import defaultdict
+from collections.abc import Collection
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from server.code.app.common import repo_relative
+from server.code.domain.anchor import local_name, names_symbol
 from server.core import pg
 from server.core.ch import get_client, statement_timeout
 from server.core.datetimes import naive_utc_now, parse_iso_dt
@@ -22,7 +24,7 @@ from server.memory.api.models_for_file import (
 )
 from server.memory.app.code_link_reads import guidance_code_states, relocated
 from server.memory.app.use_guidance import guidance_source_states, procedure_status_for_row
-from server.memory.domain import code_change
+from server.memory.domain import code_change, fix_record, session_change
 from server.memory.domain.decision_schema import (
     CONSTRAINT_TAG,
     DECISION_TAG,
@@ -51,6 +53,10 @@ _VALUE_BYTES = 600
 # not a setting: the bound of an additive read, under the plugins' own
 _OWN_ROWS_SECONDS = 0.5
 _LINE_CHARS = 220
+# A fix record's line opens by naming this many of its definitions, in fewer characters
+# than this: the cause after it keeps most of the line.
+_FIX_PLACES = 2
+_FIX_LEAD_CHARS = 90
 # The length of a `\uXXXX` escape in the stored JSON: a cut leaves at most five of one.
 _ESCAPE_CHARS = 6
 # A character outside the Basic Multilingual Plane (an emoji) is two escapes.
@@ -214,14 +220,76 @@ def _is_whole(hit: dict[str, Any]) -> bool:
     return is_whole_row(str(hit.get("memory_type") or ""), hit.get("tags") or [])
 
 
+def _fix_places(hit: dict[str, Any], names: Collection[str]) -> list[tuple[str, str]]:
+    """The first `_FIX_PLACES` definitions, in the file's order, that one of `names` names
+    and a link of the row is at (`code_change.LOCATED`): each once, by its name in the
+    file, alone and with the lines the index has it at. A link without lines is last."""
+    at = sorted(
+        (
+            (
+                int(a.get("start_line") or 0),
+                int(a.get("end_line") or 0),
+                local_name(str(a["qualified_name"]), str(a.get("path") or "")),
+            )
+            for a in hit.get("links") or []
+            if a.get("state") in code_change.LOCATED
+            and a.get("qualified_name")
+            and any(names_symbol(n, a["qualified_name"], str(a.get("path") or "")) for n in names)
+        ),
+        key=lambda place: (place[0] <= 0, place),
+    )
+    places: dict[str, str] = {}
+    for start, end, name in at:
+        places.setdefault(name, f"{name} (lines {start}-{end})" if 0 < start <= end else name)
+    return list(places.items())[:_FIX_PLACES]
+
+
+def _fix_lead(hit: dict[str, Any], text: str) -> str:
+    """What opens a fix record's capped line when the cut falls before the end of what its
+    "Fixed in" clause says was changed, so that its cause does not read as a defect the
+    file still has: `fixed earlier in` the clause's definitions the row's links are at
+    (trunk has then shown the change, `code_links.change_shown`); that a fix is recorded,
+    with its commit, and not seen when no link is at one; and only that a fix is recorded
+    when the links cannot tell, because the clause was not read to its end or a link may
+    be older than the change (`fix_record.respelled`). '' for any other row."""
+    tags = hit.get("tags") or []
+    if not fix_record.is_fix_record(hit) or fix_record.opens_fixed(text):
+        return ""
+    through = fix_record.through_clause(text)
+    cut = bool(hit.get("value_truncated"))
+    if not through and not cut:
+        return ""  # a row someone tagged by hand: its text states no fix
+    # The clause is all in the text read: no cut, or what follows the clause is there.
+    read = bool(through) and (not cut or len(through) < len(text))
+    if read and _one_line(text, _LINE_CHARS).startswith(" ".join(through.split())):
+        return ""  # the line itself says where the fix was
+    before = "; before the fix: "
+    commit = session_change.commit_of(tags)[:12]
+    recorded = f"fix recorded in commit {commit}" if commit else "fix recorded"
+    if not read or fix_record.respelled(tags, through):
+        return recorded + before
+    places = _fix_places(hit, fix_record.waiting_names(tags, through))
+    if not places:
+        return f"{recorded}, not seen in the file as indexed{before}"
+    plain = [name for name, _ in places]
+    for named in ([lined for _, lined in places], plain):
+        lead = f"fixed earlier in {' and '.join(named)}{before}"
+        if len(lead) < _FIX_LEAD_CHARS:
+            return lead
+    said = f"fixed earlier in {' and '.join(plain)}"
+    return _one_line(said, _FIX_LEAD_CHARS - len(before) - 1) + before
+
+
 def _body(hit: dict[str, Any], *, decision: bool, whole: bool = True) -> str:
     """The value on one line, capped unless the row prints whole (`whole` lets a decision
-    or constraint do so); a decision's source follows it whole, so the citation still
-    resolves through knowledge.get."""
+    or constraint do so), a fix record's capped line behind its lead (`_fix_lead`); a
+    decision's source follows it whole, so the citation still resolves through
+    knowledge.get."""
     if whole and _is_whole(hit):
         text = " ".join(value_text(hit).split())
     else:
-        text = _one_line(value_text(hit), _LINE_CHARS)
+        text = value_text(hit)
+        text = _one_line(_fix_lead(hit, text) + text, _LINE_CHARS)
     # Only a line break would break the one-line-per-row layout; spaces stay as cited.
     source = " ".join(str(hit.get("source_resource_id") or "").splitlines())
     if decision and source:
@@ -1018,14 +1086,16 @@ def _with_ids(hit: _MemoryForFileHit, row: dict[str, Any]) -> dict[str, Any]:
     """The hit with the row fields a reader needs that are not on the wire: `memory_id` and
     `supersedes_ids` (to leave a superseded row out with its superseder),
     `code_changed_since` (the commit that put its worst link in a changed, unresolved or
-    missing state), `code_rev` (the commit that link was anchored at) and `created_at`
-    (when the row was first written)."""
+    missing state), `code_rev` (the commit that link was anchored at), `created_at`
+    (when the row was first written) and `links` (its links to code in the file, which
+    the line of a fix record names)."""
     return hit.model_dump() | {
         "memory_id": str(row.get("memory_id") or ""),
         "supersedes_ids": row.get("supersedes_ids") or [],
         "code_changed_since": row.get("code_changed_since", ""),
         "code_rev": row.get("code_rev", ""),
         "created_at": row.get("created_at"),
+        "links": row.get("links") or [],
     }
 
 
