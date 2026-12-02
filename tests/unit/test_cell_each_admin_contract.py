@@ -9,6 +9,7 @@ import httpx
 import pytest
 
 from server.core.cell_identity import IDENTITY_BYTES
+from server.memory.app.blacklist_guard import REGEX_PROGRAM_PER_SCOPE
 
 ACTION_PATHS = [
     "capabilities",
@@ -176,21 +177,22 @@ _SETTING = {"name": "memory_ask_recency_weight", "value": "0.25", "clear": False
 
 
 @pytest.mark.parametrize(
-    ("action", "arguments", "secret"),
+    ("action", "arguments", "secret", "held"),
     [
-        ("settings_set", {**_SETTING, "name": "no_such_setting"}, False),
-        ("settings_set", {**_SETTING, "name": "web_workers", "value": 2}, False),
-        ("settings_set", _SETTING, True),
-        ("settings_set", {**_SETTING, "value": "not-a-number"}, False),
-        ("settings_history", {"name": "no_such_setting", "limit": 50}, False),
+        ("settings_set", {**_SETTING, "name": "no_such_setting"}, False, 0),
+        ("settings_set", {**_SETTING, "name": "web_workers", "value": 2}, False, 0),
+        ("settings_set", _SETTING, True, 0),
+        ("settings_set", {**_SETTING, "value": "not-a-number"}, False, 0),
+        ("settings_history", {"name": "no_such_setting", "limit": 50}, False, 0),
         (
             "ratelimit_namespace_set",
             {"namespace": "work", "op_class": "no_such_class", "capacity": 1.0, "rate": 1.0},
             False,
+            0,
         ),
-        ("budget_set", {"op": "no.such_op", "budget_ms": 10}, False),
+        ("budget_set", {"op": "no.such_op", "budget_ms": 10}, False, 0),
         *[
-            ("subject_revoke", {"subject": subject, "reason": ""}, False)
+            ("subject_revoke", {"subject": subject, "reason": ""}, False, 0)
             for subject in ("everyone", "user:alice", "group:x", "acme/group:x", "acme/USER:bob")
         ],
         (
@@ -202,6 +204,7 @@ _SETTING = {"name": "memory_ask_recency_weight", "value": "0.25", "clear": False
                 "reason": "",
             },
             False,
+            0,
         ),
         (
             "blacklist_global_add",
@@ -212,6 +215,7 @@ _SETTING = {"name": "memory_ask_recency_weight", "value": "0.25", "clear": False
                 "reason": "",
             },
             False,
+            REGEX_PROGRAM_PER_SCOPE,
         ),
     ],
     ids=[
@@ -235,8 +239,8 @@ async def test_an_invalid_argument_refuses_before_the_started_audit(
     action: str,
     arguments: dict[str, Any],
     secret: bool,
+    held: int,
     monkeypatch: pytest.MonkeyPatch,
-    request: pytest.FixtureRequest,
 ) -> None:
     from unittest.mock import AsyncMock
 
@@ -259,9 +263,7 @@ async def test_an_invalid_argument_refuses_before_the_started_audit(
     )
     monkeypatch.setattr(routes, "verify_automation", AsyncMock(return_value=verified))
     monkeypatch.setattr(routes.actions, "is_secret_field", lambda name: secret)
-    # Only in the budget case do the global scope's regexes already use its whole budget.
-    full = request.node.callspec.id == "regex-past-budget"
-    held = blacklist.REGEX_PROGRAM_PER_SCOPE if full else 0
+    # The RE2 instructions the global scope's regexes already hold.
     monkeypatch.setattr(blacklist, "scope_program", AsyncMock(return_value=held))
     business = AsyncMock(side_effect=AssertionError("business reached"))
     audit = AsyncMock(side_effect=AssertionError("audit reached"))
