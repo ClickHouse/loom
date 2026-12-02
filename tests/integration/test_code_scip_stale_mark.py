@@ -467,7 +467,7 @@ async def test_the_bounded_mark_read_stops_at_its_limit_and_skips_a_cleared_mark
     assert await repo.scip_stale_marks(org, ns) == set(marked)
 
     sample = await repo.scip_stale_sample(org, ns)
-    assert len(sample) == 3 and sample <= set(marked)
+    assert len(sample) == 4 and sample <= set(marked)
     assert len(await repo.scip_stale_sample(org, ns, "clang", limit=1)) == 1
     assert await repo.scip_stale_sample(org, ns, "python") == set()
 

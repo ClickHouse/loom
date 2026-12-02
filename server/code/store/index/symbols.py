@@ -28,8 +28,10 @@ from server.core.ch_params import FIELD_BYTES, chunks
 
 NameCandidates = dict[str, list[tuple[str, str, str]]]
 
-# How many marked paths one bounded read returns: the callers note names three.
-STALE_SAMPLE = 3
+# The callers note names three marked paths; a bounded read returns one more, so the
+# note can tell whether there are others.
+STALE_SHOWN = 3
+STALE_SAMPLE = STALE_SHOWN + 1
 
 
 def _marks_in_force(keys: str) -> str:

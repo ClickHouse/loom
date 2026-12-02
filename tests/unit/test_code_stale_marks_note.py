@@ -67,3 +67,10 @@ def test_stale_note_does_not_count_the_placeholder_as_a_file() -> None:
     assert "(src/a.cpp)" in note
     assert MARKS_UNREAD not in note
     assert note.endswith("the stale marks could not be read")
+
+
+def test_stale_note_marks_that_there_are_more_files_only_when_a_fourth_is_sampled() -> None:
+    three = _stale_note({"src/a.cpp", "src/b.cpp", "src/c.cpp"})
+    assert "(src/a.cpp, src/b.cpp, src/c.cpp)" in three and "..." not in three
+    four = _stale_note({"src/a.cpp", "src/b.cpp", "src/c.cpp", "src/d.cpp"})
+    assert "(src/a.cpp, src/b.cpp, src/c.cpp, ...)" in four

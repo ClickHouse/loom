@@ -11,6 +11,7 @@ import pytest
 from server.code.app.index.packs import _envelope_line
 from server.code.app.symbol.coverage import MARKS_UNREAD, _marked_stale
 from server.code.store.index import CodeRepo
+from server.code.store.index.symbols import STALE_SAMPLE, STALE_SHOWN
 
 _MARKED_WHOLE = 5000
 
@@ -47,7 +48,7 @@ def _assert_bounded(ch: _CH) -> None:
     assert ch.reads
     for sql, params in ch.reads:
         assert "LIMIT {limit:UInt32}" in sql
-        assert params["limit"] <= 3
+        assert params["limit"] <= STALE_SAMPLE
 
 
 @pytest.mark.asyncio
@@ -55,7 +56,8 @@ async def test_a_namespace_marked_whole_is_read_with_a_limit() -> None:
     ch = _CH()
     marked = await _marked_stale(CodeRepo(ch), "o", "n")  # type: ignore[arg-type]
     _assert_bounded(ch)
-    assert 0 < len(marked) <= 3
+    # one more than the note names, so the note can tell that there are more
+    assert len(marked) == STALE_SAMPLE == STALE_SHOWN + 1 == 4
     assert MARKS_UNREAD not in marked
 
 
