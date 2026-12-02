@@ -111,8 +111,8 @@ async def _create_bot(env, name, public_key):
         proof = provider_process.host_proof().split("|")
         proof[4:6] = [str(process.pid), birth]
         expected_proof = provider_process.certified("|".join(proof))
-        stdout, _stderr = await asyncio.wait_for(process.communicate(), timeout=60)
-        assert process.returncode == 0, "Owned native bot creation failed"
+        stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=60)
+        assert process.returncode == 0, stderr.decode()[-2000:]
         assert f"bot {name}: tokens for sa:{name} in bootstrap-admin" in stdout.decode()
         return expected_proof
     finally:
