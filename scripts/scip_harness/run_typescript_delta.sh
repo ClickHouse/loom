@@ -103,6 +103,16 @@ PYEOF
   fi
 fi
 
+# indexed_no_file <run> <status>: whether run <run> is confirmed empty, as
+# scip-typescript 0.4.0 reports a process whose projects matched no input file:
+# exit 1, no output, that report on stdout and nothing on stderr. A process that
+# throws while indexing prints the same report, then its stack on stderr.
+indexed_no_file() {
+  local part="$WORK/index.part.$1"
+  [[ "$2" == 1 && ! -e "$part.scip" && ! -s "$part.err" ]] \
+    && grep -q '^error: no files got indexed\.' "$part.log"
+}
+
 # index_workspace: scip-typescript over the checkout into $WORK/index.scip.
 # Everything it writes into the tree (the tsconfig paths, a named project's
 # tsconfig.scip.json and package.json stub) is undone on exit.
@@ -186,14 +196,17 @@ JSONEOF
   for run in "${!runs[@]}"; do
     rc=0
     NODE_OPTIONS="--max-old-space-size=$NODE_HEAP_MB" \
-      "$SCIP_TYPESCRIPT" index "${ws[@]}" "${runs[run]}" --output "$WORK/index.part.$run.scip" >&2 || rc=$?
-    # scip-typescript 0.4.0 exits 1 and deletes its output when a process indexed
-    # no document. A referenced project that matches no file was harmless inside a
-    # member's process; alone it is an empty part, which the merge reads as empty.
+      "$SCIP_TYPESCRIPT" index "${ws[@]}" "${runs[run]}" --output "$WORK/index.part.$run.scip" \
+      >"$WORK/index.part.$run.log" 2>"$WORK/index.part.$run.err" || rc=$?
+    cat "$WORK/index.part.$run.log" "$WORK/index.part.$run.err" >&2
+    # A referenced project that matches no file was harmless inside a member's
+    # process; alone it is an empty part, which the merge reads as empty. Any
+    # other failure, a killed process included, fails the pass with its status.
     if [[ $rc -ne 0 ]]; then
-      if [[ "${owns[run]}" == 0 && ! -e "$WORK/index.part.$run.scip" ]]; then
+      if [[ "${owns[run]}" == 0 ]] && indexed_no_file "$run" "$rc"; then
         echo ">> ${runs[run]} indexed no file — read as empty" >&2
       else
+        echo ">> scip-typescript failed on ${runs[run]} (exit $rc)" >&2
         exit "$rc"
       fi
     fi

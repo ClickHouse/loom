@@ -8,6 +8,8 @@ import os
 import subprocess
 from pathlib import Path
 
+import pytest
+
 _SCRIPT = (
     Path(__file__).resolve().parents[2] / "scripts" / "scip_harness" / "run_typescript_delta.sh"
 )
@@ -47,6 +49,7 @@ _FAKE_SCIP_INDEXING = """#!/usr/bin/env bash
   for a in "$@"; do printf '\\t%s' "$a"; done
   printf '\\n'
 } >>"$CALLS"
+if [[ -n "${KILL_PROJECT-}" && "$2" == *"$KILL_PROJECT"* ]]; then exit 137; fi
 exec "$REAL_PYTHON" "$SCIP_WRITER" "$@"
 """
 
@@ -81,6 +84,10 @@ for target in targets:
     walk(target)
 if not index.documents:
     # 0.4.0: a process that indexed no document exits 1 and deletes its output.
+    print(
+        "error: no files got indexed. To fix this problem, make sure that the TypeScript"
+        f" projects {json.dumps(targets)} contain input files or reference other projects."
+    )
     sys.exit(1)
 open(out, "wb").write(index.SerializeToString())
 """
@@ -615,9 +622,12 @@ def _closure_repo(tmp_path: Path) -> Path:
     return repo
 
 
-def _run_indexing(tmp_path: Path, repo: Path, base: str, head: str) -> tuple[list[str], set[str]]:
+def _run_indexing(
+    tmp_path: Path, repo: Path, base: str, head: str, kill_project: str = ""
+) -> tuple[list[str], set[str]]:
     """Run the harness with an indexer that follows references; return the
-    tsconfig of every project indexed, in order, and the merged documents."""
+    tsconfig of every project indexed, in order, and the merged documents.
+    The indexer exits 137 without output for a target containing `kill_project`."""
     import sys
 
     vendor = _SCRIPT.parent / "vendor"
@@ -635,6 +645,7 @@ def _run_indexing(tmp_path: Path, repo: Path, base: str, head: str) -> tuple[lis
         scip=_FAKE_SCIP_INDEXING,
         extra_env={
             "INDEXED": str(indexed),
+            "KILL_PROJECT": kill_project,
             "MERGED": str(merged),
             "SCIP_VENDOR": str(vendor),
             "SCIP_WRITER": str(writer),
@@ -721,3 +732,14 @@ def test_a_referenced_project_that_matches_no_file_does_not_fail_the_pass(
     assert indexed == ["packages/app/.scip-norefs.tsconfig.json"]
     assert documents == {"packages/app/indexed.ts"}
     assert _git(repo, "status", "--porcelain", "--ignored") == ""
+
+
+def test_a_referenced_indexer_killed_before_its_output_fails_the_pass(tmp_path: Path) -> None:
+    """`tools` owns no member and is killed before it writes: the pass fails with
+    the indexer's exit status instead of converting an index without `tools`."""
+    repo = _closure_repo(tmp_path)
+    head = _git(repo, "rev-parse", "HEAD")
+    with pytest.raises(subprocess.CalledProcessError) as failed:
+        _run_indexing(tmp_path, repo, "--full", head, kill_project="tools")
+    assert failed.value.returncode == 137
+    assert "convert" not in (tmp_path / "calls").read_text()
