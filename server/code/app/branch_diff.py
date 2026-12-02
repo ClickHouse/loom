@@ -179,24 +179,16 @@ async def _divergence(
     if not git_dir:
         return _unknown("no_git_mirror: this process holds no mirror of the repository")
     try:
-        merge_base, counts = await asyncio.gather(
-            gitrepo.run(git_dir, "merge-base", head, base, timeout_s=DIVERGENCE_TIMEOUT_S),
-            gitrepo.run(
-                git_dir,
-                "rev-list",
-                "--left-right",
-                "--count",
-                f"{head}...{base}",
-                timeout_s=DIVERGENCE_TIMEOUT_S,
-            ),
+        merge_base, (ahead, behind) = await asyncio.gather(
+            gitrepo.merge_base(git_dir, head, base, timeout_s=DIVERGENCE_TIMEOUT_S),
+            gitrepo.ahead_behind(git_dir, head, base, timeout_s=DIVERGENCE_TIMEOUT_S),
         )
-        ahead, behind = (int(n) for n in counts.split())
-    except (gitrepo.GitError, ValueError) as e:
+    except gitrepo.GitError as e:
         logger.debug("code.branch.diff: divergence of %s and %s: %s", ns, against, e)
         return _unknown(await _why_unknown(git_dir, [head, base], e))
-    return BranchDiffDivergence(
-        state="known", merge_base=merge_base.strip(), ahead=ahead, behind=behind
-    )
+    if not merge_base:
+        return _unknown("git_failed: no merge-base or count")
+    return BranchDiffDivergence(state="known", merge_base=merge_base, ahead=ahead, behind=behind)
 
 
 async def _why_unknown(git_dir: str, heads: list[str], error: Exception) -> str:

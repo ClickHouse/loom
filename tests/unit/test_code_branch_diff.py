@@ -550,3 +550,27 @@ async def test_without_a_mirror_the_divergence_is_unknown_and_the_call_answers(w
     assert out.divergence.state == "unknown"
     assert out.divergence.reason.startswith("no_git_mirror")
     assert out.files_added == ["new.py"]
+
+
+@pytest.mark.asyncio
+async def test_a_head_that_could_pass_for_an_option_is_refused_before_the_divergence_reads(
+    mirror, monkeypatch
+) -> None:
+    from server.code.app.index import gitrepo
+
+    fake, _ = mirror
+    ran: list[tuple[str, ...]] = []
+
+    async def spy(git_dir: str, *args: str, **_kw: object) -> str:
+        ran.append(args)
+        # the one read that may follow a failure: the other head is present
+        return "x commit 1\n" if args[0] == "cat-file" else ""
+
+    monkeypatch.setattr(gitrepo, "_git", spy)
+    fake.heads[FEATURE] = "--output=refused.txt"
+    out = await branch_diff.handle_code_branch_diff(call())
+    assert out.divergence.state == "unknown" and out.divergence.merge_base == ""
+    assert out.divergence.reason.startswith("git_failed")
+    assert [a[0] for a in ran if a[0] != "cat-file"] == []
+    # the tip-to-tip comparison is answered all the same
+    assert out.files_changed == ["lib.py"]

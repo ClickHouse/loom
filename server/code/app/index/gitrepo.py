@@ -819,12 +819,37 @@ async def ref_tips(git_dir: str, *refs: str) -> dict[str, str]:
     return {ref: tips[ref] for ref in refs if ref in tips}
 
 
-async def merge_base(git_dir: str, a: str, b: str) -> str:
+async def merge_base(git_dir: str, a: str, b: str, *, timeout_s: float | None = None) -> str:
     """`git merge-base a b`, '' when unrelated or unknown."""
     try:
-        return (await _git(git_dir, "merge-base", _rev(a), _rev(b))).strip()
+        return (
+            await _git(
+                git_dir, "merge-base", "--end-of-options", _rev(a), _rev(b), timeout_s=timeout_s
+            )
+        ).strip()
     except GitError:
         return ""
+
+
+async def ahead_behind(
+    git_dir: str, a: str, b: str, *, timeout_s: float | None = None
+) -> tuple[int, int]:
+    """How many commits `a` has that `b` lacks, and the reverse (`rev-list --left-right
+    --count a...b`). GitError when git fails or answers anything else."""
+    out = await _git(
+        git_dir,
+        "rev-list",
+        "--left-right",
+        "--count",
+        "--end-of-options",
+        f"{_rev(a)}...{_rev(b)}",
+        timeout_s=timeout_s,
+    )
+    try:
+        ahead, behind = (int(n) for n in out.split())
+    except ValueError:
+        raise GitError(f"unreadable rev-list count: {out[:80]!r}") from None
+    return ahead, behind
 
 
 async def diff_name_only(
