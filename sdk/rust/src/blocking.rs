@@ -328,7 +328,17 @@ impl ClientBuilder {
     setting!(base_url, impl Into<String>);
     setting!(api_key, impl Into<String>);
     setting!(profile, impl Into<String>);
-    setting!(credential_provider, impl crate::CredentialProvider);
+    /// Use an application credential source instead of local credential discovery.
+    ///
+    /// The provider must be unwind-safe so the builder can cross a `catch_unwind` boundary.
+    /// These bounds apply to the provider, not to the futures it returns.
+    pub fn credential_provider(
+        mut self,
+        provider: impl crate::CredentialProvider + std::panic::UnwindSafe + std::panic::RefUnwindSafe,
+    ) -> Self {
+        self.inner = self.inner.credential_provider(provider);
+        self
+    }
     setting!(user_id, impl Into<String>);
     setting!(session_id, impl Into<String>);
     setting!(run_id, impl Into<String>);

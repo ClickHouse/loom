@@ -57,6 +57,9 @@ mod auth_renewal;
 #[path = "auth_retry_review/mod.rs"]
 mod auth_retry_review;
 
+#[path = "builder_compatibility/mod.rs"]
+mod builder_compatibility;
+
 #[cfg(feature = "blocking")]
 #[path = "blocking_cases/mod.rs"]
 mod blocking_cases;

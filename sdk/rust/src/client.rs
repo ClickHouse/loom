@@ -2,6 +2,7 @@ use std::{
     collections::HashMap,
     env, fmt,
     future::Future,
+    panic::{RefUnwindSafe, UnwindSafe},
     path::Path,
     sync::Arc,
     time::{Duration, Instant},
@@ -86,7 +87,7 @@ pub struct ClientBuilder {
     base_url: Option<String>,
     api_key: Option<String>,
     profile: Option<String>,
-    provider: Option<Arc<dyn crate::CredentialProvider>>,
+    provider: Option<Arc<dyn crate::CredentialProvider + UnwindSafe + RefUnwindSafe>>,
     identity: Value,
     consumer: String,
     timeout: Duration,
@@ -667,7 +668,30 @@ impl ClientBuilder {
     }
 
     /// Use an application credential source instead of local credential discovery.
-    pub fn credential_provider(mut self, provider: impl crate::CredentialProvider) -> Self {
+    ///
+    /// The provider must be unwind-safe so the builder can cross a `catch_unwind` boundary.
+    /// These bounds apply to the provider, not to the futures it returns.
+    ///
+    /// Providers with state that is not unwind-safe cannot be passed to the builder:
+    ///
+    /// ```compile_fail
+    /// use clickhouse_loom::{Client, CredentialFuture, CredentialProvider};
+    ///
+    /// struct Provider(tokio::sync::Mutex<String>);
+    ///
+    /// impl CredentialProvider for Provider {
+    ///     fn token(&self) -> CredentialFuture<'_> {
+    ///         Box::pin(async { Ok(self.0.lock().await.clone()) })
+    ///     }
+    /// }
+    ///
+    /// let provider = Provider(tokio::sync::Mutex::new("token".into()));
+    /// let builder = Client::builder("org", "namespace", "agent").credential_provider(provider);
+    /// ```
+    pub fn credential_provider(
+        mut self,
+        provider: impl crate::CredentialProvider + UnwindSafe + RefUnwindSafe,
+    ) -> Self {
         self.provider = Some(Arc::new(provider));
         self
     }
@@ -791,6 +815,7 @@ impl ClientBuilder {
         }
         let mut provider = self
             .provider
+            .map(|provider| provider as Arc<dyn crate::CredentialProvider>)
             .or_else(|| login.map(|login| Arc::new(login) as Arc<dyn crate::CredentialProvider>));
         let mut token = api_key.or_else(|| {
             if provider.is_none() {
