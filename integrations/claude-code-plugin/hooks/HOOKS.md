@@ -826,20 +826,20 @@ in.
   shell, configuration, and source the index reads as text (Kotlin, Ruby, PHP,
   C#, Swift). A document is a place when the request asks for documentation
   or the prompt names the file: `.md`, `.mdx`, `.markdown`, `.rst`, `.adoc`,
-  a change log, release notes or a README by its name (`CHANGELOG`,
-  `CHANGES`, `HISTORY` and `NEWS` as written, alone or before a `-` or `.`
-  suffix, `changelog`, `release notes` and `readme` in any letter case), a
-  file of a `newsfragments` or `changelog.d` directory, and a `.txt` file of
-  a `doc`, `docs` or `documentation` directory that is not a requirements,
-  constraints or CMake file. A unit of another file a fix is not made in is a
-  place only when the prompt names the file: a Python migration file named by
-  its number under `migrations`, a `.pyi` stub under a `fixtures` directory,
-  `pyproject.toml`, `setup.cfg` and `tox.ini`, an `external`, `third_party`,
-  `third-party`, `thirdparty` or `vendor` directory at any depth, and at the
-  top of the repository the `extern` and `release` directories, their
-  documents too, and `setup.py`, `fabfile.py` and `noxfile.py`. A migration
-  written by hand in SQL or another language is source. Generated files are
-  kept out of the index by its denylist. A file is named,
+  a change log, release notes or a README by its name (`CHANGES`, `HISTORY`
+  and `NEWS` as written, `changelog`, `release notes` and `readme` in any
+  letter case), and a `.txt` file of a `doc`, `docs` or `documentation`
+  directory that is not a requirements, constraints or CMake file. A unit of
+  another file a fix is not made in is a place only when the prompt names the
+  file: a Python migration file named by its number under `migrations`, a
+  library directory under an `external` directory at any depth
+  (`lib/external/zlib/`), and at the top of the repository the `extern` and
+  `release` directories, `setup.py`, `fabfile.py`, `noxfile.py` and
+  `pyproject.toml`. A document under one of those directories is no place for
+  a request that asks for documentation either. A file directly in an
+  `external` directory is source, and first-party code in a directory below
+  one gets a pointer only by name. A migration written by hand in SQL or
+  another language is source. A file is named,
   spelled as its path spells it, by the path or a tail of two or more of its
   segments under any directory, by its base name after `./`, or by a bare
   base name that has an extension and no directory before it: `CHANGES` as a

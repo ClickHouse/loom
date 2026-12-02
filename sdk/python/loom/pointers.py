@@ -417,14 +417,10 @@ _TEST_PATH = _js(
     r"|(?:^|/)(?:g?test_[^/]+|[^/]+[_-]test|[^/]+\.(?:test|spec)|[^/]*Tests?)\.\w+$"
 )
 # A document: the index's document suffixes, a change log, release notes or a README by
-# its name, a news fragment, and a text file of a documentation directory that is not a
-# build file.
+# its name, and a text file of a documentation directory that is not a build file.
 _DOCUMENTS = (
     _js(r"\.(?:md|mdx|markdown|rst|adoc)$", re.I),
-    _js(
-        r"(?:^|/)(?:(?:CHANGELOG|CHANGES|HISTORY|NEWS)(?:[-.][^/]*)?$"
-        r"|(?:newsfragments|changelog\.d)/)"
-    ),
+    _js(r"(?:^|/)(?:CHANGES|HISTORY|NEWS)(?:\.txt)?$"),
     _js(r"(?:^|/)(?:changelog|release[-_]?notes|readme)(?:\.txt)?$", re.I),
     _js(
         r"(?:^|/)(?:docs?|documentation)/(?:.*/)?"
@@ -432,17 +428,13 @@ _DOCUMENTS = (
         re.I,
     ),
 )
-# Other files a fix is not made in: a Python migration file named by its number, a stub
-# kept as a fixture, a packaging configuration file, a vendored directory at any depth,
-# and at the top of a repository its `extern` and `release` directories and packaging
-# scripts.
+# Other files a fix is not made in: a Python migration file named by its number, a
+# library directory under an `external` directory at any depth, and at the top of a
+# repository its `extern` and `release` directories, packaging scripts and
+# `pyproject.toml`.
 _NOT_SOURCE = (
-    _js(
-        r"(?:^|/)(?:migrations/\d[^/]*\.py|fixtures/.*\.pyi"
-        r"|pyproject\.toml|setup\.cfg|tox\.ini)$"
-    ),
-    _js(r"(?:^|/)(?:external|third[-_]?party|vendor)/"),
-    _js(r"^(?:(?:extern|release)/|(?:setup|fabfile|noxfile)\.py$)"),
+    _js(r"(?:^|/)(?:migrations/\d[^/]*\.py$|external/[^/]+/)"),
+    _js(r"^(?:(?:extern|release)/|(?:(?:setup|fabfile|noxfile)\.py|pyproject\.toml)$)"),
 )
 # The index ranks tests, or documents, first for a query that holds one of these words,
 # so the ones it ranked are there on purpose

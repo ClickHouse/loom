@@ -400,34 +400,28 @@ const DEFINITION_SOURCE_RE =
 const TEST_PATH_RE =
   /(?:^|\/)(?:tests?|__tests__|specs?|test[-_]?data)\/|(?:^|\/)(?:g?test_[^/]+|[^/]+[_-]test|[^/]+\.(?:test|spec)|[^/]*Tests?)\.\w+$/;
 // A document: the index's document suffixes, a change log, release notes or a
-// README by its name, a news fragment (a file of a `newsfragments` or
-// `changelog.d` directory), and a text file of a documentation directory that
-// is not a build file. `changelog`, `release notes` and `readme` name one in
-// any letter case, as the index's ranking reads the first two. `CHANGELOG`,
-// `CHANGES`, `HISTORY` and `NEWS` name one as written here, alone or before a
-// `-` or `.` suffix (`NEWS-1.x`): in lower case each is also the name of a
-// script (`bin/history`, `scripts/changelog.py`), which the ranking reads as
-// a change log all the same.
+// README by its name, and a text file of a documentation directory that is
+// not a build file. `changelog`, `release notes` and `readme` name one in any
+// letter case, as the index's ranking reads the first two. `CHANGES`,
+// `HISTORY` and `NEWS` name one as written here: in lower case each is also
+// the name of a script (`bin/history`), which the ranking reads as a change
+// log all the same.
 const DOCUMENT_RES = [
   /\.(?:md|mdx|markdown|rst|adoc)$/i,
-  /(?:^|\/)(?:(?:CHANGELOG|CHANGES|HISTORY|NEWS)(?:[-.][^/]*)?$|(?:newsfragments|changelog\.d)\/)/,
+  /(?:^|\/)(?:CHANGES|HISTORY|NEWS)(?:\.txt)?$/,
   /(?:^|\/)(?:changelog|release[-_]?notes|readme)(?:\.txt)?$/i,
   /(?:^|\/)(?:docs?|documentation)\/(?:.*\/)?(?!(?:requirements|constraints)[^/]*$|CMakeLists\.txt$)[^/]+\.txt$/i,
 ];
 // Other files a fix is not made in: a Python migration file named by its
-// number, a stub kept as a fixture (a `.pyi` file under a `fixtures`
-// directory), a packaging configuration file, a vendored directory at any
-// depth (`external`, and the ones the indexer's built-in denylist names, which
-// is off by default), and at the top of a repository its `extern` and
-// `release` directories and its packaging scripts. A framework's migration
-// code (`migrations/state.py`), a migration written by hand in SQL or another
-// language, a module named for one of those directories (`pkg/external.py`)
-// and a package nested under `extern` are source. Generated files need no
-// rule here: the indexer's denylist keeps them out of the index.
+// number, a library directory under an `external` directory at any depth, and
+// at the top of a repository its `extern` and `release` directories, its
+// packaging scripts and `pyproject.toml`. A framework's migration code
+// (`migrations/state.py`), a migration written by hand in SQL or another
+// language and a file directly in an `external` directory
+// (`pkg/external/client.go`) are source.
 const NOT_SOURCE_RES = [
-  /(?:^|\/)(?:migrations\/\d[^/]*\.py|fixtures\/.*\.pyi|pyproject\.toml|setup\.cfg|tox\.ini)$/,
-  /(?:^|\/)(?:external|third[-_]?party|vendor)\//,
-  /^(?:(?:extern|release)\/|(?:setup|fabfile|noxfile)\.py$)/,
+  /(?:^|\/)(?:migrations\/\d[^/]*\.py$|external\/[^/]+\/)/,
+  /^(?:(?:extern|release)\/|(?:(?:setup|fabfile|noxfile)\.py|pyproject\.toml)$)/,
 ];
 
 // The index ranks tests first for a query that holds one of these words. The

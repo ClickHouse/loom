@@ -200,12 +200,6 @@ test("a file a fix is not made in is a place only for a prompt that names it", (
   // A migration is a Python file named by its number: one written by hand in another language is source.
   for (const path of ["db/migrate/20240101120000_add_uploads.rb", "schemas/migrations/042_uploads.sql"])
     assert.equal(speaks([unit("other", path)], "add a column for the upload deadline"), true, path);
-  // A stub is a fixture by its directory: under any other one it is source, and a named fixture is a place.
-  assert.equal(speaks([unit("class_skeleton", "src/pkg/stubs/retry.pyi")]), true);
-  const stub = unit("class_skeleton", "pkg/fixtures/builtins.pyi");
-  assert.equal(speaks([stub]), false);
-  assert.equal(speaks([stub], "add a test for the s3 retry"), false);
-  assert.equal(speaks([stub], "the dict in builtins.pyi has no update method"), true);
   // What is kept under a test directory is a test: sent when the prompt asks for tests, whatever it is.
   for (const path of ["tests/README.md", "tests/migrations/test_squashed/0001_initial.py"]) {
     assert.equal(speaks([unit("class_skeleton", path)]), false, path);
@@ -229,8 +223,13 @@ test("a document is a place for a prompt that asks for documentation as the inde
   assert.deepEqual(sent([pages[0], definition, pages[1]], asks), [pages[0], definition, pages[1]]);
   // A request to change a page that holds none of those words asks for none, and names no file.
   assert.equal(speaks(pages, "update the retry settings page to mention the new default"), false);
-  // The other files a fix is not made in stay out, and so does a document under a top-level extern or release directory.
-  for (const path of [...INTENT.not_source_paths, "extern/raster/README.md", "release/notes.rst"])
+  // The other files a fix is not made in stay out, and so does a document under one of their directories.
+  for (const path of [
+    ...INTENT.not_source_paths,
+    "extern/raster/README.md",
+    "release/notes.rst",
+    "lib/codec/external/zlib/README.md",
+  ])
     assert.equal(speaks([unit("function", path)], asks), false, path);
   // A document kept with the tests is a test: the index demotes it unless the prompt asks for tests.
   assert.equal(speaks([unit("comment_block", "tests/README.md")], asks), false);

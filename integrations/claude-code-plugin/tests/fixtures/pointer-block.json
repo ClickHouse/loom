@@ -93,13 +93,6 @@
     ],
     "paths": [
       {
-        "path": "external/zlib/inflate.c",
-        "start_line": 100,
-        "end_line": 180,
-        "kind": "function",
-        "symbol": "inflate"
-      },
-      {
         "path": "lib/codec/external/zlib/inflate.h",
         "start_line": 20,
         "end_line": 40,
@@ -107,32 +100,11 @@
         "symbol": "inflate_init"
       },
       {
-        "path": "src/third_party/regex/match.cc",
-        "start_line": 60,
-        "end_line": 90,
+        "path": "external/zlib/inflate.c",
+        "start_line": 100,
+        "end_line": 180,
         "kind": "function",
-        "symbol": "regex::Regex::match"
-      },
-      {
-        "path": "third-party/codec/compress.cc",
-        "start_line": 10,
-        "end_line": 30,
-        "kind": "function",
-        "symbol": "codec::compress"
-      },
-      {
-        "path": "vendor/example.com/retry/retry.go",
-        "start_line": 12,
-        "end_line": 40,
-        "kind": "function",
-        "symbol": "retry.Do"
-      },
-      {
-        "path": "pkg/fixtures/builtins.pyi",
-        "start_line": 30,
-        "end_line": 60,
-        "kind": "class_skeleton",
-        "symbol": "dict"
+        "symbol": "inflate"
       },
       {
         "path": "pyproject.toml",
@@ -142,25 +114,18 @@
         "symbol": ""
       },
       {
-        "path": "setup.cfg",
-        "start_line": 1,
-        "end_line": 12,
-        "kind": "other",
-        "symbol": ""
-      },
-      {
-        "path": "packages/core/tox.ini",
-        "start_line": 1,
-        "end_line": 8,
-        "kind": "other",
-        "symbol": ""
-      },
-      {
         "path": "test-data/unit/check-timeout.test",
         "start_line": 1,
         "end_line": 40,
         "kind": "other",
         "symbol": ""
+      },
+      {
+        "path": "test-data/unit/fixtures/builtins.pyi",
+        "start_line": 30,
+        "end_line": 60,
+        "kind": "class_skeleton",
+        "symbol": "dict"
       },
       {
         "path": "pkg/test_data/timeout_case.py",
@@ -177,53 +142,18 @@
         "symbol": "store.goldenTimeout"
       },
       {
-        "path": "tests/stubs/builtins.pyi",
-        "start_line": 10,
-        "end_line": 30,
-        "kind": "class_skeleton",
-        "symbol": "list"
-      },
-      {
-        "path": "tests/functional/t/timeout_default.py",
-        "start_line": 1,
-        "end_line": 9,
+        "path": "pkg/external/client.go",
+        "start_line": 12,
+        "end_line": 40,
         "kind": "function",
-        "symbol": "timeout_default"
+        "symbol": "external.Connect"
       },
       {
-        "path": "CHANGELOG.md",
-        "start_line": 40,
-        "end_line": 52,
-        "kind": "other",
-        "symbol": ""
-      },
-      {
-        "path": "CHANGES-1.x",
-        "start_line": 1,
-        "end_line": 30,
-        "kind": "other",
-        "symbol": ""
-      },
-      {
-        "path": "NEWS.old",
-        "start_line": 1,
-        "end_line": 30,
-        "kind": "other",
-        "symbol": ""
-      },
-      {
-        "path": "newsfragments/1234.bugfix",
-        "start_line": 1,
-        "end_line": 2,
-        "kind": "other",
-        "symbol": ""
-      },
-      {
-        "path": "pkg/changelog.d/1234.fixed",
-        "start_line": 1,
-        "end_line": 2,
-        "kind": "other",
-        "symbol": ""
+        "path": "services/vendor/views.py",
+        "start_line": 10,
+        "end_line": 48,
+        "kind": "class_skeleton",
+        "symbol": "views::InvoiceView"
       },
       {
         "path": "src/pkg/external.py",
@@ -233,32 +163,18 @@
         "symbol": "external::connect_external"
       },
       {
-        "path": "lib/history.py",
-        "start_line": 8,
-        "end_line": 21,
-        "kind": "function",
-        "symbol": "history::read_history"
+        "path": "packages/core/pyproject.toml",
+        "start_line": 1,
+        "end_line": 20,
+        "kind": "other",
+        "symbol": ""
       },
       {
-        "path": "vendor_api/client.py",
-        "start_line": 10,
-        "end_line": 48,
-        "kind": "class_skeleton",
-        "symbol": "client::VendorClient"
-      },
-      {
-        "path": "pkg/fixtures.py",
+        "path": "src/testdata.py",
         "start_line": 5,
         "end_line": 19,
         "kind": "function",
-        "symbol": "fixtures::load_rows"
-      },
-      {
-        "path": "scripts/changelog.py",
-        "start_line": 22,
-        "end_line": 41,
-        "kind": "function",
-        "symbol": "changelog::render"
+        "symbol": "testdata::load_rows"
       }
     ]
   },
@@ -1058,7 +974,7 @@
       "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- app/migrations/0002_add_index.py:1-20 Migration\n- app/migrations/state.py:30-60 state::apply"
     },
     {
-      "name": "test data, vendored code, a stub fixture, change notes and a packaging file are not places",
+      "name": "test data, a library under an external directory and the top-level pyproject.toml are not places, and a file directly in an external or vendor directory is",
       "prompt": "load_rows reads the upload timeout from the wrong place",
       "top_k": 5,
       "query": "load_rows reads the upload timeout from the wrong place",
@@ -1068,10 +984,10 @@
         "retrieval_confidence": 0.82,
         "results": "paths"
       },
-      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- src/pkg/external.py:14-30 external::connect_external\n- lib/history.py:8-21 history::read_history\n- vendor_api/client.py:10-48 client::VendorClient\n- pkg/fixtures.py:5-19 fixtures::load_rows\n- scripts/changelog.py:22-41 changelog::render"
+      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- pkg/external/client.go:12-40 external.Connect\n- services/vendor/views.py:10-48 views::InvoiceView\n- src/pkg/external.py:14-30 external::connect_external\n- packages/core/pyproject.toml:1-20\n- src/testdata.py:5-19 testdata::load_rows"
     },
     {
-      "name": "a prompt that asks for tests keeps test data, and no vendored code, stub fixture or packaging file",
+      "name": "a prompt that asks for tests keeps test data, and no library file under an external directory that is not a test, nor the top-level pyproject.toml",
       "prompt": "Add a regression test for load_rows reading the upload timeout",
       "top_k": 5,
       "query": "Add a regression test for load_rows reading the upload timeout",
@@ -1081,20 +997,7 @@
         "retrieval_confidence": 0.82,
         "results": "paths"
       },
-      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- test-data/unit/check-timeout.test:1-40\n- pkg/test_data/timeout_case.py:4-12 timeout_case\n- internal/store/testdata/timeout_golden.go:8-20 store.goldenTimeout\n- tests/stubs/builtins.pyi:10-30 list\n- tests/functional/t/timeout_default.py:1-9 timeout_default"
-    },
-    {
-      "name": "a prompt that asks for documentation keeps change notes, and no vendored code, stub fixture or packaging file",
-      "prompt": "Update the documentation for the upload timeout that load_rows reads",
-      "top_k": 5,
-      "query": "Update the documentation for the upload timeout that load_rows reads",
-      "reply": {
-        "abstain": false,
-        "retrieval_risk": "low",
-        "retrieval_confidence": 0.82,
-        "results": "paths"
-      },
-      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- CHANGELOG.md:40-52\n- CHANGES-1.x:1-30\n- NEWS.old:1-30\n- newsfragments/1234.bugfix:1-2\n- pkg/changelog.d/1234.fixed:1-2"
+      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- test-data/unit/check-timeout.test:1-40\n- test-data/unit/fixtures/builtins.pyi:30-60 dict\n- pkg/test_data/timeout_case.py:4-12 timeout_case\n- internal/store/testdata/timeout_golden.go:8-20 store.goldenTimeout\n- pkg/external/client.go:12-40 external.Connect"
     },
     {
       "name": "a file the index reads as text is a place whatever its kind, and source is held to definitions",

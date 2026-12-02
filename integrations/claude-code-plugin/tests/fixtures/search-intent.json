@@ -196,10 +196,7 @@
     "docs/howto/retry.adoc",
     "docs/howto/writing-migrations.txt",
     "doc/whatsnew/v0.12.0.rst",
-    "notes/design.markdown",
-    "CHANGES-1.x",
-    "newsfragments/1234.bugfix",
-    "pkg/changelog.d/1234.fixed"
+    "notes/design.markdown"
   ],
   "change_log_paths": [
     "CHANGES",
@@ -218,11 +215,7 @@
     "noxfile.py",
     "extern/raster/include/line_interpolator.h",
     "lib/codec/external/zlib/inflate.h",
-    "src/third_party/regex/match.cc",
-    "vendor/example.com/retry/retry.go",
-    "packages/core/pyproject.toml",
-    "setup.cfg",
-    "tox.ini"
+    "pyproject.toml"
   ],
   "source_paths": [
     "pkg/db/migrations/operations/models.py",
@@ -247,10 +240,8 @@
     "src/lib/fixtures/loader.py",
     "bin/history.py",
     "src/pkg/external.py",
-    "lib/history.py",
-    "vendor_api/client.py",
-    "pkg/fixtures.py",
-    "scripts/changelog.py",
+    "pkg/external/client.py",
+    "services/vendor/views.py",
     "src/testdata.py"
   ],
   "other_paths": [

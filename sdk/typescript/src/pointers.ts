@@ -327,22 +327,20 @@ const DEFINITION_SOURCE_RE =
 const TEST_PATH_RE =
   /(?:^|\/)(?:tests?|__tests__|specs?|test[-_]?data)\/|(?:^|\/)(?:g?test_[^/]+|[^/]+[_-]test|[^/]+\.(?:test|spec)|[^/]*Tests?)\.\w+$/;
 // A document: the index's document suffixes, a change log, release notes or a README by
-// its name, a news fragment, and a text file of a documentation directory that is not a
-// build file.
+// its name, and a text file of a documentation directory that is not a build file.
 const DOCUMENT_RES = [
   /\.(?:md|mdx|markdown|rst|adoc)$/i,
-  /(?:^|\/)(?:(?:CHANGELOG|CHANGES|HISTORY|NEWS)(?:[-.][^/]*)?$|(?:newsfragments|changelog\.d)\/)/,
+  /(?:^|\/)(?:CHANGES|HISTORY|NEWS)(?:\.txt)?$/,
   /(?:^|\/)(?:changelog|release[-_]?notes|readme)(?:\.txt)?$/i,
   /(?:^|\/)(?:docs?|documentation)\/(?:.*\/)?(?!(?:requirements|constraints)[^/]*$|CMakeLists\.txt$)[^/]+\.txt$/i,
 ];
-// Other files a fix is not made in: a Python migration file named by its number, a stub
-// kept as a fixture, a packaging configuration file, a vendored directory at any depth,
-// and at the top of a repository its `extern` and `release` directories and packaging
-// scripts.
+// Other files a fix is not made in: a Python migration file named by its number, a
+// library directory under an `external` directory at any depth, and at the top of a
+// repository its `extern` and `release` directories, packaging scripts and
+// `pyproject.toml`.
 const NOT_SOURCE_RES = [
-  /(?:^|\/)(?:migrations\/\d[^/]*\.py|fixtures\/.*\.pyi|pyproject\.toml|setup\.cfg|tox\.ini)$/,
-  /(?:^|\/)(?:external|third[-_]?party|vendor)\//,
-  /^(?:(?:extern|release)\/|(?:setup|fabfile|noxfile)\.py$)/,
+  /(?:^|\/)(?:migrations\/\d[^/]*\.py$|external\/[^/]+\/)/,
+  /^(?:(?:extern|release)\/|(?:(?:setup|fabfile|noxfile)\.py|pyproject\.toml)$)/,
 ];
 // The index ranks tests, or documents, first for a query that holds one of these words,
 // so the ones it ranked are there on purpose
