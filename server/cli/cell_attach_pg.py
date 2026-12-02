@@ -230,7 +230,7 @@ async def take_lock(conn: Any, what: str) -> None:
             [
                 Refusal(
                     "attach lock",
-                    f"held by {holder}: an attach or a prepare is running; {what} "
+                    f"held by {holder}: another cell operation is running; {what} "
                     "runs one at a time",
                 )
             ]

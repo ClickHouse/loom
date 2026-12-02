@@ -784,18 +784,34 @@ def test_a_lost_router_reply_after_the_claim_names_one_next_step(monkeypatch, ca
 
 
 @pytest.mark.parametrize(
-    "reason",
+    ("reason", "cause"),
     [
-        "operator lock lost: stop and rerun with a fresh claim",
-        "lock session lost (OSError): stop and rerun with a fresh claim",
-        "claim returned a different registration or fingerprint pair: stop and rerun",
-        "cell control cleanup deadline expired; outcome unknown",
-        "router reply unknown (ConnectError): stop and rerun",
-        "the directory is unavailable (/claim, 503); the change may have committed: stop and rerun",
+        ("operator lock lost: stop and rerun with a fresh claim", "operator lock lost"),
+        (
+            "lock session lost (OSError): stop and rerun with a fresh claim",
+            "lock session lost (OSError)",
+        ),
+        (
+            "claim returned a different registration or fingerprint pair: stop and rerun",
+            "claim returned a different registration or fingerprint pair",
+        ),
+        (
+            "router reply unknown (ConnectError): stop and rerun",
+            "router reply unknown (ConnectError)",
+        ),
+        (
+            "the directory is unavailable (/claim, 503); the change may have committed: stop and rerun",
+            "the directory is unavailable (/claim, 503)",
+        ),
     ],
 )
-def test_restore_drops_cell_controls_own_next_step(reason):
+def test_restore_drops_cell_controls_own_outcome_and_next_step(reason, cause):
     from server.cli import cell_control
 
-    cause = cell_restore._reason(cell_control.Refused(reason))
-    assert "stop and rerun" not in cause and "outcome unknown" not in cause
+    assert cell_restore._reason(cell_control.refused(reason)) == f"cell control: {cause}"
+
+
+def test_restore_drops_the_cleanup_deadlines_own_outcome():
+    # Owner.close's deadline, which restore's session close can reach.
+    error = TimeoutError("cell control cleanup deadline expired; outcome unknown")
+    assert cell_restore._reason(error) == "cell control cleanup deadline expired"

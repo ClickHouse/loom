@@ -118,7 +118,9 @@ def _refusal(status: int, answer: Any) -> ValueError:
 def _reason(error: BaseException) -> str:
     """The cause alone: restore names its own outcome and next step, so cell control's
     shared ones ("outcome unknown", "stop and rerun ...") are dropped."""
-    return re.split(r"[:;] (?:outcome unknown|stop and rerun)", str(error))[0]
+    return re.split(
+        r"[:;] (?:outcome unknown|the change may have committed|stop and rerun)", str(error)
+    )[0]
 
 
 def _args_problem(args: argparse.Namespace) -> str:
@@ -238,14 +240,21 @@ class Restore:
     async def control(self, descriptor: dict[str, Any], *, claim: bool = False) -> None:
         await cell_control.check_lock(self.conn)
         row = await self.operator()
-        cell_control.preconditions(row)
+        # The router's own row, or this cell's stores, refusing: definite, as on a page.
+        try:
+            cell_control.preconditions(row)
+        except cell_control.Refused as error:
+            raise NotRestored(_reason(error)) from None
         overlap = {name for name in directory.CONTROL_FIELDS if name in descriptor}
         if protocol.encode({k: row[k] for k in overlap}) != protocol.encode(
             {k: descriptor[k] for k in overlap}
         ):
             # A mismatch between the router's own answers is a definite refusal, as on a page.
             raise NotRestored("restore registration or fingerprints changed")
-        await cell_control.paired(self.conn, row)
+        try:
+            await cell_control.paired(self.conn, row)
+        except cell_control.Refused as error:
+            raise NotRestored(_reason(error)) from None
         if claim:
             self.claimed = await cell_control.claim(self.conn, self.operator, row)
         elif self.claimed is None or protocol.encode(
