@@ -460,3 +460,22 @@ def test_a_rewritten_comment_is_not_read_again_for_rewriting(monkeypatch):
     two = [*base, _insert_recorded("feed_comments", second | identity)]
     part, more = asyncio.run(store.item_comments(Reads(two), "team", "acme/ENG", [7]))
     assert len(part) == 1 and more
+
+
+def test_a_provider_marker_is_read_back_ignoring_case():
+    identity = app.identity("team", "process:tracker-linear-feed")
+    setup = [*_record()[:-1]]
+
+    class Record:
+        async def insert(self, table, rows):
+            setup.extend(_insert_recorded(table, row) for row in rows)
+
+        async def query_one(self, sql, params=None, **kwargs):
+            rows = _read(setup, sql, params)
+            return rows[0] if rows else None
+
+    record = Record()
+    marker = identity | {"repository": "acme/ENG", "provider": "linear"}
+    asyncio.run(store.put_provider(record, marker))
+    assert asyncio.run(store.provider(record, "team", "ACME/eng")) == "linear"
+    assert asyncio.run(store.provider(record, "team", "acme/OPS")) is None

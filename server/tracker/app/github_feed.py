@@ -49,11 +49,7 @@ class _Provider:
     validate: Callable[[str], str]
     # (repository id, private, context) from one visibility check.
     observe: Callable[[str, str], Awaitable[tuple[int, bool, str]]]
-    # (rows read, records by table, the numbers of items retracted upstream, the stream's
-    # next cursor or None to keep it).
-    fetch: Callable[
-        [dict[str, Any], str, Any, str, str], Awaitable[tuple[int, _Records, list[int], Any]]
-    ]
+    fetch: Callable[[dict[str, Any], str, Any, str, str], Awaitable[domain.Scan]]
 
 
 def _restricts(current: dict[str, Any], proof: _Observation | None) -> bool:
@@ -301,11 +297,13 @@ async def _fetch(
 
 async def _github_fetch(
     row: dict[str, Any], stream: str, state: Any, token: str, context: str
-) -> tuple[int, _Records, list[int], str | None]:
+) -> domain.Scan:
     since = domain.timestamp(state) if state is not None else None
     batch, records = await _fetch(row, stream, since, token)
     cursor = domain.next_cursor(batch.items, complete=batch.complete, previous=since)
-    return len(batch.items), records, [], cursor.isoformat() if cursor is not None else None
+    return domain.Scan(
+        len(batch.items), records, [], cursor.isoformat() if cursor is not None else None
+    )
 
 
 _PROVIDERS = {
@@ -418,16 +416,23 @@ async def sync(
                     raise domain.FeedInputError("repository identity changed")
                 if row["is_private"] and not proof.private:
                     state = None
-                count, records, retracted, cursor = await spec.fetch(
-                    row, stream, state, token, proof.context
-                )
+                scan = await spec.fetch(row, stream, state, token, proof.context)
             except (Exception, asyncio.CancelledError):  # rejected scans invalidate visibility
                 await _hide(ch, row, target, owner_uuid, spec.purpose, proof=proof)
                 raise
             published = await _publish(
-                ch, spec, row, owner_uuid, target, stream, cursor, records, proof, retracted
+                ch,
+                spec,
+                row,
+                owner_uuid,
+                target,
+                stream,
+                scan.cursor,
+                scan.records,
+                proof,
+                scan.retracted,
             )
             if not published:
                 raise domain.FeedInputError("feed changed while fetching; retry the turn")
-            counts[stream] = count
+            counts[stream] = scan.rows_read
     return counts

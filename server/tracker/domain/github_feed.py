@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, NamedTuple
 from urllib.parse import urlsplit
 
 from server.core.github_values import PAGE_SIZE
@@ -16,6 +16,15 @@ from server.tracker.domain.columns import COLUMNS_READ
 
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 SECRET_PURPOSE = "tracker-github-feed"
+
+
+class Scan(NamedTuple):
+    """One stream's scan as a provider hands it to the engine."""
+
+    rows_read: int
+    records: dict[str, list[dict[str, Any]]]  # rows to publish, by feed table
+    retracted: list[int]  # items retracted upstream, whose stored comments lose their text
+    cursor: Any  # the stream's next cursor, or None to keep the stored one
 
 
 class FeedCapacityError(RuntimeError):

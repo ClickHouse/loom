@@ -243,7 +243,7 @@ def register_tracker_feed(sub: Any) -> None:
             command.add_argument(
                 "--token-env",
                 help="Credential variable; default by provider: "
-                + ", ".join(f"{name}: {env}" for name, env in sorted(_TOKEN_ENV.items())),
+                + ", ".join(f"{provider}: {env}" for provider, env in sorted(_TOKEN_ENV.items())),
             )
             command.add_argument(
                 "--read-only-token",
