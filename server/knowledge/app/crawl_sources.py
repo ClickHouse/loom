@@ -190,7 +190,14 @@ async def _commit(source: KnowledgeSource, draft: _Draft) -> None:
 
 
 def _options(value: Any) -> dict[str, Any]:
-    return Options.parse(value).stored()
+    """The selection as stored; a malformed one is the caller's to fix (`BAD_CONFIG`)."""
+    try:
+        return Options.parse(value).stored()
+    except ValueError:
+        raise BadConfigError(
+            "crawl_options: a valid directory_subject and 1-2000 subjects, each a person or "
+            "group with a valid address, named once"
+        ) from None
 
 
 def _renew(source: KnowledgeSource, credential: str) -> KnowledgeSource:

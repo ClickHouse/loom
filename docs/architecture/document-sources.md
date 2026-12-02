@@ -163,12 +163,11 @@ row names a shared source's items, none of a connected source's, and for a crawl
 delegation proof, with the `subjects` as keyed hashes. Removing every item is refused
 (`BAD_CONFIG`); `remove` ends a source. Changing `access` is a new source. For a `crawl`,
 `update` also takes `crawl_options` (its new `subjects` and `directory_subject`). A crawl
-update proves the operator before it compares the change, probes the delegation and the
-directory instead of the items, and its audit row counts the items added and removed
-instead of naming them. Every `update` and `rotate` of a crawl needs the same roles as
-`add`, since its credential reads every listed person's drive: a namespace admin without
-an org-wide role cannot change whose drives it reads, what it reads of them (items,
-`include`) or the key it reads with.
+update proves the operator before it compares the change and probes the delegation and the
+directory instead of the items. Every `update` and `rotate` of a crawl needs the same
+roles as `add`, since its credential reads every listed person's drive: a namespace admin
+without an org-wide role cannot change whose drives it reads, what it reads of them
+(items, `include`) or the key it reads with.
 
 ### One document, one owner
 
@@ -1037,32 +1036,36 @@ admin only (its connected owner sees fresh or stale). A stopped sync hides every
 mirrored document once the stale bound passes.
 
 A crawl lists each eligible person's files with that person's access and publishes only
-when every listing is complete: each copy keeps the file's own permission list, and a
-copy retires only once every eligible presenter's complete listing no longer reaches it.
-A copy's absence check spends one unit of the pass budget and asks every eligible
-presenter within the pass's time; with no eligible presenter the copy stays, read by
-nobody. Unlisted copies already read nobody, so retirement the pass cuts short resumes
-on the next pass and the completed listing does not wait for it. A copy whose list is
-unchanged, compared with the list the storage authority holds, is not written again; an
-unchanged file takes no checkout or Drive grant; and one good read of a file revision's
-permission list serves every person who lists that revision, and a failed read is tried
-again for the next person. A listing is held back while a publication is owed when the
-copies are read or at the end of the turn, and the crawl authority keeps a short margin
-past the pass's budget so a turn cut during retirement still closes and records its
-listing. A removed or retired source queues its copies for retirement under its mirror
-and source id, and its row keeps no credential, selection or approval. An offline
-restore retires every crawl source the same way and clears every stored approval, so no
-restored row admits a reader until an administrator registers the source again. Every
-listed file is checked against the source row, the registrant's cached approval and each
-presenter's standing before and after its write, under the namespace's sources lease,
-which the file's write takes twice; a turn at `knowledge_crawl_max_files` therefore
-makes on the order of a million local reads and competes with that namespace's other
-source writes for the lease. Every selected person must see every selected folder or
-shared drive: an item one of them cannot see stops the turn, so adding someone without
-that access to a selected group stops the source until the item is shared with them or
-they leave the selection. A turn lists every eligible person within one pass and keeps
-no cursor between passes, so a selection is bounded by what one pass can list as well as
-by the 2000-person ceiling.
+when every listing is complete: each copy keeps the file's own permission list, and a copy
+retires only once every eligible presenter's complete listing no longer reaches it. A
+copy's absence check spends one unit of the pass budget and asks every eligible presenter
+within the pass's time; with no eligible presenter the copy stays, read by nobody.
+Unlisted copies already read nobody, so retirement the pass cuts short resumes on the next
+pass and the completed listing does not wait for it. A copy whose list is unchanged,
+compared with the list the storage authority holds, is not written again; an unchanged
+file takes no checkout or Drive grant; and one good read of a file revision's permission
+list serves every person who lists that revision, and a failed read is tried again for the
+next person. A listing is held back while a publication is owed when the copies are read
+or at the end of the turn, and the crawl authority keeps a short margin past the pass's
+budget so a turn cut during retirement still closes and records its listing. A removed or
+retired source queues its copies for retirement under its mirror and source id, and its
+row keeps no credential, selection or approval. An offline restore retires every crawl
+source the same way and clears every stored approval, so no restored row admits a reader
+until an administrator registers the source again. Every listed file is checked against
+the source row, the registrant's cached approval and each presenter's standing before and
+after its write, under the namespace's sources lease, which the file's write takes twice;
+a turn at `knowledge_crawl_max_files` therefore makes on the order of a million local
+reads and competes with that namespace's other source writes for the lease. Every selected
+person must see every selected folder or shared drive: an item one of them cannot see
+stops the turn, so adding someone without that access to a selected group stops the source
+until the item is shared with them or they leave the selection. A turn lists every
+eligible person within one pass and keeps no cursor between passes, so a selection is
+bounded by what one pass can list as well as by the 2000-person ceiling. Registration, and
+every `update` and `rotate`, expand the whole selection within
+`LOOM_KNOWLEDGE_SOURCE_PROBE_TIMEOUT_S`, one Directory read and one SCIM read for each
+member in turn, so the selection they can admit is bounded by that timeout too, at a size
+not yet measured against a live Workspace; one over it answers `BACKEND_UNAVAILABLE`,
+which a retry after raising the timeout can pass.
 
 ### Threat model
 

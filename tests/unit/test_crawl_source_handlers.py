@@ -1,15 +1,17 @@
 """Crawl source handlers: remove and sync_now ask the operator check, a removed or retired
 crawl row keeps no selection, approval or registrant, a listing shows crawl options only
-to an operator, and a provider outage answers retryably."""
+to an operator, a provider outage answers retryably, an update proves the operator before
+it compares items, and a malformed add is a bad config."""
 
 from __future__ import annotations
 
 import contextlib
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from typing import Any
 
 import pytest
 
+from server.core import request_work
 from server.core.errors import ValidationError
 from server.knowledge.api.models_sources import (
     KnowledgeSourceAddInput,
@@ -36,6 +38,15 @@ _SOURCE = KnowledgeSource(
     approval_enc="sealed-approval",
     registrant_subject="admin@example.com",
 )
+
+
+@pytest.fixture
+def in_request() -> Iterator[None]:
+    """A request's work bag, as a served call has one."""
+    marker = request_work._current.set(None)
+    request_work.begin()
+    yield
+    request_work._current.reset(marker)
 
 
 @pytest.fixture
@@ -139,9 +150,8 @@ async def test_namespace_retirement_clears_the_crawl_selection(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("operator", [True, False])
 async def test_a_listing_shows_crawl_options_only_to_an_operator_from_cached_grants(
-    world: dict[str, list[Any]], monkeypatch: pytest.MonkeyPatch, operator: bool
+    in_request: None, world: dict[str, list[Any]], monkeypatch: pytest.MonkeyPatch, operator: bool
 ) -> None:
-    from server.core import request_work
     from server.knowledge.api.models_sources import KnowledgeSourceListInput
 
     asked: list[bool] = []
@@ -164,14 +174,9 @@ async def test_a_listing_shows_crawl_options_only_to_an_operator_from_cached_gra
     monkeypatch.setattr(sources.store, "list_sources", listed)
     monkeypatch.setattr(sources.store, "read_states", states)
     monkeypatch.setattr(sources, "_source_refusal", nothing_refused)
-    marker = request_work._current.set(None)
-    request_work.begin()
-    try:
-        out = await sources.handle_knowledge_source_list(
-            KnowledgeSourceListInput(org="org", namespace="team")
-        )
-    finally:
-        request_work._current.reset(marker)
+    out = await sources.handle_knowledge_source_list(
+        KnowledgeSourceListInput(org="org", namespace="team")
+    )
     (entry,) = out.sources
     assert asked == [False]
     assert entry.crawl_options == (_SOURCE.crawl_options if operator else {})
@@ -190,10 +195,9 @@ async def test_a_listing_shows_crawl_options_only_to_an_operator_from_cached_gra
     ],
 )
 async def test_a_provider_outage_answers_retryably_and_a_refusal_does_not(
-    raised: str, retryable: bool
+    in_request: None, raised: str, retryable: bool
 ) -> None:
     from server.clients import _vendor
-    from server.core import request_work
     from server.core.errors import BackendUnavailableError
 
     errors: dict[str, Exception] = {
@@ -204,14 +208,9 @@ async def test_a_provider_outage_answers_retryably_and_a_refusal_does_not(
         "refused": _vendor.CredentialRefused("delegated read refused", status=400),
         "invalid": _vendor.VendorError("invalid directory response"),
     }
-    marker = request_work._current.set(None)
-    request_work.begin()
-    try:
-        with pytest.raises(BackendUnavailableError if retryable else ValidationError) as caught:
-            async with crawl_sources.private():
-                raise errors[raised]
-    finally:
-        request_work._current.reset(marker)
+    with pytest.raises(BackendUnavailableError if retryable else ValidationError) as caught:
+        async with crawl_sources.private():
+            raise errors[raised]
     if not retryable:
         assert caught.value.to_detail()["code"] == "CREDENTIAL_REFUSED"
 
@@ -219,30 +218,24 @@ async def test_a_provider_outage_answers_retryably_and_a_refusal_does_not(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("item", ["folder-identifier", "folder-unheld"])
 async def test_a_non_operator_learns_nothing_of_the_items_from_an_update(
-    monkeypatch: pytest.MonkeyPatch, item: str
+    in_request: None, monkeypatch: pytest.MonkeyPatch, item: str
 ) -> None:
-    from server.core import request_work
     from server.knowledge.api.models_sources import KnowledgeSourceUpdateInput
 
     async def refused(*_a: Any) -> None:
         raise crawl_sources.unavailable()
 
     monkeypatch.setattr(crawl_sources, "_draft", refused)
-    marker = request_work._current.set(None)
-    request_work.begin()
-    try:
-        with pytest.raises(ValidationError) as caught:
-            await crawl_sources.update(
-                _SOURCE,
-                KnowledgeSourceUpdateInput(
-                    org="org",
-                    namespace="team",
-                    name="workspace",
-                    remove_items=[{"type": "folder", "id": item}],
-                ),
-            )
-    finally:
-        request_work._current.reset(marker)
+    with pytest.raises(ValidationError) as caught:
+        await crawl_sources.update(
+            _SOURCE,
+            KnowledgeSourceUpdateInput(
+                org="org",
+                namespace="team",
+                name="workspace",
+                remove_items=[{"type": "folder", "id": item}],
+            ),
+        )
     # A held and an unheld item answer alike, before the change is compared.
     assert caught.value.to_detail()["code"] == "CREDENTIAL_REFUSED"
 
@@ -257,19 +250,12 @@ async def test_a_non_operator_learns_nothing_of_the_items_from_an_update(
     ],
 )
 async def test_a_malformed_crawl_add_is_a_bad_config_and_a_missing_key_is_refused(
-    kind: str, options: Any, credential: str, code: str
+    in_request: None, kind: str, options: Any, credential: str, code: str
 ) -> None:
-    from server.core import request_work
 
     request = KnowledgeSourceAddInput.model_construct(
         org="org", namespace="team", credential=credential, crawl_options=options
     )
-    # Inside a request, so the refusal of a missing key is the add's own check.
-    marker = request_work._current.set(None)
-    request_work.begin()
-    try:
-        with pytest.raises(ValidationError) as caught:
-            await crawl_sources.add(request, name="workspace", kind=kind, config={}, items=[])
-    finally:
-        request_work._current.reset(marker)
+    with pytest.raises(ValidationError) as caught:
+        await crawl_sources.add(request, name="workspace", kind=kind, config={}, items=[])
     assert caught.value.to_detail()["code"] == code
