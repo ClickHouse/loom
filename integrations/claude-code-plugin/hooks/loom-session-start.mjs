@@ -4,13 +4,13 @@
 //
 // The block is `context.pack` (a curated, sectioned primer: the working-memory
 // note, profile, the session's memory stack, recent runs, and the memories,
-// decisions and procedures a search for the project finds; a new conversation
-// whose prompt recall is ahead gets the pinned and newest memories instead,
-// listed with no search: `recallFollows` in lib/session-start.mjs), plus the
-// checkout's
-// line (its code namespace and memory tag), the task inbox line, the recording
-// line for a wiring whose MCP entry may list the conversation tools, and
-// first-session notices. Each part is one plane's (`planeEnabled`): the code
+// decisions and procedures a search for the project finds), plus the
+// checkout's line (its code namespace and memory tag), the task inbox line,
+// the recording line for a wiring whose MCP entry may list the conversation
+// tools, and first-session notices. A new conversation whose prompt recall is
+// ahead (`recallFollows` in lib/session-start.mjs) is not searched for: its
+// pack lists the pinned and newest memories and has no decisions or
+// procedures. Each part is one plane's (`planeEnabled`): the code
 // namespace and the repo map are code, every other part memory, so an install
 // in one mode asks for and prints that plane's parts alone; the health probe
 // and the notices run in every mode. Where the code plane runs, a checkout
@@ -200,10 +200,11 @@ async function main() {
 /** The session-start pack. A new or cleared conversation in a checkout on
  *  another branch than the project's bookmark names is not that note's
  *  session: the pack is asked again without it, and the first answer stands
- *  when the second fails. Such a conversation has had no prompt, so where the
- *  prompt recall follows (`recallFollows`) the pack runs no search and lists
- *  the pinned and newest memories; a continued one keeps the search, since
- *  under `first` its recall may be spent. */
+ *  when the second fails. Such a conversation has had no prompt, and both
+ *  hosts start it, a cleared one too, under a new session id, so the recall's
+ *  one attempt under `first` is unspent: where the prompt recall follows
+ *  (`recallFollows`) the pack runs no search and lists the pinned and newest
+ *  memories. A continued one keeps the search, since its recall may be spent. */
 async function startPack(scope, payload, { tokenBudget, token, serverUrl }) {
   const recallAhead = opensConversation(payload) && recallFollows();
   const runId = sessionRunId(payload.session_id) || "";

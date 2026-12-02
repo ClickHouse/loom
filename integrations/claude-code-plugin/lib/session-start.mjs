@@ -4,7 +4,8 @@
 // searched for here: no prompt exists yet, and the recall searches with the
 // prompt as its query (lib/prompt-recall.mjs). Its pack sends no query, and
 // the server lists the namespace's pinned and newest memories instead: the
-// rows that reach a session whose recall abstains.
+// rows that reach a session whose recall abstains. A pack with no query has
+// no decisions or procedures section: both need one.
 //
 // `context.pack` can render a `runs` section — one line per recent session of
 // this identity (date, run status, goal, tool calls by kind with errors, files
@@ -54,7 +55,9 @@ export function bookmarkBranch(result, project) {
  *  (hooks/loom-prompt-recall.mjs): the mode runs the memory plane, the recall
  *  is on, and the hooks are a plugin's, whose hooks.json runs it at a prompt:
  *  Claude Code's (`ownsMcpEntry`) or Codex's. A hand-wired client
- *  (hooks/hooks.generic.json) wires no recall. */
+ *  (hooks/hooks.generic.json) wires no recall. Nothing but its name marks
+ *  Codex's wiring, so a hand-wired client that names itself `codex` is read
+ *  as that plugin. */
 export function recallFollows(env = process.env, client = hookClient(process.argv, env)) {
   if (!planeEnabled("memory", env) || promptRecallMode(env) === "off") return false;
   return ownsMcpEntry(env, client) || client === "codex";

@@ -1157,6 +1157,7 @@ async def list_by_namespace(
     include_duplicates: bool = True,
     include_superseded: bool = True,
     include_proposed: bool = True,
+    include_expired: bool = True,
     exclude_transcripts: bool = False,
     exclude_memory_types: Sequence[str] = (),
 ) -> list[MemoryRow]:
@@ -1172,6 +1173,8 @@ async def list_by_namespace(
       - contains:    case-insensitive substring of the value or the key — the
                      keyword filter a browse page's search box applies; a
                      'high' row matches by its key only
+      - include_expired: False leaves out a row whose `expires_at` has passed, the
+                     way search does; the expiry sweep tombstones it later
       - exclude_transcripts: no trajectory transcript rows (`TRANSCRIPT_ROW_SQL`)
       - exclude_memory_types: none of these types
 
@@ -1213,6 +1216,8 @@ async def list_by_namespace(
     if not include_proposed:
         # A fact on trial is served only when asked.
         where.append("status != 'proposed'")
+    if not include_expired:
+        where.append("(expires_at IS NULL OR expires_at > now())")
     _identity_where(identity, where, params)
     where.extend(scope_where(scope, params))
     if memory_type is not None:

@@ -316,10 +316,12 @@ test("the prompt recall follows the primer in a plugin's wiring with the recall 
     assert.equal(recallFollows({ ...plugin, ...off }, "claude-code"), false, JSON.stringify(off));
     assert.equal(recallFollows(off, "codex"), false, JSON.stringify(off));
   }
-  // A hand-wired client (hooks/hooks.generic.json) wires no recall, whatever it names itself.
+  // A hand-wired client (hooks/hooks.generic.json) wires no recall.
   assert.equal(recallFollows({}, "claude-code"), false);
   assert.equal(recallFollows({ LOOM_CLIENT: "my-agent" }), false);
   assert.equal(recallFollows({ CLAUDE_PLUGIN_ROOT: "/p", LOOM_CLIENT: "my-agent" }), false);
+  // Only its name marks Codex's wiring: a hand-wired client that takes it is read as the plugin.
+  assert.equal(recallFollows({ LOOM_CLIENT: "codex" }), true);
 });
 
 const CODE = '# Loom code index: acme/app @ main; pass namespace "code-app" on loom_code_* calls.';
