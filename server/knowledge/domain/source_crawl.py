@@ -187,6 +187,7 @@ class Union:
         """Add one person's whole listing."""
         if person not in self.expansion.people or person.id in self._done:
             raise ValueError("crawl listing is incomplete or changed")
+        self.admit(files)
         observed: set[str] = set()
         next_files = dict(self._files)
         for file in files:
@@ -214,8 +215,6 @@ class Union:
                     union_access(previous.access, access),
                     (*previous.presenters, person.id),
                 )
-            if len(next_files) > self.maximum_files:
-                raise UnionTooLarge("crawl union exceeds its file bound")
         self._files = next_files
         self._done.add(person.id)
 
