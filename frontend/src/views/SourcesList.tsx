@@ -76,7 +76,8 @@ function SourceRow({ s, items, onOpen }: { s: KnowledgeSource; items: RowMenuIte
   const badge = syncBadge(s.sync, s.credential_mode);
   // The server shows a connected source's sync state only to its verified owner, a
   // crawl source's only to a current operator, and a worker source's to nobody.
-  const privateSync = detailsHidden(s) || isWorkerSource(s);
+  const worker = isWorkerSource(s);
+  const privateSync = detailsHidden(s) || worker;
   const counts = syncCounts(s.sync);
   const reasons = unconvertedDetail(s.sync.unconverted_reasons);
   return (
@@ -90,7 +91,7 @@ function SourceRow({ s, items, onOpen }: { s: KnowledgeSource; items: RowMenuIte
           <span className="text-xs text-text-muted">{kindLabel(s.kind)}</span>
           {privateSync ? (
             <span className="text-xs text-text-muted">
-              {isWorkerSource(s)
+              {worker
                 ? "Sync state is not shown for worker sources"
                 : s.owned_by_caller
                   ? "Your access to this source could not be verified"

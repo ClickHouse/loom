@@ -180,7 +180,7 @@ async def test_worker_owner_listing_is_bounded_and_refuses_past_the_bound(monkey
         await sources.worker_history_owners(ch=ch)
     [query] = ch.calls
     assert "owner_subject != ''" in query.sql and "org = {org:String}" not in query.sql
-    assert query.params == {"org": "", "limit": 3}
+    assert query.params == {"limit": 3}
 
     ch = RecordingCH().on("SELECT DISTINCT org, owner_subject", rows[:2])
     owners = await sources.worker_history_owners(org="tenant", ch=ch)

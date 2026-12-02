@@ -745,13 +745,17 @@ async def worker_history_owners(
 ) -> list[tuple[str, str]]:
     """Every (org, owner_subject) that owns a worker-marked row, in any namespace and
     version; a larger set than the registry scan bound refuses rather than truncates."""
-    where = WORKER_HISTORY + (" AND org = {org:String}" if org is not None else "")
+    where = WORKER_HISTORY
+    params: dict[str, Any] = {"limit": settings.knowledge_connected_registry_scan_limit + 1}
+    if org is not None:
+        where += " AND org = {org:String}"
+        params["org"] = org
     maximum = settings.knowledge_connected_registry_scan_limit
     with sequential_reads():
         rows = await (ch or _default_client()).query_all(
             f"SELECT DISTINCT org, owner_subject FROM {TABLE} WHERE {where} "
             "AND owner_subject != '' ORDER BY org, owner_subject LIMIT {limit:UInt64}",
-            params={"org": org or "", "limit": maximum + 1},
+            params=params,
         )
     if len(rows) > maximum:
         raise RuntimeError("worker_source_owner_bound")
