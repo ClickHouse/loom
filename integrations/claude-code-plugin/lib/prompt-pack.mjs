@@ -413,14 +413,14 @@ const DOCUMENT_RES = [
   /(?:^|\/)(?:docs?|documentation)\/(?:.*\/)?(?!(?:requirements|constraints)[^/]*$|CMakeLists\.txt$)[^/]+\.txt$/i,
 ];
 // Other files a fix is not made in: a Python migration file named by its
-// number, a library directory under an `external` directory at any depth, and
-// at the top of a repository its `extern` and `release` directories, its
-// packaging scripts and `pyproject.toml`. A framework's migration code
-// (`migrations/state.py`), a migration written by hand in SQL or another
-// language and a file directly in an `external` directory
-// (`pkg/external/client.go`) are source.
+// number, a C or C++ file of a library directory under an `external`
+// directory at any depth, and at the top of a repository its `extern` and
+// `release` directories, its packaging scripts and `pyproject.toml`. A
+// framework's migration code (`migrations/state.py`), a migration written by
+// hand in SQL or another language and any other file under an `external`
+// directory (`src/external/billing/client.py`) are source.
 const NOT_SOURCE_RES = [
-  /(?:^|\/)(?:migrations\/\d[^/]*\.py$|external\/[^/]+\/)/,
+  /(?:^|\/)(?:migrations\/\d[^/]*\.py|external\/[^/]+\/.*\.(?:c|cc|cpp|cxx|h|hpp|hxx|ipp|inl))$/,
   /^(?:(?:extern|release)\/|(?:(?:setup|fabfile|noxfile)\.py|pyproject\.toml)$)/,
 ];
 

@@ -240,7 +240,8 @@
     "src/lib/fixtures/loader.py",
     "bin/history.py",
     "src/pkg/external.py",
-    "pkg/external/client.py",
+    "src/external/billing/client.py",
+    "pkg/external/codec.h",
     "services/vendor/views.py",
     "src/testdata.py"
   ],

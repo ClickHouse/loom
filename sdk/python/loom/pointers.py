@@ -428,12 +428,14 @@ _DOCUMENTS = (
         re.I,
     ),
 )
-# Other files a fix is not made in: a Python migration file named by its number, a
-# library directory under an `external` directory at any depth, and at the top of a
-# repository its `extern` and `release` directories, packaging scripts and
+# Other files a fix is not made in: a Python migration file named by its number, a C or
+# C++ file of a library directory under an `external` directory at any depth, and at the
+# top of a repository its `extern` and `release` directories, packaging scripts and
 # `pyproject.toml`.
 _NOT_SOURCE = (
-    _js(r"(?:^|/)(?:migrations/\d[^/]*\.py$|external/[^/]+/)"),
+    _js(
+        r"(?:^|/)(?:migrations/\d[^/]*\.py|external/[^/]+/.*\.(?:c|cc|cpp|cxx|h|hpp|hxx|ipp|inl))$"
+    ),
     _js(r"^(?:(?:extern|release)/|(?:(?:setup|fabfile|noxfile)\.py|pyproject\.toml)$)"),
 )
 # The index ranks tests, or documents, first for a query that holds one of these words,

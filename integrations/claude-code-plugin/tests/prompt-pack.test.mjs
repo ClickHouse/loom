@@ -223,13 +223,8 @@ test("a document is a place for a prompt that asks for documentation as the inde
   assert.deepEqual(sent([pages[0], definition, pages[1]], asks), [pages[0], definition, pages[1]]);
   // A request to change a page that holds none of those words asks for none, and names no file.
   assert.equal(speaks(pages, "update the retry settings page to mention the new default"), false);
-  // The other files a fix is not made in stay out, and so does a document under one of their directories.
-  for (const path of [
-    ...INTENT.not_source_paths,
-    "extern/raster/README.md",
-    "release/notes.rst",
-    "lib/codec/external/zlib/README.md",
-  ])
+  // The other files a fix is not made in stay out, and so does a document under a top-level extern or release directory.
+  for (const path of [...INTENT.not_source_paths, "extern/raster/README.md", "release/notes.rst"])
     assert.equal(speaks([unit("function", path)], asks), false, path);
   // A document kept with the tests is a test: the index demotes it unless the prompt asks for tests.
   assert.equal(speaks([unit("comment_block", "tests/README.md")], asks), false);

@@ -142,11 +142,11 @@
         "symbol": "store.goldenTimeout"
       },
       {
-        "path": "pkg/external/client.go",
+        "path": "src/external/billing/client.go",
         "start_line": 12,
         "end_line": 40,
         "kind": "function",
-        "symbol": "external.Connect"
+        "symbol": "billing.Connect"
       },
       {
         "path": "services/vendor/views.py",
@@ -974,7 +974,7 @@
       "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- app/migrations/0002_add_index.py:1-20 Migration\n- app/migrations/state.py:30-60 state::apply"
     },
     {
-      "name": "test data, a library under an external directory and the top-level pyproject.toml are not places, and a file directly in an external or vendor directory is",
+      "name": "test data, a C or C++ file of a library under an external directory and the top-level pyproject.toml are not places, and other code under an external or vendor directory is",
       "prompt": "load_rows reads the upload timeout from the wrong place",
       "top_k": 5,
       "query": "load_rows reads the upload timeout from the wrong place",
@@ -984,10 +984,10 @@
         "retrieval_confidence": 0.82,
         "results": "paths"
       },
-      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- pkg/external/client.go:12-40 external.Connect\n- services/vendor/views.py:10-48 views::InvoiceView\n- src/pkg/external.py:14-30 external::connect_external\n- packages/core/pyproject.toml:1-20\n- src/testdata.py:5-19 testdata::load_rows"
+      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- src/external/billing/client.go:12-40 billing.Connect\n- services/vendor/views.py:10-48 views::InvoiceView\n- src/pkg/external.py:14-30 external::connect_external\n- packages/core/pyproject.toml:1-20\n- src/testdata.py:5-19 testdata::load_rows"
     },
     {
-      "name": "a prompt that asks for tests keeps test data, and no library file under an external directory that is not a test, nor the top-level pyproject.toml",
+      "name": "a prompt that asks for tests keeps test data, and no C or C++ library file under an external directory that is not a test, nor the top-level pyproject.toml",
       "prompt": "Add a regression test for load_rows reading the upload timeout",
       "top_k": 5,
       "query": "Add a regression test for load_rows reading the upload timeout",
@@ -997,7 +997,7 @@
         "retrieval_confidence": 0.82,
         "results": "paths"
       },
-      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- test-data/unit/check-timeout.test:1-40\n- test-data/unit/fixtures/builtins.pyi:30-60 dict\n- pkg/test_data/timeout_case.py:4-12 timeout_case\n- internal/store/testdata/timeout_golden.go:8-20 store.goldenTimeout\n- pkg/external/client.go:12-40 external.Connect"
+      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- test-data/unit/check-timeout.test:1-40\n- test-data/unit/fixtures/builtins.pyi:30-60 dict\n- pkg/test_data/timeout_case.py:4-12 timeout_case\n- internal/store/testdata/timeout_golden.go:8-20 store.goldenTimeout\n- src/external/billing/client.go:12-40 billing.Connect"
     },
     {
       "name": "a file the index reads as text is a place whatever its kind, and source is held to definitions",
