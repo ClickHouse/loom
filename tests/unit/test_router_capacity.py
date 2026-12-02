@@ -106,10 +106,14 @@ def test_own_current_or_next_credential_reads_only_public_capacity(
     assert "UPDATE " not in statement and "FOR UPDATE" not in statement
 
 
-@pytest.mark.parametrize("token", ["", "other-cell", "operator-secret"])
+OPERATOR = "lco_" + "0" * 128
+
+
+@pytest.mark.parametrize("token", ["", "other-cell", OPERATOR])
 def test_missing_other_cell_or_operator_credential_cannot_read_capacity(
-    fake: _Directory, token: str
+    fake: _Directory, token: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(settings, "router_operator_sha256", _sha(OPERATOR))
     response = _read(_client(), token)
     assert response.status_code == 401
     assert response.headers["Cache-Control"] == "no-store"
