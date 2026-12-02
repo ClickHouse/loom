@@ -21,10 +21,12 @@
 // lib/prompt-pack.mjs). In Python, C and C++, TypeScript and JavaScript, Go,
 // Rust and Java source a definition passes, and leading comments, imports
 // and module-level code do not; a unit of any other file passes whatever its
-// kind. A test passes when the prompt asks for tests or names its file, a
-// document when the prompt asks for documentation or names its file, and a
-// numbered Python migration, a top-level `extern` or `release` directory and
-// a packaging script only when the prompt names the file. A class and its
+// kind. A test or a file of a test data directory passes when the prompt asks
+// for tests or names its file, a document when the prompt asks for
+// documentation or names its file, and a numbered Python migration, a C or
+// C++ file in a directory below a directory named `external`, a top-level
+// `extern` or `release` directory, a packaging script and the top-level
+// `pyproject.toml` only when the prompt names the file. A class and its
 // own methods send one pointer, a range over 200 lines gives way to a
 // definition the answer holds inside it, and is otherwise sent as its first
 // line and its length. An answer with no unit that passes sends nothing. The

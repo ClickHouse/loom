@@ -410,9 +410,10 @@ _DEFINITION_SOURCE = _js(
     r"\.(?:py|pyi|pyw|c|cc|cpp|cxx|h|hpp|hxx|ipp|inl|ts|tsx|mts|cts|js|jsx|mjs|cjs|go|rs|java)$",
     re.I,
 )
-# A test path: a test, tests, __tests__, spec or specs directory, or a test-named file.
+# A test path: a test, tests, __tests__, spec, specs or test data directory, or a
+# test-named file.
 _TEST_PATH = _js(
-    r"(?:^|/)(?:tests?|__tests__|specs?)/"
+    r"(?:^|/)(?:tests?|__tests__|specs?|test[-_]?data)/"
     r"|(?:^|/)(?:g?test_[^/]+|[^/]+[_-]test|[^/]+\.(?:test|spec)|[^/]*Tests?)\.\w+$"
 )
 # A document: the index's document suffixes, a change log, release notes or a README by
@@ -427,11 +428,15 @@ _DOCUMENTS = (
         re.I,
     ),
 )
-# Other files a fix is not made in: a Python migration file named by its number, and at
-# the top of a repository its `extern` and `release` directories and packaging scripts.
+# Other files a fix is not made in: a Python migration file named by its number, a C or
+# C++ file of a library directory under an `external` directory at any depth, and at the
+# top of a repository its `extern` and `release` directories, packaging scripts and
+# `pyproject.toml`.
 _NOT_SOURCE = (
-    _js(r"(?:^|/)migrations/\d[^/]*\.py$"),
-    _js(r"^(?:(?:extern|release)/|(?:setup|fabfile|noxfile)\.py$)"),
+    _js(
+        r"(?:^|/)(?:migrations/\d[^/]*\.py|external/[^/]+/.*\.(?:c|cc|cpp|cxx|h|hpp|hxx|ipp|inl))$"
+    ),
+    _js(r"^(?:(?:extern|release)/|(?:(?:setup|fabfile|noxfile)\.py|pyproject\.toml)$)"),
 )
 # The index ranks tests, or documents, first for a query that holds one of these words,
 # so the ones it ranked are there on purpose
