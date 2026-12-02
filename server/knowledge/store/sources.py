@@ -201,7 +201,7 @@ def _crawl_options(row: dict[str, Any]) -> dict[str, Any]:
     raw = str(row.get("options_json") or "{}")
     try:
         return Options.parse(json.loads(raw)).stored()
-    except ValueError:
+    except (ValueError, RecursionError):
         # A retired row holds none (this build's retirement writes {}, and an N-1 one the
         # column's default); crawl authority refuses a source whose options do not parse.
         return {}
@@ -248,7 +248,8 @@ def _source(row: dict[str, Any]) -> KnowledgeSource:
         credential_mode=mode,
         owner_subject=str(row.get("owner_subject") or ""),
         connection_id=str(row.get("connection_id") or ""),
-        crawl_options=_crawl_options(row),
+        # A worker row's options are another build's bytes, kept only in its history.
+        crawl_options={} if worker_row else _crawl_options(row),
         registrant_subject=str(row.get("registrant_subject") or ""),
         approval_enc=str(row.get("approval_enc") or ""),
         crawl_generation=str(row.get("crawl_generation") or ""),
@@ -434,24 +435,20 @@ async def erase_connected_owner(
     )
 
 
-def _payload_for_insert(src: KnowledgeSource) -> tuple[str, str]:
+def _raw_columns(src: KnowledgeSource) -> dict[str, str]:
+    """The columns whose bytes another build may own. A worker row writes its history
+    back unchanged, and only inactive."""
     if is_worker_source(src):
         history = src.worker_history
         if src.active or history is None:
             raise ValueError("only inactive worker source history may be written")
-        return history.config_json, history.items_json
-    return json.dumps(stored_config(src), sort_keys=True), json.dumps(src.items, sort_keys=True)
-
-
-async def insert_source(src: KnowledgeSource, *, ch: _CHClient | None = None) -> None:
-    """Write `src` as a new full version row; `created_at` is carried forward. The
-    version is left to the column's DEFAULT, the ClickHouse servers' clocks, not the
-    writing replica's: the lease-serialized writes stay ordered while those clocks
-    differ by less than the lease's handoff between writes."""
-    config_json, items_json = _payload_for_insert(src)
-    history = src.worker_history
-    legacy_kind = src.kind if id_list_config(src) is not None else ""
-    now = naive_utc_now_seconds()
+        return {
+            "kind": history.legacy_kind,
+            "source_kind": history.source_kind,
+            "config_json": history.config_json,
+            "items_json": history.items_json,
+            "options_json": history.options_json,
+        }
     # A live crawl source's options are written strictly; retirement and restore write a
     # retired one with none.
     retired_without = not src.active and not src.crawl_options
@@ -460,26 +457,34 @@ async def insert_source(src: KnowledgeSource, *, ch: _CHClient | None = None) ->
         if src.credential_mode == "crawl" and not retired_without
         else {}
     )
-    options = json.dumps(stored, sort_keys=True, separators=(",", ":"))
-    if history is not None:
-        # A worker row's options are another build's bytes: written back unchanged.
-        options = history.options_json
+    return {
+        "kind": src.kind if id_list_config(src) is not None else "",
+        "source_kind": src.kind,
+        "config_json": json.dumps(stored_config(src), sort_keys=True),
+        "items_json": json.dumps(src.items, sort_keys=True),
+        "options_json": json.dumps(stored, sort_keys=True, separators=(",", ":")),
+    }
+
+
+async def insert_source(src: KnowledgeSource, *, ch: _CHClient | None = None) -> None:
+    """Write `src` as a new full version row; `created_at` is carried forward. The
+    version is left to the column's DEFAULT, the ClickHouse servers' clocks, not the
+    writing replica's: the lease-serialized writes stay ordered while those clocks
+    differ by less than the lease's handoff between writes."""
+    raw = _raw_columns(src)
+    now = naive_utc_now_seconds()
     row = {
         "org": src.org,
         "namespace": src.namespace,
         "name": src.name,
         "source_id": src.source_id,
-        "kind": history.legacy_kind if history else legacy_kind,
-        "source_kind": history.source_kind if history else src.kind,
-        "config_json": config_json,
-        "items_json": items_json,
+        **raw,
         "credential_enc": src.credential_enc,
         "secret_enc": src.secret_enc,
         "access": src.access,
         "credential_mode": src.credential_mode,
         "owner_subject": src.owner_subject,
         "connection_id": src.connection_id,
-        "options_json": options,
         "registrant_subject": src.registrant_subject,
         "approval_enc": src.approval_enc,
         "crawl_generation": src.crawl_generation,

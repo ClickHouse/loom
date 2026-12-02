@@ -3204,7 +3204,7 @@ async def test_requests_at_once_keep_the_invariants() -> None:
     assert refused_late > 10  # a deactivation landed between a sign-in's two checks
 
 
-def test_a_held_owner_erasure_still_revokes_service_accounts(monkeypatch):
+async def test_a_held_owner_erasure_still_revokes_service_accounts(monkeypatch):
     from server.auth import account_lifecycle
     from server.auth import scim as scim_module
     from server.core.errors import PreconditionFailedError
@@ -3221,7 +3221,7 @@ def test_a_held_owner_erasure_still_revokes_service_accounts(monkeypatch):
     monkeypatch.setattr(scim_module.service_accounts, "revoke_created_by", revoke_created_by)
     row = {"subjects": ["person"], "deleted": 1}
     with pytest.raises(PreconditionFailedError):
-        asyncio.run(scim_module._revoke_tokens(row))
+        await scim_module._revoke_tokens(row)
     assert revoked == [["person"]]
 
 

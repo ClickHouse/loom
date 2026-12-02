@@ -652,7 +652,9 @@ What Loom does with each request:
   still refuses the new session until its next revocation refresh, then takes
   it.
 - **Deleting** deactivates and the user answers 404 from then on
-  (`auth.scim_deleted` is audited). The provider creating them again
+  (`auth.scim_deleted` is audited). While the user owns source worker history,
+  which this build cannot erase, the delete stops and revokes their connected
+  accounts and service accounts and then answers 409, and so does each retry. The provider creating them again
   reactivates them, answering after the same wait; a retry of that create
   waits out the rest, then answers 409.
 

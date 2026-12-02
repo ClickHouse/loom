@@ -188,6 +188,16 @@ async def test_worker_owner_listing_is_bounded_and_refuses_past_the_bound(monkey
     assert "org = {org:String}" in ch.calls[0].sql
 
 
+async def test_a_worker_marked_crawl_row_decodes_no_options():
+    nested = "[" * 100_000 + "]" * 100_000
+    row = dict(_row(), source_kind="mcp", credential_mode="crawl", options_json=nested)
+    ch = RecordingCH().on("loom.knowledge_sources FINAL", [row])
+    source = await sources.latest_source("tenant", "docs", "selected", ch=ch)
+    assert source is not None and source.crawl_options == {}
+    await sources.insert_source(replace(source, active=False), ch=ch)
+    assert ch.calls[-1].rows[0]["options_json"] == nested
+
+
 async def test_deployment_restore_refuses_worker_history_before_native_inventory():
     def worker_history(_sql, _params):
         return [{"present": 1}] if query_settings().get("select_sequential_consistency") else []
