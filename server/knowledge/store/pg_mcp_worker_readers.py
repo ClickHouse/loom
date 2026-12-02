@@ -58,7 +58,8 @@ RETURNING link_generation
 """
 _DISCONNECT = f"""
 UPDATE loom.mcp_worker_source_readers
-SET active = false, link_generation = nextval('loom.mcp_worker_source_reader_generations')
+SET active = false, link_generation = nextval('loom.mcp_worker_source_reader_generations'),
+    agent = $6, session_id = $7, actor = $8, source_class = $9
 WHERE {_SCOPE} AND link_generation = $5 AND active
 RETURNING link_generation
 """
@@ -129,10 +130,21 @@ async def set_on(
     return int(generation) if type(generation) is int and generation > 0 else None
 
 
-async def revoke_on(conn: Connection, key: LinkKey, *, expected_link_generation: int) -> bool:
+async def revoke_on(
+    conn: Connection, key: LinkKey, *, expected_link_generation: int, origin: WriteOrigin
+) -> bool:
+    """Unlink the reader, recording the revoker as the row's last writer."""
     if not pg.enabled() or not conn.is_in_transaction():
         raise RuntimeError("source reader unlink requires an authority transaction")
     if type(expected_link_generation) is not int or not 0 < expected_link_generation < 2**63:
         return False
-    generation = await conn.fetchval(_DISCONNECT, *key.parameters(), expected_link_generation)
+    generation = await conn.fetchval(
+        _DISCONNECT,
+        *key.parameters(),
+        expected_link_generation,
+        origin.agent,
+        origin.session_id,
+        origin.actor,
+        origin.source_class,
+    )
     return type(generation) is int

@@ -112,7 +112,10 @@ async def _apply_revocation(conn: Connection, case: _Case, revocation: str) -> N
 
     if revocation == "unlink":
         assert await readers.revoke_on(
-            conn, case.link_key, expected_link_generation=case.link.link_generation
+            conn,
+            case.link_key,
+            expected_link_generation=case.link.link_generation,
+            origin=case.approver.origin,
         )
     elif revocation == "account":
         assert await accounts.revoke_account(
@@ -214,11 +217,10 @@ async def _assert_busy_row_withholds_the_frame(case: _Case, revocation: str) -> 
     with pytest.raises(_RollBack):
         async with approvals.scope_transaction(case.approval_key) as conn:
             await _apply_revocation(conn, case, revocation)
-            started = loop.time()
-            # The row is locked by the uncommitted revocation: the frame refuses at once.
+            # The row is locked by the uncommitted revocation: NOWAIT refuses the frame,
+            # where a waiting lock would end in TimeoutError at the deadline.
             with pytest.raises(asyncpg.LockNotAvailableError):
                 await fence_live_delivery(case.scope, deliver, loop.time() + 5, _current)
-            assert loop.time() - started < 1
             raise _RollBack
     assert delivered == []
 

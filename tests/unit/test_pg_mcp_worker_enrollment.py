@@ -159,3 +159,10 @@ def test_migration_is_additive_and_stores_metadata_only() -> None:
     assert not any(
         field in ddl for field in ("credential", "token", "endpoint", "content", "jsonb", "bytea")
     )
+
+
+@pytest.mark.asyncio
+async def test_locked_reader_account_read_refuses_rather_than_waits(conn: Mock) -> None:
+    await enrollment.reader_account_on(conn, _ORG, _REQUESTER, _WORKER, _CONNECTION, lock=True)
+    query = conn.fetchrow.await_args.args[0]
+    assert query.endswith(" FOR SHARE NOWAIT")

@@ -51,3 +51,21 @@ class TestWorkerReaderDirectory(unittest.IsolatedAsyncioTestCase):
         self.assertIn("link_generation = $12 AND selection_generation <= $5", query)
         self.assertEqual(tuple(bound[:4]), self.key.parameters())
         self.assertEqual(bound[-1], 7)
+
+    async def test_locked_link_read_refuses_rather_than_waits(self) -> None:
+        conn = Mock(is_in_transaction=Mock(return_value=True), fetchrow=AsyncMock())
+        conn.fetchrow.return_value = None
+        await readers.current_on(conn, self.key, lock=True)
+        query, *bound = conn.fetchrow.await_args.args
+        self.assertTrue(query.endswith(" FOR SHARE NOWAIT"))
+        self.assertEqual(tuple(bound), self.key.parameters())
+
+    async def test_unlink_records_the_revoker(self) -> None:
+        conn = Mock(is_in_transaction=Mock(return_value=True), fetchval=AsyncMock(return_value=8))
+        revoked = await readers.revoke_on(
+            conn, self.key, expected_link_generation=7, origin=self.origin
+        )
+        query, *bound = conn.fetchval.await_args.args
+        self.assertTrue(revoked)
+        self.assertIn("agent = $6, session_id = $7, actor = $8, source_class = $9", query)
+        self.assertEqual(tuple(bound), (*self.key.parameters(), 7, "agent", "-", "bob", "asserted"))
