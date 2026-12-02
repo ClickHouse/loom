@@ -259,13 +259,13 @@ async def _why_unknown(git_dir: str, heads: list[str], error: Exception, left_s:
     host."""
     from server.code.app.index import gitrepo
 
-    if "timed out" in str(error) or left_s <= 0:
+    if isinstance(error, gitrepo.GitTimedOut) or left_s <= 0:
         return "git_timeout"
     try:
         missing = await gitrepo.missing_commits(git_dir, heads, timeout_s=left_s)
-    except gitrepo.GitError as e:
-        if "timed out" in str(e):
-            return "git_timeout"
+    except gitrepo.GitTimedOut:
+        return "git_timeout"
+    except gitrepo.GitError:
         missing = []
     if missing:
         return f"head_not_in_mirror: {', '.join(missing)}"

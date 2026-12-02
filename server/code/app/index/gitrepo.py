@@ -44,7 +44,11 @@ class PathsTooLong(ArgumentsTooLong):
     """One whose paths alone are past it, whatever else it is given."""
 
 
-class GrepTimedOut(GitError):
+class GitTimedOut(GitError):
+    """A git command that ran past its time."""
+
+
+class GrepTimedOut(GitTimedOut):
     """A `git grep` that ran past its time."""
 
 
@@ -287,7 +291,7 @@ async def _git(
         try:
             out, err = await communicate_or_kill(proc, stdin, timeout_s=timeout_s)
         except TimeoutError:
-            raise GitError(f"git {label} timed out after {timeout_s}s") from None
+            raise GitTimedOut(f"git {label} timed out after {timeout_s}s") from None
         returncode = proc.returncode
     if returncode != 0:
         raise GitError(
@@ -324,7 +328,7 @@ async def _network_git(
             **remote_access(remote, proxy_identity),
         )
     except TimeoutError:
-        raise GitError(f"git {label} timed out after {timeout_s}s") from None
+        raise GitTimedOut(f"git {label} timed out after {timeout_s}s") from None
     except GitProxyRefused as e:
         # The fixed reason, as any failed fetch: the tier's health records it.
         raise GitError(e.reason) from None
@@ -821,7 +825,7 @@ async def ref_tips(git_dir: str, *refs: str) -> dict[str, str]:
 
 async def merge_base(git_dir: str, a: str, b: str, *, timeout_s: float | None = None) -> str:
     """`git merge-base a b`, '' when unrelated or unknown. A caller that sets `timeout_s`
-    gets the GitError of a read that ran out of it, so it can tell a timeout from no
+    gets the GitTimedOut of a read that ran out of it, so it can tell a timeout from no
     merge-base."""
     try:
         return (
@@ -829,9 +833,11 @@ async def merge_base(git_dir: str, a: str, b: str, *, timeout_s: float | None = 
                 git_dir, "merge-base", "--end-of-options", _rev(a), _rev(b), timeout_s=timeout_s
             )
         ).strip()
-    except GitError as e:
-        if timeout_s is not None and "timed out" in str(e):
+    except GitTimedOut:
+        if timeout_s is not None:
             raise
+        return ""
+    except GitError:
         return ""
 
 

@@ -928,7 +928,7 @@ async def test_a_stalled_mirror_lookup_stays_inside_the_divergence_budget(
         try:
             await asyncio.wait_for(asyncio.sleep(60), limit)
         except TimeoutError:
-            raise gitrepo.GitError(f"git cat-file timed out after {limit}s") from None
+            raise gitrepo.GitTimedOut(f"git cat-file timed out after {limit}s") from None
         return ""
 
     monkeypatch.setattr(gitrepo, "_git", stalled)
@@ -938,13 +938,30 @@ async def test_a_stalled_mirror_lookup_stays_inside_the_divergence_budget(
 
 
 @pytest.mark.asyncio
+async def test_a_git_read_past_its_time_raises_a_typed_timeout(tmp_path, monkeypatch) -> None:
+    """The Git helper raises GitTimedOut for a read that ran out of time, and
+    `merge_base` passes it on to a caller that set the bound, so `code.branch.diff` tells
+    a timeout from a failure by type."""
+    from server.code.app.index import gitrepo
+
+    async def stalled(proc, stdin=None, *, timeout_s: float, group: bool = False):
+        await gitrepo.kill_and_reap(proc)
+        raise TimeoutError
+
+    monkeypatch.setattr(gitrepo, "communicate_or_kill", stalled)
+    with pytest.raises(gitrepo.GitTimedOut):
+        await gitrepo.merge_base(str(tmp_path), "a" * 40, "b" * 40, timeout_s=0.5)
+    assert await gitrepo.merge_base(str(tmp_path), "a" * 40, "b" * 40) == ""
+
+
+@pytest.mark.asyncio
 async def test_a_merge_base_timeout_is_reported_as_a_timeout(mirror, monkeypatch) -> None:
     """`merge-base` runs out of the divergence budget while the count answers."""
     from server.code.app.index import gitrepo
 
     async def slow_merge_base(git_dir: str, *args: str, timeout_s=None, **_kw: object) -> str:
         if args[0] == "merge-base":
-            raise gitrepo.GitError(f"git merge-base timed out after {timeout_s}s")
+            raise gitrepo.GitTimedOut(f"git merge-base timed out after {timeout_s}s")
         return "1\t1\n" if args[0] == "rev-list" else ""
 
     monkeypatch.setattr(gitrepo, "_git", slow_merge_base)
