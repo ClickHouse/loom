@@ -340,9 +340,10 @@ export function scopeHeader(entry) {
 }
 
 // --- what the connection carries ------------------------------------------------
-// The headers helper notes the scope it gave the checkout's MCP connection
-// ("" for none), and the SessionStart hook, which cannot see the connection,
-// reads the note to tell whether its session has to be told the namespace.
+// The headers helper notes, under the session's receipt (`projectReceiptKey`),
+// the scope it gave the connection, and the SessionStart hook, which cannot see
+// the connection, reads the note to tell whether its session has to be told
+// the namespace. No note reads as no scope.
 
 /** A note older than this is another session's connection. */
 export const HEADER_NOTE_MS = 15 * 1000;
@@ -355,7 +356,7 @@ function headerNotePath(key, tmp) {
 }
 
 /** Note that the connection `key` names (a session's receipt,
- *  `projectReceiptKey`) was given `entry`'s scope, or none. */
+ *  `projectReceiptKey`) was given `entry`'s scope. */
 export function noteHeaderScope(key, entry, { tmp = os.tmpdir(), now = Date.now() } = {}) {
   writeJsonFile(headerNotePath(key, tmp), { scope: scopeHeader(entry)[SCOPE_HEADER] || "", at: now });
 }
