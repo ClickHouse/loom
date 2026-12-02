@@ -488,9 +488,13 @@ async def handle_knowledge_reports_update(
             elif input.action in ("release", "reopen"):
                 next_row["assignee"] = ""
             next_row["reason"] = input.reason.strip()
-            # Who wrote the reason, which later versions carry: a user erasure clears it.
-            next_row["reason_by"] = maintainer if next_row["reason"] else ""
             next_row["resolution_revision"] = input.resolution_revision.strip()
+            # Who wrote the maintainer's words, which later versions carry: the reason, and a
+            # resolution with no target, which no revision check bounds. Erasure clears both.
+            words = next_row["reason"] or (
+                not row["target_kind"] and next_row["resolution_revision"]
+            )
+            next_row["reason_by"] = maintainer if words else ""
         if input.related:
             next_row["related"] = await _linked(
                 input.org, input.namespace, row["report_id"], list(row["related"]), input.related

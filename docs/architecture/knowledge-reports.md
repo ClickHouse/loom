@@ -97,8 +97,10 @@ reports:
 draft or a recommendation: for a report about a memory claim or a document, the revision
 number readers are served now, which must be newer than the reported one. Memory versions
 come from the clock, so a number between the two may never have been published. An
-unchanged or gone target is not resolved (dismiss it with a reason). `expected_version`
-refuses an update made from a stale read (409).
+unchanged or gone target is not resolved (dismiss it with a reason). A report with no
+target has no revision to check, so its resolution is the maintainer's words, and
+`reason_by` names who wrote them as it does a reason. `expected_version` refuses an update
+made from a stale read (409).
 
 `knowledge.reports.evidence` lets the reporter add references to their own report; any
 other caller is answered not found. A report waiting for evidence goes back to `taken`
@@ -130,8 +132,10 @@ A user erasure deletes every version of the reports the user filed, as reporter 
 their `user_id`, by the same spellings it erases knowledge gaps with. On the reports the
 user maintained it clears, in every version, what names them or is their words: the
 assignee, the writer `actor` (matched on its subject, without the `human:` or `process:`
-kind and an end user's `user:` prefix), and a `reason` with the `reason_by` that names who
-wrote it, which later versions carry forward under another writer. The reporter's words stay
+kind and an end user's `user:` prefix), a `reason`, and the resolution of a report with no
+target. `reason_by` names who wrote those words, since later versions carry them forward
+under another writer, such as a maintainer who only links a related report. A target's
+resolution is a checked revision number and stays. The reporter's words stay
 (`delete_knowledge_reports_by_user` in `server/erasure/store/steps_ledgers.py`). A
 namespace erasure deletes the namespace's reports. The residue census counts both scopes.
 

@@ -290,11 +290,13 @@ async def delete_knowledge_gaps_by_user(
     )
 
 
-# Knowledge reports: the reporter's words, and what a maintainer wrote on them.
-# Each column is cleared only where it names the user; every assignment reads the old row.
+# Knowledge reports: the reporter's words, and what a maintainer wrote on them. Each
+# column is cleared only where it names the user; every assignment reads the old row. A
+# target's resolution is a checked revision number and stays; one with no target is words.
 _REPORT_SCRUB = (
     f"UPDATE assignee = if({REPORT_TAKEN}, '', assignee),"
     f" reason = if({REPORT_REASON_BY}, '', reason),"
+    f" resolution_revision = if(target_kind = '' AND {REPORT_REASON_BY}, '', resolution_revision),"
     f" reason_by = if({REPORT_REASON_BY}, '', reason_by),"
     f" actor = if({REPORT_WRITER}, '', actor)"
 )

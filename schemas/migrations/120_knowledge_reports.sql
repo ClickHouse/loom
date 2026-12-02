@@ -6,9 +6,10 @@
 -- a missing-knowledge report holds no target. Each version carries the `actor` and
 -- `source_class` the server stamped on the write that made it. `problem` and
 -- `suggested_correction` are the reporter's words, erased with the reporter (user erasure)
--- and the namespace; `reason` is the words of the maintainer `reason_by` names, erased with
--- them. Nothing is copied from the target: evidence is references only (gap,
--- reflection and run ids). Older builds do not read this table.
+-- and the namespace; `reason`, and the `resolution_revision` of a report with no target,
+-- are the words of the maintainer `reason_by` names, erased with them. Nothing is copied
+-- from the target: evidence is references only (gap, reflection and run ids). Older builds
+-- do not read this table.
 CREATE TABLE IF NOT EXISTS loom.knowledge_reports
 (
     `org` LowCardinality(String),

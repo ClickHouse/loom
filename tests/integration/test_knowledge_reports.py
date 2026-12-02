@@ -202,18 +202,44 @@ async def test_a_user_erasure_clears_what_a_maintainer_wrote_in_every_version() 
     await reports_store.insert_version(
         _row(org, "asked", version=3, evidence=["run:r1", "run:r2"], actor="human:carol", **asked)
     )
+    # alice resolved a missing-knowledge report in her own words; mark's link carried them.
+    missing = {
+        "reporter": "carol",
+        "kind": "missing",
+        "target_kind": "",
+        "target_key": "",
+        "target_version": 0,
+        "target_sha256": "",
+    }
+    resolved = {**missing, "state": "resolved", "resolution_revision": "See the FAQ."}
+    await reports_store.insert_version(_row(org, "missing", actor="human:carol", **missing))
+    await reports_store.insert_version(
+        _row(org, "missing", version=2, actor="human:Alice", reason_by="alice", **resolved)
+    )
+    await reports_store.insert_version(
+        _row(
+            org,
+            "missing",
+            version=3,
+            related=["other", "asked"],
+            actor="human:mark",
+            reason_by="alice",
+            **resolved,
+        )
+    )
     census = (
         "SELECT count() AS n FROM loom.knowledge_reports FINAL"
         f" WHERE org = {{org:String}} AND {REPORT_PERSON}"
     )
     params = {"org": org, "spellings": ["alice"]}
-    assert (await get_client().query_one(census, params))["n"] == 1
+    assert (await get_client().query_one(census, params))["n"] == 2
     await steps_ledgers.delete_knowledge_reports_by_user(org, ["alice"])
     assert (await get_client().query_one(census, params))["n"] == 0
     # No version, merged or not, still names alice or holds her words.
     left = await get_client().query_one(
         "SELECT count() AS n FROM loom.knowledge_reports WHERE org = {org:String}"
-        " AND (reason_by != '' OR reason != '' OR lowerUTF8(actor) = 'human:alice')",
+        " AND (reason_by != '' OR reason != '' OR resolution_revision != ''"
+        " OR lowerUTF8(actor) = 'human:alice')",
         {"org": org},
     )
     assert left["n"] == 0
@@ -225,6 +251,13 @@ async def test_a_user_erasure_clears_what_a_maintainer_wrote_in_every_version() 
         "human:carol",
     )
     assert kept["evidence"] == ["run:r1", "run:r2"]
+    linked = await reports_store.latest(org, NS, "missing")
+    assert linked is not None
+    assert (linked["state"], linked["actor"], linked["related"]) == (
+        "resolved",
+        "human:mark",
+        ["other", "asked"],
+    )
 
 
 async def test_a_namespace_erasure_deletes_the_namespace_s_reports() -> None:

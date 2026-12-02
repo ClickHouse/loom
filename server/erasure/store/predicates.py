@@ -193,8 +193,8 @@ REPORT_FILED = (
     " OR has({spellings:Array(String)}, lowerUTF8(user_id)))"
 )
 # A knowledge report the user maintained: took it, wrote a version (`actor` is
-# `kind:subject`, an end user's subject `user:<id>`) or gave its reason. The report stays
-# its reporter's.
+# `kind:subject`, an end user's subject `user:<id>`) or gave its reason or the resolution
+# of a report with no target (`reason_by`). The report stays its reporter's.
 REPORT_TAKEN = "has({spellings:Array(String)}, lowerUTF8(assignee))"
 REPORT_REASON_BY = "has({spellings:Array(String)}, lowerUTF8(reason_by))"
 REPORT_WRITER = (

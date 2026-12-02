@@ -545,6 +545,33 @@ def test_a_reason_names_the_maintainer_who_wrote_it(
     assert (store.rows[rid]["reason"], store.rows[rid]["reason_by"]) == ("", "")
 
 
+def test_a_targetless_resolution_names_the_maintainer_who_wrote_it(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    missing = {"kind": "missing", "target_kind": "", "target_key": ""}
+    _as(monkeypatch, "alice")
+    _target(monkeypatch, (3, "a" * 64))
+    rid = _submit(**missing, problem="No refund policy.").report_id
+    linked = _submit(**missing, problem="No returns page.").report_id
+    about_memory = _submit().report_id
+    _as(monkeypatch, "maria", Role.ADMIN)
+    # Nothing checks a resolution with no target against a revision: it is maria's words.
+    _update(report_id=rid, action="resolve", resolution_revision="See the billing FAQ.")
+    row = store.rows[rid]
+    assert (row["resolution_revision"], row["reason_by"]) == ("See the billing FAQ.", "maria")
+    # Linking carries the words forward under mark's version, still naming maria.
+    _as(monkeypatch, "mark", Role.ADMIN)
+    asked = _erasures(monkeypatch, [])
+    _update(report_id=rid, related=[linked])
+    row = store.rows[rid]
+    assert (row["resolution_revision"], row["reason_by"]) == ("See the billing FAQ.", "maria")
+    assert row["actor"] == "human:mark" and "maria" in (asked[-1] or set())
+    # A target's resolution is the checked revision number, no one's words.
+    _target(monkeypatch, (7, "b" * 64))
+    _update(report_id=about_memory, action="resolve", resolution_revision="7")
+    assert store.rows[about_memory]["reason_by"] == ""
+
+
 def test_a_write_carrying_a_reason_stops_at_its_author_s_erasure(
     store: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
