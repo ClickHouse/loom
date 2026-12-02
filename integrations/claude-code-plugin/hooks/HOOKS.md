@@ -259,7 +259,7 @@ install option (Codex, a hand-wired client) sets the variable.
 | Option           | Variable              | Default | What it does                                                                                                                                                                                                                                                                                                                                |
 | ---------------- | --------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `prompt_pack`    | `LOOM_PROMPT_PACK`    | `auto`  | `auto`: `loom-prompt-pack` searches the code index with the prompt and adds up to three pointers where the server the session talks to holds the checkout's own repository, and sends no prompt text where it does not. `on`: it searches whatever index the repository lookup matched to the checkout. `off`: never. Needs the code plane. |
-| `prompt_recall`  | `LOOM_PROMPT_RECALL`  | `first` | `first`: `loom-prompt-recall` asks memory once, on the first qualifying prompt. `on`: on every qualifying prompt. `off`: never. Needs the memory plane.                                                                                                                                                                                     |
+| `prompt_recall`  | `LOOM_PROMPT_RECALL`  | `first` | `first`: `loom-prompt-recall` asks memory once, on the first qualifying prompt. `on`: on every qualifying prompt. `off`: never, and the SessionStart primer of a new session searches memory for the project instead of listing its pinned and newest rows. Needs the memory plane.                                                         |
 | `prompt_context` | `LOOM_PROMPT_CONTEXT` | on      | Off: neither lookup runs, whatever the two rows above say. The plugin adds nothing to a prompt and sends its text to no lookup.                                                                                                                                                                                                             |
 
 `prompt_pack` and `prompt_recall` are free text at install. `true`, `yes`
@@ -367,7 +367,20 @@ in.
   whose shell carries none of them.
 - **loom-session-start, primer.** One `context.pack` (mode startup, the
   project's working-memory block first, the recent-runs shortlist only with
-  `LOOM_CONTEXT_RUNS=true`). When a new or cleared conversation (`source`
+  `LOOM_CONTEXT_RUNS=true`). A new or cleared conversation whose prompts get
+  the recall sends no `query`, so the server runs no memory search and no
+  procedure match before a prompt exists: its `memories` section lists the
+  namespace's pinned rows and then its newest, five at most (`top_k`), and
+  the recall searches with the prompt as its query. Any other row reaches
+  that session only when a prompt's recall finds it; a session whose recall
+  abstains gets none. The prompts get the recall where the mode runs the
+  memory plane, `prompt_recall` is `first` or `on`, `prompt_context` is on,
+  and the hooks are the Claude Code or the Codex plugin's. Any other session
+  sends a fixed query that names the project and gets the memories, decisions
+  and procedures a search for it finds: a resume, a compaction and a start
+  that names no source (under `first` its recall may be spent), the recall
+  off, and a hand-wired client, whose `hooks.generic.json` wires no recall.
+  When a new or cleared conversation (`source`
   `startup` or `clear`) is served a working-memory note that names another
   branch than `git symbolic-ref HEAD` does under `refs/heads/`, the hook asks
   the pack again without the note (`session_block: "-"`); the first answer
@@ -433,11 +446,14 @@ in.
   asks every session for a Loom call (the instruction block names the search
   for code the agent's own search misses and for a task that names no file or
   symbol, or, where loom-prompt-pack brings the index's pointers with the
-  prompt, for a task they miss), so the
-  server marks no tool schema to load up front and its startup instructions
+  prompt, for a task they miss, and the pre-edit read for two or more
+  definitions the agent can name), so the
+  server marks one tool schema to load up front, `loom_code_edit_context`,
+  on a connection that carries the checkout's scope and none on any other,
+  and its startup instructions
   say nothing about the code tools (in code mode there are none); every tool
-  stays listed for the client's tool search, and the first Loom call of a
-  session costs one tool-search request. The header needs a server that
+  stays listed for the client's tool search, and a call to any other Loom
+  tool costs one tool-search request first. The header needs a server that
   reads it: an older one keeps its own loading and its own startup
   instructions. An entry in memory mode sends none, and binds no checkout.
   The tag is one short instruction to save memory about the repository with
@@ -676,7 +692,26 @@ in.
   the test commands), and a record whose
   commit is not known, or not in this clone, follows the records the pack
   does not list, with its `changed_in` label. A record the pack does not
-  list is added as written, whatever its session changed. A sentence that
+  list is added as written, whatever its session changed. The pack also
+  lists the code each record is linked to and was found at
+  (`section_meta.memories.code_places`: `path`, `name` and
+  `code_namespace`). A record with a place that is a file of the checkout,
+  in the code namespace of the checkout's own repository (the shared
+  repository entry's primary namespace, read from the cache and never
+  looked up here), is added as one line, its key and that file, unless the
+  prompt names one of its places: the path, the file name, or the last
+  segment of the definition's name when it has four characters or more, in
+  any letter case and not inside a longer identifier. The line counts as
+  the record shown. **loom-file-context** adds the record's own line (220
+  characters at most under its key) after a local read of the file and
+  before an edit of it, and not for a read the code shunt denies. The hook
+  asks git and the cache only when the pack lists a place, and adds the
+  record whole for a prompt that asks memory, with `LOOM_FILE_CONTEXT=off`,
+  outside a checkout, in a checkout with no remote or one this Loom does
+  not index (`memory.for_file` follows a record's links only into the
+  repository its request names), for a record no longer than the line, or
+  against a server that sends no `code_places`. A decision or a procedure
+  is always added whole. A sentence that
   explains a label (`unlinked`, `code_state`, `changed_in`) stays only while
   a line that carries the label does, and of a sentence on two labels each
   part stays by its own: with only `code_state=unlinked` lines left, the
@@ -1238,7 +1273,7 @@ Switches read on/true/1/yes and off/false/0/no. Defaults in parentheses.
 | `LOOM_SETUP_LINE` (on)                                                                                                                        | session-start                 | the setup line                                                                                  |
 | `LOOM_SESSION_BRIEF` (on), `LOOM_SESSION_BRIEF_PRIMER` (off), `LOOM_SESSION_BRIEF_KEY`, `LOOM_SESSION_BRIEF_TIMEOUT_MS` (90000)               | session-brief, session-start  | briefs, the primer line, a fixed key, the flusher's bound                                       |
 | `LOOM_PROMPT_CONTEXT` (on)                                                                                                                    | prompt-pack, prompt-recall    | off: the plugin adds nothing to a prompt, neither code pointers nor recall                      |
-| `LOOM_PROMPT_RECALL` (first)                                                                                                                  | prompt-recall                 | first, on or off; a value that names none is off                                                |
+| `LOOM_PROMPT_RECALL` (first)                                                                                                                  | prompt-recall                 | first, on or off; a value that names none is off; off leaves the memory search to the primer    |
 | `LOOM_PROMPT_RECALL_MIN_CONF` (0.5), `LOOM_PROMPT_RECALL_TOP_K` (3), `LOOM_PROMPT_RECALL_BUDGET` (600), `LOOM_PROMPT_RECALL_MAX_CHARS` (1600) | prompt-recall                 | the confidence bar, hits per plane, pack budget, injected cap                                   |
 | `LOOM_PROMPT_PACK` (auto), `LOOM_PROMPT_PACK_MIN_CONF` (unset: low-risk), `LOOM_PROMPT_PACK_TOP_K` (3)                                        | prompt-pack                   | per-prompt code pointers (`auto`, `on`, `off`); their confidence gate and count                 |
 | `LOOM_PROMPT_PACK_TIMEOUT_MS` (2500)                                                                                                          | prompt-pack                   | what a prompt waits for the pointers at most: their repository lookup and their answer together |
