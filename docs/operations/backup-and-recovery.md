@@ -172,6 +172,10 @@ and verifies deletion of historical account and source rows. Failure refuses com
 keep the deployment stopped and rerun after resolving the cause. Owners establish their
 connections again. Remote revocation is bounded and best effort after all local cleanup.
 
+A deployment holding any source worker history refuses both `loom reconcile --apply`
+and the script above, dry run included: this build cannot restore worker sources, and
+no rerun clears the refusal ([document sources](../architecture/document-sources.md)).
+
 This step does not certify erasure of every mirror document, chunk, head or original.
 The [mirror restore procedure](../architecture/document-sources.md#rolling-upgrades)
 remains required before serving mirrored content.
