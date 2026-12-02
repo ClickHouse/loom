@@ -2355,7 +2355,8 @@ with throw semantics; their defaults are 64 MiB and two seconds. They set no phy
 ceiling, so a count past the threshold reports `at_least` rather than failing. The byte or
 time budget can still stop a read before the threshold, notably at the one-million default,
 which reports `unknown` (`scan_limit_hit`); a lower threshold reaches `at_least` on a larger
-scope. Postgres uses a read-only transaction, the same native deadline, reported as
+scope. A read refused by the server's or the user's shared memory reports `unavailable`,
+since raising the diagnostic's budget would not help. Postgres uses a read-only transaction, the same native deadline, reported as
 `scan_limit_hit` when it cancels the statement, and `LOOM_CAPACITY_PG_WORK_MEM_MIB`, default
 4 MiB, for working memory. `LOOM_CAPACITY_OBSERVATION_TIMEOUT_S` bounds each read and scope
 authorization outside the store, default three seconds; a read stopped by it, not by a

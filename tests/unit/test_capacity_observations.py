@@ -210,6 +210,19 @@ def test_scan_budget_failure_is_unknown_while_independent_vector_count_survives(
     assert "private-store-secret" not in json.dumps(scope)
 
 
+def test_shared_clickhouse_memory_pressure_is_not_the_scan_budget(
+    app: FastAPI,
+    observed: _CH,
+) -> None:
+    from clickhouse_connect.driver.exceptions import DatabaseError
+
+    observed.head_error = DatabaseError(
+        "Code: 241. DB::Exception: Memory limit (total) exceeded. (MEMORY_LIMIT_EXCEEDED)"
+    )
+    heads = _selected(app)["live_heads"]
+    assert (heads["status"], heads["reason"]) == ("unknown", "unavailable")
+
+
 @pytest.mark.parametrize("refusal", ["unheld", "restricted"])
 def test_unheld_or_unauthorized_scope_is_not_counted(
     app: FastAPI,
@@ -548,8 +561,8 @@ async def test_operator_capacity_projection_reuses_existing_row_without_rotation
     [
         (
             "capacity_rollup_max_lag_s",
-            (130.0, 300.0),
-            (0, -1, 129.9, float("nan"), float("inf"), float("-inf")),
+            (180.0, 300.0),
+            (0, -1, 179.9, float("nan"), float("inf"), float("-inf")),
         ),
         (
             "capacity_observation_timeout_s",

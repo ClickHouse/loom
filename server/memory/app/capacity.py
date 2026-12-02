@@ -10,7 +10,7 @@ from typing import Any
 
 from server.core import cell, pg
 from server.core.ch import query_tag
-from server.core.ch_errors import error_code
+from server.core.ch_errors import error_code, is_shared_memory_limit
 from server.core.ratelimit import admit_route
 from server.core.repo_base import _CHClient
 from server.identity.domain.read_scope import ReadFilters
@@ -18,6 +18,9 @@ from server.memory.store import capacity as store
 from server.settings import settings
 
 _reading = False
+# The diagnostic's own ClickHouse budgets: 159 TIMEOUT_EXCEEDED, 241 MEMORY_LIMIT_EXCEEDED
+# (its max_memory_usage), 307 TOO_MANY_BYTES (its max_bytes_to_read).
+_BUDGET_CODES = (159, 241, 307)
 
 
 def model() -> dict[str, object]:
@@ -170,7 +173,9 @@ async def _count(read: Awaitable[dict[str, Any] | None], source: str) -> dict[st
             "at_or_above_threshold": value >= settings.capacity_scope_max_rows,
         }
     except Exception as e:  # noqa: BLE001 — a bounded diagnostic never fabricates a count
-        if isinstance(e, store.StatementDeadline) or error_code(e) in (158, 159, 241, 307, 396):
+        if isinstance(e, store.StatementDeadline) or (
+            error_code(e) in _BUDGET_CODES and not is_shared_memory_limit(e)
+        ):
             reason = "scan_limit_hit"
         elif isinstance(e, TimeoutError):  # the outer deadline: a stall outside the statement
             reason = "timeout"

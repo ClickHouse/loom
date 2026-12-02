@@ -1756,7 +1756,7 @@ Telemetry, audit, tracing and the ops surface.
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
 | `LOOM_INSIGHTS_AGENTS_CONNECTED_TTL_S` | `float` | `60.0` | live | Seconds one agents.connected answer per (org, namespace, window, caller) is reused: the sidebar badge asks every 30 s per tab and the answer is a 24 h scan of agent_events. |
-| `LOOM_CAPACITY_ROLLUP_MAX_LAG_S` | `float` | `300.0` |  | Maximum SLI watermark age for capacity rates, seconds; older evidence is unknown. At least 130: the rollup's watermark trails by 70 to 130 s. |
+| `LOOM_CAPACITY_ROLLUP_MAX_LAG_S` | `float` | `300.0` |  | Maximum SLI watermark age for capacity rates, seconds; older evidence is unknown. At least 180: the rollup's watermark trails by 70 to 130 s plus the refresh's run time. |
 | `LOOM_CAPACITY_OBSERVATION_TIMEOUT_S` | `float` | `3.0` |  | Outer deadline for one capacity read or scope authorization, seconds; expiry is unknown. |
 | `LOOM_CAPACITY_SCOPE_MAX_ROWS` | `int` | `1000000` |  | Rows a capacity count reads before it reports at_least; 1..1M, not a write quota. |
 | `LOOM_CAPACITY_READ_MAX_EXECUTION_S` | `float` | `2.0` |  | Native capacity statement deadline, seconds, in ClickHouse and Postgres; 1 ms..1 h, capped at LOOM_CAPACITY_OBSERVATION_TIMEOUT_S. |

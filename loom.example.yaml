@@ -5208,7 +5208,8 @@ settings:
   # insights_agents_connected_ttl_s: 60.0
 
   # Maximum SLI watermark age for capacity rates, seconds; older evidence is unknown. At
-  # least 130: the rollup's watermark trails by 70 to 130 s. [restart]
+  # least 180: the rollup's watermark trails by 70 to 130 s plus the refresh's run time.
+  # [restart]
   # capacity_rollup_max_lag_s: 300.0
 
   # Outer deadline for one capacity read or scope authorization, seconds; expiry is
