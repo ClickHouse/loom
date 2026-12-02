@@ -264,11 +264,12 @@ function ScopedSourcesList({
     if (s.credential_mode === "connected" && !(connectedManageable && owned))
       return manageable ? disable(closed ? [check, retire] : [check, sync, retire]) : [];
     if (s.credential_mode !== "connected" && !manageable) return [];
-    // The server serves a shared source only while its namespace reads it: check, sync,
-    // rotate, edit and push refuse any other, and only Retire remains.
+    // Apart from a connected source, the server serves only a shared source its namespace
+    // reads: check, sync, rotate, edit and push refuse any other (a mode or access a later
+    // build wrote included), and only Retire remains.
     const shared = (s.credential_mode ?? "shared") === "shared";
-    const namespaceRead = (s.access ?? "namespace") === "namespace";
-    if (shared && !namespaceRead) return disable([retire]);
+    const served = shared && (s.access ?? "namespace") === "namespace";
+    if (s.credential_mode !== "connected" && !served) return disable([retire]);
     // With self-service off the deployment refuses a rotation too; a sync still runs.
     const rotates = state.kind === "ready" && state.selfService && s.credential_mode !== "connected";
     const items = closed ? [check, retire] : [check, sync, ...(rotates ? [rotate] : []), retire];

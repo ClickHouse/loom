@@ -119,6 +119,18 @@ describe("SourcesList", () => {
     panel.remove();
   });
 
+  it("offers Push notifications on a shared source its namespace reads", async () => {
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
+    sources.listKnowledgeSources.mockResolvedValue({
+      enabled: true,
+      sources: [{ ...LISTED.sources[0]!, access: "namespace", items: [{ type: "folder", id: "f1" }] }],
+    });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    await userEvent.click(await screen.findByRole("button", { name: "Actions for design-docs" }));
+    const menu = await screen.findByRole("menu", { name: "Actions for design-docs" });
+    expect(within(menu).getByRole("menuitem", { name: "Push notifications" })).toBeInTheDocument();
+  });
+
   it("lets a writer add a source through their own connected account", async () => {
     writer();
     sources.listKnowledgeSources.mockResolvedValue({ enabled: true, sources: [] });
@@ -185,11 +197,14 @@ describe("SourcesList", () => {
     expect(within(menu).getByText("Sign in again to use this.")).toBeInTheDocument();
   });
 
-  it("offers only Retire on a shared source its namespace does not read", async () => {
+  it.each([
+    ["a shared source its namespace does not read", { access: "mirrored" }],
+    ["a source of a mode this build does not know", { credential_mode: "delegated" }],
+  ])("offers only Retire on %s", async (_name, change) => {
     useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
     sources.listKnowledgeSources.mockResolvedValue({
       enabled: true,
-      sources: [{ ...LISTED.sources[0]!, access: "mirrored", items: [{ type: "folder", id: "f1" }] }],
+      sources: [{ ...LISTED.sources[0]!, ...change, items: [{ type: "folder", id: "f1" }] } as KnowledgeSource],
     });
     render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
     await userEvent.click(await screen.findByRole("button", { name: "Actions for design-docs" }));
