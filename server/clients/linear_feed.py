@@ -62,7 +62,7 @@ async def _query(api_key: str, query: str, variables: dict[str, Any]) -> dict[st
     try:
         # not a setting: fixed per-request ceiling inside the operator CLI turn
         async with asyncio.timeout(15):
-            return await linear._query(
+            return await linear.graphql(
                 api_key, query, variables, "tracker feed", max_bytes=PAGE_MAX_BYTES, strict=True
             )
     except linear.LinearError as exc:
@@ -132,5 +132,5 @@ async def pages(
         seen.add(cursor)
         variables["after"] = cursor
         if page < max_pages:
-            await linear._sleep(linear.PAGE_PACE_S)
+            await linear.pause(linear.PAGE_PACE_S)
     return Batch(out, complete=False)

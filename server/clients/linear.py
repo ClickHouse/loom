@@ -39,7 +39,7 @@ PAGE_SIZE = 50  # not a setting: the API's page size, the same on every deployme
 # Seconds between listing pages, so a long list stays under the API's hourly
 # request limit per key.
 PAGE_PACE_S = 0.5  # not a setting: the API's limit, the same on every deployment
-_sleep = asyncio.sleep  # the pause between pages; a test replaces it here alone
+pause = asyncio.sleep  # the pause between pages; a test replaces it here alone
 # A bound on one listing page's answer (50 nodes of ids, titles, stamps and links).
 _PAGE_MAX_BYTES = 4 * 1024 * 1024  # not a setting: far above any real page
 # The tracker's ids are UUIDs.
@@ -206,7 +206,7 @@ def _raise_for(status: int, body: Any, what: str) -> None:
         raise LinearError(what, "graphql_error", status=status)
 
 
-async def _query(
+async def graphql(
     api_key: Credential,
     query: str,
     variables: dict[str, Any],
@@ -267,7 +267,7 @@ async def documents_page(
     variables: dict[str, Any] = {"id": project_id, "first": PAGE_SIZE}
     if after:
         variables["after"] = after
-    data = await _query(api_key, _PROJECT_DOCUMENTS, variables, what, max_bytes=_PAGE_MAX_BYTES)
+    data = await graphql(api_key, _PROJECT_DOCUMENTS, variables, what, max_bytes=_PAGE_MAX_BYTES)
     project = data.get("project")
     if not isinstance(project, dict):
         # Not the tracker's not-found error: no evidence the project is gone.
@@ -303,7 +303,7 @@ async def _acl_nodes(
     seen: set[str] = set()
     found: list[dict[str, Any]] = []
     while True:
-        data = await _query(
+        data = await graphql(
             api_key,
             query,
             {"id": ident, "first": PAGE_SIZE, "after": cursor or None},
@@ -333,7 +333,7 @@ async def _acl_nodes(
             raise LinearError("permissions", "invalid_cursor")
         seen.add(next_cursor)
         cursor = next_cursor
-        await _sleep(PAGE_PACE_S)
+        await pause(PAGE_PACE_S)
 
 
 async def project_member_emails(api_key: Credential, project_id: str) -> tuple[str, ...]:
@@ -356,7 +356,7 @@ async def project_member_emails(api_key: Credential, project_id: str) -> tuple[s
 
 async def organization_id(api_key: Credential) -> str:
     """The credential's organization, for binding incoming notifications."""
-    data = await _query(
+    data = await graphql(
         api_key, "query { organization { id } }", {}, "push identity", max_bytes=4096
     )
     org = data.get("organization")
@@ -376,7 +376,7 @@ async def project_documents(api_key: Credential, project_id: str) -> list[dict[s
         found.extend(nodes)
         if not cursor:
             return found
-        await _sleep(PAGE_PACE_S)
+        await pause(PAGE_PACE_S)
 
 
 async def project_ids(api_key: Credential, slug_ids: list[str]) -> dict[str, str]:
@@ -385,7 +385,7 @@ async def project_ids(api_key: Credential, slug_ids: list[str]) -> dict[str, str
     left out. One page answers them: the ops bound a call well under it."""
     if len(slug_ids) > PAGE_SIZE:
         raise ValueError(f"at most {PAGE_SIZE} short ids in one lookup")
-    data = await _query(
+    data = await graphql(
         api_key,
         _PROJECTS_BY_SLUG,
         {"slugs": slug_ids, "first": PAGE_SIZE},
@@ -417,7 +417,7 @@ async def document(api_key: Credential, document_id: str, *, max_bytes: int) -> 
     """One document's Markdown `content`, `updatedAt` and `url`, its answer read up to
     `max_bytes`; NotFound when the tracker says the key cannot see it."""
     what = f"document {document_id}"
-    data = await _query(
+    data = await graphql(
         api_key, _DOCUMENT, {"id": _checked(document_id)}, what, max_bytes=max_bytes
     )
     doc = data.get("document")
@@ -433,7 +433,7 @@ async def document_state(
     """A document's `trashed`, `archivedAt` and `project`; NotFound when the key
     cannot see it."""
     what = f"document {document_id}"
-    data = await _query(
+    data = await graphql(
         api_key,
         _DOCUMENT_STATE,
         {"id": _checked(document_id)},
@@ -451,7 +451,7 @@ async def search_documents(
     api_key: Credential, term: str, project_ids: list[str], *, first: int, max_bytes: int
 ) -> list[Any]:
     """Up to `first` documents in the given projects that match `term`, as raw nodes."""
-    data = await _query(
+    data = await graphql(
         api_key,
         _SEARCH_DOCUMENTS,
         {"term": term, "first": first, "projects": project_ids},

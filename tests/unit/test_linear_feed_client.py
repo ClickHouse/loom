@@ -29,7 +29,7 @@ def transport(monkeypatch):
 
     http = httpx.AsyncClient(transport=httpx.MockTransport(handle))
     monkeypatch.setattr(linear, "get_client", lambda: http)
-    monkeypatch.setattr(linear, "_sleep", pause)
+    monkeypatch.setattr(linear, "pause", pause)
     return calls, replies, pauses, http
 
 

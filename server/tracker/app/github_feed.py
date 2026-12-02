@@ -35,7 +35,7 @@ class _Observation:
     repository_id: int
     private: bool
     observed: datetime
-    context: str = ""  # what the provider's scans need from the check, such as a team id
+    context: str  # what the provider's scans need from the check, such as a team id
 
 
 @dataclass(frozen=True)
@@ -340,7 +340,7 @@ async def _publish(
     cursor: Any,
     records: _Records,
     proof: _Observation,
-    retracted: Sequence[int] = (),
+    retracted: Sequence[int],
 ) -> bool:
     """Publish one stream's records and then its cursor; a None cursor keeps the stored one."""
     async with fenced(_key(target)) as uncertain:

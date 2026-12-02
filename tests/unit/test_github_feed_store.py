@@ -175,7 +175,8 @@ async def test_repository_controls_replace_persisted_rows_despite_clock_rollback
             "items",
             NOW.isoformat(),
             {},
-            app._Observation(7, True, NOW),
+            app._Observation(7, True, NOW, ""),
+            (),
         )
     written = ch.inserted("feed_repositories")[3:]
     expected_version = max(NOW, prior + timedelta(milliseconds=1))

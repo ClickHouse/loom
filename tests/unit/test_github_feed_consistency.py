@@ -104,7 +104,8 @@ async def test_old_public_observation_cannot_replace_acknowledged_private_revisi
         "items",
         None,
         {},
-        app._Observation(7, False, NOW),
+        app._Observation(7, False, NOW, ""),
+        (),
     )
     assert published is False
     assert state.latest["is_private"] == 1 and state.latest["revision"] == private_revision

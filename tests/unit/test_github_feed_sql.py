@@ -207,7 +207,8 @@ async def test_contract_reader_keeps_publication_privacy_when_repository_metadat
         stream,
         now.isoformat(),
         {table: [item if publication == "item" else comment]},
-        app._Observation(7, bool(published_private), now),
+        app._Observation(7, bool(published_private), now, ""),
+        (),
     )
     # One replica has learned the raw publication but still holds the previous
     # unexpired repository part. Keep actual writer rows and omit its metadata writes.
