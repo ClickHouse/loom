@@ -74,7 +74,7 @@ Native assistant admission, tool and model budgets.
 | `LOOM_ASSISTANT_MAX_OUTPUT_TOKENS` | `int` | `2048` |  | Output tokens requested from one model turn. |
 | `LOOM_ASSISTANT_MAX_TOKENS` | `int` | `100000` |  | Total reported input and output tokens allowed across all turns. |
 | `LOOM_ASSISTANT_ANSWER_TTL_S` | `int` | `600` |  | Seconds one assistant answer may run, and how long its delegated token lives. |
-| `LOOM_ASSISTANT_BUDGET_SHARE` | `float` | `0.5` |  | The share of a namespace's daily model cost cap the assistant may spend, so questions cannot spend what extraction and the conflict resolver need. |
+| `LOOM_ASSISTANT_BUDGET_SHARE` | `float` | `0.5` |  | The share of a namespace's daily model cost cap the assistant may spend, so questions cannot spend what the capped workers and request steps need. |
 | `LOOM_ASSISTANT_CONCURRENT_ANSWERS` | `int` | `2` |  | Answers one web process runs at once per namespace (a replica runs its web workers' count times this); bounds how far answers that each passed the cap check can overshoot it. |
 | `LOOM_ASSISTANT_ANSWER_CEILING_USD` | `float` | `0.1` |  | USD reservation ceiling per answer. Unknown usage retains the reserved cost as an estimate; real unpriced models are refused before a send. Zero refuses calls. |
 
@@ -86,7 +86,7 @@ Authentication, tokens and identity providers.
 | --- | --- | --- | --- | --- |
 | `LOOM_PLATFORM_ADMINS` | `str` | `''` |  | Comma-separated login handles and emails promoted to platform_admin (org-wide visibility). A handle matches a password account's subject; an email matches only an IdP-verified (OIDC) email, never the unverified self-signup address. Empty = no platform admins. |
 | `LOOM_AUTH_REQUIRED` | `bool` | `True` |  | True: every operation requires a valid bearer JWT. False (laptop demos only): missing tokens are not rejected and the SPA synthesizes a local identity. identity_provider=single-user forces auth off regardless. |
-| `LOOM_DEFAULT_NAMESPACE` | `str` | `'local'` |  | The one namespace auth-off mode serves (SPA identity, dashboard bootstrap, MCP/SDK caller defaults). Ignored when auth is required; `personal-*` and a mirror's name (`acl-` and 24 hex digits) are reserved and rejected. |
+| `LOOM_DEFAULT_NAMESPACE` | `str` | `'local'` |  | The one namespace auth-off mode serves (SPA identity, dashboard bootstrap, MCP/SDK caller defaults). Ignored when auth is required; `personal-*` and a mirror's or code store's name (`acl-` or `crs-` and 24 hex digits) are reserved and rejected. |
 | `LOOM_OAUTH_ENABLED` | `bool` | `False` |  | MCP one-click connect: dynamic client registration and /oauth/authorize on top of the sign-in routes (device grant, token, revoke) every auth-on deployment serves. Opt-in: anyone can register a client. |
 | `LOOM_OAUTH_ISSUER` | `str` | `''` |  | Public base URL used in OAuth discovery and redirects; empty derives it from each request. Required when `oauth_login_provider` is "oidc" (the IdP callback URL is built from it). |
 | `LOOM_OAUTH_LOGIN_PROVIDER` | `'password' \| 'oidc'` | `'password'` |  | How people sign in (dashboard, `loom login`, MCP connect): "password" (Loom's own form) or "oidc" (the external IdP; loom maps the verified email to an account and still mints its own token). "oidc" closes password sign-in and self-signup, and requires `oauth_issuer` and the three oidc_* values. |
@@ -294,7 +294,7 @@ One code namespace indexes one repository. No repository is configured by defaul
 
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
-| `LOOM_CODE_ORG_READABLE` | `bool` | `False` |  | True lets every authenticated principal of the org read every configured code namespace (right for public or org-internal repos); false leaves reads to the namespace's own visibility and grants. Writes stay grant-driven. Per-entry "org_readable" in LOOM_CODE_REPOS_JSON. |
+| `LOOM_CODE_ORG_READABLE` | `bool` | `False` |  | True lets every authenticated principal of the org read every configured standard (not restricted) code namespace (right for public or org-internal repos); false leaves reads to the namespace's own visibility and grants. Writes stay grant-driven. Per-entry "org_readable" in LOOM_CODE_REPOS_JSON. |
 | `LOOM_CODE_REPO_PUBLIC` | `bool` | `False` |  | The scalar repo entry is public: its namespace registers join_policy=open and discoverable. Per-entry `"public": true` does the same. |
 
 ### Checks and conventions
@@ -362,7 +362,7 @@ Resource limits (rlimits) for each process of a sandboxed repository job (clone,
 | `LOOM_CODE_GIT_LEDGER_MERGE_BATCH` | `int` | `40` |  | Missing ledger merge shas fetched per entry per pass (40 take about 8.5 s). |
 | `LOOM_CODE_GIT_FETCH_PR_HEADS` | `bool` | `True` |  | The mirror carries `refs/pull/N/head` for every PR the ledger holds OPEN (refetched when the tip moves, never pruned), so pre-merge reads diff the PR's own head. Only open heads: fetching every PR head is too costly. Per-entry `git_fetch_pr_heads` overrides. Off = the overlay reports `head_not_in_mirror`. |
 | `LOOM_CODE_GIT_PR_HEAD_BATCH` | `int` | `200` |  | Max PR heads fetched per shared mirror per ingest pass. |
-| `LOOM_CODE_GIT_CA_FILE` | `str` | `''` |  | PEM bundle git verifies https remotes with, in place of its default roots (a server under a private authority); under /etc/ssl, which the job sandbox mounts. code_git_proxy_ca_file takes its place through the proxy. Empty = default roots. |
+| `LOOM_CODE_GIT_CA_FILE` | `str` | `''` |  | PEM bundle git verifies https remotes with, in place of its default roots (a server under a private authority); under /etc/ssl, which the job sandbox mounts. The Forgejo REST client verifies a Forgejo host against it too. code_git_proxy_ca_file takes its place through the proxy. Empty = default roots. |
 
 ### Git through a forward proxy
 
@@ -469,7 +469,7 @@ The code index's network git (clone, fetch, ls-remote, submodule update) through
 | `LOOM_CODE_SCIP_FULL_TIMEOUT_SECONDS` | `int` | `28800` |  | Seconds the full re-index harness (CMake configure, scip-clang, convert) may run; the checkout move and the apply get 6 h more in the pass deadline. |
 | `LOOM_CODE_CROSSREF_ENABLED` | `bool` | `True` |  | SQL <-> C++ crossref (code_test_map from registrations and test queries) for each C++ entry whose git_head moved since its last run. |
 | `LOOM_CODE_CROSSREF_INTERVAL_SECONDS` | `int` | `1800` |  | Seconds between crossref passes. |
-| `LOOM_CODE_SCIP_LOCK_DIR` | `str` | `'var/cron/locks'` |  | Directory of the per-entry lock files every compiler-tier pass on this host takes (`scip.<org>.<namespace>.lock`): a full re-index and a delta never work on one entry at once; different entries run side by side. `loom code entry-lock` takes the same lock. |
+| `LOOM_CODE_SCIP_LOCK_DIR` | `str` | `'var/cron/locks'` |  | Directory of the per-entry lock files the C/C++ code_scip_full and code_scip_delta passes on this host take (`scip.<org>.<namespace>.lock`): a full re-index and a delta never work on one entry at once; different entries run side by side. `loom code entry-lock` takes the same lock. |
 | `LOOM_CODE_SCIP_TS_DELTA_ENABLED` | `bool` | `True` |  | TypeScript compiler-tier deltas: scip-typescript over an entry with `scip_producer` "typescript" when git_head outruns scip_commit_ts. The worker prepares dependencies with lifecycle scripts disabled; needs Node 22+ and the toolchain from scripts/install-code-toolchains.sh (in the image). |
 | `LOOM_CODE_SCIP_TS_DELTA_INTERVAL_SECONDS` | `int` | `600` |  | Seconds between TypeScript delta passes. |
 | `LOOM_CODE_SCIP_TYPESCRIPT_PATH` | `str` | `'scip-typescript'` |  | The scip-typescript binary: a name looked up on PATH, or a path. |
@@ -494,7 +494,7 @@ The code index's network git (clone, fetch, ls-remote, submodule update) through
 
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
-| `LOOM_CODE_PR_HISTORY_ENABLED` | `bool` | `False` |  | Merged-PR history sync (GitHub REST, cursor-resumable). |
+| `LOOM_CODE_PR_HISTORY_ENABLED` | `bool` | `False` |  | Merged-PR history sync (GitHub REST, or the REST API of a Forgejo host; cursor-resumable). |
 | `LOOM_CODE_PR_HISTORY_INTERVAL_SECONDS` | `int` | `900` |  | Seconds between PR-history sync passes. |
 
 ### The set-wide backport report
@@ -697,6 +697,8 @@ The code index's network git (clone, fetch, ls-remote, submodule update) through
 | `LOOM_CODE_SEARCH_RERANK_EXCERPT_CHARS` | `int` | `300` |  | Characters of each candidate shown to the default rerank (path and signature first, then the body head). |
 | `LOOM_CODE_SEARCH_CATALOGUE_PENALTY` | `float` | `1.0` |  | Fusion multiplier for settings-catalogue units (Settings.cpp and kin) on the question kinds `code_search_catalogue_kinds` names; 1.0 = off. |
 | `LOOM_CODE_SEARCH_PROSE_PENALTY` | `float` | `0.25` |  | Fusion multiplier for prose files (documentation, release notes, changelogs) unless the query asks for documentation or the search is constrained to paths; 1.0 = off. |
+| `LOOM_CODE_SEARCH_GENERATED_PENALTY` | `float` | `1.0` |  | Fusion multiplier for generated files (the path shapes code.symbol ranks last, such as `*.pb.go`, `*_pb2.py` and `generated/`, plus code_search_generated_globs) unless the search is constrained to paths or is a symbol lookup; 1.0 = off. |
+| `LOOM_CODE_SEARCH_GENERATED_GLOBS` | `str` | `''` |  | CSV of rg-style globs (`clients/**`, `**/openapi.json`) naming more generated files for code_search_generated_penalty; a comma inside `{...}` stays in its glob (`clients/{web,mobile}/api.py`); empty = the built-in path shapes only. |
 | `LOOM_CODE_SEARCH_KIND_PRIOR` | `'off' \| 'default' \| 'flat' \| 'structural' \| 'functions_first'` | `'flat'` |  | Chunk-kind ranking prior when the request names none: structural boosts the kind named by the question; flat/default apply fixed tables; functions_first applies flat's and ranks an issue body functions first; off disables it. |
 | `LOOM_CODE_SEARCH_CATALOGUE_KINDS` | `str` | `'responsibility'` |  | The question kinds `code_search_catalogue_penalty` applies to. |
 | `LOOM_CODE_FAN_IN_PRIOR_CAP` | `float` | `0.25` |  | Cap of code.search's fan-in rank prior: score *= 1 + cap * log1p(fan_in) / log1p(max fan_in in the pool); skipped under test intent and on noise paths; inert without the stats. 0 = off. |
@@ -1723,7 +1725,7 @@ Telemetry, audit, tracing and the ops surface.
 | `LOOM_OTEL_EXPORTER_OTLP_HEADERS` | `str` | *(unset)* |  | Comma-separated K=V headers sent to `otel_exporter_otlp_endpoint`, e.g. `Authorization=Bearer <token>`. |
 | `LOOM_OTEL_SERVICE_NAME` | `str` | `'loom'` |  | The OTel resource `service.name` stamped on every span, log and metric. |
 | `LOOM_OTEL_ENVIRONMENT` | `str` | `'dev'` |  | The OTel resource `deployment.environment.name` stamped on every span, log and metric. |
-| `LOOM_OTEL_EXCLUDED_URLS` | `str` | `'/v1/health'` |  | Comma-separated path regexes the FastAPI instrumentation opens no span for (health polls). "" = instrument every path but the sign-in routes (/oauth/ and /v1/connect/), which are always left out: their URLs carry codes. |
+| `LOOM_OTEL_EXCLUDED_URLS` | `str` | `'/v1/health'` |  | Comma-separated path regexes the FastAPI instrumentation opens no span for (health polls). "" = instrument every path but the sign-in routes (/oauth/ and /v1/connect/), which are always left out: their URLs carry codes. Call spans (an HTTP op or an MCP `tools/call`) are still recorded on an excluded path. |
 | `LOOM_LATENCY_BUDGET_MULTIPLIER` | `float` | `1.0` |  | Scales every op's p99 budget (OP_BUDGETS_P99_MS in server/settings/catalog.py, tuned for local CH) at the comparison site; set e.g. 20.0 on Cloud so SLO alerts don't fire on baseline RTT. |
 | `LOOM_LATENCY_BUDGET_OVERRIDES` | `str` | `''` |  | JSON map {op: ms \| "<n>x"} over the op budgets table (OP_BUDGETS_P99_MS in server/settings/catalog.py): an integer replaces that op's budget, "3x" multiplies it. Checked after the per-consumer overrides and `admin/budget.set`; a value that is neither ms nor "<n>x" stops startup, an op this build lacks is logged and ignored. '' = the table as declared. |
 | `LOOM_LATENCY_BUDGET_OVERRIDES_BY_CONSUMER` | `str` | `''` |  | JSON map {consumer: {op \| "*": ms \| "<n>x"}}: an integer is a budget in ms, "3x" multiplies the op's declared budget. Checked after runtime `admin/budget.set` overrides, before per-op ones; malformed = logged once and ignored. '' = none. |
@@ -1839,7 +1841,7 @@ Process shape, deployment, event stream and cost budgets.
 | `LOOM_EVENTS_STREAM_FLUSH_INTERVAL_S` | `float` | `1.0` |  | Flush cadence of the loom.events queue (budget violations); also the visibility delay of those rows and the loss window on a process crash. |
 | `LOOM_EVENTS_STREAM_FLUSH_BATCH` | `int` | `500` |  | Queued telemetry rows that trigger a flush before the interval elapses. |
 | `LOOM_TRAFFIC_CLASS_REGISTRY_TTL_SECONDS` | `int` | `300` |  | How long a namespace's registry class is kept in the process cache. |
-| `LOOM_DEFAULT_DAILY_COST_CAP_USD` | `float` | `1.0` |  | Daily LLM spend cap per namespace, USD: extraction workers skip a namespace whose rolling 24 h cost reached it. Overridden per namespace by loom.namespaces.daily_cost_cap_usd; 0.0 disables on both tiers. |
+| `LOOM_DEFAULT_DAILY_COST_CAP_USD` | `float` | `1.0` |  | Daily LLM spend cap per namespace, USD: the workers and request steps that check it skip or refuse their model work once the rolling 24 h cost reaches it. Overridden per namespace by loom.namespaces.daily_cost_cap_usd; 0.0 disables on both tiers. |
 | `LOOM_DEFAULT_DAILY_USER_COST_CAP_USD` | `float` | `0.0` | live | Separate rolling-24h cap per named user_id within a namespace, USD; 0 disables it. A namespace's daily_user_cost_cap_usd overrides this default when positive. |
 | `LOOM_COST_BUDGET_ALERT_SHARE` | `float` | `0.8` | live | Fraction of a cap that warns its namespace's configured inbox on the next check. |
 | `LOOM_READS_LLM_FREE` | `bool` | `False` |  | True: reads call no LLM (ask synthesis: 409), skip the spelling-fix and set-expansion embeddings, and rerank only as named, since a reranker is a model call. |

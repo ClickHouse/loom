@@ -183,8 +183,8 @@ async def test_changed_registered_address_stops_before_local_claim_or_acknowledg
         ("_read_rows", rows),
         ("_read_beats", [beat]),
         ("_prefix_objects", 0),
-        ("_write_nonces", None),
-        ("_delete_nonces", None),
+        ("write_nonces", None),
+        ("delete_nonces", None),
     ]:
         monkeypatch.setattr(cell_prepare, name, AsyncMock(return_value=result))
     monkeypatch.setattr(
@@ -251,7 +251,7 @@ async def test_later_prepare_refuses_a_live_process_on_another_keys_fp(monkeypat
         ("_read_rows", AsyncMock(return_value=_rows())),
         ("_read_beats", AsyncMock(return_value=[same, stale])),
         ("_prefix_objects", AsyncMock(return_value=0)),
-        ("_write_nonces", write_nonces),
+        ("write_nonces", write_nonces),
         ("_register", register),
     ]:
         monkeypatch.setattr(cell_prepare, name, fake)
@@ -294,8 +294,8 @@ async def test_a_keys_fp_change_after_registration_stops_before_local_writes(mon
         ("_read_rows", AsyncMock(return_value=_rows())),
         ("_read_beats", AsyncMock(side_effect=[[same], [same, stale]])),
         ("_prefix_objects", AsyncMock(return_value=0)),
-        ("_write_nonces", AsyncMock()),
-        ("_delete_nonces", AsyncMock()),
+        ("write_nonces", AsyncMock()),
+        ("delete_nonces", AsyncMock()),
         ("_register", register),
     ]:
         monkeypatch.setattr(cell_prepare, name, fake)

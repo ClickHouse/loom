@@ -911,7 +911,7 @@ async def test_an_interrupt_waiting_for_the_mode_lock_leaves_recording(clock: _C
     async def ready() -> list[str]:
         return []
 
-    with pytest.raises(cell_control._ForwardFatal) as fatal:
+    with pytest.raises(cell_control.ForwardFatal) as fatal:
         await apg.commit_enforced(
             _owner(conn),
             confirm,

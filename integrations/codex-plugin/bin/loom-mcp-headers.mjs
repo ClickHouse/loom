@@ -22,21 +22,24 @@
 // plugin's `mode` option) names no repository and looks none up.
 //
 // For Claude Code's plugin entry (its URL names `schema_profile=plugin`) it
-// also asks the server to mark no tool schema to load up front:
+// also asks the server to load its tool schemas on demand:
 // `X-Loom-Tool-Loading: on-demand`. Nothing asks every session for a Loom call
 // (the instruction block names the search for code the agent's own search
 // misses and for a task that names no file or symbol, or for one the prompt's
 // pointers miss where they are on), and a schema loaded up front is read on
 // every request of a session that may never call it; the tools stay listed
-// for the client's tool search. An entry in memory mode sends none: its
-// listing holds no code tool and loads none up front.
+// for the client's tool search. The server then loads one schema up front,
+// the pre-edit read the block names for two or more definitions, and only
+// where this helper also names the checkout's repository: a checkout the
+// index does not hold loads none. An entry in memory mode sends no such
+// header: its listing holds no code tool and loads none up front.
 //
 // No token and not an agent → the helper waits for the SessionStart hook,
 // which Claude Code runs while it connects the MCP entry and which holds the
 // session's token and server, to save that token or the first-session
 // credential; only then does it sign up itself, through the same locked
 // path, so one account results.
-// Sign-up off, refused or unreachable → `{}`: the server then answers 401
+// Sign-up off, refused or unreachable → no bearer: the server then answers 401
 // and Claude Code shows the connection as failed, which is the honest state.
 // Stdout is exactly one JSON object; nothing else is written.
 import { isAbsolute } from "node:path";
@@ -60,6 +63,9 @@ import { noteHeaderScope, readCache, resolveIndexedRepo, scopeHeader, scopeKey }
  *  A miss costs only the header — the primer's scope line and the
  *  next shunt decision still carry the namespace. */
 export const HELPER_LOOKUP_MS = 2500;
+
+/** The entry's calls are the agent's own tool calls, with or without a token. */
+export const TOOL_CALL_HEADERS = { "X-Loom-Call-Origin": "tool", "X-Loom-Caller-Type": "agent" };
 
 export function headersFor(token, scope = null) {
   const t = String(token || "").trim();
@@ -85,7 +91,9 @@ export function entryMode(env = process.env) {
 }
 
 /** `X-Loom-Tool-Loading: on-demand` for Claude Code's plugin entry, {} for
- *  an entry on another profile (Codex's, a hand-wired one) or in memory mode. */
+ *  an entry on another profile (Codex's, a hand-wired one) or in memory mode.
+ *  Under it the server loads the pre-edit read alone up front, and only on a
+ *  connection that carries the checkout's scope (`checkoutScope`). */
 export function loadingHeader(env = process.env) {
   const url = String(env.CLAUDE_CODE_MCP_SERVER_URL || "").split("#")[0];
   const plugin = /[?&]schema_profile=plugin(?:&|$)/.test(url) && entryMode(env) !== "memory";
@@ -166,7 +174,7 @@ async function main() {
   } catch {
     out = headersFor(token);
   }
-  process.stdout.write(JSON.stringify({ ...out, ...loadingHeader() }) + "\n");
+  process.stdout.write(JSON.stringify({ ...out, ...loadingHeader(), ...TOOL_CALL_HEADERS }) + "\n");
 }
 
 if (process.env.LOOM_HOOK_NO_MAIN !== "1") main();

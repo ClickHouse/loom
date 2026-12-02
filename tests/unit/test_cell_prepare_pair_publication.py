@@ -223,8 +223,8 @@ async def test_normal_prepare_publishes_later_pair_before_local_acknowledgment(
         return await work()
 
     monkeypatch.setattr(cell_prepare, "_read_beats", beats)
-    monkeypatch.setattr(cell_prepare, "_write_nonces", write_nonces)
-    monkeypatch.setattr(cell_prepare, "_delete_nonces", delete_nonces)
+    monkeypatch.setattr(cell_prepare, "write_nonces", write_nonces)
+    monkeypatch.setattr(cell_prepare, "delete_nonces", delete_nonces)
     monkeypatch.setattr(cell_control, "request", snapshot)
     monkeypatch.setattr(cell_control, "claim", claim)
     owner = SimpleNamespace(conn=local, transaction=run, call=run)

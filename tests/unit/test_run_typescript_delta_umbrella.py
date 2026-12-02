@@ -341,6 +341,26 @@ def test_delta_with_owned_and_unowned_typescript_indexes_every_member(tmp_path: 
     assert _targets(_runs(log)) == ["packages/app", "packages/lib"]
 
 
+def test_delta_with_only_an_unowned_typescript_path_runs_no_indexer(tmp_path: Path) -> None:
+    """No member owns tools/build.ts, so no member index can hold it. The harness
+    runs no indexer, neither the members nor the checkout root, and still writes
+    the window's delta."""
+    repo = _repo(tmp_path)
+    (repo / "tools").mkdir()
+    (repo / "tools/build.ts").write_text("export const t = 1;\n")
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "tools")
+    base = _git(repo, "rev-parse", "HEAD")
+    (repo / "tools/build.ts").write_text("export const t = 2;\n")
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "edit tools")
+    head = _git(repo, "rev-parse", "HEAD")
+    log = _run(tmp_path, repo, base, head)
+    assert _runs(log) == []
+    assert "--changed-files" in _convert_args(log)
+    assert (tmp_path / "delta.json").is_file()
+
+
 def test_member_path_with_a_space_survives_full_and_delta_passes(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     files = {
