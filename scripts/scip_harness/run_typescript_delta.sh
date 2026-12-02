@@ -149,6 +149,7 @@ JSONEOF
       printf '{"name": "scip-%s", "version": "0.0.0", "private": true}\n' "${proj//\//-}" >"$proj/package.json"
     fi
     targets+=("$proj/tsconfig.scip.json")
+    configs+=("$proj/tsconfig.scip.json")
   done
   if [[ "$SCIP_TS_PATHS" == "1" ]]; then
     # A member list rewrites exactly the configs the indexer is given.

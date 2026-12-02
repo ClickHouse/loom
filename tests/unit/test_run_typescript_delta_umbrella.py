@@ -640,6 +640,42 @@ def test_umbrella_member_named_by_its_config_file_gets_the_paths(tmp_path: Path)
     assert _git(repo, "status", "--porcelain", "--ignored", "--untracked-files=all") == ""
 
 
+def test_umbrella_member_without_a_tsconfig_gets_the_paths_in_its_generated_one(
+    tmp_path: Path,
+) -> None:
+    """A member directory with no `tsconfig.json` is indexed through the
+    `tsconfig.scip.json` the harness writes, so the rewrite must reach that
+    file too, and the file must be gone again afterwards."""
+    repo = tmp_path / "repo"
+    files = {
+        "pnpm-workspace.yaml": 'packages:\n  - "packages/*"\n',
+        "tsconfig.json": json.dumps(
+            {"files": [], "references": [{"path": "packages/app"}, {"path": "packages/lib"}]}
+        ),
+        "packages/app/package.json": json.dumps({"name": "@x/app"}),
+        "packages/app/src/a.ts": 'import { b } from "@x/lib";\nexport const a = b;\n',
+        "packages/lib/package.json": json.dumps(
+            {"name": "@x/lib", "exports": {".": "./dist/index.js"}}
+        ),
+        "packages/lib/tsconfig.json": json.dumps({"include": ["src"]}),
+        "packages/lib/src/index.ts": "export const b = 1;\n",
+    }
+    for rel, text in files.items():
+        path = repo / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    _git(tmp_path, "init", "-q", str(repo))
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+    head = _git(repo, "rev-parse", "HEAD")
+    log = _run(tmp_path, repo, "--full", head)
+    assert _targets(_runs(log)) == ["packages/app/tsconfig.scip.json", "packages/lib"]
+    generated = _indexed_tsconfigs(tmp_path)["packages/app/tsconfig.scip.json"]
+    assert generated["compilerOptions"]["paths"] == {"@x/lib": ["../lib/src/index.ts"]}
+    # The generated config and its backup are gone, and the tree is as committed.
+    assert _git(repo, "status", "--porcelain", "--ignored", "--untracked-files=all") == ""
+
+
 def _commit_tree_files(repo: Path, parent: str, files: dict[bytes, bytes]) -> str:
     """Commit `files` on top of `parent` with Git plumbing and return the new sha.
 
