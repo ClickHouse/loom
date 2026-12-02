@@ -504,9 +504,8 @@ function cutRecord(text, max, key) {
 }
 
 /** Whether a record's line holds its stored text to the end: what follows its
- *  labels, without the key where the server ends the line with it (one its
- *  label escapes; every key before the label carried it alone), reads as one
- *  JSON string.
+ *  labels, without the key a line ends with (a key its label escapes, and
+ *  every key from a server that repeats it), reads as one JSON string.
  *  The server cuts a longer value without a mark (build_excerpt), and a value
  *  that is no string, or one behind a note, is not read here. */
 function givenToEnd({ text, cite }) {
