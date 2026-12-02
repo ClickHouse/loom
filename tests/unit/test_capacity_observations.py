@@ -712,5 +712,12 @@ def test_a_selected_restricted_scope_leaves_one_audit_row_and_a_refused_one_none
     assert audited[0]["subject"]["op"] == "health.capacity"
     assert audited[0]["subject"]["transport"] == "http"
     assert audited[0]["token_id"] == audited[0]["subject"]["token_id"] == jti
-    # Every statement of the observation draws the admin's one quota bucket.
-    assert len(observed.quota_keys) == 1 and "" not in observed.quota_keys
+
+
+def test_every_statement_of_a_selected_observation_draws_the_admins_quota_key(
+    app: FastAPI, observed: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(tenancy, "is_held", AsyncMock(return_value=True))
+    _selected(app)
+    assert len(observed.calls) == 3  # the rate read and both scope counts
+    assert observed.quota_keys == {"org:capacity-reader"}
