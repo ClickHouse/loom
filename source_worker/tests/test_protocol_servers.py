@@ -164,7 +164,6 @@ async def test_read_and_proof_with_two_accounts(mode: str, monkeypatch: pytest.M
         config = MCPSourceConfig(
             endpoint=_ENDPOINT,
             bearer_audience=_ENDPOINT,
-            approved_tools=("read",),
             limits=MCPLimits(max_requests=4),
             read=MCPToolMapping(
                 name="read", input_schema=_INPUT, output_schema=_OUTPUT, argument_name="id"
@@ -295,7 +294,6 @@ async def test_upstream_http_refusal_at_sdk_boundary(
     config = MCPSourceConfig(
         endpoint=_ENDPOINT,
         bearer_audience=_ENDPOINT,
-        approved_tools=("read",) if mapped else (),
         read=MCPToolMapping("read", _INPUT, _OUTPUT, "id") if mapped else None,
         limits=MCPLimits(timeout_seconds=12, request_seconds=8),
     )
@@ -361,10 +359,6 @@ async def test_upstream_http_refusal_at_sdk_boundary(
                     evidence = await alice.read(_DOC)
                     assert evidence.resource_id == _DOC
                     assert evidence.text == f"{mode} fixture body"
-                    assert evidence.receipt is not None
-                    assert evidence.receipt.operation == read_method
-                    assert evidence.receipt.requested_id == _DOC
-                    assert evidence.receipt.identity_verified
                     armed = True
                     # A received refusal must finish before the SDK request deadline.
                     async with asyncio.timeout(2):

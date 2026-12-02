@@ -101,6 +101,62 @@ Save the worker configuration as `config.json`:
 }
 ```
 
+A profile without `read` reads the selected resource with `resources/read`.
+A profile with `read` calls one approved tool instead. Replace the profile's
+`config` above with this one to read through a `read_document` tool:
+
+```json
+{
+  "endpoint": "https://mcp.example/rpc",
+  "bearer_audience": "https://mcp.example/rpc",
+  "limits": { "max_wire_bytes": 2000000 },
+  "read": {
+    "name": "read_document",
+    "argument_name": "id",
+    "input_schema": {
+      "type": "object",
+      "properties": { "id": { "type": "string" } },
+      "required": ["id"],
+      "additionalProperties": false
+    },
+    "output_schema": {
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "title": { "type": "string" },
+        "text": { "type": "string" },
+        "uri": { "type": "string" }
+      },
+      "required": ["id", "title", "text", "uri"],
+      "additionalProperties": false
+    }
+  }
+}
+```
+
+`read` requires these fields:
+
+- `name`: the tool to call.
+- `argument_name`: the argument that carries the selected resource ID.
+- `input_schema` and `output_schema`: JSON Schemas whose top-level type is
+  `object`. The tool's `inputSchema` and `outputSchema` in `tools/list` must
+  equal them exactly, or the read is refused.
+
+The optional fields are:
+
+- `fixed_arguments`: constant arguments sent with every call.
+- `result_format`: `structured` (default) reads `structuredContent`;
+  `json_text` parses the single text block as JSON.
+- `items_path`: the path to the document object in the result, default `[]`.
+- `id_path`, `title_path`, `text_path`, `uri_path`: paths within that object,
+  defaulting to `["id"]`, `["title"]`, `["text"]` and `["uri"]`. A `null`
+  title or URI path uses the ID.
+- `revision_path`: the path to a revision string, default `null`.
+- `require_output_schema`: default `true`; set `false` only for a tool that
+  advertises no `outputSchema`.
+
+The value at `id_path` must equal the selected resource ID.
+
 Use the installed worker version to compute each profile digest. A digest covers
 the parsed defaults as well as the profile's tenant and link settings. Run this
 offline with the intended configuration; it does not read the token.

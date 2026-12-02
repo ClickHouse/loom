@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import ipaddress
 import json
 import logging
@@ -279,11 +278,7 @@ async def test_resource_read_pins_origin_and_sends_only_exact_audience_bearer(
     )
     async with client:
         item = await client.read(_DOCUMENT)
-        assert item.receipt is not None
-        assert item.receipt.requested_id == _DOCUMENT
-        assert item.receipt.content_sha256 == hashlib.sha256(b"synthetic text").hexdigest()
-        assert item.receipt.config_sha256 == client.config_sha256
-        assert item.receipt.identity_verified
+        assert (item.resource_id, item.text) == (_DOCUMENT, "synthetic text")
     assert pin == ["source.example"]
     assert source.closed
     assert "synthetic private diagnostic" not in caplog.text
@@ -363,11 +358,9 @@ def _mapped_source() -> tuple[_Source, MCPToolMapping]:
 @pytest.mark.asyncio
 async def test_mapping_snapshots_approved_schemas_and_refuses_drift(pin: list[str]) -> None:
     source, mapping = _mapped_source()
-    async with _client(
-        source, approved_tools=("read",), read=mapping, approved_resource_ids=(_DOCUMENT,)
-    ) as client:
+    async with _client(source, read=mapping, approved_resource_ids=(_DOCUMENT,)) as client:
         item = await client.read(_DOCUMENT)
-        assert item.receipt is not None and item.receipt.operation == "tools/call"
+        assert (item.resource_id, item.text) == (_DOCUMENT, "text")
         assert source.tool is not None
         mapping.output_schema["additionalProperties"] = False
         with pytest.raises(MCPSourceError, match="^MCP source schema$"):
@@ -379,9 +372,7 @@ async def test_mapping_snapshots_approved_schemas_and_refuses_drift(pin: list[st
 async def test_tool_list_notification_invalidates_an_inflight_discovery(pin: list[str]) -> None:
     source, mapping = _mapped_source()
     source.change_tools_during_discovery = True
-    async with _client(
-        source, approved_tools=("read",), read=mapping, approved_resource_ids=(_DOCUMENT,)
-    ) as client:
+    async with _client(source, read=mapping, approved_resource_ids=(_DOCUMENT,)) as client:
         with pytest.raises(MCPSourceError, match="^MCP source schema$"):
             await client.read(_DOCUMENT)
     assert sum(method == "tools/list" for _, method in source.calls) == 2
@@ -397,13 +388,22 @@ async def test_advertised_schema_cannot_replace_a_boolean_with_a_number(pin: lis
     source.tool["inputSchema"] = changed
     async with _client(
         source,
-        approved_tools=("read",),
         read=replace(mapping, input_schema=approved),
         approved_resource_ids=(_DOCUMENT,),
     ) as client:
         with pytest.raises(MCPSourceError, match="^MCP source schema$"):
             await client.read(_DOCUMENT)
     assert not any(method == "tools/call" for _, method in source.calls)
+
+
+def test_mapping_refuses_text_results_and_non_object_schemas() -> None:
+    mapping = MCPToolMapping("read", {"type": "object"}, {"type": "object"}, "id")
+    for refused in (
+        replace(mapping, result_format="text"),  # type: ignore[arg-type]
+        replace(mapping, output_schema={"type": "string"}),
+    ):
+        with pytest.raises(MCPSourceError, match="^MCP source config$"):
+            validate_mcp_tool_mapping(refused)
 
 
 @pytest.mark.parametrize(
@@ -442,7 +442,6 @@ async def test_tool_response_is_bounded_even_with_permissive_schema(pin: list[st
     source.tool_result["structuredContent"]["extra"] = [1, 2]
     async with _client(
         source,
-        approved_tools=("read",),
         read=mapping,
         approved_resource_ids=(_DOCUMENT,),
         data_policy=MCPDataPolicy(max_items=1),
@@ -524,7 +523,7 @@ def test_resource_selection_refuses_a_uri_the_sdk_would_rewrite(identity: str) -
 
 
 @pytest.mark.asyncio
-async def test_resource_receipt_requires_exact_wire_uri(pin: list[str]) -> None:
+async def test_resource_read_requires_exact_wire_uri(pin: list[str]) -> None:
     source = _Source()
     source.resource_uri = "https://source.example"
     identity = "https://source.example/"
@@ -577,9 +576,7 @@ async def test_revocation_is_checked_after_a_mapped_tool_error(pin: list[str]) -
         if any(method == "tools/call" for _, method in source.calls):
             raise MCPSourceError("denied")
 
-    config = MCPSourceConfig(
-        _ENDPOINT, approved_tools=("read",), read=mapping, approved_resource_ids=(_DOCUMENT,)
-    )
+    config = MCPSourceConfig(_ENDPOINT, read=mapping, approved_resource_ids=(_DOCUMENT,))
     async with MCPSourceClient(
         config, None, validate_access=validate_access, _transport=source
     ) as client:
@@ -804,9 +801,7 @@ async def test_catalog_invalidation_refuses_mapped_read(
             await release.wait()
 
     monkeypatch.setattr(httpx.Request, "aread", mark_tool_request)
-    config = MCPSourceConfig(
-        _ENDPOINT, approved_tools=("read",), read=mapping, approved_resource_ids=(_DOCUMENT,)
-    )
+    config = MCPSourceConfig(_ENDPOINT, read=mapping, approved_resource_ids=(_DOCUMENT,))
     async with MCPSourceClient(
         config, None, validate_access=validate_access, _transport=source
     ) as client:
@@ -865,7 +860,6 @@ async def test_native_resources_preserve_exact_hostless_identity(
     async with _client(source, approved_resource_ids=(identity,)) as client:
         item = await client.read(identity)
     assert item.resource_id == identity
-    assert item.receipt is not None and item.receipt.requested_id == identity
     for request, method in source.calls:
         if method == "resources/read":
             assert json.loads(request.content)["params"]["uri"] == identity

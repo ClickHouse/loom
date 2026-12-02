@@ -373,7 +373,6 @@ async def test_signed_exact_reads_over_tls(
                 MCPSourceConfig(
                     endpoint,
                     bearer_audience=endpoint,
-                    approved_tools=("read",) if mapping else (),
                     read=mapping,
                 ),
                 ("fixture-org",),

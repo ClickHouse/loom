@@ -13,7 +13,7 @@ import json
 import math
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AsyncExitStack, ExitStack
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import asdict, dataclass, field
 from datetime import timedelta
 from typing import Any, Literal, TypeVar, get_args
 from urllib.parse import urlsplit
@@ -197,7 +197,7 @@ class MCPToolMapping:
     text_path: tuple[str, ...] | None = ("text",)
     uri_path: tuple[str, ...] | None = ("uri",)
     revision_path: tuple[str, ...] | None = None
-    result_format: Literal["structured", "json_text", "text"] = "structured"
+    result_format: Literal["structured", "json_text"] = "structured"
     require_output_schema: bool = True
 
 
@@ -205,7 +205,6 @@ class MCPToolMapping:
 class MCPSourceConfig:
     endpoint: str
     bearer_audience: str | None = None
-    approved_tools: tuple[str, ...] = ()
     read: MCPToolMapping | None = None
     limits: MCPLimits = field(default_factory=MCPLimits)
     approved_resource_ids: tuple[str, ...] = ()
@@ -220,22 +219,6 @@ class MCPEvidence:
     text: str = ""
     mime_type: str = "text/plain"
     revision: str | None = None
-    receipt: MCPReadReceipt | None = None
-
-
-@dataclass(frozen=True, repr=False)
-class MCPReadReceipt:
-    operation: Literal["resources/read", "tools/call"]
-    requested_id: str
-    content_sha256: str
-    config_sha256: str
-    identity_verified: bool = True
-
-
-@dataclass(frozen=True)
-class MCPDiscovery:
-    resources: bool
-    tools: tuple[str, ...]
 
 
 def _json(value: Any, maximum: int) -> bytes:
@@ -457,18 +440,10 @@ def validate_mcp_tool_mapping(
     _schema(mapping.input_schema, policy)
     _schema(mapping.output_schema, policy)
     if (
-        mapping.result_format not in ("structured", "json_text", "text")
+        mapping.result_format not in ("structured", "json_text")
         or type(mapping.require_output_schema) is not bool
         or mapping.input_schema.get("type") != "object"
-        or mapping.output_schema.get("type")
-        != ("string" if mapping.result_format == "text" else "object")
-        or (mapping.result_format == "text" and mapping.items_path)
-    ):
-        raise MCPSourceError("config")
-    if mapping.result_format == "text" and (
-        (mapping.id_path, mapping.title_path, mapping.text_path, mapping.uri_path)
-        != (("id",), ("title",), ("text",), ("uri",))
-        or mapping.revision_path is not None
+        or mapping.output_schema.get("type") != "object"
     ):
         raise MCPSourceError("config")
     if not isinstance(mapping.fixed_arguments, dict):
@@ -532,11 +507,7 @@ def _tool_value(
         block = result.content[0]
         if not isinstance(block, types.TextContent):
             raise MCPSourceError("unsupported")
-        value = (
-            _text_json(block.text, limits.max_content_bytes, policy)
-            if mapping.result_format == "json_text"
-            else block.text
-        )
+        value = _text_json(block.text, limits.max_content_bytes, policy)
     _validate(mapping.output_schema, value, limits.max_content_bytes, policy)
     return value
 
@@ -823,13 +794,8 @@ class MCPSourceClient:
             or any(not 33 <= ord(c) <= 126 for c in credential.token)
         ):
             raise MCPSourceError("config")
-        read = self._config.read
-        if len(config.approved_tools) > 1 or set(config.approved_tools) != (
-            {read.name} if read is not None else set()
-        ):
-            raise MCPSourceError("config")
-        if read is not None:
-            validate_mcp_tool_mapping(read, policy=self._config.data_policy)
+        if config.read is not None:
+            validate_mcp_tool_mapping(config.read, policy=self._config.data_policy)
         self._privacy: ExitStack | None = None
         self._owner_task: asyncio.Task[None] | None = None
         self._ready: asyncio.Future[None] | None = None
@@ -840,9 +806,8 @@ class MCPSourceClient:
         self._operation_failure: ErrorCode | None = None
         self._deadline = 0.0
         self._outer_deadline = deadline
-        self._discovery: MCPDiscovery | None = None
+        self._resources = False
         self._tool_epoch = 0
-        self._discovered_epoch = -1
         self._tool_dispatch_epoch: int | None = None
         self._tool_dispatch_lock = asyncio.Lock()
         if len(config.approved_resource_ids) > config.limits.max_results:
@@ -858,28 +823,8 @@ class MCPSourceClient:
         return "MCPSourceClient(<redacted>)"
 
     @property
-    def config(self) -> MCPSourceConfig:
-        return copy.deepcopy(self._config)
-
-    @property
     def config_sha256(self) -> str:
         return hashlib.sha256(_json(asdict(self._config), 131_072)).hexdigest()
-
-    def _with_receipt(
-        self,
-        evidence: MCPEvidence,
-        operation: Literal["resources/read", "tools/call"],
-        *,
-        identity_verified: bool = True,
-    ) -> MCPEvidence:
-        receipt = MCPReadReceipt(
-            operation,
-            evidence.resource_id,
-            hashlib.sha256(evidence.text.encode()).hexdigest(),
-            self.config_sha256,
-            identity_verified,
-        )
-        return replace(evidence, receipt=receipt)
 
     def _check_state(self, *, require_session: bool = False) -> None:
         owner = self._owner_task
@@ -1016,7 +961,7 @@ class MCPSourceClient:
             )
         )
         result = await self._request(ClientSession.initialize)
-        self._discovery = MCPDiscovery(result.capabilities.resources is not None, ())
+        self._resources = result.capabilities.resources is not None
         await self._authorize()
 
     async def _close(self) -> None:
@@ -1065,11 +1010,9 @@ class MCPSourceClient:
         ):
             self._tool_epoch += 1
 
-    async def _run(
-        self, action: Callable[[ClientSession], Awaitable[_T]], *, pins_tools: bool = False
-    ) -> _T:
+    async def _run(self, action: Callable[[ClientSession], Awaitable[_T]]) -> _T:
         with private_work():
-            return await self._execute(action, pins_tools=pins_tools)
+            return await self._execute(action)
 
     async def _request(self, action: Callable[[ClientSession], Awaitable[_T]]) -> _T:
         # The SDK RPC can keep waiting after its HTTP task has refused the request.
@@ -1086,9 +1029,7 @@ class MCPSourceClient:
                 request.cancel()
             await asyncio.gather(request, return_exceptions=True)
 
-    async def _execute(
-        self, action: Callable[[ClientSession], Awaitable[_T]], *, pins_tools: bool
-    ) -> _T:
+    async def _execute(self, action: Callable[[ClientSession], Awaitable[_T]]) -> _T:
         try:
             self._check_state(require_session=True)
             async with asyncio.timeout_at(self._deadline):
@@ -1102,7 +1043,7 @@ class MCPSourceClient:
                     raise
                 await self._authorize()
                 self._check_state(require_session=True)
-                if pins_tools and epoch != self._tool_epoch:
+                if self._config.read is not None and epoch != self._tool_epoch:
                     raise MCPSourceError("schema")
                 return result
         except (
@@ -1128,50 +1069,43 @@ class MCPSourceClient:
             self._operation_failure = code
             raise MCPSourceError(code) from None
 
-    async def _discover(self, session: ClientSession) -> MCPDiscovery:
-        approved = set(self._config.approved_tools)
+    async def _discover(self, session: ClientSession, read: MCPToolMapping) -> int:
         epoch = self._tool_epoch
-        found: set[str] = set()
+        found = False
         cursor: str | None = None
         seen: set[str] = set()
-        read = self._config.read
-        if read is not None:
-            limits, policy = self._config.limits, self._config.data_policy
-            for _ in range(limits.max_pages):
-                params = types.PaginatedRequestParams(cursor=cursor)
-                reply = await session.send_request(
-                    types.ClientRequest(types.ListToolsRequest(params=params)),
-                    types.Result,
-                )
-                data = reply.model_dump(by_alias=True, exclude_unset=True)
-                _bounded_data(data, limits.max_wire_bytes, policy)
-                result = types.ListToolsResult.model_validate(data)
-                if len(result.tools) > limits.max_results:
-                    raise MCPSourceError("limit")
-                for tool in result.tools:
-                    if tool.name in seen:
-                        raise MCPSourceError("schema")
-                    seen.add(tool.name)
-                    if tool.name not in approved:
-                        continue
-                    _check_tool_schema(tool, read, policy)
-                    found.add(tool.name)
-                if len(seen) > limits.max_results:
-                    raise MCPSourceError("limit")
-                cursor = result.nextCursor
-                if cursor is None:
-                    break
-                _string(cursor)
-            else:
+        limits, policy = self._config.limits, self._config.data_policy
+        for _ in range(limits.max_pages):
+            params = types.PaginatedRequestParams(cursor=cursor)
+            reply = await session.send_request(
+                types.ClientRequest(types.ListToolsRequest(params=params)),
+                types.Result,
+            )
+            data = reply.model_dump(by_alias=True, exclude_unset=True)
+            _bounded_data(data, limits.max_wire_bytes, policy)
+            result = types.ListToolsResult.model_validate(data)
+            if len(result.tools) > limits.max_results:
                 raise MCPSourceError("limit")
-            if found != approved:
-                raise MCPSourceError("unsupported")
-            if epoch != self._tool_epoch:
-                raise MCPSourceError("schema")
-        assert self._discovery is not None
-        self._discovery = MCPDiscovery(self._discovery.resources, tuple(sorted(found)))
-        self._discovered_epoch = epoch
-        return self._discovery
+            for tool in result.tools:
+                if tool.name in seen:
+                    raise MCPSourceError("schema")
+                seen.add(tool.name)
+                if tool.name == read.name:
+                    _check_tool_schema(tool, read, policy)
+                    found = True
+            if len(seen) > limits.max_results:
+                raise MCPSourceError("limit")
+            cursor = result.nextCursor
+            if cursor is None:
+                break
+            _string(cursor)
+        else:
+            raise MCPSourceError("limit")
+        if not found:
+            raise MCPSourceError("unsupported")
+        if epoch != self._tool_epoch:
+            raise MCPSourceError("schema")
+        return epoch
 
     def _check_tool_dispatch(self) -> None:
         if self._tool_dispatch_epoch != self._tool_epoch:
@@ -1179,17 +1113,10 @@ class MCPSourceClient:
 
     async def _tool(self, session: ClientSession, mapping: MCPToolMapping, value: str) -> Any:
         # Discovery and the mapped call share one terminal transport result.
-        await self._discover(session)
-        if (
-            self._tool_epoch != self._discovered_epoch
-            or self._discovery is None
-            or mapping.name not in self._discovery.tools
-        ):
-            raise MCPSourceError("schema")
+        epoch = await self._discover(session, mapping)
         arguments = dict(mapping.fixed_arguments)
         arguments[mapping.argument_name] = _string(value, 4096)
         _validate(mapping.input_schema, arguments, 32_768, self._config.data_policy)
-        epoch = self._discovered_epoch
         async with self._tool_dispatch_lock:
             self._check_state(require_session=True)
             self._tool_dispatch_epoch = epoch
@@ -1234,13 +1161,10 @@ class MCPSourceClient:
         mapping = self._config.read
         assert mapping is not None
         result = await self._tool(session, mapping, identity)
-        if mapping.result_format == "text":
-            evidence = MCPEvidence(identity, identity, identity, result)
-            return self._with_receipt(evidence, "tools/call", identity_verified=False)
         evidence = self._evidence(_path(result, mapping.items_path), mapping)
         if evidence.resource_id != identity:
             raise MCPSourceError("protocol")
-        return self._with_receipt(evidence, "tools/call")
+        return evidence
 
     async def read(self, resource_id: str) -> MCPEvidence:
         async def action(session: ClientSession) -> MCPEvidence:
@@ -1249,7 +1173,7 @@ class MCPSourceClient:
                 raise MCPSourceError("denied")
             if self._config.read is not None:
                 return await self._read_tool(session, identity)
-            if self._discovery is None or not self._discovery.resources:
+            if not self._resources:
                 raise MCPSourceError("unsupported")
             # Read the wire URI before AnyUrl can normalize its spelling.
             result = await session.send_request(
@@ -1263,9 +1187,6 @@ class MCPSourceClient:
             text, mime_type = _resource_value(
                 result, identity, self._config.limits, self._config.data_policy
             )
-            return self._with_receipt(
-                MCPEvidence(identity, identity, identity, text, mime_type),
-                "resources/read",
-            )
+            return MCPEvidence(identity, identity, identity, text, mime_type)
 
-        return await self._run(action, pins_tools=self._config.read is not None)
+        return await self._run(action)

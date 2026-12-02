@@ -26,8 +26,6 @@ class ApprovedProfile:
     def __post_init__(self) -> None:
         if self.config.approved_resource_ids or not self.organizations:
             raise ValueError("profile must scope the tenant without selecting resources")
-        if self.config.read is not None and self.config.read.result_format == "text":
-            raise ValueError("mapped read must return its selected resource identity")
         if any(_link_origin(value) != value for value in self.link_origins):
             raise ValueError("invalid approved link origin")
 
@@ -89,14 +87,6 @@ class _MCPReader:
                 config, bearer, validate_access=require_current, deadline=deadline
             ) as client:
                 item = await client.read(self.resource_id)
-                receipt = item.receipt
-                if (
-                    receipt is None
-                    or not receipt.identity_verified
-                    or receipt.requested_id != self.resource_id
-                    or receipt.config_sha256 != client.config_sha256
-                ):
-                    raise ReadFailure("denied")
         except MCPSourceError as error:
             if refusal is not None:
                 raise refusal from None

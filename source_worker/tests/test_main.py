@@ -122,7 +122,6 @@ def test_mapped_read_profile_is_validated_at_startup(config):
     source = config["profiles"][0]["config"]
     source.update(
         bearer_audience="https://mcp.example/rpc",
-        approved_tools=["read_document"],
         read={
             "name": "read_document",
             "argument_name": "id",
@@ -152,26 +151,28 @@ def test_mapped_read_profile_is_validated_at_startup(config):
         with pytest.raises(StartupError, match="^invalid worker configuration$"):
             _parse_settings(json.dumps(config).encode())
         del source["read"][name]
-    source["search"] = None
-    with pytest.raises(StartupError, match="^invalid worker configuration$"):
-        _parse_settings(json.dumps(config).encode())
+    for name, value in (("search", None), ("approved_tools", ["read_document"])):
+        source[name] = value
+        with pytest.raises(StartupError, match="^invalid worker configuration$"):
+            _parse_settings(json.dumps(config).encode())
+        del source[name]
 
 
-def test_plain_text_mapping_cannot_prove_selection_identity(config):
-    source = config["profiles"][0]["config"]
-    source.update(
-        approved_tools=["read"],
-        read={
-            "name": "read",
-            "argument_name": "id",
-            "input_schema": {"type": "object"},
-            "output_schema": {"type": "string"},
-            "result_format": "text",
-            "require_output_schema": False,
-        },
-    )
-    with pytest.raises(StartupError, match="^invalid worker configuration$"):
-        _parse_settings(json.dumps(config).encode())
+@pytest.mark.parametrize("result_format", ["structured", "json_text", "text"])
+def test_only_object_result_formats_load(config, result_format):
+    config["profiles"][0]["config"]["read"] = {
+        "name": "read",
+        "argument_name": "id",
+        "input_schema": {"type": "object"},
+        "output_schema": {"type": "object"},
+        "result_format": result_format,
+    }
+    raw = json.dumps(config).encode()
+    if result_format == "text":
+        with pytest.raises(StartupError, match="^invalid worker configuration$"):
+            _parse_settings(raw)
+    else:
+        assert _parse_settings(raw).profiles[0].config.read.result_format == result_format
 
 
 @pytest.mark.parametrize(
@@ -200,7 +201,7 @@ def test_plain_text_mapping_cannot_prove_selection_identity(config):
         (("profiles", 0, "config", "endpoint"), "http://mcp.example/rpc"),
         (("profiles", 0, "config", "bearer_audience"), "https://other.example"),
         (("profiles", 0, "config", "approved_resource_ids"), []),
-        (("profiles", 0, "config", "approved_tools"), ["unmapped"]),
+        (("profiles", 0, "config", "approved_tools"), []),
         (("profiles", 0, "config", "limits"), {"max_requests": 257}),
         (("profiles", 0, "config", "data_policy"), {"unknown": 1}),
     ],

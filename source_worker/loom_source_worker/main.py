@@ -170,7 +170,7 @@ def _parse_settings(raw: bytes) -> _Settings:
             client = MCPSourceClient(
                 profile.config, credential, validate_access=_deny_validation_read
             )
-            _ = client.config_sha256
+            _ = client.config_sha256  # Refuses a profile too large to serialize.
             digest = profile.digest
             if digest in digests:
                 raise ValueError("duplicate profile")

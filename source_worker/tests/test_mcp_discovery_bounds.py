@@ -96,7 +96,6 @@ async def _authorized() -> None:
 def _mapped_client(source: _Source, policy: MCPDataPolicy) -> MCPSourceClient:
     config = MCPSourceConfig(
         _ENDPOINT,
-        approved_tools=("read",),
         read=MCPToolMapping("read", _INPUT_SCHEMA, _OUTPUT_SCHEMA, "id"),
         data_policy=policy,
         approved_resource_ids=(_DOCUMENT,),
