@@ -20,6 +20,7 @@ import {
   issueShaped,
   lookupBody,
   memoryRequested,
+  pickAsked,
   pickHolds,
   places,
   pointerBlock,
@@ -544,6 +545,91 @@ test("the index is asked about the request, not about how to answer it", () => {
   );
 });
 
+// A tracker form as it is pasted: a title, then one heading for every field.
+const FORM = [
+  "Uploads are retried in the wrong order",
+  "",
+  "### What happened",
+  "",
+  "```python",
+  "# the second attempt starts before the first ends",
+  "retry_upload(bucket, attempts=3)",
+  "```",
+  "",
+  "### Settings file",
+  "",
+  "_No response_",
+  "",
+  "### Command used",
+  "",
+  "```shell",
+  "uploader --retries 3 archive.tar",
+  "```",
+  "",
+  "### Expected outcome",
+  "",
+  "Each attempt starts after the one before it ends",
+].join("\n");
+
+test("the headings of a pasted form and its empty fields are not searched", () => {
+  const query =
+    "Uploads are retried in the wrong order ```python # the second attempt starts before the first ends " +
+    "retry_upload(bucket, attempts=3) ``` ```shell uploader --retries 3 archive.tar ``` " +
+    "Each attempt starts after the one before it ends";
+  assert.equal(searchQuery(FORM), query);
+  for (const words of ["What happened", "Settings file", "Command used", "Expected outcome", "No response"])
+    assert.equal(query.includes(words), false, words);
+  // the index reads the definitions a request names from the request as it is written
+  const body = searchBody({ org: "o", namespace: "n" }, FORM, { token: "" });
+  assert.equal(body.query, query);
+  assert.equal(body.report, FORM);
+  assert.equal(searchQuery(`repo: acme/uploads\nproblem_statement: ${FORM}`), query, "a card's request field");
+  assert.equal(searchQuery(FORM.replaceAll("\n", "\r\n")), query, "lines that end in a carriage return");
+});
+
+test("fewer than three headings, or comment lines inside a fence, are searched as written", () => {
+  for (const prompt of [
+    "# Uploads fail after one bucket timeout",
+    "## Background\nthe upload retry gives up early\n## Expected\nthree attempts with backoff",
+    "why does this loop stall?\n```sh\n# first\n# second\n# third\nuploader --all\n```",
+    "why does this loop stall?\n~~~sh\n# first\n```\n# second\n# third\n~~~\n## Expected\nit ends",
+  ])
+    assert.equal(searchQuery(prompt), prompt.replace(/\s+/g, " "), prompt);
+});
+
+test("a form that leaves less than a request is searched as it is written", () => {
+  const form = (field) => `### Summary\n\n${field}\n\n### Steps taken\n\n_No response_\n\n### Version\n\n_No response_`;
+  // under MIN_PROMPT_CHARS, and one word: a file name alone ranks that file's preamble
+  for (const field of ["fix it now", "src/uploads/retry.py"])
+    assert.equal(
+      searchQuery(form(field)),
+      `### Summary ${field} ### Steps taken _No response_ ### Version _No response_`,
+    );
+  assert.equal(searchQuery(form("retry gives up")), "retry gives up");
+});
+
+// The turn a host writes itself when a command it ran in the background ends.
+const NOTICE = [
+  "<task-notification>",
+  "<task-id>b7</task-id>",
+  "<output-file>/tmp/tasks/b7.output</output-file>",
+  "<status>completed</status>",
+  '<summary>Background command "Rebuild the lessons index" completed (exit code 0)</summary>',
+  "</task-notification>",
+].join("\n");
+
+test("a host's notice that a background task ended is no prompt", () => {
+  for (const notice of [NOTICE, `\n  ${NOTICE}`]) {
+    assert.equal(shouldAsk(notice), false);
+    assert.equal(codeLookup(notice), null);
+    for (const asksMemory of [false, true]) assert.equal(shouldRecall(notice, asksMemory), false);
+  }
+  const mention = "why does the session get a <task-notification> turn after a background command?";
+  assert.equal(shouldAsk(mention), true);
+  assert.equal(codeLookup(mention).op, "code.search");
+  for (const asksMemory of [false, true]) assert.equal(shouldRecall(mention, asksMemory), true);
+});
+
 test("a prompt that opens as a card of labelled lines is searched by its request field", () => {
   const report = "Float value formatting in FITS header\n\nA float is written with more digits than it was read with.";
   const card =
@@ -745,7 +831,7 @@ test("the hook sends the shared request and builds the shared block for every ca
     }
     assert.equal(lookup?.op, "code.search", c.name);
     const body = lookupBody(repo, lookup, { topK, token: "" });
-    // No `rerank` and no `llm_legs`: the hook's search runs what the deployment configures.
+    // `rerank` and `llm_legs` are "none", as the SDKs send them: the search starts no model call.
     const sent = { ...repo, ...BLOCKS.request, query: c.query, top_k: topK, consumer: "claude-code-prompt-pack" };
     // The request with its lines is the hook's alone (the next test).
     if ("report" in body) sent.report = body.report;
@@ -799,13 +885,17 @@ test("the pick is asked for a bug report with the option on, and its answer is h
   const repo = { org: "o", namespace: "code-x" };
   const report = "why does the upload crash on an empty bucket name";
   const plain = searchBody(repo, report, { token: "" });
-  // off, the request is the one sent without the option
-  assert.equal("rerank" in plain, false);
+  // off, the request names no reranker and no model-backed leg, whatever the deployment's defaults
+  assert.equal(plain.rerank, "none");
+  assert.equal(plain.llm_legs, "none");
   assert.deepEqual(lookupBody(repo, { op: "code.search", prompt: report }, { token: "" }), plain);
   const asked = lookupBody(repo, { op: "code.search", prompt: report }, { token: "", pick: true });
+  // the pick is the one model call the option asks for: still no model-backed leg
   assert.deepEqual(asked, { ...plain, rerank: PICK });
+  assert.equal(pickAsked(asked), true);
+  assert.equal(pickAsked(plain), false);
   // a question is not a bug report: the server would not pick for it
-  assert.equal("rerank" in searchBody(repo, "where do we retry s3 uploads", { token: "", pick: true }), false);
+  assert.equal(searchBody(repo, "where do we retry s3 uploads", { token: "", pick: true }).rerank, "none");
   // a typed lookup has no pick
   const typed = lookupBody(repo, { op: "code.callers", name: "upload" }, { token: "", pick: true });
   assert.equal("rerank" in typed, false);

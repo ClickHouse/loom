@@ -1,5 +1,11 @@
 // The session-start context.pack request.
 //
+// A session whose prompt recall is still ahead (`recallFollows`) is not
+// searched for here: no prompt exists yet, and the recall searches with the
+// prompt as its query (lib/prompt-recall.mjs). Its pack sends no query, and
+// the server lists the namespace's pinned and newest memories instead: the
+// rows that reach a session whose recall abstains.
+//
 // `context.pack` can render a `runs` section — one line per recent session of
 // this identity (date, run status, goal, tool calls by kind with errors, files
 // touched, digest) — the shortlist an agent reads before opening a session with
@@ -9,8 +15,9 @@
 
 import path from "node:path";
 
-import { envNumber, envSwitch, hookClient } from "./loom-client.mjs";
+import { envNumber, envSwitch, hookClient, planeEnabled, promptRecallMode } from "./loom-client.mjs";
 import { recalledDataBlock } from "./prompt-recall.mjs";
+import { indexStanding } from "./repo-scope.mjs";
 import { sessionRunId } from "./run-hook.mjs";
 import { blockKeyFor, noteBranch } from "./working-memory.mjs";
 
@@ -43,19 +50,33 @@ export function bookmarkBranch(result, project) {
   return at < 0 ? "" : noteBranch(rendered.slice(at + open.length).split("</working-memory>")[0]);
 }
 
+/** Whether this wiring's prompts get the memory recall
+ *  (hooks/loom-prompt-recall.mjs): the mode runs the memory plane, the recall
+ *  is on, and the hooks are a plugin's, whose hooks.json runs it at a prompt:
+ *  Claude Code's (`ownsMcpEntry`) or Codex's. A hand-wired client
+ *  (hooks/hooks.generic.json) wires no recall. */
+export function recallFollows(env = process.env, client = hookClient(process.argv, env)) {
+  if (!planeEnabled("memory", env) || promptRecallMode(env) === "off") return false;
+  return ownsMcpEntry(env, client) || client === "codex";
+}
+
 /** The body of the session-start pack. `runId` is the run hook's id for the
- *  session ("" when none); `bookmark: false` asks for no project's bookmark. */
+ *  session ("" when none); `bookmark: false` asks for no project's bookmark;
+ *  `recallAhead` leaves the search to the prompt recall: with no query a
+ *  startup pack lists pinned and recent memories, and matches no procedure. */
 export function startPackBody(
   scope,
   payload,
-  { tokenBudget = 1200, runId = "", env = process.env, bookmark = true } = {},
+  { tokenBudget = 1200, runId = "", env = process.env, bookmark = true, recallAhead = false } = {},
 ) {
   const sessionId = payload.session_id || "";
   const body = {
     org: scope.org,
     namespace: scope.namespace,
     agent: scope.agent,
-    query: `Resume work on ${scope.project}. Recent decisions, conventions, open issues, recurring errors.`,
+    ...(recallAhead
+      ? {}
+      : { query: `Resume work on ${scope.project}. Recent decisions, conventions, open issues, recurring errors.` }),
     // The session's run: a pack that names the run also
     // carries the run's scratchpad, ahead of the session note.
     run_id: runId || "-",
@@ -159,13 +180,57 @@ export function matchNoteLine(entry, remotes = []) {
   return `# Loom code index: matched ${remote} ${checkout} → ${entry.namespace}`;
 }
 
-/** The primer line when no candidate (nor a fork's upstream)
- *  is an indexed repository the caller reads. */
-export function notIndexedLine(remotes = []) {
+/** The primer line when no candidate (nor a fork's upstream) is in an index
+ *  the caller reads, as the server answered it: the index that holds a
+ *  candidate and why this caller may not read it (`entry.unreadable`, the
+ *  lookup's `refusedRow`), else that this server holds none. It states what
+ *  is, and asks the reader for nothing. */
+export function notIndexedLine(remotes = [], entry = null) {
+  const refused = entry?.unreadable;
+  if (refused?.repo && refused.namespace) {
+    return `# Loom code index: ${refused.repo} is indexed here as ${refused.namespace}, and ${refusalWords(refused)}.\n\n`;
+  }
   const names = (remotes || []).map((r) => r.name || r.slug).filter(Boolean);
   const first = names[0] || "this repository";
   const rest = names.length > 1 ? ` (nor ${names.slice(1).join(", ")})` : "";
-  return `# Loom code index: ${first}${rest} is not an indexed repository.\n\n`;
+  return `# Loom code index: ${first}${rest} is not in this Loom's code index.\n\n`;
+}
+
+/** Why the caller may not read an index (the lookup's `refusedRow`), as the
+ *  server answered it: the token does not name the namespace, the principal
+ *  is not a reader (with how the namespace is joined, or that a request is
+ *  pending), or the index is closed to it. */
+export function refusalWords(refused) {
+  if (refused.reason === "token_scope") return "this session's token does not name that namespace";
+  if (refused.reason !== "not_member") return "this session's principal may not read it";
+  const how =
+    refused.standing === "pending"
+      ? "a request to join is pending"
+      : refused.joinPolicy === "open"
+        ? "the namespace is open to join"
+        : "a maintainer approves readers";
+  return `this session's principal is not a reader of it (${how})`;
+}
+
+/** How far an index that is being built has come: its stage, and the share
+ *  of its chunks embedded while some are not. "" when the entry says neither. */
+export function stageWords(entry) {
+  const embedded = entry.coverage < 1 ? `${Math.floor(entry.coverage * 100)}% of its chunks embedded` : "";
+  return [entry.stage && `stage ${entry.stage}`, embedded].filter(Boolean).join(", ");
+}
+
+/** The primer line for an index the caller reads that is not ready
+ *  (`indexStanding`): still being built, or stopped on an error. "" for a
+ *  ready one. */
+export function buildingLine(entry) {
+  const standing = entry?.indexed ? indexStanding(entry) : "ready";
+  if (standing === "ready") return "";
+  const repo = entry.repo || entry.namespace;
+  if (standing === "error") {
+    return `# Loom code index: the first index of ${repo} stopped on an error, so searches of it are incomplete.`;
+  }
+  const where = stageWords(entry);
+  return `# Loom code index: ${repo} is still being indexed${where ? ` (${where})` : ""}, so searches of it are incomplete.`;
 }
 
 /** Whether the session's MCP entry is the Claude Code plugin's own, which

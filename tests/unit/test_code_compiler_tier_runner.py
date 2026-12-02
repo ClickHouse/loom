@@ -159,8 +159,9 @@ async def test_a_refused_delta_holds_the_tier_without_running_it(
     worker: str, module: str, watermark: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A delta refused over the window from the watermark to the target, under the caps
-    and the inputs in effect: the next pass skips the entry before its checkout moves,
-    and writes nothing, so the failing record stands."""
+    and the inputs in effect: the next pass skips the entry before its checkout moves.
+    The Go tier writes the hold's record (`tier_health:go`) and nothing else; the other
+    tiers write nothing, so the failing record stands."""
     w = importlib.import_module(module)
     cfg = _Cfg(tmp_path)
 
@@ -180,7 +181,8 @@ async def test_a_refused_delta_holds_the_tier_without_running_it(
     result, ctx = await _run(w, cfg, repo, owns=True)
     assert result.skipped == [f"code-x: delta refused at {'b' * 12}; held until its inputs change"]
     assert not result.errors and ctx.count == 0
-    repo.set_state.assert_not_awaited()
+    written = [call.args[2] for call in repo.set_state.await_args_list]
+    assert written == (["tier_health:go"] if worker == "code_scip_go_delta" else [])
 
 
 @pytest.mark.asyncio

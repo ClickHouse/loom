@@ -96,7 +96,8 @@ class WorkflowState:
 
     # Populated by bulk_write step
     written: list[dict[str, Any]] = field(default_factory=list)
-    # The entries bulk_set refused: {memory_key, verdict} each.
+    # The facts not written: {memory_key, verdict} for each entry bulk_set refused and
+    # each one skipped before it for a value its writer deleted.
     refused: list[dict[str, str]] = field(default_factory=list)
 
     # Pipeline metadata

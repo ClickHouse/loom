@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import math
 import time
 from dataclasses import dataclass
 
@@ -90,32 +89,33 @@ async def search(org: str, namespaces: list[str], query: str, *, top_k: int) -> 
                     and source.credential_mode == "connected"
                     and source.owner_subject == subject
                     and source.access == MIRRORED_ACCESS
-                    and source.kind in ("gdrive", "notion")
+                    and (
+                        source.kind in ("gdrive", "notion")
+                        or (
+                            source.kind == "linear" and live_provider_search.linear_projects(source)
+                        )
+                    )
                 ][: settings.knowledge_live_search_max_sources]
                 if not selected:
                     return None
                 # Real opt-in work activates the same durable protection as mirrored sources.
                 await session_admission.require(auth)
-
-            contributions = []
-            total_budget = min(top_k, settings.knowledge_live_search_max_hits)
-            num_sources = len(selected)
-            search_deadline = deadline - min(0.02, settings.knowledge_live_search_timeout_s * 0.2)
-
+            # Leave half the remaining request budget for account and membership revalidation.
+            search_deadline = (time.monotonic() + deadline) / 2
+            contributions: list[Contribution] = []
+            remaining = min(top_k, settings.knowledge_live_search_max_hits)
             for i, source in enumerate(selected):
-                if total_budget <= 0 or (i > 0 and time.monotonic() >= search_deadline):
+                if remaining <= 0 or time.monotonic() >= search_deadline:
                     break
-
-                sources_left = num_sources - i
-                source_quota = min(total_budget, math.ceil(total_budget / sources_left))
-
+                sources_left = len(selected) - i
+                quota = (remaining + sources_left - 1) // sources_left
                 try:
                     async with asyncio.timeout_at(search_deadline):
                         authority = await connected_accounts.resolve(
                             org,
                             source.namespace,
                             source.name,
-                            deadline=deadline,
+                            deadline=search_deadline,
                             expected_source_id=source.source_id,
                         )
                         if authority.source != source:
@@ -124,25 +124,22 @@ async def search(org: str, namespaces: list[str], query: str, *, top_k: int) -> 
                         async def native(
                             access: CheckedAccess,
                             authority: connected_accounts.SourceAuthority = authority,
-                            source_quota: int = source_quota,
+                            quota: int = quota,
                         ) -> list[live_provider_search.LiveProviderHit]:
                             return await live_provider_search.search(
                                 authority.source,
                                 access,
                                 query,
-                                top_k=source_quota,
-                                deadline=deadline,
+                                top_k=quota,
+                                deadline=search_deadline,
                             )
 
-                        hits = tuple(await authority.run(native))[:source_quota]
+                        hits = tuple(await authority.run(native))[:quota]
                         if hits:
                             contributions.append(Contribution(authority, hits))
-                            total_budget -= len(hits)
-                except Exception:  # noqa: BLE001 - timeout or provider failure never drops prior contributions
-                    if time.monotonic() >= search_deadline:
-                        break
+                            remaining -= len(hits)
+                except Exception:  # noqa: BLE001 - a failed provider cannot discard earlier contributions
                     continue
-
             return LiveResult(tuple(contributions), deadline) if contributions else None
         except Exception:  # noqa: BLE001 — optional private search never exposes account/provider detail
             return None

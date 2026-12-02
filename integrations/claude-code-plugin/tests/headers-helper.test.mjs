@@ -42,7 +42,14 @@ function run(env, box = sandbox()) {
     cwd: box.cwd,
     timeout: 5000,
   });
-  return { ...box, out, parsed: JSON.parse(out) };
+  return { ...box, out, parsed: withoutCallHeaders(JSON.parse(out)) };
+}
+
+// Every answer declares the agent's tool calls; the tests compare the rest.
+function withoutCallHeaders(parsed) {
+  const { "X-Loom-Call-Origin": origin, "X-Loom-Caller-Type": caller, ...rest } = parsed;
+  assert.deepEqual([origin, caller], ["tool", "agent"]);
+  return rest;
 }
 
 test("headersFor: a bearer for a token, an empty object for none", () => {
@@ -72,7 +79,7 @@ test("~/.loom/token file when neither env nor config names one", () => {
   assert.deepEqual(run({}, box).parsed, { Authorization: "Bearer file.tok" });
 });
 
-test("no token anywhere and no server to sign up with → {} (the server's 401 challenge is the symptom, not an empty bearer)", () => {
+test("no token anywhere and no server to sign up with → no bearer (the server's 401 challenge is the symptom, not an empty bearer)", () => {
   const { parsed, out } = run({ LOOM_BASE_URL: "http://127.0.0.1:9" });
   assert.deepEqual(parsed, {});
   assert.equal(out.trim().split("\n").length, 1, "exactly one JSON line on stdout");
@@ -115,8 +122,10 @@ test("headersFor: the scope header rides beside the bearer, only for an indexed 
 test("the helper reads the shunt's cache for the checkout it runs in", () => {
   const repo = gitRepo();
   const box = { ...sandbox(), cwd: repo };
+  // The entry is the one the helper's server gave its token.
+  const cached = (serverUrl = "http://localhost:7777") => cachePathFor(repo, box.tmp, { serverUrl, token: "env.tok" });
   fs.writeFileSync(
-    cachePathFor(repo, box.tmp),
+    cached(),
     JSON.stringify({
       ts: Date.now(),
       indexed: true,
@@ -134,7 +143,7 @@ test("the helper reads the shunt's cache for the checkout it runs in", () => {
   assert.equal(headerCarries(repo, sent, { tmp: box.tmp }), true);
   // a stale entry is not trusted; the helper's own lookup has no server here → bearer only
   fs.writeFileSync(
-    cachePathFor(repo, box.tmp),
+    cached("http://127.0.0.1:9"),
     JSON.stringify({
       ts: Date.now() - 11 * 60 * 1000,
       indexed: true,
@@ -148,10 +157,7 @@ test("the helper reads the shunt's cache for the checkout it runs in", () => {
   // A connection given no scope is noted as one, over the note of the one before.
   assert.equal(headerCarries(repo, sent, { tmp: box.tmp }), false);
   // off switch, and outside a repository: bearer only
-  fs.writeFileSync(
-    cachePathFor(repo, box.tmp),
-    JSON.stringify({ ts: Date.now(), indexed: true, org: "o", namespace: "n" }),
-  );
+  fs.writeFileSync(cached(), JSON.stringify({ ts: Date.now(), indexed: true, org: "o", namespace: "n" }));
   assert.deepEqual(run({ LOOM_API_KEY: "env.tok", LOOM_MCP_CODE_SCOPE: "off" }, box).parsed, {
     Authorization: "Bearer env.tok",
   });
@@ -168,8 +174,9 @@ test("the helper names the project directory in its URL's fragment, not the chec
   const pluginCheckout = gitRepo();
   const box = { ...sandbox(), cwd: pluginCheckout };
   const entry = (namespace) => JSON.stringify({ ts: Date.now(), indexed: true, org: "clickhouse", namespace });
-  fs.writeFileSync(cachePathFor(project, box.tmp), entry("code-project"));
-  fs.writeFileSync(cachePathFor(pluginCheckout, box.tmp), entry("code-plugin"));
+  const asked = { serverUrl: "http://localhost:7777", token: "env.tok" };
+  fs.writeFileSync(cachePathFor(project, box.tmp, asked), entry("code-project"));
+  fs.writeFileSync(cachePathFor(pluginCheckout, box.tmp, asked), entry("code-plugin"));
   const url = (dir) => ({ LOOM_API_KEY: "env.tok", CLAUDE_CODE_MCP_SERVER_URL: `http://h/mcp?toolset=coding#${dir}` });
   assert.deepEqual(run(url(project), box).parsed, {
     Authorization: "Bearer env.tok",
@@ -189,7 +196,8 @@ test("the plugin's entry asks for its tool schemas on demand, whatever the proje
     CLAUDE_CODE_MCP_SERVER_URL: `http://h/mcp?toolset=coding&schema_profile=plugin&mode=${mode}#${dir}`,
   });
   const repo = gitRepo();
-  // Nothing asks for a first Loom call, so no schema is read on every request.
+  // Nothing asks for a first Loom call: the server then loads the pre-edit read
+  // alone, and only where the connection carries the checkout's scope.
   assert.deepEqual(loadingHeader(plugin(repo)), ON_DEMAND);
   assert.deepEqual(loadingHeader(plugin(repo, "code")), ON_DEMAND);
   // an entry on another profile, or with none (Codex's): the server's own loading
@@ -263,7 +271,8 @@ test("checkoutScope: cache miss → one bounded lookup that also fills the cache
   assert.equal(calls[0][0], "code.repos");
   assert.deepEqual(calls[0][1].repos, ["github.com/clickhouse/example-private"]);
   assert.equal(calls[0][1].consumer, "claude-code-mcp-headers");
-  assert.equal(JSON.parse(fs.readFileSync(cachePathFor(repo, tmp), "utf8")).namespace, "code-example-private");
+  const cache = cachePathFor(repo, tmp, { token: "t" });
+  assert.equal(JSON.parse(fs.readFileSync(cache, "utf8")).namespace, "code-example-private");
   // a lookup that does not answer: unresolved, no header, retried later
   const silent = gitRepo();
   const none = await withTmpdir(tmp, () => checkoutScope(silent, { token: "t", post: async () => null }));
@@ -345,7 +354,7 @@ test("no token, sign-up reachable → the helper signs up and sends the bearer",
         (e, so) => (e ? reject(e) : resolve(so)),
       ),
     );
-    assert.deepEqual(JSON.parse(out), { Authorization: "Bearer fresh.tok" });
+    assert.deepEqual(withoutCallHeaders(JSON.parse(out)), { Authorization: "Bearer fresh.tok" });
     const cfg = JSON.parse(fs.readFileSync(path.join(box.home, ".loom", "config.json"), "utf8"));
     assert.equal(cfg.token, "fresh.tok");
   } finally {
@@ -391,7 +400,7 @@ test("a known server and no token yet → the helper sends the token the hook sa
     await new Promise((r) => setTimeout(r, 400));
     fs.mkdirSync(path.join(box.home, ".loom"));
     fs.writeFileSync(path.join(box.home, ".loom", "config.json"), JSON.stringify({ token: "given.tok" }));
-    assert.deepEqual(JSON.parse(await done), { Authorization: "Bearer given.tok" });
+    assert.deepEqual(withoutCallHeaders(JSON.parse(await done)), { Authorization: "Bearer given.tok" });
     assert.equal(signups, 0);
   } finally {
     srv.close();

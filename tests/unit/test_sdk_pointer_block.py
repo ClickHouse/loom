@@ -4,9 +4,8 @@ makes no text-generation call.
 
 `integrations/claude-code-plugin/tests/fixtures/pointer-block.json` is the rule: the
 plugin's tests and the TypeScript SDK's run the same cases, so the three send the same
-query and build the same block for the same prompt and answer. The SDKs' request also
-names no reranker and no model-backed leg (`sdk_request`), which the hook's leaves to
-the deployment.
+query and build the same block for the same prompt and answer. Every request names no
+reranker and no model-backed leg.
 
 The deployment tests run the SDK against the registered `code.search` op over a tiny
 index held in memory: the op's own models, routes, legs, calibration and page. The
@@ -34,8 +33,8 @@ from tests.unit.llm_fake import ScriptedLLM
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURES = ROOT / "integrations/claude-code-plugin/tests/fixtures"
 SHARED = json.loads((FIXTURES / "pointer-block.json").read_text())
-# What the SDK sends: the hook's fields, and no reranker and no model-backed leg.
-SENT = {**SHARED["request"], **SHARED["sdk_request"]}
+# What the SDK sends: the hook's fields, with no reranker and no model-backed leg.
+SENT = SHARED["request"]
 
 ISSUE = (
     "Uploads fail permanently after one bucket timeout\n\n"
@@ -625,8 +624,10 @@ async def test_without_either_field_the_same_deployment_calls_its_model(
     """The control: the count above is the request's doing, not the fixture's."""
     whole = pointers.search_request
 
-    def without(prompt: str, *, top_k: int = 3) -> dict[str, Any] | None:
-        body = whole(prompt, top_k=top_k)
+    def without(
+        prompt: str, *, top_k: int = 3, server_defaults: bool = False
+    ) -> dict[str, Any] | None:
+        body = whole(prompt, top_k=top_k, server_defaults=server_defaults)
         assert body is not None
         del body[dropped]
         return body
@@ -636,6 +637,28 @@ async def test_without_either_field_the_same_deployment_calls_its_model(
         await bot.code.pointer_block(ISSUE, namespace="code-uploads")
     assert deployment.llm.calls
     assert deployment.answers[0]["retrieval_work"][stage] == 1
+
+
+async def test_with_server_defaults_the_request_names_neither_field_and_the_deployment_runs_its_models(
+    deployment: Deployment,
+) -> None:
+    """The argument's cost on the same deployment: the hypothetical-answer leg, the
+    concept expansion and the reranker each call the model, and the leg's passage is
+    embedded beside the query."""
+    assert pointers.search_request(ISSUE, server_defaults=True) == {
+        k: v
+        for k, v in (pointers.search_request(ISSUE) or {}).items()
+        if k not in ("rerank", "llm_legs")
+    }
+    async with _bot() as bot:
+        assert await bot.code.pointer_block(ISSUE, namespace="code-uploads", server_defaults=True)
+    sent = deployment.requests[0]
+    assert "rerank" not in sent and "llm_legs" not in sent
+    assert len(deployment.llm.calls) == 3
+    assert len(deployment.embedder.calls) == 2
+    work = deployment.answers[0]["retrieval_work"]
+    assert work["hyde_queries"] == 1
+    assert work["rerank_default"] == 1
 
 
 async def test_an_issue_about_another_repository_gets_no_block(deployment: Deployment) -> None:

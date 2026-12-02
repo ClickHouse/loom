@@ -12,6 +12,7 @@ The SDK's version is the server release's; which servers it works with is in
 [supported versions](https://github.com/ClickHouse/loom/blob/main/docs/operations/supported-versions.md).
 A release not yet on npm installs from its assets
 ([installing from a GitHub Release](https://github.com/ClickHouse/loom/blob/main/docs/development/release-process.md#installing-from-a-github-release)).
+Check the [Node version required to build from source](https://loom.clickhouse.com/docs/reference/typescript-sdk#install).
 For a clone at `<clone>`, build it with
 `npm --prefix <clone>/sdk/typescript ci && npm --prefix <clone>/sdk/typescript run build`,
 then run `npm install <clone>/sdk/typescript` in your project.
@@ -450,9 +451,10 @@ const block = await bot.pointerBlock(issueText, { namespace: "code-repo" });
 const taskPrompt = block ? `${block}\n\n${issueText}` : issueText;
 ```
 
-It is the block the coding-agent plugins add to the same prompt, or `""` when the index
-does not stand behind its answer. One `code.search` with no reranker and no model-backed
-leg; of the prompt it sends at most 2,000 characters of the request inside it, with
+It is built by the coding-agent plugins' rule (the same query, and the same gate and
+text for the same answer), or `""` when the index does not stand behind its answer. One
+`code.search` with no reranker and no model-backed leg, unless `serverDefaults: true`
+leaves both to the deployment's settings; of the prompt it sends at most 2,000 characters of the request inside it, with
 credentials replaced. See the
 [code pointers guide](https://loom.clickhouse.com/docs/guides/issue-code-pointers/).
 

@@ -10,11 +10,15 @@ import { redactHead, redactSecrets } from "./loom-client.mjs";
 
 export const MIN_PROMPT_CHARS = 12;
 
-/** Skip short prompts ("yes", "continue", "/compact") and slash commands. */
+// What a host opens a turn with that it writes itself, when a command it ran in the
+// background ends: nobody asked anything, and its words name scripts, not the task.
+const HOST_NOTICE = "<task-notification>";
+
+/** Skip short prompts ("yes", "continue", "/compact"), slash commands and a host's own notice. */
 export function shouldAsk(prompt, minChars = MIN_PROMPT_CHARS) {
   const p = String(prompt || "").trim();
   if (p.length < minChars) return false;
-  if (p.startsWith("/")) return false;
+  if (p.startsWith("/") || p.startsWith(HOST_NOTICE)) return false;
   const query = searchQuery(p);
   if (
     SELF_CONTAINED_RE.test(query) ||
@@ -42,7 +46,8 @@ export function shouldRecall(prompt, asksMemory) {
   if (!asksMemory) return shouldAsk(prompt);
   const p = String(prompt || "").trim();
   const query = searchQuery(p);
-  return p.length >= MIN_PROMPT_CHARS && !p.startsWith("/") && !SELF_CONTAINED_RE.test(query) && !CHAT_RE.test(query);
+  if (p.length < MIN_PROMPT_CHARS || p.startsWith("/") || p.startsWith(HOST_NOTICE)) return false;
+  return !SELF_CONTAINED_RE.test(query) && !CHAT_RE.test(query);
 }
 
 const MEMORY_QUERY_RES = [
@@ -158,25 +163,70 @@ const CARD_REQUEST_RE =
  *  code the request is about. A card's lead-in and other fields are not
  *  searched either: a file name there stops the index ranking definitions
  *  ahead of a file's other chunks, a word like `manual` reads as asking for
- *  documentation, and an id or a commit hash takes a search term. */
+ *  documentation, and an id or a commit hash takes a search term. The
+ *  headings of a filled-in form are not searched (`withoutFormLines`), unless
+ *  what they leave is no request: under MIN_PROMPT_CHARS, or one word. */
 export function searchQuery(prompt) {
-  const q = oneLine(requestText(prompt));
+  const body = requestBody(prompt);
+  const asked = oneLine(withoutInstructions(withoutFormLines(body)));
+  const q = asked.length >= MIN_PROMPT_CHARS && asked.includes(" ") ? asked : oneLine(withoutInstructions(body));
   return q.length >= MIN_PROMPT_CHARS ? q : String(prompt || "").trim();
 }
 
 const oneLine = (text) => text.replace(/\s+/g, " ").trim();
 
 /** The request of `searchQuery` as it is written: the same sentences, each
- *  with the whitespace that follows it, so the text keeps its lines. */
+ *  with the whitespace that follows it, so the text keeps its lines, and a
+ *  form's headings with them. */
 function requestText(prompt) {
+  return withoutInstructions(requestBody(prompt));
+}
+
+/** The request inside a prompt: a wrapper block's text or a card's request
+ *  field, when it is long enough to be one, else the prompt. */
+function requestBody(prompt) {
   const p = String(prompt || "");
   const long = (text) => (text !== null && text.length >= MIN_PROMPT_CHARS ? text : null);
-  const body = long(wrappedBlock(p)) ?? long(cardRequest(p)) ?? p;
+  return long(wrappedBlock(p)) ?? long(cardRequest(p)) ?? p;
+}
+
+/** `body` without the sentences that only instruct the agent, trimmed. */
+function withoutInstructions(body) {
   const parts = body.split(/((?<=[.!?])\s+|\n{2,})/);
   let kept = "";
   for (let at = 0; at < parts.length; at += 2)
     if (!INSTRUCTION_RE.test(parts[at])) kept += parts[at] + (parts[at + 1] ?? "");
   return kept.trim();
+}
+
+// A Markdown heading line (`#` to `######`, then text), a form field left empty, and
+// the line that opens or closes a fenced block.
+const HEADING_LINE_RE = /^[ \t]{0,3}#{1,6}[ \t]+\S/;
+const EMPTY_FIELD_RE = /^[ \t]*_No response_[ \t\r]*$/;
+const FENCE_RE = /^[ \t]{0,3}(```|~~~)/;
+// A text with this many heading lines is a filled-in form: a tracker's issue form
+// puts one above every field.
+const FORM_MIN_HEADINGS = 3;
+
+/** `text` without the heading lines of a filled-in form and the fields left
+ *  empty. A repository keeps the same headings in its issue template and in
+ *  the code that writes a report for one, and the search ranks those first.
+ *  A `#` line inside a fenced block is a comment of the code pasted there
+ *  and stays, as does all of a text with fewer headings. */
+function withoutFormLines(text) {
+  const kept = [];
+  let headings = 0;
+  let fence = "";
+  for (const line of text.split("\n")) {
+    const mark = FENCE_RE.exec(line)?.[1];
+    if (mark && (!fence || mark === fence)) fence = fence ? "" : mark;
+    else if (!fence && HEADING_LINE_RE.test(line)) {
+      headings += 1;
+      continue;
+    } else if (!fence && EMPTY_FIELD_RE.test(line)) continue;
+    kept.push(line);
+  }
+  return headings >= FORM_MIN_HEADINGS ? kept.join("\n") : text;
 }
 
 // The most of a request sent beside the query: the server reads no more of one.
@@ -228,13 +278,18 @@ function cardRequest(p) {
 }
 
 /** Body for the per-prompt code.search. The query is redacted: code.search
- *  keeps it in loom.code_search_trace. With the install's pick option (`pick`)
- *  a query that reads as a bug report asks for the listwise pick. */
+ *  keeps it in loom.code_search_trace. The request names no reranker and no
+ *  model-backed leg, so a prompt starts no model call but the query's
+ *  embedding, whatever the deployment's defaults name
+ *  (LOOM_CODE_SEARCH_RERANK_DEFAULT, a HyDE or concept-expansion model). With
+ *  the install's pick option (`pick`) a query that reads as a bug report asks
+ *  for the listwise pick, the one model call that option turns on. */
 export function searchBody(repo, prompt, { topK = 3, token, pick = false } = {}) {
-  const body = {
+  const query = redactHead(searchQuery(prompt), 2000, token).slice(0, 2000);
+  return {
     org: repo.org,
     namespace: repo.namespace,
-    query: redactHead(searchQuery(prompt), 2000, token).slice(0, 2000),
+    query,
     ...requestReport(prompt, token),
     top_k: topK,
     token_budget: 600,
@@ -242,10 +297,10 @@ export function searchBody(repo, prompt, { topK = 3, token, pick = false } = {})
     annotate: false,
     // the pointers are all this hook renders; the pre-edit hook serves the files' memories
     include_lessons: false,
+    rerank: pick && issueShaped(query) ? PICK : "none",
+    llm_legs: "none",
     consumer: "claude-code-prompt-pack",
   };
-  if (pick && issueShaped(body.query)) body.rerank = PICK;
-  return body;
 }
 
 // The listwise pick: the server's pick model chooses the pointers among its ranked
@@ -300,8 +355,11 @@ export function issueShaped(query) {
  *  and a `medium` or `low` answer send none. An answer the pick was not asked
  *  for is not held to it. */
 export function pickHolds(body, res) {
-  return body?.rerank !== PICK || res?.pick_confidence === "high";
+  return !pickAsked(body) || res?.pick_confidence === "high";
 }
+
+/** Whether a search body asks for the listwise pick. */
+export const pickAsked = (body) => body?.rerank === PICK;
 
 /** Gate on the index's own verdict, not on the caller's optimism: the answer
  *  it labels low-risk (`retrieval_risk`, banded by the deployment's own
@@ -605,7 +663,7 @@ export function renderPack(res, { cap = 3, header } = {}) {
  * with. A picked answer sends at most `PICK_CAP`.
  */
 export function pointerBlock(body, res, prompt, { topK = 3, minConfidence = null } = {}) {
-  const picked = Boolean(body.rerank);
+  const picked = pickAsked(body);
   const cap = picked ? Math.min(topK, PICK_CAP) : topK;
   const pointers =
     accept(res, minConfidence) && pickHolds(body, res)

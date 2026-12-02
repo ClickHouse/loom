@@ -31,6 +31,7 @@ import re
 from collections.abc import Set
 from typing import Any
 
+from server.observability import invocation
 from server.operations.base import Operation
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
 from server.operations.toolsets import hidden_from_mcp, resolve_toolset
@@ -365,6 +366,7 @@ def route(
         return req, None  # `_call_tool` refuses `loom_op` on the assistant toolset
     name = str(args.get("op") or "").strip()
     if name.lower() in _HELP:
+        invocation.name_call("loom_op.help")
         return req, _result(req.get("id"), catalog(str(args.get("query") or ""), toolset=toolset))
     # a hidden op is not here, so its name gets hidden_refusal
     by_name = {op.name: op for op in ALL_OPERATIONS if not is_hidden(op.name)}

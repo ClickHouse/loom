@@ -137,6 +137,51 @@ async def test_a_cancelled_stop_kills_the_child(monkeypatch, tmp_path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_stop_cancelled_while_joining_the_watcher_kills_the_child(
+    monkeypatch, tmp_path
+) -> None:
+    ready = _stubborn(monkeypatch, tmp_path)
+    workers = child.ChildWorkers(_Lease(remaining=30.0), retire_child=AsyncMock())
+    watching = workers._keep_running
+    joining = asyncio.Event()
+
+    async def slow_watch() -> None:
+        try:
+            await watching()
+        except asyncio.CancelledError:
+            joining.set()
+            # Held until the stop is cancelled, when gather cancels this sleep;
+            # bounded so a cleanup stop_all cannot hang on it.
+            await asyncio.sleep(5)
+
+    monkeypatch.setattr(workers, "_keep_running", slow_watch)
+    stopping: asyncio.Task[None] | None = None
+    try:
+        workers.start_all()
+        await _until(ready.exists)
+        proc = workers._proc
+        assert proc is not None
+        stopping = asyncio.create_task(workers.stop_all())
+        await asyncio.wait_for(joining.wait(), timeout=5)
+        stopping.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(stopping, timeout=5)
+        await asyncio.wait_for(proc.wait(), timeout=5)
+        assert proc.returncode == -signal.SIGKILL
+        # The stop's cleanup ran: it closed the deadline pipe.
+        assert workers._write_fd is None
+    finally:
+        if stopping is not None:
+            stopping.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await stopping
+        # A child still ignoring SIGTERM here would hold stop_all for STOP_TIMEOUT_S.
+        if workers._proc is not None and workers._proc.returncode is None:
+            workers._proc.kill()
+        await workers.stop_all()
+
+
+@pytest.mark.asyncio
 async def test_a_child_that_exits_unasked_is_started_again(monkeypatch) -> None:
     monkeypatch.setattr(child, "RESTART_DELAY_S", 0.01)
     monkeypatch.setattr(child, "child_argv", lambda fd, _alive_fd: [sys.executable, "-c", "pass"])

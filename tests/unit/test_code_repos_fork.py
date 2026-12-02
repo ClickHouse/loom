@@ -368,3 +368,46 @@ def test_a_cancelled_caller_takes_its_github_reads_with_it() -> None:
         assert cancelled == ["someone/clickhouse"]
 
     asyncio.run(main())
+
+
+@pytest.mark.asyncio
+async def test_a_readable_row_carries_the_repositorys_key_with_its_host(
+    plane, github, monkeypatch
+) -> None:
+    """An entry the operator named `owner/name` says its host only in its remote. The
+    row's key names both, so a client tells the entry from a namesake on another host."""
+    import server.code.domain.index.repos as repos
+
+    def entry(ns: str, repo: str, remote: str):
+        return repo_config(
+            org=ORG,
+            namespace=ns,
+            repo=repo,
+            git_remote=remote,
+            git_branch="main",
+            classification="standard",
+            org_readable=True,
+        )
+
+    entries = [
+        entry("code-clickhouse", "ClickHouse/ClickHouse", ""),
+        entry("code-app", "team/app", "git@git.example.com:team/app.git"),
+        entry("code-tool", "git.example.com/team/tool", "https://git.example.com/team/tool.git"),
+        entry("code-mirror", "Team/Lib", "/srv/mirrors/lib.git"),
+    ]
+    monkeypatch.setattr(repos, "configured_repos", lambda: entries)
+    index_status.reset_repo_status_cache()
+    keys = {r.namespace: r.repo_key for r in await _repos()}
+    assert keys == {
+        "code-clickhouse": "github.com/clickhouse/clickhouse",
+        # the name alone reads as GitHub's; the remote says the host
+        "code-app": "git.example.com/team/app",
+        "code-tool": "git.example.com/team/tool",
+        # a local mirror names no host: the name decides
+        "code-mirror": "github.com/team/lib",
+    }
+    # the candidate filter still finds the entry by its owner and name
+    rows = await _repos(repos=["team/app"])
+    assert [(r.namespace, r.repo, r.repo_key) for r in rows] == [
+        ("code-app", "team/app", "git.example.com/team/app")
+    ]

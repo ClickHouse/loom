@@ -541,11 +541,12 @@ async def _gate_future_prs(
                 future.add(int(num))
     # The PR plane knows merged PRs only. Issues and open / abandoned PRs —
     # the numbers agents cite most — live in loom.code_gh_items; resolve the
-    # rest there. Absent table or row: never gated.
+    # rest there. Absent table or row: never gated. The read takes the whole table: the
+    # gate asks when a number was opened, whatever commit the index is at.
     rest = [n for n in numbers if n not in known]
     if rest:
         try:
-            items = await repo.items_by_number(code_org, code_ns, rest)
+            items = await repo.items_by_number(code_org, code_ns, rest, within_head=False)
         except Exception as e:  # noqa: BLE001 — absent table or row: never gated
             logger.debug("gh-items temporal lookup failed: %s", e)
             items = {}

@@ -118,6 +118,7 @@ such an override with `bearer_token_env_var` and `?toolset=coding`, and writes `
 | edits go through `apply_patch`                                   | file context and blast radius read the target paths out of the patch text (`*** Update File:` / `*** Add File:`)                                                                                                                                                                                                                                                           |
 | `transcript_path` may be missing or in Codex's own shape         | the hooks keep a turn journal: `loom-run` records each prompt, `loom-conversation` each reply (`last_assistant_message`) at Stop; the working-memory note, the run close, the conversation plane and session memory read it                                                                                                                                                |
 | no per-turn token counters in the payload                        | `loom-usage` is not wired                                                                                                                                                                                                                                                                                                                                                  |
+| no file for the session's shell environment                      | no [test report](claude-code.md#the-test-report): no option is added to `PYTEST_ADDOPTS`, and `loom-test-report` is not wired                                                                                                                                                                                                                                              |
 | `SessionEnd` hooks get about one second                          | only fire-and-forget scripts run there (capture, run close, session memory, session brief); conversation turns are sent at Stop                                                                                                                                                                                                                                            |
 | no `PostToolUseFailure` event                                    | a `PostToolUse` result flagged as an error (`is_error`, `isError` or `error`) is observed as type `error`                                                                                                                                                                                                                                                                  |
 | the mentor-hint hook matches every tool                          | it ignores results without a Loom `hint` and makes no request of its own                                                                                                                                                                                                                                                                                                   |
@@ -143,11 +144,14 @@ writes [the instruction block](claude-code.md#the-instruction-block) into `AGENT
 the repository root; without that block the agent rarely searches Loom's code index. It
 writes nothing under `LOOM_MODE=memory` or in a checkout no index holds, and says why.
 Codex has no install option, so the variables decide
-[what a prompt gets](claude-code.md#what-a-prompt-gets): `LOOM_PROMPT_PACK=on` adds the
-code index's pointers to each prompt, `LOOM_PROMPT_RECALL` sets the memory recall and
-`LOOM_PROMPT_CONTEXT=off` stops both. The block's text follows `LOOM_PROMPT_PACK` alone,
-so run the skill again after setting or unsetting it; `LOOM_PROMPT_CONTEXT` does not
-change the block.
+[what a prompt gets](claude-code.md#what-a-prompt-gets): `LOOM_PROMPT_PACK` is `auto`
+when unset, which adds the code index's pointers to each prompt where the Loom the session
+talks to holds the checkout's own repository and sends no prompt text to the code index
+elsewhere, `on` or `off`; `LOOM_PROMPT_RECALL` sets the memory recall and
+`LOOM_PROMPT_CONTEXT=off` stops both. `LOOM_PROMPT_PACK=off` is the one line that turns the
+pointers off. The block's text follows `LOOM_PROMPT_PACK` and whether the checkout's own
+repository is indexed, so run the skill again after setting or unsetting the variable or
+once the repository is indexed; `LOOM_PROMPT_CONTEXT` does not change the block.
 `$loom-setup --remove` takes the block out, and the `loom-status` skill warns when a
 checkout has none.
 

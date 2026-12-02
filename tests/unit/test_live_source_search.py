@@ -35,13 +35,14 @@ async def _request(auth, *, bag=True, tail=True, protected=True):
 
 
 @pytest.fixture
-def native(monkeypatch):
+def native(monkeypatch, request):
     from server.knowledge.store import mirror_latch
     from server.settings import settings
 
     monkeypatch.setattr(settings, "auth_required", True)
     monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", True)
     auth = principal("viewer", org="org", namespaces=("allowed",), service_account=False)
+    kind = getattr(request, "param", "gdrive")
     source = SimpleNamespace(
         namespace="allowed",
         name="personal",
@@ -50,12 +51,15 @@ def native(monkeypatch):
         credential_mode="connected",
         owner_subject="canonical@example.test",
         access=MIRRORED_ACCESS,
-        kind="gdrive",
+        kind=kind,
+        items=[{"type": "project", "id": "22345678-1234-1234-1234-123456789abc"}],
     )
     state = SimpleNamespace(
         auth=auth,
         source=source,
         sources=[source],
+        registrations={(source.namespace, source.name, source.source_id): source},
+        hits={},
         events=[],
         resolutions=[],
         authorities=[],
@@ -70,10 +74,16 @@ def native(monkeypatch):
     hit = live_search.live_provider_search.LiveProviderHit(
         "private-id",
         "Private title",
-        "https://drive.google.com/file/d/private-id",
-        "gdrive",
+        {
+            "gdrive": "https://drive.google.com/file/d/private-id",
+            "notion": "https://notion.so/private-id",
+            "linear": "https://linear.app/document/private-id",
+        }[kind],
+        kind,
         "private excerpt",
     )
+
+    state.hits[source.source_id] = [hit]
 
     def private(stage):
         state.events.append(stage)
@@ -110,16 +120,8 @@ def native(monkeypatch):
 
     async def resolve(org, namespace, name, *, deadline, expected_source_id):
         private("resolve")
-        matched = next(
-            (
-                s
-                for s in state.sources
-                if (org, s.namespace, s.name) == ("org", namespace, name)
-                and s.source_id == expected_source_id
-            ),
-            None,
-        )
-        assert matched is not None
+        assert org == "org"
+        matched = state.registrations[namespace, name, expected_source_id]
         state.resolutions.append((namespace, name, expected_source_id, deadline))
         state.deadline = deadline
         authority = Authority(matched)
@@ -141,8 +143,12 @@ def native(monkeypatch):
 
     async def revalidate(selected, access, actual_hit, *, deadline):
         private("membership")
-        assert selected in state.sources and access is state.access and actual_hit is not None
-        assert deadline == state.deadline
+        assert (
+            selected is state.registrations[selected.namespace, selected.name, selected.source_id]
+        )
+        assert access is state.access
+        assert any(actual_hit is hit for hit in state.hits[selected.source_id])
+        assert deadline > state.deadline
         return True
 
     monkeypatch.setattr(live_search.connected_accounts, "own_subject", own_subject)
@@ -164,6 +170,7 @@ async def test_live_search_requires_real_request_privacy_ownership(native, missi
     assert not native.started.is_set()
 
 
+@pytest.mark.parametrize("native", ["gdrive", "notion", "linear"], indirect=True)
 async def test_live_search_keeps_only_asker_connected_authorized_sources_and_original_authority(
     native,
 ):
@@ -176,6 +183,7 @@ async def test_live_search_keeps_only_asker_connected_authorized_sources_and_ori
             {"owner_subject": "other@example.test"},
             {"active": False},
             {"access": "shared"},
+            {"kind": "recording"},
         )
     ] + [native.source]
     async with _request(native.auth):
@@ -183,18 +191,47 @@ async def test_live_search_keeps_only_asker_connected_authorized_sources_and_ori
         assert result is not None
         assert len(native.resolutions) == len(result.contributions) == 1
         assert result.contributions[0].authority is native.authorities[0]
-        assert result.deadline == native.deadline
+        assert all(hit.provider == native.source.kind for hit in result.hits)
+        assert result.deadline > native.deadline
         assert await live_search.publish(result) is result
         assert result.fresh()
         assert native.events[:4] == ["subject", "sources", "latch", "resolve"]
         assert native.events.count("provider") == native.events.count("membership") == 1
 
 
+@pytest.mark.parametrize(
+    "project",
+    [
+        pytest.param({"type": "project", "slug_id": "123456789abc"}, id="slug-only"),
+        pytest.param({"type": "project", "id": "invalid"}, id="invalid-id"),
+    ],
+)
+async def test_linear_source_without_a_project_id_does_not_take_a_search_slot(
+    native, monkeypatch, project
+):
+    monkeypatch.setattr(live_search.settings, "knowledge_live_search_max_sources", 1)
+    ineligible = SimpleNamespace(
+        **{
+            **vars(native.source),
+            "kind": "linear",
+            "name": "ineligible",
+            "source_id": "ineligible-source",
+            "items": [project],
+        }
+    )
+    native.sources = [ineligible, native.source]
+    async with _request(native.auth):
+        result = await live_search.search("org", ["allowed"], "question", top_k=2)
+    assert result is not None and [hit.provider for hit in result.hits] == ["gdrive"]
+    assert [resolved[2] for resolved in native.resolutions] == [native.source.source_id]
+
+
 async def test_live_search_expiry_joins_the_started_native_call(native, monkeypatch):
     native.block = True
-    monkeypatch.setattr(live_search.settings, "knowledge_live_search_timeout_s", 0)
+    monkeypatch.setattr(live_search.settings, "knowledge_live_search_timeout_s", 0.4)
     async with _request(native.auth) as bag:
         task = asyncio.create_task(live_search.search("org", ["allowed"], "question", top_k=2))
+        await asyncio.wait_for(native.started.wait(), 1)
         assert await task is None
         assert task.done()
         assert native.started.is_set() and native.closed.is_set()
@@ -377,62 +414,63 @@ async def test_default_filtered_and_page_calls_do_not_start_live_work(native, in
     assert not native.started.is_set()
 
 
-async def test_live_search_dynamic_quota_and_fault_tolerance(native, indexed, monkeypatch):
-    """Verify dynamic quota rebalancing and that a timed-out subsequent source does not discard earlier hits."""
-    from server.settings import settings
-
+@pytest.mark.parametrize("second_times_out", [False, True])
+async def test_live_search_rebalances_quota_and_publishes_earlier_hits(
+    native, indexed, monkeypatch, second_times_out
+):
     source_two = SimpleNamespace(
-        namespace="allowed",
-        name="workspace",
-        source_id="second-source",
-        active=True,
-        credential_mode="connected",
-        owner_subject="canonical@example.test",
-        access=MIRRORED_ACCESS,
-        kind="notion",
+        **{
+            **vars(native.source),
+            "name": "workspace",
+            "source_id": "second-source",
+            "kind": "notion",
+        }
     )
     native.sources.append(source_two)
-    seen_top_k: list[tuple[str, int]] = []
+    native.registrations[source_two.namespace, source_two.name, source_two.source_id] = source_two
+    native.hits[source_two.source_id] = [
+        live_search.live_provider_search.LiveProviderHit(
+            f"hit-2-{i}", f"Second {i}", f"https://notion.so/{i}", "notion", "second"
+        )
+        for i in range(3)
+    ]
+    seen_top_k = []
+    second_started = asyncio.Event()
+    second_closed = asyncio.Event()
 
     async def two_source_search(source, access, query, *, top_k, deadline):
+        assert access is native.access and query == "question"
+        assert deadline == native.deadline
         seen_top_k.append((source.source_id, top_k))
-        if source.source_id == "original-source":
-            return [
-                live_search.live_provider_search.LiveProviderHit(
-                    "hit-1", "First Hit", "https://drive.google.com/file/d/1", "gdrive", "first"
-                )
-            ]
-        return [
-            live_search.live_provider_search.LiveProviderHit(
-                f"hit-2-{i}", f"Second {i}", f"https://notion.so/{i}", "notion", "second"
-            )
-            for i in range(top_k)
-        ]
+        if source is source_two:
+            second_started.set()
+            try:
+                if second_times_out:
+                    await asyncio.Event().wait()
+            finally:
+                second_closed.set()
+        return native.hits[source.source_id]
+
+    if second_times_out:
+        monkeypatch.setattr(live_search.settings, "knowledge_live_search_timeout_s", 0.5)
+        revalidate = live_search.live_provider_search.revalidate
+
+        async def delayed_revalidate(source, access, hit, *, deadline):
+            assert second_closed.is_set()
+            await asyncio.sleep(0.04)
+            return await revalidate(source, access, hit, deadline=deadline)
+
+        monkeypatch.setattr(live_search.live_provider_search, "revalidate", delayed_revalidate)
 
     monkeypatch.setattr(live_search.live_provider_search, "search", two_source_search)
     request = SearchInput(org="org", namespace="allowed", query="question", top_k=4, live=True)
     async with _request(native.auth):
         output = await indexed.handle_search(request)
 
+    assert second_started.is_set() and second_closed.is_set()
     assert seen_top_k == [("original-source", 2), ("second-source", 3)]
-    assert [h.id for h in output.live.results] == ["hit-1", "hit-2-0", "hit-2-1", "hit-2-2"]
-
-    # Now verify that if the second source hits the search cutoff, the first hit is preserved and published.
-    monkeypatch.setattr(settings, "knowledge_live_search_timeout_s", 0.05)
-
-    async def timeout_on_second(source, access, query, *, top_k, deadline):
-        if source.source_id == "original-source":
-            return [
-                live_search.live_provider_search.LiveProviderHit(
-                    "hit-1", "First Hit", "https://drive.google.com/file/d/1", "gdrive", "first"
-                )
-            ]
-        await asyncio.sleep(0.2)
-        return []
-
-    monkeypatch.setattr(live_search.live_provider_search, "search", timeout_on_second)
-    async with _request(native.auth):
-        timeout_output = await indexed.handle_search(request)
-
-    assert timeout_output.live is not None
-    assert [h.id for h in timeout_output.live.results] == ["hit-1"]
+    assert output.live is not None
+    expected = (
+        ["private-id"] if second_times_out else ["private-id", "hit-2-0", "hit-2-1", "hit-2-2"]
+    )
+    assert [hit.id for hit in output.live.results] == expected

@@ -258,10 +258,12 @@ What an agent framework holds between turns:
   and sessions, and preserves ambiguity and hash-precondition refusals. The default six tools
   do not include `loom_update`.
 - `await bot.code.pointer_block(prompt, namespace="code-repo")` returns the code
-  pointer block to put above a coding agent's task prompt, or `""`: the block the
-  coding-agent plugins add to the same prompt. `top_k` (1 to 5, default 3) caps the
-  pointers and `checkout_prefix` is written before each path. It sends one
-  `code.search` with no reranker and no model-backed leg, and of the prompt at most
+  pointer block to put above a coding agent's task prompt, or `""`, built by the
+  coding-agent plugins' rule: the same query, and the same gate and text for the same
+  answer. `top_k` (1 to 5, default 3) caps the pointers, `checkout_prefix` is written
+  before each path and `org` names the namespace's org when it is not the Agent's. It
+  sends one `code.search` with no reranker and no model-backed leg
+  (`server_defaults=True` leaves both to the deployment's settings), and of the prompt at most
   2,000 characters of the request inside it, with credentials replaced;
   `loom.pointers.search_request(prompt)` returns that body. `python -m loom pointers`
   prints the block for a prompt on standard input. See

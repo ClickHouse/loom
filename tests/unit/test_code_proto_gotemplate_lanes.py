@@ -16,7 +16,7 @@ from server.code.domain.extract.lane_units import (
 from server.code.domain.extract.lang_detect import detect_by_extension
 from server.code.domain.extract.name_scope import gate_name_table
 from server.code.domain.extract.treesitter import ParsedFile, Symbol
-from tests.unit.code_fixtures import assert_linear, untraced
+from tests.unit.code_fixtures import assert_linear
 
 PROTO = b"""syntax = "proto3";
 
@@ -349,10 +349,9 @@ def test_bind_sites_ladder() -> None:
 
 def _proto_cost(nest: int, n: int) -> float:
     src = ('syntax = "proto3";\n' + "message A{" * nest + "message A{}\n" * n).encode()
-    with untraced():  # a full collection costs in proportion to the heap, not to the text
-        t0 = time.perf_counter()
-        pb.parse_proto("a.proto", src)
-        return time.perf_counter() - t0
+    t0 = time.perf_counter()
+    pb.parse_proto("a.proto", src)
+    return time.perf_counter() - t0
 
 
 def test_a_file_of_many_messages_parses_in_linear_time() -> None:

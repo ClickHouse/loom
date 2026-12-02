@@ -11,6 +11,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   applyInstructions,
+  blockPointers,
   blockState,
   instructionBlock,
   instructionFile,
@@ -23,7 +24,7 @@ import {
   withoutBlock,
 } from "../lib/agent-instructions.mjs";
 import { saveInstall } from "../lib/plugin-options.mjs";
-import { writeCache } from "../lib/repo-scope.mjs";
+import { cachePathFor, writeCache } from "../lib/repo-scope.mjs";
 import { hostEnv } from "./host-env.mjs";
 
 process.env.LOOM_HOOK_NO_MAIN = "1";
@@ -32,13 +33,15 @@ const { clientStatus } = await import("../bin/loom-client-status.mjs");
 const scratch = () => fs.mkdtempSync(path.join(os.tmpdir(), "loom-instructions-"));
 // Setup reads the folders above a checkout for a CLAUDE.md of the person's
 // own, and the scratch checkouts are under the temporary folder: a file with
-// text above it would change the layouts below, so it is named here.
+// text outside comments above it would change the layouts below, so it is
+// named here. (The home folder is a scratch one: `temp-home.mjs`.)
 for (const tmp of new Set([os.tmpdir(), fs.realpathSync(os.tmpdir())])) {
   for (let dir = tmp, last = ""; dir !== last; last = dir, dir = path.dirname(dir)) {
     for (const name of ["CLAUDE.md", path.join(".claude", "CLAUDE.md"), "CLAUDE.local.md"]) {
       const file = path.join(dir, name);
       const text = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
-      assert.equal(text.trim(), "", `${file} holds text: run these tests with a TMPDIR that has no such file above it`);
+      const held = text.split(/<!--[\s\S]*?-->/).some((part) => part.trim());
+      assert.equal(held, false, `${file} holds text: run these tests with a TMPDIR that has no such file above it`);
     }
   }
 }
@@ -50,14 +53,14 @@ const words = (block) =>
     .split(/\s+/)
     .filter((w) => /[A-Za-z]/.test(w)).length;
 
-/** The block of the default install, whose prompts get no code pointers. */
+/** The block of a checkout whose prompts get no code pointers. */
 const BLOCK = instructionBlock();
-/** The block of an install that turned the prompt's code pointers on. */
+/** The block of a checkout whose prompts get the code index's pointers. */
 const POINTED = instructionBlock(true);
 /** What the model is sent of a block: Claude Code drops the two marker comments. */
 const sentBytes = (block) => Buffer.byteLength(block.split("\n").slice(2, -2).join("\n"));
 
-test("with the prompt's pointers off, the default, the block names the search for after the agent's own and asks for no first call", () => {
+test("without the prompt's pointers, the block names the search for after the agent's own and asks for no first call", () => {
   // The whole text: every request of a session re-reads it.
   assert.equal(
     BLOCK,
@@ -67,6 +70,7 @@ test("with the prompt's pointers off, the default, the block names the search fo
       "## Loom",
       "",
       "- Call `loom_code_search` only when your own search misses the code or the task names no file or symbol.",
+      "- To read two or more definitions you can name, call `loom_code_edit_context` once with `names` (`path:symbol` where you know the file): one reply holds their bodies and tests.",
       "- `loom_code_callers` and `loom_code_impact` give a symbol's callers and tests.",
       "- The index holds committed code: check what it returns against the files.",
       "",
@@ -74,8 +78,8 @@ test("with the prompt's pointers off, the default, the block names the search fo
     ].join("\n"),
   );
   assert.equal(instructionBlock(false), BLOCK);
-  assert.equal(words(BLOCK), 40);
-  assert.equal(sentBytes(BLOCK), 268);
+  assert.equal(words(BLOCK), 67);
+  assert.equal(sentBytes(BLOCK), 445);
   // Nothing arrives with the prompt, and the block does not say anything does.
   assert.doesNotMatch(BLOCK, /pointers|with the prompt/);
   // A session that obeys a line putting the search ahead of its own pays a tool
@@ -94,16 +98,29 @@ test("with the prompt's pointers on, the block says where the index's answer is 
       "",
       "- Loom's code index sends its pointers for a prompt with the prompt, when it has any: paths and line ranges to read.",
       "- Call `loom_code_search` only when none came or none fits the task.",
+      "- To read two or more definitions you can name, call `loom_code_edit_context` once with `names` (`path:symbol` where you know the file): one reply holds their bodies and tests.",
       "- The index holds committed code: check what it returns against the files.",
       "",
       "<!-- loom:end -->",
     ].join("\n"),
   );
-  assert.equal(words(POINTED), 46);
-  assert.equal(sentBytes(POINTED), 269);
+  assert.equal(words(POINTED), 73);
+  assert.equal(sentBytes(POINTED), 446);
   // The prompt hook already searched the index with the prompt: no line asks for a
   // call before the agent's own lookups, and none for a second fetch of memory.
   assert.doesNotMatch(POINTED, /\bfirst\b|\bbefore\b|loom_context_pack|memory/);
+});
+
+test("either block names the pre-edit read once, for two or more definitions the agent can name", () => {
+  // One call in place of a locate round and a read round. A single definition
+  // costs the agent one command of its own, so the line asks for no call there.
+  for (const block of [BLOCK, POINTED]) {
+    const lines = block.split("\n").filter((line) => line.includes("loom_code_edit_context"));
+    assert.equal(lines.length, 1);
+    assert.equal(block.split("loom_code_edit_context").length, 2);
+    assert.match(lines[0], /two or more definitions you can name/);
+    assert.match(lines[0], /`names` \(`path:symbol` where you know the file\)/);
+  }
 });
 
 test("either block states facts and triggers: no command in capitals, no ban on the agent's own tools", () => {
@@ -163,8 +180,8 @@ test("blockState tells the current block from an older one and from none", () =>
   assert.equal(blockState(wrapped), "current");
 });
 
-test("the block follows the prompt's pointers: the other setting's text is one to update", () => {
-  // A project set up by a plugin whose prompts carried pointers, opened by this one's default.
+test("the block follows the prompt's pointers: the other text is one to update", () => {
+  // A project set up where prompts carried pointers, opened where they carry none.
   const root = scratch();
   const file = path.join(root, "CLAUDE.md");
   fs.writeFileSync(file, `# House rules\n\n${POINTED}\n\n## After\n\nKept.\n`);
@@ -172,7 +189,7 @@ test("the block follows the prompt's pointers: the other setting's text is one t
   assert.equal(blockState(fs.readFileSync(file, "utf8"), true), "current");
   assert.match(setupNotice(root, { client: "claude-code", tmp: scratch() }), /`\/loom:loom-setup` updates it/);
   assert.equal(setupNotice(root, { client: "claude-code", tmp: scratch(), pointers: true }), "");
-  // The existing setup path replaces it in place, and back again for an install that opts in.
+  // The existing setup path replaces it in place, and back again where prompts carry pointers.
   assert.deepEqual(applyInstructions(root, { client: "claude-code" }), { file, action: "updated" });
   assert.equal(fs.readFileSync(file, "utf8"), `# House rules\n\n${BLOCK}\n\n## After\n\nKept.\n`);
   assert.equal(applyInstructions(root, { client: "claude-code" }).action, "unchanged");
@@ -181,15 +198,26 @@ test("the block follows the prompt's pointers: the other setting's text is one t
   assert.equal(applyInstructions(root, { client: "claude-code", pointers: true, remove: true }).action, "removed");
 });
 
-test("setupPointers: what the last session saved, else the environment's pointers switch, else off", () => {
-  assert.equal(setupPointers({}), false);
-  assert.equal(setupPointers({ LOOM_PROMPT_PACK: "on" }), true);
+test("setupPointers: what the last session saved, else the environment's pointers setting, else auto", () => {
+  assert.equal(setupPointers({}), "auto");
+  assert.equal(setupPointers({ LOOM_PROMPT_PACK: "on" }), "on");
+  assert.equal(setupPointers({ LOOM_PROMPT_PACK: "off" }), "off");
   // The switch that silences a prompt's context is not the block's: the block is a committed file.
-  assert.equal(setupPointers({ LOOM_PROMPT_PACK: "on", LOOM_PROMPT_CONTEXT: "off" }), true);
-  assert.equal(setupPointers({ LOOM_PROMPT_CONTEXT: "off" }), false);
+  assert.equal(setupPointers({ LOOM_PROMPT_PACK: "on", LOOM_PROMPT_CONTEXT: "off" }), "on");
+  assert.equal(setupPointers({ LOOM_PROMPT_CONTEXT: "off" }), "auto");
   // The options reach a hook, never the shell setup runs in: the saved answer stands.
-  assert.equal(setupPointers({}, true), true);
-  assert.equal(setupPointers({ LOOM_PROMPT_PACK: "on" }, false), false);
+  assert.equal(setupPointers({}, "on"), "on");
+  assert.equal(setupPointers({ LOOM_PROMPT_PACK: "on" }, "off"), "off");
+  assert.equal(setupPointers({ LOOM_PROMPT_PACK: "on" }, "auto"), "auto");
+});
+
+test("blockPointers: the pointers text under on, and under auto where the checkout is indexed", () => {
+  assert.equal(blockPointers("on", false), true);
+  assert.equal(blockPointers("on", true), true);
+  assert.equal(blockPointers("auto", true), true);
+  assert.equal(blockPointers("auto", false), false);
+  assert.equal(blockPointers("off", true), false);
+  assert.equal(blockPointers("off", false), false);
 });
 
 test("a start marker that lost its end marker never takes the text after it into the block", () => {
@@ -259,6 +287,16 @@ test("the block goes in the file the agent reads, and stays in the one that hold
   assert.equal(instructionFile(root, "claude-code"), agents);
   fs.writeFileSync(claude, "@AGENTS.md\n\n## Claude Code\n");
   assert.equal(instructionFile(root, "claude-code"), agents);
+  // The line is read by one rule in every file: a path with `./` names the same file, and a line inside a
+  // fenced code block imports nothing, as Claude Code reads it.
+  fs.writeFileSync(claude, "# Rules\n  @./AGENTS.md\n");
+  assert.equal(instructionFile(root, "claude-code"), agents);
+  for (const fence of ["```", "~~~"]) {
+    fs.writeFileSync(claude, `An import is a line like this:\n${fence}markdown\n@AGENTS.md\n${fence}\n`);
+    assert.equal(instructionFile(root, "claude-code"), claude);
+    fs.writeFileSync(claude, `${fence}\nmake test\n${fence}\n@AGENTS.md\n`);
+    assert.equal(instructionFile(root, "claude-code"), agents);
+  }
   // The import names an AGENTS.md by its path from the CLAUDE.md's folder.
   fs.writeFileSync(claude, "@.claude/AGENTS.md\n");
   assert.equal(instructionFile(root, "claude-code"), path.join(root, ".claude", "AGENTS.md"));
@@ -338,7 +376,7 @@ const UNREAD_FOR = ["CLAUDE.local.md", "../CLAUDE.md", "../.claude/CLAUDE.md", "
  *  file, by the rule its own listing of loaded files shows in a scratch
  *  checkout (client 2.1.333): CLAUDE.md at the root and under `.claude/` and
  *  CLAUDE.local.md at the root, each with the files it imports by a line
- *  `@<path from its folder>`, and CLAUDE.md, `.claude/CLAUDE.md` and
+ *  `@<path from its folder>` outside a fenced code block, and CLAUDE.md, `.claude/CLAUDE.md` and
  *  CLAUDE.local.md in the folders above; where none of them holds text
  *  outside HTML comments, AGENTS.md at the root and under `.claude/`. */
 function claudeCodeReads(root) {
@@ -346,9 +384,10 @@ function claudeCodeReads(root) {
   const held = (names) => names.filter((f) => (files[f] || "").replace(/<!--[\s\S]*?-->/g, "").trim());
   const claude = held([...UNREAD_FOR.slice(1), "CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md"]);
   if (!claude.length) return held(["AGENTS.md", ".claude/AGENTS.md"]).map((f) => files[f]);
+  // A path from a folder above the checkout names the checkout's folder: `plant` calls it `checkout`.
   const imported = (f) =>
-    [...(f.startsWith("../") ? "" : files[f]).matchAll(/^@(\S+)[^\S\n]*$/gm)]
-      .map(([, to]) => files[path.posix.join(path.posix.dirname(f), to)] || "")
+    [...files[f].replace(/^(`{3,}|~{3,}).*\n[\s\S]*?^\1.*$/gm, "").matchAll(/^@(\S+)[^\S\n]*$/gm)]
+      .map(([, to]) => files[path.posix.join(path.posix.dirname(f), to).replace(/^\.\.\/checkout\//, "")] || "")
       .join("");
   return claude.map((f) => files[f] + imported(f));
 }
@@ -404,6 +443,38 @@ test("setup leaves the repository's own instructions among the files Claude Code
       "written",
       { "AGENTS.md": `${RULES}\n${BLOCK}\n`, "CLAUDE.local.md": "", "../CLAUDE.md": "\n" },
     ],
+    // A file of the person's own that imports AGENTS.md has the client read it: setup adds no CLAUDE.md, which
+    // would load it a second time.
+    ...[
+      ["CLAUDE.local.md", "@AGENTS.md"],
+      ["CLAUDE.local.md", "Mine.\n@./AGENTS.md  "],
+      ["../CLAUDE.md", "Mine.\n\n@checkout/AGENTS.md"],
+    ].map(([mine, text]) => [
+      `AGENTS.md that ${mine} imports with ${JSON.stringify(text)}`,
+      { "AGENTS.md": RULES, [mine]: `${text}\n` },
+      "AGENTS.md",
+      "written",
+      { "AGENTS.md": `${RULES}\n${BLOCK}\n`, [mine]: `${text}\n` },
+    ]),
+    // A line inside a fenced code block imports nothing, so that file keeps AGENTS.md unread.
+    ...["```", "~~~"].map((fence) => [
+      `AGENTS.md that a CLAUDE.local.md names only inside a ${fence} block`,
+      { "AGENTS.md": RULES, "CLAUDE.local.md": `Mine.\n${fence}\n@AGENTS.md\n${fence}\n` },
+      "AGENTS.md",
+      "imported",
+      {
+        "AGENTS.md": `${RULES}\n${BLOCK}\n`,
+        "CLAUDE.local.md": `Mine.\n${fence}\n@AGENTS.md\n${fence}\n`,
+        "CLAUDE.md": "@AGENTS.md\n",
+      },
+    ]),
+    [
+      "AGENTS.md that one file of the person's own imports and another does not",
+      { "AGENTS.md": RULES, "CLAUDE.local.md": "@AGENTS.md\n", "../CLAUDE.md": "Mine.\n" },
+      "AGENTS.md",
+      "written",
+      { "AGENTS.md": `${RULES}\n${BLOCK}\n`, "CLAUDE.local.md": "@AGENTS.md\n", "../CLAUDE.md": "Mine.\n" },
+    ],
     // A file of the person's own keeps AGENTS.md unread: the block goes there all the same, as on a machine
     // without that file, and the root's CLAUDE.md gets the line that imports it, which both machines read.
     ...UNREAD_FOR.flatMap((mine) =>
@@ -442,7 +513,8 @@ test("setup leaves the repository's own instructions among the files Claude Code
     const root = plant(files);
     const before = claudeCodeReads(root);
     const file = path.join(root, holder);
-    assert.deepEqual(applyInstructions(root, opts), { file, action }, layout);
+    const done = applyInstructions(root, opts);
+    assert.deepEqual({ file: done.file, action: done.action }, { file, action }, layout);
     assert.deepEqual(planted(root), after, layout);
     const read = claudeCodeReads(root);
     assert.ok(read.join("").includes(BLOCK), `${layout}: the block is read`);
@@ -520,16 +592,27 @@ test("a current block in an AGENTS.md this machine leaves unread: the checks say
     setupNotice(root, { client: "claude-code", tmp: scratch() }),
     `Loom: ${agents} holds the Loom instruction block, and Claude Code does not read that file on this machine, ` +
       "where a CLAUDE.local.md or a CLAUDE.md above the checkout holds text; " +
-      "`/loom:loom-setup` adds a CLAUDE.md that imports it. Tell the user once.",
+      "`/loom:loom-setup` adds the line that imports it to the root's CLAUDE.md. Tell the user once.",
   );
   assert.equal(fs.existsSync(claude), false, "the notice changes no file");
   // Codex reads AGENTS.md whatever is above the checkout.
   assert.equal(instructionStatus(root, "codex").state, "current");
   assert.deepEqual(applyInstructions(root, { client: "codex" }), { file: agents, action: "unchanged" });
   assert.equal(fs.existsSync(claude), false);
-  assert.deepEqual(applyInstructions(root, { client: "claude-code" }), { file: agents, action: "imported" });
+  assert.deepEqual(applyInstructions(root, { client: "claude-code" }), {
+    file: agents,
+    action: "imported",
+    importer: claude,
+    line: "@AGENTS.md",
+  });
   assert.equal(fs.readFileSync(claude, "utf8"), "@AGENTS.md\n");
   assert.deepEqual(claudeCodeReads(root), ["Mine.\n", `@AGENTS.md\n${RULES}\n${BLOCK}\n`]);
+  // A file of the person's own that imports AGENTS.md has the client read it: the block is current there.
+  fs.rmSync(claude);
+  fs.writeFileSync(path.join(root, "CLAUDE.local.md"), "@AGENTS.md\n");
+  assert.equal(instructionStatus(root, "claude-code").state, "current");
+  assert.deepEqual(applyInstructions(root, { client: "claude-code" }), { file: agents, action: "unchanged" });
+  assert.equal(fs.existsSync(claude), false);
 });
 
 test("a CLAUDE.md that holds only the block beside AGENTS.md: the checks say AGENTS.md is not read, setup moves the block", () => {
@@ -692,11 +775,15 @@ test("setupMode: the option, else the one the last session saved, else LOOM_MODE
   assert.equal(setupMode({ CLAUDE_PLUGIN_OPTION_MODE: "code", LOOM_MODE: "memory" }, "both"), "code");
 });
 
-/** A checkout a session's lookup found unindexed (`indexed` false) or indexed. */
+/** The server and token a setup or status script started with no variable asks about. */
+const ASKED = { serverUrl: "http://localhost:7777", token: "" };
+
+/** A checkout a session's lookup found in no index (`indexed` false), or
+ *  found its own repository indexed. */
 function lookedUp(indexed, tmp = scratch()) {
   const root = fs.realpathSync(scratch());
   execFileSync("git", ["init", "-q"], { cwd: root });
-  writeCache(root, { ts: Date.now(), indexed }, tmp);
+  writeCache(root, { ts: Date.now(), indexed, own: indexed }, tmp, ASKED);
   return { root, tmp };
 }
 
@@ -725,7 +812,7 @@ test("setupNotice: one line for a checkout without the current block, once until
   fs.writeFileSync(path.join(other, "AGENTS.md"), `${OLD}\n`);
   assert.match(
     setupNotice(other, { client: "codex", tmp }),
-    /AGENTS\.md holds a Loom instruction block from an older plugin, for the other prompt-pointers setting or with edits; `\$loom-setup` updates it/,
+    /AGENTS\.md holds a Loom instruction block from an older plugin, for the other state of the prompt's code pointers or with edits; `\$loom-setup` updates it/,
   );
   const done = scratch();
   applyInstructions(done, { client: "claude-code" });
@@ -796,16 +883,28 @@ test("loom-setup in a repository with AGENTS.md and no CLAUDE.md writes there, a
 
   // With a CLAUDE.local.md the client reads no AGENTS.md by itself: the block goes there as on any machine, and
   // the CLAUDE.md that held only the block becomes the one that imports AGENTS.md.
-  const imported =
-    "loom: added a CLAUDE.md that imports AGENTS.md, which Claude Code does not read by itself beside a " +
-    `CLAUDE.local.md or below a CLAUDE.md of your own; the block is in ${agents}\n`;
+  // The line names what the run did: the file that holds the import, and a CLAUDE.md it deleted elsewhere.
+  const imported = (deleted = "") =>
+    `loom: ${claude} now holds the line \`@AGENTS.md\`: Claude Code does not read ${agents} by itself beside a ` +
+    `CLAUDE.local.md or below a CLAUDE.md of your own${deleted}; the block is in ${agents}\n`;
+  const nested = path.join(root, ".claude", "CLAUDE.md");
+  fs.mkdirSync(path.dirname(nested));
   fs.writeFileSync(path.join(root, "CLAUDE.local.md"), "Mine.\n");
-  for (const left of [`${BLOCK}\n`, undefined]) {
+  for (const [left, at, said] of [
+    [`${BLOCK}\n`, claude, imported()],
+    [undefined, claude, imported()],
+    ["<!-- Rules: see AGENTS.md -->\n", claude, imported()],
+    [`${BLOCK}\n`, nested, imported(`; deleted ${nested}, which held only the Loom block`)],
+  ]) {
     fs.writeFileSync(agents, RULES);
-    if (left) fs.writeFileSync(claude, left);
-    else fs.rmSync(claude);
-    assert.equal(setup(root, [], { LOOM_MODE: "code" }).stdout, imported);
-    assert.equal(fs.readFileSync(claude, "utf8"), "@AGENTS.md\n");
+    fs.rmSync(claude, { force: true });
+    if (left) fs.writeFileSync(at, left);
+    assert.equal(setup(root, [], { LOOM_MODE: "code" }).stdout, said);
+    assert.equal(fs.existsSync(nested), false);
+    assert.equal(
+      fs.readFileSync(claude, "utf8"),
+      at === claude && left?.startsWith("<!-- R") ? `${left}@AGENTS.md\n` : "@AGENTS.md\n",
+    );
     assert.equal(fs.readFileSync(agents, "utf8"), `${RULES}\n${BLOCK}\n`);
     assert.equal(setup(root).stdout, `loom: the Loom block is already current in ${agents}\n`);
   }
@@ -835,7 +934,7 @@ test("a CLAUDE.md in Claude Code's own configuration folder above the checkout l
   // With the configuration folder elsewhere the file is one of a folder above the checkout, which the client
   // reads in place of AGENTS.md.
   const elsewhere = setup(root, [], { LOOM_MODE: "code", CLAUDE_CONFIG_DIR: scratch() }, home);
-  assert.match(elsewhere.stdout, /^loom: added a CLAUDE\.md that imports AGENTS\.md, /);
+  assert.equal(elsewhere.stdout.startsWith(`loom: ${claude} now holds the line \`@AGENTS.md\`: `), true);
   assert.equal(fs.readFileSync(claude, "utf8"), "@AGENTS.md\n");
 });
 
@@ -860,12 +959,59 @@ test("loom-setup writes nothing where no code index answers, and still removes t
 
   // A checkout a session looked up and found in no index.
   const bare = lookedUp(false);
-  assert.equal(noBlockReason(bare.root, "both"), "", "another tmp: no lookup known");
+  assert.equal(noBlockReason(bare.root, "both", ASKED), "", "another tmp: no lookup known");
   const unindexed = setup(bare.root, [], {}, bare.tmp);
   assert.equal(unindexed.stdout, "loom: no Loom code index holds this checkout: nothing written\n");
   assert.deepEqual(fs.readdirSync(bare.root), [".git"]);
   const held = lookedUp(true);
   assert.match(setup(held.root, [], {}, held.tmp).stdout, /wrote the Loom block to/);
+});
+
+test("loom-setup under auto writes the pointers block where the last lookup found the checkout's own repository indexed", () => {
+  const text = ({ root }) => fs.readFileSync(path.join(root, "CLAUDE.md"), "utf8");
+  // Indexed at setup time: prompts get the pointers here, and the block says so.
+  const held = lookedUp(true);
+  assert.match(setup(held.root, [], {}, held.tmp).stdout, /wrote the Loom block to/);
+  assert.equal(text(held), `${POINTED}\n`);
+  // The entry's age does not matter: the prompt hook reads it the same way.
+  writeCache(held.root, { ts: Date.now() - 60 * 60 * 1000, indexed: true, own: true }, held.tmp, ASKED);
+  assert.match(setup(held.root, [], {}, held.tmp).stdout, /already current/);
+  // Another server's answer, or another token's, is not this session's.
+  for (const other of [{ LOOM_BASE_URL: "http://other.example" }, { LOOM_API_KEY: "another" }]) {
+    assert.match(setup(held.root, [], other, held.tmp).stdout, /updated the Loom block in/);
+    assert.equal(text(held), `${BLOCK}\n`);
+    assert.match(setup(held.root, [], {}, held.tmp).stdout, /updated the Loom block in/);
+    assert.equal(text(held), `${POINTED}\n`);
+  }
+  // An index matched through another remote, a fork's parent or the configured
+  // repository is not searched under auto: the search block.
+  writeCache(held.root, { ts: Date.now(), indexed: true, own: false, matchedVia: "upstream" }, held.tmp, ASKED);
+  assert.match(setup(held.root, [], {}, held.tmp).stdout, /updated the Loom block in/);
+  assert.equal(text(held), `${BLOCK}\n`);
+  writeCache(held.root, { ts: Date.now(), indexed: true, own: true }, held.tmp, ASKED);
+  assert.match(setup(held.root, [], {}, held.tmp).stdout, /updated the Loom block in/);
+  // The same checkout with the pointers off, then on, whatever the index says.
+  assert.match(setup(held.root, [], { LOOM_PROMPT_PACK: "off" }, held.tmp).stdout, /updated the Loom block in/);
+  assert.equal(text(held), `${BLOCK}\n`);
+  assert.match(setup(held.root, [], { LOOM_PROMPT_PACK: "on" }, held.tmp).stdout, /updated the Loom block in/);
+  assert.equal(text(held), `${POINTED}\n`);
+
+  // Not known to be indexed (no lookup, or one the server did not answer): the
+  // search block. One a lookup found in no index gets none (the test above).
+  const unknown = lookedUp(false);
+  fs.rmSync(cachePathFor(unknown.root, unknown.tmp, ASKED));
+  assert.match(setup(unknown.root, [], {}, unknown.tmp).stdout, /wrote the Loom block to/);
+  assert.equal(text(unknown), `${BLOCK}\n`);
+  writeCache(unknown.root, { ts: Date.now(), indexed: false, unresolved: true }, unknown.tmp, ASKED);
+  assert.match(setup(unknown.root, [], {}, unknown.tmp).stdout, /already current/);
+  // Once a lookup finds it, the next run replaces the block.
+  writeCache(unknown.root, { ts: Date.now(), indexed: true, own: true }, unknown.tmp, ASKED);
+  assert.match(setup(unknown.root, [], {}, unknown.tmp).stdout, /updated the Loom block in/);
+  assert.equal(text(unknown), `${POINTED}\n`);
+  // The session that saved the option decides, as for the mode.
+  saveInstall({ CLAUDE_PLUGIN_ROOT: "/plugin", CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "false" }, { tmp: unknown.tmp });
+  assert.match(setup(unknown.root, [], {}, unknown.tmp).stdout, /updated the Loom block in/);
+  assert.equal(text(unknown), `${BLOCK}\n`);
 });
 
 test("loom-setup writes the block for the prompt's pointers as the last session saved them, else as the environment says", () => {
@@ -889,7 +1035,8 @@ test("loom-setup writes the block for the prompt's pointers as the last session 
     assert.match(setup(root, [], silenced, home).stdout, /already current/);
     assert.equal(written(), `${POINTED}\n`);
   }
-  // The pointers option turned off again: the next run replaces the block.
+  // The pointers option back at its default, in a checkout nothing found
+  // indexed: the next run replaces the block.
   saveInstall({ CLAUDE_PLUGIN_ROOT: "/plugin" }, { tmp: home });
   assert.match(setup(root, [], { LOOM_PROMPT_PACK: "on" }, home).stdout, /updated the Loom block in/);
   assert.equal(written(), `${BLOCK}\n`);
@@ -963,7 +1110,7 @@ test("the status check warns about a checkout without the current block and pass
     detail:
       "/r/AGENTS.md holds the Loom instruction block, and Claude Code does not read that file on this machine, " +
       "where a CLAUDE.local.md or a CLAUDE.md above the checkout holds text; " +
-      "`/loom:loom-setup` adds a CLAUDE.md that imports it",
+      "`/loom:loom-setup` adds the line that imports it to the root's CLAUDE.md",
   });
   assert.deepEqual(await line({ file: "/r/CLAUDE.md", state: "alone", client: "claude-code" }), {
     name: "instructions",

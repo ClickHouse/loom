@@ -7,9 +7,11 @@ decides abstention."""
 
 from __future__ import annotations
 
+import logging
 import math
 import re
 from collections.abc import Iterable
+from functools import lru_cache
 from typing import Any
 
 from server.code.app import fan_in as code_fan_in
@@ -17,9 +19,14 @@ from server.code.domain.extract.lang_detect import detect_by_extension
 from server.code.domain.extract.tokenize import code_tokens
 from server.code.domain.extract.treesitter import lang_for_path
 from server.code.domain.idents import embedded_idents
+from server.code.domain.search_scope import glob_to_re2, split_globs
 from server.code.domain.units import CodeUnit
+from server.code.store.index import is_generated_path
 from server.core.datetimes import naive_utc_now
+from server.core.errors import ValidationError
 from server.settings import settings
+
+logger = logging.getLogger(__name__)
 
 
 def _catalogue_penalty(work: dict[str, Any], *, prose: bool) -> float:
@@ -149,6 +156,36 @@ def _prose_penalty(*, eligible: bool) -> float:
     return pen if eligible else 1.0
 
 
+def _generated_penalty(*, eligible: bool) -> float:
+    """The fusion-signal multiplier for a generated file on this question:
+    `code_search_generated_penalty` unless the search is constrained to paths or is a
+    symbol lookup (the caller chose what to read), else 1.0."""
+    pen = float(settings.code_search_generated_penalty)
+    return pen if eligible else 1.0
+
+
+@lru_cache(maxsize=4)
+def _generated_globs(csv: str) -> tuple[re.Pattern[str], ...]:
+    """`code_search_generated_globs` compiled; a glob `glob_to_re2` refuses is logged
+    and left out, so a typo in the setting does not fail every search. An unclosed `{`
+    leaves out the globs after it too."""
+    out: list[re.Pattern[str]] = []
+    for glob in split_globs(csv):
+        try:
+            out.append(re.compile(glob_to_re2(glob)))
+        except (ValidationError, re.error) as e:
+            logger.warning("code_search_generated_globs: %r left out: %s", glob, e)
+    return tuple(out)
+
+
+def is_generated_file(path: str) -> bool:
+    """A generated file: a path shape `is_generated_path` knows (the rule code.symbol
+    ranks by) or a path one of `code_search_generated_globs` matches."""
+    if is_generated_path(path):
+        return True
+    return any(p.search(path) for p in _generated_globs(settings.code_search_generated_globs))
+
+
 # Stem affinity: rank-time prior for query keywords matching the file stem /
 # parent directory. The BM25 leg already indexes path tokens, but diluted
 # among content lexemes; this rewards the path match at ranking strength.
@@ -212,7 +249,8 @@ _TEST_INTENT_TOKENS = frozenset(
 # title fits in 16 lexemes. The opening is of the question as sent: a template heading
 # before the title (`Describe what's wrong`) spends lexemes of it, where the long
 # question trim reads the text without its headings, so a templated body is more often
-# ranked as a report.
+# ranked as a report. The prose of a report is searched in its place only when its
+# opening asks for the same (`pipeline._search_text`).
 _INTENT_HEAD_LEXEMES = 16
 
 
@@ -251,6 +289,7 @@ def _apply_fusion_signals(
     prior_cap: float = 0.0,
     catalogue_penalty: float = 1.0,
     prose_penalty: float = 1.0,
+    generated_penalty: float = 1.0,
 ) -> list[CodeUnit]:
     """Path-noise penalty, stem affinity, embedded-identifier boost, file coherence —
     and, when `prior_cap` > 0, the fan-in prior: x(1 + cap * log1p(fan_in) / log1p(max
@@ -279,6 +318,8 @@ def _apply_fusion_signals(
             s *= catalogue_penalty
         if prose_penalty != 1.0 and is_prose_path(u.path):
             s *= prose_penalty
+        if generated_penalty != 1.0 and not test_intent and is_generated_file(u.path):
+            s *= generated_penalty
         if max_fan_in and u.fan_in > 0 and not test_intent and not noisy:
             s *= code_fan_in.prior_factor(u.fan_in, max_fan_in, prior_cap)
         if keywords:
@@ -297,9 +338,13 @@ def _apply_fusion_signals(
             if comps & embedded:
                 s *= 1.0 + _EMBEDDED_SYMBOL_BOOST
         scored.append((u, s))
+    return _with_file_coherence(scored)
 
-    # coherence over the penalty/affinity-adjusted scores, so a saturated
-    # test file cannot buy its way back in through chunk count
+
+def _with_file_coherence(scored: list[tuple[CodeUnit, float]]) -> list[CodeUnit]:
+    """The units at their adjusted scores, each file's best unit raised by its file's
+    share of the evidence, sorted. Coherence reads the penalty/affinity-adjusted scores,
+    so a saturated test file cannot buy its way back in through chunk count."""
     max_s = max(s for _, s in scored)
     file_sum: dict[str, float] = {}
     best_idx: dict[str, int] = {}

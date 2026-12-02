@@ -6,6 +6,7 @@
 // A hook runs on the agent's critical path against a remote server, so no
 // request may outlast its bound and nothing here throws.
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -31,6 +32,7 @@ import { fileURLToPath } from "node:url";
 // than that, and a shorter grace would kill a fire-and-forget post before it
 // left a slow link.
 import { DEFAULT_BOUND_MS, boundMs, rttCachePath } from "./hook-bounds.mjs";
+import { entrypointHeaders, hookNameHeaders, promptHeaders } from "./prompt-context.mjs";
 import { readJsonFile, tmpStatePath, writeJsonFile } from "./tmp-state.mjs";
 
 let _rttCache;
@@ -134,30 +136,40 @@ export function promptContextOn(env = process.env) {
   return envSwitch("LOOM_PROMPT_CONTEXT", envSwitch("CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT", true, env), env);
 }
 
-/** Whether the install asks for the code index's pointers: off unless
- *  LOOM_PROMPT_PACK, else the `prompt_pack` option, turns it on. The
- *  repository's instruction block follows this answer alone
- *  (lib/agent-instructions.mjs): the block is a committed file, and
- *  `prompt_context` off is one session's or one pipeline's choice. */
-export function promptPointersAsked(env = process.env) {
-  return envSwitch("LOOM_PROMPT_PACK", envSwitch("CLAUDE_PLUGIN_OPTION_PROMPT_PACK", false, env), env);
+/** A setting's word as written: trimmed and in lower case, "" when unset or blank. */
+const settingWord = (v) =>
+  String(v ?? "")
+    .trim()
+    .toLowerCase();
+
+/** The setting of the code index's pointers, `auto`, `on` or `off`:
+ *  LOOM_PROMPT_PACK, else the `prompt_pack` option. `auto` when neither is
+ *  set, `on` for any word `envSwitch` reads as on, and `off` for every other
+ *  value. A blank variable is unset and leaves the option in force. The
+ *  repository's instruction block follows this answer and the checkout's
+ *  index, never `prompt_context` (lib/agent-instructions.mjs): the block is a
+ *  committed file, and `prompt_context` off is one session's or one
+ *  pipeline's choice. */
+export function promptPointersSetting(env = process.env) {
+  const v = settingWord(env.LOOM_PROMPT_PACK) || settingWord(env.CLAUDE_PLUGIN_OPTION_PROMPT_PACK) || "auto";
+  if (v === "auto") return v;
+  return ON_WORDS.has(v) ? "on" : "off";
 }
 
-/** Whether a prompt is searched in the code index for pointers: asked for
- *  (`promptPointersAsked`), with the prompt's context on. */
-export function promptPointersOn(env = process.env) {
-  return promptPointersAsked(env) && promptContextOn(env);
+/** What a prompt's code pointers do in this session: the setting
+ *  (`promptPointersSetting`), and `off` with the prompt's context off. `on`:
+ *  the hook looks the checkout up and searches where it is indexed. `auto`:
+ *  it searches only where the plugin's last lookup of the checkout found it
+ *  indexed, and asks nothing where it did not (hooks/loom-prompt-pack.mjs). */
+export function promptPointersMode(env = process.env) {
+  return promptContextOn(env) ? promptPointersSetting(env) : "off";
 }
 
 /** The recall's setting as written: LOOM_PROMPT_RECALL, else the
  *  `prompt_recall` option, trimmed and in lower case; "" when neither is set.
  *  A blank variable is unset, as for `envSwitch`, and leaves the option in force. */
 function promptRecallValue(env) {
-  const word = (v) =>
-    String(v ?? "")
-      .trim()
-      .toLowerCase();
-  return word(env.LOOM_PROMPT_RECALL) || word(env.CLAUDE_PLUGIN_OPTION_PROMPT_RECALL);
+  return settingWord(env.LOOM_PROMPT_RECALL) || settingWord(env.CLAUDE_PLUGIN_OPTION_PROMPT_RECALL);
 }
 
 /** The prompt recall's mode, `first`, `on` or `off`: `first` when nothing is
@@ -585,14 +597,28 @@ export function gitToplevel(cwd) {
  *  `root`: $TMPDIR/loom-<kind>-<sha1(root)[0:12]>.json. A root path is keyed
  *  as realPath names it, so every spelling of one checkout shares the file. */
 export function checkoutStatePath(kind, root, tmp = tmpdir()) {
-  const key = isAbsolute(String(root)) ? realPath(root) : String(root);
-  return tmpStatePath(kind, key, { tmp });
+  return tmpStatePath(kind, rootKey(root), { tmp });
 }
 
-/** The per-checkout repository cache every hook shares (lib/repo-scope.mjs
- *  reads and writes it). */
-export function shuntCachePath(root, tmp = tmpdir()) {
-  return checkoutStatePath("shunt", root, tmp);
+/** A checkout's key: its root as realPath names it; any other key as it is. */
+const rootKey = (root) => (isAbsolute(String(root)) ? realPath(root) : String(root));
+
+/** The state file of `kind` for what one server answered one token about the
+ *  checkout at `root`: named, as every state file is, by a short hash of its
+ *  key (`tmpStatePath`), here the checkout's root, the server's URL and the
+ *  token. Which repositories a lookup lists depends on all three, so two
+ *  sessions in one checkout that talk to different servers, or as different
+ *  principals, never read each other's answer.
+ *  `asked` is {serverUrl, token}; unset, this process's own. */
+export function askedStatePath(kind, root, tmp = tmpdir(), asked = {}) {
+  const server = normalizeUrl(asked.serverUrl ?? resolveServerUrl());
+  return tmpStatePath(kind, `${rootKey(root)}\n${server}\n${asked.token ?? resolveToken()}`, { tmp });
+}
+
+/** The repository cache the hooks of one checkout share for one server and
+ *  one token (lib/repo-scope.mjs reads and writes it). */
+export function shuntCachePath(root, tmp = tmpdir(), asked = {}) {
+  return askedStatePath("shunt", root, tmp, asked);
 }
 
 /** The remote URL of the repository the checkout's index
@@ -875,6 +901,11 @@ export function truncate(text, max = 2000) {
   return s.slice(0, max - 14).trimEnd() + "\n…[truncated]";
 }
 
+const _hookEntryHeaders = entrypointHeaders(process.argv[1], fileURLToPath(new URL("../hooks/", import.meta.url)));
+let _hookPromptHeaders = { ..._hookEntryHeaders };
+// The script a shared hook process is running (runHooksTogether), so each names itself.
+const _hookScript = new AsyncLocalStorage();
+
 // --- transport ----------------------------------------------------------------
 // Every request the plugin makes goes through requestJson: one bound, one
 // header set, one error shape. Nothing here throws or rejects.
@@ -894,6 +925,8 @@ export async function requestJson(
       headers: {
         ...(body === undefined ? {} : { "content-type": "application/json" }),
         ...(token ? { authorization: `Bearer ${token}` } : {}),
+        ..._hookPromptHeaders,
+        ...hookNameHeaders(_hookScript.getStore()),
         ...headers,
       },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -1201,6 +1234,7 @@ export async function runHooksTogether(raw, urls, payload, waits) {
   // Past any one hook's own bound: a settle of at most five seconds, then two requests.
   const exitMs = 2 * requestTimeoutMs() + 10000;
   scheduleExit(0, exitMs);
+  _hookPromptHeaders = { ..._hookEntryHeaders };
   shared = { raw, payload, mains: [], scopes: new Map(), tops: new Map() };
   for (const [i, url] of urls.entries()) {
     shared.script = basename(url);
@@ -1224,7 +1258,7 @@ export async function runHooksTogether(raw, urls, payload, waits) {
       }, waitMs);
     });
     try {
-      return await Promise.race([main(wait.signal), late]);
+      return await Promise.race([_hookScript.run(script, () => main(wait.signal)), late]);
     } catch (e) {
       // Swallowed, as runHookMain does: a script that throws, or is late, has no answer.
       reportSwallowed(e, script);
@@ -1370,13 +1404,22 @@ export function parsePayload(raw) {
   }
 }
 
+function attributeHookPayload(payload) {
+  const candidate = { ..._hookEntryHeaders, ...promptHeaders(payload) };
+  _hookPromptHeaders = Object.fromEntries(
+    Object.entries(candidate).filter(([, value]) => redactSecrets(value) === value),
+  );
+  return payload;
+}
+
 /** Read the host's hook payload (JSON on stdin), normalized. Resolves to a
  *  plain object: {} on EOF, on malformed JSON, on any non-object value and
  *  on a payload over MAX_STDIN_CHARS. Scripts that share a process share one
  *  parse: each gets an object of its own whose values are the others' too,
- *  and none changes them. */
+ *  and none changes them. Also sets the attribution headers (conversation,
+ *  prompt, tool call, hook event) that this process's requests carry. */
 export function readStdinJson() {
-  if (!shared) return readStdinText().then(parsePayload);
+  if (!shared) return readStdinText().then(parsePayload).then(attributeHookPayload);
   shared.payload ??= parsePayload(shared.raw);
-  return Promise.resolve({ ...shared.payload });
+  return Promise.resolve({ ...attributeHookPayload(shared.payload) });
 }

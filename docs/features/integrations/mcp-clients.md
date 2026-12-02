@@ -10,29 +10,32 @@ Model Context Protocol. With Loom, agents in different clients can use the same
 server and recall decisions saved in a namespace they have permission to read.
 
 Loom serves its operations as MCP tools at `<loom>/mcp`. A streamable-HTTP client connects
-with a URL and a bearer token (none on a single-user server; Cursor and VS Code have
-install links for that case: [Cursor](cursor.md#mcp-tools),
-[VS Code](vscode.md#local-single-user-server)); a stdio-only client goes through the
-`mcp-remote` bridge. A tool call runs the same auth, rate limit, audit and idempotency
-path as `POST /v1/<op>`. The protocol is in the [MCP reference](../../reference/mcp.md).
+with a URL and a bearer token (none on a single-user server; see local setup for
+[Cursor](cursor.md#mcp-tools) and [VS Code](vscode.md#local-single-user-server)); a
+stdio-only client goes through the `mcp-remote` bridge. A tool call runs the same auth,
+rate limit, audit and idempotency path as `POST /v1/<op>`. The protocol is in the
+[MCP reference](../../reference/mcp.md).
 
 ## Plugin or plain MCP
 
-| You run                                                                   | Use                                                                        | You get                                                                                                                                          |
-| ------------------------------------------------------------------------- | -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Claude Code                                                               | the [Claude Code plugin](claude-code.md)                                   | tools, capture hooks, code shunt, skills, the code-scope header                                                                                  |
-| Codex                                                                     | the [Codex plugin](codex.md)                                               | the same, with Codex wiring                                                                                                                      |
-| Cursor                                                                    | the [Cursor plugin](cursor.md#plugin) or `loom install --client cursor`    | the tools; every skill in the root `skills/` from the plugin; capture through the [`sessionEnd` hook](cursor.md#transcript-capture) you register |
-| Claude Desktop, VS Code, Cline, Windsurf, Zed, Gemini CLI, OpenCode, Kiro | `loom install --client <name>` ([below](#wire-a-client-with-loom-install)) | the tools; capture only through a [transcript template](index.md#transcript-capture-hooks)                                                       |
-| an agent driven through its SDK or its headless command line              | [headless bots](../../guides/headless-bots.md#3-connect-the-runtime)       | the plugin's tools, hooks and skills when it is loaded by path, else the tools alone                                                             |
-| an orchestrator running several agents                                    | one MCP mount per agent ([frameworks.md](frameworks.md))                   | shared memory across the agents                                                                                                                  |
+| You run                                                          | Use                                                                        | You get                                                                                                                                          |
+| ---------------------------------------------------------------- | -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Claude Code                                                      | the [Claude Code plugin](claude-code.md)                                   | tools, capture hooks, code shunt, skills, the code-scope header                                                                                  |
+| Codex                                                            | the [Codex plugin](codex.md)                                               | the same, with Codex wiring                                                                                                                      |
+| Cursor                                                           | the [Cursor plugin](cursor.md#plugin) or `loom install --client cursor`    | the tools; every skill in the root `skills/` from the plugin; capture through the [`sessionEnd` hook](cursor.md#transcript-capture) you register |
+| Claude Desktop, Cline, Windsurf, Zed, Gemini CLI, OpenCode, Kiro | `loom install --client <name>` ([below](#wire-a-client-with-loom-install)) | the tools; capture only through a [transcript template](index.md#transcript-capture-hooks)                                                       |
+| VS Code                                                          | the [Copilot and editor profile setup](vscode.md)                          | the tools; capture only through a [transcript template](index.md#transcript-capture-hooks)                                                       |
+| an agent driven through its SDK or its headless command line     | [headless bots](../../guides/headless-bots.md#3-connect-the-runtime)       | the plugin's tools, hooks and skills when it is loaded by path, else the tools alone                                                             |
+| an orchestrator running several agents                           | one MCP mount per agent ([frameworks.md](frameworks.md))                   | shared memory across the agents                                                                                                                  |
 
-A plain MCP entry gives the tools only: no session capture, primer or code shunt. Loom
-still records an implicit run per MCP session and names the agent after the client's
-`clientInfo.name` (`Cursor` becomes `cursor`). To teach the agent when to call the tools,
-add the [agent instructions](agent-instructions.md) block to a coding client's rule file,
-with `?toolset=coding` on the entry's URL (`--toolset coding` with `loom install`, the
-default only for Claude Code, Codex, Cursor, Gemini CLI and OpenCode).
+A plain MCP entry does not install session hooks or the code shunt. The session primer
+arrives in the `initialize` instructions where the client reads them, and `loom_activate`
+returns it on demand. Loom still records an implicit run per MCP session and names the
+agent after the client's `clientInfo.name` (`Cursor` becomes `cursor`). To teach the agent
+when to call the tools, add the [agent instructions](agent-instructions.md) block to a
+coding client's rule file, with `?toolset=coding` on the entry's URL (`--toolset coding`
+with `loom install`, the default only for Claude Code, Codex, Cursor, Gemini CLI and
+OpenCode).
 
 ### Skills from the server
 
@@ -41,16 +44,16 @@ supports skills served over MCP ([reference](../../reference/mcp.md#skills)). Th
 the Claude Code plugin's skills without the text that depends on its hooks. What a
 session has with the server alone and with the plugin:
 
-| A session has                                                      | Server alone                                          | With the Claude Code or Codex plugin |
-| ------------------------------------------------------------------ | ----------------------------------------------------- | ------------------------------------ |
-| The tools and the startup instructions                             | yes                                                   | yes                                  |
-| `loom-memory` and `loom-code`                                      | served over MCP, where the client loads served skills | installed with the plugin            |
-| The plugin's other skills (setup, status, session, mentor, others) | no                                                    | yes                                  |
-| Session capture, and facts extracted from it                       | no: a fact is saved when the agent calls a tool       | yes, by hooks                        |
-| Memories added to a prompt or before an edit                       | no                                                    | yes, by hooks                        |
-| Code pointers added to a prompt                                    | no                                                    | by a hook, where `prompt_pack` is on |
-| A local read redirected to the code index                          | no                                                    | yes, by a hook                       |
-| The checkout's repository bound to the connection                  | only with an `X-Loom-Code-Scope` header you set       | yes, by the plugin's header helper   |
+| A session has                                                      | Server alone                                          | With the Claude Code or Codex plugin                             |
+| ------------------------------------------------------------------ | ----------------------------------------------------- | ---------------------------------------------------------------- |
+| The tools and the startup instructions                             | yes                                                   | yes                                                              |
+| `loom-memory` and `loom-code`                                      | served over MCP, where the client loads served skills | installed with the plugin                                        |
+| The plugin's other skills (setup, status, session, mentor, others) | no                                                    | yes                                                              |
+| Session capture, and facts extracted from it                       | no: a fact is saved when the agent calls a tool       | yes, by hooks                                                    |
+| Memories added to a prompt or before an edit                       | no                                                    | yes, by hooks                                                    |
+| Code pointers added to a prompt                                    | no                                                    | by a hook, where this Loom indexes the checkout's own repository |
+| A local read redirected to the code index                          | no                                                    | yes, by a hook                                                   |
+| The checkout's repository bound to the connection                  | only with an `X-Loom-Code-Scope` header you set       | yes, by the plugin's header helper                               |
 
 - **Which clients.** A client must declare the MCP skills extension when it connects.
   The MCP Inspector command line (checked with 2.13.0) lists, reads and verifies
@@ -109,7 +112,7 @@ that only reads can use a `viewer` token; see
 | ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------- | ----------------------------------------------------------------------- |
 | `claude-desktop` | `~/.config/Claude/claude_desktop_config.json`                                                                                                        | `mcpServers`      | `npx mcp-remote` bridge                                                 |
 | `cursor`         | `~/.cursor/mcp.json`                                                                                                                                 | `mcpServers`      | `url` + `headers`                                                       |
-| `vscode`         | `~/.config/Code/User/mcp.json` (a separate file, so `settings.json` is left alone)                                                                   | `servers`         | `url` + `headers` + `type: "http"`                                      |
+| `vscode`         | `~/.config/Code/User/mcp.json` (default Stable profile; `settings.json` is left alone); [use with Copilot](vscode.md#editor-profile-entry)           | `servers`         | `url` + `headers` + `type: "http"`                                      |
 | `cline`          | `~/.config/Code/User/globalStorage/saoudrizwan.claude-dev/settings/cline_mcp_settings.json`                                                          | `mcpServers`      | `npx mcp-remote` bridge                                                 |
 | `windsurf`       | `~/.codeium/windsurf/mcp_config.json`                                                                                                                | `mcpServers`      | `url` + `headers`                                                       |
 | `zed`            | `~/.config/zed/settings.json`                                                                                                                        | `context_servers` | `url` + `headers`                                                       |
@@ -248,13 +251,12 @@ Two more URL parameters shape a connection:
 
 ## Other editors and agents
 
-[`loom install`](#what-it-writes-per-client) covers the clients in its table; VS Code also
-has [install links](vscode.md#local-single-user-server). Each client below reaches
-`<loom>/mcp` with its own config. In the entries, `URL` is `http://localhost:7777/mcp` for
-a single-user server on the same machine (no header needed) or
-`https://loom.example.com/mcp` with a token; add `?toolset=coding` for a coding agent that
-uses the code index ([choosing a toolset](#choosing-a-toolset)). Restart or reload the
-client afterwards.
+[`loom install`](#what-it-writes-per-client) covers the clients in its table. Each client
+below reaches `<loom>/mcp` with its own config. In the entries, `URL` is
+`http://localhost:7777/mcp` for a single-user server on the same machine (no header
+needed) or `https://loom.example.com/mcp` with a token; add `?toolset=coding` for a coding
+agent that uses the code index ([choosing a toolset](#choosing-a-toolset)). Restart or
+reload the client afterwards.
 
 | Client                                                              | Where                                                                                                                                                                                                                                                                              | Entry                                                                                                                                                                                                                                                                                                                                                               | Checked                                                            |
 | ------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
@@ -263,7 +265,7 @@ client afterwards.
 | Visual Studio (Copilot agent mode)                                  | `%USERPROFILE%\.mcp.json`, or `.mcp.json` in the solution                                                                                                                                                                                                                          | `{"servers": {"loom": {"type": "http", "url": "URL", "headers": {…}}}}` (Visual Studio also reads `.vscode/mcp.json`)                                                                                                                                                                                                                                               |                                                                    |
 | [Kiro](../../guides/headless-bots.md#kiro-cli)                      | `~/.kiro/settings/mcp.json`, or `.kiro/settings/mcp.json`; Kiro CLI reads the same `~/.kiro/settings/mcp.json` as the Kiro IDE (and copies `~/.aws/amazonq/mcp.json` there once, when Kiro CLI is installed, skipping servers that conflict with ones already there)               | `{"mcpServers": {"loom": {"url": "URL", "headers": {…}}}}`, which [`loom install`](#what-it-writes-per-client) writes (the Kiro IDE expands a `${LOOM_API_KEY}` placeholder only for a variable listed in **Mcp Approved Env Vars**); for a single-user server, an install link `https://kiro.dev/launch/mcp/add?name=loom&config=<URL-encoded {"url": "URL"}>`     | installed (CLI 3.3.0); `mcp list` requires login                   |
 | Gemini CLI                                                          | `~/.gemini/settings.json`, or `.gemini/settings.json`                                                                                                                                                                                                                              | `{"mcpServers": {"loom": {"httpUrl": "URL", "headers": {…}}}}`, or `gemini mcp add --transport http --header "Authorization: Bearer <JWT>" loom URL` (drop `--header` for a single-user server); or the extension, below; Gemini lists a server as disabled in a folder it does not trust                                                                           | connected (`gemini mcp add`, and the extension)                    |
-| GitHub Copilot CLI                                                  | `~/.copilot/mcp-config.json`                                                                                                                                                                                                                                                       | `{"mcpServers": {"loom": {"type": "http", "url": "URL", "headers": {…}, "tools": ["*"]}}}`; or the plugin, below                                                                                                                                                                                                                                                    | accepted                                                           |
+| GitHub Copilot CLI                                                  | `$COPILOT_HOME/mcp-config.json`, or `~/.copilot/mcp-config.json` when `COPILOT_HOME` is unset                                                                                                                                                                                      | `{"mcpServers": {"loom": {"type": "http", "url": "URL", "headers": {…}, "tools": ["*"]}}}`; or the plugin, below                                                                                                                                                                                                                                                    | accepted                                                           |
 | Neovim with mcphub.nvim (also serves avante.nvim and CodeCompanion) | `~/.config/mcphub/servers.json`                                                                                                                                                                                                                                                    | `{"mcpServers": {"loom": {"url": "URL", "headers": {…}}}}`                                                                                                                                                                                                                                                                                                          |                                                                    |
 | Emacs with mcp.el and gptel                                         | `mcp-hub-servers` in your init file, then `gptel-mcp-connect`                                                                                                                                                                                                                      | `(setq mcp-hub-servers '(("loom" . (:url "URL"))))` (single-user server only: no header field is documented)                                                                                                                                                                                                                                                        |                                                                    |
 | OpenCode                                                            | `opencode.json` or `.opencode/opencode.json` in the project or a folder above it, or `~/.config/opencode/opencode.json`                                                                                                                                                            | `loom install --client opencode`, or `opencode mcp add loom --url URL --header "Authorization=Bearer <JWT>"`, which in OpenCode 2.x writes `{"mcp": {"servers": {"loom": {"type": "remote", "url": "URL", "headers": {…}}}}}`; the 1.x `opencode-ai` npm package takes `{"mcp": {"loom": {"type": "remote", "url": "URL", "headers": {…}}}}`, which 2.x still reads | configuration checked; connectivity unverified                     |

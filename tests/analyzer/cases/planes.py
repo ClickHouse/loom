@@ -19,7 +19,7 @@ import typing
 from typing import Any
 
 from server.auth.context import current_auth
-from server.core.naming import not_mirror_sql
+from server.core.naming import not_reserved_sql
 from server.core.tag_sql import TagFilter
 from server.identity.domain.read_scope import (
     WHOLE_NAMESPACE,
@@ -36,7 +36,7 @@ from tests.analyzer.corpus import Case, RecordingCH, is_drive_defect
 ADMIN_SCOPE = (
     " AND (NOT startsWith(namespace, {col_prefix:String})"
     " OR namespace IN {col_readable:Array(String)})"
-    f" AND {not_mirror_sql()}"
+    f" AND {not_reserved_sql()}"
     " AND namespace NOT IN {ns_hidden:Array(String)}"
 )
 ADMIN_SCOPE_PARAMS = {"col_prefix": "col-", "col_readable": [NS], "ns_hidden": ["restricted"]}
@@ -777,7 +777,7 @@ async def _services(ch: RecordingCH, c: dict[str, Any]) -> None:
     await DC.neighbours(
         ch, org=ORG, namespace=NS, agent=AGENT, user_id="alice", session_id="s1", at=_DT
     )
-    await PL.cost_by_revision(org=ORG, namespace=NS, memory_key="k1")
+    await PL.cost_by_revision(org=ORG, namespace=NS, memory_key="k1", pool=[1])
     await PL.count_since(org=ORG, namespace=NS, memory_key="k1", since="2026-01-01")
     await PL.failure_notes(org=ORG, namespace=NS, memory_key="k1")
     await PL.stats_by_revision(org=ORG, namespace=NS, memory_key="k1")

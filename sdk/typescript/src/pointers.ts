@@ -63,8 +63,9 @@ export interface PointerRequest {
   bodies: "none";
   annotate: false;
   include_lessons: false;
-  rerank: "none";
-  llm_legs: "none";
+  /** Absent with `serverDefaults`: the deployment's reranker and model-backed legs run. */
+  rerank?: "none";
+  llm_legs?: "none";
 }
 
 /** The first `units` characters of `text`, never half of a surrogate pair. */
@@ -116,18 +117,55 @@ function cardRequest(prompt: string): string | null {
   return QUOTED_VALUE_RE.test(value) ? value.slice(1, -1).trim() : value;
 }
 
+// A Markdown heading line (`#` to `######`, then text), a form field left empty, and the
+// line that opens or closes a fenced block.
+const HEADING_LINE_RE = /^[ \t]{0,3}#{1,6}[ \t]+\S/;
+const EMPTY_FIELD_RE = /^[ \t]*_No response_[ \t\r]*$/;
+const FENCE_RE = /^[ \t]{0,3}(```|~~~)/;
+// A text with this many heading lines is a filled-in form: a tracker's issue form puts
+// one above every field.
+const FORM_MIN_HEADINGS = 3;
+
+/** `text` without the heading lines of a filled-in form and the fields left empty. A
+ *  repository keeps the same headings in its issue template and in the code that writes
+ *  a report for one, and the search ranks those first. A `#` line inside a fenced block
+ *  is a comment of the code pasted there and stays, as does all of a text with fewer
+ *  headings. */
+function withoutFormLines(text: string): string {
+  const kept: string[] = [];
+  let headings = 0;
+  let fence = "";
+  for (const line of text.split("\n")) {
+    const mark = FENCE_RE.exec(line)?.[1];
+    if (mark && (!fence || mark === fence)) fence = fence ? "" : mark;
+    else if (!fence && HEADING_LINE_RE.test(line)) {
+      headings += 1;
+      continue;
+    } else if (!fence && EMPTY_FIELD_RE.test(line)) continue;
+    kept.push(line);
+  }
+  return headings >= FORM_MIN_HEADINGS ? kept.join("\n") : text;
+}
+
+/** `body` without the sentences that only instruct the agent, as one line. */
+function oneLine(body: string): string {
+  const kept = body.split(/(?<=[.!?])\s+|\n{2,}/).filter((sentence) => !INSTRUCTION_RE.test(sentence));
+  return kept.join(" ").replace(/\s+/g, " ").trim();
+}
+
 /**
  * The text the index is searched with: the request inside a wrapper block
  * (`<issue>…</issue>`), or the value of the request field of a card of labelled lines,
  * when there is one, without the sentences that only instruct the agent (how to work,
  * how to format the answer). Their words match CI scripts and tests, not the code the
- * request is about.
+ * request is about. The headings of a filled-in form are not searched, unless what they
+ * leave is no request: under MIN_PROMPT_CHARS, or one word.
  */
 export function searchQuery(prompt: string): string {
   const long = (text: string | null) => (text !== null && text.length >= MIN_PROMPT_CHARS ? text : null);
   const body = long(wrappedBlock(prompt)) ?? long(cardRequest(prompt)) ?? prompt;
-  const kept = body.split(/(?<=[.!?])\s+|\n{2,}/).filter((sentence) => !INSTRUCTION_RE.test(sentence));
-  const query = kept.join(" ").replace(/\s+/g, " ").trim();
+  const asked = oneLine(withoutFormLines(body));
+  const query = asked.length >= MIN_PROMPT_CHARS && asked.includes(" ") ? asked : oneLine(body);
   return query.length >= MIN_PROMPT_CHARS ? query : prompt.trim();
 }
 
@@ -166,13 +204,17 @@ const MEMORY_RES = [
   /^what (?:is|are) (?:my|our) (?:(?:saved|recorded) )?(?:decisions?|memor(?:y|ies)|preferences?|conventions?|lessons?)\b/i,
 ];
 
+// What a host opens a turn with that it writes itself, when a command it ran in the
+// background ends: nobody asked anything.
+const HOST_NOTICE = "<task-notification>";
+
 /** Whether the hook answers `prompt` with a pointer search. Not a short prompt, a slash
- *  command, thanks, a task over supplied text only, a literal search, a task about
- *  uncommitted work, a question about history or saved memory, or a question about one
- *  named definition. */
+ *  command, a host's notice that a background task ended, thanks, a task over supplied
+ *  text only, a literal search, a task about uncommitted work, a question about history
+ *  or saved memory, or a question about one named definition. */
 function isSearched(prompt: string): boolean {
   const trimmed = prompt.trim();
-  if (trimmed.length < MIN_PROMPT_CHARS || trimmed.startsWith("/")) return false;
+  if (trimmed.length < MIN_PROMPT_CHARS || trimmed.startsWith("/") || trimmed.startsWith(HOST_NOTICE)) return false;
   const asked = searchQuery(trimmed);
   if (NOT_SEARCHED_RES.some((pattern) => pattern.test(asked))) return false;
   const query = searchQuery(prompt).slice(0, QUERY_MAX_CHARS);
@@ -242,8 +284,16 @@ function redactHead(text: string, max: number): string {
  * prompt that is sent: at most 2,000 characters of `searchQuery(prompt)`, with
  * credentials replaced first. The server keeps it in its search trace. Null too when
  * replacing the credentials leaves no text: the server refuses an empty query.
+ *
+ * The body names no reranker and no model-backed leg. With `serverDefaults` it names
+ * neither field, so the search runs what the deployment configures for `code.search`:
+ * its default reranker and its hypothetical-answer and concept-expansion models, a
+ * model call each for every block.
  */
-export function searchRequest(prompt: string, opts: { topK?: number } = {}): PointerRequest | null {
+export function searchRequest(
+  prompt: string,
+  opts: { topK?: number; serverDefaults?: boolean } = {},
+): PointerRequest | null {
   const topK = opts.topK ?? DEFAULT_POINTERS;
   if (!Number.isInteger(topK) || topK < 1 || topK > MAX_POINTERS)
     throw new LoomError(`topK must be 1 to ${MAX_POINTERS}`);
@@ -258,8 +308,7 @@ export function searchRequest(prompt: string, opts: { topK?: number } = {}): Poi
     annotate: false,
     include_lessons: false,
     // No model beyond the query embedding, whatever the deployment configures:
-    rerank: "none",
-    llm_legs: "none",
+    ...(opts.serverDefaults ? {} : { rerank: "none" as const, llm_legs: "none" as const }),
   };
 }
 
