@@ -33,18 +33,7 @@ _FAKE_PYTHON = """#!/usr/bin/env bash
 # Forward discover/filter/merge to the real helpers; stub only the converter.
 case "${1-}" in
   *scip_to_delta.py) [[ -n "${REAL_CONVERT:-}" ]] && exec "$REAL_PYTHON" "$@" ;;
-  *scip_ts_projects.py)
-    # REAL_CONVERT runs the real converter; the window filter is not what it tests, so
-    # `filter` keeps every member and `has-config` finds no config change.
-    if [[ -n "${REAL_CONVERT:-}" && "${2-}" == filter ]]; then
-      shift
-      while [[ "$1" != -- ]]; do shift; done
-      shift
-      printf '%s\\n' "$@"
-      exit 0
-    fi
-    [[ -n "${REAL_CONVERT:-}" && "${2-}" == has-config ]] && exit 1
-    exec "$REAL_PYTHON" "$@" ;;
+  *scip_ts_projects.py) exec "$REAL_PYTHON" "$@" ;;
   *scip_merge_indexes.py) exec "$REAL_PYTHON" "$@" ;;
 esac
 {
@@ -215,7 +204,8 @@ def test_a_failed_members_non_utf8_file_in_the_window_does_not_stop_the_delta(
 ) -> None:
     """Incremental pass, real converter: packages/lib fails, and the window holds one of
     its files whose name is not UTF-8. git prints the name as raw bytes into the changed
-    and failed lists; the healthy member's delta still converts, and the name is dropped."""
+    and failed lists; the real window filter and the real converter both read it, the
+    healthy member's delta still converts, and the name is dropped."""
     repo = _repo(tmp_path)
     base = _git(repo, "rev-parse", "HEAD")
     bad = Path(os.fsdecode(b"packages/lib/src/caf\xe9.ts"))
