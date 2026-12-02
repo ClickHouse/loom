@@ -172,7 +172,6 @@ def test_rank_summary_and_overall() -> None:
 class _Cfg:
     def __init__(self, ns: str, branch: str, repo: str = "ClickHouse/ClickHouse") -> None:
         self.org, self.namespace, self.git_branch, self.repo = ORG, ns, branch, repo
-        self.git_remote = ""
 
 
 @pytest.fixture

@@ -29,7 +29,7 @@ def test_release_branch_names_parse_to_their_version() -> None:
 
 def _repos():
     mk = lambda ns, repo, br: SimpleNamespace(  # noqa: E731
-        org="clickhouse", namespace=ns, repo=repo, git_remote="", git_branch=br
+        org="clickhouse", namespace=ns, repo=repo, git_branch=br
     )
     return [
         mk("code-clickhouse", "ClickHouse/ClickHouse", "master"),
@@ -78,7 +78,6 @@ def test_another_orgs_entries_never_join_the_branch_set() -> None:
             org="acme",
             namespace="code-clickhouse",
             repo="ClickHouse/ClickHouse",
-            git_remote="",
             git_branch="master",
             git_dir="/acme/mirror",
         ),
@@ -86,7 +85,6 @@ def test_another_orgs_entries_never_join_the_branch_set() -> None:
             org="acme",
             namespace="acme-26-3",
             repo="ClickHouse/ClickHouse",
-            git_remote="",
             git_branch="26.3",
             git_dir="/acme/mirror",
         ),
