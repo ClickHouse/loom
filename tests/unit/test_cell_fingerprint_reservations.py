@@ -181,3 +181,13 @@ def test_both_placement_envelopes_fit_the_accepted_boundary(cell_name, deploymen
             <= MAX_BODY_BYTES
         )
     assert placement_refusal(cell_name, "candidate", value) == ""
+
+
+def test_org_change_refusal_compares_each_values_own_set() -> None:
+    from server.router.fingerprints import org_change_refusal
+
+    ab, ba = _value(configured_orgs=["a", "b"]), _value(configured_orgs=["b", "a", "a"])
+    assert org_change_refusal([ab, None, ba]) == ""  # order, duplicates and None ignored
+    assert org_change_refusal([_value(), _value(configured_orgs=[])]) == ""
+    assert org_change_refusal([ab, _value(configured_orgs=["a"])])
+    assert org_change_refusal([_value(), _value(configured_orgs=["a"])])

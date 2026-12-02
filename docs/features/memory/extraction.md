@@ -443,7 +443,31 @@ to the prompt, a fix record
 whose commit it has is added as its `fixed` text in one line (`fixed_in=<commit>, which
 this checkout holds`), and a marked record with no commit, or one the checkout does not
 have, is added after the records that are not marked. `memory.search` and `loom_search`
-serve the memory as written.
+serve the memory as written. `memory.for_file` opens a fix record's line, when the line
+is cut before the end of its "Fixed in" clause, by saying which of the definitions the
+clause names the index finds in the file, that the fix is recorded and not seen there,
+or only that it is recorded when the record's links cannot tell
+([tags, entities and files](../../concepts/memory.md#tags-entities-and-files)).
+
+Beside `session_changes`, `section_meta.memories.code_places` lists, by citation, the
+code each record served is linked to and was found at (a link in state `fresh`, `moved`
+or `changed`): `path`, `name` and `code_namespace`, each place once. A place is listed
+only for a record that
+[`memory.for_file`](../../reference/operations/memory.md#memoryfor_file) reads for that
+file: one in the request's namespace, or in the code namespace the link is in. A record
+with more than six places is listed with none, and the key is absent when no record
+served has a place.
+
+Before a prompt, the plugins shorten a listed record to one line, its key and its file,
+when the checkout holds one of its paths as a file, that place is in the code namespace
+of the checkout's own repository, and the prompt names none of its places. A prompt
+names a place by its path, its file name, or the last segment of its definition's name
+when that has four characters or more, in any letter case and not inside a longer
+identifier. `memory.for_file` gives the record, as one line of 220 characters at most
+under its key, at a local read or an edit of that file. A prompt that asks memory, a
+session with `LOOM_FILE_CONTEXT=off`, a directory that is no checkout with a remote and
+a record no longer than the line get the record whole at the prompt
+([what a prompt gets](../integrations/claude-code.md#what-a-prompt-gets)).
 
 What the mark does not cover:
 
@@ -644,7 +668,8 @@ slowly for that request; on a `local` provider a replay cut short, at the pass d
 whose model call is held (the org's model calls switched off, or the enqueuer's identity
 refused or asked to wait by the gateway) becomes `held` with the reason until the hold
 ends, also with no attempt spent; meanwhile the worker claims other work, none of that
-enqueuer's requests in the namespace. A request still waiting a day
+enqueuer's requests in the namespace. A replay that extracts a fact its writer deleted
+skips that fact, writes the others and ends `done`. A request still waiting a day
 before the queue's 30-day TTL is dropped with a `loom.memory_drops` record.
 `memory.extraction_status` reports batches by `queue_id` or `status` (`pending`,
 `running`, `held`, `done`, `failed`); a token bounded to one user sees only that user's
@@ -821,6 +846,10 @@ Field lists: [operations reference](../../reference/operations.md#memory),
 ### Response fields
 
 - `written[]`: key, version, `conflict_verdict`, `peers`.
+- `refused[]`: the facts not written, each with its `memory_key` and `verdict`:
+  `blacklisted`, `blacklist_unchecked`, `pinned`, `locked`, `rejected`, or `forgotten` for
+  a value that is, or contains, one its writer deleted
+  ([refusal](./conflicts-and-refusal.md#refusal-the-blacklist)).
 - `tokens_in`, `tokens_out`, `cached_tokens_in`: cost attribution.
 - `segments`, `segmenter` (`whole` or `size`).
 - `forgotten`, `forgotten_keys`, `evidence_ids`.

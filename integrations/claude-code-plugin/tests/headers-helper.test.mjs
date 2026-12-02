@@ -42,7 +42,14 @@ function run(env, box = sandbox()) {
     cwd: box.cwd,
     timeout: 5000,
   });
-  return { ...box, out, parsed: JSON.parse(out) };
+  return { ...box, out, parsed: withoutCallHeaders(JSON.parse(out)) };
+}
+
+// Every answer declares the agent's tool calls; the tests compare the rest.
+function withoutCallHeaders(parsed) {
+  const { "X-Loom-Call-Origin": origin, "X-Loom-Caller-Type": caller, ...rest } = parsed;
+  assert.deepEqual([origin, caller], ["tool", "agent"]);
+  return rest;
 }
 
 test("headersFor: a bearer for a token, an empty object for none", () => {
@@ -72,7 +79,7 @@ test("~/.loom/token file when neither env nor config names one", () => {
   assert.deepEqual(run({}, box).parsed, { Authorization: "Bearer file.tok" });
 });
 
-test("no token anywhere and no server to sign up with → {} (the server's 401 challenge is the symptom, not an empty bearer)", () => {
+test("no token anywhere and no server to sign up with → no bearer (the server's 401 challenge is the symptom, not an empty bearer)", () => {
   const { parsed, out } = run({ LOOM_BASE_URL: "http://127.0.0.1:9" });
   assert.deepEqual(parsed, {});
   assert.equal(out.trim().split("\n").length, 1, "exactly one JSON line on stdout");
@@ -189,7 +196,8 @@ test("the plugin's entry asks for its tool schemas on demand, whatever the proje
     CLAUDE_CODE_MCP_SERVER_URL: `http://h/mcp?toolset=coding&schema_profile=plugin&mode=${mode}#${dir}`,
   });
   const repo = gitRepo();
-  // Nothing asks for a first Loom call, so no schema is read on every request.
+  // Nothing asks for a first Loom call: the server then loads the pre-edit read
+  // alone, and only where the connection carries the checkout's scope.
   assert.deepEqual(loadingHeader(plugin(repo)), ON_DEMAND);
   assert.deepEqual(loadingHeader(plugin(repo, "code")), ON_DEMAND);
   // an entry on another profile, or with none (Codex's): the server's own loading
@@ -346,7 +354,7 @@ test("no token, sign-up reachable → the helper signs up and sends the bearer",
         (e, so) => (e ? reject(e) : resolve(so)),
       ),
     );
-    assert.deepEqual(JSON.parse(out), { Authorization: "Bearer fresh.tok" });
+    assert.deepEqual(withoutCallHeaders(JSON.parse(out)), { Authorization: "Bearer fresh.tok" });
     const cfg = JSON.parse(fs.readFileSync(path.join(box.home, ".loom", "config.json"), "utf8"));
     assert.equal(cfg.token, "fresh.tok");
   } finally {
@@ -392,7 +400,7 @@ test("a known server and no token yet → the helper sends the token the hook sa
     await new Promise((r) => setTimeout(r, 400));
     fs.mkdirSync(path.join(box.home, ".loom"));
     fs.writeFileSync(path.join(box.home, ".loom", "config.json"), JSON.stringify({ token: "given.tok" }));
-    assert.deepEqual(JSON.parse(await done), { Authorization: "Bearer given.tok" });
+    assert.deepEqual(withoutCallHeaders(JSON.parse(await done)), { Authorization: "Bearer given.tok" });
     assert.equal(signups, 0);
   } finally {
     srv.close();

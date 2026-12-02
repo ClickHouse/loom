@@ -823,6 +823,7 @@ export interface CodeEditContextTarget {
   hierarchy?: Record<string, Array<Record<string, unknown>>>;
   documented_in?: Array<Record<string, unknown>>;
   trace_run_id?: string;
+  picked_by?: string;
 }
 
 export interface CodeEditReadSource {

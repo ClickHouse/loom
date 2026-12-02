@@ -219,7 +219,9 @@ def test_the_backfill_the_index_step_starts_stays_in_one_process(
     async def _backfill(args) -> int:
         for configured in (0, 3):  # sized from the host, then the deployment's count
             monkeypatch.setattr(settings, "code_backfill_workers", configured)
-            started.append(code_backfill._worker_count(args, 400, None, edge_pass=True))
+            started.append(
+                code_backfill._worker_count(args, 400, None, edge_pass=True, reused=False)
+            )
         raise _BackfillStarted
 
     monkeypatch.setattr(web_workers, "default_workers", lambda *, free: 8)

@@ -15,7 +15,7 @@ from collections.abc import Callable
 from datetime import UTC
 from typing import Any
 
-from server.core.naming import not_mirror_sql
+from server.core.naming import not_reserved_sql
 from server.observability.otel_probe_client import _probe_client
 from server.observability.state_inputs import state_inputs
 from server.settings import settings
@@ -628,7 +628,7 @@ _SLI_MISSED_SQL = f"""
             SELECT toStartOfMinute(ts) AS minute, count() AS n
             FROM loom.agent_events
             WHERE kind = 'request' AND slo_class != '' AND ts >= since
-              AND mirror_marked = 0 AND {not_mirror_sql()}
+              AND mirror_marked = 0 AND {not_reserved_sql()}
               AND ingested_at > mark - toIntervalDay(1) AND ingested_at <= mark
             GROUP BY minute
         ) AS ledger

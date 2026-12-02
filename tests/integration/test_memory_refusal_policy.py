@@ -108,6 +108,32 @@ async def test_deleted_content_cannot_return_through_another_intake(
         other = await call("memory.set", memory_key="other", user_id="another", value=value)
         assert other.status_code == 200, other.text
 
+        # A transcript that passes intake while an extracted fact states a deleted value.
+        # The fake extractor's first fact carries the prompt's header, so deleting it
+        # refuses a literal no transcript holds, and the same sentence extracts it again.
+        async def extract(content: str):
+            return await call(
+                "memory.set_from_messages",
+                observation_date="2026-01-05",
+                pipeline_steps=[{"step_id": "loom.llm_extract"}, {"step_id": "loom.bulk_write"}],
+                messages=[{"role": "user", "content": content}],
+            )
+
+        first = await extract("The orchard gate closes at dusk.")
+        assert first.status_code == 200, first.text
+        if first.json()["llm_provider"] != "fake":
+            pytest.skip("only the fake extractor states its first fact word for word again")
+        [stated] = first.json()["written"]
+        deleted = await call("memory.delete", memory_key=stated["memory_key"])
+        assert deleted.status_code == 200 and deleted.json()["tombstoned"], deleted.text
+        again = await extract("The orchard gate closes at dusk. The cellar door opens at dawn.")
+        assert again.status_code == 200, again.text
+        assert again.json()["refused"] == [
+            {"memory_key": stated["memory_key"], "verdict": "forgotten"}
+        ]
+        [kept] = again.json()["written"]
+        assert kept["version"] > 0 and kept["memory_key"] != stated["memory_key"]
+
 
 @pytest.mark.asyncio
 async def test_structured_deleted_values_are_refused_canonically(
