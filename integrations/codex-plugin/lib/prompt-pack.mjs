@@ -392,32 +392,43 @@ export function accept(res, minConfidence = null) {
 const DEFINITION_KINDS = new Set(["function", "class_skeleton", "symbol"]);
 const DEFINITION_SOURCE_RE =
   /\.(?:py|pyi|pyw|c|cc|cpp|cxx|h|hpp|hxx|ipp|inl|ts|tsx|mts|cts|js|jsx|mjs|cjs|go|rs|java)$/i;
-// The hook's own reading of a test path: a test, tests, __tests__, spec or
-// specs directory, or a test-named file in any language. The index's ranking
-// demotes test directories and C++ test files only, and examples, fuzzers and
-// benchmarks with them.
+// The hook's own reading of a test path: a test, tests, __tests__, spec, specs
+// or test data (`test-data`, `testdata`, `test_data`) directory, or a
+// test-named file in any language. The index's ranking demotes test
+// directories and C++ test files only, and examples, fuzzers and benchmarks
+// with them.
 const TEST_PATH_RE =
-  /(?:^|\/)(?:tests?|__tests__|specs?)\/|(?:^|\/)(?:g?test_[^/]+|[^/]+[_-]test|[^/]+\.(?:test|spec)|[^/]*Tests?)\.\w+$/;
+  /(?:^|\/)(?:tests?|__tests__|specs?|test[-_]?data)\/|(?:^|\/)(?:g?test_[^/]+|[^/]+[_-]test|[^/]+\.(?:test|spec)|[^/]*Tests?)\.\w+$/;
 // A document: the index's document suffixes, a change log, release notes or a
-// README by its name, and a text file of a documentation directory that is
-// not a build file. `changelog`, `release notes` and `readme` name one in any
-// letter case, as the index's ranking reads the first two. `CHANGES`,
-// `HISTORY` and `NEWS` name one as written here: in lower case each is also
-// the name of a script (`bin/history`), which the ranking reads as a change
-// log all the same.
+// README by its name, a news fragment (a file of a `newsfragments` or
+// `changelog.d` directory), and a text file of a documentation directory that
+// is not a build file. `changelog`, `release notes` and `readme` name one in
+// any letter case, as the index's ranking reads the first two. `CHANGELOG`,
+// `CHANGES`, `HISTORY` and `NEWS` name one as written here, alone or before a
+// `-` or `.` suffix (`NEWS-1.x`): in lower case each is also the name of a
+// script (`bin/history`, `scripts/changelog.py`), which the ranking reads as
+// a change log all the same.
 const DOCUMENT_RES = [
   /\.(?:md|mdx|markdown|rst|adoc)$/i,
-  /(?:^|\/)(?:CHANGES|HISTORY|NEWS)(?:\.txt)?$/,
+  /(?:^|\/)(?:(?:CHANGELOG|CHANGES|HISTORY|NEWS)(?:[-.][^/]*)?$|(?:newsfragments|changelog\.d)\/)/,
   /(?:^|\/)(?:changelog|release[-_]?notes|readme)(?:\.txt)?$/i,
   /(?:^|\/)(?:docs?|documentation)\/(?:.*\/)?(?!(?:requirements|constraints)[^/]*$|CMakeLists\.txt$)[^/]+\.txt$/i,
 ];
 // Other files a fix is not made in: a Python migration file named by its
-// number, and at the top of a repository its `extern` and `release`
-// directories and its packaging scripts. A framework's migration code
-// (`migrations/state.py`) and a migration written by hand in SQL or another
-// language are source. Generated and vendored files need no rule here: the
-// indexer's denylist keeps them out of the index.
-const NOT_SOURCE_RES = [/(?:^|\/)migrations\/\d[^/]*\.py$/, /^(?:(?:extern|release)\/|(?:setup|fabfile|noxfile)\.py$)/];
+// number, a stub kept as a fixture (a `.pyi` file under a `fixtures`
+// directory), a packaging configuration file, a vendored directory at any
+// depth (`external`, and the ones the indexer's built-in denylist names, which
+// is off by default), and at the top of a repository its `extern` and
+// `release` directories and its packaging scripts. A framework's migration
+// code (`migrations/state.py`), a migration written by hand in SQL or another
+// language, a module named for one of those directories (`pkg/external.py`)
+// and a package nested under `extern` are source. Generated files need no
+// rule here: the indexer's denylist keeps them out of the index.
+const NOT_SOURCE_RES = [
+  /(?:^|\/)(?:migrations\/\d[^/]*\.py|fixtures\/.*\.pyi|pyproject\.toml|setup\.cfg|tox\.ini)$/,
+  /(?:^|\/)(?:external|third[-_]?party|vendor)\//,
+  /^(?:(?:extern|release)\/|(?:setup|fabfile|noxfile)\.py$)/,
+];
 
 // The index ranks tests first for a query that holds one of these words. The
 // hook reads the query the same way, so it keeps the tests the index ranked on

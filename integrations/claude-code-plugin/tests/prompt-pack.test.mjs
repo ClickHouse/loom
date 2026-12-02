@@ -200,6 +200,12 @@ test("a file a fix is not made in is a place only for a prompt that names it", (
   // A migration is a Python file named by its number: one written by hand in another language is source.
   for (const path of ["db/migrate/20240101120000_add_uploads.rb", "schemas/migrations/042_uploads.sql"])
     assert.equal(speaks([unit("other", path)], "add a column for the upload deadline"), true, path);
+  // A stub is a fixture by its directory: under any other one it is source, and a named fixture is a place.
+  assert.equal(speaks([unit("class_skeleton", "src/pkg/stubs/retry.pyi")]), true);
+  const stub = unit("class_skeleton", "pkg/fixtures/builtins.pyi");
+  assert.equal(speaks([stub]), false);
+  assert.equal(speaks([stub], "add a test for the s3 retry"), false);
+  assert.equal(speaks([stub], "the dict in builtins.pyi has no update method"), true);
   // What is kept under a test directory is a test: sent when the prompt asks for tests, whatever it is.
   for (const path of ["tests/README.md", "tests/migrations/test_squashed/0001_initial.py"]) {
     assert.equal(speaks([unit("class_skeleton", path)]), false, path);
@@ -370,6 +376,9 @@ test("a unit of a test file counts only when the prompt asks for tests", () => {
     "src/RetryTest.java",
     "src/gtest_retry.cpp",
     "src/retry-test.cpp",
+    "pkg/test-data/cases/retry_case.py",
+    "pkg/test_data/retry_case.py",
+    "internal/store/testdata/retry_golden.go",
   ];
   for (const path of tests) {
     assert.equal(speaks([unit("function", path)]), false, path);

@@ -410,16 +410,21 @@ _DEFINITION_SOURCE = _js(
     r"\.(?:py|pyi|pyw|c|cc|cpp|cxx|h|hpp|hxx|ipp|inl|ts|tsx|mts|cts|js|jsx|mjs|cjs|go|rs|java)$",
     re.I,
 )
-# A test path: a test, tests, __tests__, spec or specs directory, or a test-named file.
+# A test path: a test, tests, __tests__, spec, specs or test data directory, or a
+# test-named file.
 _TEST_PATH = _js(
-    r"(?:^|/)(?:tests?|__tests__|specs?)/"
+    r"(?:^|/)(?:tests?|__tests__|specs?|test[-_]?data)/"
     r"|(?:^|/)(?:g?test_[^/]+|[^/]+[_-]test|[^/]+\.(?:test|spec)|[^/]*Tests?)\.\w+$"
 )
 # A document: the index's document suffixes, a change log, release notes or a README by
-# its name, and a text file of a documentation directory that is not a build file.
+# its name, a news fragment, and a text file of a documentation directory that is not a
+# build file.
 _DOCUMENTS = (
     _js(r"\.(?:md|mdx|markdown|rst|adoc)$", re.I),
-    _js(r"(?:^|/)(?:CHANGES|HISTORY|NEWS)(?:\.txt)?$"),
+    _js(
+        r"(?:^|/)(?:(?:CHANGELOG|CHANGES|HISTORY|NEWS)(?:[-.][^/]*)?$"
+        r"|(?:newsfragments|changelog\.d)/)"
+    ),
     _js(r"(?:^|/)(?:changelog|release[-_]?notes|readme)(?:\.txt)?$", re.I),
     _js(
         r"(?:^|/)(?:docs?|documentation)/(?:.*/)?"
@@ -427,10 +432,16 @@ _DOCUMENTS = (
         re.I,
     ),
 )
-# Other files a fix is not made in: a Python migration file named by its number, and at
-# the top of a repository its `extern` and `release` directories and packaging scripts.
+# Other files a fix is not made in: a Python migration file named by its number, a stub
+# kept as a fixture, a packaging configuration file, a vendored directory at any depth,
+# and at the top of a repository its `extern` and `release` directories and packaging
+# scripts.
 _NOT_SOURCE = (
-    _js(r"(?:^|/)migrations/\d[^/]*\.py$"),
+    _js(
+        r"(?:^|/)(?:migrations/\d[^/]*\.py|fixtures/.*\.pyi"
+        r"|pyproject\.toml|setup\.cfg|tox\.ini)$"
+    ),
+    _js(r"(?:^|/)(?:external|third[-_]?party|vendor)/"),
     _js(r"^(?:(?:extern|release)/|(?:setup|fabfile|noxfile)\.py$)"),
 )
 # The index ranks tests, or documents, first for a query that holds one of these words,
