@@ -92,11 +92,13 @@ underscores. Toolsets: [MCP reference](../../reference/mcp.md#toolsets).
 
 `code.symbol` and `code.grep` start their answer with a `lead` block: what a
 text search cannot answer about the definition they found. It covers one
-definition outside test files and documents. For `code.symbol` it is the first
-definition the name resolves to, and the block is left out when the answer does
-not serve that definition (`min_fan_in`, `token_budget`). For `code.grep` it is
-the enclosing definition of a first page's bodies whose name the pattern holds
-as a whole identifier, else the first. Its entry carries `symbol`, `path` and
+definition: the first function, method, class or type definition outside test
+files and documents (variables, fields, macros and document sections are
+skipped). For `code.symbol` it is the first such definition the name resolves
+to, and the block is left out when the answer does not serve that definition
+(`min_fan_in`, `token_budget`). For `code.grep` it is the first such enclosing
+definition of a first page's bodies whose name the pattern holds as a whole
+identifier, else the first such one. Its entry carries `symbol`, `path` and
 `line` and three answers:
 
 | Key          | From                                                                           | Holds                                                                                                                                                         |
@@ -126,12 +128,13 @@ statements hold at most an eighth of the server's ClickHouse pool
 call's answers hold at most half of that share at once and wait for their own
 call's slots past it, so two calls fit. Outside that share, and not counted in
 it, run the history policy gate's statements, a grant load other requests
-join, and the fills of four caches every request reads: the schema guard's
-ledger read, the override-edge and constructor-edge probes and the tracker-link
-snapshot. The coverage positive control keeps only a read that answered, so it
-fills inside the share. The tracker reads above hold none of its slots. An
-answer that does not come back reads `{"unread": why}`,
-and the rest of the response is served:
+join, the fills of three caches that would keep a refused read as every
+request's answer (the schema guard's ledger read and the override-edge and
+constructor-edge probes) and the tracker-link snapshot's refresh, which keeps
+no refusal but would log a warning for each. The coverage positive control
+keeps only a read that answered, so it fills inside the share. The tracker
+reads above hold none of its slots. An answer that does not come back reads
+`{"unread": why}`, and the rest of the response is served:
 
 | `unread`     | Why                                                              |
 | ------------ | ---------------------------------------------------------------- |

@@ -598,7 +598,7 @@ Before editing, read source, tests and notes.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `lead` | `list[dict[str, Any]]` | code.symbol only (code.edit_context never reads it), first on the wire: for the first definition outside test files, what a text search cannot answer. {symbol, path, line, callers, tested, changed_by}: `callers` {count, files… |
+| `lead` | `list[dict[str, Any]]` | code.symbol only (code.edit_context never reads it), first on the wire: for the first function, method, class or type definition outside test files and documents, what a text search cannot answer. {symbol, path, line, callers, tested… |
 | `definitions` | `list[CodeUnit]` | Up to 10 name matches, or the members matched by file clues, fitted to `token_budget`. |
 | `lessons_left_out` | `int` | Whole linked lessons omitted to preserve definitions within an explicit request budget. |
 | `ambiguous` | `bool` | True when the served definitions carry more than one distinct name/signature pair. |
@@ -795,7 +795,7 @@ Literal or regex search of indexed source with enclosing symbols and coverage.
 | --- | --- | --- |
 | `lessons` | `list[dict[str, Any]]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`; each row {path, memory_key, namespace, excerpt, code_state}, with `rev`, `first_written`, `changed_since`, `code_moved` and `supersedes_key`… |
 | `lessons_left_out` | `int` | File lessons omitted by symbol focus, a token budget, truncation or supersession. |
-| `lead` | `list[dict[str, Any]]` | First on the wire when `lead` read it: the block code.symbol leads with, for the first page's `definitions` entry outside test files whose name the pattern holds, else the first. |
+| `lead` | `list[dict[str, Any]]` | First on the wire when `lead` read it: the block code.symbol leads with, for the first page's first function, method, class or type definition outside test files and documents whose name the pattern holds, else the first such one. |
 | `matches` | `list[dict[str, Any]]` | {path, line, text, scope, scope_start_line, scope_end_line} per matching LINE, path/line ordered except when prioritize_patterns gives different literals first-page slots. scope_* is the span of the enclosing unit named by `scope` (0/0… |
 | `related` | `RelatedGrepEvidence \| None` | Related source for a qualified argument or member, separate from literal matches. |
 | `contexts` | `list[dict[str, Any]]` | Exact retained source windows for this page, with inclusive line bounds. |
@@ -1672,7 +1672,7 @@ Find an exact definition by name or path:line.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `lead` | `list[dict[str, Any]]` | code.symbol only (code.edit_context never reads it), first on the wire: for the first definition outside test files, what a text search cannot answer. {symbol, path, line, callers, tested, changed_by}: `callers` {count, files… |
+| `lead` | `list[dict[str, Any]]` | code.symbol only (code.edit_context never reads it), first on the wire: for the first function, method, class or type definition outside test files and documents, what a text search cannot answer. {symbol, path, line, callers, tested… |
 | `definitions` | `list[CodeUnit]` | Up to 10 name matches, or the members matched by file clues, fitted to `token_budget`. |
 | `lessons_left_out` | `int` | Whole linked lessons omitted to preserve definitions within an explicit request budget. |
 | `ambiguous` | `bool` | True when the served definitions carry more than one distinct name/signature pair. |

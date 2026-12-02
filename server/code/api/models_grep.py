@@ -267,9 +267,11 @@ class CodeGrepOutput(_LessonsOut):
         return _lead_first(_drop_empty_lessons(data))
 
     # First on the wire when `lead` read it: the block code.symbol leads with, for the
-    # first page's `definitions` entry outside test files whose name the pattern holds,
-    # else the first. Absent on a continuation page, with `include_body` false or `lead`
-    # false, and outside matches mode.
+    # first page's first function, method, class or type definition outside test files
+    # and documents whose name the pattern holds, else the first such one. Absent on a
+    # continuation page, for a related answer (a qualified argument or member the
+    # pattern found no line for), with `include_body` false or `lead` false, outside
+    # matches mode, when no definition qualifies, and when no time is left to start a leg.
     lead: list[dict[str, Any]] = Field(default_factory=list)
     # {path, line, text, scope, scope_start_line, scope_end_line} per matching
     # LINE, path/line ordered except when prioritize_patterns gives different literals

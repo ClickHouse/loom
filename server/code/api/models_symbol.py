@@ -256,14 +256,14 @@ class CodeSymbolOutput(BaseModel):
         return _lead_first(data)
 
     # code.symbol only (code.edit_context never reads it), first on the wire: for the
-    # first definition outside test files, what a text search cannot answer. {symbol,
-    # path, line, callers, tested, changed_by}: `callers` {count, files,
-    # through_overrides, dispatch, top: [{path, line, caller, via_override, via}] (<= 3),
-    # truncated, epistemic} is code.callers one hop across virtual dispatch; `tested`
-    # {verdict, tests, strongest_tier, measured: executed | unexecuted, top: [{test_path,
-    # tier}]} is code.coverage_claim; `changed_by` {prs, level: function | file, fixes,
-    # reverts, top: [{pr_number, title, merged_at, touches_symbol, is_fix, is_revert}]}
-    # is code.symbol_history. A leg that did not answer is {unread: deadline | busy |
+    # first function, method, class or type definition outside test files and documents,
+    # what a text search cannot answer. {symbol, path, line, callers, tested, changed_by}:
+    # `callers` {count, files, through_overrides, dispatch, top: [{path, line, caller,
+    # via_override, via}] (<= 3), truncated, epistemic} is code.callers one hop across
+    # virtual dispatch; `tested` {verdict, tests, strongest_tier, measured: executed |
+    # unexecuted, top: [{test_path, tier}]} is code.coverage_claim; `changed_by` {prs,
+    # level: function | file, fixes, reverts, top: [{pr_number, title, merged_at,
+    # touches_symbol, is_fix, is_revert}]} is code.symbol_history. A leg that did not answer is {unread: deadline | busy |
     # failed | policy | ambiguous | unresolved}. Absent when `lead` is false, no definition
     # qualifies, the answer does not serve it, or the block does not fit what the uses
     # brief and the definitions leave of `token_budget`.
