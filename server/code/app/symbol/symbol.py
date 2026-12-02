@@ -17,6 +17,7 @@ from server.code.api.models_symbol import (
     CodeSymbolInput,
     CodeSymbolOutput,
 )
+from server.code.app import lead as code_lead
 from server.code.app import symbol_uses as _uses_brief
 from server.code.app.common import (
     answer_args,
@@ -136,6 +137,7 @@ async def _dependency_presence(
                 "include_examples": False,
                 "include_lessons": False,
                 "uses": False,
+                "lead": False,
             }
         )
 
@@ -179,9 +181,24 @@ class _SymbolLegs:
         for_edit: bool,
         matched_members: bool,
         related_test_names: tuple[str, ...],
+        started: float,
     ) -> None:
         head = rows if matched_members else rows[:MAX_DEFINITIONS]
         self.hashes = asyncio.ensure_future(_chunk_hashes(repo, org, ns, head))
+        # the lead block (callers through overrides, coverage, the PRs that changed it)
+        # under the `lead` shape's wall; an edit's read leads with its own tests
+        self.lead = (
+            asyncio.ensure_future(
+                _staged(
+                    "symbol.lead",
+                    code_lead.definition_leads(
+                        "code.symbol", org, ns, input, head, started=started
+                    ),
+                )
+            )
+            if input.lead and not for_edit
+            else None
+        )
         # uses leg: the grep for the name's mentions runs beside the body reads, never
         # after them; additive, never fatal.
         self.uses = (
@@ -232,6 +249,7 @@ class _SymbolLegs:
     def cancel(self) -> None:
         for t in (
             self.hashes,
+            self.lead,
             self.uses,
             self.brief,
             self.enrich,
@@ -975,6 +993,7 @@ async def handle_code_symbol(
         for_edit=op_name == "code.edit_context",
         matched_members=matched_members,
         related_test_names=related_test_names,
+        started=started,
     )
     try:
         with code_span("symbol.bodies", results=len(head)):
@@ -1010,6 +1029,7 @@ async def handle_code_symbol(
         hierarchy = await legs.hierarchy
         # the neighbours block on the definitions themselves
         block, block_tokens = await legs.block
+        lead = await legs.lead if legs.lead is not None else []
         uses_leg = legs.uses
         uses_read = await uses_leg if uses_leg is not None else (None, False, "")
     except BaseException:
@@ -1059,13 +1079,9 @@ async def handle_code_symbol(
     )
     if matched_members:
         route = "edit_context_members"
-    # The shape this call served prices its budget and is written on the trace row, so the
-    # ranked lookup's own p99 is measurable.
-
-    shape = "ranked" if (input.near_paths or input.pr_number) else ("uses_brief" if brief else "")
+    shape = _served_shape(input, brief, lead)
     note_budget_shape(shape)
-
-    tokens += estimate_json_tokens(hierarchy) if hierarchy else 0
+    tokens += (estimate_json_tokens(hierarchy) if hierarchy else 0) + estimate_json_tokens(lead)
     trace_run_id = _symbol_trace(
         input,
         org,
@@ -1102,6 +1118,7 @@ async def handle_code_symbol(
         consumer=input.consumer,
     )
     return CodeSymbolOutput(
+        lead=lead,
         definitions=budgeted,
         read_sources=read_sources or None,
         lessons_left_out=lessons_left_out,
@@ -1121,6 +1138,17 @@ async def handle_code_symbol(
         anchors=len(block),
         neighbour_tokens=block_tokens,
     )
+
+
+def _served_shape(input: CodeSymbolInput, brief: dict[str, Any], lead: list[Any]) -> str:
+    """The shape this call served: it prices the request's budget and is written on the
+    trace row, so each shape's p99 is measurable. A ranked lookup and the compact uses
+    block keep their own budgets, which cover the lead block they may carry."""
+    if input.near_paths or input.pr_number:
+        return "ranked"
+    if brief:
+        return "uses_brief"
+    return code_lead.LEAD_SHAPE if lead else ""
 
 
 def _symbol_trace(

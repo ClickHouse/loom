@@ -21,6 +21,7 @@ from server.code.api.models_common import (
     _drop_empty_lessons,
     _drop_empty_presence_keys,
     _drop_unfired_symbol_blocks,
+    _lead_first,
     _lead_namespaces,
     _LessonsOut,
     _ResultLessons,
@@ -165,6 +166,12 @@ class CodeGrepInput(_CodeIdentity, _ResultLessons):
     # The scan stops at what is left and returns the hits it read so far, with `partial:
     # true` and `partial_reason`, instead of timing out. None or 0 = no budget.
     deadline_ms: int | None = Field(default=None, ge=0, le=60000)
+    lead: bool = Field(
+        default=True,
+        description="Lead with callers through overrides, test coverage and changing PRs "
+        "of up to three enclosing definitions; default true.",
+        json_schema_extra=MCP_HIDDEN,
+    )
 
     @field_validator("namespaces")
     @classmethod
@@ -257,8 +264,13 @@ class CodeGrepOutput(_LessonsOut):
                 data.pop(k, None)
         if data.get("related") is None:
             data.pop("related", None)
-        return _drop_empty_lessons(data)
+        return _lead_first(_drop_empty_lessons(data))
 
+    # First on the wire when `lead` read it: the block code.symbol leads with, for the
+    # first three distinct `definitions` of a first page outside test files. Absent on a
+    # continuation page, with `include_body` false or `lead` false, and outside matches
+    # mode.
+    lead: list[dict[str, Any]] = Field(default_factory=list)
     # {path, line, text, scope, scope_start_line, scope_end_line} per matching
     # LINE, path/line ordered except when prioritize_patterns gives different literals
     # first-page slots. scope_* is the span of the enclosing unit named

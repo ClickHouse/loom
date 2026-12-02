@@ -25,6 +25,7 @@ from server.code.api.models_common import (
     _drop_unset_overlay,
     _drop_unset_resolved_by,
     _drop_unset_symbol_context,
+    _lead_first,
     _lead_namespaces,
     _LessonsOut,
     _PrPostImage,
@@ -173,6 +174,12 @@ class CodeSymbolInput(_CodeIdentity):
     # How many callers, callees, tests and citing documents (each) the `neighbours`
     # block lists per definition.
     neighbour_k: int = Field(default=5, ge=1, le=20)
+    lead: bool = Field(
+        default=True,
+        description="Lead with callers through overrides, test coverage and changing PRs "
+        "of up to three definitions; default true.",
+        json_schema_extra=MCP_HIDDEN,
+    )
 
     @field_validator("namespaces")
     @classmethod
@@ -246,8 +253,19 @@ class CodeSymbolOutput(BaseModel):
             data.pop("edit_targets", None)
         if not data.get("read_sources"):
             data.pop("read_sources", None)
-        return data
+        return _lead_first(data)
 
+    # First on the wire when `lead` read it: per definition (the first three distinct
+    # ones outside test files), what a text search cannot answer. {symbol, path, line,
+    # callers, tested, changed_by}: `callers` {count, files, through_overrides, dispatch,
+    # top: [{path, line, caller, via_override, via}] (<= 3), truncated, epistemic} is
+    # code.callers one hop across virtual dispatch; `tested` {verdict, tests,
+    # strongest_tier, measured: executed | unexecuted, top: [{test_path, tier}]} is
+    # code.coverage_claim; `changed_by` {prs, level: function | file, fixes, reverts, top:
+    # [{pr_number, title, merged_at, touches_symbol, is_fix, is_revert}]} is
+    # code.symbol_history. A leg that did not answer is {unread: deadline | failed |
+    # ambiguous | unresolved}. Absent when `lead` is false or no definition qualifies.
+    lead: list[dict[str, Any]] = Field(default_factory=list)
     # Up to 10 name matches, or the members matched by file clues, fitted to
     # `token_budget`. Empty when only candidates or presence were found.
     definitions: list[CodeUnit]

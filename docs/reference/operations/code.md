@@ -598,6 +598,7 @@ Before editing, read source, tests and notes.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `lead` | `list[dict[str, Any]]` | First on the wire when `lead` read it: per definition (the first three distinct ones outside test files), what a text search cannot answer. {symbol, path, line, callers, tested, changed_by}: `callers` {count, files, through_overrides… |
 | `definitions` | `list[CodeUnit]` | Up to 10 name matches, or the members matched by file clues, fitted to `token_budget`. |
 | `lessons_left_out` | `int` | Whole linked lessons omitted to preserve definitions within an explicit request budget. |
 | `ambiguous` | `bool` | True when the served definitions carry more than one distinct name/signature pair. |
@@ -788,11 +789,13 @@ Literal or regex search of indexed source with enclosing symbols and coverage.
 | `neighbours` | `bool \| None` | `None` | The neighbours graph block in the SAME call, matches mode only: the hits' enclosing functions become anchors (at most 20, first appearance) and each carries up to `neighbour_k` callers, callees and mapped tests at edge confidence >= 0.8… |
 | `neighbour_k` | `int` | `5` | With `neighbours`: at most this many callers and callees per anchor (1..20). |
 | `deadline_ms` | `int \| None` | `None` | The request's wall-clock budget in ms, from arrival (values under 200 read as 200). |
+| `lead` | `bool` | `True` | Lead with callers through overrides, test coverage and changing PRs of up to three enclosing definitions; default true. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `lessons` | `list[dict[str, Any]]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`; each row {path, memory_key, namespace, excerpt, code_state}, with `rev`, `first_written`, `changed_since`, `code_moved` and `supersedes_key`… |
 | `lessons_left_out` | `int` | File lessons omitted by symbol focus, a token budget, truncation or supersession. |
+| `lead` | `list[dict[str, Any]]` | First on the wire when `lead` read it: the block code.symbol leads with, for the first three distinct `definitions` of a first page outside test files. |
 | `matches` | `list[dict[str, Any]]` | {path, line, text, scope, scope_start_line, scope_end_line} per matching LINE, path/line ordered except when prioritize_patterns gives different literals first-page slots. scope_* is the span of the enclosing unit named by `scope` (0/0… |
 | `related` | `RelatedGrepEvidence \| None` | Related source for a qualified argument or member, separate from literal matches. |
 | `contexts` | `list[dict[str, Any]]` | Exact retained source windows for this page, with inclusive line bounds. |
@@ -1665,9 +1668,11 @@ Find an exact definition by name or path:line.
 | `presence` | `bool` | `False` | Answer per namespace in `namespaces` whether the definition is there (the `presence` / `summary` blocks) instead of returning definitions. |
 | `neighbours` | `bool \| None` | `None` | The neighbours graph block for the resolved definitions themselves — k callers, callees, tests and citing documents per definition, in the same call. |
 | `neighbour_k` | `int` | `5` | How many callers, callees, tests and citing documents (each) the `neighbours` block lists per definition. |
+| `lead` | `bool` | `True` | Lead with callers through overrides, test coverage and changing PRs of up to three definitions; default true. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `lead` | `list[dict[str, Any]]` | First on the wire when `lead` read it: per definition (the first three distinct ones outside test files), what a text search cannot answer. {symbol, path, line, callers, tested, changed_by}: `callers` {count, files, through_overrides… |
 | `definitions` | `list[CodeUnit]` | Up to 10 name matches, or the members matched by file clues, fitted to `token_budget`. |
 | `lessons_left_out` | `int` | Whole linked lessons omitted to preserve definitions within an explicit request budget. |
 | `ambiguous` | `bool` | True when the served definitions carry more than one distinct name/signature pair. |

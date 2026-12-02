@@ -209,6 +209,7 @@ async def test_grep_returns_distinct_retained_enclosing_bodies_by_default(
     ch_client, monkeypatch
 ) -> None:
     from server.code.api.models_grep import CodeGrepInput
+    from server.code.app import lead
     from server.code.app.grep import handle_code_grep
     from server.code.app.index.repo_registry import read_registry
     from server.code.store.index import CodeRepo
@@ -220,6 +221,8 @@ async def test_grep_returns_distinct_retained_enclosing_bodies_by_default(
     assert await read_registry(get_client())
     org, ns = unique_org("grep-bodies"), "source"
     monkeypatch.setattr(settings, "code_intel_enabled", True)
+    # the block's content, not its wall (tests/unit/test_code_lead.py holds the wall)
+    monkeypatch.setattr(lead, "wall_s", lambda op_name, started: 30.0)
     await _ingest(CodeRepo(), org, ns)
     plain = await handle_code_grep(
         CodeGrepInput(org=org, namespace=ns, pattern="squashImpl", include_body=False)
@@ -230,6 +233,14 @@ async def test_grep_returns_distinct_retained_enclosing_bodies_by_default(
     assert not rich.definitions_partial
     assert len(rich.definitions) == len({row["symbol_id"] for row in rich.definitions}) == 2
     assert all("squashImpl" in row["body"] and not row["body_elided"] for row in rich.definitions)
+    # the bodies' definitions lead, each with its callers, coverage and history answered
+    assert not plain.lead
+    assert [entry["symbol"] for entry in rich.lead] == [
+        row["qualified_name"] for row in rich.definitions
+    ]
+    impl = next(entry for entry in rich.lead if entry["symbol"] == "DB::Squasher::squashImpl")
+    assert any(row["caller"] == "DB::Squasher::flush" for row in impl["callers"]["top"])
+    assert all("unread" not in entry[leg] for entry in rich.lead for leg in lead.LEGS)
     nearby = await handle_code_grep(
         CodeGrepInput(
             org=org, namespace=ns, pattern="squashImpl", context_lines=1, include_body=False
@@ -414,6 +425,7 @@ async def test_scip_ingest_op_roundtrip(code_env, monkeypatch) -> None:
 async def test_read_ops_and_abstain(code_env, monkeypatch) -> None:
     from server.code.api.models_search import CodeSearchInput
     from server.code.api.models_symbol import CodeCallersInput, CodeSymbolInput
+    from server.code.app import lead
     from server.code.app.search.handler import handle_code_search
     from server.code.app.symbol import handle_code_callers, handle_code_symbol
     from server.code.domain.units import _card_of, estimate_unit_tokens
@@ -464,8 +476,16 @@ async def test_read_ops_and_abstain(code_env, monkeypatch) -> None:
         include_history=False,
         include_lessons=False,
     )
+    monkeypatch.setattr(lead, "wall_s", lambda op_name, started: 30.0)
     plain_response = await handle_code_symbol(query)
     plain = plain_response.definitions[0].examples
+    # the definition leads with its caller, its coverage and its history
+    (entry,) = plain_response.lead
+    assert entry["symbol"] == "DB::Squasher::squashImpl"
+    assert entry["callers"]["count"] >= 1
+    assert any(row["caller"] == "DB::Squasher::flush" for row in entry["callers"]["top"])
+    assert "verdict" in entry["tested"] and "prs" in entry["changed_by"]
+    assert list(plain_response.model_dump())[0] == "lead"
     examples = await handle_code_symbol(query.model_copy(update={"example_context_lines": 2}))
     sites = examples.definitions[0].examples
     assert plain and [{k: v for k, v in site.items() if k != "context"} for site in sites] == plain

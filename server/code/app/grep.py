@@ -7,6 +7,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import math
 import re
 import time
 from collections import defaultdict
@@ -59,6 +60,7 @@ from server.code.domain import deadline as code_deadline
 from server.code.domain.index.grep_plan import ascii_lower
 from server.code.domain.search_scope import SearchScope
 from server.code.domain.symbol_body import retained_source_lines
+from server.code.domain.units import estimate_json_tokens
 from server.code.store.index import CodeRepo
 from server.core.caller_regex import compile_caller_regex
 from server.core.ch import caller_shaped, class_timeout_s
@@ -635,6 +637,7 @@ async def _grep_lines(
             match_commits=scan.match_commits,
             scope=scope,
         )
+    lead = await _grep_lead(org, ns, input, bodies, started, page_budget, offset, related_pattern)
     # one entry per matched FILE (ids and paths alike — grep has no unit ids,
     # so the outcome fold skips this op; the paths still feed opened_file)
     returned = matches + (extra_related.matches if extra_related is not None else [])
@@ -659,7 +662,8 @@ async def _grep_lines(
         + _context_tokens(context)
         + related_chars // 4
         + neighbour_tokens
-        + definitions_tokens(bodies),
+        + definitions_tokens(bodies)
+        + estimate_json_tokens(lead),
         abstain=not returned,
         retrieval_risk=risk,
         embedding_model="",
@@ -696,6 +700,7 @@ async def _grep_lines(
             "a pattern list, code.symbol for a known name, or code.search for behavior."
         )
     output = CodeGrepOutput(
+        lead=lead,
         matches=[] if related_pattern else matches,
         related=related,
         next_cursor=next_cursor,
@@ -714,6 +719,36 @@ async def _grep_lines(
     )
     output._match_commits = scan.match_commits
     return output
+
+
+async def _grep_lead(
+    org: str,
+    ns: str,
+    input: CodeGrepInput,
+    bodies: dict[str, Any],
+    started: float,
+    budget: code_deadline.Budget | None,
+    offset: int,
+    related_pattern: str,
+) -> list[dict[str, Any]]:
+    """The `lead` block (`server.code.app.lead`) of a first page's enclosing definitions,
+    read once the page's other reads are done, within what the op's `lead` budget and the
+    caller's `deadline_ms` leave. [] on a continuation page (`offset`), a related answer
+    (`related_pattern`), a page without bodies, or `lead: false`."""
+    definitions = bodies.get("definitions") or []
+    if not (input.lead and definitions) or offset or related_pattern:
+        return []
+    from server.code.app import lead as code_lead
+    from server.observability.budget_shape import note_budget_shape
+
+    cap_s = budget.left_ms() / 1000.0 if budget is not None else math.inf
+    with code_span("grep.lead", results=len(definitions)):
+        lead = await code_lead.definition_leads(
+            "code.grep", org, ns, input, definitions, started=started, cap_s=cap_s
+        )
+    if lead:
+        note_budget_shape(code_lead.LEAD_SHAPE)
+    return lead
 
 
 def _label_related(

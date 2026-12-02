@@ -230,6 +230,7 @@ async def _inject_code_context(
                     include_history=False,
                     include_examples=False,
                     include_lessons=False,
+                    lead=False,
                     token_budget=settings.memory_ask_code_symbol_token_budget,
                     consumer=GROUNDING_CONSUMER,
                 )

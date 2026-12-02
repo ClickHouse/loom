@@ -65,6 +65,7 @@ async def symbol_presence(
                 "include_examples": False,
                 "include_lessons": False,
                 "uses": False,
+                "lead": False,
             }
         )
 

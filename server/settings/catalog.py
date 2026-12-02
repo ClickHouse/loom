@@ -6911,8 +6911,14 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
 # Budgets for the request shapes an op prices separately: a handler that notes a
 # shape (`server.observability.budget_shape`) is held to that shape's budget.
 OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
+    # "lead" (code.grep and code.symbol): the answer with its `lead` block, whose legs
+    # (code.callers, code.coverage_claim, code.symbol_history, run together) get what
+    # the budget leaves after the time spent. Priced as the base plus the 1200 ms of
+    # code.coverage_claim, the slowest leg without a tracker read, rounded up; a leg
+    # still running then says `unread: deadline`.
     "code.grep": {
         "files": 600,
+        "lead": 1800,
         "message": 2000,
     },
     "code.search": {
@@ -6923,6 +6929,7 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # PR's files and the candidates' neighbourhoods; the compact uses block adds a
     # mention leg. Each is priced from its served p99.
     "code.symbol": {
+        "lead": 1500,
         "ranked": 3000,
         "uses_brief": 1500,
     },

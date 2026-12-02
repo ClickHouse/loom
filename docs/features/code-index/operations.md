@@ -90,6 +90,27 @@ underscores. Toolsets: [MCP reference](../../reference/mcp.md#toolsets).
 | `code.map`       | you want an orientation map of the repository's modules                                                                                                                                           |
 | `code.trace`     | you have a stack trace: each frame resolved to its unit                                                                                                                                           |
 
+`code.symbol` and `code.grep` start their answer with a `lead` block: what a
+text search cannot answer about the definitions they found. It covers the first
+three distinct definitions outside test files and documents (for `code.grep`,
+the enclosing definitions of a first page's bodies). Each entry carries
+`symbol`, `path` and `line` and three answers:
+
+| Key          | From                                                                           | Holds                                                                                                                                                         |
+| ------------ | ------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `callers`    | [`code.callers`](../../reference/operations/code.md#codecallers), one hop      | `count`, `files`, `through_overrides` (callers reached through a base or an override), `dispatch` seeds, the first three call sites, `truncated`, `epistemic` |
+| `tested`     | [`code.coverage_claim`](../../reference/operations/code.md#codecoverage_claim) | `verdict`, `tests`, `strongest_tier`, `measured` (`executed` or `unexecuted` by a verified coverage run) and the first three test files                       |
+| `changed_by` | [`code.symbol_history`](../../reference/operations/code.md#codesymbol_history) | `prs`, `level` (`function` when the tracker read the diffs, `file` otherwise), `fixes`, `reverts` and the first three PRs, those naming the definition first  |
+
+Every answer of every entry runs at once, beside the op's own reads. They share
+what the op's `lead` latency budget leaves after the time already spent. An
+answer still running at that point, or one that failed, reads
+`{"unread": "deadline"}` or `{"unread": "failed"}` and the rest of the response
+is served; an ambiguous or unresolved name reads `ambiguous` or `unresolved`.
+Under `deadline_ms` the block also stops at the caller's deadline.
+`lead: false` leaves the block out. `code.edit_context` has no `lead` block;
+it reads the definition's tests itself.
+
 Pass `pattern` as a list of exact strings to find any of them in one scan. For
 example, `["parse(", "parse_async("]` matches both fragments without escaping
 the parentheses. All alternatives share a result limit, and each matching line

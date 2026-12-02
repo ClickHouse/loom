@@ -8709,6 +8709,11 @@ fn code_symbol() {
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     assert_eq!(
+        encoded["lead"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.symbol:lead"
+    );
+    assert_eq!(
         encoded["lessons_left_out"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "code.symbol:lessons_left_out"
@@ -8818,6 +8823,11 @@ fn code_edit_context() {
         serde_json::from_str("{\"definitions\":[]}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["lead"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.edit_context:lead"
+    );
     assert_eq!(
         encoded["lessons_left_out"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
@@ -10411,6 +10421,11 @@ fn code_grep() {
         encoded["lessons_left_out"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "code.grep:lessons_left_out"
+    );
+    assert_eq!(
+        encoded["lead"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.grep:lead"
     );
     assert_eq!(
         encoded["related"],

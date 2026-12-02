@@ -181,6 +181,13 @@ def _drop_empty_presence_keys(data: dict[str, Any]) -> dict[str, Any]:
     return data
 
 
+def _lead_first(data: dict[str, Any]) -> dict[str, Any]:
+    """The `lead` block first on the wire when it holds an entry, off it otherwise: an
+    agent reads the answers a text search cannot give before the source."""
+    lead = data.pop("lead", None)
+    return {"lead": lead, **data} if lead else data
+
+
 def _drop_unfired_symbol_blocks(data: dict[str, Any]) -> dict[str, Any]:
     """The neighbours block and the citing documents ride only when they
     fired, so a plain lookup's payload carries neither."""

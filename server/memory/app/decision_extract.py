@@ -1493,6 +1493,7 @@ async def symbol_definitions(org: str, namespace: str, name: str) -> list[tuple[
                 include_history=False,
                 include_examples=False,
                 include_lessons=False,
+                lead=False,
                 consumer=EXTRACTOR_AGENT,
             )
         )
