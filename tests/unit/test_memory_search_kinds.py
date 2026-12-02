@@ -14,8 +14,8 @@ import pytest
 from server.memory.api.models_loom_search import SearchInput
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput, _MemorySearchHit
 from server.memory.app.search.payload import _apply_bodies
-from server.memory.domain.context_block import serve_kinds_first
-from server.memory.domain.memory_kinds import kind_tags, kinds_lead
+from server.memory.domain.context_block import keeps_served_place
+from server.memory.domain.memory_kinds import kind_tags, serve_kinds_first
 from server.memory.domain.search_types import SearchHit
 from tests.unit.memory_search_fakes import install_search_fakes
 
@@ -44,6 +44,10 @@ def _keys(hits: list[Any]) -> list[str]:
     return [h["memory_key"] if isinstance(h, dict) else h.memory_key for h in hits]
 
 
+def _lead(hits: list[_MemorySearchHit], tags: frozenset[str] = LESSONS) -> list[Any]:
+    return serve_kinds_first(hits, tags, keeps_served_place)
+
+
 # ---------------------------------------------------------------- kind tags
 
 
@@ -66,8 +70,8 @@ def test_the_served_rows_lead_with_the_requested_kinds_in_rank_order():
         _hit("fp", 0.6, "kind:false_positive"),
         _hit("mp", 0.5, "kind:maintainer_preference"),
     ]
-    assert _keys(serve_kinds_first(rows, LESSONS)) == ["fp", "mp", "s0", "s1"]
-    assert serve_kinds_first(rows, frozenset()) is rows
+    assert _keys(_lead(rows)) == ["fp", "mp", "s0", "s1"]
+    assert _lead(rows, frozenset()) is rows
 
 
 def test_rows_placed_by_something_other_than_rank_keep_their_places():
@@ -82,14 +86,17 @@ def test_rows_placed_by_something_other_than_rank_keep_their_places():
     flagged.below_threshold = True
     sub_floor = _hit("weak", 0.1, "kind:false_positive")
     sub_floor.score_components = {"below_floor": 1.0}
-    rows = [derived, governed, tier, pinned, _hit("s0", 0.9, "kind:summary")]
+    stale = _hit("stale", 0.5, "kind:false_positive")
+    stale.score_components = {"code_changed_places": -2.0}
+    rows = [derived, governed, tier, pinned, _hit("s0", 0.9, "kind:summary"), stale]
     rows += [_hit("fp", 0.6, "kind:false_positive"), flagged, sub_floor]
-    assert _keys(serve_kinds_first(rows, LESSONS)) == [
+    assert _keys(_lead(rows)) == [
         "derived",
         "governed",
         "recent",
         "pin",
         "fp",
+        "stale",
         "s0",
         "flagged",
         "weak",
@@ -100,7 +107,7 @@ def test_a_hit_with_no_tags_read_has_no_kind():
     unread = _hit("u", 0.95)
     unread._row_tags = None
     rows = [unread, _hit("fp", 0.4, "kind:false_positive")]
-    assert _keys(kinds_lead(rows, LESSONS)) == ["fp", "u"]
+    assert _keys(serve_kinds_first(rows, LESSONS, lambda h: False)) == ["fp", "u"]
 
 
 # ---------------------------------------------------------------- short summaries
@@ -278,6 +285,44 @@ def test_a_lesson_under_the_floor_is_neither_lifted_nor_led(
         assert _keys(lead.results)[-2:] == ["l0", "l1"]
 
 
+def test_a_lesson_moved_for_stale_code_is_not_lifted(search_state, monkeypatch):
+    from server.memory.app import code_link_reads
+
+    async def annotate(input: Any, pool: list[Any]) -> None:
+        for h in pool:
+            h._code_ranked_down = h.memory_key == "stale"
+
+    monkeypatch.setattr(code_link_reads, "annotate_hits", annotate)
+    search_state.hits_by_ns["ns"] = [_svc("stale", 0.62, "kind:false_positive")] + [
+        _svc(f"s{i}", 0.60 - i * 0.02, "kind:summary") for i in range(3)
+    ]
+    search_state.hits_by_ns["ns"].append(_svc("fp", 0.50, "kind:false_positive"))
+    ranked = _search(top_k=5)
+    lead = _search(top_k=5, kinds_first=["false_positive"])
+    assert _keys(ranked.results) == ["s0", "s1", "s2", "stale", "fp"]
+    assert _keys(lead.results) == ["fp", "s0", "s1", "stale", "s2"]
+
+
+def test_an_answer_in_date_order_keeps_it(search_state, monkeypatch):
+    from server.memory.app.search import handler
+
+    enrich = handler._resolve_query_enrichment
+
+    async def dated(input: Any, work: Any) -> Any:
+        obs, parsed, (dates, _intent, *rest) = await enrich(input, work)
+        return obs, parsed, (dates, "asc", *rest)
+
+    monkeypatch.setattr(handler, "_resolve_query_enrichment", dated)
+    search_state.hits_by_ns["ns"] = [
+        _svc("s0", 0.62, "kind:summary"),
+        _svc("fp", 0.55, "kind:false_positive"),
+    ]
+    dated = _search(top_k=2)
+    out = _search(top_k=2, kinds_first=["false_positive"])
+    assert _keys(out.results) == _keys(dated.results) == ["s0", "fp"]
+    assert out._date_ordered is True and "kinds_first_served" not in out.retrieval_work
+
+
 def test_the_search_serves_a_summary_by_its_head(search_state):
     search_state.hits_by_ns["ns"] = [
         _svc("pr/136432", 0.60, "kind:summary", text=LONG_SUMMARY),
@@ -377,6 +422,47 @@ def test_loom_search_judges_its_lead_in_rank_order_then_serves_the_kinds_first(m
     assert [(i.kinds_first, i.short_summaries) for i in seen] == [([], True)]
 
 
+def _memory_leg(monkeypatch: pytest.MonkeyPatch, out: MemorySearchOutput) -> None:
+    from server.memory.app.loom_search import fanout
+
+    async def memory_leg(inp: MemorySearchInput, *, repo_namespace: str) -> MemorySearchOutput:
+        return out
+
+    _stub_loom_search_legs(monkeypatch, [])
+    monkeypatch.setattr(fanout, "memory_with_repo_decisions", memory_leg)
+
+
+def test_loom_search_leaves_a_lesson_moved_for_stale_code_where_it_is(monkeypatch):
+    stale = _hit("stale", 0.45, "kind:false_positive", ns="other")
+    stale.score_components = {"code_changed_places": -1.0}
+    rows = [_hit("other/fact", 0.50, ns="other"), stale, _hit("fp", 0.40, "kind:false_positive")]
+    _memory_leg(monkeypatch, MemorySearchOutput(results=rows, embedding_model="fake"))
+    payload = _sections(["false_positive"])
+    assert _keys(payload["memory"]["results"]) == ["fp", "stale", "other/fact"]
+
+
+def test_loom_search_keeps_the_home_fact_that_leads_first(monkeypatch):
+    lead = _hit("home/fact", 0.50, ns="ns")
+    lesson = _hit("fp", 0.49, "kind:false_positive", ns="ns")
+    out = MemorySearchOutput(
+        results=[lead, lesson, _hit("far", 0.1, ns="other")], embedding_model="f"
+    )
+    _memory_leg(monkeypatch, out)
+    payload = _sections(["false_positive"])
+    assert payload["withheld"]["lead"] == "home/fact"
+    assert _keys(payload["memory"]["results"]) == ["home/fact", "fp"]
+
+
+def test_loom_search_keeps_an_answer_in_date_order(monkeypatch):
+    out = MemorySearchOutput(
+        results=[_hit("older", 0.50, ns="other"), _hit("fp", 0.45, "kind:false_positive")],
+        embedding_model="fake",
+    )
+    out._date_ordered = True
+    _memory_leg(monkeypatch, out)
+    assert _keys(_sections(["false_positive"])["memory"]["results"]) == ["older", "fp"]
+
+
 def test_loom_search_serves_a_summary_by_its_head(search_state, monkeypatch):
     search_state.hits_by_ns["ns"] = [
         _svc("pr/136432", 0.60, "kind:summary", text=LONG_SUMMARY),
@@ -414,3 +500,5 @@ def test_context_pack_serves_a_summary_by_its_head(search_state, monkeypatch):
     )
     assert "PR#136432" in pack.rendered
     assert "changes " * 30 not in pack.rendered
+    # the line says the record goes on, and where, as the hooks mark a record they cut
+    assert "… ...[cut here: the whole record is under memory:ns/pr/136432]" in pack.rendered

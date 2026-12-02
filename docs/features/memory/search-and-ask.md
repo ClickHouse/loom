@@ -146,10 +146,12 @@ from the tags the search legs already read with each hit:
   the abstain and confidence gates and the stale-code move are those of the same search
   without it, so a lesson ranked past `top_k` stays on a later page, which leads with
   the named kinds too. Rows placed by something other than their rank (computed and
-  pinned evidence, governed definitions, tier rows) and rows under the similarity floor
-  or the abstain threshold stay where the search put them. Under `bodies="unit"` the
-  body budget goes to the rows in the order they are served. A `tags` filter serves only
-  the named kinds instead.
+  pinned evidence, governed definitions, tier and identifier-match rows), rows under the
+  similarity floor or the abstain threshold, and rows the stale-code move served lower
+  stay where the search put them. An answer in date order (a question about which came
+  first) keeps its date order, on every page. Under `bodies="unit"` the body budget goes
+  to the rows in the order they are served. A `tags` filter serves only the named kinds
+  instead.
 - `short_summaries`: a `kind:summary` row, the summary of something longer such as a pull
   request, is served by its first `LOOM_MEMORY_SEARCH_EXCERPT_CHARS` (200) characters under
   `bodies` `full` and `excerpt`, with `body_truncated: true` and its `memory.get` in
@@ -236,7 +238,8 @@ per writer and session, so a search can serve several rows of one key, each with
 aggregational and `temporal_diff` queries; 0 means no bound. With `paging=true` (the
 `loom_search` tool always asks), a larger pool is parked and `next_page` returns a
 handle to pass as `page=`. A page serves its rows with the `bodies`, `short_summaries`
-and `kinds_first` of the call that reads it.
+and `kinds_first` of the call that reads it. A row parked without its tags cannot be
+told from a decision or a constraint, so it keeps its stored excerpt.
 
 ### Example
 

@@ -277,6 +277,13 @@ def _below_the_floor(hit: Any) -> bool:
     return bool(hit.score_components.get("below_floor") or getattr(hit, "below_threshold", False))
 
 
+def holds_place(hit: Any) -> bool:
+    """A row a later step that reorders the served rows leaves where it is: placed by an
+    identifier match or a tier, served only as filler (`_below_the_floor`), or moved for
+    stale code (`moved_for_stale_code`)."""
+    return _placed(hit) or _below_the_floor(hit) or moved_for_stale_code(hit)
+
+
 def rank_down(hits: list[Any], places: int, *, rescore: bool = True) -> list[Any]:
     """`hits` with each one marked `_code_ranked_down` moved below the next `places` rows
     that are neither marked, already moved, nor placed by an identifier match or a tier,

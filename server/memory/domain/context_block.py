@@ -37,8 +37,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from server.memory.domain.memory_kinds import kinds_lead
-from server.memory.domain.search_types import TIER_COMPONENTS
+from server.memory.domain import code_change
 
 # Token budget for the verbatim-chunk tail. A module constant, NOT a wire knob —
 # context.pack threads its per-section budget down via max_block_tokens. The
@@ -305,24 +304,15 @@ def cap_chunk_share(
     return out, replace
 
 
-def serve_kinds_first(hits: list[Any], lead_kinds: frozenset[str]) -> list[Any]:
-    """The served rows with those of a kind in `lead_kinds` ahead of the other ranked rows,
-    each group in its served order. It picks no row: it runs after every step that reads
-    rank order. A row placed by something other than its rank keeps its position: computed
-    and pinned evidence, a governed definition, a tier or identifier-match row, and a row
-    served as filler under the similarity floor or the abstain threshold."""
-
-    def movable(h: Any) -> bool:
-        comps = getattr(h, "score_components", None) or {}
-        return not (
-            _source_of(h) in _TIER0_SOURCES
-            or getattr(h, "governed", False)
-            or getattr(h, "below_threshold", False)
-            or comps.get("below_floor")
-            or any(c in comps for c in ("identifier_match", *TIER_COMPONENTS))
-        )
-
-    return kinds_lead(hits, lead_kinds, movable)
+def keeps_served_place(hit: Any) -> bool:
+    """A row a step that reorders the served rows leaves where it is: computed or pinned
+    evidence, a governed definition, and a row `code_change.holds_place` names (placed by a
+    tier or an identifier match, served as filler, or moved for stale code)."""
+    return (
+        _source_of(hit) in _TIER0_SOURCES
+        or bool(getattr(hit, "governed", False))
+        or code_change.holds_place(hit)
+    )
 
 
 def session_of_hit(hit: Any) -> str:

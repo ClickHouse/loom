@@ -46,6 +46,9 @@ class EvidenceItem:
     # commit that holds that change, or `unknown` (` changed_in=…` on the line,
     # `session_change.changed_in`).
     changed_in: str = ""
+    # The text is the head of a longer record (a summary served short): the line ends with
+    # the mark the coding-agent hooks print on a record they cut, naming `citation`.
+    cut: bool = False
 
 
 @dataclass(frozen=True)
@@ -93,7 +96,8 @@ def _line(item: EvidenceItem) -> str:
     code += session_change.label(item.changed_in)
     source = "" if item.source == "fact" else f" source={item.source}"
     labels = f"{source}{item.author}{_derived(item)}{date}{marker}{code}"
-    return one_item(f"- [{label_part(item.citation)}{labels}] {item.text}")
+    rest = f" ...[cut here: the whole record is under {item.citation}]" if item.cut else ""
+    return one_item(f"- [{label_part(item.citation)}{labels}] {item.text}{rest}")
 
 
 def _opening(states: list[str], changed: bool) -> list[str]:

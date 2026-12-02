@@ -28,15 +28,15 @@ def of_kind(hit: Any, tags: frozenset[str]) -> bool:
     return not tags.isdisjoint(getattr(hit, "_row_tags", None) or ())
 
 
-def kinds_lead[HitT](
-    hits: list[HitT], tags: frozenset[str], movable: Callable[[HitT], bool] = lambda h: True
+def serve_kinds_first[HitT](
+    hits: list[HitT], tags: frozenset[str], keeps_place: Callable[[HitT], bool]
 ) -> list[HitT]:
     """`hits` with the rows of a kind in `tags` ahead of the others, each group in its
-    incoming order. A row `movable` refuses keeps its position, and the rows around it
-    fill the other positions."""
+    served order. It picks no row. A row `keeps_place` names stays where it is, and the
+    rows around it fill the other positions."""
     if not tags:
         return hits
-    slots = [i for i, h in enumerate(hits) if movable(h)]
+    slots = [i for i, h in enumerate(hits) if not keeps_place(h)]
     rows = [hits[i] for i in slots]
     ordered = [h for h in rows if of_kind(h, tags)] + [h for h in rows if not of_kind(h, tags)]
     out = list(hits)

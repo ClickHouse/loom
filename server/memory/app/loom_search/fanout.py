@@ -35,8 +35,8 @@ from server.memory.app.loom_search.repo_decisions import memory_with_repo_decisi
 from server.memory.app.loom_search.tracker_leg import TrackerSearchPlan, tracker_leg
 from server.memory.app.profile_search import search_profile
 from server.memory.domain import code_change
-from server.memory.domain.context_block import serve_kinds_first
-from server.memory.domain.memory_kinds import kind_tags
+from server.memory.domain.context_block import keeps_served_place
+from server.memory.domain.memory_kinds import kind_tags, serve_kinds_first
 
 if TYPE_CHECKING:
     from server.knowledge.api.models_knowledge import KnowledgeSearchInput, KnowledgeSearchOutput
@@ -470,7 +470,7 @@ async def search_sections(
             payload["conversations"] = {**conv_dump, "results": conv_hits}
 
         payload = answer_first(payload, namespace, explain=explain, moved=moved)
-        served = _kinds_first(payload["memory"], models, kinds_first)
+        served = _kinds_first(payload, models, kinds_first, mem_result)
         _note_code_of_served(payload["memory"])
         if settled is not None:
             # The block is rendered from the rows left after trimming, through their models:
@@ -484,20 +484,26 @@ async def search_sections(
 
 
 def _kinds_first(
-    memory: dict[str, Any],
+    payload: dict[str, Any],
     models: dict[int, tuple[dict[str, Any], _MemorySearchHit]],
     kinds_first: list[str],
+    searched: object,
 ) -> list[_MemorySearchHit]:
     """The search models of the memory rows kept (`models`, by the dumped row's id), in the
     order they are served, with the rows of the named kinds first; the section's rows take
-    the same order. It runs on what `answer_first` kept, whose lead is the best match in
-    rank order, so a row's kind never makes it the lead."""
+    the same order. A row `keeps_served_place` names keeps its position, as does the home
+    fact `answer_first` leads with (`withheld.lead`). The rows of a search that served
+    them in date order (`searched`, its output) keep that order."""
+    memory = payload["memory"]
     served = [models[id(d)][1] for d in memory.get("results") or []]
     lead = kind_tags(kinds_first)
-    if not lead or not served:
+    if not lead or not served or getattr(searched, "_date_ordered", False):
         return served
+    withheld = payload.get("withheld") or {}
+    key = withheld.get("lead") if withheld.get("reason") == "home_fact_leads" else ""
+    home = next((m for m in served if key and not m.governed and m.memory_key == key), None)
     dump_of = {id(m): d for d, m in models.values()}
-    served = serve_kinds_first(served, lead)
+    served = serve_kinds_first(served, lead, lambda m: m is home or keeps_served_place(m))
     memory["results"] = [dump_of[id(m)] for m in served]
     return served
 

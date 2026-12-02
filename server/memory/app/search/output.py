@@ -24,6 +24,7 @@ from server.memory.app.search.payload import (
     _fill_optional_hit_fields,
     _resolve_relative_words,
 )
+from server.memory.app.search.request import apply_explain_default
 from server.memory.app.search.scope import _SearchRun
 from server.memory.app.search.scoring import _score_explanation
 from server.memory.app.search.shared_definitions import withheld_definition_flags
@@ -38,8 +39,8 @@ from server.memory.app.search.tiers import (
     _prepend_recent,
 )
 from server.memory.domain import code_change
-from server.memory.domain.context_block import serve_kinds_first
-from server.memory.domain.memory_kinds import kind_tags, of_kind
+from server.memory.domain.context_block import keeps_served_place
+from server.memory.domain.memory_kinds import kind_tags, of_kind, serve_kinds_first
 from server.observability import degradations as _degradations
 from server.settings import settings
 
@@ -102,9 +103,13 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
     await _fill_hit_tags(hits, input)
     governed = [h for h in hits if h.governed]
     unit_counts = await _expand_unit_bodies(governed, input)
-    # A parked row holds its stored clip: `bodies` shapes it here, as the first page did.
-    _apply_bodies(hits, input)
-    hits = _kinds_first(hits, input)
+    # A parked row holds its stored clip: `bodies` shapes it here, as the first page did,
+    # when its tags were parked with it. A row parked without them (by the previous build)
+    # cannot be told from a decision or a constraint, so it keeps its stored excerpt.
+    _apply_bodies([h for h in hits if h.governed or h._row_tags is not None], input)
+    apply_explain_default(hits, input)
+    if not payload.get("date_ordered"):
+        hits = _kinds_first(hits, input)
     verdict = _page_verdict(hits, nxt, offset)
     out = MemorySearchOutput(
         results=hits,
@@ -279,7 +284,7 @@ def _kinds_first(
         return hits
     if work is not None:
         work["kinds_first_served"] = sum(of_kind(h, lead) for h in hits)
-    return serve_kinds_first(hits, lead)
+    return serve_kinds_first(hits, lead, keeps_served_place)
 
 
 async def _shape_final_hits(
@@ -438,6 +443,7 @@ async def _finish_search_output(
     _output.candidates_total = max(int(ctx.candidates_total), len(final_hits))
     # What a caller re-renders the reader block with, or credits a merged pass with.
     _output._settled_input = input
+    _output._date_ordered = bool(ctx.chronological_intent)
     if getattr(input, "_merged_into_parent", False):
         # Only this pass's hits reach the caller, through the parent that merges them: the
         # page, the trace log, the exposure record and the hints are the parent's.
@@ -455,6 +461,7 @@ async def _finish_search_output(
                 namespaces_searched=_output.namespaces_searched,
                 namespaces_skipped=_output.namespaces_skipped,
                 replay=input.as_of is not None,
+                date_ordered=bool(ctx.chronological_intent),
             )
             _blob_key = await _pages.store_page(
                 get_client(),

@@ -216,9 +216,10 @@ async def test_kinds_first_leads_and_a_summary_is_served_short(agent) -> None:
         "The lightweight update of TTL columns checks every TTL expression. " * 4
     )
     await agent.memory.set(summary_key, summary, memory_type="semantic", tags=["kind:summary"])
+    # in the query's words, so it clears the abstain threshold and is ranked, not filler
     await agent.memory.set(
         lesson_key,
-        "Reporting the refusal as a bug is a false positive: the server refuses it on purpose.",
+        "Reporting the refused lightweight update of TTL columns as a bug is a false positive.",
         memory_type="semantic",
         tags=["kind:false_positive"],
     )
@@ -237,7 +238,8 @@ async def test_kinds_first_leads_and_a_summary_is_served_short(agent) -> None:
     )
     assert [h.memory_key for h in hits] == [lesson_key, summary_key]
     short = hits[1]
-    assert short.content_excerpt.startswith("PR#136432") and len(short.content_excerpt) <= 200
+    # the excerpt is of the stored JSON string, so it opens with its quote
+    assert short.content_excerpt.startswith('"PR#136432') and len(short.content_excerpt) <= 200
     assert short.body_truncated is True
     assert short.next == f'memory.get(memory_key="{summary_key}")'
     assert hits[0].body_truncated is False and "false positive" in hits[0].content_excerpt

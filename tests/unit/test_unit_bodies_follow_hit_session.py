@@ -71,6 +71,19 @@ async def test_body_is_read_under_the_hit_session_and_missing_bodies_are_flagged
 
 
 @pytest.mark.asyncio
+async def test_a_body_from_another_namespace_names_it_in_next(monkeypatch):
+    async def fake_get_many(identity, keys, **_):
+        return [SimpleNamespace(memory_key="big", value="y" * 4000, sensitivity="")]
+
+    monkeypatch.setattr(repo, "get_many_by_keys", fake_get_many)
+    unread, over = _hit("gone"), _hit("big")
+    unread.namespace = over.namespace = "other"
+    assert await _expand_unit_bodies([unread, over], _input(body_budget_tokens=200)) == (0, 2, 0)
+    assert unread.next == 'memory.get(namespace="other", memory_key="gone")'
+    assert over.next == 'memory.get(namespace="other", memory_key="big")'
+
+
+@pytest.mark.asyncio
 async def test_short_excerpt_without_a_body_is_not_flagged(monkeypatch):
     async def fake_get_many(identity, keys, **_):
         return []

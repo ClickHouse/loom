@@ -153,7 +153,8 @@ unless asked for, at most `LOOM_MEMORY_SEARCH_PER_KEY_CAP` rows per key are kept
 `exclude_keys` removes rows the caller already holds. `kinds_first` serves the window's
 rows of the named kinds (their `kind:<name>` tag) ahead of the rest, after every step
 that reads rank order, so the window and the abstain and confidence gates are those of
-the search without it.
+the search without it. A row placed by something other than its rank, or moved down for
+stale code, keeps its position, and an answer in date order keeps that order.
 
 ## Abstain
 

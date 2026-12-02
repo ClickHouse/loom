@@ -182,7 +182,9 @@ class MemorySearchInput(BaseModel):
     # Kinds served first: the served rows whose `kind:<name>` tag names one of
     # these (e.g. ["false_positive", "maintainer_preference"]) come ahead of the
     # others, each group in rank order. It picks no row: the window, the floors
-    # and the verdict are those of the search without it. Empty = rank order.
+    # and the verdict are those of the search without it. A row placed by
+    # something other than its rank keeps its position, and an answer in date
+    # order stays in date order. Empty = rank order.
     kinds_first: list[str] = Field(default_factory=list, max_length=16)
     # Drop stored rows that are not facts (trajectory steps,
     # session narration, tool tips, code-location trivia, probes, one-moment
@@ -602,7 +604,8 @@ class _MemorySearchHit(BaseModel):
     acted_count: int | None = None
     pinned: bool | None = None
     # Final blended rank score (post-boost, mode-dependent): the number the
-    # served order follows, not a similarity. Under `rrf` it is the fused
+    # rank order follows, not a similarity; `kinds_first` serves its kinds ahead
+    # without re-scoring them. Under `rrf` it is the fused
     # 1/(k+rank) sum (≈ 0.03); under the cosine modes it is `similarity` plus
     # the itemised boosts, bounded to the pool (the identifier lift does not
     # add a flat 1.0). After an external reranker that changed the order it is
@@ -730,7 +733,10 @@ class MemorySearchOutput(BaseModel):
 
     # The settled input this search ran (None for a parked page); private, never on the wire.
     _settled_input: MemorySearchInput | None = None
-    # The ranked hits, best first; empty when nothing passed the noise floor.
+    # The rows are in date order (a question about order in time); private, never on the wire.
+    _date_ordered: bool = False
+    # The served hits in rank order, or in date order for a question about order in time,
+    # with the rows of `kinds_first` ahead; empty when nothing passed the noise floor.
     results: list[_MemorySearchHit]
     # What the search compared, of the `results` this output was built with: no code
     # for an `unlinked` hit, and for any other `code_state` the repository as indexed,

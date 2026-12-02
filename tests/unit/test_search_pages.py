@@ -234,7 +234,7 @@ async def test_a_page_shapes_its_rows_by_the_tags_parked_with_them(monkeypatch) 
     )
     summary.content_excerpt = "PR#1: " + "changes " * 100
     summary._row_tags, lesson._row_tags = ("kind:summary",), ("kind:false_positive",)
-    plain.content_excerpt = "words " * 100
+    plain.content_excerpt, plain._row_tags = "words " * 100, ()
     content = _encode(3, 3, [summary, lesson, plain])
     assert sp.unparked(json.loads(content)["hits"][0])._row_tags == ("kind:summary",)
     ch = _CH(content)
@@ -252,6 +252,44 @@ async def test_a_page_shapes_its_rows_by_the_tags_parked_with_them(monkeypatch) 
     assert out.results[2].content_excerpt == plain.content_excerpt  # `full` keeps it whole
     excerpt = await h.handle_memory_search(MemorySearchInput(**base, bodies="excerpt"))
     assert [len(r.content_excerpt) <= 200 for r in excerpt.results] == [True, True, True]
+
+
+async def _serve_page(monkeypatch: pytest.MonkeyPatch, content: str, **fields: Any) -> Any:
+    from server.memory.api.models_search import MemorySearchInput
+    from server.memory.app import search as h
+
+    patch_handler_name(monkeypatch, "get_client", lambda: _CH(content))
+    handle = sp.make_handle(sp.page_blob_key(content), 0)
+    base = {"org": "o", "namespace": "n", "agent": "*", "query": "q", "page": handle}
+    return await h.handle_memory_search(MemorySearchInput(**base, **fields))
+
+
+@pytest.mark.asyncio
+async def test_a_row_parked_without_its_tags_keeps_its_stored_excerpt(monkeypatch) -> None:
+    """The previous build parks no tags: a constraint it parked cannot be told from any
+    other row, so `bodies` leaves the stored excerpt as it is."""
+    constraint, plain = _hit("c", 0.8, ns="n"), _hit("x", 0.5, ns="n")
+    constraint.content_excerpt = plain.content_excerpt = "never " * 100
+    constraint._row_tags, plain._row_tags = ("constraint",), ()
+    page = json.loads(_encode(2, 2, [constraint, plain]))
+    page["hits"][0].pop("row_tags")
+    out = await _serve_page(monkeypatch, json.dumps(page), top_k=2, bodies="excerpt")
+    assert [r.content_excerpt == "never " * 100 for r in out.results] == [True, False]
+
+
+@pytest.mark.asyncio
+async def test_a_page_in_date_order_keeps_it_under_kinds_first(monkeypatch) -> None:
+    older, lesson = _hit("x", 0.8, ns="n"), _hit("fp", 0.6, ns="n")
+    older._row_tags, lesson._row_tags = (), ("kind:false_positive",)
+    tail = [older, lesson]
+    lists = {"namespaces_searched": ["n"], "namespaces_skipped": []}
+    dated = sp.encode_page(
+        query="q", top_k=2, candidates_total=2, tail=tail, date_ordered=True, **lists
+    )
+    ranked = _encode(2, 2, tail)
+    for content, keys in ((dated, ["x", "fp"]), (ranked, ["fp", "x"])):
+        out = await _serve_page(monkeypatch, content, top_k=2, kinds_first=["false_positive"])
+        assert [r.memory_key for r in out.results] == keys
 
 
 def _callers_namespaces(monkeypatch: pytest.MonkeyPatch, mine: list[str]) -> list[str]:

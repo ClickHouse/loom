@@ -163,7 +163,7 @@ call. It is the same search with the identity explicit:
 | Result                        | text summary plus the lean structured result          | `memory`, `knowledge`, `profile`, `conversations`, and `tracker` / `withheld` when they fired                                                         |
 | Tracker leg                   | general matches; duplicate verdict under a code scope | general matches; no code scope is needed                                                                                                              |
 | Repository docs and decisions | read under an `X-Loom-Code-Scope` connection          | not read: only an MCP connection sets a code scope                                                                                                    |
-| Kinds first                   | not in the tool's schema                              | `kinds_first` serves the memory rows of the named kinds first ([kinds](./memory/search-and-ask.md#kinds))                                             |
+| Kinds first                   | not in the tool's schema                              | `kinds_first` serves the memory rows of the named kinds first, after the home fact that leads ([kinds](./memory/search-and-ask.md#kinds))             |
 
 When the fan-out namespaces cannot be resolved, `all_mine` narrows to `namespace`; it never widens. Which namespaces
 count as the caller's, and the cap on how many are read, are in
@@ -223,7 +223,9 @@ guide change.
   width, but runs none of the recipe's LLM steps (HyDE, graph triples, the retry judge, an LLM count intent or verb
   synonyms, a `builtin:openai` reranker). A caller that wants those steps calls `memory.search` with the recipe.
 - Its memory search serves a `kind:summary` row by its head, the rest one `memory.get` away
-  ([kinds](./memory/search-and-ask.md#kinds)), so a long summary does not take the budget from the rows after it.
+  ([kinds](./memory/search-and-ask.md#kinds)), so a long summary does not take the budget from the rows after it. Its
+  line ends with `...[cut here: the whole record is under <citation>]`, the mark the coding-agent hooks print on a
+  record they cut.
 - `tokens_estimate` and `fill_ratio` report budget pressure.
 - `session_id` names the session that reads. The working-memory and stack sections read the rows filed under it. The
   memories, decisions and procedures sections read every session's rows, so a new session is served what earlier ones
