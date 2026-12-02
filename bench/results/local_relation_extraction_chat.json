@@ -96,7 +96,7 @@
         }
       },
       "denied_relations_extracted": {
-        "no longer depends": 0,
+        "no longer depends": 1,
         "does not depend": 0,
         "is not the owner": 0,
         "stopped reading": 0,

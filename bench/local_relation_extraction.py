@@ -46,7 +46,8 @@ wrong-direction relations, corrections per note (the edits that turn the
 candidates into the labels: a proxy for the time spent correcting them),
 notes per second, CPU seconds per note, cold start and peak memory, false
 relations by category, and, per negation wording, how many denied relations
-the arm extracted: each one is a wrong edge in the graph. Coverage
+the arm extracted, matched by direction, relation and endpoint spans whatever
+their types: each one is a wrong edge in the graph. Coverage
 is the share of notes the arm answered; a note it skipped scores as no
 candidates, and an arm whose model cannot be loaded is reported unavailable.
 
@@ -392,12 +393,17 @@ class Counts:
             setattr(self, name, getattr(self, name) + getattr(other, name))
 
 
-def _matches(pred: Relation, gold: Relation) -> bool:
-    """Same relation type, each endpoint overlapping its labeled span."""
+def _same_edge(pred: Relation, gold: Relation) -> bool:
+    """Same relation type and direction, each endpoint overlapping its labeled span."""
     return (
-        pred.type == gold.type
-        and pred.head.overlaps(gold.head)
-        and pred.tail.overlaps(gold.tail)
+        pred.type == gold.type and pred.head.overlaps(gold.head) and pred.tail.overlaps(gold.tail)
+    )
+
+
+def _matches(pred: Relation, gold: Relation) -> bool:
+    """The same edge with each endpoint of its labeled type."""
+    return (
+        _same_edge(pred, gold)
         and pred.head.type == gold.head.type
         and pred.tail.type == gold.tail.type
     )
@@ -445,8 +451,9 @@ def score_note(note: Note, got: Extraction | None) -> Counts:
 
 
 def denied_extracted(note: Note, got: Extraction) -> int:
-    """Candidates that state a relation the note says does not hold."""
-    return sum(any(_matches(rel, d) for d in note.denied) for rel in dict.fromkeys(got.relations))
+    """Candidates that state a relation the note says does not hold. The graph edge is
+    wrong whatever types the endpoints were given, so types are left to precision."""
+    return sum(any(_same_edge(rel, d) for d in note.denied) for rel in dict.fromkeys(got.relations))
 
 
 def _ratio(num: int, den: int) -> float | None:

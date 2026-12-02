@@ -1320,7 +1320,8 @@ host's CPU count; the cap is the container's and is not recorded there. Each of 
 model arms ran three times; quality was identical in every run, as the models are
 deterministic on CPU, so only the timings vary. The chat row is a fourth run, with the
 current reply parser; it stores each reply in its run file, and its scores match the first
-three.
+three except denied relations: those store no replies and counted denials with endpoint
+types (none), so only this run is rescored by edge.
 
 | Measure (240 notes)       | Writer | Rules | GLiNER2 base | GLiNER2 large |  Chat | Loom stated |
 | ------------------------- | -----: | ----: | -----------: | ------------: | ----: | ----------: |
@@ -1344,7 +1345,7 @@ denied relations, in the 40 negated notes and 7 ambiguous ones):
 
 | Wording                              | Rules | GLiNER2 base | GLiNER2 large | Chat | Loom stated |
 | ------------------------------------ | ----: | -----------: | ------------: | ---: | ----------: |
-| "no longer depends on"               |     0 |            2 |             2 |    0 |           2 |
+| "no longer depends on"               |     0 |            2 |             2 |    1 |           2 |
 | "does not depend on"                 |     0 |            0 |             0 |    0 |           0 |
 | "is not the owner of"                |     0 |            0 |             3 |    0 |           3 |
 | "stopped reading from"               |     0 |            2 |             8 |    0 |           8 |
@@ -1355,7 +1356,14 @@ denied relations, in the 40 negated notes and 7 ambiguous ones):
 GLiNER2 large extracts every "stopped reading from" denial at every threshold from 0.3 to
 0.8, so a threshold does not remove them; base drops most of its denied edges at 0.8, at
 the cost of relation recall (0.395 at 0.5, 0.292 at 0.8; one run per threshold,
-`..._gliner2_{base,large}_threshold_<t>.json`). The chat model states none.
+`..._gliner2_{base,large}_threshold_<t>.json`). The chat model states one, typing its
+endpoint differently from the label.
+
+A denied relation counts by its direction, relation and endpoint spans, whatever types the
+endpoints were given; types count in precision only. The chat and Loom extract counts are
+rescored that way from the replies and triples their run files store. The GLiNER2 and Loom
+stated runs store no candidates and were counted with endpoint types too, so their counts
+are lower bounds.
 
 **Compute.** Mean over three runs, the range in brackets:
 

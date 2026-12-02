@@ -193,6 +193,17 @@ def test_only_denied_relations_count_as_wrong_edges_by_wording(monkeypatch) -> N
     assert "| spans | " + " | ".join(["1"] * len(lre.NEGATION_FORMS)) + " |" in report
 
 
+def test_a_denied_relation_counts_whatever_type_its_endpoints_are_given() -> None:
+    note = next(n for n in lre.generate() if n.denied)
+    denied = note.denied[0]
+    retyped = lre.Relation(
+        denied.head, denied.type, lre.Entity(denied.tail.start, denied.tail.end, "other")
+    )
+    assert lre.denied_extracted(note, lre.Extraction([], [retyped])) == 1
+    flipped = lre.Relation(denied.tail, denied.type, denied.head)
+    assert lre.denied_extracted(note, lre.Extraction([], [flipped])) == 0
+
+
 def test_a_chat_reply_that_opens_with_an_empty_object_is_read_from_the_answer_after_it() -> None:
     reply = '{}\n{"entities": [{"text": "checkout-api", "type": "service"}], "relations": []}'
     assert lre.parse_chat_reply(TEXT, reply).entities == [API]
