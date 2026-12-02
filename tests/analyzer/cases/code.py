@@ -74,6 +74,17 @@ async def _search(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.function_chunks_in_files(
         ORG, NS, MODEL, ["src/a.py"], ["combine"], limit=400, scope=scope
     )
+    # and the functions that hold a literal the text marks as code, through the n-gram index
+    await repo.literal_function_chunks(
+        ORG,
+        NS,
+        MODEL,
+        ["line-too-long", "dry_run"],
+        per_literal=16,
+        skip_paths="(?:^|/)tests?(?:/|$)",
+        path_prefix=prefix,
+        scope=scope,
+    )
     await repo.symbol_names_for_paths(ORG, NS, ["src/a.py", "src/b.py"])
     await repo.scope_file_count(ORG, NS, MODEL, scope or _scope("globs"), path_prefix=prefix)
     regex = c["scope"] == "regex"

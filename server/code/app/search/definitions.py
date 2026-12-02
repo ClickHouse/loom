@@ -2,7 +2,11 @@
 unit of the ranking. They are the functions of the innermost stack frames of a pasted
 Python traceback, read by file and name, and the definitions of the names the rest of
 the query spells out as code, read from the symbol table: each name written with its
-owner, then the first other name. A name the text only calls in a fenced Python block
+owner, then the first other name. Last come the functions that hold a literal the
+text marks as code and no identifier rule reads, the id of a message or the name of
+an option, read from chunk content: the tokenizer splits such a literal into its
+words, and a table that declares it outscores the function that emits or reads it.
+A name the text only calls in a fenced Python block
 names no method of a Python file. The lexical leg scores a chunk that defines a name
 like any chunk that calls it. A caller that searches with the opening of a longer
 text hands the leg the whole text (`report`)."""
@@ -15,7 +19,12 @@ import re
 from collections.abc import Awaitable
 from typing import Any
 
-from server.code.app.search.priors import _noise_path, asks_for_tests
+from server.code.app.search.priors import (
+    _NOISE_DIR_RE,
+    _NOISE_FILE_RE,
+    _noise_path,
+    asks_for_tests,
+)
 from server.code.app.spans import code_span, span_attrs
 from server.code.app.symbol.trace import (
     names_python_frame,
@@ -24,7 +33,7 @@ from server.code.app.symbol.trace import (
     text_outside_python_traces,
 )
 from server.code.domain.extract.name_scope import LANGUAGE_EXTENSIONS
-from server.code.domain.idents import spelled_names
+from server.code.domain.idents import marked_literals, spelled_names
 from server.code.domain.search_scope import SearchScope
 from server.code.domain.units import CodeUnit, unit_from_chunk
 from server.code.store.index import CodeRepo, is_noise_path
@@ -49,6 +58,13 @@ _MAX_FRAME_DEFINITIONS = 2  # not a setting: where the measured rate falls off
 # and the chunks one read returns for them.
 _MAX_FRAMES = 64  # not a setting: a bound on one query's reads
 _MAX_FRAME_CHUNKS = 400  # not a setting: the same bound, in chunks
+# Literals read from one query, an option counting as its two spellings, and the
+# chunks one read returns for each. A literal with that many chunks is held by more
+# definitions than say where, or by one function that is a table of them.
+_MAX_LITERALS = 8  # not a setting: a bound on one query's reads
+_LITERAL_CHUNKS = 16  # not a setting: the same bound, in chunks
+# The paths the noise penalty demotes, as one pattern for the literal read.
+_NOISE_PATHS = f"{_NOISE_DIR_RE.pattern}|{_NOISE_FILE_RE.pattern}"
 # How a Python chunk after the first of a long definition starts
 # (`server/code/domain/extract/chunker.py`; a unit test chunks one against this).
 _CONTINUED = "# … continued from "
@@ -306,9 +322,60 @@ async def _name_leg(
     return list({str(row["chunk_id"]): row for row in rows}.values())
 
 
+def literal_definitions(literals: list[str], rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """One chunk of each function that holds one of `literals`, from the rows of the
+    literal read, in the order the query mentions the literals: the first chunk of the
+    function that holds it. A literal held by more than `_MAX_DEFINITIONS_PER_NAME`
+    functions is dropped, as a name defined in as many places is, and so is one whose
+    read stopped at its bound."""
+    held: dict[str, list[dict[str, Any]]] = {}
+    for row in sorted(rows, key=lambda r: (str(r["path"]), str(r["scope"]), int(r["start_line"]))):
+        held.setdefault(str(row["literal"]), []).append(row)
+    found: dict[str, dict[str, Any]] = {}
+    for literal in literals:
+        chunks = held.get(literal, [])
+        first: dict[tuple[str, str], dict[str, Any]] = {}
+        for row in chunks:
+            first.setdefault((str(row["path"]), str(row["scope"])), row)
+        if len(chunks) < _LITERAL_CHUNKS and len(first) <= _MAX_DEFINITIONS_PER_NAME:
+            for row in first.values():
+                found.setdefault(str(row["chunk_id"]), row)
+    return list(found.values())
+
+
+async def _literal_leg(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    model: str,
+    literals: list[str],
+    *,
+    path_prefix: str,
+    scope: SearchScope | None,
+) -> list[dict[str, Any]]:
+    """The chunks of the functions that hold one of `literals` as a whole token
+    (`literal_definitions`), under `path_prefix`. A function, because a class body or a
+    module-level table that holds the literal declares it. Outside the paths the noise
+    penalty demotes whatever the query asks for: a test that asserts on a message id
+    is not where it is emitted. One keyed read through the n-gram index."""
+    if not literals:
+        return []
+    rows = await repo.literal_function_chunks(
+        org,
+        ns,
+        model,
+        literals,
+        per_literal=_LITERAL_CHUNKS,
+        skip_paths=_NOISE_PATHS,
+        path_prefix=path_prefix,
+        scope=scope,
+    )
+    return literal_definitions(literals, rows)
+
+
 async def _or_nothing(lookup: str, read: Awaitable[list[dict[str, Any]]]) -> list[dict[str, Any]]:
-    """The rows of one of the leg's two lookups, none when it fails: each adds to an
-    answer and neither gates the other."""
+    """The rows of one of the leg's lookups, none when it fails: each adds to an
+    answer and none gates another."""
     try:
         return await read
     except Exception as e:  # noqa: BLE001 — the definitions add to an answer, never gate it
@@ -332,7 +399,8 @@ async def _definition_leg(
     """The definition leg: the chunks of the definitions a text names, at most
     `_MAX_PLACES`. The text is `report` when the request sends one, else `query`. The
     frames of a pasted traceback come first, then the names spelled out as code
-    (`_name_leg`); a name is read outside the traceback, whose first code-shaped name
+    (`_name_leg`), then the functions that hold a literal it marks as code
+    (`_literal_leg`); each is read outside the traceback, whose first code-shaped name
     is its outermost frame. That holds whether or not a frame resolved: a traceback
     whose frames name nothing in the index adds no name of its own. Whether tests are
     asked for is read from `query`, as the ranking reads it: a place must not undo the
@@ -342,11 +410,12 @@ async def _definition_leg(
         return []
     traces, prose = _traces(report or query)
     names, pasted_calls = spelled_names(prose, _MAX_NAMES)
-    if not names and not traces:
+    literals = marked_literals(prose, _MAX_LITERALS)
+    if not names and not traces and not literals:
         return []
     asks_tests = asks_for_tests(query)
     with code_span("search.definition_leg") as sp:
-        frames, named = await asyncio.gather(
+        frames, named, held = await asyncio.gather(
             _or_nothing(
                 "frame",
                 _frame_leg(
@@ -374,14 +443,20 @@ async def _definition_leg(
                     scope=scope,
                 ),
             ),
+            _or_nothing(
+                "literal",
+                _literal_leg(repo, org, ns, model, literals, path_prefix=path_prefix, scope=scope),
+            ),
         )
-        seen = {str(row["chunk_id"]) for row in frames}
-        rows = (frames + [row for row in named if str(row["chunk_id"]) not in seen])[:_MAX_PLACES]
+        rows: list[dict[str, Any]] = []
+        for source, found in (("frame", frames), ("named", named), ("literal", held)):
+            seen = {str(row["chunk_id"]) for row in rows}
+            fresh = [row for row in found if str(row["chunk_id"]) not in seen]
+            fresh = fresh[: _MAX_PLACES - len(rows)]
+            if fresh:
+                work[f"{source}_definitions"] = len(fresh)
+            rows += fresh
         span_attrs(sp, results=len(rows))
-    if frames:
-        work["frame_definitions"] = len(frames)
-    if len(rows) > len(frames):
-        work["named_definitions"] = len(rows) - len(frames)
     return rows
 
 
