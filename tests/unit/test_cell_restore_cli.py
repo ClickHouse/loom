@@ -403,10 +403,29 @@ def test_a_registration_change_after_the_claim_reports_partly_restored(monkeypat
     assert _restore_through_control(monkeypatch, operator) == 1
     err = capsys.readouterr().err
     assert calls == ["GET", "POST", "GET"]
-    assert (
-        "restore registration or fingerprints changed: stop and rerun; "
-        "metadata may be partly restored"
-    ) in err
+    assert ("restore registration or fingerprints changed; metadata may be partly restored") in err
+    assert "outcome may be unknown" not in err
+
+
+def test_a_generation_change_after_the_claim_reports_partly_restored(monkeypatch, capsys):
+    from uuid import uuid4
+
+    calls = []
+
+    def operator(request, row):
+        calls.append(request.method)
+        if len(calls) > 2:  # a delayed earlier claim moved the generation
+            row = {**row, "mutation_generation": str(uuid4())}
+        return httpx.Response(200, json=row)
+
+    async def finish(self, first):
+        await self.budget.call(self.control(first["descriptor"]))
+
+    monkeypatch.setattr(stores, "nonces", AsyncMock())
+    monkeypatch.setattr(cell_restore.Restore, "finish", finish)
+    assert _restore_through_control(monkeypatch, operator) == 1
+    err = capsys.readouterr().err
+    assert "restore control generation or registration changed; metadata may be partly" in err
     assert "outcome may be unknown" not in err
 
 

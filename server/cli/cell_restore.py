@@ -237,16 +237,15 @@ class Restore:
             {k: descriptor[k] for k in overlap}
         ):
             # A mismatch between the router's own answers is a definite refusal, as on a page.
-            raise NotRestored("restore registration or fingerprints changed: stop and rerun")
+            raise NotRestored("restore registration or fingerprints changed")
         await cell_control.paired(self.conn, row)
         if claim:
             self.claimed = await cell_control.claim(self.conn, self.operator, row)
         elif self.claimed is None or protocol.encode(
             cell_control.preconditions(row)
         ) != protocol.encode(cell_control.preconditions(self.claimed)):
-            raise cell_control.refused(
-                "restore control generation or registration changed: stop and rerun"
-            )
+            # The router's fresh row against its own claim answer: definite too.
+            raise NotRestored("restore control generation or registration changed")
         await cell_control.check_lock(self.conn)
 
     def _bind(self, conn: Any) -> bool:
