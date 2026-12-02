@@ -1132,7 +1132,7 @@ read-only scope, lists any tenancy row the directory does not place.
   cell](#attaching-a-cell)). JIT and self-signup pass the tenancy check as any request does,
   and nothing refuses at boot: in the first cell's `recording` they record their org while
   the directory answers `attaching`, and elsewhere a configured org the cell does not hold
-  answers 503 (on the first cell until attach places it, on a later cell always; 422 for one
+  answers 503 (on the first cell until it is placed, on a later cell always; 422 for one
   past `ORG_MAX_BYTES`, which the directory refuses), which `loom doctor` names; every
   attach, new or resumed, runs the overlap refusals on and places the configured orgs of
   both values of `loom.cell_self`, so one an update put in `next` before attach is placed
@@ -1162,16 +1162,16 @@ read-only scope, lists any tenancy row the directory does not place.
 
 ## Attaching a cell
 
-`loom cell attach`, run against the router, registers a cell, one attach at a time, and
-refuses on any failure, naming it:
+`loom cell attach`, run against the router, attaches the first cell only (a later cell stays
+prepared) and refuses on any failure, naming it:
 
 - the cell answers on its own host with the deployment id its `probe_url` reports, every
   live process has `LOOM_CELL` set to its name, it runs the Postgres authority with a
   synchronous standby (`LOOM_PG_DURABILITY=synchronous`) and enforced authentication,
   and records a deployment id no other cell records;
-- on the first cell, attach's Postgres role can read every backend's transaction state
-  (`pg_read_all_stats`) and the cell's Postgres allows no prepared transactions
-  (`max_prepared_transactions = 0`), so step 4 sees every open transaction;
+- attach's Postgres role can read every backend's transaction state (`pg_read_all_stats`)
+  and the cell's Postgres allows no prepared transactions (`max_prepared_transactions = 0`),
+  so step 4 sees every open transaction;
 - its keys are its own: no issuer it accepts for bearer tokens is accepted by another
   cell, and its root-secret fingerprint (`keys_fp`) matches no other cell's. Upstream
   identity providers and workload issuers may be shared, since a cell mints its own
@@ -1948,10 +1948,10 @@ An integration test with two cells and a router in CI's Postgres job:
   through a failed read, `recording` included; a CLI command declaring an org with it unset
   is refused on an `enforced` or `partial` cell, an org-free one (a token revocation) runs,
   also with Postgres down on a deployment never prepared, and a `loom cell` store command
-  refuses; `loom cell limit --closed` succeeds with the cell's Postgres down; after `loom
-  cell credential --cell <cell> --next` both credentials place and read state, `--finish`
-  refuses the old credential, for a cell finished before its pods hold the new one the
-  router refuses its calls with 401, its request answers 503 writing nothing, and it
+  refuses; `loom cell limit --closed` succeeds with the cell's Postgres down; after
+  `loom cell credential --cell <cell> --next` both credentials place and read state,
+  `--finish` refuses the old credential, for a cell finished before its pods hold the new
+  one the router refuses its calls with 401, its request answers 503 writing nothing, and it
   recovers by recording the old hash again, `--revert` drops a pending `next`, which is then
   refused, and the old credential keeps placing, and a second `--next` while one is pending
   and a hash another cell records as current or next are refused; `loom cell limit` and
@@ -1992,10 +1992,10 @@ An integration test with two cells and a router in CI's Postgres job:
   cell's attach without `pg_read_all_stats` or with `max_prepared_transactions` above 0
   refuses before step 1 with the mode still `recording`; a missing or disabled org trigger
   is refused by attach and named by `loom doctor`, a write for an unheld org on an
-  `enforced` cell whose mode row was deleted is refused and the state named by `loom
-  doctor`; on that cell a pod with `LOOM_CELL` unset is unready and runs no worker, and a
-  CLI command declaring an org with it unset is refused, as a pod is; updating, deleting or
-  truncating the `first` row on an `enforced` cell is refused, also under
+  `enforced` cell whose mode row was deleted is refused and the state named by
+  `loom doctor`; on that cell a pod with `LOOM_CELL` unset is unready and runs no worker,
+  and a CLI command declaring an org with it unset is refused, as a pod is; updating,
+  deleting or truncating the `first` row on an `enforced` cell is refused, also under
   `session_replication_role = replica`, and a missing or disabled `first`-row trigger is
   refused by attach and named by `loom doctor`; a running process with `LOOM_CELL` set on a
   cell whose mode row is removed answers 503 to a bearer request and runs no worker pass,
