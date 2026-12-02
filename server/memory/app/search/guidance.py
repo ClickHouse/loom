@@ -209,6 +209,16 @@ def _shared_evidence(
             # A promoted row has its own lifecycle. Its private contributors' review
             # does not attest the shared copy and may not be readable here.
             evidence[i] = {"status": "active", "source_class": hits[i].source_class}
+            digest = hash_text(row.get("content_sha256"))
+            if (
+                not parked
+                and hits[i]._row_chunk is None
+                and is_content_hash(digest)
+                and digest == hits[i]._row_content_sha256
+            ):
+                # Recorded here so a parked page can tell a replaced body from the one served.
+                hits[i]._guidance_content_sha256 = digest
+                hits[i]._guidance_head_version = int(row.get("version") or 0)
     return denied, evidence
 
 
