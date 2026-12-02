@@ -41,7 +41,7 @@ import httpx
 from server.cli import cell as cell_cli
 from server.cli import cell_control
 from server.cli._ch import writes
-from server.core import cell, deployment_config
+from server.core import cell, cell_identity, deployment_config
 from server.router import fingerprints, routing
 from server.router.limits import MAX_BODY_BYTES, json_exceeds
 from server.settings import settings
@@ -86,7 +86,7 @@ class _Beat:
 
 
 def _args_problem(args: argparse.Namespace) -> str:
-    if not cell.NAME.fullmatch(args.cell or ""):
+    if not cell_identity.is_cell_name(args.cell):
         return f"{args.cell!r} is no cell name (1 to 32 of a-z, 0-9, -)"
     if args.cell != settings.cell:
         return (

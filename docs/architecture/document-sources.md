@@ -148,28 +148,29 @@ resolve to the UUID the store's API takes, in one lookup before the probe.
 
 ### Wire shape
 
-`knowledge.source.add` takes `items`, or `links` it parses (an unreadable link refuses
-the call naming the first 10 with their reasons and counting the rest, `BAD_LINK`), and
-still takes `config`, which it turns into items (`folder_ids` into `folder` items, and
-so on), so an N-1 client keeps working. `list` and `inspect` answer `items`, and
-`config` in today's form when the items can be written in it, else `{}`; a mirrored
-source answers `config` `{}` to everyone, and its audit rows carry every field of its
-items and a crawl's `subjects` as keyed hashes only (below). A filter has no owner field:
-it would keep a person's address in the registry, which outlives their erasure. Its
-`name_contains` is an admin's text and, like the source's name, stays in the registry
-and the audit log after an erasure.
+`knowledge.source.add` takes `items`, or `links` it parses (an unreadable link refuses the
+call naming the first 10 with their reasons and counting the rest, `BAD_LINK`), and still
+takes `config`, which it turns into items (`folder_ids` into `folder` items, and so on),
+so an N-1 client keeps working. `list` and `inspect` answer `items`, and `config` in
+today's form when the items can be written in it, else `{}`; a mirrored source answers
+`config` `{}` to everyone. A filter has no owner field: it would keep a person's address
+in the registry, which outlives their erasure. Its `name_contains` is an admin's text and,
+like the source's name, stays in the registry and the audit log after an erasure.
 
-`knowledge.source.update` takes `add_items`, `remove_items` (each also as links) and a
-new `include`, probes what it adds with the stored credential (the same sample rule),
-and writes the source at its next version under the namespace's source lease. Its audit
-row, and `add`'s, names the namespace, the name and the items added and removed, with a
-crawl's `subjects` and every field of a mirrored source's items as keyed hashes (below).
-Removing every item is refused (`BAD_CONFIG`); `remove` ends a source. Changing `access`
-is a new source. For a `crawl`, `update` also takes `subjects` (the new list, probed
-like added items) and `directory_subject`. Every `update` and `rotate` of a crawl needs
-the same roles as `add`, since its credential reads every listed person's drive: a
-namespace admin without an org-wide role cannot change whose drives it reads, what it
-reads of them (items, `include`) or the key it reads with.
+`knowledge.source.update` takes `add_items`, `remove_items` (each also as links) and a new
+`include`, probes what it adds with the stored credential (the same sample rule), and
+writes the source at its next version under the namespace's source lease. Its audit row
+names the namespace and the name; a shared source's also names the items added and removed
+and the new `include`, and a crawl's counts the items beside its delegation proof. `add`'s
+row names a shared source's items, none of a connected source's, and for a crawl only its
+delegation proof, with the `subjects` as keyed hashes. Removing every item is refused
+(`BAD_CONFIG`); `remove` ends a source. Changing `access` is a new source. For a `crawl`,
+`update` also takes `crawl_options` (its new `subjects` and `directory_subject`). A crawl
+update proves the operator before it compares the change and probes the delegation and the
+directory instead of the items. Every `update` and `rotate` of a crawl needs the same
+roles as `add`, since its credential reads every listed person's drive: a namespace admin
+without an org-wide role cannot change whose drives it reads, what it reads of them
+(items, `include`) or the key it reads with.
 
 ### One document, one owner
 
@@ -230,14 +231,15 @@ A source has a `credential_mode`:
 | `crawl`     | A service account with domain-wide delegation that reads, as each listed person, what that person can read | an `admin` of the namespace who also holds `org_admin` or `platform_admin` | the namespace's mirror                               |
 
 The gate of `add`, `update`, `check`, `sync_now` and `remove` drops from `admin` to
-`writer`. The handler then requires `admin` for a `shared` or `crawl` source. On a
-`connected` source only its owner adds items or changes `include`, since the items read
-with the owner's account; its owner or an admin of the namespace may `check`, `sync_now`
-and `remove` it, and only its owner, who sees them, removes its items. `rotate` stays
-`admin` (for a crawl, also an org-wide role) and is refused for a `connected` source,
-whose credential is its owner's connection. Owners are compared as canonical subjects
-(`server/auth/aliases.py` `canonical_subject`), so a person's other spellings are the
-same owner.
+`writer`. The handler then requires `admin` for a `shared` source, and for a `crawl`
+source `admin` of the namespace with `org_admin` or `platform_admin` on every one of
+those ops. On a `connected` source only its owner adds items or changes `include`, since
+the items read with the owner's account; its owner or an admin of the namespace may
+`check`, `sync_now` and `remove` it, and only its owner, who sees them, removes its
+items. `rotate` stays `admin` (for a crawl, also the org-wide role) and is refused for a
+`connected` source, whose credential is its owner's connection. Owners are compared as
+canonical subjects (`server/auth/aliases.py` `canonical_subject`), so a person's other
+spellings are the same owner.
 
 `LOOM_KNOWLEDGE_SOURCES_MAX_PER_NAMESPACE` (default 8) bounds a namespace's `shared` and
 `crawl` sources, as today. `LOOM_KNOWLEDGE_CONNECTED_SOURCES_MAX_PER_PERSON` (default 8)
@@ -374,29 +376,63 @@ directory, so it expands no group ([below](#who-may-read)).
 
 ### Org-wide crawl
 
-A `crawl` source's credential is a service-account key whose client id the org's
-workspace administrator granted domain-wide delegation for `drive.readonly`,
-`admin.directory.group.member.readonly` and `admin.directory.user.readonly`. Its config
-holds `directory_subject` (a workspace administrator the directory reads impersonate)
-and `subjects`: people (emails) and groups (group emails), whose members the directory
-read lists at each turn, at most 2000 people (not a setting). For each person the sync
-exchanges the key for a token that impersonates them (the JWT bearer grant with `sub`)
-and lists the source's items as them. A typical config is one `meet_recordings` item and
-a `filter` with `kinds: [docs]`, over a group: every member's meeting notes, without
-anyone connecting. Every list and members row the sync writes, a crawl's expansion
-included, leaves out the people an erasure excluded ([erasure](#erasure-and-audit)).
+A `crawl` source's credential is a service-account key whose client id the org's workspace
+administrator granted domain-wide delegation for `drive.readonly`,
+`admin.directory.group.member.readonly` and `admin.directory.user.readonly`. Its
+`crawl_options` field holds `directory_subject` (a workspace administrator the directory
+reads impersonate) and `subjects`: people (emails) and groups (group emails), whose
+members the directory read lists at each turn, at most 2000 people, and at most 2000
+member rows of any type in one group (neither a setting). For each person the sync
+exchanges the key for a token that impersonates them (the JWT bearer grant with `sub`) and
+lists the source's items as them. A typical config is one `meet_recordings` item and a
+`filter` with `kinds: [docs]`, over a group: every member's meeting notes, without anyone
+connecting. Each turn's expansion leaves out every person SCIM has deactivated or deleted
+([erasure](#erasure-and-audit)).
 
 The probe checks that the delegation grants no write on what the crawl reads: it asks
 for each of the three scopes, which must be granted, and for
-`https://www.googleapis.com/auth/drive`, `admin.directory.user` and
-`admin.directory.group`, which the store must refuse; a credential the store grants any
-of them is refused (`CREDENTIAL_REFUSED`). It cannot prove the delegation grants nothing
-else (a mail scope, say), and the page says so to the admin who registers it. The audit
-rows of `add`, `update` and `rotate` record the configured subjects as keyed hashes (an
-HMAC under the root secret, as SCIM's audit rows hash a subject, so a list of the org's
-addresses does not reverse them). Audit rows also record the scopes granted and the
-number of members resolved: the audit trail outlives erasure and keeps no crawled
-person's address.
+`https://www.googleapis.com/auth/drive`, `admin.directory.user`, `admin.directory.group`
+and the distinct `admin.directory.group.member` write scope, which the store must
+refuse; a credential the store grants any of them is refused (`CREDENTIAL_REFUSED`). A
+network failure, a rate limit, a 5xx or the registration's deadline answers
+`BACKEND_UNAVAILABLE` instead, since the store refused nothing: retryable from `check`,
+while `add`, `update` and `rotate` report `retryable: false` as non-idempotent ops,
+although a failure before the commit wrote nothing. It cannot prove the delegation
+grants nothing else (a mail scope, say), and the page says so to the admin who registers
+it. The audit rows of `add`, `update` and `rotate` record the configured subjects as
+keyed hashes (an HMAC under the root secret, as SCIM's audit rows hash a subject, so a
+list of the org's addresses does not reverse them). Audit rows also record the scopes
+granted and the number of members resolved: the audit trail outlives erasure and keeps
+no crawled person's address.
+
+Registration, update and rotation require a current org administrator who also
+administers the source namespace. Each approval binds the signing-key lifecycle,
+canonical registrant, exact selectors, items, credential hash, verified Workspace
+customer and source generation. Workers recheck that authority after provider and
+model waits and under the source lease. An indexed read uses the same local approval
+without opening a credential or contacting Google. Only a complete union listing stamped
+with the source generation admits copies; updating a registration cannot reuse its old
+listing. A check reports delegation standing without document titles or counts.
+
+An approval lasts as long as the credential that registered it: it ends when that
+token expires, when its session or subject is revoked, or when its signing key
+retires. The crawl then stops and its copies stop answering reads. While the
+approval holds, any `knowledge.source.update` reapproves the source under the
+caller's credential. Once it has ended, an administrator renews it with
+`knowledge.source.rotate`, giving the service-account key again. Register with a
+long-lived administrator token, not a sign-in session's access token, for a crawl
+that must keep running.
+
+A person SCIM has deactivated or deleted is left out of the expansion: each person's
+Workspace addresses (primary and aliases) are checked against `scim_users` in one read,
+since a SCIM id is the uuid5 of the email. The same read runs at every checkout of that
+person's Drive grant, so a deactivation during a turn stops that person's reads and the
+publication that would follow them. A reactivated person is expanded again on the next
+turn. A selected person or group member the Workspace has suspended, archived or moved
+to another customer is left out the same way; a selection whose every person is out
+still registers, with no members. A selected address the Directory does not know
+refuses each turn until an admin updates the selection, so a typo is not read as a
+departure.
 
 ## Access follows the source
 
@@ -832,9 +868,18 @@ no Postgres migration), written by the turn of the source that owns the document
     is otherwise `unread`.
   - `shared`: nobody more; its service account is no reader, so its unreadable lists are
     `unread`.
-- `groups`: group emails, which a crawl's directory read expands into
-  `loom.knowledge_group_members` (one row per source and group, with its members and
-  `read_at`). A connected or `shared` mirrored source reads no directory and expands no
+- `groups`: group emails. A crawl's directory read expands the groups it selects, and the
+  groups nested in them, into `loom.knowledge_group_members` (one row per source and
+  group, with its members and `read_at`), keyed by the address the selection or the
+  parent's member list gives. A group is selected by its primary address, the one Drive
+  names on a permission; a group selected by an alias has its row under the alias, which
+  no Drive permission names, and a group neither selected nor nested in a selected group
+  has no row, so either admits nobody, and a file reached only through it shows only to a
+  crawled person who owns it or whom its list names. A turn writes at most
+  `LOOM_KNOWLEDGE_CRAWL_MAX_GROUPS` groups and tombstones at most that many of the groups
+  it no longer reaches; with more stale groups left it records no listing, and the next
+  turns tombstone the rest. Until a dropped group's tombstone lands, its row still admits
+  its members. A connected or `shared` mirrored source reads no directory and expands no
   group, so a file shared with its readers only through a group shows only to the people
   whose own account listed it.
 - `domains` and `anyone`: a domain or public permission the store marks discoverable. A
@@ -1000,13 +1045,40 @@ pass, and until it completes the source's listing row keeps its older start, so 
 source needs a stale bound longer than the time to list it all. `inspect` and `loom
 doctor` report each source's oldest listing start, a mirrored source's to a platform
 admin only (its connected owner sees fresh or stale). A stopped sync hides every
-mirrored document once the stale bound passes. The implementing pull request measures
-the writes of a crawl over 2000 people and puts the figures here.
+mirrored document once the stale bound passes.
 
-How lists from several accounts of one source, a person a crawl stops reading, a stopped
-source's rows, and restores of either store are handled is the implementing pull
-request's to specify against these four parts; each must leave no list or row that
-admits someone the store no longer names.
+A crawl lists each eligible person's files with that person's access and publishes only
+when every listing is complete: each copy keeps the file's own permission list, and a copy
+retires only once every eligible presenter's complete listing no longer reaches it. A
+copy's absence check spends one unit of the pass budget and asks every eligible presenter
+within the pass's time; with no eligible presenter the copy stays, read by nobody.
+Unlisted copies already read nobody, so retirement the pass cuts short resumes on the next
+pass and the completed listing does not wait for it. A copy whose list is unchanged,
+compared with the list the storage authority holds, is not written again; an unchanged
+file takes no checkout or Drive grant; and one good read of a file revision's permission
+list serves every person who lists that revision, and a failed read is tried again for the
+next person. A listing is held back while a publication is owed when the copies are read
+or at the end of the turn, and the crawl authority keeps a short margin past the pass's
+budget so a turn cut during retirement still closes and records its listing. A removed or
+retired source queues its copies for retirement under its mirror and source id, and its
+row keeps no credential, selection or approval. An offline restore retires every crawl
+source the same way and clears every stored approval, so no restored row admits a reader
+until an administrator registers the source again. Every listed file is checked against
+the source row, the registrant's cached approval and each presenter's standing before and
+after its write, under the namespace's sources lease, which the file's write takes twice;
+a turn at `knowledge_crawl_max_files` therefore makes on the order of a million local
+reads and competes with that namespace's other source writes for the lease. Every selected
+person must see every selected folder or shared drive: an item one of them cannot see
+stops the turn, so adding someone without that access to a selected group stops the source
+until the item is shared with them or they leave the selection. A turn lists every
+eligible person within one pass and keeps no cursor between passes, so a selection is
+bounded by what one pass can list as well as by the 2000-person ceiling. Registration, and
+every `update` and `rotate`, expand the whole selection within
+`LOOM_KNOWLEDGE_SOURCE_PROBE_TIMEOUT_S`, one Directory read and one SCIM read for each
+member in turn, with the registrant's standing checked again around each member's reads,
+so the selection they can admit is bounded by that timeout too, at a size not yet measured
+against a live Workspace. `LOOM_KNOWLEDGE_SOURCE_PROBE_TIMEOUT_S` can be raised to at most
+25 seconds; a selection over what it allows answers `BACKEND_UNAVAILABLE`.
 
 ### Threat model
 
@@ -1020,7 +1092,7 @@ admits someone the store no longer names.
 | A person leaves a group and keeps reading through it (group churn)                | Groups are read with every complete listing into a members row with its `read_at`; a stale or unread group admits nobody.                                                                                                                                                                                                                                                                                                                                                                                                               | the access check                                                                       |
 | Auth is switched off after mirrors exist                                          | The `acl-` refusal runs before the auth-off return; mirror legs answer nothing and the sync skips mirrored sources while auth is off.                                                                                                                                                                                                                                                                                                                                                                                                   | `check_authorized`; the mirror legs                                                    |
 | A person leaves the org and their connected sources keep syncing                  | SCIM deactivation and disconnect stop the sources and clear the credential, then revoke it at the store; each turn's owner check skips a source whose owner is revoked, deactivated or no longer a writer.                                                                                                                                                                                                                                                                                                                              | `server/auth/scim.py`; the sync's turn                                                 |
-| A crawl reads more than its registrant meant, or can write                        | An org-wide role to register, update or rotate; the probe requires the store to refuse a write scope; subjects and scopes in the audit row.                                                                                                                                                                                                                                                                                                                                                                                             | the crawl probe; `loom.audit_log`                                                      |
+| A crawl reads more than its registrant meant, or can write                        | An org-wide role to register, update, rotate, check, sync or remove; the probe requires the store to refuse a write scope; subjects and scopes in the audit row.                                                                                                                                                                                                                                                                                                                                                                        | the crawl probe; `loom.audit_log`                                                      |
 | An id-addressed read confirms a mirrored document exists                          | `get`, `outline`, `download` and the inspects answer `found=false` or leave out an address the reader may not see.                                                                                                                                                                                                                                                                                                                                                                                                                      | the mirror legs                                                                        |
 | A viewer or admin learns what a mirror holds from an op that is not a checked leg | A source's probe, status and `remove`, and an erasure's receipt, answer codes for a mirror; its counts go to a platform admin only.                                                                                                                                                                                                                                                                                                                                                                                                     | the source ops; the erasure handlers                                                   |
 | A new read path shows mirrored documents to everyone                              | Mirrored documents live in a namespace no grant opens and no listing names; a path that does not read the mirror shows none, and no org-wide scope names an `acl-` namespace.                                                                                                                                                                                                                                                                                                                                                           | `check_authorized` (`acl-[0-9a-f]{24}`); the scope helpers ([the mirror](#the-mirror)) |
@@ -1238,11 +1310,10 @@ statements and census keys against these, and its tests pin each one:
   failure reveals no special code or failed stage. Full internal evidence remains
   available for recovery and authorized
   platform-admin status reads.
-- A person's connected accounts, the sources they own with every mirrored copy those
-  wrote, and their entries in every crawl are erased when an org admin asks; afterwards
-  no source row, list or members row names them, and a crawl reads them again only once
-  an org admin readmits them. The pull request that builds connected accounts and crawls
-  designs that erasure.
+- A person's connected accounts and the sources they own, with every mirrored copy those
+  wrote, are erased when an org admin asks; afterwards no source row names them.
+  Canonical-person deletion runs from the required SCIM lifecycle; it never infers that a
+  memory `user_id` names a sign-in subject.
 - Private canonical-owner cleanup uses the exact `(org, subject, kind)` key independently
   of namespace and end-user erasure. Disconnect and deactivation fence the generation,
   clear the current credential, queue every owned source for retirement, then physically
@@ -1267,6 +1338,17 @@ statements and census keys against these, and its tests pin each one:
   writes existing ones inactive; the build that creates them adds their account cleanup,
   and clears a worker row's credentials whenever it writes the row inactive, since
   namespace retirement rewrites active rows only.
+- A person SCIM deactivates or deletes is left out of every later crawl turn and cannot
+  authenticate as a mirrored reader. The copies only they presented drop out of the
+  union, so the next complete turn writes an empty permission list for them and they stop
+  answering reads within one sync interval: the same bound the crawl accepts for any
+  permission change. They retire once the people still selected confirm the files are
+  gone. Three records can still name the person by address: a source's selection names a
+  selected person until an admin updates it; the group membership rows name them until
+  the next complete turn rewrites them; and a copy other people still present keeps the
+  permission list Drive reports, which drops them when Drive does. None of these admits
+  them, since they cannot sign in. Removing the source leaves its group membership rows
+  until the namespace's erasure deletes them; they admit nobody once its copies retire.
 - `erasure.request` refuses an `acl-` scope for every caller but a platform admin with
   auth on, and `erasure.export` refuses one for every caller (an export would read the
   mirror's chunks with no permission check); with auth off both refuse it for everyone.

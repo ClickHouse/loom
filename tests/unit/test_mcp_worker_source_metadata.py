@@ -34,17 +34,26 @@ def _row() -> dict[str, Any]:
 
 
 async def test_worker_metadata_roundtrip_keeps_raw_payload_and_stays_inactive():
-    row = dict(_row(), config_json=RAW_CONFIG, items_json=RAW_ITEMS)
+    row = dict(
+        _row(), config_json=RAW_CONFIG, items_json=RAW_ITEMS, options_json='{"opaque-later":1}'
+    )
     ch = RecordingCH().on("loom.knowledge_sources FINAL", [row])
     source = await sources.latest_source("tenant", "docs", "selected", ch=ch)
     assert source is not None
-    assert source.config == {} and source.items == []
+    assert source.config == {} and source.items == [] and source.crawl_options == {}
     assert "opaque-" not in repr(source)
     assert not served(source) and not mirror_synced(source)
 
     await sources.insert_source(source, ch=ch)
     [written] = ch.calls[-1].rows
-    for name in ("config_json", "items_json", "credential_mode", "connection_id", "owner_subject"):
+    for name in (
+        "config_json",
+        "items_json",
+        "options_json",
+        "credential_mode",
+        "connection_id",
+        "owner_subject",
+    ):
         assert written[name] == row[name]
     assert written["source_id"] == str(SOURCE)
     assert not written["active"] and not written["kind"]

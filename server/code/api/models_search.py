@@ -41,7 +41,8 @@ class CodeSearchInput(_CodeIdentity, _ResultLessons):
     # The question, identifier or phrase to search for; a symbol-shaped query tries the
     # symbol table first (`route` says which path answered). A long one (a pasted issue
     # body) is clipped to QUERY_MAX_CHARS, never refused: the search keeps its rarest
-    # terms (code_search_query_max_tokens) whatever its length.
+    # terms (code_search_query_max_tokens) whatever its length, read from its prose,
+    # without the code it pastes, where the deployment sets code_search_report_prose.
     query: str = Field(
         min_length=1,
         description="Issue, task, behavior question or identifier to locate in indexed code.",
@@ -51,7 +52,9 @@ class CodeSearchInput(_CodeIdentity, _ResultLessons):
     # report the caller cut to search with). The definitions the text names are read
     # from it and not from `query`: the frames of a pasted Python traceback, which
     # prints its innermost frame last, and the names spelled as code. Every other leg
-    # reads `query`. Clipped like `query`; "" = the query is the whole text.
+    # reads `query`, or under code_search_report_prose the prose of this text for a
+    # long report: its line breaks tell its code from its prose. Clipped like `query`;
+    # "" = the query is the whole text.
     report: str = Field(default="", json_schema_extra=MCP_HIDDEN)
 
     @field_validator("query", "report", mode="before")

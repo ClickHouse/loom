@@ -31,8 +31,8 @@ export interface KnowledgeSourceSync {
 export interface KnowledgeSource {
   name: string;
   kind: string;
-  /** "shared" or "connected"; a later build may write another, which this one serves
-   *  no action for but Retire, and none at all for a worker source. */
+  /** "shared", "connected" or "crawl"; a later build may write another, which this one
+   *  serves no action for but Retire, and none at all for a worker source. */
   credential_mode: string;
   owner_subject?: string;
   owned_by_caller?: boolean;
@@ -212,7 +212,9 @@ export function syncBadge(sync: KnowledgeSourceSync, credentialMode?: string): S
         tip:
           credentialMode === "connected"
             ? "Your account connection stopped working. Reconnecting replaces it and retires the sources that use it, this one included, with their imported copies: add them again afterwards."
-            : "The stored credential no longer works: rotate it.",
+            : credentialMode === "crawl"
+              ? "The delegated access was refused. Check the source and its delegation; a key that no longer works is replaced with knowledge.source.rotate."
+              : "The stored credential no longer works: rotate it.",
       };
     case "failed":
       return {
@@ -626,8 +628,8 @@ export function isWorkerSource(s: Pick<KnowledgeSource, "kind" | "credential_mod
   return s.kind === "mcp" || s.credential_mode === "worker";
 }
 
-/** Whether the server withheld a connected source's private details from this caller: it
- *  then answers no items, and a connected source always holds at least one. */
+/** Whether the server withheld a source's private details from this caller: every source
+ *  but a shared one holds at least one item, so one answered with none had them withheld. */
 export function detailsHidden(s: Pick<KnowledgeSource, "credential_mode" | "items">): boolean {
-  return s.credential_mode === "connected" && !s.items?.length;
+  return s.credential_mode !== "shared" && !s.items?.length;
 }

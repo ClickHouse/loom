@@ -94,6 +94,23 @@ describe("SourcesList", () => {
     expect(sources.listKnowledgeSources).toHaveBeenCalledTimes(2);
   });
 
+  it("shows a crawl source's withheld sync state as not available, with only Retire", async () => {
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
+    sources.listKnowledgeSources.mockResolvedValue({
+      enabled: true,
+      sources: [{ ...LISTED.sources[0]!, credential_mode: "crawl", access: "mirrored", items: [] }],
+    });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    expect(await screen.findByText("Sync state is not available to you")).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Actions for design-docs" }));
+    const menu = await screen.findByRole("menu", { name: "Actions for design-docs" });
+    expect(
+      within(menu)
+        .getAllByRole("menuitem")
+        .map((item) => item.textContent),
+    ).toEqual(["Retire"]);
+  });
+
   it("shows a reader no section when the read fails", async () => {
     sources.listKnowledgeSources.mockRejectedValue(failure());
     const panel = document.createElement("div");

@@ -41,10 +41,10 @@ from server.observability import audit
 from server.settings import settings
 
 if TYPE_CHECKING:
-    from server.auth.jwt import AuthInfo
+    from server.auth.jwt import AuthorizationClaims
 
 
-async def refuses_auth(auth: AuthInfo, *, org: str | None = None) -> bool:
+async def refuses_auth(auth: AuthorizationClaims, *, org: str | None = None) -> bool:
     """Check the effective person and every bearer, creator and parent behind it."""
     from server.auth.gateway import is_end_user
     from server.auth.scim_people import MAX_ITEMS
@@ -94,6 +94,8 @@ _BY = "scim"
 _ID_NAMESPACE = uuid.UUID("6f1c3e0a-5b7d-4c2e-9a41-2d8f0b6e7c13")
 _LEASE_TTL_S = 60.0
 _LEASE_WAIT_S = 10.0
+# not a setting: a statement's ids stay well inside the HTTP request bounds.
+_IDS_PER_READ = 1000
 
 
 class Exists(Exception):
@@ -184,19 +186,30 @@ async def page(
 
 
 async def deactivated(email: str) -> bool:
-    """Whether SCIM has deactivated `email`, deleted users included, also once
-    SCIM is turned off: a deactivated email with no account has no revocation,
-    only this row, to keep it out. Raises `SignInUnavailable` when it cannot
-    read: a sign-in must not pass unchecked."""
-    try:
-        with own_write_reads():  # a deactivation may have landed a moment ago elsewhere
-            row = await get_client().query_one(
-                f"SELECT 1 AS x FROM {TABLE} FINAL WHERE id = {{id:String}} AND active = 0",
-                params={"id": user_id(email)},
-            )
-    except Exception as e:  # a read that failed or ran out of time: retryable
-        raise login.SignInUnavailable from e
-    return row is not None
+    """One address's `any_deactivated`: the sign-in check."""
+    return await any_deactivated([email])
+
+
+async def any_deactivated(emails: list[str]) -> bool:
+    """Whether SCIM has deactivated any of `emails`, deleted users included, also once
+    SCIM is turned off: a deactivated email with no account has no revocation, only
+    this row, to keep it out. Reads at most `_IDS_PER_READ` ids per statement and stops
+    at the first hit. Raises `SignInUnavailable` when it cannot read: a sign-in must not
+    pass unchecked."""
+    ids = sorted({user_id(email) for email in emails})
+    for start in range(0, len(ids), _IDS_PER_READ):
+        try:
+            with own_write_reads():  # a deactivation may have landed a moment ago elsewhere
+                row = await get_client().query_one(
+                    f"SELECT 1 AS x FROM {TABLE} FINAL WHERE id IN {{ids:Array(String)}} "
+                    "AND active = 0 LIMIT 1",
+                    params={"ids": ids[start : start + _IDS_PER_READ]},
+                )
+        except Exception as e:  # a read that failed or ran out of time: retryable
+            raise login.SignInUnavailable from e
+        if row is not None:
+            return True
+    return False
 
 
 async def create(

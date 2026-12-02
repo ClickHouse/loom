@@ -111,6 +111,7 @@ class WorkerSourceHistory:
     source_kind: str
     config_json: str
     items_json: str
+    options_json: str = "{}"
 
 
 @dataclass(frozen=True)
@@ -140,6 +141,13 @@ class KnowledgeSource:
     # Connected authority is explicit; created_by remains audit attribution only.
     owner_subject: str = ""
     connection_id: str = ""
+    # Crawl authority is independent of connected ownership and audit attribution.
+    crawl_options: dict[str, Any] = field(default_factory=dict)
+    registrant_subject: str = ""
+    approval_enc: str = ""
+    crawl_generation: str = ""
+    crawl_customer_id: str = ""
+    crawl_credential_hash: str = ""
     created_by: str = ""
     active: bool = True
     # On an inactive row: an admin asked for the source's documents to be retired.
@@ -599,7 +607,7 @@ def mirror_synced(src: KnowledgeSource) -> bool:
     if is_worker_source(src):
         return False
     return src.access == MIRRORED_ACCESS and (
-        src.kind == "gdrive"
+        (src.kind == "gdrive" and src.credential_mode in {"shared", "connected", "crawl"})
         or (src.credential_mode == "connected" and src.kind in {"notion", "linear"})
     )
 

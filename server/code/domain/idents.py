@@ -3,12 +3,13 @@
 Identifiers must be code-shaped (camelCase / PascalCase with 2+ humps, snake_case, or
 ns-qualified) so plain English words never match. code.search's embedded-symbol prior and
 memory's code grounding read the same detector. `spelled_names` also reads the names a
-query marks as code by calling, backticking or qualifying them, for code.search's
-definition leg."""
+query marks as code by calling, backticking or qualifying them, and which of them it
+only calls from pasted Python, for code.search's definition leg."""
 
 from __future__ import annotations
 
 import re
+from bisect import bisect_right
 
 EMBEDDED_IDENT_RE = re.compile(
     r"\b(?:"
@@ -49,6 +50,40 @@ _RECEIVERS = frozenset({"self", "cls", "this", "super", "Self"})
 _RUN_RE = re.compile(r"\S+")
 _WORD_RE = re.compile(r"\w")
 _EXTENSION_RE = re.compile(r"\.\w+(?![\w(])")  # `query.py`, not the call `obj.save()`
+# A fenced block marked as Python, to its closing fence or to the end of a text that
+# was cut inside it. A fence that names no language may hold output, where `save()` is
+# an error message's spelling of a method. Only a fence that starts a line closes the
+# block: one written after the last line of the code does not, and the block then runs
+# to the next fence or to the end, with the prose in between read as its code.
+_PYTHON_FENCE_RE = re.compile(
+    r"^[ \t]*(```|~~~)[ \t]*py(?:thon)?3?[ \t\r]*\n.*?(?:^[ \t]*\1|\Z)", re.I | re.M | re.S
+)
+# What a Python block holds that is not its code, where `save()` is the text's spelling
+# of a method as in any sentence: a comment, a string literal and a line of output
+# pasted under the code. A string runs to its closing quote, and one that has none to
+# the end of its line, or of the block when it opens with three quotes. A call inside
+# an f-string is in a string. A line of output is one that leads with a dotted name or
+# a path and a colon, as the interpreter and pytest (`E   `) print what was raised
+# (`ValueError: save() prohibited`) and a warning prints its place
+# (`/app/x.py:3: DeprecationWarning: save() is deprecated`); output that leads with
+# anything else is read as code. Code has that shape too: an `else:`, `try:` or
+# `finally:` one-liner, a line of a dict literal (`key: load(path),`), an annotated
+# assignment and a dataclass field (`rows: list = load()`). A call in any of these is
+# read as one outside a block. An escape takes the character after its backslash, and
+# a CRLF line end whole, so a string continued over a line end goes on whichever line
+# end the paste has. A string always ends: at its quote, where its line or the block
+# does, or at a backslash the text was cut after. That tail matches wherever the
+# escapes and the other characters stop, so no opening quote is read twice.
+_NOT_CODE_RE = re.compile(
+    r"^[ \t]*(?:E[ \t]+)?[\w./-]+:[^\n]*"
+    r'|""".*?(?:"""|\Z)'
+    r"|'''.*?(?:'''|\Z)"
+    r'|"(?:\\(?:\r\n|.)|[^"\\\n])*(?:"|$|\\\Z)'
+    r"|'(?:\\(?:\r\n|.)|[^'\\\n])*(?:'|$|\\\Z)"
+    r"|#[^\n]*",
+    re.M | re.S,
+)
+_DEFINES_RE = re.compile(r"\b(?:def|class)[ \t]+$")  # `def save(` defines, it does not call
 
 
 def _path_runs(query: str) -> list[tuple[int, int]]:
@@ -65,9 +100,34 @@ def _path_runs(query: str) -> list[tuple[int, int]]:
     return runs
 
 
-def spelled_names(query: str, limit: int) -> list[tuple[str, ...]]:
+def _pasted_python(query: str) -> list[tuple[int, int]]:
+    """The spans of the code a query pastes as Python, in text order: each block of
+    `_PYTHON_FENCE_RE` without what `_NOT_CODE_RE` takes out of it."""
+    spans = []
+    for block in _PYTHON_FENCE_RE.finditer(query):
+        at = block.start()
+        for cut in _NOT_CODE_RE.finditer(query, at, block.end()):
+            spans.append((at, cut.start()))
+            at = cut.end()
+        spans.append((at, block.end()))
+    return spans
+
+
+def _pasted_call(query: str, at: int, pasted: list[tuple[int, int]]) -> bool:
+    """Whether the name called at `at` is called from pasted Python: inside one of
+    the spans of `_pasted_python`, and not on the `def` or `class` line that defines
+    it."""
+    span = bisect_right(pasted, (at, at)) - 1  # the last span that opens before `at`
+    inside = span >= 0 and at < pasted[span][1]
+    return inside and not _DEFINES_RE.search(query, max(at - 16, 0), at)
+
+
+def spelled_names(
+    query: str, limit: int
+) -> tuple[list[tuple[str, ...]], frozenset[tuple[str, ...]]]:
     """The first `limit` names a query spells out as code, each as its parts
-    (`Query.combine` -> `("Query", "combine")`), in the order it mentions them.
+    (`Query.combine` -> `("Query", "combine")`), in the order it mentions them, and
+    those of them the query only calls from pasted Python.
 
     A name counts when it is called (`timesince()`), backticked, qualified
     (`Query.combine`, `DB::Field`) or code-shaped (an underscore or a capital inside:
@@ -78,9 +138,19 @@ def spelled_names(query: str, limit: int) -> list[tuple[str, ...]]:
     no name by itself (`super()`); any other owner stays as written, so `json.dumps()`
     does not spell `dumps`. A member of something that is not a name
     (`get_parser()._actions`, `rows[0]->name`) has an owner the text does not spell,
-    and is no name."""
-    found: dict[tuple[str, ...], None] = {}
+    and is no name.
+
+    A name is only called from pasted Python when the query spells it nowhere but in
+    calls without an owner or a receiver, inside fenced blocks marked as Python
+    (`len(rows)` in a reproducer), up to its end and not only up to the last name
+    kept. A call like that reaches a function or a class of a module and never a
+    method. A name the prose spells too, or the code calls on `self` or `cls`
+    (`self.len()`) or defines (`def len(self):`), is not one, and neither is one the
+    block spells in a comment, a string or a line of output
+    (`ValueError: save() prohibited`), as `_NOT_CODE_RE` reads them."""
+    found: dict[tuple[str, ...], bool] = {}
     paths, at = _path_runs(query), 0
+    python = _pasted_python(query)
     for m in _SPELLED_RE.finditer(query):
         ahead, after = query[max(m.start() - 2, 0) : m.start()], query[m.end() : m.end() + 4]
         before = ahead[-1:]
@@ -104,6 +174,7 @@ def spelled_names(query: str, limit: int) -> list[tuple[str, ...]]:
         if len(parts) == 1 and not (called or ticked or "_" in last or _HUMP_RE.search(last)):
             continue
         if parts not in found and len(found) >= limit:
-            break
-        found[parts] = None
-    return list(found)
+            continue  # a later mention of a name already found still says how it is used
+        pasted = called and not lead and len(parts) == 1 and _pasted_call(query, m.start(), python)
+        found[parts] = found.get(parts, True) and pasted
+    return list(found), frozenset(parts for parts, pasted in found.items() if pasted)
