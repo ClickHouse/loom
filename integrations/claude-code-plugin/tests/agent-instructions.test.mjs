@@ -939,10 +939,10 @@ test("a CLAUDE.md in Claude Code's own configuration folder above the checkout l
   assert.equal(fs.readFileSync(claude, "utf8"), "@AGENTS.md\n");
 });
 
-test("a home folder spelled another way than the checkout's root still names the same files", () => {
+test("a home folder spelled another way: the client's own CLAUDE.md is known by that spelling, an import by any", () => {
   const home = scratch();
-  // Other spellings of the same folder, as an 8.3 name is on Windows: letter case, where the file
-  // system ignores it (macOS, Windows; a lowercase drive letter there). Linux keeps `home` alone.
+  // Other spellings of the same folder: letter case, where the file system ignores it (macOS, Windows; a
+  // lowercase drive letter there). Linux keeps `home` alone.
   const spellings = [...new Set([home, home.toUpperCase(), home.toLowerCase()])].filter((at) => fs.existsSync(at));
   const root = path.join(home, "work", "checkout");
   const [agents, claude, mine, above] = [
@@ -954,7 +954,9 @@ test("a home folder spelled another way than the checkout's root still names the
   fs.mkdirSync(root, { recursive: true });
   execFileSync("git", ["init", "-q"], { cwd: root });
   for (const at of spellings) {
-    // The configuration folder's CLAUDE.md, through HOME and through CLAUDE_CONFIG_DIR.
+    // The configuration folder's CLAUDE.md, through HOME and through CLAUDE_CONFIG_DIR. Claude Code knows it as
+    // its own only by the spelling it is given: under another one it reads the file as one above the checkout
+    // and leaves AGENTS.md unread, so setup adds the import.
     fs.mkdirSync(path.dirname(mine), { recursive: true });
     fs.writeFileSync(mine, "Mine.\n");
     for (const [env, tmp] of [
@@ -963,10 +965,17 @@ test("a home folder spelled another way than the checkout's root still names the
     ]) {
       fs.writeFileSync(agents, RULES);
       const wrote = setup(root, [], { LOOM_MODE: "code", ...env }, tmp);
-      assert.equal(wrote.stdout, `loom: wrote the Loom block to ${agents}\n`, `${at}: ${wrote.stderr}`);
-      assert.equal(fs.existsSync(claude), false);
+      if (at === home) {
+        assert.equal(wrote.stdout, `loom: wrote the Loom block to ${agents}\n`, `${at}: ${wrote.stderr}`);
+        assert.equal(fs.existsSync(claude), false);
+      } else {
+        assert.equal(wrote.stdout.startsWith(`loom: ${claude} now holds the line \`@AGENTS.md\`: `), true, at);
+        assert.equal(fs.readFileSync(claude, "utf8"), "@AGENTS.md\n");
+        fs.rmSync(claude);
+      }
     }
-    // A CLAUDE.md above the checkout that imports AGENTS.md from the home folder.
+    // A CLAUDE.md above the checkout that imports AGENTS.md from the home folder: the client reads an import
+    // under any spelling, so AGENTS.md is read and setup adds no CLAUDE.md.
     fs.rmSync(path.dirname(mine), { recursive: true });
     fs.writeFileSync(above, "@~/work/checkout/AGENTS.md\n");
     fs.writeFileSync(agents, RULES);

@@ -11,7 +11,7 @@
 // which call reads several definitions at once, which tools answer for a
 // definition's callers and tests, where the index's answer to a prompt is
 // when the prompt hook brings one, that results need checking).
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 
@@ -159,9 +159,20 @@ function agentsFile(root) {
   return files.find(holdsBlock) || files[0];
 }
 
+/** `file` with its symbolic links resolved, as given where there is none. */
+function real(file) {
+  try {
+    return realpathSync(file);
+  } catch {
+    return file;
+  }
+}
+
 /** Whether a line of `file` imports `target`: `@` and the path, from the
  *  file's folder, from the home folder (`~/`) or whole. A line inside a
- *  fenced code block is none: Claude Code evaluates no import there. */
+ *  fenced code block is none: Claude Code evaluates no import there. The
+ *  client reads an import under any spelling of its path, so both sides are
+ *  named as the file system names them. */
 function imports(file, target) {
   const want = realPath(target);
   let fence = "";
@@ -196,8 +207,11 @@ function agentsUnreadFor(root, agents) {
     dir = dirname(dir);
     files.push(...names.map((name) => join(dir, name)));
   }
-  const user = realPath(join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"), "CLAUDE.md"));
-  const own = files.filter((file) => hasText(file) && realPath(file) !== user);
+  // Claude Code knows its own CLAUDE.md by the spelling HOME or CLAUDE_CONFIG_DIR gives it: under another
+  // spelling, such as other letter case, it reads that file as one above the checkout and leaves AGENTS.md
+  // unread. So that spelling is kept here, where `realPath` would name the file as the checkout's root does.
+  const user = real(join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"), "CLAUDE.md"));
+  const own = files.filter((file) => hasText(file) && real(file) !== user);
   return own.some((file) => imports(file, agents)) ? undefined : own[0];
 }
 
