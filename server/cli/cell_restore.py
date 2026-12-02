@@ -6,7 +6,6 @@ import argparse
 import asyncio
 import json
 import math
-import re
 import sys
 import time
 from collections.abc import Awaitable, Coroutine
@@ -113,14 +112,6 @@ def _refusal(status: int, answer: Any) -> ValueError:
             )
         return NotRestored(f"the router refused restore-read ({status}{code}): {answer['error']}")
     return ValueError(f"the router did not answer restore-read ({status})")
-
-
-def _reason(error: BaseException) -> str:
-    """The cause alone: restore names its own outcome and next step, so cell control's
-    shared ones ("outcome unknown", "stop and rerun ...") are dropped."""
-    return re.split(
-        r"[:;] (?:outcome unknown|the change may have committed|stop and rerun)", str(error)
-    )[0]
 
 
 def _args_problem(args: argparse.Namespace) -> str:
@@ -244,7 +235,7 @@ class Restore:
         try:
             cell_control.preconditions(row)
         except cell_control.Refused as error:
-            raise NotRestored(_reason(error)) from None
+            raise NotRestored(str(error)) from None
         overlap = {name for name in directory.CONTROL_FIELDS if name in descriptor}
         if protocol.encode({k: row[k] for k in overlap}) != protocol.encode(
             {k: descriptor[k] for k in overlap}
@@ -254,7 +245,7 @@ class Restore:
         try:
             await cell_control.paired(self.conn, row)
         except cell_control.Refused as error:
-            raise NotRestored(_reason(error)) from None
+            raise NotRestored(str(error)) from None
         if claim:
             self.claimed = await cell_control.claim(self.conn, self.operator, row)
         elif self.claimed is None or protocol.encode(
@@ -408,6 +399,23 @@ class Restore:
             after = answer["next"]
 
 
+_NOT_RESTORED = (
+    "the cell is not restored and must not start; fix the cause and run the same command again"
+)
+_PARTLY_RESTORED = (
+    "metadata may be partly restored; "
+    "fix the cause and run the same command again before starting the cell"
+)
+_UNKNOWN = "outcome may be unknown; run the same command again before starting the cell"
+
+
+def _failed(error: BaseException, outcome: str) -> int:
+    """The cause exactly as raised, then restore's own outcome and next step on its own line."""
+    print(f"loom cell restore: {error}", file=sys.stderr)
+    print(f"loom cell restore: {outcome}", file=sys.stderr)
+    return 1
+
+
 def cmd_restore(args: argparse.Namespace) -> int:
     if reason := _args_problem(args):
         print(f"loom cell restore: {reason}", file=sys.stderr)
@@ -442,32 +450,14 @@ def cmd_restore(args: argparse.Namespace) -> int:
         except cell_control.ForwardFatal as interrupted:
             raise interrupted.fatal.error from None
     except (asyncio.CancelledError, KeyboardInterrupt):
-        print(
-            "loom cell restore: outcome may be unknown; "
-            "rerun the same command before starting the cell",
-            file=sys.stderr,
-        )
+        print(f"loom cell restore: {_UNKNOWN}", file=sys.stderr)
         raise
     except RefusedAfterClaim as error:
-        print(
-            f"loom cell restore: {_reason(error)}; metadata may be partly restored; "
-            "rerun the same command after fixing the cause",
-            file=sys.stderr,
-        )
-        return 1
+        return _failed(error, _PARTLY_RESTORED)
     except NotRestored as error:
-        print(
-            f"loom cell restore: {_reason(error)}; the cell is not restored and must not start",
-            file=sys.stderr,
-        )
-        return 1
+        return _failed(error, _NOT_RESTORED)
     except Exception as error:  # noqa: BLE001 — an incomplete repair must name its idempotent retry
-        print(
-            f"loom cell restore: {_reason(error)}; outcome may be unknown; "
-            "rerun the same command before starting the cell",
-            file=sys.stderr,
-        )
-        return 1
+        return _failed(error, _UNKNOWN)
     if result["configuration_recovery_required"]:
         print(
             "loom cell restore: retained own does not accept this configuration; "

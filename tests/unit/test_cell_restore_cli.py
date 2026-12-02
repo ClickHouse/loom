@@ -20,6 +20,20 @@ from server.router import restore as protocol
 from server.settings import settings
 from tests.unit.test_cell_restore_protocol import descriptor
 
+NOT_RESTORED = (
+    "the cell is not restored and must not start; fix the cause and run the same command again"
+)
+PARTLY_RESTORED = (
+    "metadata may be partly restored; "
+    "fix the cause and run the same command again before starting the cell"
+)
+UNKNOWN = "outcome may be unknown; run the same command again before starting the cell"
+
+
+def said(err: str, cause: str, outcome: str) -> None:
+    """Restore prints the cause exactly as raised, then its own outcome line."""
+    assert err.splitlines() == [f"loom cell restore: {cause}", f"loom cell restore: {outcome}"]
+
 
 class DriverConnection:
     _pool_release_ctr = 0
@@ -232,8 +246,7 @@ def test_router_refusal_is_reported_as_definite(monkeypatch, capsys):
     monkeypatch.setattr(cell_restore.Restore, "run", AsyncMock(side_effect=refused))
     assert cell_restore.cmd_restore(argparse.Namespace(cell="first", wait=10)) == 1
     err = capsys.readouterr().err
-    assert "(401): refused; the cell is not restored" in err
-    assert "outcome may be unknown" not in err
+    said(err, "the router refused restore-read (401): refused", NOT_RESTORED)
 
 
 def _restore_through_control(
@@ -290,25 +303,27 @@ def _refuse(status, code, *, claim):
 
 
 @pytest.mark.parametrize(
-    ("operator", "said"),
+    ("operator", "cause"),
     [
         (_refuse(401, "UNAUTHORIZED", claim=False), "the read (401 UNAUTHORIZED)"),
         (_refuse(409, "CONTROL_CHANGED", claim=True), "/claim (409 CONTROL_CHANGED)"),
     ],
 )
-def test_operator_refusal_is_reported_as_definite(monkeypatch, capsys, operator, said):
+def test_operator_refusal_is_reported_as_definite(monkeypatch, capsys, operator, cause):
     assert _restore_through_control(monkeypatch, operator) == 1
     err = capsys.readouterr().err
-    assert f"router refused {said}: operator refused; the cell is not restored" in err
-    assert "outcome may be unknown" not in err
+    said(err, f"cell control: router refused {cause}: operator refused", NOT_RESTORED)
 
 
 def test_unavailable_directory_before_the_claim_is_reported_as_definite(monkeypatch, capsys):
     operator = _refuse(503, "BACKEND_UNAVAILABLE", claim=False)
     assert _restore_through_control(monkeypatch, operator) == 1
     err = capsys.readouterr().err
-    assert "the directory is unavailable (the read, 503)" in err
-    assert "the cell is not restored" in err and "outcome may be unknown" not in err
+    said(
+        err,
+        "cell control: the directory is unavailable (the read, 503): stop and rerun",
+        NOT_RESTORED,
+    )
 
 
 def test_local_refusal_before_the_claim_is_reported_as_definite(monkeypatch, capsys):
@@ -318,8 +333,7 @@ def test_local_refusal_before_the_claim_is_reported_as_definite(monkeypatch, cap
     recent = ValueError("a worker reports a recent pass; stop every worker before restore")
     assert _restore_through_control(monkeypatch, operator, schema=recent) == 1
     err = capsys.readouterr().err
-    assert "recent pass; stop every worker before restore; the cell is not restored" in err
-    assert "outcome may be unknown" not in err
+    said(err, "a worker reports a recent pass; stop every worker before restore", NOT_RESTORED)
 
 
 def test_failure_after_the_claim_keeps_the_unknown_outcome(monkeypatch, capsys):
@@ -329,8 +343,7 @@ def test_failure_after_the_claim_keeps_the_unknown_outcome(monkeypatch, capsys):
     failed = RuntimeError("migration failed")
     assert _restore_through_control(monkeypatch, operator, migrate=failed) == 1
     err = capsys.readouterr().err
-    assert "migration failed; outcome may be unknown; rerun the same command" in err
-    assert "not restored" not in err
+    said(err, "migration failed", UNKNOWN)
 
 
 def test_router_refusal_after_the_claim_names_the_rerun(monkeypatch, capsys):
@@ -350,11 +363,11 @@ def test_router_refusal_after_the_claim_names_the_rerun(monkeypatch, capsys):
     assert _restore_through_control(monkeypatch, operator) == 1
     err = capsys.readouterr().err
     assert calls == ["GET", "POST", "GET"]
-    assert (
-        "router refused the read (409 CHANGED): operator refused; "
-        "metadata may be partly restored; rerun the same command after fixing the cause"
-    ) in err
-    assert "not restored" not in err and "outcome may be unknown" not in err
+    said(
+        err,
+        "cell control: router refused the read (409 CHANGED): operator refused",
+        PARTLY_RESTORED,
+    )
 
 
 @pytest.mark.parametrize(
@@ -379,11 +392,7 @@ def test_a_configuration_change_on_restart_reports_partly_restored(monkeypatch, 
     ]
     assert _restore_through_control(monkeypatch, operator, pages=pages) == 1
     err = capsys.readouterr().err
-    assert (
-        "directory configuration or identity changed during restore; "
-        "metadata may be partly restored; rerun the same command after fixing the cause"
-    ) in err
-    assert "outcome may be unknown" not in err
+    said(err, "directory configuration or identity changed during restore", PARTLY_RESTORED)
 
 
 def test_a_registration_change_after_the_claim_reports_partly_restored(monkeypatch, capsys):
@@ -403,8 +412,7 @@ def test_a_registration_change_after_the_claim_reports_partly_restored(monkeypat
     assert _restore_through_control(monkeypatch, operator) == 1
     err = capsys.readouterr().err
     assert calls == ["GET", "POST", "GET"]
-    assert ("restore registration or fingerprints changed; metadata may be partly restored") in err
-    assert "outcome may be unknown" not in err
+    said(err, "restore registration or fingerprints changed", PARTLY_RESTORED)
 
 
 def test_a_generation_change_after_the_claim_reports_partly_restored(monkeypatch, capsys):
@@ -425,17 +433,19 @@ def test_a_generation_change_after_the_claim_reports_partly_restored(monkeypatch
     monkeypatch.setattr(cell_restore.Restore, "finish", finish)
     assert _restore_through_control(monkeypatch, operator) == 1
     err = capsys.readouterr().err
-    assert "restore control generation or registration changed; metadata may be partly" in err
-    assert "outcome may be unknown" not in err
+    said(err, "restore control generation or registration changed", PARTLY_RESTORED)
 
 
 def test_unavailable_directory_after_the_claim_keeps_the_unknown_outcome(monkeypatch, capsys):
     operator = _refuse(503, "BACKEND_UNAVAILABLE", claim=True)
     assert _restore_through_control(monkeypatch, operator) == 1
     err = capsys.readouterr().err
-    assert "the directory is unavailable (/claim, 503)" in err
-    assert "outcome may be unknown; rerun the same command" in err
-    assert "not restored" not in err
+    said(
+        err,
+        "cell control: the directory is unavailable (/claim, 503); "
+        "the change may have committed: stop and rerun",
+        UNKNOWN,
+    )
 
 
 def test_clickhouse_connect_failure_is_reported_as_definite(monkeypatch, capsys):
@@ -445,8 +455,7 @@ def test_clickhouse_connect_failure_is_reported_as_definite(monkeypatch, capsys)
     refused = OSError("connection refused")
     assert _restore_through_control(monkeypatch, operator, connect=refused) == 1
     err = capsys.readouterr().err
-    assert "connection refused; the cell is not restored" in err
-    assert "outcome may be unknown" not in err
+    said(err, "connection refused", NOT_RESTORED)
 
 
 def test_directory_fingerprint_uses_full_configured_org_reader(monkeypatch):
@@ -487,7 +496,8 @@ def test_cli_cancellation_names_retry_and_preserves_cancellation(
         cell_restore.cmd_restore(argparse.Namespace(cell="first", wait=10))
     assert error.value is cancelled
     printed = capsys.readouterr()
-    assert printed.out == "" and "rerun the same command" in printed.err
+    assert printed.out == ""
+    assert printed.err.splitlines() == [f"loom cell restore: {UNKNOWN}"]
 
 
 async def test_second_cancellation_during_public_close_preserves_first_cancellation():
@@ -776,42 +786,19 @@ def test_a_lost_router_reply_after_the_claim_names_one_next_step(monkeypatch, ca
     monkeypatch.setattr(cell_restore.Restore, "finish", finish)
     assert _restore_through_control(monkeypatch, operator) == 1
     err = capsys.readouterr().err
-    assert err.strip().endswith(
-        "loom cell restore: cell control: router reply unknown (ConnectError); "
-        "outcome may be unknown; "
-        "rerun the same command before starting the cell"
-    )
+    said(err, "cell control: router reply unknown (ConnectError): stop and rerun", UNKNOWN)
 
 
-@pytest.mark.parametrize(
-    ("reason", "cause"),
-    [
-        ("operator lock lost: stop and rerun with a fresh claim", "operator lock lost"),
-        (
-            "lock session lost (OSError): stop and rerun with a fresh claim",
-            "lock session lost (OSError)",
-        ),
-        (
-            "claim returned a different registration or fingerprint pair: stop and rerun",
-            "claim returned a different registration or fingerprint pair",
-        ),
-        (
-            "router reply unknown (ConnectError): stop and rerun",
-            "router reply unknown (ConnectError)",
-        ),
-        (
-            "the directory is unavailable (/claim, 503); the change may have committed: stop and rerun",
-            "the directory is unavailable (/claim, 503)",
-        ),
-    ],
-)
-def test_restore_drops_cell_controls_own_outcome_and_next_step(reason, cause):
+def test_a_cause_carrying_its_own_advice_is_printed_whole(monkeypatch, capsys):
     from server.cli import cell_control
 
-    assert cell_restore._reason(cell_control.refused(reason)) == f"cell control: {cause}"
+    def operator(request, row):
+        return httpx.Response(200, json=row)
 
-
-def test_restore_drops_the_cleanup_deadlines_own_outcome():
-    # Owner.close's deadline, which restore's session close can reach.
-    error = TimeoutError("cell control cleanup deadline expired; outcome unknown")
-    assert cell_restore._reason(error) == "cell control cleanup deadline expired"
+    lost = cell_control.refused("operator lock lost: stop and rerun with a fresh claim")
+    assert _restore_through_control(monkeypatch, operator, migrate=lost) == 1
+    said(
+        capsys.readouterr().err,
+        "cell control: operator lock lost: stop and rerun with a fresh claim",
+        UNKNOWN,
+    )

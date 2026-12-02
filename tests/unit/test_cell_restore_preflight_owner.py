@@ -17,6 +17,7 @@ from server.cli import cell_control, cell_restore
 from server.core import cell, ch, pg, provider_process, retirement
 from server.settings import settings
 from tests.unit.clock_fake import ManualClock, idle_time
+from tests.unit.test_cell_restore_cli import NOT_RESTORED, UNKNOWN
 
 
 class ClickHouse:
@@ -167,8 +168,10 @@ def test_public_preflight_deadline_closes_owned_state_read_before_cancellation(
     assert conn.closed and conn.terminations == 0
     assert gate.active == 0 and not client.connected
     diagnostic = capsys.readouterr().err
-    assert "the cell is not restored and must not start" in diagnostic
-    assert "outcome may be unknown" not in diagnostic
+    assert diagnostic.splitlines() == [
+        "loom cell restore: cell restore reached --wait",
+        f"loom cell restore: {NOT_RESTORED}",
+    ]
 
 
 def test_public_preflight_state_error_keeps_refusal_and_original_cleanup_budget(
@@ -186,8 +189,11 @@ def test_public_preflight_state_error_keeps_refusal_and_original_cleanup_budget(
     assert conn.closed and conn.terminations == 0
     assert gate.active == 0 and not client.connected
     diagnostic = capsys.readouterr().err
-    assert "(ValueError: state read refused); the cell is not restored" in diagnostic
-    assert "outcome may be unknown" not in diagnostic
+    assert diagnostic.splitlines() == [
+        "loom cell restore: refusing: this cell's state could not be read "
+        "(ValueError: state read refused)",
+        f"loom cell restore: {NOT_RESTORED}",
+    ]
 
 
 @pytest.mark.parametrize("kind", ["SystemExit", "KeyboardInterrupt"])
@@ -290,8 +296,7 @@ def test_public_preflight_cancellation_closes_before_cancelling_the_owned_read(
     assert conn.closed and conn.terminations == 0 and not conn.close_cancelled
     assert gate.active == 0 and not client.connected
     diagnostic = capsys.readouterr().err
-    assert "outcome may be unknown" in diagnostic
-    assert "rerun the same command before starting the cell" in diagnostic
+    assert diagnostic.splitlines() == [f"loom cell restore: {UNKNOWN}"]
 
 
 def test_public_preflight_owned_read_timeout_uses_a_fixed_deadline_diagnostic(monkeypatch, capsys):
@@ -304,6 +309,8 @@ def test_public_preflight_owned_read_timeout_uses_a_fixed_deadline_diagnostic(mo
     assert len(conn.close_timeouts) == 1 and 0 < conn.close_timeouts[0] <= wait
     assert gate.active == 0 and not client.connected
     diagnostic = capsys.readouterr().err
-    assert "cell state read reached its deadline" in diagnostic
-    assert private not in diagnostic and "no answer within 10 s" not in diagnostic
-    assert "the cell is not restored" in diagnostic and "outcome may be unknown" not in diagnostic
+    assert private not in diagnostic
+    assert diagnostic.splitlines() == [
+        "loom cell restore: cell state read reached its deadline",
+        f"loom cell restore: {NOT_RESTORED}",
+    ]

@@ -48,8 +48,10 @@ async def test_sigint_prints_retry_diagnostic_before_exiting() -> None:
         process.send_signal(signal.SIGINT)
         _, stderr = await asyncio.wait_for(process.communicate(), 60)
         assert process.returncode != 0
-        assert b"outcome may be unknown" in stderr
-        assert b"rerun the same command before starting the cell" in stderr
+        assert (
+            b"loom cell restore: outcome may be unknown; "
+            b"run the same command again before starting the cell\n"
+        ) in stderr
     finally:
         if process.returncode is None:
             process.kill()

@@ -1167,8 +1167,14 @@ def test_public_preflight_deadline_releases_its_actual_backend_before_returning(
         assert client.authority_reads == 1 and not client.connected and client.writes == []
         printed = capsys.readouterr()
         assert printed.out == ""
-        assert "--wait" in printed.err or "cell state read reached its deadline" in printed.err
-        assert "the cell is not restored and must not start" in printed.err
-        assert "outcome may be unknown" not in printed.err
+        cause, outcome = printed.err.splitlines()
+        assert cause in {
+            "loom cell restore: cell restore reached --wait",
+            "loom cell restore: cell state read reached its deadline",
+        }
+        assert outcome == (
+            "loom cell restore: the cell is not restored and must not start; "
+            "fix the cause and run the same command again"
+        )
     finally:
         command_loop.run_until_complete(observer.close(timeout=1))
