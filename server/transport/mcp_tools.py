@@ -32,6 +32,7 @@ from server.operations.toolsets import (
     hidden_from_mcp,
     is_assistant,
     is_curated,
+    plugin_hook_ops,
     resolve_toolset,
     toolset_parts,
 )
@@ -470,9 +471,10 @@ def _listing(resolved: str, *, plane: str, plugin: bool) -> tuple[list[Operation
     """The registry ops a `tools/list` on a resolved toolset describes, and every
     tool name it shows. ``plane`` is the connection's `listing_plane`: `code` lists
     the code tools alone, `memory` every tool but those. ``plugin`` is its
-    `plugin_listing`: the `coding` roster without the ops the plugin's hooks run,
-    and no `loom_activate`, whose profile the `initialize` instructions carry."""
-    ops = listed_ops(resolved, plugin=plugin)
+    `plugin_listing`: the `coding` roster without the ops the plugin's hooks run
+    where it lists that plane, and no `loom_activate`, whose profile the
+    `initialize` instructions carry."""
+    ops = listed_ops(resolved, hook_ops=plugin_hook_ops(plane) if plugin else frozenset())
     if plane == "code":
         ops = [op for op in ops if op.name.startswith("code.")]
         return ops, {op.mcp_tool_name for op in ops}
@@ -482,12 +484,12 @@ def _listing(resolved: str, *, plane: str, plugin: bool) -> tuple[list[Operation
     return ops, names - {_LOOM_ACTIVATE_TOOL_NAME} if plugin else names
 
 
-def listed_ops(toolset: str | None, *, plugin: bool = False) -> list[Operation]:
+def listed_ops(toolset: str | None, *, hook_ops: frozenset[str] = frozenset()) -> list[Operation]:
     """The registry ops a `tools/list` on ``toolset`` (the per-request
     ``?toolset=`` value, resolved against the deployment's) lists, in registry
     order. The listing and the primer both read it, so the primer never names
-    a tool the connection does not list. ``plugin`` is a coding-agent plugin's
-    connection (`plugin_listing`), whose `coding` roster is the shorter one."""
+    a tool the connection does not list. ``hook_ops`` are the ops a coding-agent
+    plugin's hooks run (`plugin_hook_ops`), which its `coding` roster leaves out."""
     from server.operations.toolsets import listed_under_all
     from server.settings import settings
 
@@ -503,7 +505,7 @@ def listed_ops(toolset: str | None, *, plugin: bool = False) -> list[Operation]:
     if is_assistant(toolset):
         return assistant_ops()
     code_tools = bool(settings.mcp_code_tools)
-    core_ops = curated_roster(toolset, code_tools=code_tools, plugin=plugin) or frozenset()
+    core_ops = curated_roster(toolset, code_tools=code_tools, hook_ops=hook_ops) or frozenset()
     # The code tools are the coding tier's point: listed there regardless of
     # the deployment flag. Everywhere else the flag phase-gates them (they
     # stay HTTP/SDK-only until the eval gate passes and the deployment flips

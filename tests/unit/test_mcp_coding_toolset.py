@@ -37,6 +37,7 @@ from server.operations.toolsets import (
     MCP_TOOLSETS,
     curated_roster,
     op_toolsets,
+    plugin_hook_ops,
     resolve_toolset,
 )
 from server.settings import Settings, settings
@@ -626,8 +627,10 @@ def test_a_tool_the_listing_of_code_tools_alone_leaves_out_stays_callable(monkey
 
 
 # What a coding-agent plugin's hooks run for the session, so its listing leaves them out.
+# The issue-search redirect, which asks the tracker record, runs in `both` mode alone.
 PLUGIN_HOOK_OPS = {"context.pack", "working_memory.set", "tracker.duplicate_check"}
 PLUGIN_UNLISTED = {"loom_activate"} | {OPS[name].mcp_tool_name for name in PLUGIN_HOOK_OPS}
+MEMORY_MODE_UNLISTED = PLUGIN_UNLISTED - {"loom_tracker_duplicate_check"}
 
 
 def _plugin_names(mode: str, toolset: str = "coding") -> set[str]:
@@ -639,14 +642,14 @@ def test_a_plugin_connection_lists_only_the_memory_tools_its_hooks_do_not_run() 
     """A coding-agent plugin's hooks hand the session the context pack, write its
     working-memory note and ask the tracker record for duplicates, and its `initialize`
     instructions carry the profile `loom_activate` returns, so its listing leaves
-    those four tools out. The tools a hook's text sends the agent to
+    those four tools out. In memory mode no hook asks the tracker record, so that
+    listing keeps the duplicate check. The tools a hook's text sends the agent to
     (read, revise and delete a memory) stay listed."""
     coding = _names(_listing("coding", False))
     both = _plugin_names("both")
     assert coding - both == PLUGIN_UNLISTED and both < coding
     code = {name for name in coding if TOOL_TO_OP.get(name, "").startswith("code.")}
     assert _plugin_names("code") == code
-    assert _plugin_names("memory") == both - code
     assert both - code == {
         "loom_search",
         "loom_memory_set",
@@ -655,10 +658,15 @@ def test_a_plugin_connection_lists_only_the_memory_tools_its_hooks_do_not_run() 
         "loom_memory_delete",
         "loom_op",
     }
+    assert _plugin_names("memory") == (both - code) | {"loom_tracker_duplicate_check"}
     # the shorter roster is the registry's; the catalogue keeps each op on `coding`
     whole = curated_roster("coding", code_tools=False)
     assert whole is not None
-    assert curated_roster("coding", code_tools=False, plugin=True) == whole - PLUGIN_HOOK_OPS
+    assert plugin_hook_ops("") == PLUGIN_HOOK_OPS
+    assert plugin_hook_ops("memory") == PLUGIN_HOOK_OPS - {"tracker.duplicate_check"}
+    assert curated_roster("coding", code_tools=False, hook_ops=PLUGIN_HOOK_OPS) == (
+        whole - PLUGIN_HOOK_OPS
+    )
     for name in PLUGIN_HOOK_OPS:
         assert "coding" in op_toolsets(name), name
     # a roster joined to `coding` that names one of them lists it
@@ -670,9 +678,9 @@ def test_a_plugin_connection_lists_only_the_memory_tools_its_hooks_do_not_run() 
 
 @pytest.mark.parametrize("mode", ["both", "memory"])
 def test_a_tool_the_plugin_listing_leaves_out_stays_callable(monkeypatch, mode: str) -> None:
-    """On the URL the Claude Code plugin ships, each op its listing leaves out runs by
-    its tool name and through `loom_op`, and the primer is read by name. The connection
-    declares no resources: its `initialize` instructions carry the profile."""
+    """On the URL the Claude Code plugin ships, each op its listing leaves out in either
+    mode runs by its tool name and through `loom_op`, and the primer is read by name. The
+    connection declares no resources: its `initialize` instructions carry the profile."""
     seen: list[str] = []
 
     def stub(name: str) -> None:
@@ -720,7 +728,8 @@ def test_a_tool_the_plugin_listing_leaves_out_stays_callable(monkeypatch, mode: 
     assert post("initialize", {})["capabilities"] == {"tools": {}, "prompts": {}}
     assert post("resources/list", {})["resources"] == []
     assert [prompt["name"] for prompt in post("prompts/list", {})["prompts"]] == ["loom"]
-    assert not _names(post("tools/list", {})["tools"]) & PLUGIN_UNLISTED
+    unlisted = PLUGIN_UNLISTED if mode == "both" else MEMORY_MODE_UNLISTED
+    assert _names(post("tools/list", {})["tools"]) & PLUGIN_UNLISTED == PLUGIN_UNLISTED - unlisted
     arguments = {
         "context.pack": {"query": "the task"},
         "working_memory.set": {"block_key": "plan", "content": "step one"},
@@ -737,7 +746,7 @@ def test_a_tool_the_plugin_listing_leaves_out_stays_callable(monkeypatch, mode: 
     primer = call("loom_activate", {})["structuredContent"]["primer"]
     assert "`context.pack` (via loom_op)" in primer
     assert "`loom_memory_set`" in primer
-    for absent in PLUGIN_UNLISTED:
+    for absent in unlisted:
         assert absent not in primer, absent
     prompt = post("prompts/get", {"name": "loom"})["messages"][0]["content"]["text"]
     resource = post("resources/read", {"uri": "loom://primer"})["contents"][0]["text"]

@@ -706,9 +706,11 @@ def test_a_plugin_connection_that_loads_on_demand_outside_an_indexed_checkout_ma
 
 def test_a_plugin_connection_in_one_mode_lists_that_plane_alone():
     """A plugin installed for one plane adds `?mode=memory` or `?mode=code` to its URL.
-    Memory mode lists the plugin's listing without its code tools, code mode its code
-    tools alone, bound to a repository or not, each tool exactly as the full listing
-    describes it. Any other mode, and a mode on another profile, changes nothing."""
+    Memory mode lists the plugin's listing without its code tools and with the
+    duplicate check, which no hook runs there; code mode lists its code tools alone,
+    bound to a repository or not. Each tool is exactly as the listing of both planes
+    describes it, and the duplicate check as the compact `coding` listing does. Any
+    other mode, and a mode on another profile, changes nothing."""
     from server.transport.mcp import _capabilities, _listing_params
     from server.transport.mcp_schemas import plugin_profile
 
@@ -718,6 +720,7 @@ def test_a_plugin_connection_in_one_mode_lists_that_plane_alone():
     both = {t["name"]: t for t in _listing("coding", False, "plugin")}
     code_names = {name for name in both if TOOL_TO_OP.get(name, "").startswith("code.")}
     assert len(both) == 19 and len(code_names) == 13
+    described = {t["name"]: t for t in _listing("coding", False, "compact")} | both
     listed = {}
     for mode in ("memory", "code"):
         profile = selectors(toolset="coding", schema_profile="plugin", mode=mode)["schema_profile"]
@@ -730,9 +733,9 @@ def test_a_plugin_connection_in_one_mode_lists_that_plane_alone():
             reset_code_scope(scope)
         listed[mode] = {t["name"]: t for t in unbound}
         for name, tool in listed[mode].items():
-            assert tool == both[name], name
+            assert tool == described[name], name
     assert set(listed["code"]) == code_names
-    assert set(listed["memory"]) == set(both) - code_names
+    assert set(listed["memory"]) == (set(both) - code_names) | {"loom_tracker_duplicate_check"}
     assert {"loom_search", "loom_op", "loom_memory_set"} <= set(listed["memory"])
     # A plugin connection lists no resource, and in code mode no prompt: it declares
     # neither.

@@ -34,12 +34,13 @@ Query parameters on the URL select what `tools/list` shows for that connection:
   part, startup instructions of one paragraph, no `resources` capability, no
   `loom_activate` (those instructions carry the profile it returns) and the
   `coding` roster without the tools the plugin's hooks run: `loom_context_pack`,
-  `loom_working_memory_set` and `loom_tracker_duplicate_check`. A roster joined
-  to `coding` that names one of those three lists it and each runs through
-  `loom_op`; all four stay callable by name. `LOOM_MCP_SCHEMA_PROFILE` does not take it.
+  `loom_working_memory_set` and, where both planes are listed,
+  `loom_tracker_duplicate_check` (the hook that runs it needs the code plane). A
+  roster joined to `coding` that names one of those three lists it and each runs
+  through `loom_op`; all four stay callable by name. `LOOM_MCP_SCHEMA_PROFILE` does not take it.
 - `?mode=` narrows a `plugin` connection on a toolset with a `coding` part to one
   plane, for a plugin installed in that mode. `memory` lists that listing without
-  its `code.*` tools and loads none up front. `code` lists the `code.*` tools
+  its `code.*` tools, and `loom_tracker_duplicate_check`, and loads none up front. `code` lists the `code.*` tools
   alone, with the repository header or without it, and no prompt and no
   resource. The startup paragraph says that plane's sentence, and in `code` it is
   the whole of the instructions: the caller's authored profile is not read. The

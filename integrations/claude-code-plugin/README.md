@@ -19,7 +19,7 @@ The plugin also mounts the MCP tools: `.mcp.json` points at
 `${user_config.server_url}/mcp?toolset=coding&schema_profile=plugin&mode=${user_config.mode}` (the
 `server_url` and `mode` plugin options; `server_url` defaults to
 `$LOOM_BASE_URL`, else `http://localhost:7777`; the `plugin` profile lists the
-toolset in the compact shapes without four tools the hooks and the startup
+toolset in the compact shapes without the tools the hooks and the startup
 instructions make redundant, declares no resources and sends one paragraph of startup
 instructions, since the hooks carry the
 rest of the routing; a server that does not know
@@ -37,8 +37,15 @@ entry leaves out three tools whose op a hook runs for the session:
 `loom_context_pack` (SessionStart and the prompt hook load the pack),
 `loom_working_memory_set` (Stop and PreCompact write the note) and
 `loom_tracker_duplicate_check` (the issue-search redirect asks the tracker
-record). Each op still runs through `loom_op`, for example
-`{"op": "working_memory.set", "arguments": {…}}`. It also leaves out
+record; it needs the code plane, so memory mode keeps the tool). Each op still
+runs through `loom_op`, for example
+`{"op": "working_memory.set", "arguments": {…}}`. The listing follows the
+entry's URL, not the session's hooks: where a hook is switched off
+(`LOOM_INJECT_CONTEXT=false`, `LOOM_PROMPT_RECALL=off`,
+`LOOM_WORKING_MEMORY=off`, `LOOM_TRACKER_SHUNT=off`, `LOOM_CODE_SHUNT=off`),
+and for the redirect in a checkout that is not indexed or under
+`claude --bare`, no hook runs the op and `loom_op` is the way to it. The
+entry also leaves out
 `loom_activate` and declares no MCP resources: the tool and the
 `loom://primer` resource return the Loom-first rules and the authored profile,
 and the entry's startup instructions carry the profile and one paragraph in
@@ -53,11 +60,11 @@ place of the rules. The
 The `mode` option installs one of Loom's planes alone, so a session pays only for
 the plane it uses: `claude plugin install loom@loom --config mode=code`.
 
-| Mode             | The hooks                                                                             | The MCP entry lists                                      |
-| ---------------- | ------------------------------------------------------------------------------------- | -------------------------------------------------------- |
-| `both` (default) | capture the session, recall memory and answer from the code index                     | 19 tools: the `coding` toolset without four of its tools |
-| `memory`         | capture the session and recall memory; no request reaches the code index              | 6 tools: the listing without its code tools              |
-| `code`           | answer from the code index; nothing of the session is captured, recalled or extracted | 13 tools: the code tools alone                           |
+| Mode             | The hooks                                                                             | The MCP entry lists                                                  |
+| ---------------- | ------------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
+| `both` (default) | capture the session, recall memory and answer from the code index                     | 19 tools: the `coding` toolset without four of its tools             |
+| `memory`         | capture the session and recall memory; no request reaches the code index              | 7 tools: the listing without its code tools, and the duplicate check |
+| `code`           | answer from the code index; nothing of the session is captured, recalled or extracted | 13 tools: the code tools alone                                       |
 
 - **`code`** is for a session that wants the index and no memory. The hooks
   record no tool call, chat turn, brief or note and hand the server no session

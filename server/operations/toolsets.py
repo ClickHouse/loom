@@ -218,14 +218,23 @@ _MCP_CODING_OPS: frozenset[str] = frozenset(
 
 # What a coding-agent plugin's connection leaves out of the `coding` roster: the ops
 # its hooks run for the session. The session-start and prompt hooks load the context
-# pack, the Stop and PreCompact hooks write the working-memory note, and the
-# issue-search redirect asks the tracker record for duplicates. A client that defers
-# schemas still sends every listed tool's name with a session's first request, so
-# the listing carries no call a hook has made. Each stays callable through `loom_op`,
-# and a roster joined to `coding` that names one still lists it.
-_MCP_PLUGIN_HOOK_OPS: frozenset[str] = frozenset(
-    {"context.pack", "working_memory.set", "tracker.duplicate_check"}
-)
+# pack, and the Stop and PreCompact hooks write the working-memory note. A client that
+# defers schemas still sends every listed tool's name with a session's first request,
+# so the listing carries no call a hook has made. Each stays callable through
+# `loom_op`, and a roster joined to `coding` that names one still lists it.
+_MCP_PLUGIN_HOOK_OPS: frozenset[str] = frozenset({"context.pack", "working_memory.set"})
+# The issue-search redirect asks the tracker record for duplicates. It is a code-plane
+# hook that reads memory, so it runs only in a plugin that runs both planes.
+_MCP_PLUGIN_BOTH_PLANES_HOOK_OPS: frozenset[str] = frozenset({"tracker.duplicate_check"})
+
+
+def plugin_hook_ops(plane: str) -> frozenset[str]:
+    """The ops a coding-agent plugin's hooks run where its connection lists ``plane``
+    alone ('' for both planes): what its `coding` roster leaves out. A plugin installed
+    for memory alone runs no issue-search redirect, so it keeps the duplicate check."""
+    if plane == "memory":
+        return _MCP_PLUGIN_HOOK_OPS
+    return _MCP_PLUGIN_HOOK_OPS | _MCP_PLUGIN_BOTH_PLANES_HOOK_OPS
 
 
 # The "tasks" toolset (wake-up layer): the task inbox plane
@@ -517,18 +526,18 @@ def is_curated(toolset: str) -> bool:
 
 
 def curated_roster(
-    toolset: str, *, code_tools: bool, plugin: bool = False
+    toolset: str, *, code_tools: bool, hook_ops: frozenset[str] = frozenset()
 ) -> frozenset[str] | None:
     """The op names a curated toolset lists, or ``None`` for ``all``.
 
     ``core`` gains the code tools with the deployment flag; ``coding`` always
     carries them; ``atomic`` never does. A `+` union lists the union of its
-    parts' rosters. ``plugin`` is a coding-agent plugin's connection, whose
-    ``coding`` roster leaves out the ops its hooks run (`_MCP_PLUGIN_HOOK_OPS`).
+    parts' rosters. ``hook_ops`` are the ops a coding-agent plugin's hooks run
+    (`plugin_hook_ops`), which its connection's ``coding`` roster leaves out.
     """
     parts = toolset_parts(toolset)
     if len(parts) > 1:
-        rosters = [curated_roster(p, code_tools=code_tools, plugin=plugin) for p in parts]
+        rosters = [curated_roster(p, code_tools=code_tools, hook_ops=hook_ops) for p in parts]
         if any(r is None for r in rosters):
             return None
         return frozenset().union(*[r for r in rosters if r is not None])
@@ -540,8 +549,7 @@ def curated_roster(
     if toolset == "tracker":
         return _MCP_TRACKER_OPS
     if toolset == "coding":
-        ops = _MCP_CODING_OPS - _MCP_PLUGIN_HOOK_OPS if plugin else _MCP_CODING_OPS
-        return ops | _MCP_CODE_CORE_OPS
+        return (_MCP_CODING_OPS - hook_ops) | _MCP_CODE_CORE_OPS
     if toolset == "core":
         return _MCP_CORE_OPS | _MCP_CODE_CORE_OPS if code_tools else _MCP_CORE_OPS
     return None

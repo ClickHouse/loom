@@ -2,8 +2,8 @@
 
 The `loom` plugin for Claude Code does three things in one install:
 
-- **Mounts the Loom tools** over MCP: memory, working memory, `context.pack`, the code
-  index, the duplicate check.
+- **Mounts the Loom tools** over MCP: memory, search, the code index, and `loom_op` for
+  every other operation.
 - **Captures the session** through lifecycle hooks: tool calls, chat turns, a run record,
   a working-memory note, a session brief and the session's facts. The hooks make no model
   call, and the agent has nothing to remember to do.
@@ -500,7 +500,7 @@ Other toolsets, a union such as `coding+tracker` included, request upfront
 loading for `loom_code_search`, `loom_code_grep`, `loom_code_symbol`,
 `loom_search` and `loom_op` where listed. The published plugin's entry names
 `schema_profile=plugin` on the `coding` toolset: the toolset in the compact
-shapes, without four tools the hooks and the startup instructions make redundant ([modes](#modes)). Without the header below, the server loads three code tools
+shapes, without the tools the hooks and the startup instructions make redundant ([modes](#modes)). Without the header below, the server loads three code tools
 up front on that profile: those two and `loom_code_search`. In [code mode](#modes)
 the entry lists the code tools alone; in memory mode it lists no code tool and
 loads none up front.
@@ -842,11 +842,11 @@ that wants one of them pays only for that one:
 claude plugin install loom@loom --config mode=code
 ```
 
-| Mode             | The hooks                                                                             | The MCP entry lists                                      |
-| ---------------- | ------------------------------------------------------------------------------------- | -------------------------------------------------------- |
-| `both` (default) | capture the session, recall memory and answer from the code index                     | 19 tools: the `coding` toolset without four of its tools |
-| `memory`         | capture the session and recall memory; no request reaches the code index              | 6 tools: the listing without its code tools              |
-| `code`           | answer from the code index; nothing of the session is captured, recalled or extracted | 13 tools: the code tools alone                           |
+| Mode             | The hooks                                                                             | The MCP entry lists                                                  |
+| ---------------- | ------------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
+| `both` (default) | capture the session, recall memory and answer from the code index                     | 19 tools: the `coding` toolset without four of its tools             |
+| `memory`         | capture the session and recall memory; no request reaches the code index              | 7 tools: the listing without its code tools, and the duplicate check |
+| `code`           | answer from the code index; nothing of the session is captured, recalled or extracted | 13 tools: the code tools alone                                       |
 
 - **Code mode** captures nothing: no tool observation, chat turn, brief, working-memory
   note or session hand-off. The server has no session to extract facts from, so it makes
@@ -872,16 +872,20 @@ claude plugin install loom@loom --config mode=code
   call that has only memory's scripts to wait for the launcher loads none of them. The
   recording scripts are loaded in every mode, and each checks its plane itself: one whose
   plane is off sends no request and prints nothing.
-- **The entry leaves out four tools of the `coding` toolset.** In `both` and `memory` it leaves
-  out three whose op a hook runs for the session:
-  `loom_context_pack` (SessionStart and the prompt hook load the pack),
-  `loom_working_memory_set` (Stop and PreCompact write the note) and
-  `loom_tracker_duplicate_check` (the issue-search redirect asks the tracker record).
-  Each op still runs through `loom_op`, for example
-  `{"op": "context.pack", "arguments": {"query": "<task>"}}`. It also leaves out
-  `loom_activate`, which returns the Loom-first rules and the authored profile: the
-  entry's startup instructions carry the profile and one paragraph in place of the
-  rules. A client that connects without the plugin's profile lists all four.
+- **The entry leaves out the tools of the `coding` toolset whose op a hook runs in that
+  mode.** In `both` and `memory`: `loom_context_pack` (SessionStart and the prompt hook
+  load the pack) and `loom_working_memory_set` (Stop and PreCompact write the note). In
+  `both` alone: `loom_tracker_duplicate_check` (the issue-search redirect asks the tracker
+  record; it needs the code plane, so memory mode keeps the tool). Each op still runs
+  through `loom_op`, for example `{"op": "context.pack", "arguments": {"query": "<task>"}}`.
+  The entry also leaves out `loom_activate`, which returns the Loom-first rules and the
+  authored profile: the entry's startup instructions carry the profile and one paragraph
+  in place of the rules. A client that connects without the plugin's profile lists all
+  four. The listing follows the entry's URL, not the session's hooks: where a hook is
+  switched off (`LOOM_INJECT_CONTEXT=false`, `LOOM_PROMPT_RECALL=off`,
+  `LOOM_WORKING_MEMORY=off`, `LOOM_TRACKER_SHUNT=off`, `LOOM_CODE_SHUNT=off`), and for
+  the redirect in a checkout that is not indexed or under `claude --bare`, no hook runs
+  the op and `loom_op` is the way to it.
 - **No mode declares the `resources` capability**: the `loom://primer` resource holds
   what `loom_activate` returns, which the startup instructions make redundant in the
   same way, so the entry lists no resource. `both` and `memory`
