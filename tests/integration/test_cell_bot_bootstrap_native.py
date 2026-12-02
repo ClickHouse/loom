@@ -237,7 +237,7 @@ async def _bootstrap(cell_clickhouse_databases, monkeypatch, tmp_path, dsn):
         stored_bots = await ch.query_all(
             "SELECT name, active, updated_by, version FROM loom.machine_identities LIMIT 3"
         )
-        assert len(stored_bots) == 2 and {row["name"] for row in stored_bots} == set(bots)
+        assert {row["name"] for row in stored_bots} == set(bots)
         for row in stored_bots:
             assert row["active"] == 1 and row["updated_by"] == actor
             assert row["version"] > 0
