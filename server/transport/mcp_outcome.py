@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 
 from server.core import llm_free, request_work
 from server.core.naming import present
+from server.observability import genai
 from server.transport._common import ledger_identity
 from server.transport.lean_results import mcp_op_result
 from server.transport.mcp_config import TOOL_EXEC_FAILED, _err, _ok
@@ -55,7 +56,8 @@ def _record_success_telemetry(call: _AdmittedCall, result: Any, elapsed_ms: int)
         _otel.set_loom_attributes(
             **_span_identity(
                 op, input_obj, auth, request_id, mcp_session_id, org=rl_org, namespace=rl_ns
-            )
+            ),
+            capture_level=genai.current_capture_level(),
         )
         with llm_free.serving(op):  # an LLM-free read queues no judge
             _metrics.record_search_quality(
@@ -244,7 +246,8 @@ def _handler_failed(
         _otel.set_loom_attributes(
             **_span_identity(
                 op, input_obj, auth, request_id, mcp_session_id, org=rl_org, namespace=rl_ns or ""
-            )
+            ),
+            capture_level=genai.current_capture_level(),
         )
     except Exception:  # noqa: BLE001 — telemetry must never mask the handler's error
         pass

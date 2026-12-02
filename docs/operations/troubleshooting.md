@@ -129,6 +129,11 @@ each field means is in [monitoring](./monitoring.md#health-checks).
 
 ## Providers and search quality
 
+A provider failure can be silent: a fake fallback, a cache hit, a spend cap or an
+abstention can each return a result without a model call.
+[Diagnose silent model or provider failures](../getting-started/models-and-keys.md#diagnose-silent-model-or-provider-failures)
+lists the checks that prove a call reached the intended provider.
+
 ### Searches fail with 503 EMBED_TIMEOUT
 
 - **Cause:** the embedding provider did not answer the query embedding within

@@ -68,7 +68,7 @@ class AssistantSettings(BaseModel):
     # Seconds one assistant answer may run, and how long its delegated token lives.
     assistant_answer_ttl_s: int = Field(default=600, ge=60, le=3600)
     # The share of a namespace's daily model cost cap the assistant may spend, so
-    # questions cannot spend what extraction and the conflict resolver need.
+    # questions cannot spend what the capped workers and request steps need.
     assistant_budget_share: float = Field(default=0.5, gt=0, le=1)
     # Answers one web process runs at once per namespace (a replica runs its web
     # workers' count times this); bounds how far answers that each passed the cap check
@@ -944,8 +944,8 @@ class CodeSettings(BaseModel):
     code_result_path_hint_rows: Annotated[int, LIVE] = Field(default=512, ge=1, le=2**32 - 2)
     # --- repository access ---
     # True lets every authenticated principal of the org read every configured
-    # code namespace (right for public or org-internal repos); false leaves reads
-    # to the namespace's own visibility and grants.
+    # standard (not restricted) code namespace (right for public or org-internal
+    # repos); false leaves reads to the namespace's own visibility and grants.
     # Writes stay grant-driven. Per-entry "org_readable" in LOOM_CODE_REPOS_JSON.
     code_org_readable: bool = False
     # The scalar repo entry is public: its namespace registers join_policy=open
@@ -1337,9 +1337,10 @@ class CodeSettings(BaseModel):
     code_crossref_enabled: bool = True
     # Seconds between crossref passes.
     code_crossref_interval_seconds: int = 1800
-    # Directory of the per-entry lock files every compiler-tier pass on this
-    # host takes (`scip.<org>.<namespace>.lock`): a full re-index and a delta
-    # never work on one entry at once; different entries run side by side.
+    # Directory of the per-entry lock files the C/C++ code_scip_full and
+    # code_scip_delta passes on this host take (`scip.<org>.<namespace>.lock`): a
+    # full re-index and a delta never work on one entry at once; different
+    # entries run side by side.
     # `loom code entry-lock` takes the same lock.
     code_scip_lock_dir: str = "var/cron/locks"
     # TypeScript compiler-tier deltas: scip-typescript over an entry with
@@ -4488,6 +4489,8 @@ class ObservabilitySettings(BaseModel):
     # Comma-separated path regexes the FastAPI instrumentation opens no span
     # for (health polls). "" = instrument every path but the sign-in routes
     # (/oauth/ and /v1/connect/), which are always left out: their URLs carry codes.
+    # Call spans (an HTTP op or an MCP `tools/call`) are still recorded on an
+    # excluded path.
     otel_excluded_urls: str = "/v1/health"
 
     # Scales every op's p99 budget (OP_BUDGETS_P99_MS in server/settings/catalog.py,
@@ -5472,9 +5475,9 @@ class RuntimeSettings(BaseModel):
     # How long a namespace's registry class is kept in the process cache.
     traffic_class_registry_ttl_seconds: int = 300
 
-    # Daily LLM spend cap per namespace, USD: extraction workers skip a
-    # namespace whose rolling 24 h cost reached it. Overridden per namespace by
-    # loom.namespaces.daily_cost_cap_usd; 0.0 disables on both tiers.
+    # Daily LLM spend cap per namespace, USD: the workers and request steps that check it
+    # skip or refuse their model work once the rolling 24 h cost reaches it. Overridden per
+    # namespace by loom.namespaces.daily_cost_cap_usd; 0.0 disables on both tiers.
     default_daily_cost_cap_usd: float = 1.0
     # Separate rolling-24h cap per named user_id within a namespace, USD; 0 disables it.
     # A namespace's daily_user_cost_cap_usd overrides this default when positive.
