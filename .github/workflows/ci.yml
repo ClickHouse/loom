@@ -1235,7 +1235,7 @@ jobs:
         with:
           name: native-bot-bootstrap-postgres-${{ matrix.postgres }}
           path: ${{ runner.temp }}/native-bot-bootstrap-receipt.json
-          if-no-files-found: warn
+          if-no-files-found: error
       - name: pytest online-index durability on a private physical standby
         if: ${{ matrix.profile == 'storage' }}
         timeout-minutes: 8
