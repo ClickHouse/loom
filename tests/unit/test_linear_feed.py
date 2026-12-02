@@ -297,3 +297,8 @@ def test_a_trashed_issue_keeps_its_number_and_loses_what_it_said():
         [],
         [],
     ]
+
+
+def test_an_issue_link_spells_the_workspace_as_linear_does():
+    row = feed.item_row("Acme/ENG", issue())
+    assert row["url"].startswith("https://linear.app/acme/issue/ENG-")

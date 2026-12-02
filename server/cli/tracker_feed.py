@@ -237,8 +237,8 @@ def register_tracker_feed(sub: Any) -> None:
             )
             command.add_argument(
                 "--token-env",
-                help="Credential variable; by provider LOOM_TRACKER_FEED_GITHUB_TOKEN "
-                "or LOOM_TRACKER_FEED_LINEAR_API_KEY",
+                help="Credential variable; by provider "
+                + ", ".join(f"{name}: {env}" for name, env in sorted(_TOKEN_ENV.items())),
             )
             command.add_argument(
                 "--read-only-token",

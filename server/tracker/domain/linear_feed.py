@@ -134,7 +134,8 @@ def item_row(repo: str, data: dict[str, Any]) -> dict[str, Any]:
         source_id=source_id,
         number=number,
         # Built from the configured names; a response URL is never followed or stored.
-        url=f"https://linear.app/{workspace}/issue/{key}-{number}",
+        # The workspace matches ignoring case; Linear's own links spell it in lower case.
+        url=f"https://linear.app/{workspace.lower()}/issue/{key}-{number}",
         title=str(data.get("title") or "")[:1024] if said else "",
         body=str(data.get("description") or "")[:65536] if said else "",
         author=_display(data.get("creator")) if said else "",
