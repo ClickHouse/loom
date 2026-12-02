@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 from server.code.app import search as cs
 from server.code.app.search import gather, pipeline
-from server.code.app.search.priors import asks_for_tests
+from server.code.app.search.priors import asks_for_docs, asks_for_tests
 from server.code.domain.extract.tokenize import code_tokens
 from server.code.domain.index import query_trim as qt
 from server.settings import settings
@@ -234,19 +234,63 @@ def test_prose_reads_an_unclosed_block_to_the_end() -> None:
 def test_prose_drops_checklist_lines() -> None:
     form = "- [x] zz_minimal example\n* [ ] zz_complete example\n  - [X] zz_nested\nthe subject"
     assert qt.prose(form) == "the subject"
+    # an indented line under a checklist line is the form's too
+    assert qt.prose("- [x] zz_searched\n    zz_for duplicates\nthe subject") == "the subject"
+
+
+def test_prose_reads_a_block_opener_only_at_a_line_start() -> None:
+    # inside a line the opener is a mention, and the prose after it is read
+    for mention in ("the <details> element is", "an inline <!-- is", "a {{{ in the template is"):
+        assert qt.prose(f"{mention} not rendered\nby the widget") == (
+            f"{mention} not rendered by the widget"
+        )
+    # at a line start, indented by up to three spaces, it opens a block
+    assert qt.prose("the title\n   <!-- zz_note -->\n{{{\nzz_a\n}}}\nthe rest") == (
+        "the title the rest"
+    )
+
+
+def test_prose_keeps_the_indented_lines_of_a_list_item() -> None:
+    # directly under a list item: its wrapped text and a nested item
+    items = "- the first step wraps\n    onto a second line\n    - a nested detail\n1. then\n\tthis"
+    assert qt.prose(items) == (
+        "- the first step wraps onto a second line - a nested detail 1. then this"
+    )
+    # a nested item under an item whose text wraps by two spaces
+    assert qt.prose("* the item\n  wraps here\n    * nested") == "* the item wraps here * nested"
+    # after a blank line an indented line is code, under a list item too
+    assert qt.prose("- run this:\n\n    zz_call(zz_arg)\n\nthe rest") == "- run this: the rest"
+    # an indented item under no item, and the lines of a pasted diff, are code
+    assert qt.prose("the config:\n    - zz_uses: zz_action\n      zz_with: 1") == "the config:"
+    assert qt.prose("-    zz_old(zz_a)\n     zz_context(zz_b)\nthe rest") == (
+        "- zz_old(zz_a) the rest"
+    )
+
+
+def test_prose_reads_a_prompt_line_and_the_lines_that_continue_it() -> None:
+    session = ">>> for zz_i in zz_items:\n...     zz_call(zz_i)\n...\n3\nThis is wrong."
+    assert qt.prose(session) == "3 This is wrong."
+    # `...` under no prompt is a sentence, and so is one that is no continuation
+    assert qt.prose("... and so on\n>>> zz_a\n.../site-packages/zz.py in compare") == (
+        "... and so on .../site-packages/zz.py in compare"
+    )
+    # in a text with a quote line one or two levels deep, `>>>` is a quote
+    assert qt.prose(">>> the first reply\n>> the second\n> the third") == (
+        ">>> the first reply >> the second > the third"
+    )
+    # deeper than three levels it never was a prompt
+    assert qt.prose(">>>> four levels deep") == ">>>> four levels deep"
 
 
 def test_search_text_is_the_prose_of_a_long_report() -> None:
-    work: dict[str, int] = {}
     query = _one_line(_REPORT)
-    assert qt.search_text(query, _REPORT, 48, work) == _PROSE
-    assert work == {"query_as_sent_tokens_in": len(code_tokens(query))}
+    assert qt.search_text(query, _REPORT, 48) == _PROSE
     # sent alone with its line breaks, the query is the report
-    assert qt.search_text(_REPORT, "", 48, {}) == _PROSE
+    assert qt.search_text(_REPORT, "", 48) == _PROSE
     # the prose is read no further than the length the caller cut the query to
     cut = _one_line(_REPORT, 400)
     assert len(_PROSE) > 400 and len(code_tokens(cut)) > 48
-    assert qt.search_text(cut, _REPORT, 48, {}) == _PROSE[:400]
+    assert qt.search_text(cut, _REPORT, 48) == _PROSE[:400]
 
 
 def test_search_text_keeps_the_title_a_heading_holds() -> None:
@@ -255,7 +299,7 @@ def test_search_text_keeps_the_title_a_heading_holds() -> None:
     pasted = report + "\n```python\nzz_big_arr = zz_make_arr(10)\n```\n"
     with patch.object(settings, "code_search_query_max_tokens", 48):
         for text in (report, pasted):
-            read = qt.search_text(_one_line(text), text, 48, {})
+            read = qt.search_text(_one_line(text), text, 48)
             assert "Add tests for concat" in read and "zz" not in read
             assert asks_for_tests(read)
 
@@ -265,25 +309,22 @@ def test_search_text_of_a_short_prose_lead_is_the_query() -> None:
     code = "\n".join(f"zz_name_{i} = zz_call_{i}(zz_arg_{i})" for i in range(30))
     report = f"concat fails on datasets with mixed dtypes\n\n```python\n{code}\n```\n"
     query = _one_line(report)
-    work: dict[str, int] = {}
     assert len(code_tokens(query)) > 48 >= len(code_tokens(qt.prose(report)))
-    assert qt.search_text(query, report, 48, work) is query
-    assert qt.search_text(report, "", 48, work) is report
-    assert work == {}
+    assert qt.search_text(query, report, 48) is query
+    assert qt.search_text(report, "", 48) is report
 
 
 def test_search_text_of_a_report_with_no_code_is_the_query() -> None:
-    work: dict[str, int] = {}
     report = f"concat fails on datasets with mixed dtypes\n\n{_SUBJECT}\n\n{_EXPECTED}\n"
     query = _one_line(report)
     assert len(code_tokens(query)) > 48
-    assert qt.search_text(query, report, 48, work) is query
+    assert qt.search_text(query, report, 48) is query
     # its own line breaks are kept: the embedding reads the text as sent
-    assert qt.search_text(report, "", 48, work) is report
+    assert qt.search_text(report, "", 48) is report
     # under the cap, and with the trim off, nothing is read but the query
-    assert qt.search_text("where is concat", _REPORT, 48, work) == "where is concat"
-    assert qt.search_text(_one_line(_REPORT), _REPORT, 0, work) == _one_line(_REPORT)
-    assert work == {}
+    short, long = "where is concat", _one_line(_REPORT)
+    assert qt.search_text(short, _REPORT, 48) is short
+    assert qt.search_text(long, _REPORT, 0) is long
 
 
 # ---- through the service ------------------------------------------------------
@@ -369,12 +410,19 @@ _DF.update(
 
 
 def _run(
-    repo: _Repo, query: str, emb: _Emb | None = None, *, max_tokens: int = 48, **kw: Any
+    repo: _Repo,
+    query: str,
+    emb: _Emb | None = None,
+    *,
+    max_tokens: int = 48,
+    report_prose: bool = False,
+    **kw: Any,
 ) -> Any:
     with (
         patch.object(settings, "code_fusion_signals", False),
         patch.object(settings, "code_search_pr_leg", "off"),
         patch.object(settings, "code_search_query_max_tokens", max_tokens),
+        patch.object(settings, "code_search_report_prose", report_prose),
     ):
         return asyncio.run(cs.search(repo, "o", "n", query=query, top_k=3, embedder=emb, **kw))
 
@@ -487,8 +535,9 @@ def test_the_setting_drives_the_trim_and_zero_turns_it_off() -> None:
 
 
 def test_a_long_report_is_searched_by_its_prose_and_named_from_the_text_as_sent() -> None:
-    """The lexical leg, the embedding and the priors read the prose of a long report;
-    the definition leg and a reranker read the text as sent, pasted code included."""
+    """Under `code_search_report_prose` the lexical leg, the embedding and the priors
+    read the prose of a long report; the definition leg and a reranker read the text as
+    sent, pasted code included."""
     named: list[tuple[str, str]] = []
     ranked: list[tuple[str, str]] = []
 
@@ -511,9 +560,9 @@ def test_a_long_report_is_searched_by_its_prose_and_named_from_the_text_as_sent(
         patch.object(settings, "code_corpus_stats_ttl_s", 0),
     ):
         repo, emb = _Repo(df), _Emb()
-        res = _run(repo, query, emb, report=_REPORT)
+        res = _run(repo, query, emb, report=_REPORT, report_prose=True)
         alone_repo, alone_emb = _Repo(df), _Emb()
-        _run(alone_repo, _REPORT, alone_emb)
+        _run(alone_repo, _REPORT, alone_emb, report_prose=True)
     assert repo.stats_tokens == alone_repo.stats_tokens == code_tokens(_PROSE)
     assert not any(t.startswith("zz") for t in repo.scan_tokens)
     assert {"concat", "dtypes", "astype", "dask", "memory"} <= set(repo.scan_tokens)
@@ -522,6 +571,60 @@ def test_a_long_report_is_searched_by_its_prose_and_named_from_the_text_as_sent(
     assert ranked == [(_PROSE, query), (_PROSE, _REPORT)]
     # the names and frames of the pasted code are read from the text as sent
     assert named == [(_PROSE, _REPORT), (_PROSE, _REPORT)]
+    # the trace says which text each count is of
     w = res.retrieval_work
     assert w["query_as_sent_tokens_in"] == len(code_tokens(query))
     assert w["query_trimmed_tokens_in"] == len(code_tokens(_PROSE))
+    assert (
+        f"query_prose(tokens_as_sent={len(code_tokens(query))}), "
+        f"query_trimmed(tokens_in={len(code_tokens(_PROSE))}, "
+    ) in res.score_explanation
+
+
+def _reads(report: str, **kw: Any) -> tuple[list[str], list[str], Any]:
+    """One search of `report`, sent as a query cut from it beside it: the tokens the
+    corpus statistics were read for, the texts embedded, and the result."""
+    repo, emb = _Repo({t: 5 for t in code_tokens(report)}), _Emb()
+    with patch.object(settings, "code_corpus_stats_ttl_s", 0):
+        res = _run(repo, _one_line(report), emb, report=report, **kw)
+    return repo.stats_tokens, emb.texts, res
+
+
+def test_a_long_report_is_searched_as_sent_unless_the_deployment_reads_its_prose() -> None:
+    query = _one_line(_REPORT)
+    stats, embedded, res = _reads(_REPORT)
+    assert stats == code_tokens(query) and embedded == [query]
+    assert "query_as_sent_tokens_in" not in res.retrieval_work
+    assert res.retrieval_work["query_trimmed_tokens_in"] == len(code_tokens(query))
+    assert "query_prose" not in res.score_explanation
+
+
+def test_a_prose_that_asks_for_something_else_is_not_read() -> None:
+    """A caller reads whether tests or documentation were asked for from the query it
+    sent. A prose whose opening asks for something else would have the index rank what
+    the caller then drops, so such a report is searched as sent."""
+    code = "```python\nzz_big_arr = zz_make_arr(10)\nprint(zz_big_arr.chunk())\n```"
+    body = f"{_SUBJECT}\n\n{_EXPECTED}\n"
+    # the request sits after the pasted code: the prose opens with it, the query does not
+    late = f"concat fails on mixed dtypes\n\n{code}\n\nPlease add a regression test.\n\n{body}"
+    # a test word only in the code the report opens with
+    early = f"concat fails on mixed dtypes\n\n```\nzz_pytest_run = pytest.main()\n```\n\n{body}"
+    # the same for documentation
+    docs = f"concat fails on mixed dtypes\n\n{code}\n\nThe changelog entry is wrong.\n\n{body}"
+    with patch.object(settings, "code_search_query_max_tokens", 48):
+        for report, asks in (
+            (late, asks_for_tests),
+            (early, asks_for_tests),
+            (docs, asks_for_docs),
+        ):
+            query = _one_line(report)
+            lead = qt.search_text(query, report, 48)
+            assert lead is not query and asks(lead) != asks(query)
+            stats, embedded, res = _reads(report, report_prose=True)
+            assert stats == code_tokens(query) and embedded == [query]
+            assert "query_as_sent_tokens_in" not in res.retrieval_work
+    # with the request in the title both ask alike, and the prose is read
+    titled = f"Add a regression test for concat on mixed dtypes\n\n{code}\n\n{body}"
+    stats, embedded, res = _reads(titled, report_prose=True)
+    assert embedded == [qt.prose(titled)] and "zz" not in embedded[0]
+    assert res.retrieval_work["query_as_sent_tokens_in"] == len(code_tokens(_one_line(titled)))
