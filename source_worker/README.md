@@ -119,10 +119,11 @@ Save the worker configuration as `config.json`:
 }
 ```
 
-`vault` also takes `timeout_seconds`, the deadline for one credential lookup
-(default 3, at most 10), and `custom_ca`, which switches the credential service
-TLS roots from the bundled public CA set (certifi) to `vault-ca.pem` (default
-`false`). The worker does not read the image's or host's system trust store.
+`vault` also takes `timeout_seconds`, the deadline for one whole credential
+lookup (default 3, at most 10), and `custom_ca`, which switches the credential
+service TLS roots from the bundled public CA set (certifi) to `vault-ca.pem`
+(default `false`). The worker does not read the image's or host's system trust
+store.
 
 A profile's `config` may set these `limits` up to the ceiling shown, each with
 its default first:
@@ -307,15 +308,16 @@ not retry inside the failed read. The handler refuses a body or query with
 `400`.
 
 The handler's `429 overloaded` means no read slot is available. The listener
-enforces a separate connection and task limit before the handler runs. When
-that limit is reached, the listener returns a plain-text `503` that the TLS
-proxy passes through. Callers must handle that `503` without expecting the
-worker's JSON envelope. The TLS proxy also answers with nginx's HTML error
-page, without that envelope: `404` for query strings and request targets
-outside the two routes, `413` for a body over one byte, `400` for a one-byte
-body, chunked transfer encoding, a duplicate `Authorization` header, an
-oversized header or a missing client certificate, `414` for a request line over
-the header buffer, and `502` while the worker is stopped or restarting.
+enforces a separate connection and task limit before the handler runs. When that
+limit is reached, the listener returns a plain-text `503` that the TLS proxy
+passes through. Callers must handle that `503` without expecting the worker's
+JSON envelope. The TLS proxy also answers with nginx's HTML error page, without
+that envelope: `404` for query strings and request targets outside the two
+routes, `413` for a body over one byte, `400` for a one-byte body, chunked
+transfer encoding, a duplicate `Authorization` header, an oversized header or a
+missing, untrusted or expired client certificate (some TLS stacks see a
+handshake alert for the last two instead), `414` for a request line over the
+header buffer, and `502` while the worker is stopped or restarting.
 
 ## Docker Compose
 

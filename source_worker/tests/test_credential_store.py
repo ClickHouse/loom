@@ -1,3 +1,4 @@
+import asyncio
 import json
 import time
 import unittest
@@ -17,6 +18,15 @@ class _Body(httpx.AsyncByteStream):
 
     async def __aiter__(self) -> AsyncIterator[bytes]:
         yield self.data
+
+
+class _TrickleBody(httpx.AsyncByteStream):
+    """Each chunk arrives inside httpx's per-read timeout; the whole reply does not."""
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        while True:
+            await asyncio.sleep(0.4)
+            yield b" "
 
 
 class TestCredentialStore(unittest.IsolatedAsyncioTestCase):
@@ -62,6 +72,24 @@ class TestCredentialStore(unittest.IsolatedAsyncioTestCase):
             timeout_seconds=1,
             _transport=httpx.MockTransport(self._reply),
         )
+
+    async def test_a_trickled_reply_ends_at_the_lookup_deadline(self) -> None:
+        async def trickle(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, stream=_TrickleBody())
+
+        store = VaultCredentialStore(
+            origin="https://backend.example.test",
+            mount="loom-sources",
+            worker_id=self.binding.worker_id,
+            token=lambda: SecretStr("synthetic-backend"),
+            timeout_seconds=1,
+            _transport=httpx.MockTransport(trickle),
+        )
+        self.addAsyncCleanup(store.aclose)
+        started = asyncio.get_running_loop().time()
+        with self.assertRaisesRegex(ReadFailure, "^timeout$"):
+            await store.get(self.binding.connection_id)
+        self.assertLess(asyncio.get_running_loop().time() - started, 2)
 
     async def test_reads_only_configured_worker_and_exact_connection_path(self) -> None:
         store = self._store()

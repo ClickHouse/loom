@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import math
 import re
 import ssl
@@ -73,6 +74,7 @@ class VaultCredentialStore:
             raise ValueError("credential backend TLS verification is required")
         self._url = target.copy_with(path=f"/v1/{mount}/data/{worker_id}/")
         self._worker_id = worker_id
+        self._timeout_seconds = timeout_seconds
         self._token = token
         self._client = httpx.AsyncClient(
             trust_env=False,
@@ -99,7 +101,11 @@ class VaultCredentialStore:
         }
         output = bytearray()
         try:
-            async with self._client.stream("GET", url, headers=headers) as response:
+            # httpx times each phase; this bounds the whole lookup, trickled replies included.
+            async with (
+                asyncio.timeout(self._timeout_seconds),
+                self._client.stream("GET", url, headers=headers) as response,
+            ):
                 if response.status_code == 404:
                     raise ReadFailure("reconnect")
                 if response.status_code in {401, 403}:
@@ -113,7 +119,7 @@ class VaultCredentialStore:
                     if len(output) + len(chunk) > _RESPONSE_BYTES:
                         raise ReadFailure("unavailable")
                     output.extend(chunk)
-        except httpx.TimeoutException:
+        except (httpx.TimeoutException, TimeoutError):
             raise ReadFailure("timeout") from None
         except httpx.HTTPError:
             raise ReadFailure("unavailable") from None
