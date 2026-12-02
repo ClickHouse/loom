@@ -274,7 +274,7 @@
  "code_parse_timeout_s": 3.0,
  "code_path_prefixes": "",
  "code_pr_backfill_months": 12,
- "code_pr_backfill_prs_per_pass": 200,
+ "code_pr_backfill_prs_per_hour": 800,
  "code_pr_check_closed_days": 180,
  "code_pr_check_duplicate_threshold": 0.55,
  "code_pr_check_mass_files": 200,

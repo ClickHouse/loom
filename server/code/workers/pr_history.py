@@ -10,9 +10,11 @@ or 5xx leaves the cursor unmoved — pass over, never a gap.
 from __future__ import annotations
 
 import logging
+import math
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any
 
 from server.core.datetimes import naive_utc_now
@@ -108,55 +110,102 @@ async def _run(result: CodePrHistoryResult) -> None:
 async def _backfill_windows(
     repos: list[Any], repo: Any, budget: Any, result: CodePrHistoryResult
 ) -> None:
-    """A bounded step of each entry's walk back through `code_pr_backfill_months`, once
-    every entry's sync has answered: the sync reads only what changed since its cursor, so
-    without the walk a new repository's ledger starts on the day of its first pass. At
-    most `code_pr_backfill_prs_per_pass` PRs a pass, and a rate limit ends the phase, so
-    the syncs keep the larger part of the token's budget."""
+    """A bounded step of each GitHub entry's walk back through `code_pr_backfill_months`,
+    in order, once every entry's sync has answered. GitHub's sync reads the newest PRs
+    since its cursor, so without the walk a repository's ledger starts on the day of its
+    first pass; Forgejo's sync starts at the window's oldest day and needs none. The
+    pass's share is `code_pr_backfill_prs_per_hour` spread over the passes of an hour,
+    and a rate limit stops the walk of every entry on that token until the next pass."""
     from server.clients.github import RateLimited
 
+    share = math.ceil(
+        settings.code_pr_backfill_prs_per_hour * settings.code_pr_history_interval_seconds / 3600
+    )
+    limited: set[str] = set()
     for cfg in repos:
-        left = settings.code_pr_backfill_prs_per_pass - result.prs_backfilled
+        left = share - result.prs_backfilled
         if left <= 0 or budget.exhausted():
             return
-        step_fn = await _window_step(cfg, repo)
-        if step_fn is None:
-            continue
+        if cfg.pr_source != "github" or not cfg.github_token or cfg.github_token in limited:
+            continue  # the anonymous 60 requests an hour belong to the sync
         pass_context.set_namespace(cfg.namespace)
         try:
-            step = await step_fn(
+            step = await walk_window(
                 cfg,
                 repo,
                 months=settings.code_pr_backfill_months,
                 max_prs=left,
                 stop=budget.exhausted,
             )
-        except Exception as e:
+        except Exception as e:  # one entry's walk must not stop the others'
             result.errors.append(f"{cfg.label} backfill: {type(e).__name__}: {e}")
             logger.exception("code_pr_history: backfill of %s failed", cfg.label)
             pass_context.note_failure(e, cfg.namespace)
             continue
         result.prs_backfilled += step.prs
         if isinstance(step.error, RateLimited):
+            limited.add(cfg.github_token)
             result.note = f"{cfg.label}: backfill rate limited: {step.error}"
-            return
-        if step.error is not None:
+        elif step.error is not None:
             logger.warning(
                 "code_pr_history: %s backfill stopped at %s: %s", cfg.label, step.at, step.error
             )
             result.errors.append(f"{cfg.label} backfill: {step.error}")
 
 
-async def _window_step(cfg: Any, repo: Any) -> Any:
-    """The walk step for an entry whose window is still open, else None. Without a
-    token the anonymous budget belongs to the sync."""
-    from server.code.workers import pr_backfill
+@dataclass
+class WindowStep:
+    prs: int = 0
+    at: str = ""  # the day the next step reads first
+    error: Exception | None = None  # the GitHub read that stopped the step, cursor kept
 
-    if not cfg.github_token:
-        return None
-    if cfg.pr_source == "forgejo":
-        return None if await pr_backfill.forgejo_done(cfg, repo) else pr_backfill.forgejo_step
-    return pr_backfill.github_step
+
+def _never() -> bool:
+    return False
+
+
+def _quiet(_line: str) -> None:
+    return None
+
+
+async def walk_window(
+    cfg: Any,
+    repo: Any,
+    *,
+    months: int,
+    max_prs: int,
+    stop: Callable[[], bool] = _never,
+    progress: Callable[[str], None] = _quiet,
+) -> WindowStep:
+    """GitHub's merged PRs one calendar day at a time, backward from `pr_backfill_date`
+    (today on the first step) to the window's oldest day. merged_at is immutable, so the
+    walk is gapless and resumable, and `loom code backfill-prs` runs the same walk to
+    its end. A day is written whole, so `max_prs` is checked between days."""
+    from server.clients.github import GitHubError, merged_prs_window
+
+    org, ns = cfg.org, cfg.namespace
+    oldest = naive_utc_now().date() - timedelta(days=30 * months)
+    cursor = await repo.get_state(org, ns, "pr_backfill_date")
+    day = date.fromisoformat(cursor) if cursor else naive_utc_now().date()
+    out = WindowStep()
+    while day >= oldest and out.prs < max_prs and not stop():
+        try:
+            prs = await merged_prs_window(
+                cfg.repo, cfg.github_token, day.isoformat(), base=cfg.git_branch
+            )
+        except GitHubError as e:
+            out.error = e
+            break
+        if prs:
+            rows = await pr_rows(repo, org, ns, prs)
+            pass_context.check_stop()  # after the reads: a lost lease writes nothing
+            await repo.insert_rows("code_pr_history", rows)
+            out.prs += len(rows)
+        progress(f"  {day}: {len(prs)} merged PRs (total {out.prs})")
+        day -= timedelta(days=1)
+        await repo.set_state(org, ns, "pr_backfill_date", day.isoformat())
+    out.at = day.isoformat()
+    return out
 
 
 def _pass_budget() -> Any:

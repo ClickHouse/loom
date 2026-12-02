@@ -26,11 +26,16 @@ incident records join in through a linked [tracker](../tracker/overview.md).
 
 The worker uses `LOOM_CODE_GITHUB_TOKEN` or the entry's `github_token`, else GitHub's
 anonymous rate limit. A release-branch namespace holds the PRs merged into that branch,
-so "what changed on 2.4" reads the 2.4 namespace. Each pass syncs what changed since
-its cursor, then, with a token, walks back through `LOOM_CODE_PR_BACKFILL_MONTHS` (12)
-of merged PRs from where the last walk stopped: `LOOM_CODE_PR_BACKFILL_PRS_PER_PASS` (200)
-PRs a pass, ending the walk at a rate limit so the syncs keep most of the token's budget. `loom code backfill-prs` loads
-the same window in one run
+so "what changed on 2.4" reads the 2.4 namespace. A Forgejo entry's first sync starts
+at the oldest day of `LOOM_CODE_PR_BACKFILL_MONTHS` (12) and reads forward. A GitHub
+entry's sync reads the newest PRs since its cursor, so after the syncs each pass walks a
+GitHub entry with a token back through that window, a day at a time from where the last
+walk stopped. The walk spends at most `LOOM_CODE_PR_BACKFILL_PRS_PER_HOUR` (800) PRs an
+hour across all entries, spread over the passes, which leaves most of a token's 5,000
+requests an hour to the syncs; a rate limit stops the walk on that token until the next
+pass. An entry synced before it had a walk cursor re-reads the months its sync already
+holds once, and the rows come back as the same versions. `loom code backfill-prs` runs
+the same walk to its end in one go
 ([code index operations](../../operations/code-index-operations.md#first-index)).
 
 ### History stays inside the indexed head
@@ -448,7 +453,7 @@ tracker-only parts as missing.
   (`LOOM_CODE_GRAPH_STATS_INTERVAL_SECONDS`, a week) retires it, and is not retired in
   a namespace whose history inside the head yields 20,000 co-change pairs or more.
 - **Anonymous GitHub access** covers public repositories at the public rate limit; review
-  comments and the issue mirror need a token.
+  comments, the issue mirror and the history-window walk need a token.
 - **Open PRs are not indexed code.** `code.pr_check` sees an open PR's title and files,
   not its body or its symbols.
 - **Heuristic verdicts.** `code.pr_check` is uncalibrated by design; `code.blame_range`

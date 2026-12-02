@@ -1572,13 +1572,13 @@
         "code_pr_backfill_months": {
           "default": 12,
           "type": "integer",
-          "description": "Months of merged PRs the code_pr_history worker walks back through (a share each pass, with a token) and `loom code backfill-prs` loads in one run; matches the churn window in code/app/risk.py."
+          "description": "Months of merged PRs the code_pr_history worker walks back through for a GitHub entry with a token, and `loom code backfill-prs` loads in one run; matches the churn window in code/app/risk.py."
         },
-        "code_pr_backfill_prs_per_pass": {
-          "default": 200,
+        "code_pr_backfill_prs_per_hour": {
+          "default": 800,
           "minimum": 0,
           "type": "integer",
-          "description": "Merged PRs the code_pr_history worker walks per pass, across every entry (a PR costs about three GitHub requests); 0 leaves the window to `loom code backfill-prs`."
+          "description": "Merged PRs an hour the code_pr_history worker walks back through, across every GitHub entry, spread over the hour's passes (a PR costs two or three requests of the token's 5,000 an hour); 0 leaves the window to `loom code backfill-prs`."
         },
         "code_pr_check_closed_days": {
           "default": 180,
