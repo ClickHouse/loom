@@ -84,8 +84,6 @@ def _issue(
     signing_key: Ed25519PrivateKey,
     lifetime_seconds: int,
 ) -> _Issued:
-    if type(lifetime_seconds) is not int or not 1 <= lifetime_seconds <= 30:
-        raise ValueError("invalid source worker grant lifetime")
     request_id = uuid4()
     issued_at = int(time.time())
     expires_at = issued_at + lifetime_seconds
@@ -110,8 +108,6 @@ def _issue(
         signing_key,
         algorithm="EdDSA",
     )
-    if len(token) > 24_576:
-        raise WorkerReadRefused("denied")
     return _Issued(token, request_id, issued_at, expires_at)
 
 

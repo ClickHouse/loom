@@ -36,7 +36,7 @@ entries. Each entry lists a `digest`, approved `modes` (any of `live`, `snapshot
 `selected_refresh`), and optional `team_access`. A collection approval cannot add an
 organization, profile, mode or team permission that the operator did not allow. A
 worker's optional `max_live_requests`, 8 by default and at most 64, caps its concurrent
-live reads; a read over the cap answers `overloaded`.
+live reads on each replica; a read over the cap answers `overloaded`.
 
 The `trust_ca_file`, `client_certificate_file` and `client_key_file` entries configure
 mutual TLS; the client key must be an unencrypted PEM. `grant_key_file` names Loom's
@@ -97,8 +97,10 @@ its reread through; the next frame's reread stops the response.
 namespace-scoped token, an approved route, and a current source selection. It
 refuses tokens restricted to one user or session. Registration remains disabled, so
 this prerequisite does not enable user setup on its own. A live request lives with
-its API request. It has its own read deadline and admission limit, a bounded
-delivery budget after the read, and no durable payload queue. Loom checks the
+its API request, so an MCP JSON-RPC batch with other entries refuses the live entry
+with `Send this request individually` and answers the rest. A live request has its
+own read deadline and admission limit, a bounded delivery budget after the read, and
+no durable payload queue. Loom checks the
 size of the document before publication. Document text is limited to 4,000,000 UTF-8
 bytes, and the encoded document with its escaped MCP text copy to 16 MiB. A document
 beyond either limit returns `unsupported` with no document. Delivery rechecks

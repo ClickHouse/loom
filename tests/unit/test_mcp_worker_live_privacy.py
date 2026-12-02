@@ -379,3 +379,68 @@ async def test_live_and_mcp_responses_are_never_stored(path: str, stored: bool) 
     request = SimpleNamespace(url=SimpleNamespace(path=path))
     response = await _response_headers(request, call_next)
     assert (response.headers["Cache-Control"] != "no-store") is stored
+
+
+def _live_entry(request_id: int, tool: str) -> dict:
+    arguments = {"namespace": "docs"}
+    params = (
+        {"name": "loom_knowledge_source_live", "arguments": arguments}
+        if tool == "direct"
+        else {"name": "loom_op", "arguments": {"op": "knowledge.source.live", **arguments}}
+    )
+    return {"jsonrpc": "2.0", "id": request_id, "method": "tools/call", "params": params}
+
+
+async def _batch(entries: list[dict]) -> tuple[list[dict], list[int]]:
+    from server.core import request_tail, request_work
+    from server.transport import mcp
+
+    dispatched: list[int] = []
+
+    async def dispatch(entry):
+        dispatched.append(entry["id"])
+        return {"jsonrpc": "2.0", "id": entry["id"], "result": {}}
+
+    token = request_tail._tail.set(request_tail._Tail())
+    try:
+        with request_work.http_owner({"type": "http"}):
+            return await mcp._dispatch_batch(entries, dispatch), dispatched
+    finally:
+        request_tail._tail.reset(token)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool", ["direct", "loom_op"])
+@pytest.mark.parametrize("position", [0, 1])
+async def test_live_read_in_a_batch_is_refused_and_the_other_entry_answers(tool, position) -> None:
+    from server.transport.mcp_config import INVALID_REQUEST
+
+    entries = [{"jsonrpc": "2.0", "id": 7, "method": "ping"}]
+    entries.insert(position, _live_entry(3, tool))
+    output, dispatched = await _batch(entries)
+
+    assert dispatched == [7], "the live read never runs"
+    assert output[1 - position] == {"jsonrpc": "2.0", "id": 7, "result": {}}
+    refusal = output[position]
+    assert refusal["id"] == 3
+    assert refusal["error"]["code"] == INVALID_REQUEST
+    assert refusal["error"]["message"] == "Send this request individually"
+
+
+@pytest.mark.asyncio
+async def test_two_live_reads_in_a_batch_are_both_refused() -> None:
+    from server.transport.mcp_config import INVALID_REQUEST
+
+    output, dispatched = await _batch([_live_entry(1, "direct"), _live_entry(2, "loom_op")])
+
+    assert dispatched == []
+    assert [entry["id"] for entry in output] == [1, 2]
+    assert all(entry["error"]["code"] == INVALID_REQUEST for entry in output)
+
+
+@pytest.mark.asyncio
+async def test_a_one_entry_batch_still_runs_the_live_read() -> None:
+    output, dispatched = await _batch([_live_entry(1, "direct")])
+
+    assert dispatched == [1]
+    assert output == [{"jsonrpc": "2.0", "id": 1, "result": {}}]

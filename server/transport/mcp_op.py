@@ -357,22 +357,27 @@ _PRIVATE_TOOLS = frozenset(
 )
 
 
-def invalid_live_request_id(req: dict[str, Any]) -> bool:
-    """Check calls that need a bounded ID before routing or refusal."""
+def calls_private_op(req: dict[str, Any]) -> bool:
+    """Whether a `tools/call` reaches an op that retains no payload, directly or through
+    `loom_op`."""
     params = req.get("params")
     if req.get("method") != "tools/call" or not isinstance(params, dict):
         return False
     name = params.get("name")
-    if name == LOOM_OP_TOOL_NAME:
-        args = params.get("arguments")
-        op = args.get("op") if isinstance(args, dict) else None
-        if not isinstance(op, str):
-            return False
-        # The two spellings route() resolves: the exact name, then the first `_` as `.`.
-        named = op.strip()
-        if not (retains_no_payload(named) or retains_no_payload(named.replace("_", ".", 1))):
-            return False
-    elif name not in _PRIVATE_TOOLS:
+    if name != LOOM_OP_TOOL_NAME:
+        return name in _PRIVATE_TOOLS
+    args = params.get("arguments")
+    op = args.get("op") if isinstance(args, dict) else None
+    if not isinstance(op, str):
+        return False
+    # The two spellings route() resolves: the exact name, then the first `_` as `.`.
+    named = op.strip()
+    return retains_no_payload(named) or retains_no_payload(named.replace("_", ".", 1))
+
+
+def invalid_live_request_id(req: dict[str, Any]) -> bool:
+    """Check calls that need a bounded ID before routing or refusal."""
+    if not calls_private_op(req):
         return False
 
     request_id = req.get("id")

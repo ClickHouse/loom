@@ -1096,7 +1096,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "knowledge.source.live": (
         "Read one exact selected document from an approved source worker in a protected "
         "session. This experimental operation returns fresh content without storing it. "
-        "Use stored document search for indexed copies."
+        "Use stored document search for indexed copies. Send it alone, not in a "
+        "JSON-RPC batch."
     ),
     "knowledge.get": (
         "WHAT: Fetch one whole document by `source_uri` (the latest version; "

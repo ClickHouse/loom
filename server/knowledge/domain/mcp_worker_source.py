@@ -43,7 +43,7 @@ class WorkerSourceRefused(ValueError):
 class WorkerSourceConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True, hide_input_in_errors=True)
 
-    version: Annotated[int, Field(ge=2, le=2)]
+    version: Annotated[int, Field(ge=WORKER_SOURCE_VERSION, le=WORKER_SOURCE_VERSION)]
     worker_id: UUID
     profile_digest: _Digest
     approval_generation: _Generation

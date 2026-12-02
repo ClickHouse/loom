@@ -2,14 +2,12 @@
 
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from server.core import pg
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
     from uuid import UUID
 
     from asyncpg import Connection, Record
@@ -264,17 +262,3 @@ async def prune_expired_challenges(conn: Connection, org: str) -> int:
     """Remove at most one org-scoped batch of expired challenges, never account fences."""
     _require_transaction(conn)
     return int(await conn.fetchval(_PRUNE, org))
-
-
-@asynccontextmanager
-async def owner_transaction(account: AccountKey) -> AsyncIterator[Connection]:
-    """Take the existing knowledge scope lock before the account enrollment lock."""
-    if not pg.enabled():
-        raise RuntimeError("account enrollment requires Postgres authority")
-    async with pg.transaction() as conn:
-        await conn.execute(
-            f"SELECT pg_advisory_xact_lock_shared({pg.KNOWLEDGE_LOCK_KEY})",
-            account.org,
-            account.namespace,
-        )
-        yield conn

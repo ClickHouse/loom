@@ -88,7 +88,11 @@ from server.transport.mcp_identity import (
     _resolve_client_name,
     new_session_id,
 )
-from server.transport.mcp_op import LOOM_OP_TOOL_NAME, invalid_live_request_id
+from server.transport.mcp_op import (
+    LOOM_OP_TOOL_NAME,
+    calls_private_op,
+    invalid_live_request_id,
+)
 from server.transport.mcp_op import route as route_loom_op
 from server.transport.mcp_primer import (
     _emit_initialize_event,
@@ -416,6 +420,9 @@ def _accepted(response: Response) -> Response:
     return Response(status_code=202, headers=dict(response.headers))
 
 
+_SEND_ALONE = "Send this request individually"
+
+
 async def _dispatch_batch(
     payload: list[Any], dispatch: Callable[[Any], Awaitable[dict[str, Any] | None]]
 ) -> list[dict[str, Any]]:
@@ -424,12 +431,20 @@ async def _dispatch_batch(
     One span per entry: a call's tenant identity is stamped on the span it
     runs under, so without an entry span every entry's namespace would land
     on the shared batch request span. A refusal the entries repeat is
-    ledgered once (`mcp_ledger.one_refusal_row_each`)."""
+    ledgered once (`mcp_ledger.one_refusal_row_each`).
+
+    A live read is refused before it runs when other entries share the batch: its
+    publication would have to outlast the entries after it, and two of them would
+    each hold the source lock while waiting on the other."""
     from server.transport.mcp_ledger import one_refusal_row_each
 
     responses: list[dict[str, Any]] = []
     with one_refusal_row_each():
         for i, req in enumerate(payload):
+            if len(payload) > 1 and isinstance(req, dict) and calls_private_op(req):
+                req_id = _TRANSPORT_ERROR_ID if invalid_live_request_id(req) else req.get("id")
+                responses.append(_err(req_id, INVALID_REQUEST, _SEND_ALONE))
+                continue
             request_work.begin()
             method = str(req.get("method", "") or "") if isinstance(req, dict) else ""
             with request_tail.publication_group() as publication:
@@ -438,9 +453,7 @@ async def _dispatch_batch(
                 marked = request_work.mirror_marked()
                 if marked:
                     if resp is not None and len(payload) > 1:
-                        resp = _err(
-                            resp.get("id"), INVALID_REQUEST, "Send this request individually"
-                        )
+                        resp = _err(resp.get("id"), INVALID_REQUEST, _SEND_ALONE)
                     await request_tail.drain_required()
                 if resp is not None:
                     if not marked or len(payload) == 1:
