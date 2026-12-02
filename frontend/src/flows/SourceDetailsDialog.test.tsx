@@ -63,6 +63,23 @@ describe("SourceDetailsDialog", () => {
     expect(screen.queryByText("No document yet.")).toBeNull();
   });
 
+  it("shows a crawl source's withheld details as not available, not as never synced", async () => {
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
+      ...DETAIL,
+      credential_mode: "crawl",
+      access: "mirrored",
+      created_by: "",
+      items: [],
+      config: {},
+      documents: [],
+      sync: { ...DETAIL.sync, status: "", error: "", last_synced_at: "" },
+    });
+    render(<SourceDetailsDialog org="acme" namespace="code-x" name="design-docs" onClose={() => {}} />);
+    expect(await screen.findByText("The documents are not available to you.")).toBeInTheDocument();
+    expect(screen.getAllByText("Not available to you")).toHaveLength(3);
+    expect(screen.queryByText("Never synced")).toBeNull();
+  });
+
   it("tells an owner the server could not verify their access", async () => {
     vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
       ...DETAIL,

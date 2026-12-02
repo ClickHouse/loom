@@ -31,8 +31,8 @@ export interface KnowledgeSourceSync {
 export interface KnowledgeSource {
   name: string;
   kind: string;
-  /** "shared" or "connected"; a later build may write another, which this one serves
-   *  no action for but Retire. */
+  /** "shared", "connected" or "crawl"; a later build may write another, which this one
+   *  serves no action for but Retire. */
   credential_mode: string;
   owner_subject?: string;
   owned_by_caller?: boolean;
@@ -618,8 +618,8 @@ export function actorScope(s: Pick<AppState, "identity" | "whoami">): string {
   ]);
 }
 
-/** Whether the server withheld a connected source's private details from this caller: it
- *  then answers no items, and a connected source always holds at least one. */
+/** Whether the server withheld a connected or crawl source's private details from this
+ *  caller: it then answers no items, and such a source always holds at least one. */
 export function detailsHidden(s: Pick<KnowledgeSource, "credential_mode" | "items">): boolean {
-  return s.credential_mode === "connected" && !s.items?.length;
+  return s.credential_mode !== "shared" && !s.items?.length;
 }

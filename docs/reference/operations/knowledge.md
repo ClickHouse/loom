@@ -610,7 +610,7 @@ Search the user's uploaded document library — bills, contracts, receipts, resu
 
 ## `knowledge.source.add`
 
-Register a document source on a namespace: a kind, what it reads (items and links, or a config) and how it reads them, a read-only shared credential or the caller's own connected account.
+Register a document source on a namespace: a kind, what it reads (items and links, or a config) and how it reads them: a read-only shared credential, the caller's own connected account, or a…
 
 `POST /v1/knowledge.source.add` · MCP `loom_knowledge_source_add` · role `writer` · write · audited · not listed under the MCP `all` toolset
 

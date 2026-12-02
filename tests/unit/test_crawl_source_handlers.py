@@ -182,6 +182,51 @@ async def test_a_listing_shows_crawl_options_only_to_an_operator_from_cached_gra
     (entry,) = out.sources
     assert asked == [False]
     assert entry.crawl_options == (_SOURCE.crawl_options if operator else {})
+    # A crawl source is nobody's own, and its details are an operator's alone.
+    assert entry.owned_by_caller is False
+    assert entry.items == (_SOURCE.items if operator else [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operator", [True, False])
+async def test_inspect_shows_a_crawl_source_and_its_documents_only_to_an_operator(
+    in_request: None,
+    world: dict[str, list[Any]],
+    monkeypatch: pytest.MonkeyPatch,
+    operator: bool,
+) -> None:
+    from types import SimpleNamespace
+
+    from server.knowledge.api.models_sources import KnowledgeSourceInspectInput
+
+    async def checked(_src: KnowledgeSource, *, fresh: bool = True) -> None:
+        if not operator:
+            raise crawl_sources.unavailable()
+
+    async def plan(*_a: Any) -> Any:
+        return SimpleNamespace(marked=False)
+
+    async def states(*_a: Any) -> dict[str, Any]:
+        return {}
+
+    collected: list[str] = []
+
+    async def titles(*_a: Any, **_k: Any) -> list[Any]:
+        collected.append("titles")
+        return []
+
+    monkeypatch.setattr(crawl_sources, "require_operator", checked)
+    monkeypatch.setattr(sources.source_access, "prepare", plan)
+    monkeypatch.setattr(sources.store, "read_states", states)
+    monkeypatch.setattr(sources.source_titles, "collect", titles)
+    out = await sources.handle_knowledge_source_inspect(
+        KnowledgeSourceInspectInput(org="org", namespace="team", name="workspace")
+    )
+    assert out.owned_by_caller is False
+    assert out.crawl_options == (_SOURCE.crawl_options if operator else {})
+    assert out.items == (_SOURCE.items if operator else [])
+    # Only an operator's inspect reads the source's document titles.
+    assert collected == (["titles"] if operator else []) and out.documents == []
 
 
 @pytest.mark.asyncio

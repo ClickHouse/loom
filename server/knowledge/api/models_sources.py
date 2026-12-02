@@ -225,9 +225,10 @@ class KnowledgeSourceCrawlProof(BaseModel):
 
 class KnowledgeSourceAddInput(BaseModel):
     """Register a document source on a namespace: a kind, what it reads (items and
-    links, or a config) and how it reads them, a read-only shared credential or the
-    caller's own connected account. A namespace admin may with a shared credential, and a
-    writer with their own connected account. Access is probed (a check of every item, or
+    links, or a config) and how it reads them: a read-only shared credential, the
+    caller's own connected account, or a delegated Workspace crawl of selected people. A
+    namespace admin may with a shared credential, and a writer with their own connected
+    account. Access is probed (a check of every item, or
     of the 20 given last, and a listing) before anything is stored; a probe that fails
     stores nothing. A name is refused while documents the sync worker wrote for an
     earlier source of that name are live. A shared credential is stored encrypted and
