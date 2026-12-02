@@ -315,6 +315,20 @@ async def test_redirect_is_not_followed(pin: list[str]) -> None:
 
 
 @pytest.mark.asyncio
+async def test_closing_delete_is_outside_the_request_budget(pin: list[str]) -> None:
+    counted = _Source()
+    async with _client(counted, approved_resource_ids=(_DOCUMENT,)) as client:
+        await client.read(_DOCUMENT)
+    used = sum(request.method != "DELETE" for request, _ in counted.calls)
+    assert any(request.method == "DELETE" for request, _ in counted.calls)
+    source = _Source()
+    limits = MCPLimits(max_requests=used)
+    async with _client(source, approved_resource_ids=(_DOCUMENT,), limits=limits) as client:
+        assert (await client.read(_DOCUMENT)).resource_id == _DOCUMENT
+    assert [method for _, method in source.calls][-1] == "DELETE"
+
+
+@pytest.mark.asyncio
 async def test_unapproved_resource_id_poison_session(pin: list[str]) -> None:
     source = _Source()
     async with _client(source, approved_resource_ids=(_DOCUMENT,)) as client:

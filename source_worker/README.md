@@ -114,6 +114,22 @@ Save the worker configuration as `config.json`:
 (default 3, at most 10), and `custom_ca`, which switches the credential service
 TLS roots from the system store to `vault-ca.pem` (default `false`).
 
+A profile's `config` may lower these `limits`, each shown with its default and
+ceiling:
+
+- `timeout_seconds` (30, 120) and `request_seconds` (10, 30): the read and each
+  upstream request.
+- `max_pages` (8, 32) and `max_results` (100, 1000): `tools/list` discovery.
+- `max_content_bytes` (1,000,000, 4,000,000): the document text.
+- `max_wire_bytes` (4,000,000, 16,000,000): one upstream response.
+- `max_requests` (64, 256): upstream HTTP requests per read, not counting the
+  closing `DELETE`.
+
+`max_wire_bytes` times `read_limits.concurrent` must fit the worker's 16 MiB
+budget, so the default `max_wire_bytes` allows at most four concurrent reads.
+`data_policy` caps the parser: `max_nodes` (4096), `max_depth` (16),
+`max_items` (1000) and `max_string_bytes` (1,000,000), each also its ceiling.
+
 A profile without `read` reads the selected resource with `resources/read`.
 A profile with `read` calls one approved tool instead. Replace the profile's
 `config` above with this one to read through a `read_document` tool:
@@ -290,7 +306,8 @@ exceeds the proxy's limit.
 `compose.yaml` starts the worker and its TLS proxy only when the `source-worker`
 profile is selected. It needs Docker Engine 28 or later, which provides the
 isolated gateway mode of the `worker-ingress` network. Place the worker
-configuration and public grant verifier under `operator/worker/config`, the
+configuration and public grant verifier, and with `vault.custom_ca` the
+`vault-ca.pem` roots, under `operator/worker/config`, the
 credential service token under `operator/worker/credentials`, and the TLS
 server chain, private key and trusted client CA under `operator/proxy`. Supply
 these files through deployment secret management and keep them out of the

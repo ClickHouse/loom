@@ -675,9 +675,11 @@ class _PinnedTransport(httpx.AsyncBaseTransport):
                     raise asyncio.CancelledError
                 if request.url != self.endpoint or request.method not in {"POST", "GET", "DELETE"}:
                     raise MCPSourceError("denied")
-                self.requests += 1
-                if self.requests > self.limits.max_requests:
-                    raise MCPSourceError("limit")
+                # The closing DELETE ends the session; it is outside the read's budget.
+                if not self.terminate_only:
+                    self.requests += 1
+                    if self.requests > self.limits.max_requests:
+                        raise MCPSourceError("limit")
                 await self._authorize()
                 if self.target is None:
                     async with self.pin_lock:
