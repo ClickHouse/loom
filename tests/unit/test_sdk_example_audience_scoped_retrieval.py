@@ -42,6 +42,7 @@ class Server:
         keeps_notes: bool = False,
         lists_revoked: bool = False,
         stale_finance_listings: frozenset[int] = frozenset(),
+        stale_finance_searches: frozenset[int] = frozenset(),
     ) -> None:
         self.searches_everything = searches_everything
         self.keeps_grants = keeps_grants
@@ -50,7 +51,11 @@ class Server:
         self.lists_revoked = lists_revoked  # collection.list lags behind a revoke
         # collection.list calls, counted from 0, that lag behind the finance grant
         self.stale_finance_listings = stale_finance_listings
+        # knowledge.search calls, counted from 0, that a process lagging behind the
+        # finance grant answers: naming the finance collection is refused
+        self.stale_finance_searches = stale_finance_searches
         self.listings = 0
+        self.search_count = 0
         self.revoked: set[tuple[str, str]] = set()  # (collection, user)
         self.grants: dict[str, set[str]] = {}  # collection → users who read it
         self.docs: dict[tuple[str, str], str] = {}  # (collection, source_uri) → content
@@ -133,6 +138,10 @@ class Server:
             if len(body.get("namespaces", [])) > 100:  # NamedNamespaces' max_length
                 return httpx.Response(422, json={"detail": {"code": "VALIDATION_ERROR"}})
             named = {ns, *map(name, body.get("namespaces", []))}
+            stale = self.search_count in self.stale_finance_searches
+            self.search_count += 1
+            if stale and any(n.startswith("col-example-finance-") for n in named):
+                return httpx.Response(403, json={"detail": {"code": "AUTH_INSUFFICIENT"}})
             if not all(reads(n) for n in named):
                 return httpx.Response(403, json={"detail": {"code": "AUTH_INSUFFICIENT"}})
             everything = self.searches_everything or body.get("namespace_scope") == "all_mine"
@@ -153,12 +162,18 @@ class Server:
         return httpx.Response(200, json={})
 
 
-# Fresh throughout; stale for the first two listings; fresh once, then stale again.
-@pytest.mark.parametrize("stale", [frozenset(), frozenset({0, 1}), frozenset({1, 2})])
+# Every process current; the first two listings lag; the first search lags.
+@pytest.mark.parametrize(
+    ("listings", "searches"),
+    [(frozenset(), frozenset()), (frozenset({0, 1}), frozenset()), (frozenset(), frozenset({0}))],
+)
 async def test_every_check_passes_and_the_run_removes_what_it_made(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], stale: frozenset[int]
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    listings: frozenset[int],
+    searches: frozenset[int],
 ) -> None:
-    server = Server(stale_finance_listings=stale)
+    server = Server(stale_finance_listings=listings, stale_finance_searches=searches)
     server.install(monkeypatch)
     example = load_example(monkeypatch)
     assert await example.main(sign=str) == 0

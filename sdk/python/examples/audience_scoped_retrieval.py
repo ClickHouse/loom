@@ -321,7 +321,8 @@ async def ask_in_private_then_in_shared(
     shared = host.conversation(person, "channel:support")
 
     # 1. In private, the reply may draw on the note and on both shared collections.
-    own = await search_until_found(host, private, {NOTE, SUPPORT, FINANCE})
+    # Wait only for the expected passages: one that should not be there still fails.
+    own = await search_until(host, private, {NOTE, SUPPORT, FINANCE}.issubset, GRANT_WAIT_S)
     print(f"private reply to {person} may draw on:")
     for passage in own:
         print(f"  {passage['content']}")
@@ -329,7 +330,7 @@ async def ask_in_private_then_in_shared(
         failures.append("the private request did not get the note and both collections")
 
     # 2. In the shared conversation, only on the collection its readers may all see.
-    seen = await search_until_found(host, shared, {SUPPORT})
+    seen = await search_until(host, shared, {SUPPORT}.issubset, GRANT_WAIT_S)
     print("\nshared reply in channel:support may draw on:")
     for passage in seen:
         print(f"  {passage['content']}")
@@ -391,7 +392,7 @@ async def ask_after_a_revoke(host: Host, person: str, lead: str, support: str) -
     drafted = shared.generation  # a reply is drafted here, from the passages held now
     async with host.as_person(lead, support) as loom:
         await loom.call("grants.revoke", {"subject": f"user:{person}"})
-    left = await search_until_empty(host, shared)
+    left = await search_until(host, shared, lambda texts: not texts, REVOKE_WAIT_S)
     print(f"\nafter the revoke, channel:support: {len(left)} passage(s)")
     if left:
         failures.append(f"{len(left)} passage(s) still came back after the revoke")
@@ -406,26 +407,15 @@ async def ask_after_a_revoke(host: Host, person: str, lead: str, support: str) -
     return failures
 
 
-async def search_until_found(
-    host: Host, talk: Conversation, wanted: set[str]
+async def search_until(
+    host: Host, talk: Conversation, done: Callable[[set[str]], bool], wait_s: float
 ) -> list[dict[str, str]]:
-    """Search until every wanted passage comes back, or GRANT_WAIT_S passes: a replica
-    may not yet hold the grants setup just made. The caller checks the last result, so
-    a passage that should not be there still fails the run."""
-    deadline = time.monotonic() + GRANT_WAIT_S
+    """Search until `done` holds for the passages, or `wait_s` passes. A process may lag
+    behind a grant or a revoke for about one ACL poll; the caller checks the last result."""
+    deadline = time.monotonic() + wait_s
     while True:
         found = await host.call_tool(talk, "search", {"query": QUESTION})
-        if wanted <= _texts(found) or time.monotonic() >= deadline:
-            return list(found)
-        await asyncio.sleep(0.5)
-
-
-async def search_until_empty(host: Host, talk: Conversation) -> list[dict[str, str]]:
-    """Search until nothing comes back, or REVOKE_WAIT_S passes."""
-    deadline = time.monotonic() + REVOKE_WAIT_S
-    while True:
-        found = await host.call_tool(talk, "search", {"query": QUESTION})
-        if not found or time.monotonic() >= deadline:
+        if done(_texts(found)) or time.monotonic() >= deadline:
             return list(found)
         await asyncio.sleep(0.5)
 
