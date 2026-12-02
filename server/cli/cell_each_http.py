@@ -80,7 +80,7 @@ class RateLimited(Refused):
 
 class Unready(Refused):
     """The router's census names a cell that `loom cell automation` has not provisioned,
-    or one not serving yet; the message names the cell and the next step."""
+    or one that is not serving and enforced; the message names the cell and the next step."""
 
 
 def _refuse() -> Refused:
