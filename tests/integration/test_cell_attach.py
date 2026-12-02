@@ -139,9 +139,7 @@ def genuine_cell_processes() -> bool:
 
 @pytest.fixture(scope="module")
 def router_dsn() -> str:
-    """The router directory's DSN. `cell_stores` requests it before the ClickHouse pair,
-    so an absent one skips before the pair is created
-    (`tests/unit/test_integration_suite_targets.py`)."""
+    """The router DSN; `cell_stores` requests it ahead of the ClickHouse pair so it skips first."""
     return os.environ.get("LOOM_ROUTER_PG_DSN") or pytest.skip("LOOM_ROUTER_PG_DSN not set")
 
 
