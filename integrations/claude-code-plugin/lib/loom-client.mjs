@@ -6,6 +6,7 @@
 // A hook runs on the agent's critical path against a remote server, so no
 // request may outlast its bound and nothing here throws.
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -31,6 +32,7 @@ import { fileURLToPath } from "node:url";
 // than that, and a shorter grace would kill a fire-and-forget post before it
 // left a slow link.
 import { DEFAULT_BOUND_MS, boundMs, rttCachePath } from "./hook-bounds.mjs";
+import { entrypointHeaders, hookNameHeaders, promptHeaders } from "./prompt-context.mjs";
 import { readJsonFile, tmpStatePath, writeJsonFile } from "./tmp-state.mjs";
 
 let _rttCache;
@@ -899,6 +901,11 @@ export function truncate(text, max = 2000) {
   return s.slice(0, max - 14).trimEnd() + "\n…[truncated]";
 }
 
+const _hookEntryHeaders = entrypointHeaders(process.argv[1], fileURLToPath(new URL("../hooks/", import.meta.url)));
+let _hookPromptHeaders = { ..._hookEntryHeaders };
+// The script a shared hook process is running (runHooksTogether), so each names itself.
+const _hookScript = new AsyncLocalStorage();
+
 // --- transport ----------------------------------------------------------------
 // Every request the plugin makes goes through requestJson: one bound, one
 // header set, one error shape. Nothing here throws or rejects.
@@ -918,6 +925,8 @@ export async function requestJson(
       headers: {
         ...(body === undefined ? {} : { "content-type": "application/json" }),
         ...(token ? { authorization: `Bearer ${token}` } : {}),
+        ..._hookPromptHeaders,
+        ...hookNameHeaders(_hookScript.getStore()),
         ...headers,
       },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -1225,6 +1234,7 @@ export async function runHooksTogether(raw, urls, payload, waits) {
   // Past any one hook's own bound: a settle of at most five seconds, then two requests.
   const exitMs = 2 * requestTimeoutMs() + 10000;
   scheduleExit(0, exitMs);
+  _hookPromptHeaders = { ..._hookEntryHeaders };
   shared = { raw, payload, mains: [], scopes: new Map(), tops: new Map() };
   for (const [i, url] of urls.entries()) {
     shared.script = basename(url);
@@ -1248,7 +1258,7 @@ export async function runHooksTogether(raw, urls, payload, waits) {
       }, waitMs);
     });
     try {
-      return await Promise.race([main(wait.signal), late]);
+      return await Promise.race([_hookScript.run(script, () => main(wait.signal)), late]);
     } catch (e) {
       // Swallowed, as runHookMain does: a script that throws, or is late, has no answer.
       reportSwallowed(e, script);
@@ -1394,13 +1404,22 @@ export function parsePayload(raw) {
   }
 }
 
+function attributeHookPayload(payload) {
+  const candidate = { ..._hookEntryHeaders, ...promptHeaders(payload) };
+  _hookPromptHeaders = Object.fromEntries(
+    Object.entries(candidate).filter(([, value]) => redactSecrets(value) === value),
+  );
+  return payload;
+}
+
 /** Read the host's hook payload (JSON on stdin), normalized. Resolves to a
  *  plain object: {} on EOF, on malformed JSON, on any non-object value and
  *  on a payload over MAX_STDIN_CHARS. Scripts that share a process share one
  *  parse: each gets an object of its own whose values are the others' too,
- *  and none changes them. */
+ *  and none changes them. Also sets the attribution headers (conversation,
+ *  prompt, tool call, hook event) that this process's requests carry. */
 export function readStdinJson() {
-  if (!shared) return readStdinText().then(parsePayload);
+  if (!shared) return readStdinText().then(parsePayload).then(attributeHookPayload);
   shared.payload ??= parsePayload(shared.raw);
-  return Promise.resolve({ ...shared.payload });
+  return Promise.resolve({ ...attributeHookPayload(shared.payload) });
 }

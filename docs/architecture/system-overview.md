@@ -163,7 +163,7 @@ carries `log_comment = "<op> <request_id>"` ([query attribution](clickhouse.md#q
 
 ### MCP
 
-`POST /mcp` is JSON-RPC 2.0 (`server/transport/mcp.py`, `_handle_request`). It serves the
+`POST /mcp` is JSON-RPC 2.0 (`server/transport/mcp.py`, `_dispatch_request`). It serves the
 protocol revisions in `MCP_SUPPORTED_PROTOCOL_VERSIONS` (`mcp_config.py`); `initialize`
 echoes the client's version when supported and the latest otherwise. There are no
 server-initiated events.
