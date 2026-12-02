@@ -213,6 +213,10 @@ def test_shape_masks_literals() -> None:
     b = corpus.shape_of("SELECT   1 FROM t WHERE org = 'bbb'   AND k = 999")
     assert a == b and len(a) == 12
     assert corpus.masked_head("SELECT 'x', 42") == "SELECT ?, ?"
+    assert (
+        corpus.masked_head("SELECT 1 -- a row's key\nWHERE x = 'p'")
+        == "SELECT ? -- a row's key WHERE x = ?"
+    )
 
 
 def test_drive_defects_are_moved_symbols_not_stub_rows() -> None:

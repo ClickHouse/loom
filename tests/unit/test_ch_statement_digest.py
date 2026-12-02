@@ -10,7 +10,7 @@ import pytest
 
 from server.core import ch as _ch
 from server.core.ch import query_tag_var, statement_settings
-from server.core.ch_statement_text import statement_digest, statement_shape
+from server.core.ch_statement_text import mask_literals, statement_digest, statement_shape
 
 _A = "SELECT memory_key, cosineDistance(embedding, [0.1, -0.2, 0.3]) AS d FROM loom.memory_embeddings WHERE org = 'o' AND namespace = 'ns' ORDER BY d LIMIT 10"
 _B = "SELECT memory_key, cosineDistance(embedding, [0.9, 0.8, -0.7]) AS d FROM loom.memory_embeddings WHERE org = 'other' AND namespace = 'x' ORDER BY d LIMIT 40"
@@ -22,6 +22,29 @@ def test_literals_do_not_change_the_shape_but_the_select_list_does() -> None:
     assert sa == sb
     assert sa != sc
     assert sa.startswith("sql:") and len(sa) == len("sql:") + 12
+
+
+def test_apostrophes_in_sql_comments_do_not_leak_later_literals() -> None:
+    line_a = "SELECT 1 -- a row's key\nWHERE x = 'p' AND y = 'q'"
+    line_b = "SELECT 1 -- a row's key\nWHERE x = 'p' AND y = 'zz'"
+    assert statement_shape(line_a) == statement_shape(line_b)
+    assert mask_literals(line_a) == "SELECT ? -- a row's key WHERE x = ? AND y = ?"
+
+    block_a = "SELECT 1 /* a row's key */ WHERE y = 'q'"
+    block_b = "SELECT 1 /* a row's key */ WHERE y = 'zz'"
+    assert statement_shape(block_a) == statement_shape(block_b)
+    assert mask_literals(block_a) == "SELECT ? /* a row's key */ WHERE y = ?"
+
+    paired_a = "SELECT 1 -- a row's key\nWHERE x = 'p' -- the user's\nAND y = 'q'"
+    paired_b = "SELECT 1 -- a row's key\nWHERE x = 'pp' -- the user's\nAND y = 'q'"
+    assert statement_shape(paired_a) == statement_shape(paired_b)
+
+
+def test_comment_markers_and_escaped_quotes_inside_string_literals() -> None:
+    a = "SELECT '-- not a comment', '/* also not */', 'it''s', 'it\\'s' WHERE x = 1"
+    b = "SELECT 'other', 'val', 'plain', 'other' WHERE x = 99"
+    assert statement_shape(a) == statement_shape(b)
+    assert mask_literals(a) == "SELECT ?, ?, ?, ? WHERE x = ?"
 
 
 def test_the_head_is_the_first_200_characters_with_whitespace_collapsed() -> None:
