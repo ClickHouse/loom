@@ -1754,8 +1754,9 @@ settings:
 
   # --- merged-PR backfill ---
 
-  # Months of merged PRs `loom code backfill-prs` (and a cold worker) fetch; matches the
-  # churn window in code/app/risk.py. [restart]
+  # Months of merged PRs the code_pr_history worker walks back through (a share each
+  # pass, with a token) and `loom code backfill-prs` loads in one run; matches the churn
+  # window in code/app/risk.py. [restart]
   # code_pr_backfill_months: 12
 
   # --- embedding recovery ---

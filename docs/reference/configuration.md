@@ -554,7 +554,7 @@ The code index's network git (clone, fetch, ls-remote, submodule update) through
 
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
-| `LOOM_CODE_PR_BACKFILL_MONTHS` | `int` | `12` |  | Months of merged PRs `loom code backfill-prs` (and a cold worker) fetch; matches the churn window in code/app/risk.py. |
+| `LOOM_CODE_PR_BACKFILL_MONTHS` | `int` | `12` |  | Months of merged PRs the code_pr_history worker walks back through (a share each pass, with a token) and `loom code backfill-prs` loads in one run; matches the churn window in code/app/risk.py. |
 
 ### Embedding recovery
 

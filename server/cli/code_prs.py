@@ -5,19 +5,18 @@ from __future__ import annotations
 
 import argparse
 import sys
+from datetime import timedelta
 from typing import Any
 
 from server.cli._ch import connect_code_plane
-from server.cli.code_run import _identity, _note, _repo_cfg
+from server.cli.code_run import _note, _repo_cfg
 from server.core.datetimes import naive_utc_now
 
 
 async def _backfill_prs(args: argparse.Namespace) -> int:
-    from datetime import date, timedelta
-
-    from server.clients.github import GitHubError, RateLimited, merged_prs_window
+    from server.clients.github import RateLimited
     from server.code.store.index import CodeRepo
-    from server.code.workers.pr_history import pr_rows
+    from server.code.workers.pr_backfill import github_step
     from server.core.ch import get_client
     from server.settings import settings
 
@@ -35,97 +34,45 @@ async def _backfill_prs(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
     await connect_code_plane(get_client(), args)
-    org, ns = _identity(args)
-    repo = CodeRepo()
-
-    months = args.months or settings.code_pr_backfill_months
-    oldest = naive_utc_now().date() - timedelta(days=30 * months)
-    # merged_at is immutable, so a calendar-day cursor walking BACKWARD is
-    # gapless and resumable: pr_backfill_date = the next day to fetch.
-    cursor_raw = await repo.get_state(org, ns, "pr_backfill_date")
-    day = date.fromisoformat(cursor_raw) if cursor_raw else naive_utc_now().date()
-
-    total = 0
-    while day >= oldest and total < args.max_prs:
-        try:
-            prs = await merged_prs_window(
-                cfg.repo, cfg.github_token, day.isoformat(), base=cfg.git_branch
-            )
-        except RateLimited as e:
-            print(f"rate limited ({e}); resume later — cursor kept at {day}", file=sys.stderr)
-            return 1
-        except GitHubError as e:
-            print(f"github error on {day}: {e}", file=sys.stderr)
-            return 1
-        if prs:
-            rows = await pr_rows(repo, org, ns, prs)
-            await repo.insert_rows("code_pr_history", rows)
-            total += len(rows)
-        print(f"  {day}: {len(prs)} merged PRs (total {total})")
-        day -= timedelta(days=1)
-        await repo.set_state(org, ns, "pr_backfill_date", day.isoformat())
-    print(f"backfill-prs: {total} PRs; next resume day {day}")
-    _note(prs=total, resume_day=day.isoformat())
+    step = await github_step(
+        cfg,
+        CodeRepo(),
+        months=args.months or settings.code_pr_backfill_months,
+        max_prs=args.max_prs,
+        progress=print,
+    )
+    if isinstance(step.error, RateLimited):
+        print(f"{step.error}; resume later — cursor kept at {step.at}", file=sys.stderr)
+        return 1
+    if step.error is not None:
+        print(f"github error on {step.at}: {step.error}", file=sys.stderr)
+        return 1
+    print(f"backfill-prs: {step.prs} PRs; next resume day {step.at}")
+    _note(prs=step.prs, resume_day=step.at)
     return 0
 
 
 async def _backfill_prs_forgejo(args: argparse.Namespace, cfg: Any) -> int:
-    """Merged PRs newest close first, back to `--months`, resuming after the close
-    time the last run stopped at (`pr_backfill_closed`, its page in
-    `pr_backfill_page`; a finished walk starts over at page 1, its rows rewritten as
-    the same versions). Forgejo's API has no merged-date search, so this walk
-    replaces GitHub's day windows. `--max-prs` should exceed the number of PRs closed
-    in one second, or a resume re-reads that second and makes no progress."""
-    from datetime import datetime, timedelta
-
-    from server.clients import forgejo
-    from server.clients.github import GitHubError, RateLimited
-    from server.code.domain.index.remote import forgejo_api_repo
+    """`forgejo_step` to the end of the walk; a finished walk starts over at page 1,
+    its rows rewritten as the same versions."""
+    from server.clients.github import RateLimited
     from server.code.store.index import CodeRepo
-    from server.code.workers.pr_history import pr_rows
+    from server.code.workers.pr_backfill import forgejo_step
     from server.core.ch import get_client
     from server.settings import settings
 
-    api = forgejo_api_repo(cfg.git_remote)
     await connect_code_plane(get_client(), args)
-    org, ns = cfg.org, cfg.namespace
-    repo = CodeRepo()
     months = args.months or settings.code_pr_backfill_months
+    step = await forgejo_step(cfg, CodeRepo(), months=months, max_prs=args.max_prs, progress=print)
+    if isinstance(step.error, RateLimited):
+        print(f"{step.error}; resume later — cursor kept at page {step.at}", file=sys.stderr)
+        return 1
+    if step.error is not None:
+        print(f"forgejo error at page {step.at}: {step.error}", file=sys.stderr)
+        return 1
     oldest = naive_utc_now() - timedelta(days=30 * months)
-    page = int(await repo.get_state(org, ns, "pr_backfill_page") or 1)
-    closed = await repo.get_state(org, ns, "pr_backfill_closed")
-    before = datetime.fromisoformat(closed) if closed else None
-    total = 0
-    while total < args.max_prs:
-        try:
-            prs, nxt, before = await forgejo.merged_prs_back_to(
-                api,
-                cfg.github_token,
-                oldest,
-                max_prs=min(200, args.max_prs - total),
-                base=cfg.git_branch,
-                start_page=page,
-                before=before,
-                max_pages=5,
-            )
-        except RateLimited as e:
-            print(f"rate limited ({e}); resume later — cursor kept at page {page}", file=sys.stderr)
-            return 1
-        except GitHubError as e:
-            print(f"forgejo error at page {page}: {e}", file=sys.stderr)
-            return 1
-        if prs:
-            await repo.insert_rows("code_pr_history", await pr_rows(repo, org, ns, prs))
-            total += len(prs)
-        print(f"  from page {page}: {len(prs)} merged PRs (total {total})")
-        closed = before.isoformat() if nxt and before else ""
-        await repo.set_state(org, ns, "pr_backfill_closed", closed)
-        await repo.set_state(org, ns, "pr_backfill_page", str(nxt or 1))
-        if not nxt:
-            break
-        page = nxt
-    print(f"backfill-prs: {total} PRs back to {oldest.date()}")
-    _note(prs=total)
+    print(f"backfill-prs: {step.prs} PRs back to {oldest.date()}")
+    _note(prs=step.prs)
     return 0
 
 

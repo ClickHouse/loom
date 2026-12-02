@@ -31,6 +31,7 @@ class CodePrHistoryResult:
     heads_filled: int = 0
     prs_upserted: int = 0
     reviews_upserted: int = 0
+    prs_backfilled: int = 0
     cursor: str = ""
     errors: list[str] = field(default_factory=list)
     note: str = ""
@@ -44,6 +45,7 @@ async def run_pass() -> CodePrHistoryResult:
         rec.outcome = {
             "prs_upserted": result.prs_upserted,
             "reviews_upserted": result.reviews_upserted,
+            "prs_backfilled": result.prs_backfilled,
             "heads_filled": result.heads_filled,
             "cursor": result.cursor,
             "errors": len(result.errors),
@@ -65,6 +67,7 @@ async def _run(result: CodePrHistoryResult) -> None:
     # entry early in the list cannot keep the later ones from ever syncing.
     configured = configured_repos()
     repos = rotate_to(configured, pass_context.resume_cursor())
+    walkable: list[Any] = []  # the entries whose forge answered this pass's sync
     for i, cfg in enumerate(repos):
         if budget.exhausted():
             pass_context.set_cursor(cfg.namespace)
@@ -90,7 +93,8 @@ async def _run(result: CodePrHistoryResult) -> None:
             if await awaits_first_index(cfg, repo):
                 result.note = f"{cfg.label}: no git_head watermark yet; run `loom code backfill`"
                 continue
-            await _sync_repo(cfg, repo, result)
+            if await _sync_repo(cfg, repo, result):
+                walkable.append(cfg)
             if cfg.pr_source == "github":  # issues, PR heads and reviews are GitHub's alone
                 await _sync_items(cfg, repo, result)
                 await _fill_pr_heads(cfg, repo, result)
@@ -98,6 +102,66 @@ async def _run(result: CodePrHistoryResult) -> None:
             result.errors.append(f"{cfg.label}: {type(e).__name__}: {e}")
             logger.exception("code_pr_history: repo %s failed", cfg.label)
             pass_context.note_failure(e, cfg.namespace)
+    await _backfill_windows(walkable, repo, budget, result)
+
+
+# ponytail: a fixed share of the token's hourly budget (a PR costs about three requests);
+# read X-RateLimit-Remaining instead if the walk starts to starve other GitHub readers.
+_BACKFILL_PRS_PER_PASS = 200
+
+
+async def _backfill_windows(
+    repos: list[Any], repo: Any, budget: Any, result: CodePrHistoryResult
+) -> None:
+    """A bounded step of each entry's walk back through `code_pr_backfill_months`, once
+    every entry's sync has answered: the sync reads only what changed since its cursor, so
+    without the walk a new repository's ledger starts on the day of its first pass. At
+    most `_BACKFILL_PRS_PER_PASS` PRs a pass, and a rate limit ends the phase, so the
+    syncs keep the larger part of the token's budget."""
+    from server.clients.github import RateLimited
+
+    for cfg in repos:
+        left = _BACKFILL_PRS_PER_PASS - result.prs_backfilled
+        if left <= 0 or budget.exhausted():
+            return
+        step_fn = await _window_step(cfg, repo)
+        if step_fn is None:
+            continue
+        pass_context.set_namespace(cfg.namespace)
+        try:
+            step = await step_fn(
+                cfg,
+                repo,
+                months=settings.code_pr_backfill_months,
+                max_prs=left,
+                stop=budget.exhausted,
+            )
+        except Exception as e:
+            result.errors.append(f"{cfg.label} backfill: {type(e).__name__}: {e}")
+            logger.exception("code_pr_history: backfill of %s failed", cfg.label)
+            pass_context.note_failure(e, cfg.namespace)
+            continue
+        result.prs_backfilled += step.prs
+        if isinstance(step.error, RateLimited):
+            result.note = f"{cfg.label}: backfill rate limited: {step.error}"
+            return
+        if step.error is not None:
+            logger.warning(
+                "code_pr_history: %s backfill stopped at %s: %s", cfg.label, step.at, step.error
+            )
+            result.errors.append(f"{cfg.label} backfill: {step.error}")
+
+
+async def _window_step(cfg: Any, repo: Any) -> Any:
+    """The walk step for an entry whose window is still open, else None. Without a
+    token the anonymous budget belongs to the sync."""
+    from server.code.workers import pr_backfill
+
+    if not cfg.github_token:
+        return None
+    if cfg.pr_source == "forgejo":
+        return None if await pr_backfill.forgejo_done(cfg, repo) else pr_backfill.forgejo_step
+    return pr_backfill.github_step
 
 
 def _pass_budget() -> Any:
@@ -169,7 +233,8 @@ async def _merged_prs(cfg: Any, since: datetime) -> list[Any]:
     )
 
 
-async def _sync_repo(cfg: Any, repo: Any, result: CodePrHistoryResult) -> None:
+async def _sync_repo(cfg: Any, repo: Any, result: CodePrHistoryResult) -> bool:
+    """The PRs merged since the cursor; False when the forge did not answer."""
     global _warned_no_token
     from server.clients.github import GitHubError, RateLimited
 
@@ -201,7 +266,7 @@ async def _sync_repo(cfg: Any, repo: Any, result: CodePrHistoryResult) -> None:
         prs = await _merged_prs(cfg, since)
     except RateLimited as e:
         result.note = f"rate limited: {e}"
-        return
+        return False
     except GitHubError as e:
         # Logged as well as counted: a private repo 404ing or a revoked token
         # would otherwise show only as a count on the Health tab.
@@ -209,11 +274,11 @@ async def _sync_repo(cfg: Any, repo: Any, result: CodePrHistoryResult) -> None:
             "code_pr_history: %s %s error (cursor kept): %s", cfg.label, cfg.pr_source, e
         )
         result.errors.append(f"{cfg.label}: {e}")
-        return
+        return False
 
     if not prs:
         result.cursor = cursor_raw
-        return
+        return True
 
     rows = await pr_rows(repo, org, ns, prs)
     pass_context.check_stop()  # after the GitHub reads: a lost lease writes nothing
@@ -226,6 +291,7 @@ async def _sync_repo(cfg: Any, repo: Any, result: CodePrHistoryResult) -> None:
     new_cursor = max(pr.updated_at for pr in prs).isoformat()
     await repo.set_state(org, ns, "pr_cursor", new_cursor)
     result.cursor = new_cursor
+    return True
 
 
 async def _sync_reviews(cfg: Any, repo: Any, org: str, ns: str, pr_numbers: list[int]) -> int:

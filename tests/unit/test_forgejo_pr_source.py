@@ -22,6 +22,7 @@ from server.clients import forgejo
 from server.clients.github import GitHubError, RateLimited
 from server.code.domain.index import repos as r
 from server.code.domain.index.remote import forgejo_api_repo, pr_web_url
+from server.code.workers import pr_backfill
 from server.settings import settings
 from tests.unit.code_fixtures import repo_config
 
@@ -288,6 +289,10 @@ async def test_a_connection_failure_is_a_github_error() -> None:
 # ---- the worker writes the same rows from a Forgejo entry --------------------------
 
 
+def _cursor_writes(repo: Any, key: str) -> list[str]:
+    return [c.args[3] for c in repo.set_state.call_args_list if c.args[2] == key]
+
+
 def _forgejo_entry() -> Any:
     return repo_config(
         org="o",
@@ -332,7 +337,8 @@ async def test_worker_writes_pr_rows_for_a_forgejo_entry(monkeypatch: pytest.Mon
     assert {q.url.path.rsplit("/", 1)[-1] for q in calls} <= {"pulls", "files"}
     assert all(str(q.url).startswith(API) for q in calls)
     newest = max(forgejo._parse_dt(p["updated_at"]) or datetime.min for p in pulls if p["merged"])
-    assert repo.set_state.call_args.args[2:] == ("pr_cursor", newest.isoformat())
+    # The pass then walks the history window, whose cursors are not this test's.
+    assert _cursor_writes(repo, "pr_cursor") == [newest.isoformat()]
 
 
 @pytest.mark.asyncio
@@ -363,6 +369,7 @@ async def test_backfill_walks_by_close_time_and_keeps_its_page() -> None:
     with (
         patch.object(forgejo, "get_client", return_value=_replay(routes, [])),
         patch.object(code_prs, "naive_utc_now", return_value=datetime(2026, 11, 27)),
+        patch.object(pr_backfill, "naive_utc_now", return_value=datetime(2026, 11, 27)),
         patch.object(code_prs, "connect_code_plane", AsyncMock()),
         patch("server.code.store.index.CodeRepo", return_value=repo),
     ):
@@ -427,6 +434,7 @@ async def test_a_backfill_resumed_after_a_reopen_reads_the_pr_that_moved_up() ->
         with (
             patch.object(forgejo, "get_client", return_value=_replay(routes, [])),
             patch.object(code_prs, "naive_utc_now", return_value=datetime(2026, 11, 27)),
+            patch.object(pr_backfill, "naive_utc_now", return_value=datetime(2026, 11, 27)),
             patch.object(code_prs, "connect_code_plane", AsyncMock()),
             patch("server.code.store.index.CodeRepo", return_value=repo),
         ):
@@ -529,7 +537,8 @@ async def test_the_worker_reads_past_ten_pages_of_other_branches_to_its_cursor()
     assert result.errors == []
     _table, written = repo.insert_rows.call_args_list[0].args
     assert sorted(x["pr_number"] for x in written) == [9001, 9002]
-    assert repo.set_state.call_args.args[2:] == ("pr_cursor", "2026-11-20T12:00:00")
+    # The pass then walks the history window, whose cursors are not this test's.
+    assert _cursor_writes(repo, "pr_cursor") == ["2026-11-20T12:00:00"]
 
     # A budget keeps the oldest PRs, so the cursor never passes one left unread.
     since = datetime(2026, 11, 1)

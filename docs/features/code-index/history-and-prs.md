@@ -19,15 +19,18 @@ incident records join in through a linked [tracker](../tracker/overview.md).
 
 | Table                     | Holds                                                                                                              | Filled by                                                                       |
 | ------------------------- | ------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------- |
-| `loom.code_pr_history`    | one row per merged PR of the namespace's branch: number, title, author, labels, files, linked issues, merge commit | the `code_pr_history` worker; `loom code backfill-prs` for the first months     |
+| `loom.code_pr_history`    | one row per merged PR of the namespace's branch: number, title, author, labels, files, linked issues, merge commit | the `code_pr_history` worker, back to `LOOM_CODE_PR_BACKFILL_MONTHS`            |
 | `loom.code_pr_reviews`    | inline review comments of merged PRs                                                                               | the same worker (`LOOM_CODE_PR_REVIEWS_ENABLED`, default on; needs a token)     |
 | `loom.code_gh_items`      | issues and PRs in any state, open PRs with the files their head touches                                            | the same worker (`LOOM_CODE_GH_ITEMS_ENABLED`, default on; skipped anonymously) |
 | `loom.code_backport_gaps` | the nightly set-wide backport report                                                                               | the `code_backport_gaps` worker                                                 |
 
 The worker uses `LOOM_CODE_GITHUB_TOKEN` or the entry's `github_token`, else GitHub's
 anonymous rate limit. A release-branch namespace holds the PRs merged into that branch,
-so "what changed on 2.4" reads the 2.4 namespace. `loom code backfill-prs` loads
-`LOOM_CODE_PR_BACKFILL_MONTHS` (12) of history for a new repository
+so "what changed on 2.4" reads the 2.4 namespace. Each pass syncs what changed since
+its cursor, then, with a token, walks back through `LOOM_CODE_PR_BACKFILL_MONTHS` (12)
+of merged PRs from where the last walk stopped: about 200 PRs a pass, ending the walk at
+a rate limit so the syncs keep most of the token's budget. `loom code backfill-prs` loads
+the same window in one run
 ([code index operations](../../operations/code-index-operations.md#first-index)).
 
 ### History stays inside the indexed head
