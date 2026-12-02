@@ -439,13 +439,13 @@
            ],
            "dest": "workers",
            "action": "_StoreAction",
-           "default": 1,
+           "default": null,
            "const": null,
            "choices": null,
            "nargs": null,
            "type": "server.cli.ops:_positive_int",
            "required": false,
-           "help": "--phase index: processes that index the cursor batches and run the edge pass, each with its own connection and --concurrency (1: this process)",
+           "help": "--phase index: processes that index the cursor batches and run the edge pass, each with its own connection and --concurrency (1: this process; default: LOOM_CODE_BACKFILL_WORKERS, else sized from the host's CPUs and free memory and from the number of files, for a run that runs the edge pass anyway)",
            "metavar": null
           },
           {
@@ -475,7 +475,7 @@
            "nargs": 0,
            "type": null,
            "required": false,
-           "help": "skip the implied second pass of a first full backfill",
+           "help": "skip the implied second pass of a first full backfill; the run then stays in one process unless --workers or LOOM_CODE_BACKFILL_WORKERS names a count. A pass owed by batches written side by side, in this run or an earlier one whose count was sized or set, cannot be declined",
            "metavar": null
           },
           {
@@ -3338,7 +3338,7 @@
         },
         {
          "dest": "answers-purge",
-         "help": "Tombstone cached code.ask answers (after a synthesis-model upgrade, stale weaker-model answers would otherwise be served forever — the cache only self-invalidates on cited-file change). Dry run by default (counts and samples the matches); --apply tombstones.",
+         "help": "Tombstone stored code.ask answers. Dry run by default (counts and samples the matches); --apply tombstones.",
          "metavar": "answers-purge"
         },
         {
@@ -3368,7 +3368,7 @@
         },
         {
          "dest": "warm",
-         "help": "Pre-seed the code.ask answer cache from a question list (one question per line, or JSONL with a 'question' field). Each miss pays one synthesis; every future asker fleet-wide gets the cached answer. Safe to re-run: hits are free.",
+         "help": "Pre-seed the code.ask answer cache from a question list (one question per line, or JSONL with a 'question' field). Each miss pays one synthesis; every future asker fleet-wide gets the cached answer. Safe to re-run: a hit skips synthesis.",
          "metavar": "warm"
         },
         {
@@ -13423,6 +13423,7 @@
             "host",
             "credential_sha256",
             "probe_url",
+            "upstream_url",
             "wait",
             "router"
            ]
@@ -13504,6 +13505,21 @@
            "type": null,
            "required": false,
            "help": "A later cell's probe listener address (not the first's)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--upstream-url"
+           ],
+           "dest": "upstream_url",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "A later cell's internal main-port origin (with --probe-url)",
            "metavar": null
           },
           {

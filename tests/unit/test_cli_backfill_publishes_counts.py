@@ -323,8 +323,8 @@ def _index(
     async def head(*_a: Any) -> str:
         return commit
 
-    async def paths(*_a: Any) -> list[str]:
-        return ["a.py"]
+    async def paths(*_a: Any) -> tuple[list[str], list[str] | None]:
+        return ["a.py"], None if paths_file else ["a.py"]
 
     async def batch(*_a: Any, **_k: Any) -> str:
         return held

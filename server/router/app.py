@@ -52,7 +52,6 @@ import contextlib
 import functools
 import hashlib
 import hmac
-import ipaddress
 import json
 import logging
 import re
@@ -237,6 +236,7 @@ class Router:
         # and the last one kept while the directory cannot be read.
         self._table: routing.Table | None = None
         self._table_at: float | None = None
+        self._table_gen = 0
         self._table_lock = asyncio.Lock()
         self._refreshing: asyncio.Task[None] | None = None
         self._http: httpx.AsyncClient | None = None
@@ -471,6 +471,7 @@ class Router:
                 )
                 if fresh:  # read by the request this one waited behind
                     return
+                generation = self._table_gen
                 try:
                     cells, aliases = await directory.routing()
                 except directory.DirectoryUnavailable as e:
@@ -482,7 +483,10 @@ class Router:
                         shared_host=settings.router_shared_host,
                         passthrough=settings.router_upstream_url,
                     )
-                self._table_at = self._clock()  # when the read ended, failed or not
+                # A registration during the read leaves the table stale: read again.
+                # A failed read stands for the window like a fresh one.
+                if generation == self._table_gen:
+                    self._table_at = self._clock()
         finally:
             self._refreshing = None
 
@@ -653,6 +657,10 @@ class Router:
             self._forget_credentials()
         return response
 
+    def _forget_routing(self) -> None:
+        self._table_gen += 1
+        self._table_at = None
+
     async def register(self, request: Request) -> JSONResponse:
         """`loom cell prepare`: register the cell once its probe address shows the stores
         prepare wrote its nonces to are the ones the cell serves from. The first cell
@@ -673,18 +681,26 @@ class Router:
             return _refused(503, e.reason, code="BACKEND_UNAVAILABLE")
         if refusal := await _probe(reg, nonces, self._probe_transport):
             return refusal
-        # Only a first cell has an upstream, and a rerun may come with none: it copies none.
-        if reg.upstream_url and (refusal := await _upstream_check(reg, self._probe_transport)):
+        # Both addresses must name the nonce-verified deployment before any insert.
+        if reg.upstream_url and (
+            refusal := await _upstream_check(
+                reg,
+                self._probe_transport,
+                names=_REGISTERING if reg.is_first else _LATER_REGISTERING,
+            )
+        ):
             return refusal
+        # A failed, cancelled or interrupted commit may still have landed, so every
+        # outcome, a refusal included, reads the hashes and routes again.
         try:
             row, written = await directory.register(reg)
         except directory.OperatorRefused as e:
             return _refused(409, e.reason)
         except directory.DirectoryUnavailable as e:
-            # Its commit may have landed: this replica reads the hashes again.
-            self._forget_credentials()
             return _refused(503, e.reason, code="BACKEND_UNAVAILABLE")
-        self._forget_credentials()  # its credential places from this replica at once
+        finally:
+            self._forget_credentials()
+            self._forget_routing()
         return JSONResponse(
             {
                 "cell": row.cell,
@@ -692,7 +708,7 @@ class Router:
                 "state": row.state,
                 "mode": row.mode,
                 "registered": written,
-                # The fingerprints attach accepted, which a rerun writes into the cell.
+                # A later cell's registered pair; the first cell's is None until attach/begin.
                 "current_fp": row.current_fp,
                 "next_fp": row.next_fp,
             }
@@ -846,8 +862,10 @@ class Router:
             return JSONResponse(
                 {
                     **_attach_answer(found),
-                    "router_upstream_url": _cell_address(settings.router_upstream_url) or "",
-                    "router_upstream_probe_url": _cell_address(settings.router_upstream_probe_url)
+                    "router_upstream_url": routing.cell_address(settings.router_upstream_url) or "",
+                    "router_upstream_probe_url": routing.cell_address(
+                        settings.router_upstream_probe_url
+                    )
                     or "",
                 }
             )
@@ -865,8 +883,8 @@ class Router:
             )
         probe_text = _text(body, "probe_url", needed=True)
         upstream_text = _text(body, "upstream_url")
-        probe_url = _cell_address(probe_text) if probe_text is not None else None
-        upstream_url = _cell_address(upstream_text) if upstream_text else ""
+        probe_url = routing.cell_address(probe_text) if probe_text is not None else None
+        upstream_url = routing.cell_address(upstream_text) if upstream_text else ""
         if not probe_url or upstream_text is None or upstream_url is None:
             return _refused(400, "address refresh requires normalized HTTP(S) host-only addresses")
         found = await _read_attaching(request.path_params["cell"])
@@ -878,8 +896,8 @@ class Router:
 
         def configured() -> bool:
             return not found.row.is_first or (probe_url, upstream_url) == (
-                _cell_address(settings.router_upstream_probe_url),
-                _cell_address(settings.router_upstream_url),
+                routing.cell_address(settings.router_upstream_probe_url),
+                routing.cell_address(settings.router_upstream_url),
             )
 
         if not configured():
@@ -902,7 +920,7 @@ class Router:
             _attach_answer,
         )
         if response.status_code in (200, 503):
-            self._table_at = None
+            self._forget_routing()
         return response
 
     async def configuration_placements(self, request: Request) -> JSONResponse:
@@ -913,9 +931,10 @@ class Router:
         if isinstance(expected, JSONResponse):
             return expected
         orgs = body.get("orgs")
+        keys_fp = _text(body, "keys_fp", needed=True)
         if (
             set(body) != {"orgs", "keys_fp"}
-            or _text(body, "keys_fp", needed=True) is None
+            or keys_fp is None
             or not isinstance(orgs, list)
             or any(cell_state.named_org(org) is None for org in orgs)
         ):
@@ -926,7 +945,7 @@ class Router:
             return _refused(400, "a configured org name is too long", code="ORG_TOO_LONG")
         return await _answered(
             lambda: directory.configuration_placements(
-                request.path_params["cell"], orgs, expected=expected, keys_fp=body["keys_fp"]
+                request.path_params["cell"], orgs, expected=expected, keys_fp=keys_fp
             ),
             lambda held: {"cell": request.path_params["cell"], "orgs": held},
         )
@@ -940,10 +959,11 @@ class Router:
             return expected
         if set(body) != {"action", "target_fp", "keys_fp", "nonces"}:
             return _refused(400, "configuration requires action, target_fp, keys_fp and nonces")
-        action, target, keys_fp = body["action"], body["target_fp"], body["keys_fp"]
+        action, target = body["action"], body["target_fp"]
+        keys_fp = _text(body, "keys_fp", needed=True)
         if action not in ("config", "finish", "revert") or not fingerprints.readable(target):
             return _refused(400, "configuration requires a supported action and readable target_fp")
-        if _text(body, "keys_fp", needed=True) is None:
+        if keys_fp is None:
             return _refused(400, f"keys_fp is text of 1 to {_TEXT_MAX} characters, no NUL")
         if not _nonces_shaped(body["nonces"]):
             return _refused(400, _NONCES_REFUSAL)
@@ -962,7 +982,7 @@ class Router:
             _attach_answer,
         )
         if response.status_code in (200, 503):
-            self._table_at = None
+            self._forget_routing()
         return response
 
     async def attach_begin(self, request: Request) -> JSONResponse:
@@ -1081,7 +1101,7 @@ class Router:
         # A 503's change may have committed: this replica reads the cell's issuers and state
         # on its next request either way.
         if response.status_code in (200, 503):
-            self._table_at = None
+            self._forget_routing()
             # Under the lock: a state read in flight stores its row first, then loses it.
             async with self._states_lock:
                 self._states.pop(name, None)
@@ -1108,7 +1128,7 @@ class Router:
         # A 503 is included: the removal may have committed (BACKEND_UNAVAILABLE).
         if response.status_code in (200, 503):
             self._forget_credentials()
-            self._table_at = None
+            self._forget_routing()
         return response
 
     async def _stores_check(
@@ -1203,7 +1223,7 @@ def _malformed_cell_refusal(request: Request) -> JSONResponse | None:
 PROBE_TIMEOUT = httpx.Timeout(10.0, connect=5.0)  # not a setting: the probe's shape bounds it
 PROBE_DEADLINE_S = 15.0  # not a setting: the whole probe, however slowly it answers
 # The longest a registration's answer can take: the read before the probe, the probe and
-# the first cell's upstream check, then the write. A client waits at least this long.
+# the main-port check and write. The client waits at least this long.
 REGISTER_ANSWER_MAX_S = (  # not a setting: derived
     directory.REFUSAL_READ_MAX_S + 2 * PROBE_DEADLINE_S + directory.REGISTER_MAX_S
 )
@@ -1358,33 +1378,22 @@ def _is_operator_hash(sha: str) -> bool:
     return hmac.compare_digest(sha, settings.router_operator_sha256)
 
 
-def _cell_address(value: str) -> str | None:
-    """A cell's probe or upstream address in the shape the forward's upstreams take
-    (`http(s)://host[:port]`, `routing.usable_upstream`), written one way however it is
-    spelled (host in lower case, IDNA-encoded, an IPv6 address compressed; no default
-    port and no trailing `/`; a fully qualified name keeps its final dot, as the forward
-    resolves it), so replicas that spell one address differently agree on it; the router
-    appends the path."""
-    if not routing.usable_upstream(value):
-        return None
-    u = httpx.URL(value)
-    # httpx lower-cases a name; an IPv6 address is compressed (lower-cased) below.
-    host = u.raw_host.decode("ascii")
-    if ":" in host:  # an IPv6 address, which httpx gives without its brackets
-        host = f"[{ipaddress.ip_address(host).compressed}]"
-    default = {"http": 80, "https": 443}[u.scheme]
-    return f"{u.scheme}://{host}" + ("" if u.port in (None, default) else f":{u.port}")
+# What only a later cell's registration names; a build that sends none of them predates it.
+_LATER_FIELDS = frozenset({"upstream_url", "current_fp", "next_fp", "keys_fp"})
 
 
 def _registration(
     cell: str, body: Any
 ) -> tuple[directory.Registration, dict[str, str | None]] | JSONResponse:
     known = {"host", "deployment_id", "credential_sha256", "bucket", "bucket_prefix"}
-    if not isinstance(body, dict) or set(body) - known - {"probe_url", "nonces", "held"}:
+    if not isinstance(body, dict) or (
+        set(body) - known - {"probe_url", "nonces", "held"} - _LATER_FIELDS
+    ):
         return _refused(
             400,
             "a registration is a JSON object of " + ", ".join(sorted(known)) + ", held and "
-            "nonces, with a later cell's probe_url",
+            "nonces, with a later cell's probe_url, upstream_url, current_fp, next_fp and "
+            "keys_fp",
         )
     deployment_id = body.get("deployment_id")
     if not is_text(deployment_id, IDENTITY_BYTES):
@@ -1424,7 +1433,7 @@ def _registration(
         # A cell's own settings refuse these (LOOM_DOCUMENT_S3_PREFIX), so no listener
         # could echo them back.
         return _refused(400, "a bucket's prefix is named, with no leading or trailing /")
-    probe_address = _cell_address(probe) if probe else ""
+    probe_address = routing.cell_address(probe) if probe else ""
     if probe_address is None:
         return _refused(400, "probe_url, when given, is http(s)://host[:port] with a valid host")
     # What needs no configuration is judged above; what depends on the first cell, below.
@@ -1442,8 +1451,12 @@ def _registration(
             return _refused(
                 400, "the first cell is probed at the router's own address: no probe_url"
             )
+        if "upstream_url" in body:
+            return _refused(400, "the first cell uses the router's upstream: no upstream_url")
+        if "current_fp" in body or "next_fp" in body or "keys_fp" in body:
+            return _refused(400, "the first cell registers no fingerprint pair or keys_fp")
         # The router's own configuration, never prepare's: the deployment it fronts.
-        address = _cell_address(settings.router_upstream_probe_url) or ""
+        address = routing.cell_address(settings.router_upstream_probe_url) or ""
         if not address:
             return _refused(
                 409,
@@ -1452,10 +1465,29 @@ def _registration(
             )
         # The upstream may be '': only a new row copies it (the directory refuses one
         # without it), and a rerun probes and answers without it.
-        upstream = _cell_address(settings.router_upstream_url) or ""
+        upstream = routing.cell_address(settings.router_upstream_url) or ""
+        keys_fp = ""
     else:
+        # Before the upgrade check: an older prepare always sent probe_url.
         if not probe_address:
             return _refused(400, "a later cell names its probe_url")
+        if not _LATER_FIELDS & body.keys():
+            return _refused(
+                400,
+                "a later cell's registration needs an upgraded `loom cell prepare`, which "
+                "sends " + ", ".join(sorted(_LATER_FIELDS)),
+            )
+        if not {"current_fp", "next_fp"} <= body.keys():
+            return _refused(400, "a later cell names current_fp and next_fp explicitly")
+        keys_fp = _text(body, "keys_fp", needed=True) or ""
+        if not keys_fp:
+            return _refused(400, f"a later cell names keys_fp: text of 1 to {_TEXT_MAX} characters")
+        proposed = _text(body, "upstream_url", needed=True)
+        upstream = (routing.cell_address(proposed) if proposed else None) or ""
+        if not upstream:
+            return _refused(400, "a later cell names its main-port upstream_url origin")
+        if upstream == probe_address:
+            return _refused(400, "the main-port upstream_url must differ from probe_url")
         address = probe_address
     reg = directory.Registration(
         cell=cell,
@@ -1467,11 +1499,17 @@ def _registration(
         probe_url=address,
         is_first=is_first,
         upstream_url=upstream,
+        current_fp=body.get("current_fp"),
+        next_fp=body.get("next_fp"),
+        keys_fp=keys_fp,
         tenancy_rows=held["tenancy_rows"],
         state_rows=held["state_rows"],
         prefix_objects=held["prefix_objects"],
         processes_without_cell=held["processes_without_cell"],
     )
+    # A first cell's pair fields are refused above; only a later cell records a pair.
+    if not is_first and (reason := fingerprints.later_pair_refusal(vars(reg))):
+        return _refused(400, reason)
     return reg, dict(nonces)
 
 
@@ -1590,6 +1628,8 @@ async def _probe(
 
 # What registration's upstream check names: the router's own settings, which it copies.
 _REGISTERING = ("LOOM_ROUTER_UPSTREAM_URL", "LOOM_ROUTER_UPSTREAM_PROBE_URL")
+# What a later cell's registration names: the addresses its own request sends.
+_LATER_REGISTERING = ("upstream_url", "probe_url")
 # What attach's names: the addresses the directory row records.
 _ATTACHING = ("the directory row's upstream_url", "its probe_url")
 
@@ -1600,11 +1640,11 @@ async def _upstream_check(
     *,
     names: tuple[str, str] = _REGISTERING,
 ) -> JSONResponse | None:
-    """None when the first cell's upstream (the deployment the shared host forwards to)
-    reports the deployment id its probe listener did, else the refusal, naming the upstream
-    and probe addresses as `names` does: the row's upstream must be the deployment probed.
-    The main port answers the id from memory and sets no rate of its own: a 429, 502, 503 or
-    504 there is a proxy's in front of it, and is asked again."""
+    """None when the main port reports the deployment id its probe listener did, else the
+    refusal, naming the upstream and probe addresses as `names` does: the row's upstream
+    must be the deployment probed. The main port answers the id from memory and sets no
+    rate of its own: a 429, 502, 503 or 504 there is a proxy's in front of it, and is asked
+    again."""
     upstream, probe = names
     fetched = await _fetch(reg.upstream_url + PROBE_PATH, transport)
     if fetched is None or fetched[0] in (429, 502, 503, 504):

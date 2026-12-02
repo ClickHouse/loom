@@ -24,7 +24,8 @@ existing read scopes. The [cost guide](../features/observability/cost-and-usage.
 describes configuration and warning timing.
 
 An optional `budget_alert_inbox` must name an existing inbox owned by the budget's
-namespace in the same org. Registration validates it and delivery rechecks ownership.
+namespace in the same org. `namespace.register` (`collection.budget_set` for a
+collection) validates it, and delivery rechecks ownership.
 Point checks and status polls schedule bounded background warnings through the existing
 task event stream, with at most 32 pending deliveries per process. Deliveries for one
 org run serially within the process so a namespace and user warning do not compete
@@ -90,8 +91,9 @@ rollback. Rollback requires a maintenance interval:
    also deletes unrelated data.
 4. Keep user caps and warnings disabled while older builds serve. After every serving
    process supports migration 107 again, restore the saved global default and reapply
-   the namespace user caps and alert inboxes with `namespace.register`. Read the
-   namespace policies and check the effective caps before resuming warning production.
+   the namespace user caps and alert inboxes with `namespace.register`, or
+   `collection.budget_set` for a collection. Read the namespace policies and check the
+   effective caps before resuming warning production.
 
 This limits activation during mixed-version operation and trades availability for
 privacy during rollback. Older task readers do not filter private warnings, and older

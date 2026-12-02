@@ -1041,6 +1041,36 @@ def test_a_viewer_adds_no_repository(control_plane_url, seed, tokens) -> None:
         assert detail["code"] != "AUTH_INSUFFICIENT", r.text[:200]
 
 
+def test_a_viewer_writes_no_tracker_source(control_plane_url, seed, tokens) -> None:
+    """The tracker source writes name no namespace, so the token's own role decides.
+    Tenant B's viewer and a principal of another org get the gate's 403 for each of
+    them. A writer of the org passes the gate and is answered by the handler, which
+    refuses a deployment that takes no registrations, an org that is not the tracker
+    org, or a source nobody registered, none of them as a missing role."""
+    source = {"org": seed.org, "name": "no-such-source"}
+    writes = {
+        "tracker.source.add": {
+            **source,
+            "host": "tracker.example.com",
+            "database": "qa",
+            "user": "reader",
+            "password": "not-a-credential",
+            "namespaces": [{"namespace": "tracker-none"}],
+        },
+        "tracker.source.set_mapping": {**source, "mapping": None},
+        "tracker.source.rotate": {**source, "user": "reader", "password": "not-a-credential"},
+        "tracker.source.remove": {**source, "confirm": "no-such-source"},
+    }
+    for op, body in writes.items():
+        for who in ("b_viewer", "other_org"):
+            r = _post(control_plane_url, tokens[who], op, body)
+            assert r.status_code == 403, f"{who} {op}: {r.text[:200]}"
+            assert r.json()["detail"]["code"] == "AUTH_INSUFFICIENT", f"{who} {op}"
+        r = _post(control_plane_url, tokens["b_writer"], op, body)
+        assert r.status_code not in (200, 403), f"{op}: {r.text[:200]}"
+        assert r.json()["detail"]["code"] != "AUTH_INSUFFICIENT", f"{op}: {r.text[:200]}"
+
+
 def test_a_dash_org_is_the_tokens_own_org(control_plane_url, seed, tokens) -> None:
     """An org of "-" is absent to the gate, which authorizes the call in the
     token's org; the write lands there, and another org's token naming "-"
