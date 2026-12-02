@@ -82,7 +82,9 @@ def _challenge(
     if (
         authority.org != route.approval_org
         or not authority.owner_namespace
-        or not route.approval_namespace
+        # A live read finds an account only in the source's collection, so the account
+        # is enrolled in the collection whose approval this checks.
+        or authority.owner_namespace != route.approval_namespace
         or not authority.owner
         or authority.owner == "-"
         or type(route.approval_generation) is not int

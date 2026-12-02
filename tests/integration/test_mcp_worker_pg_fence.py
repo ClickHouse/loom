@@ -330,3 +330,43 @@ async def test_a_busy_authority_row_withholds_the_frame(
             await _assert_busy_row_withholds_the_frame(await _seed_source(org), revocation)
     finally:
         await _cleanup(pg_conn, org)
+
+
+async def _assert_accounts_stay_in_their_collection(case: _Case) -> None:
+    from server.knowledge.store import pg_mcp_worker_approvals as approvals
+    from server.knowledge.store import pg_mcp_worker_enrollment as accounts
+
+    reader, scope = case.reader, case.scope
+    elsewhere = accounts.AccountKey(
+        scope.org, "elsewhere", reader.requester, reader.worker_id, reader.profile_digest, uuid4()
+    )
+    other = approvals.ApprovalKey(scope.org, "elsewhere", reader.worker_id, reader.profile_digest)
+    async with approvals.scope_transaction(other) as conn:
+        issued_at = await conn.fetchval(
+            "SELECT floor(extract(epoch FROM statement_timestamp()))::bigint"
+        )
+        challenge = accounts.Challenge(elsewhere, 1, uuid4(), issued_at, issued_at + 60)
+        assert await accounts.issue_challenge(conn, challenge, case.approver.origin)
+        assert await accounts.consume_challenge(conn, challenge, resource_space=case.realm)
+    args = (reader.requester, reader.worker_id)
+    assert await accounts.current_reader_account(scope.org, "team", *args, reader.connection_id)
+    # Each collection's account answers only there.
+    assert not await accounts.current_reader_account(
+        scope.org, "elsewhere", *args, reader.connection_id
+    )
+    assert not await accounts.current_reader_account(
+        scope.org, "team", *args, elsewhere.connection_id
+    )
+    assert await accounts.current_reader_account(
+        scope.org, "elsewhere", *args, elsewhere.connection_id
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_worker_account_serves_only_its_own_collection(pg_conn: Connection) -> None:
+    org = unique_org("worker-pg-collection")
+    try:
+        async with asyncio.timeout(15):
+            await _assert_accounts_stay_in_their_collection(await _seed_source(org))
+    finally:
+        await _cleanup(pg_conn, org)

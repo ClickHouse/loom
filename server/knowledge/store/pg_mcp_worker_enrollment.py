@@ -119,7 +119,7 @@ WHERE {_ACCOUNT_SCOPE}
 # A collection's account rows only: they are written and erased with that collection.
 _CURRENT_READER = """
 SELECT profile_digest, generation, active, resource_space FROM loom.mcp_worker_accounts
-WHERE org = $1 AND namespace = $5 AND user_id = $2 AND worker_id = $3 AND connection_id = $4
+WHERE org = $1 AND namespace = $2 AND user_id = $3 AND worker_id = $4 AND connection_id = $5
 """
 
 _REVOKE = f"""
@@ -218,7 +218,7 @@ async def current_reader_account(
     if not pg.enabled():
         return None
     return _reader_account(
-        await pg.fetchrow(_CURRENT_READER, org, owner, worker_id, connection_id, namespace)
+        await pg.fetchrow(_CURRENT_READER, org, namespace, owner, worker_id, connection_id)
     )
 
 
@@ -238,7 +238,7 @@ async def reader_account_on(
         _require_transaction(conn)
     query = _CURRENT_READER + " FOR SHARE NOWAIT" if lock else _CURRENT_READER
     return _reader_account(
-        await conn.fetchrow(query, org, owner, worker_id, connection_id, namespace)
+        await conn.fetchrow(query, org, namespace, owner, worker_id, connection_id)
     )
 
 

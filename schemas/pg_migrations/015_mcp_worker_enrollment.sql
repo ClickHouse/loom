@@ -26,6 +26,10 @@ CREATE INDEX IF NOT EXISTS mcp_worker_enrollment_challenges_active_connection
 CREATE INDEX IF NOT EXISTS mcp_worker_enrollment_challenges_by_user
     ON loom.mcp_worker_enrollment_challenges (org, user_id, namespace);
 
+-- Namespace erasure and the in-use check read a collection's rows.
+CREATE INDEX IF NOT EXISTS mcp_worker_enrollment_challenges_by_namespace
+    ON loom.mcp_worker_enrollment_challenges (org, namespace);
+
 CREATE TABLE IF NOT EXISTS loom.mcp_worker_accounts (
     org text COLLATE "C" NOT NULL,
     namespace text COLLATE "C" NOT NULL,
@@ -46,3 +50,6 @@ CREATE TABLE IF NOT EXISTS loom.mcp_worker_accounts (
 
 CREATE INDEX IF NOT EXISTS mcp_worker_accounts_by_user
     ON loom.mcp_worker_accounts (org, user_id, namespace);
+
+CREATE INDEX IF NOT EXISTS mcp_worker_accounts_by_namespace
+    ON loom.mcp_worker_accounts (org, namespace);

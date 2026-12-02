@@ -169,5 +169,5 @@ async def test_locked_reader_account_read_refuses_rather_than_waits(conn: Mock) 
     query, *bound = conn.fetchrow.await_args.args
     assert query.endswith(" FOR SHARE NOWAIT")
     # A collection reads only its own account rows.
-    assert "namespace = $5" in query
-    assert tuple(bound) == (_ORG, _REQUESTER, _WORKER, _CONNECTION, _NAMESPACE)
+    assert "namespace = $2" in query
+    assert tuple(bound) == (_ORG, _NAMESPACE, _REQUESTER, _WORKER, _CONNECTION)

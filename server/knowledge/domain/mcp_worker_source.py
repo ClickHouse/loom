@@ -111,8 +111,7 @@ def decode_worker_source(
         or not source.owner_subject
         or source.credential_enc
         or source.secret_enc
-        # A worker row carries no crawl approval, selection or credential either.
-        or source.crawl_options
+        # A worker row carries no crawl approval, registrant or credential either.
         or source.approval_enc
         or source.registrant_subject
         or source.crawl_generation

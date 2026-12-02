@@ -68,10 +68,14 @@ worker audience. It carries no credential, URL or tool arguments. The worker
 accepts grants only from its configured Loom issuer and resolves that exact
 connection with matching ownership and profile. It rejects an anonymous caller
 or a grant for another worker, owner, organization, connection or generation.
-For a team source, the reader enrolls a specific connection for the current
-selection. A different connection for the same endpoint or profile cannot
-stand in for it. The owner and reader connections must share a verified resource
-realm before the reader can request access to the selected identity.
+An account belongs to one collection: the source owner's account and each team
+reader's are enrolled in the source's own collection, and an account in another
+collection does not serve the read. One connection ID cannot serve two collections,
+so a worker issues a separate connection for each. For a team source, the reader
+enrolls a specific connection for the current selection. A different connection for
+the same endpoint or profile cannot stand in for it. The owner and reader
+connections must share a verified resource realm before the reader can request
+access to the selected identity.
 
 The worker validates the current connection before upstream use and before return.
 Loom checks current source, selection, connection and reader standing again before
@@ -126,13 +130,14 @@ credential export. An agent's own integration does not establish that authority.
 ## Account enrollment
 
 An authenticated owner selects an externally provisioned connection. Loom issues a
-short challenge for its exact organization, owner, worker, profile, nonce, opaque
-connection ID and generation. The worker has a separate key for signing its
-statement about the current account. Neither the challenge nor the statement
-includes the token or endpoint. Loom verifies the statement and checks approval
-again under the same store locks as it consumes the challenge. A retired generation
-cannot be restored by replaying a proof. Team readers still enroll their own
-accounts separately for the selected source.
+short challenge for its exact organization, collection, owner, worker, profile,
+nonce, opaque connection ID and generation; the collection must be the one whose
+approval it checks. The worker has a separate key for signing its statement about
+the current account. Neither the challenge nor the statement includes the token or
+endpoint. Loom verifies the statement and checks approval again under the same store
+locks as it consumes the challenge. A retired generation cannot be restored by
+replaying a proof. Team readers still enroll their own accounts separately for the
+selected source.
 
 The Postgres enrollment records contain only scoped identity, provenance,
 bindings, generation and expiry. Expired challenges can be removed in bounded
