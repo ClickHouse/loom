@@ -31,12 +31,17 @@ class _Conn:
         return "SELECT 1"
 
 
+def _no_pool():
+    raise AssertionError("the source lock never takes a pooled connection")
+
+
 def _pool(monkeypatch: pytest.MonkeyPatch, conn: _Conn) -> None:
     @asynccontextmanager
-    async def connection():
+    async def dedicated(**kwargs):
         yield conn
 
-    monkeypatch.setattr(pg_source_lock.pg, "connection", connection)
+    monkeypatch.setattr(pg_source_lock.pg, "dedicated", dedicated)
+    monkeypatch.setattr(pg_source_lock.pg, "connection", _no_pool)
 
 
 @pytest.mark.asyncio
@@ -122,7 +127,7 @@ async def test_an_unanswered_source_write_keeps_the_lock_until_its_send_bound(
     released: list[float] = []
 
     @asynccontextmanager
-    async def connection():
+    async def dedicated(**kwargs):
         try:
             yield _Conn(busy=False)
         finally:
@@ -137,7 +142,8 @@ async def test_an_unanswered_source_write_keeps_the_lock_until_its_send_bound(
         if pending:
             raise sources.leases.LeaseUnavailable("claim has unanswered writes")
 
-    monkeypatch.setattr(pg_source_lock.pg, "connection", connection)
+    monkeypatch.setattr(pg_source_lock.pg, "dedicated", dedicated)
+    monkeypatch.setattr(pg_source_lock.pg, "connection", _no_pool)
     monkeypatch.setattr(sources.pg, "enabled", lambda: True)
     monkeypatch.setattr(sources.leases, "holding", lease)
     monkeypatch.setattr(sources.rmt_carry, "send_bound_s", lambda: bound_s)

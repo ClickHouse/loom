@@ -198,7 +198,6 @@ async def test_owner_erasure_locks_each_namespace_then_deletes_by_org_and_subjec
         conn.calls.append(("begin", "", ()))
         yield conn
 
-    monkeypatch.setattr(enrollment.pg, "enabled", lambda: True)
     monkeypatch.setattr(enrollment.pg, "transaction", transaction)
     assert await enrollment.erase_subject(_ORG, _REQUESTER) == 2 * len(enrollment.SUBJECT_TABLES)
     begins = [i for i, call in enumerate(conn.calls) if call[0] == "begin"]
@@ -228,7 +227,6 @@ async def test_owner_discovery_reads_subjects_in_one_org_or_every_org(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     fetch = AsyncMock(return_value=[{"org": _ORG, "subject": _REQUESTER}])
-    monkeypatch.setattr(enrollment.pg, "enabled", lambda: True)
     monkeypatch.setattr(enrollment.pg, "fetch", fetch)
     assert await enrollment.owners([_REQUESTER], org=_ORG) == [(_ORG, _REQUESTER)]
     sql, names, org = fetch.await_args.args
@@ -250,7 +248,6 @@ async def test_owner_listing_refuses_past_the_registry_scan_bound(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     fetch = AsyncMock(return_value=[{"org": _ORG, "subject": f"s{n}"} for n in range(3)])
-    monkeypatch.setattr(enrollment.pg, "enabled", lambda: True)
     monkeypatch.setattr(enrollment.pg, "fetch", fetch)
     monkeypatch.setattr(enrollment.settings, "knowledge_connected_registry_scan_limit", 2)
     with pytest.raises(RuntimeError, match="source_worker_owner_bound"):

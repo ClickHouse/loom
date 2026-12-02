@@ -38,16 +38,16 @@ async def _release_after(stack: AsyncExitStack, delay_s: float) -> None:
 
 @asynccontextmanager
 async def exclusive(org: str, namespace: str, *, wait_s: float) -> AsyncIterator[Hold]:
-    """Hold the lock on one pooled connection for the block, and for `Hold.keep_s` after
-    it when the block sets that: a background task keeps the connection, so cancelling
-    the block cannot end the lock early. Releasing the connection ends it: the pool's
-    reset unlocks every advisory lock and resets `lock_timeout`, `statement_timeout` and
-    the `tcp_keepalives_*` settings. Getting a pooled connection can wait up to the
-    pool's own timeout on top of `wait_s`."""
+    """Hold the lock on a connection of its own for the block, and for `Hold.keep_s`
+    after it when the block sets that: a background task keeps the connection, so
+    cancelling the block cannot end the lock early. The connection is outside the pool,
+    so a write whose body needs pooled connections, or nests a second lease, never
+    waits on a pool its own locks fill. Closing the connection ends the session, and
+    with it the lock."""
     wait_ms = max(1, int(wait_s * 1000))
     hold = Hold()
     async with AsyncExitStack() as stack:
-        conn = await stack.enter_async_context(pg.connection())
+        conn = await stack.enter_async_context(pg.dedicated())
         try:
             # The pool's statement timeout must not end the wait before lock_timeout does.
             # The session holds the lock while it idles, so keepalives let Postgres drop it

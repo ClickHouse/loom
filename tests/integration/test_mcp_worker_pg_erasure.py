@@ -160,7 +160,7 @@ async def test_a_user_erasure_by_a_subject_s_string_deletes_no_worker_row(
         assert await _rows(stores, org, "team", "alice") == _expected(1, 1)
         assert await _rows(stores, org, "team", "bob") == _expected(1, 1)
         assert await _rows(stores, org, "elsewhere", "alice") == _expected(1, 1)
-        residue = await steps_pg.pg_residue(org, "user", "alice")
+        residue = await steps_pg.pg_residue(org, "user_id", "alice")
         assert not {f"pg:{table}" for table in _TABLES} & set(residue)
     finally:
         await _cleanup(stores, org)
