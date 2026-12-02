@@ -633,6 +633,34 @@ def test_merge_keeps_both_documents_of_the_reviewers_pair(tmp_path: Path) -> Non
     assert [d.relative_path for d in merged.documents] == ["pkg/second.ts", "pkg/first.ts"]
 
 
+@pytest.mark.parametrize("reverse", [False, True], ids=["malformed first", "literal first"])
+@pytest.mark.parametrize("projects", [None, ["pkg"]], ids=["no project", "owned by pkg"])
+def test_merge_keeps_paths_that_differ_only_by_a_malformed_byte(
+    tmp_path: Path, reverse: bool, projects: list[str] | None
+) -> None:
+    """A path with a stray 0xff byte decodes to the same text as one with a
+    literal U+FFFD. They are two documents; the merge keeps both, in either
+    input order. Ownership still reads the decoded text, which is the same
+    for both."""
+    malformed = _record(2, _record(1, b"pkg/a\xff.ts"))
+    literal = _record(2, _record(1, "pkg/a\ufffd.ts".encode()))
+    inputs = [literal, malformed] if reverse else [malformed, literal]
+    parts = []
+    for i, raw in enumerate(inputs):
+        part = tmp_path / f"part{i}.scip"
+        part.write_bytes(raw)
+        parts.append(part)
+    out = tmp_path / "merged.scip"
+    _MOD.merge_indexes(
+        parts,
+        out,
+        projects=None if projects is None else projects * len(parts),
+        known_projects=projects,
+    )
+    kept = [bytes(p) for field, p in _MOD._top_level_records(out.read_bytes()) if field == 2]
+    assert kept == [raw[2:] for raw in inputs]  # a two-byte record header, then the payload
+
+
 _DOCUMENT_PATH_PAYLOADS = {
     "no path": b"",
     "one path": _record(1, b"a.ts"),

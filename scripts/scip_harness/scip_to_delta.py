@@ -890,15 +890,20 @@ def _top_level_records(data: bytes):
             pos = skip(pos, wire, field, 0)
 
 
-def _document_path(payload) -> str:
-    """A serialized Document's relative_path (field 1), read without parsing
-    its occurrences. A singular field written more than once takes its last
-    value, as the protobuf parser takes it."""
+def _document_path_bytes(payload: bytes | memoryview) -> bytes:
+    """A serialized Document's relative_path (field 1) as the raw bytes, read
+    without parsing its occurrences. A singular field written more than once
+    takes its last value, as the protobuf parser takes it."""
     path = b""
     for field, value in _top_level_records(payload):
         if field == 1:
             path = bytes(value)
-    return path.decode("utf-8", "replace")
+    return path
+
+
+def _document_path(payload) -> str:
+    """The relative_path as text; a malformed byte reads as U+FFFD."""
+    return _document_path_bytes(payload).decode("utf-8", "replace")
 
 
 def _stream_documents(data, scip_pb2, *, paths: set[str] | None = None, ordered: bool = False):

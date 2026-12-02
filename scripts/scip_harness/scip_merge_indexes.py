@@ -15,9 +15,10 @@ symbols are concatenated. An all-empty input list, or only empty files,
 writes a zero-byte output so the converter treats it as an empty index.
 
 The merge reads only the top-level records and each document's
-relative_path, and copies the records it keeps byte for byte. Nothing is
-decoded, so a document python-protobuf would refuse (a string field that
-is not UTF-8) reaches the converter, which decides what to do with it. A
+relative_path, and copies the records it keeps byte for byte. Documents
+are told apart by the raw path bytes; the path is decoded only to ask which
+project owns it. A document python-protobuf would refuse (a string field
+that is not UTF-8) reaches the converter, which decides what to do with it. A
 record, fixed-width value, varint, tag or group that the protobuf parser would
 refuse is corrupt: the merge stops and names the part, as the whole-index parse
 used to.
@@ -51,6 +52,7 @@ _converter = _load_harness_module("scip_to_delta")
 _read_index = _converter._read_index
 _top_level_records = _converter._top_level_records
 _document_path = _converter._document_path
+_document_path_bytes = _converter._document_path_bytes
 
 _METADATA, _DOCUMENT, _EXTERNAL_SYMBOL = 1, 2, 3
 
@@ -118,7 +120,7 @@ def merge_indexes(
         raise SystemExit("--project count must match the number of indexes")
     owners = known_projects if known_projects is not None else (projects or [])
     metadata: list[Any] = []
-    documents: dict[str, Any] = {}
+    documents: dict[bytes, Any] = {}
     external_symbols: list[Any] = []
     has_payload = False
     for i, path in enumerate(paths):
@@ -131,9 +133,13 @@ def merge_indexes(
                 if field == _METADATA and not has_payload:
                     metadata.append(payload)
                 elif field == _DOCUMENT:
-                    rel = _document_path(payload)
+                    # Key on the raw bytes: two names that differ only by a
+                    # malformed byte and a literal U+FFFD decode alike but are
+                    # two documents. Ownership reads the decoded text.
+                    raw = _document_path_bytes(payload)
+                    rel = raw.decode("utf-8", "replace")
                     if project is None or _keeps(project, rel, owners):
-                        documents[rel] = payload
+                        documents[raw] = payload
                 elif field == _EXTERNAL_SYMBOL:
                     external_symbols.append(payload)
         except ValueError as e:
