@@ -98,7 +98,7 @@ jobs:
           rendered=$(helm template source-worker "$chart" -f "$values")
           printf '%s\n' "$rendered" | kubeconform -strict -summary -kubernetes-version 1.30.0
           grep -Fq 'ipFamilies: [IPv4]' <<< "$rendered"
-          # Each value is refused by the schema and, with the schema skipped, by the
+          # Each value is refused with the schema on and, with it skipped, by the
           # templates themselves, which must name why.
           refused() {
             if helm template source-worker "$chart" -f "$values" --set-string "$1"; then

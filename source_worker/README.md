@@ -316,12 +316,12 @@ enforces a separate connection and task limit before the handler runs. When that
 limit is reached, the listener returns a plain-text `503` that the TLS proxy
 passes through. Callers must handle that `503` without expecting the worker's
 JSON envelope. The TLS proxy also answers with nginx's HTML error page, without
-that envelope: `404` for query strings and request targets outside the two
-routes, `413` for a body over one byte, `400` for a one-byte body, chunked
-transfer encoding, a duplicate `Authorization` header, an oversized header or a
-missing, untrusted or expired client certificate (some TLS stacks see a
-handshake alert for the last two instead), `414` for a request line over the
-header buffer, and `502` while the worker is stopped or restarting.
+that envelope: `404` for any request other than an HTTP/1.1 `POST` to one of the
+two routes, query strings included, `413` for a body over one byte, `400` for a
+one-byte body, chunked transfer encoding, a duplicate `Authorization` header, an
+oversized header or a missing, untrusted or expired client certificate (some TLS
+stacks see a handshake alert for the last two instead), `414` for a request line
+over the header buffer, and `502` while the worker is stopped or restarting.
 
 ## Docker Compose
 

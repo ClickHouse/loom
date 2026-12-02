@@ -91,6 +91,13 @@ class TestCredentialStore(unittest.IsolatedAsyncioTestCase):
             await store.get(self.binding.connection_id)
         self.assertLess(asyncio.get_running_loop().time() - started, 2)
 
+    async def test_a_revoked_record_is_denied(self) -> None:
+        self.record = {**self.record, "state": "revoked"}
+        store = self._store()
+        self.addAsyncCleanup(store.aclose)
+        with self.assertRaisesRegex(ReadFailure, "^denied$"):
+            await store.get(self.binding.connection_id)
+
     async def test_a_version_due_for_automatic_deletion_is_still_live(self) -> None:
         self.metadata = {**self.metadata, "deletion_time": "2999-01-01T00:00:00.123456789Z"}
         store = self._store()
