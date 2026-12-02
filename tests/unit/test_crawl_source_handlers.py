@@ -11,11 +11,13 @@ from typing import Any
 
 import pytest
 
+from server.clients import _vendor
 from server.core import request_work
-from server.core.errors import ValidationError
+from server.core.errors import BackendUnavailableError, ValidationError
 from server.knowledge.api.models_sources import (
     KnowledgeSourceAddInput,
     KnowledgeSourceCrawlOptions,
+    KnowledgeSourceListInput,
     KnowledgeSourceRemoveInput,
     KnowledgeSourceSyncNowInput,
     KnowledgeSourceUpdateInput,
@@ -154,7 +156,6 @@ async def test_namespace_retirement_clears_the_crawl_selection(
 async def test_a_listing_shows_crawl_options_only_to_an_operator_from_cached_grants(
     in_request: None, world: dict[str, list[Any]], monkeypatch: pytest.MonkeyPatch, operator: bool
 ) -> None:
-    from server.knowledge.api.models_sources import KnowledgeSourceListInput
 
     asked: list[bool] = []
 
@@ -199,8 +200,6 @@ async def test_a_listing_shows_crawl_options_only_to_an_operator_from_cached_gra
 async def test_a_provider_outage_answers_retryably_and_a_refusal_does_not(
     in_request: None, raised: str, retryable: bool
 ) -> None:
-    from server.clients import _vendor
-    from server.core.errors import BackendUnavailableError
 
     errors: dict[str, Exception] = {
         "unreachable": _vendor.Unreachable("delegated read unavailable"),
