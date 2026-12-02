@@ -1332,9 +1332,12 @@ changes. Under `entry-lock --tier go`, which sees only its command's exit and ou
 clean exit with no such failure clears it. A module that fails for any other reason
 still fails the tier, and its record names the unreachable ones too. Every pass runs a
 module that fails the tier again, from the base of the window it failed in, until it
-builds, whether or not the branch has moved. A failing `module` record that no retry
-key names clears `scip_commit_go` (detail `module failure`), so the next passes run
-every module until one finishes.
+builds, whether or not the branch has moved. The unreachable modules of that pass run
+again with it, so the pass that builds it records them `unavailable` instead of clearing
+the tier. A failing `module` record that no retry key names clears `scip_commit_go`
+(detail `module failure`), so the next passes run every module until one finishes. A
+delta refused from a retried module's base holds that module's run only: the window's
+modules still run and the watermark moves on.
 
 The record is read where each reader already looks:
 

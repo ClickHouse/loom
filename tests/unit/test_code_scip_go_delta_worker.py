@@ -692,3 +692,95 @@ async def test_an_unavailable_note_at_the_current_commit_does_not_run_every_modu
     state = {"git_head": "b" * 40, "scip_commit_go": "b" * 40, "tier_health:go": note}
     assert await _passes(monkeypatch, tmp_path, state, ["done lib\n"], []) == []
     assert state["tier_health:go"] == note
+
+
+@pytest.mark.asyncio
+async def test_a_module_that_cannot_be_fetched_runs_again_with_a_module_that_failed_beside_it(
+    monkeypatch, tmp_path: Path
+) -> None:
+    from server.code.domain.index import tier_health
+
+    state = {"git_head": "b" * 40, "scip_commit_go": "a" * 40}
+    calls: list[tuple[str, str, list[str]]] = []
+    logs = {"lib": "skip lib: scip-go failed: x\n", "svc": f"{_PRIVATE}\n"}
+
+    async def fake_harness(co, base, head, out_dir, modules, cfg):
+        calls.append((base, head, modules))
+        return "".join(logs[m] for m in modules)
+
+    _host(monkeypatch, tmp_path)
+    monkeypatch.setattr(w, "git", AsyncMock())
+    monkeypatch.setattr(w, "_run_harness", fake_harness)
+    monkeypatch.setattr(w, "_module_dirs", AsyncMock(return_value=["lib", "svc"]))
+    monkeypatch.setattr(w, "_changed_paths", AsyncMock(return_value=["lib/a.go", "svc/a.go"]))
+    p1, p2 = _patched(_stateful_repo(state), [_Cfg()])
+    with p1, p2:
+        await w.run_pass()  # `lib` will not build, `svc` cannot fetch a dependency
+    record = tier_health.parse("go", state["tier_health:go"])
+    assert record.failing and "lib" in record.error and "svc" in record.error
+    # no new commit, and `lib` builds now: `svc` runs again beside it and keeps its note
+    logs["lib"] = "done lib\n"
+    with p1, p2:
+        await w.run_pass()
+    assert calls[1:] == [("a" * 40, "b" * 40, ["lib", "svc"])]
+    assert tier_health.parse("go", state["tier_health:go"]).state == "unavailable"
+    assert state["scip_commit_go_retry"] == "" and state["scip_commit_go"] == "b" * 40
+    with p1, p2:
+        await w.run_pass()  # the note alone is not retried
+    assert len(calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_refused_retry_holds_its_own_run_not_the_window(
+    monkeypatch, tmp_path: Path
+) -> None:
+    from server.code.domain.index import tier_health
+
+    t0 = datetime(2026, 1, 1, tzinfo=UTC)
+    record = tier_health.failed(None, "go", "TierDegraded: svc: scip-go failed:", t0)
+    state = {
+        "git_head": "c" * 40,
+        "scip_commit_go": "b" * 40,
+        "scip_commit_go_retry": json.dumps({"svc": "a" * 40}),
+        "tier_health:go": record.to_json(),
+    }
+    monkeypatch.setattr(w.settings, "code_scip_delta_max_nodes", 10)
+    calls: list[tuple[str, str, list[str]]] = []
+
+    async def fake_harness(co, base, head, out_dir, modules, cfg):
+        calls.append((base, head, modules))
+        n = 5 if base == "a" * 40 else 0  # the retry's delta from `a` is over the node cap
+        for m in modules:
+            files = [{"path": f"{m}/z{i}.go", "symbols": [], "edges": []} for i in range(n)]
+            (out_dir / f"{m}.json").write_text(
+                json.dumps({"delta_version": 1, "commit": head, "files": files})
+            )
+        return "".join(f"done {m}\n" for m in modules)
+
+    async def fake_apply(repo, org, ns, delta):
+        from server.code.app.index.scip_delta import ScipApplyStats
+
+        return ScipApplyStats(files=0)
+
+    _host(monkeypatch, tmp_path)
+    monkeypatch.setattr(w, "git", AsyncMock())
+    monkeypatch.setattr(w, "_run_harness", fake_harness)
+    monkeypatch.setattr(w, "_module_dirs", AsyncMock(return_value=["lib", "svc"]))
+    monkeypatch.setattr(w, "_changed_paths", AsyncMock(return_value=["lib/a.go"]))
+    monkeypatch.setattr("server.code.app.index.scip_delta.apply_delta", fake_apply)
+    p1, p2 = _patched(_stateful_repo(state), [_Cfg()])
+    with p1, p2:
+        refused = await w.run_pass()
+    assert refused.errors and "FileRefused" in refused.errors[0]
+    assert calls == [("a" * 40, "c" * 40, ["svc"])]
+    # the same inputs: the retry's run is held, the window's runs and moves the watermark
+    with p1, p2:
+        held = await w.run_pass()
+    assert held.skipped and not held.errors, held.errors
+    assert calls[1:] == [("b" * 40, "c" * 40, ["lib"])]
+    assert state["scip_commit_go"] == "c" * 40
+    assert json.loads(state["scip_commit_go_retry"]) == {"svc": "a" * 40}
+    assert tier_health.parse("go", state["tier_health:go"]).failing
+    with p1, p2:
+        await w.run_pass()  # nothing else to run: the retry stays held
+    assert len(calls) == 2
