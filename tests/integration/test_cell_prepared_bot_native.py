@@ -400,11 +400,10 @@ def _directory_after_provision(case, later, registered, after):
             await conn.close()
 
     stored, audits = asyncio.run(read())
-    stored = json.loads(stored) if isinstance(stored, str) else stored
+    stored = json.loads(stored)
     assert sorted(stored, key=lambda entry: entry["purpose"]) == pair  # no key material
     assert len(audits) == 1
-    detail = audits[0]["detail"]
-    detail = json.loads(detail) if isinstance(detail, str) else detail
+    detail = json.loads(audits[0]["detail"])
     assert sorted(detail["bots"], key=lambda entry: entry["purpose"]) == pair
     return {"state": after["state"], "mode": after["mode"], "placed_orgs": 0, "pair": pair}
 
@@ -449,7 +448,6 @@ class _NativeCase:
     stores: ExitStack
     cleanup: dict
     cleanup_errors: list
-    births: list
     admin: Any
     admin_dsn: str
     home: Path
@@ -681,7 +679,7 @@ def _prove_normal_cycle(case):
         }
     if case.cleanup_errors:
         raise case.cleanup_errors[0]
-    receipt["retired_participant_ids"] = _retired(case.births, case.nodes)
+    receipt["retired_participant_ids"] = _retired(case.cleanup["births"], case.nodes)
     wait_until(
         lambda: asyncio.run(
             _no_backends(
@@ -748,7 +746,6 @@ def test_normal_prepared_later_cell_proves_both_bootstrap_keys(
                 stores=stores,
                 cleanup=cleanup,
                 cleanup_errors=cleanup_errors,
-                births=births,
                 admin=admin,
                 admin_dsn=admin_dsn,
                 home=home,
