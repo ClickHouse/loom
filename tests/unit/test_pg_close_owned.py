@@ -341,7 +341,7 @@ async def test_failed_migration_abort_preserves_first_and_finishes_context(
     real_wait, real_failed, real_retrieve = (
         asyncio.wait,
         pg_migrate._failed_migration,
-        pg._retrieve_task,
+        pg.retrieve_task,
     )
 
     class Context:
@@ -387,7 +387,7 @@ async def test_failed_migration_abort_preserves_first_and_finishes_context(
     monkeypatch.setattr(pg, "close_owned", close)
     monkeypatch.setattr(conn, "terminate", abort)
     monkeypatch.setattr(asyncio, "wait", wait)
-    monkeypatch.setattr(pg, "_retrieve_task", retrieve)
+    monkeypatch.setattr(pg, "retrieve_task", retrieve)
     try:
         await pg_migrate.migrate(tmp_path, connect=Context, schema="test")
     except BaseException as observed:  # noqa: BLE001 — native test failures must remain inert.
