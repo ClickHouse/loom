@@ -90,8 +90,10 @@ async def check_arguments(input: CellActionInput) -> None:
             if problem := await keyring.retire_refusal(input.kid, ch=get_client()):
                 raise ValidationError(problem)
         elif isinstance(input, CellBlacklistGlobalAddInput) and input.pattern_type == "regex":
-            # The add's own 422, the global scope's RE2 program budget included.
-            await blacklist.reject_bad_regex(input.pattern, "global", "*", "*")
+            try:  # the add's own refusal, the global scope's RE2 program budget included
+                await blacklist.reject_bad_regex(input.pattern, "global", "*", "*")
+            except HTTPException as refused:
+                raise ValidationError("the regex is refused") from refused
     except (ValidationError, ValueError, TypeError, OverflowError) as error:
         raise HTTPException(422, detail={"code": "invalid_arguments"}) from error
 
