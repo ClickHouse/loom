@@ -933,6 +933,19 @@ test("a lookup waits for another process's answer no longer than its own bound, 
   fs.rmSync(held);
 });
 
+test("a lookup that times out keeps the answer another process wrote meanwhile", async (t) => {
+  const { home, dir } = checkout(t);
+  const good = { ts: Date.now(), indexed: true, org: "o", namespace: "code-shared", status: null };
+  // No answer from the server (a timeout), while the session's other process writes its answer.
+  const post = async () => {
+    writeCache(dir, { ...good, ts: Date.now() }, home, { token: TOKEN });
+    return null;
+  };
+  const { entry } = await lookupIndexedRepo(dir, { tmp: home, token: TOKEN, post, timeoutMs: 1000 });
+  assert.equal(entry.namespace, "code-shared");
+  assert.equal(readCache(dir, Date.now(), home, { token: TOKEN }).namespace, "code-shared");
+});
+
 test("a dead claim is removed while it is the one that was read, and a claim taken since stays", (t) => {
   const { home } = checkout(t, "");
   const key = "checkout";

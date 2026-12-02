@@ -38,10 +38,11 @@ def refused_for_agent(source: str) -> bool:
     return True
 
 
-# Every command resolves the server URL and the token in the plugin hooks'
-# order (`resolveServerUrl` / `resolveToken` in the plugin's loom-client.mjs),
-# so `loom <cmd>` and the hooks on one machine reach the same server as the
-# same principal. `home` and `env` default to the process's.
+# Every command resolves the server URL and the token in the base-URL order of
+# Codex's and hand-wired hooks (`resolveServerUrl` / `resolveToken` in the
+# plugin's loom-client.mjs), so `loom <cmd>` and those hooks on one machine
+# reach the same server as the same principal. Claude Code's plugin hooks follow
+# their installed MCP endpoint instead. `home` and `env` default to the process's.
 
 
 def _env(env: Mapping[str, str] | None) -> Mapping[str, str]:

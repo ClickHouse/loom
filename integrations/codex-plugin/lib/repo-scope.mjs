@@ -687,7 +687,14 @@ async function askIndexedRepo(
     }
   }
   const key = scopeKey(root, env);
-  if (key && cache) writeCache(key, entry, tmp, { serverUrl, token: bearer });
+  const asked = { serverUrl, token: bearer };
+  if (key && cache) {
+    // A lookup that timed out does not replace an answer another process
+    // wrote meanwhile (the hook beside a slower headers helper): it takes it.
+    const current = entry.unresolved ? readCache(key, Date.now(), tmp, asked) : null;
+    if (current && !current.unresolved) return { entry: current, status: current.status || null, remotes };
+    writeCache(key, entry, tmp, asked);
+  }
   return { entry, status: entry.status || null, remotes };
 }
 

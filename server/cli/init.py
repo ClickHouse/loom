@@ -3,8 +3,8 @@
 One command, no human, no operator: POST `/v1/auth/agent-signup` on a
 server that has `LOOM_SELF_SIGNUP=open`, write the returned token where the
 hooks, the SDK and every `loom` subcommand look for one (`~/.loom/token`,
-0600) and the server URL + namespace + org where the coding-agent plugins
-look (`~/.loom/config.json`, 0600), then print the two facts the operator of
+0600) and the server URL + namespace + org where the CLI, Codex's and
+hand-wired hooks look (`~/.loom/config.json`, 0600), then print the two facts the operator of
 the bot needs: how the bot connects, and the claim code a person enters once
 at the claim page, with a password of their own, to take ownership of the namespace.
 

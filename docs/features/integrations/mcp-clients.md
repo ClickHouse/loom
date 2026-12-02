@@ -65,8 +65,9 @@ session has with the server alone and with the plugin:
   interactive sessions only: not under `claude -p`, the Agent SDK, GitHub Actions or
   cloud sessions. Those sessions get Loom's guidance from the plugin's skills, the
   standalone bundles in a skills folder or the agent instructions block.
-- **No skill twice.** The Claude Code plugin's MCP entry is served no skill: its URL
-  names the `plugin` profile. The Codex plugin's entry and the skills-only packages
+- **No skill twice.** The Claude Code plugin's MCP entry is served no skill: its
+  default endpoint names the `plugin` profile, and a `server_url` without it is served
+  the skills. The Codex plugin's entry and the skills-only packages
   connect with an ordinary URL, so a client of theirs that loads served skills lists
   the served ones beside the installed ones, each under its server's name.
 - **Size.** The two names and descriptions are under 700 characters, the part a

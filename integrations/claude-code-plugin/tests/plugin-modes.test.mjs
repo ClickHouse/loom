@@ -105,7 +105,13 @@ test("a session sends its mode's ops and no other: prompt, read, grep, edit, tes
   // checkout: the server names the namespace on a code call and tags a save, so
   // the session is told neither. A memory-only connection carries no checkout,
   // and its session is told the tag.
-  for (const s of [both, unset, code]) assert.equal(s.startText + s.promptContext, "");
+  // The scope line is redundant there but may come when the headers helper's note
+  // arrives after SessionStart's short wait for it (the helper waits for the
+  // context SessionStart publishes).
+  for (const s of [both, unset, code]) {
+    assert.equal(s.promptContext, "");
+    assert.ok(s.startText === "" || /^# Loom code index: [^\n]*\n$/.test(s.startText), s.startText);
+  }
   assert.match(memory.startText, /^# Loom memory primer: Save memory about this repository[^\n]*\n$/);
   assert.equal(memory.promptContext, "");
 });
