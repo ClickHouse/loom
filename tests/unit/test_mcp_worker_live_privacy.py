@@ -179,10 +179,10 @@ def test_direct_live_call_still_refuses_a_narrow_protected_context(monkeypatch) 
     ids=["near_limit", "unicode", "large", "escaped", "array"],
 )
 def test_live_mcp_bounds_response_id(req_id, invalid) -> None:
-    from server.transport.mcp_op import invalid_live_request_id
+    from server.transport.mcp_op import invalid_private_request_id
 
     assert (
-        invalid_live_request_id(
+        invalid_private_request_id(
             {"method": "tools/call", "id": req_id, "params": {"name": "loom_knowledge_source_live"}}
         )
         is invalid
@@ -315,7 +315,7 @@ def test_live_reports_ignored_names_only_to_the_caller(monkeypatch, caplog, tran
     name = "private-note\n東京"
     arguments = {name: True}
     result = {"status": "unavailable"}
-    assert arg_check.live_argument_names_fit(op.input_model, arguments)
+    assert arg_check.private_argument_names_fit(op.input_model, arguments)
     if transport == "http":
         body = arg_check.response_body(op, arguments, result)
         assert arg_check.header_value(op, arguments, result) == "private-note%0A%E6%9D%B1%E4%BA%AC"
@@ -444,3 +444,97 @@ async def test_a_one_entry_batch_still_runs_the_live_read() -> None:
 
     assert dispatched == [1]
     assert output == [{"jsonrpc": "2.0", "id": 1, "result": {}}]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", [["x"], {"x": 1}], ids=["list", "object"])
+@pytest.mark.parametrize("entry", ["single", "batch", "version"])
+async def test_a_non_string_tool_name_is_invalid_params_not_a_server_error(
+    monkeypatch, name, entry
+) -> None:
+    import json
+    from types import SimpleNamespace
+
+    import httpx
+    from fastapi import FastAPI
+
+    from server.transport import mcp
+    from server.transport.mcp_config import INVALID_PARAMS, UNSUPPORTED_PROTOCOL_VERSION
+
+    auth = SimpleNamespace(org="test-org", subject="test-subject")
+    monkeypatch.setattr(mcp, "_verify_bearer", AsyncMock(return_value=auth))
+    request = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name}}
+    ping = {"jsonrpc": "2.0", "id": 2, "method": "ping"}
+    headers = {"Content-Type": "application/json"}
+    if entry == "version":
+        headers["MCP-Protocol-Version"] = "2099-01-01"
+    app = FastAPI()
+    mcp.attach(app)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app)) as client:
+        response = await client.post(
+            "http://test/mcp",
+            content=json.dumps([request, ping] if entry == "batch" else request),
+            headers=headers,
+        )
+
+    if entry == "version":
+        assert response.status_code == 400
+        body = response.json()
+        assert body["id"] == 1
+        assert body["error"]["code"] == UNSUPPORTED_PROTOCOL_VERSION
+        return
+    assert response.status_code == 200
+    body = response.json()
+    if entry == "batch":
+        body, sibling = body
+        assert sibling == {"jsonrpc": "2.0", "id": 2, "result": {}}
+    assert body["id"] == 1
+    assert body["error"] == {
+        "code": INVALID_PARAMS,
+        "message": "tools/call requires 'name' (string)",
+    }
+
+
+@pytest.mark.parametrize(
+    "status", ["denied", "reconnect", "overloaded", "timeout", "unavailable", "unsupported"]
+)
+@pytest.mark.parametrize("marked", [False, True])
+def test_a_refused_live_read_records_its_status_and_no_payload(monkeypatch, status, marked) -> None:
+    from server.knowledge.api.models_source_live import KnowledgeSourceLiveOutput
+    from server.observability.event_args import marked_request_args
+
+    dispatch = Mock(return_value=False)
+    monkeypatch.setattr(ledger, "_dispatch_event", dispatch)
+    ledger.emit_agent_event(
+        op_name=KNOWLEDGE_SOURCE_LIVE,
+        identity={
+            "org": "test-org",
+            "namespace": "docs",
+            "agent": "-",
+            "user_id": "-",
+            "session_id": "-",
+        },
+        request_id="req-1",
+        latency_ms=5,
+        success=True,
+        error_code="",
+        raw_args={"resource_id": "input-canary"},
+        result=KnowledgeSourceLiveOutput(status=status),
+    )
+    event = dispatch.call_args.args[0]
+    args = marked_request_args(event.args) if marked else event.args
+    assert args.get("out_status") == status
+    assert "canary" not in str(event.args)
+    assert "resource_id" not in args and "out_document" not in args
+    assert event.error_code == ""
+    assert event.status_class == "ok"
+
+
+def test_private_statuses_match_the_live_output_model() -> None:
+    from typing import get_args
+
+    from server.core.operation_privacy import PRIVATE_STATUSES
+    from server.knowledge.api.models_source_live import KnowledgeSourceLiveOutput
+
+    annotation = KnowledgeSourceLiveOutput.model_fields["status"].annotation
+    assert set(get_args(annotation)) == PRIVATE_STATUSES

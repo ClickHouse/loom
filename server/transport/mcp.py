@@ -90,8 +90,9 @@ from server.transport.mcp_identity import (
 )
 from server.transport.mcp_op import (
     LOOM_OP_TOOL_NAME,
+    PRIVATE_REQUEST_ID_ERROR,
     calls_private_op,
-    invalid_live_request_id,
+    invalid_private_request_id,
 )
 from server.transport.mcp_op import route as route_loom_op
 from server.transport.mcp_primer import (
@@ -195,11 +196,9 @@ async def _gate_and_observe(
     `tools/call` runs in its own call span."""
     if not isinstance(payload, dict):
         return await dispatch(payload)
-    # Before any refusal that echoes the id: a live read's id is bounded first.
-    if invalid_live_request_id(payload):
-        return _err(
-            _TRANSPORT_ERROR_ID, INVALID_REQUEST, "Live read request ID is invalid or too large"
-        )
+    # Before any refusal that echoes the id: a private op's id is bounded first.
+    if invalid_private_request_id(payload):
+        return _err(_TRANSPORT_ERROR_ID, INVALID_REQUEST, PRIVATE_REQUEST_ID_ERROR)
     refusal = _version_refusal(payload)
     if payload.get("method") != "tools/call":
         return refusal if refusal is not None else await dispatch(payload)
@@ -442,7 +441,7 @@ async def _dispatch_batch(
     with one_refusal_row_each():
         for i, req in enumerate(payload):
             if len(payload) > 1 and isinstance(req, dict) and calls_private_op(req):
-                req_id = _TRANSPORT_ERROR_ID if invalid_live_request_id(req) else req.get("id")
+                req_id = _TRANSPORT_ERROR_ID if invalid_private_request_id(req) else req.get("id")
                 responses.append(_err(req_id, INVALID_REQUEST, _SEND_ALONE))
                 continue
             request_work.begin()

@@ -77,43 +77,6 @@ def _matches_row(source: KnowledgeSource, config: WorkerSourceConfig) -> bool:
         return False
 
 
-def encode_worker_source(
-    *,
-    org: str,
-    namespace: str,
-    name: str,
-    source_id: UUID,
-    owner: str,
-    config: WorkerSourceConfig,
-    selection: tuple[ResourceIdentity, ...],
-) -> KnowledgeSource:
-    """Encode an authorized registration without an upstream credential or endpoint."""
-    if not org or not namespace or not owner or owner == "-" or not name:
-        raise WorkerSourceRefused("worker source unavailable")
-    if source_id.int == 0:
-        raise WorkerSourceRefused("worker source unavailable")
-    try:
-        items = _Items.validate_python(selection, strict=True)
-        row = KnowledgeSource(
-            org=org,
-            namespace=namespace,
-            name=name,
-            kind="mcp",
-            source_id=str(source_id),
-            access=MIRRORED_ACCESS,
-            credential_mode="worker",
-            owner_subject=owner,
-            created_by=owner,
-            connection_id=str(config.owner_connection_id),
-            config={WORKER_REGISTRATION: config.model_dump_json()},
-            items=[item.model_dump(mode="json") for item in items],
-        )
-        decode_worker_source(row)
-        return row
-    except (ValueError, TypeError, RecursionError):
-        raise WorkerSourceRefused("worker source unavailable") from None
-
-
 def decode_worker_source(
     source: KnowledgeSource,
 ) -> tuple[WorkerSourceConfig, tuple[ResourceIdentity, ...]]:

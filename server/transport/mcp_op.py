@@ -347,8 +347,9 @@ def _result(req_id: Any, body: dict[str, Any], *, error: bool = False) -> dict[s
     )
 
 
-# not a setting: this is the fixed request ID allowance in the live publication envelope.
-_MAX_LIVE_REQUEST_ID_BYTES = 4096
+# not a setting: the fixed request ID allowance for an op that retains no payload.
+_MAX_PRIVATE_REQUEST_ID_BYTES = 4096
+PRIVATE_REQUEST_ID_ERROR = "Request ID is invalid or too large for this operation"
 
 
 # The direct MCP tool names of ops that retain no payload.
@@ -364,6 +365,8 @@ def calls_private_op(req: dict[str, Any]) -> bool:
     if req.get("method") != "tools/call" or not isinstance(params, dict):
         return False
     name = params.get("name")
+    if not isinstance(name, str):
+        return False
     if name != LOOM_OP_TOOL_NAME:
         return name in _PRIVATE_TOOLS
     args = params.get("arguments")
@@ -375,14 +378,14 @@ def calls_private_op(req: dict[str, Any]) -> bool:
     return retains_no_payload(named) or retains_no_payload(named.replace("_", ".", 1))
 
 
-def invalid_live_request_id(req: dict[str, Any]) -> bool:
+def invalid_private_request_id(req: dict[str, Any]) -> bool:
     """Check calls that need a bounded ID before routing or refusal."""
     if not calls_private_op(req):
         return False
 
     request_id = req.get("id")
     if isinstance(request_id, str):
-        return bounded_json_string_size(request_id, _MAX_LIVE_REQUEST_ID_BYTES) is None
+        return bounded_json_string_size(request_id, _MAX_PRIVATE_REQUEST_ID_BYTES) is None
     if type(request_id) is int:
         return request_id.bit_length() > 128
     return True

@@ -2,13 +2,12 @@ import json
 import unittest
 from dataclasses import replace
 from unittest.mock import AsyncMock
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 from server.knowledge.domain.mcp_worker_source import (
     WORKER_REGISTRATION,
     WorkerSourceRefused,
     decode_worker_source,
-    encode_worker_source,
 )
 from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
 from server.knowledge.store.sources import get_source, insert_source
@@ -48,23 +47,6 @@ class TestWorkerSource(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(document.id, "urn:resource:Résumé")
         self.assertEqual(str(config.owner_connection_id), self.source.connection_id)
         self.assertEqual(config.selection_generation, 4)
-
-    def test_registration_roundtrip_preserves_identity_without_credential_fields(self) -> None:
-        config, selected = decode_worker_source(self.source)
-        row = encode_worker_source(
-            org=self.source.org,
-            namespace=self.source.namespace,
-            name=self.source.name,
-            source_id=UUID(self.source.source_id),
-            owner=self.source.owner_subject,
-            config=config,
-            selection=selected,
-        )
-        self.assertEqual(decode_worker_source(row), (config, selected))
-        self.assertEqual(row.source_id, self.source.source_id)
-        self.assertEqual(row.credential_enc, "")
-        self.assertEqual(row.secret_enc, "")
-        self.assertEqual(row.created_by, row.owner_subject)
 
     def test_never_interprets_older_or_inactive_authority(self) -> None:
         cases = (

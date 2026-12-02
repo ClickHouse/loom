@@ -103,8 +103,8 @@ class _ProtectedRead:
         await session_admission.require(self.auth)
         if not await authz.row_in_scope(target.org, target.namespace, Role.VIEWER):
             return None
-        org, subject = await connected_accounts.own_subject(self.auth)
-        return ReaderStanding(org, subject, target.namespace)
+        _, subject = await connected_accounts.own_subject(self.auth)
+        return ReaderStanding(subject)
 
     async def source(self, org: str, namespace: str, name: str) -> KnowledgeSource | None:
         self.checked_source = await self.directory.source(org, namespace, name)

@@ -30,7 +30,7 @@ from server.transport.mcp_config import (
     _err,
     _ok,
 )
-from server.transport.mcp_op import invalid_live_request_id
+from server.transport.mcp_op import invalid_private_request_id
 from server.transport.mcp_schemas import set_tool_loading
 
 if TYPE_CHECKING:
@@ -306,7 +306,7 @@ def _echo_request_id(payload: Any) -> str | int:
             continue
         rid = req.get("id")
         if isinstance(rid, (str, int)) and not isinstance(rid, bool):
-            return _TRANSPORT_ERROR_ID if invalid_live_request_id(req) else rid
+            return _TRANSPORT_ERROR_ID if invalid_private_request_id(req) else rid
     return _TRANSPORT_ERROR_ID
 
 

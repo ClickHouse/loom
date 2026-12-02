@@ -77,9 +77,9 @@ from server.transport._common import (
     validation_note,
 )
 from server.transport.arg_check import (
-    LIVE_ARGUMENT_NAME_ERROR,
-    live_argument_names_fit,
+    PRIVATE_ARGUMENT_NAME_ERROR,
     named_argument_error,
+    private_argument_names_fit,
 )
 from server.transport.arg_check import header_value as arg_header_value
 from server.transport.arg_check import response_body as arg_response_body
@@ -281,11 +281,11 @@ async def _read_body(
     raw_body: dict[str, Any] = parsed
 
     set_current_consumer(explicit_consumer(raw_body))
-    if retains_no_payload(op.name) and not live_argument_names_fit(op.input_model, raw_body):
+    if retains_no_payload(op.name) and not private_argument_names_fit(op.input_model, raw_body):
         _emit_event(op, request_id, {}, 0, success=False, error_code="VALIDATION_FAILED")
         raise HTTPException(
             status_code=422,
-            detail={"code": "VALIDATION_FAILED", "message": LIVE_ARGUMENT_NAME_ERROR},
+            detail={"code": "VALIDATION_FAILED", "message": PRIVATE_ARGUMENT_NAME_ERROR},
         )
     # A write's misspelled argument is refused by name, not dropped.
     refused = named_argument_error(op, raw_body)

@@ -55,9 +55,9 @@ from server.transport._common import (
 from server.transport._common import validation_errors as _validation_errors
 from server.transport.arg_check import (
     IDENTITY_KEYS,
-    LIVE_ARGUMENT_NAME_ERROR,
-    live_argument_names_fit,
+    PRIVATE_ARGUMENT_NAME_ERROR,
     named_argument_error,
+    private_argument_names_fit,
 )
 from server.transport.arg_feedback import feedback, refused_result, tool_error
 from server.transport.assistant_call import answer_run, assistant_call, set_assistant_call
@@ -791,11 +791,11 @@ def _validated_input(
     """Phase 4 of `_call_tool`: the misspelled-argument refusal, then
     Pydantic validation. Returns the input model, or the refusal response
     (a dict) when the call ends here."""
-    if retains_no_payload(op.name) and not live_argument_names_fit(op.input_model, arguments):
+    if retains_no_payload(op.name) and not private_argument_names_fit(op.input_model, arguments):
         _emit_refused(op.name, {}, error_code="VALIDATION_FAILED", request_id=request_id)
         return _ok(
             req_id,
-            tool_error(LIVE_ARGUMENT_NAME_ERROR, {"code": "VALIDATION_FAILED"}),
+            tool_error(PRIVATE_ARGUMENT_NAME_ERROR, {"code": "VALIDATION_FAILED"}),
         )
     refused = named_argument_error(op, arguments)
     if refused is not None:

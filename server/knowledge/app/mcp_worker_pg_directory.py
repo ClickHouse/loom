@@ -28,7 +28,7 @@ async def current_connection(
         return None
     profile_digest, state = row
     binding = ReaderConnection(owner, worker_id, connection_id, state.generation, profile_digest)
-    return CurrentConnection(org, binding, state.active, state.resource_space)
+    return CurrentConnection(binding, state.active, state.resource_space)
 
 
 async def current_enrollment(
@@ -38,11 +38,7 @@ async def current_enrollment(
     if row is None or row.active is not True:
         return None
     return ReaderEnrollment(
-        org,
-        namespace,
-        source_id,
         row.selection_generation,
-        requester,
         row.connection_id,
         row.connection_generation,
         row.link_generation,

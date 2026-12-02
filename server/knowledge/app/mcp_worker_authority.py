@@ -31,7 +31,6 @@ class RequestedResource:
 
 @dataclass(frozen=True, repr=False)
 class CurrentConnection:
-    org: str
     binding: ReaderConnection
     active: bool
     resource_space: str | None = None
@@ -39,18 +38,12 @@ class CurrentConnection:
 
 @dataclass(frozen=True, repr=False)
 class ReaderStanding:
-    org: str
     subject: str
-    grant_namespace: str
 
 
 @dataclass(frozen=True, repr=False)
 class ReaderEnrollment:
-    org: str
-    namespace: str
-    source_id: UUID
     selection_generation: int
-    requester: str
     connection_id: UUID
     connection_generation: int
     link_generation: int
@@ -78,13 +71,7 @@ class CurrentRead:
     ) -> tuple[KnowledgeSource, WorkerSourceConfig, tuple[ResourceIdentity, ...], str]:
         requested = self.request
         standing = await self.standing(requested)
-        if (
-            standing is None
-            or standing.org != requested.org
-            or standing.grant_namespace != requested.namespace
-            or not standing.subject
-            or standing.subject == "-"
-        ):
+        if standing is None or not standing.subject or standing.subject == "-":
             raise WorkerReadRefused("denied")
         source = await self.source(requested.org, requested.namespace, requested.source_name)
         if source is None or (source.org, source.namespace, source.name) != (
@@ -110,18 +97,13 @@ class CurrentRead:
         *,
         refusal: Literal["denied", "reconnect"],
     ) -> CurrentConnection:
-        org = self.request.org
         record = await self.connection(
-            org, self.request.namespace, owner, config.worker_id, connection_id
+            self.request.org, self.request.namespace, owner, config.worker_id, connection_id
         )
         if (
             record is None
             or record.active is not True
-            or record.org != org
-            or record.binding.owner != owner
-            or record.binding.connection_id != connection_id
             or record.binding.connection_generation != generation
-            or record.binding.worker_id != config.worker_id
             or record.binding.profile_digest != config.profile_digest
         ):
             raise WorkerReadRefused(refusal)
@@ -137,10 +119,6 @@ class CurrentRead:
         enrollment = await self.enrollment(requested.org, requested.namespace, source_id, requester)
         if (
             enrollment is None
-            or enrollment.org != requested.org
-            or enrollment.namespace != requested.namespace
-            or enrollment.source_id != source_id
-            or enrollment.requester != requester
             or enrollment.selection_generation != config.selection_generation
             or type(enrollment.link_generation) is not int
             or enrollment.link_generation <= 0

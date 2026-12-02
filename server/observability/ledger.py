@@ -17,7 +17,7 @@ from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import Any
 
-from server.core.operation_privacy import retains_no_payload
+from server.core.operation_privacy import PRIVATE_STATUSES, retains_no_payload
 from server.observability.event_args import redact_args
 from server.observability.events import AgentEvent, get_emitter
 
@@ -151,6 +151,12 @@ def _dispatch_event(event: AgentEvent) -> bool:
     return True
 
 
+def _private_status(result: Any) -> str:
+    """The closed `status` of a payload-free op's result, or ''."""
+    status = result.get("status") if isinstance(result, dict) else getattr(result, "status", None)
+    return status if isinstance(status, str) and status in PRIVATE_STATUSES else ""
+
+
 def emit_agent_event(
     *,
     op_name: str,
@@ -207,8 +213,11 @@ def emit_agent_event(
         response_tokens_of,
     )
 
-    # The status class still reads the error; only what is written leaves it out.
+    # The status class still reads the error; only what is written leaves it out, except
+    # the closed outcome status.
+    private_status = ""
     if retains_no_payload(op_name):
+        private_status = _private_status(result)
         raw_args = result = None
     acc = cost_accumulator.current()
     run_id = run_id_of(raw_args)
@@ -259,6 +268,8 @@ def emit_agent_event(
     _hint = current_hint_code()
     if _hint and "out_hint_code" not in args:
         args["out_hint_code"] = _hint
+    if private_status:
+        args["out_status"] = private_status
     if not success and error is not None and not retains_no_payload(op_name):
         _cls, _msg = bounded_error(error)
         args["error_class"] = _cls

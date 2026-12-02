@@ -25,13 +25,13 @@ from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
 class TestCurrentRead(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
         self.request = RequestedResource("org", "collection", "documents", "urn:exact:Résumé")
-        self.standing: ReaderStanding | None = ReaderStanding("org", "alice", "collection")
+        self.standing: ReaderStanding | None = ReaderStanding("alice")
         worker = uuid4()
         alice = ReaderConnection("alice", worker, uuid4(), 2, "a" * 64)
         bob = ReaderConnection("bob", worker, uuid4(), 5, "a" * 64)
         self.connections = {
-            "alice": CurrentConnection("org", alice, True, "approved-realm"),
-            "bob": CurrentConnection("org", bob, True, "approved-realm"),
+            "alice": CurrentConnection(alice, True, "approved-realm"),
+            "bob": CurrentConnection(bob, True, "approved-realm"),
         }
         self.config = {
             "version": 2,
@@ -62,11 +62,7 @@ class TestCurrentRead(unittest.IsolatedAsyncioTestCase):
         self.sequential_source_reads: list[bool] = []
         self.connection_reads: list[str] = []
         self.bob_enrollment: ReaderEnrollment | None = ReaderEnrollment(
-            self.request.org,
-            self.request.namespace,
-            UUID(self.row.source_id),
             1,
-            "bob",
             bob.connection_id,
             bob.connection_generation,
             4,
@@ -87,7 +83,14 @@ class TestCurrentRead(unittest.IsolatedAsyncioTestCase):
         # Every account lookup is scoped to the read's own collection.
         assert namespace == self.request.namespace
         self.connection_reads.append(owner)
-        return self.connections.get(owner)
+        # Like the store, a lookup by another worker or connection finds no account.
+        record = self.connections.get(owner)
+        if record is None or (record.binding.worker_id, record.binding.connection_id) != (
+            worker_id,
+            connection_id,
+        ):
+            return None
+        return record
 
     async def _enrollment(
         self, org: str, namespace: str, source_id: UUID, owner: str
@@ -112,7 +115,7 @@ class TestCurrentRead(unittest.IsolatedAsyncioTestCase):
         self.standing = None
         with self.assertRaisesRegex(WorkerReadRefused, "^denied$"):
             await self._authority().resolve()
-        self.standing = ReaderStanding("org", "alice", "collection")
+        self.standing = ReaderStanding("alice")
         self.request = replace(self.request, resource_id="urn:exact:Résumé")
         with self.assertRaisesRegex(WorkerReadRefused, "^denied$"):
             await self._authority().resolve()
@@ -130,7 +133,7 @@ class TestCurrentRead(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(self.connection_reads, [])
 
     async def test_team_uses_only_bobs_current_connection(self) -> None:
-        self.standing = ReaderStanding("org", "bob", "collection")
+        self.standing = ReaderStanding("bob")
         scope = await self._authority().resolve()
         self.assertEqual(scope.requester, "bob")
         self.assertEqual(scope.connection_id, self.connections["bob"].binding.connection_id)
@@ -138,29 +141,27 @@ class TestCurrentRead(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(scope.enrollment_generation, 4)
 
     async def test_team_needs_an_exact_current_source_enrollment(self) -> None:
-        self.standing = ReaderStanding("org", "bob", "collection")
+        self.standing = ReaderStanding("bob")
         original = self.bob_enrollment
         assert original is not None
         for enrollment in (
             None,
             replace(original, connection_id=uuid4()),
             replace(original, selection_generation=2),
-            replace(original, source_id=uuid4()),
-            replace(original, requester="alice"),
         ):
             self.bob_enrollment = enrollment
             with self.assertRaisesRegex(WorkerReadRefused, "^denied$"):
                 await self._authority().resolve()
 
     async def test_team_refuses_unknown_or_mismatched_resource_space(self) -> None:
-        self.standing = ReaderStanding("org", "bob", "collection")
+        self.standing = ReaderStanding("bob")
         for space in (None, "other-realm"):
             self.connections["bob"] = replace(self.connections["bob"], resource_space=space)
             with self.assertRaisesRegex(WorkerReadRefused, "^denied$"):
                 await self._authority().resolve()
 
     async def test_owner_disconnect_and_generation_change_fence_existing_source(self) -> None:
-        self.standing = ReaderStanding("org", "bob", "collection")
+        self.standing = ReaderStanding("bob")
         authority = self._authority()
         await authority.resolve()
         prior = self.connections["alice"]
@@ -170,7 +171,7 @@ class TestCurrentRead(unittest.IsolatedAsyncioTestCase):
         ):
             self.connections["alice"] = current
             for viewer, status in (("bob", "denied"), ("alice", "reconnect")):
-                self.standing = ReaderStanding("org", viewer, "collection")
+                self.standing = ReaderStanding(viewer)
                 with self.assertRaisesRegex(WorkerReadRefused, f"^{status}$"):
                     await authority.resolve()
 
@@ -185,7 +186,7 @@ class TestCurrentRead(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(await authority.resolve(), prior)
 
     async def test_reenrolling_the_same_connection_changes_inflight_authority(self) -> None:
-        self.standing = ReaderStanding("org", "bob", "collection")
+        self.standing = ReaderStanding("bob")
         read = self._authority()
         before = await read.resolve()
         assert self.bob_enrollment is not None

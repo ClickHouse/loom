@@ -89,9 +89,9 @@ def unknown_args(model: type[BaseModel], args: Any) -> list[str]:
     return sorted(k for k in args if isinstance(k, str) and k not in known and k not in skip)
 
 
-# Reserve a fixed share of the live publication envelope for argument names.
-_LIVE_IGNORED_ARGUMENT_BYTES = 1024
-LIVE_ARGUMENT_NAME_ERROR = "Ignored argument names are invalid or too large"
+# Reserve a fixed share of a private op's response for argument names.
+_PRIVATE_IGNORED_ARGUMENT_BYTES = 1024
+PRIVATE_ARGUMENT_NAME_ERROR = "Ignored argument names are invalid or too large"
 
 
 def bounded_json_string_size(value: str, budget: int) -> int | None:
@@ -106,11 +106,12 @@ def bounded_json_string_size(value: str, budget: int) -> int | None:
     return size if size <= budget else None
 
 
-def live_argument_names_fit(model: type[BaseModel], args: dict[str, Any]) -> bool:
-    """Bound the unknown names echoed in live responses by their escaped JSON size. A
-    name's `did_you_mean` copy and its percent-encoded header form can each add about as
-    much again, so the budget limits the echo's order of size, not its exact bytes."""
-    budget = _LIVE_IGNORED_ARGUMENT_BYTES
+def private_argument_names_fit(model: type[BaseModel], args: dict[str, Any]) -> bool:
+    """Bound the unknown names echoed in a private op's response by their escaped JSON
+    size. A name's `did_you_mean` copy and its percent-encoded header form can each add
+    about as much again, so the budget limits the echo's order of size, not its exact
+    bytes."""
+    budget = _PRIVATE_IGNORED_ARGUMENT_BYTES
     for name in unknown_args(model, args):
         size = bounded_json_string_size(name, budget - 2)
         if size is None:
