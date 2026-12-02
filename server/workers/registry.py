@@ -114,6 +114,9 @@ class _Worker:
     # Seconds added to `max_pass_setting`: a harness timeout leaves the steps
     # around the harness (fetch, submodules, apply) no time of their own.
     max_pass_headroom: float = 0.0
+    # Git steps of a checkout move, each of which may run for
+    # `code_git_fetch_timeout_s` (a retry doubles a step); added on top of the headroom.
+    max_pass_fetch_budgets: int = 0
     # WorkerSpec.max_pass_seconds from this module attribute.
     max_pass_attr: str | None = None
     # WorkerSpec.first_pass_due from this module attribute.
@@ -136,6 +139,7 @@ def _spec_for(row: _Worker) -> WorkerSpec:
     max_pass = None
     if row.max_pass_setting is not None:
         max_pass = float(getattr(settings, row.max_pass_setting)) + row.max_pass_headroom
+        max_pass += row.max_pass_fetch_budgets * float(settings.code_git_fetch_timeout_s)
     if row.max_pass_attr is not None:
         max_pass = float(getattr(mod, row.max_pass_attr))
     return WorkerSpec(
@@ -398,6 +402,8 @@ _WORKERS: tuple[_Worker, ...] = (
         "code_scip_delta_interval_seconds",
         max_pass_setting="code_scip_delta_timeout_seconds",
         max_pass_headroom=_TIER_HEADROOM_S,
+        # fetch, forced checkout and submodule update, one retry each
+        max_pass_fetch_budgets=6,
     ),
     _Worker(
         "code_scip_ts_delta",
@@ -406,6 +412,8 @@ _WORKERS: tuple[_Worker, ...] = (
         "code_scip_ts_delta_interval_seconds",
         max_pass_setting="code_scip_ts_delta_timeout_seconds",
         max_pass_headroom=_TIER_HEADROOM_S,
+        # fetch and forced checkout
+        max_pass_fetch_budgets=2,
     ),
     _Worker(
         "code_scip_py_delta",
@@ -414,6 +422,8 @@ _WORKERS: tuple[_Worker, ...] = (
         "code_scip_py_delta_interval_seconds",
         max_pass_setting="code_scip_py_delta_timeout_seconds",
         max_pass_headroom=_TIER_HEADROOM_S,
+        # fetch and forced checkout
+        max_pass_fetch_budgets=2,
     ),
     _Worker(
         "code_scip_go_delta",
@@ -422,6 +432,8 @@ _WORKERS: tuple[_Worker, ...] = (
         "code_scip_go_delta_interval_seconds",
         max_pass_setting="code_scip_go_delta_timeout_seconds",
         max_pass_headroom=_TIER_HEADROOM_S,
+        # fetch and forced checkout
+        max_pass_fetch_budgets=2,
     ),
     # The C++ tier's full re-index (seeds and heals scip_commit) and the
     # SQL <-> C++ crossref.

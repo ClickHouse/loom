@@ -141,6 +141,29 @@ def test_a_workers_spec_takes_its_pass_deadline_from_its_setting(
     assert registry._spec_for(row).max_pass_seconds == 42.0
 
 
+@pytest.mark.parametrize(
+    ("name", "harness_setting", "steps"),
+    [
+        ("code_scip_delta", "code_scip_delta_timeout_seconds", 6),
+        ("code_scip_ts_delta", "code_scip_ts_delta_timeout_seconds", 2),
+        ("code_scip_py_delta", "code_scip_py_delta_timeout_seconds", 2),
+        ("code_scip_go_delta", "code_scip_go_delta_timeout_seconds", 2),
+    ],
+)
+def test_a_compiler_tiers_pass_deadline_covers_its_checkout_move(
+    name: str, harness_setting: str, steps: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The checkout steps run under `code_git_fetch_timeout_s`; the pass outlives
+    the harness timeout by the headroom plus every step's budget, so a slow first
+    fetch is not cut by the supervisor before the harness runs."""
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, harness_setting, 3500.0)
+    monkeypatch.setattr(settings, "code_git_fetch_timeout_s", 3600.0)
+    spec = registry._spec_for(_row(name))
+    assert spec.max_pass_seconds == 3500.0 + registry._TIER_HEADROOM_S + steps * 3600.0
+
+
 def test_the_extraction_queue_keeps_four_intervals_while_its_deadline_is_unset(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
