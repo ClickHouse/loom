@@ -454,3 +454,25 @@ async def test_a_first_caller_in_another_skipped_file_is_not_exact(
     )
     await repo.set_state(org, ns, "scip_commit", "c" * 40)
     assert await answers() == [("exact", [])] * 2
+
+
+@pytest.mark.asyncio
+async def test_the_bounded_mark_read_stops_at_its_limit_and_skips_a_cleared_mark(
+    ch_client: Any,
+) -> None:
+    org, ns = unique_org("scip-stale-sample"), "code-stale-sample"
+    repo = await _repo(ch_client, org, ns, [])
+    marked = [f"src/m{i}.cpp" for i in range(6)]
+    await repo.set_states(org, ns, {f"scip_stale:clang:{p}": "a" * 40 for p in marked})
+    assert await repo.scip_stale_marks(org, ns) == set(marked)
+
+    sample = await repo.scip_stale_sample(org, ns)
+    assert len(sample) == 3 and sample <= set(marked)
+    assert len(await repo.scip_stale_sample(org, ns, "clang", limit=1)) == 1
+    assert await repo.scip_stale_sample(org, ns, "python") == set()
+
+    # a cleared mark is an empty row: no bounded read returns it, whatever its place
+    await repo.set_states(org, ns, {f"scip_stale:clang:{p}": "" for p in marked[:5]})
+    assert await repo.scip_stale_sample(org, ns) == {marked[5]}
+    await repo.set_states(org, ns, {f"scip_stale:clang:{marked[5]}": ""})
+    assert await repo.scip_stale_sample(org, ns) == set()

@@ -495,9 +495,9 @@ def _stale_note(stale_paths: set[str]) -> str:
     parts = []
     if files:
         parts.append(
-            f"{len(files)} file(s) changed since the compiler tier last ran or skipped "
-            f"by it ({', '.join(sorted(files)[:3])}): edges from them may be stale, and "
-            "calls in them missing"
+            "file(s) changed since the compiler tier last ran or skipped "
+            f"by it ({', '.join(sorted(files)[:3])}{', ...' if len(files) > 3 else ''}): "
+            "edges from them may be stale, and calls in them missing"
         )
     if MARKS_UNREAD in stale_paths:
         parts.append("the stale marks could not be read")

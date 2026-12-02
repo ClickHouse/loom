@@ -28,6 +28,9 @@ from server.core.ch_params import FIELD_BYTES, chunks
 
 NameCandidates = dict[str, list[tuple[str, str, str]]]
 
+# How many marked paths one bounded read returns: the callers note names three.
+STALE_SAMPLE = 3
+
 
 def _marks_in_force(keys: str) -> str:
     """The paths of the non-empty `SCIP_STALE_PREFIX` rows whose `state_key` matches
@@ -598,6 +601,20 @@ class SymbolsMixin(CodeRepoBase):
         rows = await self._ch.query_all(
             _marks_in_force("startsWith(state_key, {mark:String})"),
             {"org": org, "ns": ns, "mark": prefix},
+        )
+        return {str(r["path"]) for r in rows}
+
+    async def scip_stale_sample(
+        self, org: str, ns: str, tier: str | None = None, *, limit: int = STALE_SAMPLE
+    ) -> set[str]:
+        """Up to `limit` of the paths `scip_stale_marks` would return, in one read the
+        store stops at `limit`: the answer to "is any file marked stale" (a non-empty set)
+        and the files a note can name, without fetching every mark of a namespace a full
+        pass marked whole. An emptied mark is no row here either (`_marks_in_force`)."""
+        prefix = f"{SCIP_STALE_PREFIX}{tier}:" if tier else SCIP_STALE_PREFIX
+        rows = await self._ch.query_all(
+            _marks_in_force("startsWith(state_key, {mark:String})") + " LIMIT {limit:UInt32}",
+            {"org": org, "ns": ns, "mark": prefix, "limit": limit},
         )
         return {str(r["path"]) for r in rows}
 

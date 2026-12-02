@@ -22,7 +22,9 @@ class _Repo:
     async def scip_covered_paths(self, org: str, ns: str, paths: list[str]) -> set[str]:
         return set(paths)
 
-    async def scip_stale_marks(self, org: str, ns: str) -> set[str]:
+    async def scip_stale_sample(
+        self, org: str, ns: str, tier: str | None = None, *, limit: int = 3
+    ) -> set[str]:
         if isinstance(self._marks, Exception):
             raise self._marks
         return self._marks
@@ -48,7 +50,7 @@ async def test_pack_callers_line_is_absent_when_the_marks_read_fails() -> None:
 
 def test_stale_note_counts_and_names_files() -> None:
     note = _stale_note({"src/b.cpp", "src/a.cpp"})
-    assert note.startswith("2 file(s) changed since the compiler tier last ran or skipped by it")
+    assert note.startswith("file(s) changed since the compiler tier last ran or skipped by it")
     assert "(src/a.cpp, src/b.cpp)" in note
     assert "could not be read" not in note
 
@@ -61,7 +63,7 @@ def test_stale_note_says_the_marks_could_not_be_read() -> None:
 
 def test_stale_note_does_not_count_the_placeholder_as_a_file() -> None:
     note = _stale_note({MARKS_UNREAD, "src/a.cpp"})
-    assert note.startswith("1 file(s) changed")
+    assert note.startswith("file(s) changed")
     assert "(src/a.cpp)" in note
     assert MARKS_UNREAD not in note
     assert note.endswith("the stale marks could not be read")

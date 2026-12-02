@@ -188,7 +188,7 @@ MISSES = [
 
 
 class _FakeRepo:
-    async def scip_stale_marks(self, org, ns, tier=None):
+    async def scip_stale_sample(self, org, ns, tier=None, *, limit=3):
         return set(getattr(self, "marks", set()))
 
     def __init__(

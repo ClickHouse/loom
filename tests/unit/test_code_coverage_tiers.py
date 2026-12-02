@@ -908,7 +908,7 @@ async def test_callers_of_a_sql_name_walk_the_class_and_say_so(monkeypatch) -> N
         async def call_guards_for_callers(self, *a, **k):
             return {}
 
-        async def scip_stale_marks(self, org, ns, tier=None):
+        async def scip_stale_sample(self, org, ns, tier=None, *, limit=3):
             return set()
 
         def __getattr__(self, name):

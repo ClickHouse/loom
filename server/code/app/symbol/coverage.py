@@ -105,11 +105,12 @@ async def _marked_stale(repo: CodeRepo, org: str, ns: str) -> set[str]:
     """Files any compiler tier holds marked stale in the namespace: a delta skipped their
     document, so each may hold a call no edge shows, to a seed neither it nor any served
     edge path names. An incoming answer (callers, an impact radius, the tests linked
-    through callers) is not exact while one is. One read of the namespace's mark rows
-    per query, never cached: a delta may mark a file at any time. Fail-open to UNPROVEN:
-    a failed read counts as a mark."""
+    through callers) is not exact while one is. One bounded read per query (a sample of
+    the marked files, enough to say whether any is and to name a few), never cached: a
+    delta may mark a file at any time. Fail-open to UNPROVEN: a failed read counts as
+    a mark."""
     try:
-        return await repo.scip_stale_marks(org, ns)
+        return await repo.scip_stale_sample(org, ns)
     except Exception as e:  # noqa: BLE001 — a freshness read must not fail the answer
         logger.debug("scip stale-marks read skipped: %s", e)
         return {MARKS_UNREAD}
@@ -192,7 +193,7 @@ async def _ctor_edge_coverage(repo: CodeRepo, org: str, ns: str) -> tuple[bool, 
     if not scip_bit:
         return False, ts_ok
     try:
-        marked = await repo.scip_stale_marks(org, ns, "clang")
+        marked = await repo.scip_stale_sample(org, ns, "clang", limit=1)
     except Exception as e:  # noqa: BLE001 — fail closed: an error can only lower an answer
         logger.debug("scip stale-marks read skipped: %s", e)
         return False, ts_ok

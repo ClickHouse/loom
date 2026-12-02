@@ -608,8 +608,8 @@ class _ReadRepo:
     async def scip_stale_paths(self, org, ns, paths):
         return {p for p in paths if p in getattr(self, "stale_paths", set())}
 
-    async def scip_stale_marks(self, org, ns, tier=None):
-        return set(self.stale_marks) if tier in ("clang", None) else set()
+    async def scip_stale_sample(self, org, ns, tier=None, *, limit=3):
+        return set(sorted(self.stale_marks)[:limit]) if tier in ("clang", None) else set()
 
     async def all_state(self, org, ns):
         self.state_reads += 1

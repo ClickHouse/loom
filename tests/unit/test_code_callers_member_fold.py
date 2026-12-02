@@ -73,7 +73,7 @@ EDGES = {
 
 
 class _FakeRepo:
-    async def scip_stale_marks(self, org, ns, tier=None):
+    async def scip_stale_sample(self, org, ns, tier=None, *, limit=3):
         return set()
 
     def __init__(self, seed: dict[str, Any]) -> None:
