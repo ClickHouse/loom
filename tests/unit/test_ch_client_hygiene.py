@@ -411,7 +411,7 @@ async def test_best_effort_work_holds_its_share_and_never_waits(
     fake = _FakeAsync(plan={"SELECT slow": [0.3]})
     c = _client(monkeypatch, fake, ch_pool_maxsize=4, ch_pool_wait_ms=500, ch_timeout_read_s=30.0)
     slots = ch_mod.BestEffortSlots(limit=1)
-    first, second = ch_mod.BestEffortClaim(slots), ch_mod.BestEffortClaim(slots)
+    first, second = (ch_mod.BestEffortClaim(slots, asyncio.Semaphore(1)) for _ in range(2))
 
     async def _held() -> None:
         with ch_mod.best_effort(first):
@@ -439,7 +439,7 @@ async def test_best_effort_work_is_refused_at_once_when_the_pool_is_full(
     c = _client(monkeypatch, fake, ch_pool_maxsize=1, ch_pool_wait_ms=500, ch_timeout_read_s=30.0)
     holder = asyncio.create_task(c.query_all("SELECT slow"))
     await asyncio.sleep(0.02)
-    claim = ch_mod.BestEffortClaim(ch_mod.BestEffortSlots(limit=8))
+    claim = ch_mod.BestEffortClaim(ch_mod.BestEffortSlots(limit=8), asyncio.Semaphore(4))
     t0 = time.perf_counter()
     with ch_mod.best_effort(claim), pytest.raises(ch_mod.BusyError):
         await c.query_all("SELECT refused")
@@ -457,7 +457,7 @@ async def test_a_cancelled_best_effort_statement_gives_its_slots_back(
 ) -> None:
     fake = _FakeAsync(plan={"SELECT slow": [5.0]})
     c = _client(monkeypatch, fake, ch_pool_maxsize=2, ch_pool_wait_ms=500, ch_timeout_read_s=30.0)
-    claim = ch_mod.BestEffortClaim(ch_mod.BestEffortSlots(limit=1))
+    claim = ch_mod.BestEffortClaim(ch_mod.BestEffortSlots(limit=1), asyncio.Semaphore(1))
 
     async def _leg() -> None:
         with ch_mod.best_effort(claim):
@@ -473,6 +473,36 @@ async def test_a_cancelled_best_effort_statement_gives_its_slots_back(
     assert not claim.refused
 
 
+async def test_a_cancelled_statement_gives_back_only_the_width_it_took(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A statement cancelled while it waits for its caller's width releases nothing; one
+    cancelled in flight gives its width back with its share."""
+    fake = _FakeAsync(plan={"SELECT slow": [5.0]})
+    c = _client(monkeypatch, fake, ch_pool_maxsize=4, ch_pool_wait_ms=500, ch_timeout_read_s=30.0)
+    slots, width = ch_mod.BestEffortSlots(limit=4), asyncio.Semaphore(1)
+
+    async def _leg(sql: str) -> None:
+        with ch_mod.best_effort(ch_mod.BestEffortClaim(slots, width)):
+            await c.query_all(sql)
+
+    running = asyncio.create_task(_leg("SELECT slow"))
+    await asyncio.sleep(0.02)
+    waiting = asyncio.create_task(_leg("SELECT waits"))
+    await asyncio.sleep(0.02)
+    assert width.locked() and slots.in_use == 1
+    waiting.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiting
+    assert width.locked() and slots.in_use == 1
+    running.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await running
+    assert not width.locked() and slots.in_use == 0
+    assert ch_mod.pool_reading()["in_use"] == 0
+    assert [key for k, key, _s in fake.calls if k == "query"] == ["SELECT slow"]
+
+
 async def test_a_callers_statements_past_its_width_wait_for_its_own_slots(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -481,7 +511,7 @@ async def test_a_callers_statements_past_its_width_wait_for_its_own_slots(
     fake = _FakeAsync(plan={"SELECT slow": [0.1, 0.1]})
     c = _client(monkeypatch, fake, ch_pool_maxsize=8, ch_pool_wait_ms=500, ch_timeout_read_s=30.0)
     slots, width = ch_mod.BestEffortSlots(limit=2), asyncio.Semaphore(1)
-    claims = [ch_mod.BestEffortClaim(slots, width=width) for _ in range(2)]
+    claims = [ch_mod.BestEffortClaim(slots, width) for _ in range(2)]
     peak = 0
 
     async def _leg(claim: Any) -> None:
@@ -503,7 +533,7 @@ async def test_a_callers_statements_past_its_width_wait_for_its_own_slots(
 
 
 async def test_a_best_effort_statement_is_bounded_by_what_is_left_of_its_deadline() -> None:
-    claim = ch_mod.BestEffortClaim(ch_mod.BestEffortSlots(limit=1))
+    claim = ch_mod.BestEffortClaim(ch_mod.BestEffortSlots(limit=1), asyncio.Semaphore(1))
     with ch_mod.statement_timeout(5.0), ch_mod.best_effort(claim):
         claim.deadline = time.monotonic() + 0.3
         assert ch_mod.class_timeout_s("read") == pytest.approx(0.3, abs=0.05)
@@ -511,6 +541,19 @@ async def test_a_best_effort_statement_is_bounded_by_what_is_left_of_its_deadlin
         assert ch_mod.class_timeout_s("read") == pytest.approx(0.2, abs=0.05)
         claim.deadline = time.monotonic() - 1.0
         assert ch_mod.class_timeout_s("read") == ch_mod._PAST_DEADLINE_S
+
+
+async def test_a_best_effort_deadline_caps_the_class_default_and_never_raises_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    claim = ch_mod.BestEffortClaim(
+        ch_mod.BestEffortSlots(limit=1), asyncio.Semaphore(1), deadline=time.monotonic() + 5.0
+    )
+    with ch_mod.best_effort(claim):
+        monkeypatch.setattr(settings, "ch_timeout_read_s", 0.2)
+        assert ch_mod.class_timeout_s("read") == 0.2
+        monkeypatch.setattr(settings, "ch_timeout_read_s", 0.0)
+        assert ch_mod.class_timeout_s("read") == pytest.approx(5.0, abs=0.1)
 
 
 async def test_work_shared_beyond_a_best_effort_block_runs_outside_it() -> None:
@@ -523,7 +566,9 @@ async def test_work_shared_beyond_a_best_effort_block_runs_outside_it() -> None:
     async def _scope() -> tuple[Any, float]:
         return ch_mod._best_effort_var.get(), ch_mod.class_timeout_s("write")
 
-    claim = ch_mod.BestEffortClaim(ch_mod.BestEffortSlots(limit=1), deadline=time.monotonic() + 0.3)
+    claim = ch_mod.BestEffortClaim(
+        ch_mod.BestEffortSlots(limit=1), asyncio.Semaphore(1), deadline=time.monotonic() + 0.3
+    )
     with ch_mod.statement_timeout(5.0), ch_mod.best_effort(claim):
         inside = await asyncio.ensure_future(_scope())
         held = await TaskSet().spawn(_scope(), name="t")

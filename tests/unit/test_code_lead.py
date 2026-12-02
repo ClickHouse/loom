@@ -866,7 +866,7 @@ def test_reads_every_request_keeps_run_outside_a_full_lane(monkeypatch, real_cli
 
     driver = real_client(rows)
     monkeypatch.setattr(binding, "_OVERRIDES_AT", -math.inf)
-    full = ch.BestEffortClaim(ch.BestEffortSlots(limit=0))
+    full = ch.BestEffortClaim(ch.BestEffortSlots(limit=0), asyncio.Semaphore(1))
 
     async def go() -> tuple[bool, tuple[bool, bool]]:
         with ch.best_effort(full):

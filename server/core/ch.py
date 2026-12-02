@@ -476,19 +476,21 @@ def statement_class(sql: str) -> str:
 def class_timeout_s(cls: str) -> float:
     """The deadline for `cls` in seconds; 0 means unbounded. A
     `statement_timeout()` scope wins over the class default, and what is left of a
-    `best_effort()` block's deadline lowers either."""
+    `best_effort()` block's deadline caps either (an unbounded one included)."""
     scoped = statement_timeout_var.get()
+    if scoped > 0:
+        bound = scoped
+    elif cls == "write":
+        bound = float(settings.ch_timeout_write_s)
+    elif cls == "ddl":
+        bound = float(settings.ch_timeout_ddl_s)
+    else:
+        bound = float(settings.ch_timeout_read_s)
     claim = _best_effort_var.get()
     if claim is not None and claim.deadline > 0:
         left = max(claim.deadline - time.monotonic(), _PAST_DEADLINE_S)
-        scoped = min(scoped, left) if scoped > 0 else left
-    if scoped > 0:
-        return scoped
-    if cls == "write":
-        return float(settings.ch_timeout_write_s)
-    if cls == "ddl":
-        return float(settings.ch_timeout_ddl_s)
-    return float(settings.ch_timeout_read_s)
+        bound = min(bound, left) if bound > 0 else left
+    return bound
 
 
 _DRIVER_DEFAULT_READ_TIMEOUT_S = 300  # not a setting: clickhouse-connect's own default
@@ -586,8 +588,8 @@ class BestEffortClaim:
       swallowed the BusyError still knows the answer is short."""
 
     slots: BestEffortSlots
+    width: asyncio.Semaphore
     deadline: float = 0.0
-    width: asyncio.Semaphore | None = None
     refused: bool = False
 
 
@@ -1342,8 +1344,7 @@ class CHClient:
                 self._release_slot()
             if held is not None:
                 held.slots.in_use -= 1
-                if held.width is not None:
-                    held.width.release()
+                held.width.release()
 
     async def _hold_best_effort(self, op_name: str) -> BestEffortClaim | None:
         """Count a statement of a `best_effort()` block against its kind's slots, once one
@@ -1352,12 +1353,10 @@ class CHClient:
         claim = _best_effort_var.get()
         if claim is None:
             return None
-        if claim.width is not None:
-            await claim.width.acquire()
+        await claim.width.acquire()
         pool = self._slots
         if claim.slots.in_use >= claim.slots.limit or (pool is not None and pool.locked()):
-            if claim.width is not None:
-                claim.width.release()
+            claim.width.release()
             claim.refused = True
             raise BusyError(f"no ClickHouse slot free for best-effort work ({op_name})")
         claim.slots.in_use += 1
