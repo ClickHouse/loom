@@ -29,8 +29,9 @@ only a TYPE reference at the template argument. The converter reads the
 source line under that reference (from `--source-root`, default the index's
 project_root) and emits a `calls` edge to every known constructor overload
 of T — 1.0 for a single constructor, 0.8 each for several. A `--full`
-conversion with source claims the `ctor_calls` feature, which the server
-records per namespace so the read side stops labelling a constructor's
+conversion with source claims the `ctor_calls` feature when its constructor
+scan read every document of the index and it skipped none of its files. The
+server records it per namespace so the read side stops labelling a constructor's
 empty answer `ctor_edges_absent`. The type argument may sit on the line
 after the factory (`std::make_shared<\n    T>(...)`): the
 test then runs from the factory occurrence's end to the token.
@@ -1350,8 +1351,9 @@ class DeltaStream:
                 "skipped_failed": len(self._skips.labels),
             },
         }
-        # a skipped document may hold a factory call: an incomplete run makes no claim
-        if self._claims_ctor_calls and not skipped:
+        # a skipped document may hold a factory call, and a constructor scan that missed
+        # a document, inside the window or not, may miss an overload: neither claims
+        if self._claims_ctor_calls and self._run.ctors_complete and not skipped:
             out["features"] = [CTOR_CALLS_FEATURE]
         # 2 lists skipped files: a server that applies version 1 only refuses it instead of
         # applying it without their stale marks. Last, since a document that fails to
