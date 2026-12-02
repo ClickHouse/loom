@@ -631,9 +631,11 @@ async def test_push_setup_refuses_a_worker_source_for_good(
                 org="org", namespace="docs", name="source", generation=env.reg.generation
             )
         ),
-        # Webhook delivery and Drive renewal read the source through `_fresh`.
-        lambda: app._fresh(env.reg),
     ):
         with pytest.raises(app.ValidationError) as refused:
             await call()
         assert refused.value.to_detail()["code"] == "SOURCE_WORKER_OWNED"
+    # Webhook delivery and Drive renewal read the source through `_fresh`, whose refusal
+    # names nothing: the public callback answers it with a bare 403.
+    with pytest.raises(DeliveryRefused, match="^push setup no longer current$"):
+        await app._fresh(env.reg)

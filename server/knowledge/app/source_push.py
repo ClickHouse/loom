@@ -31,7 +31,7 @@ from server.knowledge.api.models_source_push import (
 from server.knowledge.app import sources
 from server.knowledge.domain import source_push as domain
 from server.knowledge.domain.source_push import DeliveryRefused, PushRegistration
-from server.knowledge.domain.sources import KnowledgeSource, json_object
+from server.knowledge.domain.sources import KnowledgeSource, is_worker_source, json_object
 from server.knowledge.store import source_push as store
 from server.knowledge.store import sources as source_store
 from server.memory.app.provenance import writer_actor
@@ -115,9 +115,10 @@ async def _fresh(reg: PushRegistration) -> KnowledgeSource:
         or current.status == "retired"
         or fresh.source_id != reg.source_id
         or fresh.kind != reg.provider
+        # A public callback learns nothing of a source a worker now owns.
+        or is_worker_source(fresh)
     ):
         raise DeliveryRefused("push setup no longer current")
-    sources._require_native(fresh)
     sources._require_served(fresh)
     await sources._require_source_namespace(reg.org, reg.namespace)
     await sources._require_no_erasure(reg.org, reg.namespace)
