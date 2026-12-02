@@ -151,7 +151,8 @@ def _router_origin() -> str:
     try:
         parsed = urlsplit(raw)
         valid = (
-            parsed.scheme == "https"
+            # http too, as the cell's other router calls accept (LOOM_CELL_ROUTER_URL).
+            parsed.scheme in ("http", "https")
             and parsed.hostname
             and parsed.port != 0
             and parsed.username is None
@@ -167,7 +168,7 @@ def _router_origin() -> str:
         valid = False
     if not valid or not settings.cell_router_token:
         raise _refuse("automation_unprovisioned", 409)
-    return f"https://{parsed.netloc}"
+    return f"{parsed.scheme}://{parsed.netloc}"
 
 
 def _pair(value: Any) -> tuple[str, str]:

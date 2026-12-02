@@ -703,7 +703,12 @@ async def too_soon(activate_in_s: float, *, ch: _CHClient) -> str | None:
     """Why a key activating in `activate_in_s` could sign before every process
     loaded it, or None: it must wait twice the slowest refresh interval a serving
     process recorded, else twice this host's. The recorded intervals are
-    advisory: when they cannot be read, this host's interval stands in."""
+    advisory: when they cannot be read, this host's interval stands in. An activation
+    no timestamp can hold is refused too."""
+    try:
+        datetime.now(UTC) + timedelta(seconds=activate_in_s)
+    except OverflowError:
+        return "--activate-in is later than any activation time a key can hold"
     try:
         refresh_s, whose = await slowest_refresh_s(ch=ch), "the servers' slowest"
     except Exception:  # noqa: BLE001 — the table is advisory; this host's interval stands in

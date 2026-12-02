@@ -329,3 +329,8 @@ def test_an_unreadable_servers_refresh_falls_back_to_this_hosts(
     problem = asyncio.run(keyring.too_soon(59.0, ch=_Unreadable()))
     assert problem is not None and "at least 60 s (twice this host's" in problem
     assert asyncio.run(keyring.too_soon(60.0, ch=_Unreadable())) is None
+
+
+def test_an_activation_no_timestamp_can_hold_is_too_soon_before_any_read():
+    problem = asyncio.run(keyring.too_soon(1e20, ch=None))  # type: ignore[arg-type]
+    assert problem is not None and "later than any activation time" in problem
