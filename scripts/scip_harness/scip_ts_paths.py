@@ -12,15 +12,19 @@ This script derives `compilerOptions.paths` entries from every workspace
 package's `exports` (and `main` / `types`), mapping each specifier to the
 SOURCE file the build target came from (`dist/` → `src/`, `.js` → `.ts` /
 `.tsx`, an existing file wins), and writes them into the consumer packages'
-`tsconfig.json` — a backup `tsconfig.json.scip-bak` sits beside each, and
-`--restore` puts the originals back. A `paths` written into a tsconfig
+`tsconfig.json`, or into the files `--config` names, which are the configs
+the indexer is given — a backup `<name>.scip-bak` sits beside each, and
+`--restore` with the same arguments puts the originals back. Each config is
+computed from the configs as the project wrote them, so one that extends a
+config rewritten in the same pass gets the same entries in either order, and
+never the entries added for that parent. A `paths` written into a tsconfig
 replaces the one its `extends` chain set, so the aliases in effect are
 carried over, and the added entries are written against the `baseUrl` in
 effect, which is left as it is. An entry is left out when an alias in effect
 already matches its specifier. Run it before `scip-typescript index`
 on a checkout that has no build output; skip it on a built checkout.
 
-    python scip_ts_paths.py <checkout> [--restore] [--dry-run]
+    python scip_ts_paths.py <checkout> [--config <tsconfig>]... [--restore] [--dry-run]
 """
 
 from __future__ import annotations
@@ -310,55 +314,78 @@ def _matched(spec: str, keys: Iterable[str]) -> bool:
     return False
 
 
+def _owner(cfg_dir: Path, packages: list[tuple[str, Path, dict[str, Any]]]) -> Path | None:
+    """The directory of the innermost workspace package holding a config."""
+    holders = [d for _n, d, _ in packages if cfg_dir == d or d in cfg_dir.parents]
+    return max(holders, key=lambda d: len(d.parts), default=None)
+
+
+def _patch(
+    tsconfig: Path, root: Path, packages: list[tuple[str, Path, dict[str, Any]]], dry: bool
+) -> bool:
+    """Write the workspace entries into one tsconfig; whether it changed."""
+    cfg_dir = tsconfig.parent
+    cfg = _parse_tsconfig(_config_text(tsconfig))
+    if cfg is None:
+        print(f"skip {tsconfig}: not parseable", file=sys.stderr)
+        return False
+    try:
+        existing, existing_dir, base_url = effective_options(
+            cfg, cfg_dir, cfg_dir, frozenset({tsconfig.resolve()})
+        )
+    except ExtendsNotFollowed as err:
+        print(f"skip {tsconfig}: extends not followed ({err})", file=sys.stderr)
+        return False
+    owner = _owner(cfg_dir, packages)
+    paths = paths_for(cfg_dir, [p for p in packages if p[1] != owner], base_url)
+    # a specifier an alias in effect matches keeps that alias
+    paths = {k: v for k, v in paths.items() if not _matched(k, existing or {})}
+    if not paths:
+        return False
+    if existing and base_url is None:
+        existing = _rebased(existing, existing_dir, cfg_dir)
+    co = cfg.setdefault("compilerOptions", {})
+    # the aliases already in effect win; the baseUrl in effect stays
+    co["paths"] = {**paths, **(existing or {})}
+    rel = os.path.relpath(tsconfig, root).replace(os.sep, "/")
+    print(f"{rel}: +{len(paths)} paths")
+    if dry:
+        return False
+    backup = tsconfig.with_name(tsconfig.name + ".scip-bak")
+    if not backup.exists():
+        backup.write_bytes(tsconfig.read_bytes())
+    tsconfig.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+    return True
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("checkout")
+    ap.add_argument(
+        "--config",
+        action="append",
+        default=[],
+        help="a tsconfig to patch, relative to the checkout (repeatable); "
+        "default: every workspace package's tsconfig.json",
+    )
     ap.add_argument("--restore", action="store_true")
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()
     root = Path(args.checkout).resolve()
     packages = workspace_packages(root)
+    if args.config:
+        configs = list(dict.fromkeys(Path(os.path.normpath(root / c)) for c in args.config))
+    else:
+        configs = [pkg_dir / "tsconfig.json" for _n, pkg_dir, _d in packages]
     changed = 0
-    for _name, pkg_dir, _data in packages:
-        tsconfig = pkg_dir / "tsconfig.json"
-        backup = pkg_dir / "tsconfig.json.scip-bak"
+    for tsconfig in configs:
+        backup = tsconfig.with_name(tsconfig.name + ".scip-bak")
         if args.restore:
             if backup.exists():
                 backup.replace(tsconfig)
                 changed += 1
-            continue
-        if not tsconfig.exists():
-            continue
-        text = _config_text(tsconfig)
-        cfg = _parse_tsconfig(text)
-        if cfg is None:
-            print(f"skip {tsconfig}: not parseable", file=sys.stderr)
-            continue
-        try:
-            existing, existing_dir, base_url = effective_options(
-                cfg, pkg_dir, pkg_dir, frozenset({tsconfig.resolve()})
-            )
-        except ExtendsNotFollowed as err:
-            print(f"skip {tsconfig}: extends not followed ({err})", file=sys.stderr)
-            continue
-        paths = paths_for(pkg_dir, packages, base_url)
-        # a specifier an alias in effect matches keeps that alias
-        paths = {k: v for k, v in paths.items() if not _matched(k, existing or {})}
-        if not paths:
-            continue
-        if existing and base_url is None:
-            existing = _rebased(existing, existing_dir, pkg_dir)
-        co = cfg.setdefault("compilerOptions", {})
-        # the aliases already in effect win; the baseUrl in effect stays
-        co["paths"] = {**paths, **(existing or {})}
-        if args.dry_run:
-            print(f"{tsconfig.relative_to(root)}: +{len(paths)} paths")
-            continue
-        if not backup.exists():
-            backup.write_bytes(tsconfig.read_bytes())
-        tsconfig.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
-        changed += 1
-        print(f"{tsconfig.relative_to(root)}: +{len(paths)} paths")
+        elif tsconfig.exists():
+            changed += _patch(tsconfig, root, packages, args.dry_run)
     print(f"{'restored' if args.restore else 'patched'} {changed} tsconfig(s)")
     return 0
 

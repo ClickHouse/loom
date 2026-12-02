@@ -49,8 +49,8 @@ if [[ -n "${SCIP_TS_PROJECTS:-}" ]]; then
 elif discovered=$("$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" discover "$CHECKOUT") && [[ -n "$discovered" ]]; then
   # umbrella root tsconfig: index member projects instead of loading the root.
   # One path per line (a member directory may contain a space). SCIP_TS_PATHS
-  # stays as configured: the rewrite lands in each member's tsconfig.json, and
-  # in an unbuilt workspace it is what resolves imports between members.
+  # stays as configured: the rewrite lands in the config each member is indexed
+  # through, and in an unbuilt workspace it resolves imports between members.
   mapfile -t PROJECTS <<<"$discovered"
   WORKSPACES=""
 fi
@@ -104,21 +104,28 @@ PYEOF
   fi
 fi
 
+# paths_rewrite [tsconfig...]: scip_ts_paths.py over the given configs, or
+# over every workspace package's tsconfig.json when none is given; the same
+# files are restored on exit.
+paths_rewrite() {
+  local args=("$CHECKOUT") cfg
+  for cfg in "$@"; do args+=(--config "$cfg"); done
+  "$PYTHON" "$HARNESS_DIR/scip_ts_paths.py" "${args[@]}" >&2
+  # shellcheck disable=SC2016 # $PYTHON and $HARNESS_DIR expand when the exit hook runs
+  on_exit '"$PYTHON" "$HARNESS_DIR/scip_ts_paths.py" '"$(printf '%q ' "${args[@]}")"'--restore >/dev/null 2>&1'
+}
+
 # index_workspace: scip-typescript over the checkout into $WORK/index.scip.
 # Everything it writes into the tree (the tsconfig paths, a named project's
 # tsconfig.scip.json and package.json stub) is undone on exit.
 index_workspace() {
-  local targets=() proj
-  if [[ "$SCIP_TS_PATHS" == "1" ]]; then
-    "$PYTHON" "$HARNESS_DIR/scip_ts_paths.py" "$CHECKOUT" >&2
-    # shellcheck disable=SC2016 # expanded when the exit hook runs
-    on_exit '"$PYTHON" "$HARNESS_DIR/scip_ts_paths.py" "$CHECKOUT" --restore >/dev/null 2>&1'
-  fi
+  local targets=() configs=() proj
   for proj in "${PROJECTS[@]}"; do
     proj=${proj%/}
     # An umbrella reference may name a tsconfig file (e.g. tsconfig.build.json).
     if [[ -f "$proj" ]]; then
       targets+=("$proj")
+      configs+=("$proj")
       continue
     fi
     [[ -d "$proj" ]] || {
@@ -127,6 +134,7 @@ index_workspace() {
     }
     if [[ -f "$proj/tsconfig.json" ]]; then
       targets+=("$proj")
+      configs+=("$proj/tsconfig.json")
       continue
     fi
     on_exit "rm -f $(printf %q "$proj/tsconfig.scip.json")"
@@ -142,6 +150,14 @@ JSONEOF
     fi
     targets+=("$proj/tsconfig.scip.json")
   done
+  if [[ "$SCIP_TS_PATHS" == "1" ]]; then
+    # A member list rewrites exactly the configs the indexer is given.
+    if [[ ${#ALL_PROJECTS[@]} -eq 0 ]]; then
+      paths_rewrite
+    elif [[ ${#configs[@]} -gt 0 ]]; then
+      paths_rewrite "${configs[@]}"
+    fi
+  fi
   local ws=()
   [[ -n "$WORKSPACES" ]] && ws=("$WORKSPACES")
   # One indexer process per member: scip-typescript walks every target in a

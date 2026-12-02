@@ -23,6 +23,11 @@ _FAKE_SCIP = """#!/usr/bin/env bash
 for a in "$@"; do
   if [[ -f "$a/tsconfig.json" ]]; then
     printf '%s\\t%s\\n' "$a" "$(tr -d '\\n' <"$a/tsconfig.json")" >>"$CALLS.tsconfig"
+  elif [[ "$a" == *.json && -f "$a" ]]; then
+    # A member named by its config file, and the package tsconfig.json beside it.
+    for c in "$a" "${a%/*}/tsconfig.json"; do
+      [[ -f "$c" ]] && printf '%s\\t%s\\n' "$c" "$(tr -d '\\n' <"$c")" >>"$CALLS.tsconfig"
+    done
   fi
 done
 while [[ $# -gt 0 ]]; do [[ "$1" == "--output" ]] && : >"$2"; shift; done
@@ -585,3 +590,51 @@ def test_umbrella_member_keeps_aliases_inherited_from_a_base_tsconfig(tmp_path: 
         "@local/internal": ["internal/index.ts"],
     }
     assert "baseUrl" not in options
+
+
+def test_umbrella_member_named_by_its_config_file_gets_the_paths(tmp_path: Path) -> None:
+    """An umbrella reference to `packages/app/tsconfig.build.json` is indexed
+    through that file, so the rewrite must land there, not in the package's
+    `tsconfig.json`, and the restore must undo that same file."""
+    repo = tmp_path / "repo"
+    build = {"compilerOptions": {"strict": True}, "include": ["src"]}
+    files = {
+        "pnpm-workspace.yaml": 'packages:\n  - "packages/*"\n',
+        "tsconfig.json": json.dumps(
+            {
+                "files": [],
+                "references": [
+                    {"path": "packages/app/tsconfig.build.json"},
+                    {"path": "packages/lib"},
+                ],
+            }
+        ),
+        "packages/app/package.json": json.dumps({"name": "@x/app"}),
+        # not referenced by the umbrella, so not the config the indexer reads
+        "packages/app/tsconfig.json": json.dumps({"include": ["src", "test"]}),
+        "packages/app/tsconfig.build.json": json.dumps(build),
+        "packages/app/src/a.ts": 'import { b } from "@x/lib";\nexport const a = b;\n',
+        "packages/lib/package.json": json.dumps(
+            {"name": "@x/lib", "exports": {".": "./dist/index.js"}}
+        ),
+        "packages/lib/tsconfig.json": json.dumps({"include": ["src"]}),
+        "packages/lib/src/index.ts": "export const b = 1;\n",
+    }
+    for rel, text in files.items():
+        path = repo / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    _git(tmp_path, "init", "-q", str(repo))
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+    head = _git(repo, "rev-parse", "HEAD")
+    log = _run(tmp_path, repo, "--full", head)
+    assert _targets(_runs(log)) == ["packages/app/tsconfig.build.json", "packages/lib"]
+    indexed = _indexed_tsconfigs(tmp_path)
+    assert indexed["packages/app/tsconfig.build.json"]["compilerOptions"] == {
+        "strict": True,
+        "paths": {"@x/lib": ["../lib/src/index.ts"]},
+    }
+    assert indexed["packages/app/tsconfig.json"] == {"include": ["src", "test"]}
+    # Every file the rewrite touched is back, and no backup is left behind.
+    assert _git(repo, "status", "--porcelain", "--ignored", "--untracked-files=all") == ""

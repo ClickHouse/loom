@@ -285,3 +285,87 @@ def test_alias_in_effect_keeps_its_exact_key(tmp_path: Path) -> None:
         "@acme/kit": ["../packages/kit/src/index.ts"],
         "@acme/kit/feature": ["./local/feature.ts"],
     }
+
+
+def test_a_named_config_is_patched_and_restored_alone(tmp_path: Path) -> None:
+    """`--config` names the files the indexer reads; only those change."""
+    _workspace(tmp_path)
+    web = tmp_path / "web"
+    build = web / "tsconfig.build.json"
+    build.write_bytes(b'{"compilerOptions": {"strict": true},\r\n "include": ["src"]}\r\n')
+    original = build.read_bytes()
+    beside = (web / "tsconfig.json").read_bytes()
+
+    out = _run(tmp_path, "--config", "web/tsconfig.build.json")
+    assert "web/tsconfig.build.json: +1 paths" in out and "patched 1 tsconfig(s)" in out
+    cfg = json.loads(build.read_text())
+    assert cfg["compilerOptions"]["paths"] == {"@acme/shared": ["../packages/shared/src/index.ts"]}
+    assert (web / "tsconfig.json").read_bytes() == beside
+    assert not (web / "tsconfig.json.scip-bak").exists()
+
+    assert "restored 1" in _run(tmp_path, "--config", "web/tsconfig.build.json", "--restore")
+    assert build.read_bytes() == original
+    assert sorted(p.name for p in web.iterdir()) == [
+        "package.json",
+        "tsconfig.build.json",
+        "tsconfig.json",
+    ]
+
+
+def _chained(root: Path) -> list[str]:
+    """`web/tsconfig.build.json` extends `web/tsconfig.json`, and a config
+    in `@acme/shared` extends `web/tsconfig.json` from another package; all
+    three are selected."""
+    _workspace(root)
+    web = root / "web"
+    (web / "src").mkdir()
+    (web / "src" / "index.ts").write_text("export const w = 1;\n")
+    (web / "package.json").write_text(
+        json.dumps({"name": "web", "exports": {".": "./dist/index.js"}})
+    )
+    (web / "tsconfig.json").write_text(
+        json.dumps({"compilerOptions": {"paths": {"@local/*": ["./local/*"]}}})
+    )
+    (web / "tsconfig.build.json").write_text(json.dumps({"extends": "./tsconfig.json"}))
+    shared = root / "packages" / "shared"
+    (shared / "tsconfig.build.json").write_text(json.dumps({"extends": "../../web/tsconfig.json"}))
+    return ["web/tsconfig.json", "web/tsconfig.build.json", "packages/shared/tsconfig.build.json"]
+
+
+def _options(path: Path) -> dict:
+    return json.loads(path.read_text())["compilerOptions"]
+
+
+def test_a_named_config_over_a_rewritten_tsconfig_reads_what_the_project_wrote(
+    tmp_path: Path,
+) -> None:
+    """A selected config is computed from the configs as the project wrote
+    them: one that extends a rewritten `tsconfig.json` carries that file's
+    own aliases and its own workspace entries, never the entries added for
+    the parent, and the result is the same in either order."""
+    results = []
+    for order in (1, -1):
+        root = tmp_path / f"order{order}"
+        root.mkdir()
+        selected = _chained(root)
+        originals = {rel: (root / rel).read_bytes() for rel in selected}
+        flags = [arg for rel in selected[::order] for arg in ("--config", rel)]
+        assert "patched 3 tsconfig(s)" in _run(root, *flags)
+        results.append({rel: _options(root / rel) for rel in selected})
+        _run(root, *flags, "--restore")
+        assert {rel: (root / rel).read_bytes() for rel in selected} == originals
+        assert not list(root.rglob("*.scip-bak"))
+    assert results[0] == results[1]
+    got = results[0]
+    assert got["web/tsconfig.json"]["paths"] == {
+        "@acme/shared": ["../packages/shared/src/index.ts"],
+        "@local/*": ["./local/*"],
+    }
+    # Same package: the same entries as its parent, each once.
+    assert got["web/tsconfig.build.json"]["paths"] == got["web/tsconfig.json"]["paths"]
+    # Another package: `web` is added for it, the parent's `@acme/shared`
+    # (this package's own name) is not, and the alias resolves from `web`.
+    assert got["packages/shared/tsconfig.build.json"]["paths"] == {
+        "web": ["../../web/src/index.ts"],
+        "@local/*": ["../../web/local/*"],
+    }
