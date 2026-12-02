@@ -27,10 +27,10 @@ Only then does it claim the cell's current directory registration, which rotates
 generation, and prove both keys through the cell's public authentication and
 bot-registration endpoints before writing the public pair. Neither private key is sent to
 the router.
-A later cell can provision while prepared only before attach begins and before it holds
-placements. Its enforced local first/own rows and both accepted fingerprints must match the
-registration, with distinct published main and probe origins and a serving first cell.
-Incomplete preparation refuses; provisioning does not attach or repair the cell. The fleet
+A later cell, which stays `attaching`, can provision while it holds no placements. Its
+enforced local first/own rows and both accepted fingerprints must match the registration,
+with distinct published main and probe origins and a serving first cell. Incomplete
+preparation refuses; provisioning changes no state but the public pair. The fleet
 administration command still requires every cell serving and enforced.
 
 Create a private credential manifest with these fields:

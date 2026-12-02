@@ -1,11 +1,10 @@
-"""A complete prepared later cell may prove its public bot pair before attach."""
+"""A later cell that stays `attaching` may prove and record its public bot pair."""
 
 from __future__ import annotations
 
 import argparse
 import contextlib
 import copy
-import json
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
@@ -17,7 +16,7 @@ from starlette.testclient import TestClient
 
 from server.cli import cell_automation, cell_bot_proof, cell_control
 from server.router import app as router_app
-from server.router import cell_admin, directory
+from server.router import directory
 from tests.unit.test_cell_automation import pair, post
 from tests.unit.test_router_attach import CURRENT, OPERATOR, _cell_row, _Conn, _Store
 
@@ -82,6 +81,8 @@ def test_prepared_later_pair_uses_existing_fenced_metadata_write(prepared_store)
         "upstream",
         "probe",
         "fingerprint",
+        "next-fp",
+        "placed",
         "recording",
         "no-first",
         "first-attaching",
@@ -100,6 +101,11 @@ def test_prepared_wrong_target_never_writes(prepared_store, fault):
         row["probe_url"] = row["upstream_url"]
     elif fault == "fingerprint":
         row["current_fp"]["fields"]["deployment_id"] = "foreign"
+    elif fault == "next-fp":
+        row["next_fp"] = copy.deepcopy(CURRENT)
+        row["next_fp"]["fields"]["deployment_id"] = "foreign"
+    elif fault == "placed":
+        row["placed"] = 1
     elif fault == "recording":
         row["mode"] = "recording"
     elif fault == "no-first":
@@ -119,7 +125,9 @@ def test_prepared_wrong_target_never_writes(prepared_store, fault):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("kind", ["prepared", "serving", "wrong-local", "proof-fails"])
+@pytest.mark.parametrize(
+    "kind", ["prepared", "serving", "wrong-local", "wrong-next", "proof-fails"]
+)
 async def test_native_prepared_pair_preserves_local_claim_and_both_key_proofs(monkeypatch, kind):
     row = prepared()
     row["mutation_generation"] = str(row["mutation_generation"])
@@ -132,7 +140,8 @@ async def test_native_prepared_pair_preserves_local_claim_and_both_key_proofs(mo
             if "cell_first" in sql:
                 return {"is_first": False, "cell": "foreign" if kind == "wrong-local" else "eu-1"}
             assert "cell_self" in sql
-            return {"current_fp": row["current_fp"], "next_fp": row["next_fp"]}
+            next_fp = {"foreign": True} if kind == "wrong-next" else row["next_fp"]
+            return {"current_fp": row["current_fp"], "next_fp": next_fp}
 
         async def fetchval(self, sql):
             assert "tenancy_mode" in sql
@@ -142,6 +151,9 @@ async def test_native_prepared_pair_preserves_local_claim_and_both_key_proofs(mo
         conn = Conn()
 
         async def call(self, work, *, total_s):
+            return await work()
+
+        async def transaction(self, work):
             return await work()
 
     async def request(_url, _name, _transport, path, body=None, **_kwargs):
@@ -190,7 +202,7 @@ async def test_native_prepared_pair_preserves_local_claim_and_both_key_proofs(mo
         ca_file=None,
     )
     work = cell_automation.provision(Owner(), httpx.URL("https://router.example"), args)
-    if kind == "wrong-local":
+    if kind in {"wrong-local", "wrong-next"}:
         with pytest.raises(cell_control.Refused):
             await work
         assert events == ["read"]
@@ -201,21 +213,3 @@ async def test_native_prepared_pair_preserves_local_claim_and_both_key_proofs(mo
     else:
         assert (await work)["automation"]["name"] == "automation"
         assert events == ["read", "/claim", "proof", "/administration"]
-
-
-def test_prepared_target_is_explicit_and_does_not_open_each_census():
-    from server.cli import cell_each_http
-
-    row = prepared()
-    row.update(
-        administration=json.dumps(pair()),
-        current_digest="a" * 64,
-        next_digest=None,
-    )
-    with pytest.raises(cell_admin.NotReady):
-        cell_admin.target(row)
-    target = cell_admin.target(row, prepared=True)
-    assert target["state"] == "attaching" and target["mode"] == "enforced"
-    assert target["origin"] == "https://loom.example"
-    with pytest.raises(ValueError):
-        cell_each_http._target(target)

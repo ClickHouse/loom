@@ -27,11 +27,8 @@ async def provision(
     if reason := cell_admin.provisioning_refusal(row):
         raise cell_control.refused(reason)
     if row["state"] == "attaching":
-        await cell_control.check_lock(owner.conn)
-        await cell_control.paired(owner.conn, row)
-        local = await owner.call(
-            lambda: cell_control._acceptance(owner.conn), total_s=cell_control.TRANSACTION_S
-        )
+        # The lock and the store pairing are checked again by the claim below.
+        local = await owner.transaction(lambda: cell_control.acceptance(owner.conn))
         expected_local = {
             "first": {"is_first": False, "cell": row["cell"]},
             "mode": "enforced",

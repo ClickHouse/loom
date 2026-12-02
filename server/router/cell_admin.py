@@ -110,7 +110,9 @@ def selected_record(raw: Any) -> dict[str, Any]:
 
 
 def provisioning_refusal(row: Any) -> str:
-    """Permit a complete prepared later registration, without beginning attach."""
+    """Why `loom cell automation` may not provision this row ('' when it may): a serving,
+    enforced cell, or a later cell that stays `attaching` with no placements, enforced, and
+    a complete registration whose addresses and fingerprints match."""
     if row.get("mode") != "enforced":
         return "automation provisioning requires enforced mode"
     if row.get("state") == "serving":
@@ -153,14 +155,8 @@ def ready_host(row: Any) -> str:
     return host
 
 
-def target(row: Any, *, prepared: bool = False) -> dict[str, Any]:
-    """`prepared` also admits a prepared later cell, as `provisioning_refusal` does."""
-    if prepared and row.get("state") != "serving":
-        if reason := provisioning_refusal(row):
-            raise InvalidAdministration(reason)
-        host = row["host"]
-    else:
-        host = ready_host(row)
+def target(row: Any) -> dict[str, Any]:
+    host = ready_host(row)
     public = identity(row)
     generation = str(row["mutation_generation"])
     try:
