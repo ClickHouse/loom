@@ -399,7 +399,7 @@ def test_map_rows_rank_by_what_ties_them_to_the_file_and_are_cut_beside_a_change
     tied = [
         (f"{q}03400_get_server_setting.sql", 0.7, ["content_reference", "path_convention"]),
         (f"{q}04241_live_values.sql", 0.6, ["path_convention", "pr_cooccurrence"]),
-        (f"{q}03401_reads.sql", 0.5, ["coverage", "grep"]),
+        (f"{q}03401_reads.sql", 0.5, ["content_reference", "coverage"]),
     ]
     rows = [{"test_path": p, "src_path": src, "confidence": c, "methods": m} for p, c, m in tied]
     g = tg.build_gate(

@@ -616,10 +616,10 @@ class CodeImpactOutput(_LessonsOut):
     # run, run_unknown}, with `links_to`, `hop`, `callers`, `via`, `confidence`, `src_path`
     # or `callees` by `why`). A `coverage` or `static_call` row is about a seed
     # definition; a test-map row of a seed or impacted path is `why: "test_map"`
-    # ({src_path, confidence}); a `file_neighbor` row says nothing about a seed. A change
-    # linked to tests only by `static_call` rows at two or more hops and `file_neighbor`
-    # rows lists at most four of them; code.test_gate's `tests_unnamed` says how many more
-    # there are.
+    # ({src_path, confidence}); a `file_neighbor` row says nothing about a seed. At most
+    # four leads (`static_call` rows at two or more hops, `test_map` and `file_neighbor`
+    # rows) are listed beside the other rows; code.test_gate's `tests_unnamed` says how
+    # many more there are.
     impacted_tests: list[dict[str, Any]]
     # Files changed in the same merged PRs as the seed paths, most often first
     # ({path, prs}, at most 20): the last 10 PRs for the symbol shape, 50 for the diff shape.

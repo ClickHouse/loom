@@ -589,7 +589,7 @@ Each row of `tests` is one test file with the kind of evidence in `why`, stronge
   ([the bound](history-and-prs.md#history-stays-inside-the-indexed-head)). `evidence`
   names the methods that mined the row. A row the file changed with in merged PRs
   (`pr_cooccurrence`) comes first, then a row that names the file (its path, an include,
-  a name it registers, a grep), then a row only a coverage run made: a coverage run
+  a name it registers), then a row only a coverage run made: a coverage run
   that measured a touched definition is a `coverage` row of its own, so a run left here
   executed some line of the file, as a suite that calls every function of a directory
   does for each of them.

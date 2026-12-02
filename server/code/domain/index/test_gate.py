@@ -72,7 +72,8 @@ UNLINKED = "unlinked"
 _NAMED_ORDER = _ORDER[COVERAGE] + 0.5
 # A short list. File neighbours are added only while the list is shorter than this: they
 # say nothing about the touched definitions, so they are a lead when little else is known
-# and never take a row's place. A change with nothing but leads names at most this many.
+# and never take a row's place. At most this many leads are named, beside every row of
+# another kind.
 SHORT_LIST = 4
 # Definitions a row names in `links_to`.
 _LINKS_SHOWN = 10
@@ -276,7 +277,7 @@ def _is_lead(row: dict[str, Any]) -> bool:
 
 # What ties a test-map row's test to the edited file, the surest first: the two changed
 # together in merged PRs, then a name (the test's path, an include, a name the file
-# registers, a grep). Last, a coverage run alone: one that a verified run measured
+# registers). Last, a coverage run alone: one that a verified run measured
 # executing a touched definition is a `coverage` row of its own, so a run left here
 # executed some line of the file, as a suite that calls every function does for every one.
 _COCHANGE, _NAMED, _RUN_ONLY = 0, 1, 2

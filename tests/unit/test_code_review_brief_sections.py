@@ -6,6 +6,7 @@ point."""
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from datetime import UTC, datetime
 from typing import Any
@@ -81,6 +82,12 @@ def test_parse_diff_reads_settings_deleted_runs_and_paths() -> None:
         "src/Core/Settings.cpp": [(101, 101)],
         "src/Storages/MergeTree/MergeTreeData.cpp": [(502, 503)],
     }
+    # `+` lines by NEW-side number, from the blocks that delete nothing: Settings.cpp and
+    # MergeTreeData.cpp replace lines, the other two only insert
+    assert facts.added == {
+        "src/Core/SettingsChangesHistory.cpp": [(41, 41)],
+        "tests/queries/0_stateless/03999_new_flag.sql": [(1, 2)],
+    }
     ranges = rb.deleted_ranges(facts, src_only=lambda p: p.endswith(".cpp"))
     assert ranges == [
         ("src/Storages/MergeTree/MergeTreeData.cpp", 502, 503),
@@ -141,23 +148,32 @@ def test_section_verdicts_are_decisions_not_lists() -> None:
 
 
 def test_the_brief_verdict_is_read_off_the_section_verdicts() -> None:
-    def secs(**v: str) -> dict[str, dict[str, Any]]:
-        base = {
+    def secs(**v: Any) -> dict[str, dict[str, Any]]:
+        """Settled sections; a keyword names a verdict, or (verdict, causes)."""
+        base: dict[str, Any] = {
             "paths": "src",
             "symbols": "touched",
             "tests": "covered",
             "history": "clean",
             "settings": "none",
+            "rationale": "none",
         }
-        return {n: {"verdict": x} for n, x in (base | v).items()}
+        out = {}
+        for n, x in (base | v).items():
+            verdict, causes = x if isinstance(x, tuple) else (x, [])
+            out[n] = {"verdict": verdict, "causes": causes, "rows": []}
+        return out
 
     assert rb.brief_verdict(secs()) == ("covered_no_gaps", [])
-    assert rb.brief_verdict(secs(history="file_fixes", settings="known")) == ("covered_no_gaps", [])
+    assert rb.brief_verdict(secs(history="file_fixes", settings="known", rationale="clear")) == (
+        "covered_no_gaps",
+        [],
+    )
     # every gap is named, and a gap answers before anything else
     assert rb.brief_verdict(
         secs(
-            paths="test_only",
-            tests="uncovered",
+            paths="no_paths",
+            tests=("uncovered", ["coverage_claim:TimeoutError"]),
             history="regressions",
             settings="randomized",
             rationale="check",
@@ -170,20 +186,64 @@ def test_the_brief_verdict_is_read_off_the_section_verdicts() -> None:
         "no_source_change",
         [],
     )
-    assert rb.brief_verdict(secs(paths="no_src")) == ("no_source_change", [])
-    # source changed, and nothing but wiring or code outside a function was touched
-    assert rb.brief_verdict(secs(tests="no_subjects", history="no_symbols")) == (
-        "nothing_to_check",
-        [],
-    )
-    assert rb.brief_verdict(secs(symbols="unknown", tests="no_subjects")) == (
+    assert rb.brief_verdict(secs(paths="no_src", rationale="")) == ("no_source_change", [])
+    # what the brief is of was not read: before `no_source_change`
+    assert rb.brief_verdict(secs(paths="no_paths", symbols="no_indexed_paths")) == (
         "unsettled",
-        ["symbols:unknown"],
+        ["paths:no_paths"],
     )
+    assert rb.brief_verdict(secs(symbols=("unknown", ["code.impact:TimeoutError"]))) == (
+        "unsettled",
+        ["symbols:unknown", "symbols:code.impact:TimeoutError"],
+    )
+    assert rb.brief_verdict(secs(paths="no_src", symbols="not_covered")) == (
+        "unsettled",
+        ["symbols:not_covered"],
+    )
+    assert rb.brief_verdict(secs(paths=("src", ["diff_unread"]))) == (
+        "unsettled",
+        ["paths:diff_unread"],
+    )
+    assert rb.brief_verdict(secs(symbols=("touched", ["treesitter_only", "not_read:4"]))) == (
+        "unsettled",
+        ["symbols:not_read:4"],
+    )
+    assert rb.brief_verdict(secs(), overlay_note="2 changed file(s) not reached") == (
+        "unsettled",
+        ["overlay:partial"],
+    )
+    # a check that raised, was cut or did not run is open: never `nothing_to_check`
+    assert rb.brief_verdict(secs(tests=("no_subjects", ["coverage_claim:TimeoutError"]))) == (
+        "unsettled",
+        ["tests:coverage_claim:TimeoutError"],
+    )
+    assert rb.brief_verdict(
+        secs(
+            tests=("covered", ["not_claimed:1"]),
+            history=("no_symbols", ["symbol_history:TimeoutError"]),
+            settings=("none", ["setting_facts:RuntimeError"]),
+        )
+    ) == (
+        "unsettled",
+        [
+            "tests:not_claimed:1",
+            "history:symbol_history:TimeoutError",
+            "settings:setting_facts:RuntimeError",
+        ],
+    )
+    assert rb.brief_verdict(secs(rationale="unknown")) == ("unsettled", ["rationale:unknown"])
+    assert rb.brief_verdict(secs(rationale="")) == ("unsettled", ["rationale:unread"])
     assert rb.brief_verdict(secs(tests="partly_covered", history="unknown")) == (
         "unsettled",
         ["tests:partly_covered", "history:unknown"],
     )
+    # no claim: `nothing_to_check` only when the PR touches nothing but collapsed wiring
+    wiring = secs(tests="no_subjects", history="no_symbols")
+    wiring["symbols"]["collapsed"] = {"registration": 1}
+    assert rb.brief_verdict(wiring) == ("nothing_to_check", [])
+    assert rb.brief_verdict(
+        secs(symbols="no_seeds_in_hunks", tests="no_subjects", history="no_symbols")
+    ) == ("unsettled", ["symbols:no_seeds_in_hunks"])
     # the wire's values are the five, and '' when no brief was found
     from typing import get_args
 
@@ -627,13 +687,52 @@ async def test_a_failing_op_fails_its_section_open_and_the_rest_stand() -> None:
     }
     assert secs["history"]["verdict"] == "no_symbols"
     assert secs["settings"]["verdict"] == "randomized"  # settings come off the diff, not off impact
+    # every claim, record and setting read raised: no subject was checked, so the brief
+    # is open on each, never `nothing_to_check`
+    payload = await review_brief_build.build_brief(
+        _inputs(),
+        call=_Calls(fail={"code.coverage_claim", "code.symbol_history", "code.setting_facts"}),
+        repo=_Repo(),
+        tracker_rows=_tracker_not_bound,
+        now=_fixed_now,
+    )
+    assert payload["sections"]["tests"]["verdict"] == "no_subjects"
+    assert rb.brief_verdict(payload["sections"]) == (
+        "unsettled",
+        [
+            "tests:coverage_claim:RuntimeError",
+            "history:symbol_history:RuntimeError",
+            "settings:setting_facts:RuntimeError",
+            "rationale:unread",
+        ],
+    )
 
 
 _MACRO, _SETTING = "src/Functions/getMacro.cpp", "src/Functions/getSetting.cpp"
+_FACTORY = "src/Functions/FunctionFactory.cpp"
 _ANON = "DB::$anonymous_namespace_src/Functions/getMacro.cpp::"
 
 
-def _fn(sid: str, path: str, qn: str, start: int, end: int, tier: str) -> dict[str, Any]:
+def _new_file(path: str, lines: int) -> str:
+    body = "\n".join(f"+line {i}" for i in range(1, lines + 1))
+    return f"diff --git a/{path} b/{path}\n--- /dev/null\n+++ b/{path}\n@@ -0,0 +1,{lines} @@\n{body}\n"
+
+
+# The PR adds two files and changes two lines of the factory: its one-line override at
+# line 20 and `registerFunction` at line 200
+_WIRING_DIFF = (
+    _new_file(_MACRO, 100)
+    + _new_file(_SETTING, 80)
+    + f"diff --git a/{_FACTORY} b/{_FACTORY}\n--- a/{_FACTORY}\n+++ b/{_FACTORY}\n"
+    + "@@ -20 +20 @@\n-    bool isDeterministic() const override { return true; }\n"
+    + "+    bool isDeterministic() const override { return false; }\n"
+    + "@@ -200 +200 @@\n-    old();\n+    new();\n"
+)
+
+
+def _fn(
+    sid: str, path: str, qn: str, start: int, end: int, tier: str, kind: str = "function"
+) -> dict[str, Any]:
     return {
         "symbol_id": sid,
         "path": path,
@@ -641,12 +740,14 @@ def _fn(sid: str, path: str, qn: str, start: int, end: int, tier: str) -> dict[s
         "start_line": start,
         "end_line": end,
         "tier": tier,
+        "kind": kind,
     }
 
 
 class _WiringRepo:
-    """A PR that adds two SQL functions: the registrations, factories, constructor and
-    one-line override it touches beside the two functions that carry its logic."""
+    """A PR that adds two SQL functions: the registrations, factory, constructor and
+    one-line override it adds beside the functions that carry its logic, and the
+    factory's members it changes."""
 
     def __init__(self, *, counts_fail: bool = False, edges_fail: bool = False) -> None:
         self.counts_fail, self.edges_fail = counts_fail, edges_fail
@@ -654,16 +755,32 @@ class _WiringRepo:
 
     async def functions_for_paths(self, *a: Any, **kw: Any) -> list[dict[str, Any]]:
         return [
+            _fn("c-macro", _MACRO, "DB::FunctionGetMacro", 10, 85, "treesitter", "class"),
+            _fn("c-setting", _SETTING, "DB::FunctionGetSetting", 8, 50, "treesitter", "class"),
+            _fn("c-factory", _FACTORY, "DB::FunctionFactory", 1, 300, "treesitter", "class"),
             _fn("s-reg1", _MACRO, "DB::REGISTER_FUNCTION", 90, 95, "treesitter"),
             _fn("s-reg2", _SETTING, "DB::REGISTER_FUNCTION", 70, 75, "treesitter"),
             _fn("s-create1", _MACRO, "DB::FunctionGetMacro::create", 20, 23, "treesitter"),
             # the compiler tier holds a definition as its first line
             _fn("s-ctor", _MACRO, "DB::FunctionGetMacro::FunctionGetMacro", 25, 25, "scip"),
             _fn("s-ctor-ts", _MACRO, "DB::FunctionGetMacro::FunctionGetMacro", 25, 28, "ts"),
+            # overloads: the parser's names carry no parameter list
+            _fn("s-name1", _MACRO, "DB::FunctionGetMacro::getName", 30, 30, "treesitter"),
+            _fn("s-name2", _MACRO, "DB::FunctionGetMacro::getName", 31, 35, "treesitter"),
             _fn("s-det", _MACRO, _ANON + "FunctionGetMacro::isDeterministic", 42, 42, "scip"),
             _fn("s-det-ts", _MACRO, "DB::FunctionGetMacro::isDeterministic", 40, 40, "ts"),
             _fn("s-exec", _MACRO, "DB::FunctionGetMacro::executeImpl", 50, 80, "treesitter"),
-            _fn("s-create2", _SETTING, "DB::FunctionGetSetting::create", 20, 23, "treesitter"),
+            _fn("s-free", _SETTING, "DB::create", 1, 3, "treesitter"),
+            # a `create` that parses its arguments
+            _fn("s-create2", _SETTING, "DB::FunctionGetSetting::create", 10, 40, "treesitter"),
+            # a registry method: every registration calls it
+            _fn(
+                "s-alias", _SETTING, "DB::IFactoryWithAliases::registerAlias", 60, 62, "treesitter"
+            ),
+            _fn(
+                "s-regfn", _FACTORY, "DB::FunctionFactory::registerFunction", 195, 205, "treesitter"
+            ),
+            _fn("s-fdet", _FACTORY, "DB::FunctionFactory::isDeterministic", 20, 20, "treesitter"),
         ]
 
     async def caller_counts(self, org: str, ns: str, ids: list[str]) -> dict[str, dict[str, int]]:
@@ -673,6 +790,8 @@ class _WiringRepo:
             "s-ctor": {"call_sites": 1, "registration": 0},
             "s-exec": {"call_sites": 1, "registration": 1},
             "s-create2": {"call_sites": 2, "registration": 1},
+            "s-alias": {"call_sites": 40, "registration": 40},
+            "s-regfn": {"call_sites": 300, "registration": 300},
         }
 
     async def symbol_stats(self, *a: Any, **kw: Any) -> dict[str, dict[str, Any]]:
@@ -685,12 +804,8 @@ class _WiringRepo:
         self.asked.append(sorted(ids))
         if self.edges_fail:
             raise RuntimeError("edges down")
-        return [
-            # `std::make_shared<FunctionGetMacro>` in its own `create`
-            {"to_symbol_id": "s-ctor", "from_qualified_name": "DB::FunctionGetMacro::create"},
-            {"to_symbol_id": "s-create2", "from_qualified_name": "DB::FunctionFactory::get"},
-            {"to_symbol_id": "s-create2", "from_qualified_name": "DB::REGISTER_FUNCTION"},
-        ]
+        # `std::make_shared<FunctionGetMacro>` in its own `create`
+        return [{"to_symbol_id": "s-ctor", "from_qualified_name": "DB::FunctionGetMacro::create"}]
 
     async def get_state(self, org: str, ns: str, key: str) -> str:
         return SHA
@@ -700,7 +815,17 @@ class _WiringRepo:
 
 
 class _WiringCalls(_Calls):
+    """Impact touches every definition but the compiler twins, the classes and the
+    overload the diff does not reach; `covered` claims every subject covered."""
+
+    def __init__(self, *, covered: bool = False) -> None:
+        super().__init__()
+        self.covered = covered
+
     async def __call__(self, op: str, body: dict[str, Any]) -> dict[str, Any]:
+        if op == "code.coverage_claim" and self.covered:
+            self.calls.append((op, body))
+            return {"verdict": "covered_by", "strongest_tier": "exact", "tests": []}
         if op != "code.impact":
             return await super().__call__(op, body)
         self.calls.append((op, body))
@@ -710,40 +835,57 @@ class _WiringCalls(_Calls):
             "touched_symbols": [
                 {k: f[k] for k in ("qualified_name", "path", "start_line", "tier")}
                 for f in fns
-                if f["tier"] != "ts"
+                if f["tier"] != "ts" and f["kind"] != "class" and f["symbol_id"] != "s-name2"
             ],
+            "paths_seen": [{"path": p, "class": "src"} for p in (_MACRO, _SETTING, _FACTORY)],
         }
 
 
+def _wiring_inputs() -> rb.BriefInputs:
+    return dataclasses.replace(
+        _inputs(), diff=_WIRING_DIFF, changed_paths=[_MACRO, _SETTING, _FACTORY]
+    )
+
+
 @pytest.mark.asyncio
-async def test_the_symbols_section_collapses_the_wiring_nothing_else_reaches() -> None:
-    repo, calls = _WiringRepo(), _WiringCalls()
+async def test_the_symbols_section_collapses_the_wiring_the_pr_adds_and_nothing_else_reaches() -> (
+    None
+):
+    repo, calls = _WiringRepo(), _WiringCalls(covered=True)
     payload = await review_brief_build.build_brief(
-        _inputs(), call=calls, repo=repo, tracker_rows=_tracker_not_bound, now=_fixed_now
+        _wiring_inputs(), call=calls, repo=repo, tracker_rows=_tracker_not_bound, now=_fixed_now
     )
     sym = payload["sections"]["symbols"]
-    # a factory another class calls stays, and a function a registration alone calls
-    # stays when it is not wiring
-    assert [r["qualified_name"] for r in sym["rows"]] == [
+    # kept: a registry method every registration calls, a `create` of 31 lines, a free
+    # `create`, the factory's members the PR changes (a one-line override among them), an
+    # overload whose sibling shares its count, and a function only a registration calls
+    kept = [
+        "DB::FunctionFactory::registerFunction",
+        "DB::IFactoryWithAliases::registerAlias",
         "DB::FunctionGetSetting::create",
         "DB::FunctionGetMacro::executeImpl",
+        "DB::FunctionFactory::isDeterministic",
+        "DB::FunctionGetMacro::getName",
+        "DB::create",
     ]
+    assert [r["qualified_name"] for r in sym["rows"]] == kept
     assert sym["collapsed"] == {"registration": 2, "factory": 1, "constructor": 1, "one_line": 1}
-    assert sym["note"].startswith("2 touched functions and 5 collapsed;")
+    assert sym["note"].startswith("7 touched functions and 5 collapsed;")
     # the callers are read once, for the factories and constructors with outside sites
-    assert repo.asked == [["s-create2", "s-ctor"]]
-    # the fan-out runs over the rows the section keeps
+    assert repo.asked == [["s-ctor"]]
+    # the fan-out runs over the first six rows the section keeps, and names the seventh
     claimed = {b.get("symbol") for op, b in calls.calls if op == "code.coverage_claim"}
-    assert claimed - {None} == {
-        "DB::FunctionGetSetting::create",
-        "DB::FunctionGetMacro::executeImpl",
-    }
+    assert claimed == set(kept[:6])
     history = {b["name"] for op, b in calls.calls if op == "code.symbol_history"}
-    assert history == {"DB::FunctionGetSetting::create", "DB::FunctionGetMacro::executeImpl"}
+    assert history == set(kept[:6])
+    assert rb.brief_verdict(payload["sections"]) == (
+        "unsettled",
+        ["tests:not_claimed:1", "history:not_read:1", "rationale:unread"],
+    )
 
     # callers read failed: a constructor whose one site is unread stays
     payload = await review_brief_build.build_brief(
-        _inputs(),
+        _wiring_inputs(),
         call=_WiringCalls(),
         repo=_WiringRepo(edges_fail=True),
         tracker_rows=_tracker_not_bound,
@@ -754,16 +896,16 @@ async def test_the_symbols_section_collapses_the_wiring_nothing_else_reaches() -
         "factory": 1,
         "one_line": 1,
     }
-    # call sites uncounted: only the registrations, which nothing calls, fold
+    # call sites uncounted: nothing folds
     payload = await review_brief_build.build_brief(
-        _inputs(),
+        _wiring_inputs(),
         call=_WiringCalls(),
         repo=_WiringRepo(counts_fail=True),
         tracker_rows=_tracker_not_bound,
         now=_fixed_now,
     )
     sym = payload["sections"]["symbols"]
-    assert sym["collapsed"] == {"registration": 2} and len(sym["rows"]) == 5
+    assert "collapsed" not in sym and len(sym["rows"]) == 12
 
 
 @pytest.mark.asyncio

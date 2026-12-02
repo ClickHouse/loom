@@ -21,9 +21,9 @@ tokens, truncated}`:
 - `paths` — the class of every changed path and whether
                 the change is test-only;
 - `symbols`   — the functions the hunks touch, with hop-1 call sites and
-                weekly fan-in; the wiring that nothing but a registry or its own
-                class reaches (`WIRING_KINDS`) is a count per kind in `collapsed`,
-                not a row, and no other section fans out over it;
+                weekly fan-in; the wiring the PR adds that nothing but a registry
+                or its own class reaches (`WIRING_KINDS`) is a count per kind in
+                `collapsed`, not a row, and no other section fans out over it;
 - `tests`     — a coverage claim per touched function and setting, with the
                 claim's strongest evidence tier and only the tests of that tier,
                 and the test file this PR's fingerprint belongs in;
@@ -46,7 +46,7 @@ tokens, truncated}`:
 
 Tiers select sections; a positive request budget trims whole rows, largest section
 first. A trimmed section keeps its verdict and says `truncated`. The read answers
-with one `verdict` before any section (`brief_verdict`), from the section verdicts.
+with one `verdict` before any section (`brief_verdict`), from the whole brief.
 
 Pure helpers (diff parsing, section verdicts, tiering, canonical JSON) are
 module functions; the reads go through the caller's `call(op, body)` — the op
@@ -159,11 +159,14 @@ _TEST_SET_MORE_RE = re.compile(r",\s*([a-z][a-z0-9_]{2,80})\s*=")
 class DiffFacts:
     """What the brief reads off the unified diff: the paths (new side), the
     OLD-side ranges of deleted lines per path (for blame at the parent), the
-    setting names the diff declares / changes / uses (with the class of the
+    NEW-side runs of lines added where the diff deletes none (`_Insertions`: a
+    definition inside one is one the PR adds, not one it changes),
+    the setting names the diff declares / changes / uses (with the class of the
     evidence), and the bare source stems for the test-home fingerprint."""
 
     paths: list[str] = field(default_factory=list)
     deleted: dict[str, list[tuple[int, int]]] = field(default_factory=dict)
+    added: dict[str, list[tuple[int, int]]] = field(default_factory=dict)
     settings: list[tuple[str, str]] = field(default_factory=list)  # (name, source)
 
 
@@ -251,6 +254,29 @@ def _between_hunks(cur: _Cursor, line: str) -> None:
         cur.ended = not cur.in_hunk()
 
 
+@dataclass
+class _Insertions:
+    """The `+` lines of the change block being read (the `-` and `+` lines between two
+    context lines), kept in `runs` only when the block deletes nothing: a block that
+    deletes a line and adds one changed it."""
+
+    runs: dict[str, list[tuple[int, int]]]
+    path: str = ""
+    lines: list[int] = field(default_factory=list)
+    deletes: bool = False
+
+    def end(self) -> None:
+        if self.lines and self.path and not self.deletes:
+            self.runs.setdefault(self.path, []).append((self.lines[0], self.lines[-1]))
+        self.lines, self.deletes = [], False
+
+
+def _side_path(header: str, prefix: str) -> str:
+    """The path a `--- a/x` or `+++ b/x` header names; '' for `/dev/null`."""
+    p = header[4:].strip()
+    return "" if p == "/dev/null" else (p[len(prefix) :] if p.startswith(prefix) else p)
+
+
 def parse_diff(diff: str) -> DiffFacts:
     """One pass over the unified diff. Deleted lines are tracked by their
     OLD-side number through each hunk (`-` lines advance the old cursor,
@@ -259,29 +285,27 @@ def parse_diff(diff: str) -> DiffFacts:
     hunk's span with its context."""
     facts = DiffFacts()
     old_path = new_path = ""
-    old_cursor = 0
+    old_cursor = new_cursor = 0
     in_hunk = False
     seen_settings: dict[str, str] = {}
+    inserted = _Insertions(facts.added)
     for line in diff.splitlines():
-        if line.startswith("diff --git "):
+        if not line.startswith(("+", "-", "\\")) or line.startswith(("+++ ", "--- ")):
+            inserted.end()  # a context line or a header ends the change block
+        if line.startswith(("diff --git ", "--- ", "+++ ")):
             in_hunk = False
-            continue
-        if line.startswith("--- "):
-            p = line[4:].strip()
-            old_path = "" if p == "/dev/null" else (p[2:] if p.startswith("a/") else p)
-            in_hunk = False
-            continue
-        if line.startswith("+++ "):
-            p = line[4:].strip()
-            new_path = "" if p == "/dev/null" else (p[2:] if p.startswith("b/") else p)
-            if new_path and new_path not in facts.paths:
-                facts.paths.append(new_path)
-            in_hunk = False
+            if line.startswith("--- "):
+                old_path = _side_path(line, "a/")
+            elif line.startswith("+++ "):
+                new_path = _side_path(line, "b/")
+                if new_path and new_path not in facts.paths:
+                    facts.paths.append(new_path)
             continue
         if line.startswith("@@"):
-            m = re.match(r"@@ -(\d+)(?:,(\d+))? \+\d+(?:,\d+)? @@", line)
+            m = re.match(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,\d+)? @@", line)
             in_hunk = bool(m)
             old_cursor = int(m.group(1)) if m else 0
+            new_cursor = int(m.group(3)) if m else 0
             continue
         if not in_hunk:
             continue
@@ -290,15 +314,22 @@ def parse_diff(diff: str) -> DiffFacts:
         marker = line[:1]
         if marker == " " or line == "":
             old_cursor += 1
+            new_cursor += 1
             continue
         if marker == "-":
             if old_path:
                 _add_deleted(facts.deleted.setdefault(old_path, []), old_cursor)
+            inserted.deletes = True
             old_cursor += 1
-        elif marker != "+":
+        elif marker == "+":
+            inserted.path = new_path
+            inserted.lines.append(new_cursor)
+            new_cursor += 1
+        else:
             continue
         for name, source in _setting_names(line[1:], marker=marker, path=new_path or old_path):
             seen_settings.setdefault(name, source)
+    inserted.end()
     facts.settings = list(seen_settings.items())
     return facts
 
@@ -407,8 +438,28 @@ def section(
     return out
 
 
+def failure_cause(op: str, exc: BaseException) -> str:
+    """The cause a section names for a read that raised: `<op>:<exception class>`."""
+    return f"{op}:{type(exc).__name__}"
+
+
+# `failure_cause`'s shape; no other cause has an upper-case word after its colon.
+_FAILURE_CAUSE = re.compile(r"^[a-z_.]+:[A-Z]\w*$")
+
+
+def failed_reads(sections: dict[str, dict[str, Any]]) -> list[str]:
+    """`<section>:<cause>` for each read of the brief's sections that raised. A brief with
+    any is served and not stored, so the next read builds it again."""
+    return [
+        f"{name}:{c}"
+        for name, sec in sections.items()
+        for c in (sec or {}).get("causes") or []
+        if _FAILURE_CAUSE.match(str(c))
+    ]
+
+
 def failed_section(op: str, exc: BaseException) -> dict[str, Any]:
-    return section(FAILED, verdict="unknown", causes=[f"{op}:{type(exc).__name__}"])
+    return section(FAILED, verdict="unknown", causes=[failure_cause(op, exc)])
 
 
 def tier_sections(
@@ -481,38 +532,54 @@ def decisions_of(sections: dict[str, dict[str, Any]]) -> dict[str, bool]:
     return out
 
 
-# The brief's one answer, from the section verdicts and never their rows, so every tier
-# and budget of a brief carries the same one, in the order `brief_verdict` tries them.
+# The brief's one answer, in the order `brief_verdict` tries them.
 BriefVerdict = Literal[
     "gaps", "no_source_change", "nothing_to_check", "covered_no_gaps", "unsettled"
 ]
 BRIEF_VERDICTS: tuple[BriefVerdict, ...] = get_args(BriefVerdict)
+# The causes a build adds when a fan-out cap left subjects out: `not_claimed:<n>` on
+# `tests` (touched functions and settings no coverage claim was read for), `not_read:<n>`
+# on `symbols` (touched functions past `MAX_SYMBOL_ROWS`), `history` and `settings`.
+NOT_CLAIMED = "not_claimed"
+NOT_READ = "not_read"
 # Section verdicts that leave nothing open.
 _SETTLED_HISTORY = frozenset({"clean", "file_fixes", "no_symbols"})
 _SETTLED_SETTINGS = frozenset({"none", "known", "not_a_setting"})
+_SETTLED_RATIONALE = frozenset({"clear", "none"})
 # A symbols verdict under which the brief cannot say which functions the PR touched: the
 # section failed (`unknown`) or the index could not answer (`verdicts.ABSTAIN_VERDICTS`).
 _UNREAD_SYMBOLS = frozenset({"unknown", "not_covered", "no_match"})
 
 
-def brief_verdict(sections: dict[str, dict[str, Any]]) -> tuple[BriefVerdict, list[str]]:
-    """(verdict, causes) of a brief over every section it holds, served or not:
+def brief_verdict(
+    sections: dict[str, dict[str, Any]], *, overlay_note: str = ""
+) -> tuple[BriefVerdict, list[str]]:
+    """(verdict, causes) of a brief over every section it holds, served or not, in order:
 
     - `gaps`: a touched function or setting is uncovered, a touched function has a
       regression record, a setting CI randomizes, or a design decision to read against
       the diff (`rationale` says `check`); the causes name each, as the `decisions`
       key that holds it or `rationale_check`;
+    - `unsettled`, when what the brief is of was not read in full: no changed path
+      (`paths:no_paths`), an unread diff (`paths:diff_unread`), a symbols read that
+      could not answer (`symbols:<verdict>`, with `symbols:<op>:<error>` when it raised)
+      or was cut (`symbols:not_read:<n>`), an open PR's partial overlay
+      (`overlay:partial`);
     - `no_source_change`: every changed path is a test, a document, configuration or
       outside the index;
-    - `nothing_to_check`: source changed, but no touched function or setting is left
-      to claim coverage for (the hunks sit outside every function, or touch only the
-      wiring the symbols section collapses);
+    - `unsettled`, when a check did not run in full: a read of `tests`, `history` or
+      `settings` that raised or was cut (`<section>:<cause>`), `rationale` unread on
+      this call or `unknown` (`rationale:<verdict>`), or a claim, record or setting
+      that did not decide (`<section>:<verdict>`);
+    - `nothing_to_check`: the PR touches only the wiring the symbols section collapses;
+      any other PR with no claim (hunks outside every function, `symbols:<verdict>`)
+      is `unsettled`;
     - `covered_no_gaps`: every claim says `covered_by`, the regression record is clean
-      or file-level, every setting is known and nothing above holds;
-    - `unsettled`: none of those holds; the causes name each section that did not
-      settle as `<section>:<verdict>`.
+      or file-level, every setting is known and the rationale clear.
 
-    `rationale` counts only where the read served it (it is never stored)."""
+    `rationale` is never stored: it counts where this read served it, so a read without
+    it (the trivial tier, or `sections` that leave it out) answers `gaps`, `unsettled` or
+    `no_source_change` only."""
     v = {n: str((sections.get(n) or {}).get("verdict") or "") for n in SERVED_ORDER}
     hits = (
         ("uncovered_symbol", v["tests"] == "uncovered"),
@@ -523,24 +590,50 @@ def brief_verdict(sections: dict[str, dict[str, Any]]) -> tuple[BriefVerdict, li
     gaps = [name for name, hit in hits if hit]
     if gaps:
         return "gaps", gaps
-    if v["paths"] in ("test_only", "no_src", "no_paths"):
-        return "no_source_change", []
+    symbols = sections.get("symbols") or {}
+    unread = [f"paths:{c}" for c in (sections.get("paths") or {}).get("causes") or []]
+    if v["paths"] == "no_paths":
+        unread.append("paths:no_paths")
     if v["symbols"] in _UNREAD_SYMBOLS:
-        return "unsettled", [f"symbols:{v['symbols']}"]
-    if v["tests"] == "no_subjects":
-        return "nothing_to_check", []
-    open_ = [f"tests:{v['tests']}"] if v["tests"] != "covered" else []
+        unread.append(f"symbols:{v['symbols']}")
+    unread += [
+        f"symbols:{c}"
+        for c in symbols.get("causes") or []
+        if c.startswith(NOT_READ) or _FAILURE_CAUSE.match(c)
+    ]
+    if overlay_note:
+        unread.append("overlay:partial")
+    if unread:
+        return "unsettled", list(dict.fromkeys(unread))
+    if v["paths"] in ("test_only", "no_src"):
+        return "no_source_change", []
+    checks = [
+        f"{n}:{c}"
+        for n in ("tests", "history", "settings")
+        for c in (sections.get(n) or {}).get("causes") or []
+    ]
+    if v[RATIONALE] not in _SETTLED_RATIONALE:
+        checks.append(f"rationale:{v[RATIONALE] or 'unread'}")
+    if v["tests"] not in ("covered", "no_subjects"):
+        checks.append(f"tests:{v['tests']}")
     if v["history"] not in _SETTLED_HISTORY:
-        open_.append(f"history:{v['history']}")
+        checks.append(f"history:{v['history']}")
     if v["settings"] not in _SETTLED_SETTINGS:
-        open_.append(f"settings:{v['settings']}")
-    return ("unsettled", open_) if open_ else ("covered_no_gaps", [])
+        checks.append(f"settings:{v['settings']}")
+    if checks:
+        return "unsettled", list(dict.fromkeys(checks))  # each failed read named once
+    if v["tests"] == "no_subjects":
+        if symbols.get("collapsed") and not symbols.get("rows"):
+            return "nothing_to_check", []
+        return "unsettled", [f"symbols:{v['symbols']}"]
+    return "covered_no_gaps", []
 
 
 # Touched functions that wire a class into a registry rather than carry what a review
-# checks. The symbols section counts them in `collapsed` instead of a row each when nothing
-# reaches them but a registration (a factory and a constructor: or a method of their own
-# class), and no other section fans out over them.
+# checks. The symbols section counts the ones the PR adds in `collapsed` instead of a row
+# each, when nothing reaches them but a registration (a factory and a constructor: or a
+# method of their own class), and no other section fans out over them
+# (`review_brief_build._collapse`).
 WIRING_REGISTRATION = "registration"  # `REGISTER_FUNCTION(X)`, `registerStorageFoo`
 WIRING_FACTORY = "factory"  # `create`, the method a registry builds its class through
 WIRING_CONSTRUCTOR = "constructor"  # `A::A`, `__init__`, `__new__`
@@ -566,7 +659,7 @@ def wiring_kind(qualified_name: str, *, lines: int) -> str:
 
     if is_registration_caller(qualified_name):
         return WIRING_REGISTRATION
-    bare = qualified_name.split("(", 1)[0].strip().rsplit("::", 1)[-1]
+    bare = class_member(qualified_name)[1]
     if bare == _FACTORY_NAME:
         return WIRING_FACTORY
     if is_constructor_name(qualified_name) or bare in _PY_CONSTRUCTORS:
@@ -879,6 +972,8 @@ __all__ = [
     "IMPACT_SEED_FILES",
     "NOT_BOUND",
     "NOT_BUILT",
+    "NOT_CLAIMED",
+    "NOT_READ",
     "OPTIONAL_SECTIONS",
     "RATIONALE",
     "RESTRICTED",
@@ -897,6 +992,8 @@ __all__ = [
     "class_member",
     "decisions_of",
     "deleted_ranges",
+    "failed_reads",
+    "failure_cause",
     "has_check",
     "names_in",
     "parse_diff",

@@ -1,6 +1,7 @@
-"""A merged PR's brief is stored only when its diff was read: one built where
-the mirror is missing (a host still cloning it) or git failed would otherwise be served
-from the shared table as `precomputed` by every later read."""
+"""A merged PR's brief is stored only when its diff was read and none of its reads
+raised: one built where the mirror is missing (a host still cloning it), git failed or an
+op was down would otherwise be served from the shared table as `precomputed` by every
+later read."""
 
 from __future__ import annotations
 
@@ -24,14 +25,20 @@ class _Repo:
         self.inserted.append((table, rows))
 
 
-def _build(monkeypatch: pytest.MonkeyPatch, *, git_ok: bool, changed: list[str]) -> _Repo:
+def _build(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    git_ok: bool,
+    changed: list[str],
+    sections: dict[str, Any] | None = None,
+) -> _Repo:
     async def run(git_dir: str, *args: str) -> str:
         if not git_ok:
             raise gitrepo.GitError("fatal: not a git repository")
         return "parent\n" if args[0] == "rev-parse" else "diff --git a/x b/x\n"
 
     async def build_brief(inp: Any, **kw: Any) -> dict[str, Any]:
-        return {"pr_number": inp.pr_number, "merge_sha": inp.merge_sha, "sections": {}}
+        return {"pr_number": inp.pr_number, "merge_sha": inp.merge_sha, "sections": sections or {}}
 
     async def author(*a: Any) -> str:
         return ""
@@ -74,3 +81,14 @@ def test_a_pr_that_changed_no_file_is_stored_without_a_diff(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     assert len(_build(monkeypatch, git_ok=False, changed=[]).inserted) == 1
+
+
+def test_a_brief_one_of_whose_reads_raised_is_served_unstored(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    failed = {"tests": {"verdict": "no_subjects", "causes": ["coverage_claim:TimeoutError"]}}
+    assert _build(monkeypatch, git_ok=True, changed=["src/a.cpp"], sections=failed).inserted == []
+    # a cap is no failure: the next build cuts the same subjects
+    capped = {"tests": {"verdict": "covered", "causes": ["not_claimed:2"]}}
+    stored = _build(monkeypatch, git_ok=True, changed=["src/a.cpp"], sections=capped).inserted
+    assert len(stored) == 1

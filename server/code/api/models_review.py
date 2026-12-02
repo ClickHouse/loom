@@ -117,14 +117,16 @@ class CodeReviewBriefOutput(BaseModel):
     def _drop_unset(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         return _drop_unset_overlay(handler(self))
 
-    # The brief's answer, read off the section verdicts before any section: gaps (act on
-    # `verdict_causes`) | no_source_change | nothing_to_check (no touched function or
-    # setting left to check) | covered_no_gaps | unsettled; '' when no brief was found.
+    # The brief's answer, read off its sections before any of them: gaps (act on
+    # `verdict_causes`) | no_source_change | nothing_to_check (the PR touches only
+    # collapsed wiring) | covered_no_gaps, each only when every check it rests on ran in
+    # full | unsettled; '' when no brief was found.
     verdict: Literal[
         "", "gaps", "no_source_change", "nothing_to_check", "covered_no_gaps", "unsettled"
     ] = ""
     # The gaps (`uncovered_symbol`, `symbol_with_regressions`, `randomized_setting`,
-    # `rationale_check`), or each section that did not settle as `<section>:<verdict>`.
+    # `rationale_check`), or each check that did not run in full or decide, as
+    # `<section>:<verdict or cause>` (`tests:not_claimed:3`, `rationale:unread`).
     verdict_causes: list[str] = Field(default_factory=list)
     # The PR the brief is of (from the stored brief when the request named only `merge_sha`).
     pr_number: int = 0
@@ -178,7 +180,7 @@ class CodeReviewBriefOutput(BaseModel):
     decisions: dict[str, bool] = Field(default_factory=dict)
     # name -> {status, verdict, epistemic, causes, rows, rows_total, tokens, truncated};
     # `symbols` adds `collapsed` ({registration | factory | constructor | one_line: count})
-    # for the touched wiring it lists as counts, not rows.
+    # for the wiring the PR adds that it lists as counts, not rows.
     sections: dict[str, dict[str, Any]] = Field(default_factory=dict)
     # Id of this call's trace row; pass it to `code.outcome`.
     trace_run_id: str = ""

@@ -20,12 +20,15 @@ from server.code.app.index.review_brief import (
     MAX_SETTINGS,
     MAX_SYMBOL_ROWS,
     NOT_BUILT,
+    NOT_CLAIMED,
+    NOT_READ,
     PAYLOAD_VERSION,
     SECTION_ORDER,
     SERVED,
     WIRING_CONSTRUCTOR,
     WIRING_FACTORY,
     WIRING_KINDS,
+    WIRING_ONE_LINE,
     WIRING_REGISTRATION,
     BriefInputs,
     CallOp,
@@ -34,7 +37,9 @@ from server.code.app.index.review_brief import (
     class_member,
     decisions_of,
     deleted_ranges,
+    failed_reads,
     failed_section,
+    failure_cause,
     history_verdict,
     parse_diff,
     paths_verdict,
@@ -83,10 +88,16 @@ async def build_brief(
         sections["symbols"] = failed_section("code.impact", e)
 
     sections["paths"] = _paths_section(impact, paths, inp.path_prefixes)
-    touched = list((impact or {}).get("touched_symbols") or [])[:MAX_SYMBOL_ROWS]
+    if inp.changed_paths and not inp.diff:
+        sections["paths"]["causes"].append("diff_unread")
+    every_touched = list((impact or {}).get("touched_symbols") or [])
+    touched = every_touched[:MAX_SYMBOL_ROWS]
     fn_rows = await _function_rows(inp, repo, [str(t.get("path") or "") for t in touched] or paths)
     if impact is not None:
-        sections["symbols"] = await _symbols_section(impact, touched, inp, repo, fn_rows)
+        sections["symbols"] = await _symbols_section(
+            impact, touched, inp, repo, fn_rows, added=facts.added
+        )
+        _cut(sections["symbols"], NOT_READ, len(every_touched) - len(touched))
     ranked = sorted(
         sections["symbols"].get("rows") or [],
         key=lambda r: (-int(r.get("callers_hop1") or 0), str(r.get("qualified_name") or "")),
@@ -109,6 +120,13 @@ async def build_brief(
     gathered = await asyncio.gather(*legs)
     for name, built in zip(names_built, gathered, strict=True):
         sections[name] = built
+    # What the fan-out caps left unchecked, so the verdict cannot settle without it
+    claimed = min(len(names), MAX_COVERAGE_SYMBOLS) + min(
+        len(facts.settings), MAX_COVERAGE_SETTINGS
+    )
+    _cut(sections["tests"], NOT_CLAIMED, len(names) + len(facts.settings) - claimed)
+    _cut(sections["history"], NOT_READ, len(names) - MAX_HISTORY_SYMBOLS)
+    _cut(sections["settings"], NOT_READ, len(facts.settings) - MAX_SETTINGS)
     sections["do_not_flag"] = section(
         NOT_BUILT,
         verdict="",
@@ -137,6 +155,12 @@ async def build_brief(
     }
 
 
+def _cut(sec: dict[str, Any], cause: str, left: int) -> None:
+    """Name in `sec`'s causes how many subjects a cap left out of it, when any."""
+    if left > 0:
+        sec["causes"].append(f"{cause}:{left}")
+
+
 def _paths_section(
     impact: dict[str, Any] | None,
     paths: list[str],
@@ -151,15 +175,23 @@ def _paths_section(
     return section(SERVED, verdict=paths_verdict(rows), epistemic="exact", rows=rows)
 
 
+_FUNCTION_KINDS = ("function", "method", "fixture")  # `functions_for_paths`' default
+_CLASS_KINDS = ("class", "struct")
+
+
 async def _function_rows(inp: BriefInputs, repo: Any, paths: list[str]) -> list[dict[str, Any]]:
-    """The functions the index holds in the touched paths — read once, shared
-    by the symbols section (ids for the caller counts). Empty when the repo
-    has no such read."""
+    """The functions and classes the index holds in the touched paths — read once,
+    shared by the symbols section (ids for the caller counts, the extents and the classes
+    the collapse reads). Empty when the repo has no such read."""
     wanted = list(dict.fromkeys(p for p in paths if p))[:60]
     if repo is None or not wanted:
         return []
     try:
-        return list(await repo.functions_for_paths(inp.org, inp.ns, wanted, limit=400))
+        return list(
+            await repo.functions_for_paths(
+                inp.org, inp.ns, wanted, limit=400, kinds=(*_FUNCTION_KINDS, *_CLASS_KINDS)
+            )
+        )
     except Exception as e:  # noqa: BLE001 — decoration; the sections degrade
         logger.info("review_brief: functions_for_paths failed for PR %s: %s", inp.pr_number, e)
         return []
@@ -171,6 +203,8 @@ async def _symbols_section(
     inp: BriefInputs,
     repo: Any,
     fn_rows: list[dict[str, Any]] | None = None,
+    *,
+    added: dict[str, list[tuple[int, int]]] | None = None,
 ) -> dict[str, Any]:
     rows: list[dict[str, Any]] = [
         {
@@ -188,16 +222,14 @@ async def _symbols_section(
         for t in touched
     ]
     ids: dict[tuple[str, str], str] = {}
-    counted = False
     if rows and repo is not None:
         try:
             ids = await _decorate_callers(rows, inp, repo, fn_rows or [])
-            counted = True
         except Exception as e:  # noqa: BLE001 — counts are decoration
             logger.info("review_brief: caller counts failed for PR %s: %s", inp.pr_number, e)
     rows.sort(key=lambda r: (-int(r["callers_hop1"]), r["qualified_name"], r["path"]))
     verdict = str(impact.get("verdict") or "") or ("touched" if rows else "no_symbols")
-    kept, collapsed = await _collapse(rows, fn_rows or [], ids if counted else {}, inp, repo)
+    kept, collapsed = await _collapse(rows, fn_rows or [], ids, added or {}, inp, repo)
     by_hop: dict[Any, Any] = dict(impact.get("by_hop_counts") or {})
     hop1 = int(by_hop.get(1) or by_hop.get("1") or 0)
     folded = sum(collapsed.values())
@@ -218,53 +250,110 @@ async def _symbols_section(
 
 # A factory or a constructor whose call sites outside a registration are all in methods of
 # its own class (`std::make_shared<FunctionX>` in `FunctionX::create`) is wiring; its
-# callers are read when it has at most this many call sites.
-# not a setting: it decides which functions the brief folds; a class builds itself from a
-# handful of sites, and a constructor called from more is not wiring
+# callers are read when it has at most this many call sites: a class builds itself from a
+# handful of sites, and a constructor called from more is not wiring.
+# not a setting: it decides which functions the brief folds
 OWN_CLASS_SITES = 8
+# A factory or a constructor of more lines than this is not wiring, whatever its name: a
+# `create` that parses an engine's arguments is the code a review reads, and
+# `make_shared` or a member initializer list fits in it.
+# not a setting: it decides which functions the brief folds
+WIRING_MAX_LINES = 8
 
 
 async def _collapse(
     rows: list[dict[str, Any]],
     fn_rows: list[dict[str, Any]],
     ids: dict[tuple[str, str], str],
+    added: dict[str, list[tuple[int, int]]],
     inp: BriefInputs,
     repo: Any,
 ) -> tuple[list[dict[str, Any]], dict[str, int]]:
     """(the rows the symbols section keeps, how many touched functions of each wiring kind
-    it folds, in `WIRING_KINDS` order). A registration function is folded always: nothing
-    calls one. A factory, a constructor or a one-line definition is folded when its call
-    sites were counted (`ids` holds it) and every one is a registration, or, for a factory
-    or a constructor, a method of its own class (`_own_class_only`)."""
-    kinds = [wiring_kind(r["qualified_name"], lines=_parser_lines(r, fn_rows)) for r in rows]
-    keys = [(r["path"], r["qualified_name"]) for r in rows]
-    outside = [int(r["callers_hop1"]) - int(r.get("callers_registration") or 0) for r in rows]
+    it folds, in `WIRING_KINDS` order). A touched function folds only when the PR adds it
+    (its parser extent lies in one run of lines added where the diff deletes none:
+    wiring the PR changes keeps its row) and its call sites were counted for it alone
+    (`ids`, one definition of that name in the file). Then a registration function folds
+    when it has at most one call site and that one is a registration (a registry method
+    such as `registerFunction` is called by every registration); a one-line definition
+    when nothing but a registration calls it; a factory or a constructor of at most
+    `WIRING_MAX_LINES` lines, a member of a class the index holds in the touched files,
+    when nothing but a registration or a method of that class does (`_own_class_only`)."""
+    classes = {
+        class_member(str(f.get("qualified_name") or ""))[1]
+        for f in fn_rows
+        if str(f.get("kind")) in _CLASS_KINDS
+    }
+    alone = _single_definitions(fn_rows)
+    candidates: list[tuple[int, str]] = []  # (row index, wiring kind) that may fold
+    for i, r in enumerate(rows):
+        f = _parser_row(r, fn_rows)
+        lines = _lines(f) if f else 0
+        kind = wiring_kind(r["qualified_name"], lines=lines)
+        key = (r["path"], r["qualified_name"])
+        if not kind or f is None or key not in ids or key not in alone:
+            continue
+        if not _is_added(f, added.get(r["path"]) or []):
+            continue
+        if kind in (WIRING_FACTORY, WIRING_CONSTRUCTOR) and (
+            lines > WIRING_MAX_LINES or class_member(r["qualified_name"])[0] not in classes
+        ):
+            continue
+        candidates.append((i, kind))
+    outside = {
+        i: int(rows[i]["callers_hop1"]) - int(rows[i].get("callers_registration") or 0)
+        for i, _ in candidates
+    }
     asked = [
         i
-        for i, k in enumerate(kinds)
+        for i, k in candidates
         if k in (WIRING_FACTORY, WIRING_CONSTRUCTOR)
-        and keys[i] in ids
         and outside[i] > 0
         and int(rows[i]["callers_hop1"]) <= OWN_CLASS_SITES
     ]
+    keys = {i: (rows[i]["path"], rows[i]["qualified_name"]) for i, _ in candidates}
     own = await _own_class_only(
         repo, inp, [(ids[keys[i]], rows[i]["qualified_name"]) for i in asked]
     )
-    folded: dict[str, int] = {}
-    kept: list[dict[str, Any]] = []
-    for i, (r, k) in enumerate(zip(rows, kinds, strict=True)):
-        counted = keys[i] in ids
-        if k == WIRING_REGISTRATION or (k and counted and (outside[i] == 0 or ids[keys[i]] in own)):
-            folded[k] = folded.get(k, 0) + 1
+    folds: dict[int, str] = {}
+    for i, k in candidates:
+        if k == WIRING_REGISTRATION:
+            fold = outside[i] == 0 and int(rows[i]["callers_hop1"]) <= 1
+        elif k == WIRING_ONE_LINE:
+            fold = outside[i] == 0
         else:
-            kept.append(r)
-    return kept, {k: folded[k] for k in WIRING_KINDS if k in folded}
+            fold = outside[i] == 0 or ids[keys[i]] in own
+        if fold:
+            folds[i] = k
+    kept = [r for i, r in enumerate(rows) if i not in folds]
+    counts = {k: sum(1 for v in folds.values() if v == k) for k in WIRING_KINDS}
+    return kept, {k: n for k, n in counts.items() if n}
+
+
+def _single_definitions(fn_rows: list[dict[str, Any]]) -> set[tuple[str, str]]:
+    """The (path, qualified name) keys one definition per tier answers to: the caller
+    counts are read by key (`_decorate_callers`), so the count of a C++ overload's key
+    may be its sibling's."""
+    seen: dict[tuple[str, str, str], int] = {}
+    for f in fn_rows:
+        k = (str(f.get("path")), str(f.get("qualified_name")), str(f.get("tier")))
+        seen[k] = seen.get(k, 0) + 1
+    many = {(p, q) for (p, q, _), n in seen.items() if n > 1}
+    return {(p, q) for p, q, _ in seen} - many
+
+
+def _is_added(f: dict[str, Any], runs: list[tuple[int, int]]) -> bool:
+    """Whether the definition `f`'s extent lies in one of the diff's runs of inserted
+    lines (`DiffFacts.added`)."""
+    start, end = int(f.get("start_line") or 0), int(f.get("end_line") or 0)
+    return 0 < start <= end and any(a <= start and end <= b for a, b in runs)
 
 
 async def _own_class_only(repo: Any, inp: BriefInputs, asked: list[tuple[str, str]]) -> set[str]:
     """The symbol ids among `asked` (the id and qualified name of a factory or a
-    constructor) whose every caller is a registration function or a method of the same
-    class, from one read of their callers; none when the read fails, so the rows stay."""
+    constructor of a class) whose every caller is a registration function or a method of
+    that class, from one read of their callers; none when the read fails, so the rows
+    stay."""
     if not asked or repo is None:
         return set()
     from server.code.domain.extract.registration import is_registration_caller
@@ -290,34 +379,40 @@ async def _own_class_only(repo: Any, inp: BriefInputs, asked: list[tuple[str, st
     for sid, qn in asked:
         owner = class_member(qn)[0]
         names = callers.get(sid) or []
-        if (
-            owner
-            and names
-            and all(is_registration_caller(n) or class_member(n)[0] == owner for n in names)
-        ):
+        if names and all(is_registration_caller(n) or class_member(n)[0] == owner for n in names):
             out.add(sid)
     return out
 
 
-def _parser_lines(row: dict[str, Any], fn_rows: list[dict[str, Any]]) -> int:
-    """How many lines the parser holds the touched function `row` as; 0 when it is not
-    known. The compiler tier holds a definition as its first line alone, so its row counts
+def _parser_row(row: dict[str, Any], fn_rows: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The parser's definition of the touched function `row`, or None when it is not one
+    row. The compiler tier holds a definition as its first line alone, so its row counts
     only when it carries a parser twin's id as well (`symbol_rank._prefer_scip`); else the
-    one parser row of the same class and member in the file stands for it."""
-    path, qn = row["path"], row["qualified_name"]
-    for f in fn_rows:
-        if str(f.get("path")) == path and str(f.get("qualified_name")) == qn:
-            if str(f.get("tier")) != "scip" or len(f.get("tier_ids") or []) > 1:
-                return _lines(f)
-    member = class_member(qn)
-    twins = [
+    parser row of the same class and member in the file stands for it. Of several (C++
+    overloads share a name) the one whose extent holds the touched line."""
+    path, qn, line = row["path"], row["qualified_name"], int(row.get("start_line") or 0)
+    defs = [
+        f for f in fn_rows if str(f.get("path")) == path and str(f.get("kind")) not in _CLASS_KINDS
+    ]
+    own = [
         f
-        for f in fn_rows
-        if str(f.get("path")) == path
-        and str(f.get("tier")) != "scip"
+        for f in defs
+        if str(f.get("qualified_name")) == qn
+        and (str(f.get("tier")) != "scip" or len(f.get("tier_ids") or []) > 1)
+    ]
+    member = class_member(qn)
+    twins = own or [
+        f
+        for f in defs
+        if str(f.get("tier")) != "scip"
         and class_member(str(f.get("qualified_name") or "")) == member
     ]
-    return _lines(twins[0]) if len(twins) == 1 else 0
+    if len(twins) == 1:
+        return twins[0]
+    holding = [
+        f for f in twins if int(f.get("start_line") or 0) <= line <= int(f.get("end_line") or 0)
+    ]
+    return holding[0] if len(holding) == 1 else None
 
 
 def _lines(f: dict[str, Any]) -> int:
@@ -331,9 +426,11 @@ async def _decorate_callers(
     repo: Any,
     fn_rows: list[dict[str, Any]],
 ) -> dict[tuple[str, str], str]:
-    """symbol_id per (path, qualified_name) through the functions the index holds in the
-    touched paths, then one grouped edge read for hop-1 call sites and the weekly fan-in
-    stats when they are on. Returns the ids the counts were read for."""
+    """symbol_id per (path, qualified_name) through the definitions the index holds in
+    the touched paths, the compiler tier's first, then one grouped edge read for the
+    touched rows' hop-1 call sites and the weekly fan-in stats when they are on. Returns
+    that id map, for every definition read: a touched row's counts were read for its
+    key's id."""
     from server.code.app import fan_in as code_fan_in
 
     ids: dict[tuple[str, str], str] = {}
@@ -400,7 +497,7 @@ async def _tests_section(
     epistemic = "lower_bound"
     for (kind, subject), res in zip(subjects, results[: len(subjects)], strict=True):
         if isinstance(res, BaseException):
-            causes.append(f"coverage_claim:{type(res).__name__}")
+            causes.append(failure_cause("coverage_claim", res))
             continue
         # The claim's strongest evidence tier and the tests of that tier alone, by their
         # repository paths: a count of the claim's every tier would carry the grep of a
@@ -421,7 +518,7 @@ async def _tests_section(
     if home_wanted:
         res = results[-1]
         if isinstance(res, BaseException):
-            causes.append(f"test_home:{type(res).__name__}")
+            causes.append(failure_cause("test_home", res))
         else:
             rows.append(
                 {
@@ -467,7 +564,7 @@ async def _settings_section(
     causes: list[str] = []
     for (name, source), res in zip(settings, results, strict=True):
         if isinstance(res, BaseException):
-            causes.append(f"setting_facts:{type(res).__name__}")
+            causes.append(failure_cause("setting_facts", res))
             continue
         rand = dict(res.get("randomized_in_ci") or {})
         hist = list(res.get("history") or [])
@@ -508,7 +605,7 @@ async def _history_section(call: CallOp, inp: BriefInputs, names: list[str]) -> 
     causes: list[str] = []
     for name, res in zip(names, results, strict=True):
         if isinstance(res, BaseException):
-            causes.append(f"symbol_history:{type(res).__name__}")
+            causes.append(failure_cause("symbol_history", res))
             continue
         s = dict(res.get("summary") or {})
         rows.append(
@@ -575,7 +672,7 @@ async def _blame_section(
     exact = True
     for (p, s, e), res in zip(ranges, results, strict=True):
         if isinstance(res, BaseException):
-            causes.append(f"blame_range:{type(res).__name__}")
+            causes.append(failure_cause("blame_range", res))
             exact = False
             continue
         exact = exact and str(res.get("epistemic") or "") == "exact"
@@ -803,8 +900,14 @@ async def build_for_merge(
     # yet, or a failed git call) gets a brief without its
     # blame and diff sections: serve it, but leave the store to a process that
     # reads the diff, or every later read would serve the degraded copy.
+    failed = failed_reads(payload.get("sections") or {})
     if store and changed_paths and not diff:
         logger.info("review_brief: PR %s served unstored, its diff was not read", pr_number)
+        payload["stored"] = False
+    elif store and failed:
+        # A stored brief is served as it is: a read that raised would never be retried
+        logger.info("review_brief: PR %s served unstored, reads failed: %s", pr_number, failed)
+        payload["stored"] = False
     elif store:
         try:
             await repo.insert_rows("code_review_briefs", [brief_row(org, ns, payload)])
@@ -894,10 +997,15 @@ async def build_for_open(
     payload["overlay"] = True
     payload["head_sha"] = head_sha
     payload["base_sha"] = base_sha
-    if store and po.NOT_REACHED in str(payload.get("overlay_note") or ""):
+    failed = failed_reads(payload.get("sections") or {})
+    if store and (failed or po.NOT_REACHED in str(payload.get("overlay_note") or "")):
         # served, not stored: a stored partial brief would be served instead of the one
         # a later request completes
-        logger.info("review_brief: open PR %s served unstored, its overlay is partial", pr_number)
+        logger.info(
+            "review_brief: open PR %s served unstored, its overlay is partial or reads failed: %s",
+            pr_number,
+            failed,
+        )
         payload["stored"] = False
     elif store:
         try:
