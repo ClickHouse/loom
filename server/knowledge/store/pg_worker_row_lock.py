@@ -14,8 +14,8 @@ if TYPE_CHECKING:
 
 
 def require_authority_transaction(conn: Connection) -> None:
-    """A worker authority write or row lock runs in the caller's Postgres transaction;
-    outside one a lock would end with its statement."""
+    """A worker authority write or row lock runs in the caller's Postgres authority
+    transaction, which holds its fences and locks until commit."""
     if not pg.enabled() or not conn.is_in_transaction():
         raise RuntimeError("source worker authority requires an authority transaction")
 

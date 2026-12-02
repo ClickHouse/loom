@@ -123,7 +123,8 @@ def test_route_file_refuses_profiles_of_the_wrong_shape(tmp_path, profiles) -> N
     path.write_text(json.dumps({"version": 1, "workers": [{**_ROUTE, "profiles": profiles}]}))
     with pytest.raises(ValueError, match="^invalid source worker route configuration") as error:
         load_worker_routes(path)
-    assert "workers.0.profiles" in str(error.value)
+    assert "workers.0.profiles.[org]" in str(error.value)
+    assert "o" * 256 not in str(error.value)  # an org key is a value, never echoed
 
 
 @pytest.mark.parametrize(

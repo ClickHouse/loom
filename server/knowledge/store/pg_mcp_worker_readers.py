@@ -75,6 +75,8 @@ async def current(key: LinkKey) -> Link | None:
 
 
 async def current_on(conn: Connection, key: LinkKey, *, lock: bool = False) -> Link | None:
+    """The link; with `lock`, held until the transaction ends. Unlocked, it reads the
+    committed row without holding it."""
     if lock:
         return _link(await fetchrow_for_share(conn, _GET, *key.parameters()))
     return _link(await conn.fetchrow(_GET, *key.parameters()))

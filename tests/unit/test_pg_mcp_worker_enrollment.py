@@ -80,11 +80,15 @@ async def test_writes_require_callers_transaction(conn: Mock) -> None:
     conn.execute.assert_not_awaited()
 
 
+def _statements(conn: Mock) -> list[object]:
+    """The statements sent, in order, without the transaction guard's own check."""
+    return [c for c in conn.mock_calls if c[0] != "is_in_transaction"]
+
+
 @pytest.mark.asyncio
 async def test_consume_serializes_and_binds_the_entire_expected_challenge(conn: Mock) -> None:
     assert await enrollment.consume_challenge(conn, _CHALLENGE, resource_space=_RESOURCE_SPACE)
-    assert conn.mock_calls == [
-        call.is_in_transaction(),
+    assert _statements(conn) == [
         call.execute(enrollment._LOCK, _ORG, _CONNECTION),
         call.fetchval(enrollment._CONSUME, *_CHALLENGE_ARGS, _RESOURCE_SPACE),
     ]
@@ -116,8 +120,7 @@ async def test_revocation_uses_same_lock_and_preserves_the_generation(conn: Mock
     assert not await enrollment.revoke_account(
         conn, _ACCOUNT, generation=_GENERATION, origin=_ORIGIN
     )
-    assert conn.mock_calls == [
-        call.is_in_transaction(),
+    assert _statements(conn) == [
         call.execute(enrollment._LOCK, _ORG, _CONNECTION),
         call.fetchval(enrollment._REVOKE, *_ACCOUNT_ARGS, _GENERATION, *_ORIGIN_ARGS),
     ]

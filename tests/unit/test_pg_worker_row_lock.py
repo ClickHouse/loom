@@ -38,3 +38,14 @@ async def test_a_free_row_comes_back_and_no_lock_is_taken_outside_a_transaction(
     with pytest.raises(RuntimeError, match="requires an authority transaction"):
         await fetchrow_for_share(conn, "SELECT k FROM loom.t", "k")
     assert conn.fetchrow.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_no_lock_is_taken_without_the_postgres_authority(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(pg_worker_row_lock.pg, "enabled", lambda: False)
+    conn = Mock(is_in_transaction=Mock(return_value=True), fetchrow=AsyncMock())
+    with pytest.raises(RuntimeError, match="requires an authority transaction"):
+        await fetchrow_for_share(conn, "SELECT k FROM loom.t", "k")
+    conn.fetchrow.assert_not_awaited()

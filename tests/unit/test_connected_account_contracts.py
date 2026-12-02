@@ -258,7 +258,9 @@ async def test_owner_deletion_keeps_worker_rows_written_after_the_cutoff(
     monkeypatch.setattr(accounts.aliases, "verified_spellings", verified_spellings)
     monkeypatch.setattr(accounts.revocation, "cutoffs", read_cutoffs)
     monkeypatch.setattr(worker_accounts, "erase_subject", erase_subject)
-    await accounts.stop_subjects(["person"], erase_owner=True, respect_cutoff=True)
+    await accounts.stop_subjects(
+        ["person", "person@example.com"], erase_owner=True, respect_cutoff=True
+    )
     assert erased == ([] if before == "kept" else [("handle", before), ("person", before)])
 
 

@@ -91,15 +91,23 @@ def _build(root: Path, worker: _WorkerFile) -> WorkerRoute:
     )
 
 
+def _location(loc: tuple[int | str, ...]) -> str:
+    parts = [str(part) for part in loc]
+    for i in range(len(parts) - 1):
+        if parts[i] == "profiles" and isinstance(loc[i + 1], str):
+            parts[i + 1] = "[org]"
+    return ".".join(part for part in parts if part != "[key]") or "(file)"
+
+
 def load_worker_routes(path: Path) -> tuple[WorkerRoute, ...]:
     try:
         config = _RoutesFile.model_validate_json(_read_file(path, _MAX_CONFIG_BYTES))
         return tuple(_build(path.parent, worker) for worker in config.workers)
     except ValidationError as error:
-        # Locations only: a value in the file may be a credential pasted by mistake.
+        # Locations only: a value in the file may be a credential pasted by mistake, and
+        # a profile's org key is a value too.
         locations = [
-            ".".join(str(part) for part in item["loc"]) or "(file)"
-            for item in error.errors(include_input=False, include_url=False)
+            _location(item["loc"]) for item in error.errors(include_input=False, include_url=False)
         ]
         raise ValueError(
             f"invalid source worker route configuration in {path} at "
