@@ -44,18 +44,26 @@ directory cannot be read the request is a 503 to retry, and a token tied to two 
 is a 403; neither is filed or matched under another spelling, since the report id and the
 reporter checks would stop matching once the person folds. Reads and evidence resolve the
 caller before the report, so neither answer says whether it exists; a namespace admin whose
-person cannot be folded still reads as a maintainer, unmatched as the reporter. The body's `user_id`
-and `agent` are the identity tuple of the row, not the reporter.
+person cannot be folded still reads as a maintainer, unmatched as the reporter. With auth
+off no token names a caller, so every caller is the reporter, as every caller is a
+maintainer.
 
 The caller must be able to read the target: a memory key is read as `memory.get` reads it
-under the report's identity tuple (`readable_version` in `server/memory/app/handlers.py`,
+under the body's identity tuple (`readable_version` in `server/memory/app/handlers.py`,
 which serves nothing of the row), a document as `knowledge.get` reads it. A target the
-caller cannot read answers 404, as a missing one does.
+caller cannot read answers 404, as a missing one does. `memory.get` falls back to the same
+user's row under another agent or session, so a memory report takes the identity tuple of
+the row the key was found in, and every later read of its target reads that row alone. Any
+other report keeps the body's `agent`, `user_id` and `session_id`. Neither tuple is the
+reporter.
 
 The report id is a hash of the org, namespace, reporter, kind, target and problem text
-(whitespace folded), so the same reporter filing the same problem about the same target
-gets the same report back, with or without an Idempotency-Key. A repeat returns the report
-as it stands, resolved or dismissed included: a maintainer reopens it.
+(whitespace folded), and for a memory target the found row's identity tuple. The same
+reporter filing the same problem about the same target gets the same report back, with or
+without an Idempotency-Key, and two agents whose reads find one row file one report. A
+repeat returns the report as it stands, resolved or dismissed included: a maintainer
+reopens it. A repeat after its memory target is gone finds the report only when the key was
+in the row of the body's own tuple, since no read then says which row it was.
 
 ## Reading reports
 
@@ -107,7 +115,7 @@ async insert, so the next read on any replica sees the change.
 Every version carries the `actor` and `source_class` of the write that made it, stamped by
 the server from the token (`writer_actor`, `source_class_for(default="asserted")`), never
 from the body: a maintainer's change names the maintainer, added evidence the reporter.
-With auth off the writer is the identity's agent, or `-` for an update.
+With auth off the writer is the agent that filed the report, or `-` for an update.
 
 ## Read scope
 

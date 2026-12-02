@@ -16,7 +16,7 @@ import hashlib
 import json
 import time
 from contextlib import AbstractAsyncContextManager
-from typing import Any
+from typing import Any, NamedTuple
 
 from server.core import lease_writes, leases
 from server.core.datetimes import naive_utc_now
@@ -139,17 +139,28 @@ async def _maintainer(org: str, namespace: str) -> bool:
     return await row_in_scope(org, namespace, Role.ADMIN)
 
 
-async def _target_now(row: dict[str, Any]) -> tuple[int, str] | None:
-    """(version, content_sha256) of the target as the caller can read it now, (0, '') for
-    a report with no target, None when the caller cannot read it or it is gone. A memory
-    target is read under the report's identity tuple, the one its reporter read with."""
+class _Target(NamedTuple):
+    """A target as the caller can read it: its version or revision, its content hash and,
+    for a memory target, the identity tuple of the row it is in."""
+
+    version: int
+    sha256: str
+    identity: tuple[str, str, str] | None = None
+
+
+async def _target_now(row: dict[str, Any], *, exact: bool = True) -> _Target | None:
+    """The target as the caller can read it now, `_Target(0, '')` for a report with no
+    target, None when the caller cannot read it or it is gone. A memory target is read
+    under the report's identity tuple: `exact` reads only the row stored under it, the one
+    the report is about; otherwise as `memory.get` reads it, which may find another agent's
+    or session's row of the same user."""
     if not row["target_kind"]:
-        return 0, ""
+        return _Target(0, "")
     if row["target_kind"] == "memory":
         from server.memory.api.models_crud import MemoryGetInput
         from server.memory.app.handlers import readable_version
 
-        return await readable_version(
+        found = await readable_version(
             MemoryGetInput(
                 org=row["org"],
                 namespace=row["namespace"],
@@ -157,7 +168,13 @@ async def _target_now(row: dict[str, Any]) -> tuple[int, str] | None:
                 user_id=row["user_id"],
                 session_id=row["session_id"],
                 memory_key=row["target_key"],
-            )
+            ),
+            exact=exact,
+        )
+        if found is None:
+            return None
+        return _Target(
+            found.version, found.content_sha256, (found.agent, found.user_id, found.session_id)
         )
     from server.knowledge.api.models_knowledge import KnowledgeGetInput
     from server.knowledge.app.document_reads import handle_knowledge_get
@@ -167,19 +184,24 @@ async def _target_now(row: dict[str, Any]) -> tuple[int, str] | None:
     )
     if not doc.found:
         return None
-    return int(doc.revision or 0), hashlib.sha256((doc.content or "").encode()).hexdigest()
+    return _Target(int(doc.revision or 0), hashlib.sha256((doc.content or "").encode()).hexdigest())
 
 
-def _changed(row: dict[str, Any], now: tuple[int, str] | None) -> bool:
+def _changed(row: dict[str, Any], now: _Target | None) -> bool:
     if not row["target_kind"]:
         return False
     if now is None:
         return True
-    version, sha = now
     return bool(
-        (row["target_version"] and int(row["target_version"]) != version)
-        or (row["target_sha256"] and row["target_sha256"] != sha)
+        (row["target_version"] and int(row["target_version"]) != now.version)
+        or (row["target_sha256"] and row["target_sha256"] != now.sha256)
     )
+
+
+def _is_reporter(row: dict[str, Any], person: str) -> bool:
+    """Whether the caller filed the report. With auth off no token names a caller, so every
+    caller is its reporter, as every caller is a maintainer."""
+    return not person or row["reporter"] == person
 
 
 def _summary(row: dict[str, Any], *, changed: bool = False) -> KnowledgeReport:
@@ -199,21 +221,22 @@ def _summary(row: dict[str, Any], *, changed: bool = False) -> KnowledgeReport:
     )
 
 
-def _report_id(org: str, namespace: str, reporter: str, input: KnowledgeReportsSubmitInput) -> str:
+def _report_id(row: dict[str, Any]) -> str:
     """The same reporter filing the same problem about the same target gets the same id, so
-    a retry without an Idempotency-Key still files one report. A memory key is read under
-    the identity tuple, so the same key in two users' rows is two targets."""
+    a retry without an Idempotency-Key still files one report. A memory target is the row
+    its key was read in, named by that row's identity tuple: two reads that find one row
+    file one report, and the same key in two users' rows is two targets."""
     basis = [
-        org,
-        namespace,
-        reporter,
-        input.kind,
-        input.target_kind,
-        input.target_key,
-        " ".join(input.problem.split()),
+        row["org"],
+        row["namespace"],
+        row["reporter"],
+        row["kind"],
+        row["target_kind"],
+        row["target_key"],
+        " ".join(row["problem"].split()),
     ]
-    if input.target_kind == "memory":
-        basis += [input.agent, input.user_id, input.session_id]
+    if row["target_kind"] == "memory":
+        basis += [row["agent"], row["user_id"], row["session_id"]]
     return hashlib.sha256(json.dumps(basis).encode()).hexdigest()[:32]
 
 
@@ -265,6 +288,42 @@ def _claim(org: str, namespace: str, report_id: str) -> AbstractAsyncContextMana
     )
 
 
+def _first_version(
+    input: KnowledgeReportsSubmitInput, reporter: str, problem: str, evidence: list[str]
+) -> dict[str, Any]:
+    """Version 1 of a report under the body's identity tuple, before its id, its links
+    and the target it read are known."""
+    now = naive_utc_now()
+    return {
+        "org": input.org,
+        "namespace": input.namespace,
+        "agent": input.agent,
+        "user_id": input.user_id,
+        "session_id": input.session_id,
+        "report_id": "",
+        "version": 1,
+        "kind": input.kind,
+        "state": "open",
+        "target_kind": input.target_kind,
+        "target_key": input.target_key,
+        "target_version": input.target_version,
+        "target_sha256": input.target_sha256,
+        "problem": problem,
+        "suggested_correction": input.suggested_correction.strip(),
+        "run_id": input.run_id,
+        "evidence": evidence,
+        "related": [],
+        "reporter": reporter,
+        "assignee": "",
+        "reason": "",
+        "reason_by": "",
+        "resolution_revision": "",
+        "created_at": now,
+        "updated_at": now,
+        "deleted": False,
+    }
+
+
 def _busy() -> OverloadedError:
     return OverloadedError("another change to this report is running; retry", retry_after_s=1)
 
@@ -283,50 +342,25 @@ async def handle_knowledge_reports_submit(
         evidence = rules.check_evidence(input.evidence)
     except rules.ReportRefused as e:
         raise _refusal(e) from e
-    reporter = await _caller(input.org, input.agent)
-    report_id = _report_id(input.org, input.namespace, reporter, input)
-    # A repeat is answered before any check that could have changed since the first filing.
+    row = _first_version(input, await _caller(input.org, input.agent), problem, evidence)
+    # Read before the id: a memory key binds the report to the row memory.get finds it in,
+    # which may be another agent's or session's row of the same user.
+    target = await _target_now(row, exact=False)
+    if target is not None and target.identity is not None:
+        row["agent"], row["user_id"], row["session_id"] = target.identity
+    report_id = row["report_id"] = _report_id(row)
+    # A repeat is answered before the checks that could have changed since the first filing.
     existing = await reports_store.latest(input.org, input.namespace, report_id)
     if existing is not None:
         return KnowledgeReportsSubmitOutput(
             report_id=report_id, state=existing["state"], version=int(existing["version"])
         )
-    related = await _linked(input.org, input.namespace, report_id, [], input.related)
-    now = naive_utc_now()
-    row: dict[str, Any] = {
-        "org": input.org,
-        "namespace": input.namespace,
-        "agent": input.agent,
-        "user_id": input.user_id,
-        "session_id": input.session_id,
-        "report_id": report_id,
-        "version": 1,
-        "kind": input.kind,
-        "state": "open",
-        "target_kind": input.target_kind,
-        "target_key": input.target_key,
-        "target_version": input.target_version,
-        "target_sha256": input.target_sha256,
-        "problem": problem,
-        "suggested_correction": input.suggested_correction.strip(),
-        "run_id": input.run_id,
-        "evidence": evidence,
-        "related": related,
-        "reporter": reporter,
-        "assignee": "",
-        "reason": "",
-        "reason_by": "",
-        "resolution_revision": "",
-        "created_at": now,
-        "updated_at": now,
-        "deleted": False,
-    }
-    target = await _target_now(row)
     if target is None:
         raise NotFoundError(f"{input.target_kind} {input.target_key[:200]!r} was not found")
+    row["related"] = await _linked(input.org, input.namespace, report_id, [], input.related)
     # What the reporter read, else what is there now.
-    row["target_version"] = input.target_version or target[0]
-    row["target_sha256"] = input.target_sha256 or target[1]
+    row["target_version"] = input.target_version or target.version
+    row["target_sha256"] = input.target_sha256 or target.sha256
     await _check_cited(row, _cited(evidence, input.run_id))
     async with _claim(input.org, input.namespace, report_id) as held:
         if not held:
@@ -336,7 +370,8 @@ async def handle_knowledge_reports_submit(
             return KnowledgeReportsSubmitOutput(
                 report_id=report_id, state=existing["state"], version=int(existing["version"])
             )
-        await _fenced_insert(_stamped(row, input.agent), started_s, {reporter, input.user_id})
+        people = {row["reporter"], row["user_id"]}
+        await _fenced_insert(_stamped(row, input.agent), started_s, people)
     return KnowledgeReportsSubmitOutput(report_id=report_id, state="open", version=1)
 
 
@@ -357,7 +392,7 @@ async def handle_knowledge_reports_get(
     row = await reports_store.latest(input.org, input.namespace, input.report_id)
     if row is None:
         return KnowledgeReportsGetOutput(found=False)
-    mine = person is not None and row["reporter"] == (person or row["agent"])
+    mine = person is not None and _is_reporter(row, person)
     # The admin check reads grants: it is asked only where the answer depends on it.
     admin = False
     if not mine or _cites_gaps(row["evidence"]):
@@ -443,7 +478,7 @@ async def handle_knowledge_reports_update(
                     rules.check_resolution(
                         input.resolution_revision.strip(),
                         int(row["target_version"]),
-                        None if served is None else served[0],
+                        None if served is None else served.version,
                     )
             except rules.ReportRefused as e:
                 raise _refusal(e) from e
@@ -480,7 +515,7 @@ async def handle_knowledge_reports_evidence(
         if not held:
             raise _busy()
         row = await reports_store.latest(input.org, input.namespace, input.report_id)
-        if row is None or row["reporter"] != (person or row["agent"]):
+        if row is None or not _is_reporter(row, person):
             raise NotFoundError(f"report {input.report_id!r} was not found")
         try:
             evidence = rules.check_evidence(list(row["evidence"]) + input.evidence)
@@ -495,7 +530,7 @@ async def handle_knowledge_reports_evidence(
             "version": int(row["version"]) + 1,
             "updated_at": naive_utc_now(),
         }
-        await _fenced_insert(_stamped(next_row, row["agent"]), started_s, _named(row))
+        await _fenced_insert(_stamped(next_row, row["reporter"]), started_s, _named(row))
     return KnowledgeReportsEvidenceOutput(
         report_id=row["report_id"], state=state, version=next_row["version"]
     )

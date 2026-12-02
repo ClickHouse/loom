@@ -127,8 +127,15 @@ def _as(monkeypatch: pytest.MonkeyPatch, subject: str, role: Role = Role.WRITER)
 
 
 def _target(monkeypatch: pytest.MonkeyPatch, state: tuple[int, str] | None) -> None:
-    async def now(row: dict[str, Any]) -> tuple[int, str] | None:
-        return state if row["target_kind"] else (0, "")
+    """The target reads as `state`; a memory key is found in the row the report names."""
+
+    async def now(row: dict[str, Any], *, exact: bool = True) -> Any:
+        if not row["target_kind"]:
+            return reports_app._Target(0, "")
+        if state is None:
+            return None
+        tuple_ = (row["agent"], row["user_id"], row["session_id"])
+        return reports_app._Target(*state, tuple_ if row["target_kind"] == "memory" else None)
 
     monkeypatch.setattr(reports_app, "_target_now", now)
 
@@ -243,6 +250,39 @@ def test_the_same_key_in_two_rows_is_two_reports(
     # A document is read by its URI alone, so the tuple does not split its reports.
     doc = {"target_kind": "document", "target_key": "gdrive://doc"}
     assert _submit(**doc, user_id="bob").report_id == _submit(**doc, user_id="carl").report_id
+
+
+def test_two_agents_that_read_one_row_file_one_report_bound_to_it(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    from server.memory.app import handlers
+
+    # bob's only row at the key, written by the mcp agent in session s1.
+    stored = SimpleNamespace(
+        version=4, value={"text": "x"}, agent="mcp", user_id="bob", session_id="s1"
+    )
+    lookups: list[tuple[str, str, bool]] = []
+
+    async def lookup(identity: Any, input: Any, *, wide: bool = True) -> Any:
+        lookups.append((identity.agent, identity.session_id, wide))
+        if (identity.agent, identity.user_id, identity.session_id) == ("mcp", "bob", "s1"):
+            return stored
+        # memory.get falls back to the same user's row under any agent and session.
+        return stored if wide and identity.user_id == "bob" else None
+
+    monkeypatch.setattr(handlers, "_point_lookup", lookup)
+    _as(monkeypatch, "alice")
+    first = _submit(agent="claude-code", user_id="bob")
+    again = _submit(agent="cursor", user_id="bob")
+    assert again.report_id == first.report_id and len(store.inserts) == 1
+    row = store.rows[first.report_id]
+    assert (row["agent"], row["user_id"], row["session_id"]) == ("mcp", "bob", "s1")
+    # Later reads look in that row only, never another row of bob's the fallback finds.
+    _as(monkeypatch, "maria", Role.ADMIN)
+    assert _get(first.report_id).report.target_readable
+    assert lookups[-1] == ("mcp", "s1", False)
 
 
 @pytest.mark.parametrize(
@@ -615,10 +655,11 @@ def test_the_memory_check_serves_nothing_and_skips_chunk_keys(
     class _Row:
         version = 4
         value = {"text": "x"}
+        agent, user_id, session_id = "mcp", "-", "-"
 
     seen: list[str] = []
 
-    async def lookup(identity: Any, input: MemoryGetInput) -> Any:
+    async def lookup(identity: Any, input: MemoryGetInput, *, wide: bool = True) -> Any:
         seen.append(input.memory_key)
         return _Row()
 
@@ -626,7 +667,9 @@ def test_the_memory_check_serves_nothing_and_skips_chunk_keys(
     monkeypatch.setattr("server.auth.context.current_auth", lambda: None)
     body = {"org": ORG, "namespace": NS, "agent": "a"}
     got = asyncio.run(handlers.readable_version(MemoryGetInput(memory_key="k", **body)))
-    assert got is not None and got[0] == 4 and len(got[1]) == 64
+    assert got is not None and got.version == 4 and len(got.content_sha256) == 64
+    # The identity of the row found, which may be another agent's than the one asked under.
+    assert (got.agent, got.user_id, got.session_id) == ("mcp", "-", "-")
     chunk = MemoryGetInput(memory_key="chunk:1", **body)
     assert asyncio.run(handlers.readable_version(chunk)) is None
     assert seen == ["k"]
