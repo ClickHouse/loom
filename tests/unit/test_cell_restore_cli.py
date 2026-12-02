@@ -150,11 +150,11 @@ async def test_configuration_changed_reply_cannot_restart(monkeypatch):
         "current_fp": cell.as_value({"deployment_id": "dep-first", "bucket": "different"}),
     }
     await _http(monkeypatch, 409, {"descriptor": new, "sha256": protocol.digest(new)})
-    with pytest.raises(ValueError) as error:
+    # A definite refusal, so after the claim it reports partly restored, not unknown.
+    with pytest.raises(cell_restore.NotRestored, match="configuration or identity changed"):
         await cell_restore._page(
             httpx.URL("https://router.test"), "first", "dep-first", "b", old, 1
         )
-    assert not isinstance(error.value, protocol.SnapshotChanged)
 
 
 async def test_oversize_http_response_refuses_before_decoding(monkeypatch):

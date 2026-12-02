@@ -163,7 +163,13 @@ async def _page(
                 protocol.validate_descriptor(answer["descriptor"])
                 if protocol.digest(answer["descriptor"]) != answer["sha256"] or previous is None:
                     raise ValueError("restore changed-descriptor answer is invalid")
-                protocol.compare(previous, answer["descriptor"])
+                try:
+                    protocol.compare(previous, answer["descriptor"])
+                except protocol.SnapshotChanged:
+                    raise
+                except ValueError as error:
+                    # The router's verified answer: a definite refusal, not an unknown outcome.
+                    raise NotRestored(str(error)) from None
                 raise ValueError("the router refused an unchanged restore snapshot")
             if response.status_code != 200:
                 raise _refusal(response.status_code, answer)
