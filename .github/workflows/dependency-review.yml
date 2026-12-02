@@ -153,29 +153,26 @@ jobs:
 
           def package_version_only(path, file):
               # The converter leaves the SDK's own package out of the snapshot, so a release's
-              # version bump changes nothing in it. The change must show its `[package]` header.
+              # version bump changes nothing in it. The bump must sit in one hunk that opens at
+              # the file's first line, `[package]`, so every line above it is in view, and no
+              # other line above it may read as a header: a line inside a string only refuses more.
               if path != "sdk/rust/Cargo.toml" or file["status"] != "modified":
                   return False
               patch = file.get("patch")
               if not isinstance(patch, str) or (file.get("additions"), file.get("deletions")) != (1, 1):
                   return False
-              # The hunk opens at the file's first line, so a multi-line string that could
-              # hold a line reading as a header opens inside it, quotes and all.
-              if not patch.startswith("@@ -1,") or patch.split("\n")[1:2] != [" [package]"]:
-                  return False
-              if '"""' in patch or "'''" in patch:
-                  return False
-              table, changed = None, []
               # TOML ends a line only at a newline and allows an indented header.
-              for line in patch.split("\n"):
-                  if line.startswith("@@"):
-                      table = None
-                  elif line[1:].lstrip().startswith("["):
-                      table = line[1:].strip()
-                  if line.startswith(("+", "-")):
-                      changed.append((table, line[1:]))
-              return len(changed) == 2 and all(
-                  table == "[package]" and PACKAGE_VERSION.fullmatch(text) for table, text in changed
+              hunk, *lines = patch.split("\n")
+              changed = [i for i, line in enumerate(lines) if line.startswith(("+", "-"))]
+              return (
+                  hunk.startswith("@@ -1,")
+                  and lines[:1] == [" [package]"]
+                  and len(changed) == 2
+                  and not any(
+                      line.startswith("@@") or line[1:].lstrip().startswith("[")
+                      for line in lines[1 : changed[-1]]
+                  )
+                  and all(PACKAGE_VERSION.fullmatch(lines[i][1:]) for i in changed)
               )
 
 

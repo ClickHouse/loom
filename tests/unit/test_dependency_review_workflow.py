@@ -268,10 +268,10 @@ class DependencyReviewTests(unittest.TestCase):
             '@@ -1,3 +1,3 @@\n [package]\n   [dependencies.base64]\n-version = "0.22"\n'
             '+version = "0.23"'
         )
-        # A dependency's `version` inside a multi-line string holding a line that reads as a header.
+        # A string that hides a dependency's header from a reader that tracks tables.
         in_string = (
-            '@@ -1,6 +1,6 @@\n [package]\n [dependencies.base64]\n note = """\n [package]\n'
-            '-version = "0.22"\n+version = "0.23"\n """'
+            '@@ -1,7 +1,7 @@\n [package]\n [dependencies.base64]\n note = """\n [package]\n'
+            ' """\n-version = "0.22"\n+version = "0.23"'
         )
         # A string opened on line 1 can hold the `[package]` line a later hunk starts with.
         below_line_one = patch.replace("@@ -1,6 +1,6 @@", "@@ -2,6 +2,6 @@")
@@ -282,15 +282,14 @@ class DependencyReviewTests(unittest.TestCase):
             {"filename": "sdk/rust/examples/Cargo.toml"},
             {"status": "renamed", "previous_filename": "sdk/rust/Cargo.toml"},
             {"patch": patch.replace("version", "rust-version", 1)},
-            {"patch": patch.replace("@@ -1,6 +1,6 @@\n [package]\n", "@@ -2,5 +2,5 @@\n")},
             {"patch": below_line_one},
             {"patch": no_change},
             {"patch": dependency},
+            {"patch": dependency.replace(" [package]\n", "", 1)},
             {"patch": two_hunks},
             {"patch": indented},
             {"patch": patch.replace("\n", "\r\n")},
             {"patch": in_string},
-            {"patch": in_string.replace('"""', "'''")},
         ):
             with self.subTest(changes=changes), self.assertRaises(POLICY.ReviewError):
                 review(missing_head([]), Response({**data, "files": [{**file, **changes}]}))
