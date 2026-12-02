@@ -1754,12 +1754,12 @@ The pre-PR question in one call: for THIS change, which tests must run, and whic
 | `tests_unnamed` | `int` | At least this many test files are left out of `tests` when every row is a lead: a `static_call` row at two or more hops or a `file_neighbor` row, as for a base class every test reaches through its subclasses. |
 | `untested_total` | `int` | Rows of `untested` before `limit`. |
 | `unlinked_total` | `int` | Rows of `unlinked` before `limit`. |
-| `tests_capped` | `bool` | True when `limit` cut `tests` short of `tests_total`, or at an older `at` when the test map's read hit its 200 rows and `at` left some out (`truncated` too). |
+| `tests_capped` | `bool` | True when `limit` cut `tests` short of `tests_total`, or at an older `at` when the test map's read (200 rows) or the file-neighbour read (`code_test_neighbor_rows`) came back full and `at` left some of it out (`truncated` too). |
 | `untested_capped` | `bool` | True when `limit` cut `untested` short of `untested_total`. |
 | `unlinked_capped` | `bool` | True when `limit` cut `unlinked` short of `unlinked_total`. |
 | `counts_floor` | `bool` | Same epistemic contract as code.callers: the graph is a floor, so a test missing from `tests` is one the index cannot see. |
 | `epistemic` | `str` | `measured` when a verified coverage run settled every touched definition, every changed line sat in one and every changed source file touched one; otherwise `lower_bound`. |
-| `causes` | `list[str]` | What limits the answer, from code.callers' causes (unresolved_calls, ambiguous_calls, treesitter_only_files, external_calls, truncated: a hop read or the read of the coverage rows hit its limit, or `tests_capped` says the test map's did at… |
+| `causes` | `list[str]` | What limits the answer, from code.callers' causes (unresolved_calls, ambiguous_calls, treesitter_only_files, external_calls, truncated: a hop read or the read of the coverage rows hit its limit, or `tests_capped` says a test-map or… |
 | `by_hop_counts` | `dict[int, int]` | Distinct symbols reached per hop BEFORE any slicing: {1: n, 2: m}; with `at`, the nodes kept at that commit. |
 | `at` | `dict[str, Any]` | With `at`: {sha, head, dropped}, the commit answered as of, the indexed head the links were read at and how many test files the index rows name that the commit does not hold (left out; the change's own files are never left out or counted)… |
 | `trace_run_id` | `str` | Id of this call's row in `loom.code_search_trace`. |

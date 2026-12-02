@@ -29,7 +29,13 @@ from server.code.app.symbol.diff import (
     _touched_rows_for_diff,
 )
 from server.code.app.symbol.edges import _hop_counts
-from server.code.app.symbol.test_links import READ_LIMIT, gate_of, link_tests, touched_of
+from server.code.app.symbol.test_links import (
+    READ_LIMIT,
+    TEST_MAP_ROWS,
+    gate_of,
+    link_tests,
+    touched_of,
+)
 from server.code.domain.index.epistemic import CAUSE_HEAD_LINKS, CAUSE_NO_COVERAGE, CAUSE_UNMAPPED
 from server.code.domain.index.epistemic import envelope as _envelope
 from server.code.store.index import CodeRepo
@@ -71,6 +77,7 @@ async def handle_code_test_gate(input: CodeTestGateInput) -> CodeTestGateOutput:
     # document) is a change no definition answers for.
     unseen = set(src_paths) - {t["path"] for t in touched}
 
+    near_rows = settings.code_test_neighbor_rows
     with code_span("test_gate.hop_walk", seeds=len(seed_ids), depth=input.depth) as sp:
         known_paths, bare_paths = _graph_paths(src_paths, symbol_rows)
         (
@@ -87,7 +94,7 @@ async def handle_code_test_gate(input: CodeTestGateInput) -> CodeTestGateOutput:
                 symbol_rows,
                 depth=input.depth,
                 read_limit=READ_LIMIT,
-                neighbors=settings.code_test_neighbor_rows,
+                neighbors=near_rows,
             ),
             _declined_safe(repo, org, ns, touched),
             _scip_coverage(repo, org, ns, known_paths, symbol_rows),
@@ -97,24 +104,25 @@ async def handle_code_test_gate(input: CodeTestGateInput) -> CodeTestGateOutput:
     with code_span("test_gate.tests", seeds=len(src_paths)) as sp:
         # at an older commit a coverage run counts only through `gate_inputs`, which keeps
         # the runs the commit contains: this read does not say which run wrote a row
-        map_rows = 200
         test_map = (
-            await repo.test_map_for(org, ns, src_paths, limit=map_rows, coverage=not past)
+            await repo.test_map_for(org, ns, src_paths, limit=TEST_MAP_ROWS, coverage=not past)
             if src_paths
             else []
         )
         span_attrs(sp, results=len(test_map))
     seen = at_commit.FilesAt()
-    map_cut = False
+    cut = False
     if at is not None:
         with code_span("test_gate.at_commit") as sp:
-            read = len(test_map)
+            mapped, near = len(test_map), len(links.neighbors)
             links, test_map, seen = await at_commit.gate_inputs(
                 at, links, test_map, changed, op="code.test_gate"
             )
             span_attrs(sp, at_dropped=seen.dropped)
         # the rows past a full read were never checked: the commit may hold their tests
-        map_cut = read == map_rows and len(test_map) < read
+        cut = (mapped == TEST_MAP_ROWS and len(test_map) < mapped) or (
+            near == near_rows and len(links.neighbors) < near
+        )
 
     gate = gate_of(links, changed, touched, test_map, limit=input.limit)
     # a test or unlinked row whose file differs between the commit and the head says so
@@ -128,7 +136,7 @@ async def handle_code_test_gate(input: CodeTestGateInput) -> CodeTestGateOutput:
         seed_paths=[*known_paths, *sorted(unindexed)],
         scip_paths=scip_paths,
         unindexed_paths=unindexed,
-        truncated=links.capped or map_cut,
+        truncated=links.capped or cut,
     )
     # The graph is never proof that no test runs a definition: the answer is `measured`
     # only when a coverage run settled every touched definition and every changed line sat
@@ -188,7 +196,7 @@ async def handle_code_test_gate(input: CodeTestGateInput) -> CodeTestGateOutput:
         tests_unnamed=gate.tests_unnamed,
         untested_total=gate.untested_total,
         unlinked_total=gate.unlinked_total,
-        tests_capped=gate.tests_total > len(gate.tests) or map_cut,
+        tests_capped=gate.tests_total > len(gate.tests) or cut,
         untested_capped=gate.untested_total > len(gate.untested),
         unlinked_capped=gate.unlinked_total > len(gate.unlinked),
         by_hop_counts=by_hop_counts,

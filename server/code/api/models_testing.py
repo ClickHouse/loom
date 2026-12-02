@@ -51,9 +51,9 @@ class CodeTestGateInput(_CodeIdentity):
     # reviewed PR: the head's links less the test files it does not hold and the coverage
     # runs it does not contain; '' = the indexed head. `files` and `diff` are read as sent,
     # the hunks against the head's definitions. A commit the mirror places outside the
-    # indexed head, an abbreviation that matches more than one commit on the mirror, or
-    # no mirror to read, is refused (422); an entry's mirror this host is still cloning or
-    # fetching into, or a git call that fails, answers 503.
+    # indexed head, an abbreviation that matches more than one object on the mirror and no
+    # single commit, or no mirror to read, is refused (422); an entry's mirror this host is
+    # still cloning or fetching into, or a git call that fails, answers 503.
     at: str = Field(default="", max_length=40, pattern=r"^([0-9a-fA-F]{4,40})?$")
 
 
@@ -242,7 +242,8 @@ class CodeTestGateOutput(BaseModel):
     # Rows of `unlinked` before `limit`.
     unlinked_total: int = 0
     # True when `limit` cut `tests` short of `tests_total`, or at an older `at` when the
-    # test map's read hit its 200 rows and `at` left some out (`truncated` too).
+    # test map's read (200 rows) or the file-neighbour read (`code_test_neighbor_rows`)
+    # came back full and `at` left some of it out (`truncated` too).
     tests_capped: bool = False
     # True when `limit` cut `untested` short of `untested_total`.
     untested_capped: bool = False
@@ -260,8 +261,8 @@ class CodeTestGateOutput(BaseModel):
     epistemic: str = "lower_bound"
     # What limits the answer, from code.callers' causes (unresolved_calls,
     # ambiguous_calls, treesitter_only_files, external_calls, truncated: a hop read or the
-    # read of the coverage rows hit its limit, or `tests_capped` says the test map's did
-    # at an older `at`), which limit `tests` under either
+    # read of the coverage rows hit its limit, or `tests_capped` says a test-map or
+    # neighbour read did at an older `at`), which limit `tests` under either
     # `epistemic`, and three of its own that make it `lower_bound`: `unmapped_changes` (a
     # changed line sits in no definition the index holds: module-level code, text added
     # above a definition, a file with no definition or one the index does not hold) and
@@ -321,9 +322,9 @@ class CodeTestsForInput(_CodeIdentity):
     # A commit (4 to 40 hex chars) to answer as of, such as the merge commit of the
     # reviewed PR: the head's tests less the files it does not hold; '' = the indexed
     # head. A commit the mirror places outside the indexed head, an abbreviation that
-    # matches more than one commit on the mirror, or no mirror to read, is refused (422);
-    # an entry's mirror this host is still cloning or fetching into, or a git call that
-    # fails, answers 503.
+    # matches more than one object on the mirror and no single commit, or no mirror to
+    # read, is refused (422); an entry's mirror this host is still cloning or fetching
+    # into, or a git call that fails, answers 503.
     at: str = Field(default="", max_length=40, pattern=r"^([0-9a-fA-F]{4,40})?$")
 
 

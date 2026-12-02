@@ -676,8 +676,9 @@ change's source files:
 
 An answer at a commit older than the head is `lower_bound`, with `head_links` in `causes`
 when the change has a source file (a change of test files only reads nothing of the
-head), and `by_hop_counts` counts the nodes kept. When the test map's read hits its 200
-rows and `at` leaves some out, the rows past it were never checked: `tests_capped` is true
+head), and `by_hop_counts` counts the nodes kept. When the test map's read (200 rows) or
+the file-neighbour read (`LOOM_CODE_TEST_NEIGHBOR_ROWS`, 200 by default) comes back full
+and `at` leaves some of it out, the rows past it were never checked: `tests_capped` is true
 and `truncated` is in `causes`. `at` set to the head answers as the gate does without it.
 
 `code.tests_for` takes the same `at`. It reads up to 500 of the head's matching tests
@@ -694,16 +695,16 @@ The commit must be one the indexed head contains
 ([the bound](history-and-prs.md#history-stays-inside-the-indexed-head)), on the
 namespace's mirror; `at` equal to the indexed head's full sha reads no mirror. A namespace
 with no indexed head, a commit the mirror places outside the indexed head, or an
-abbreviation that matches more than one commit on the mirror, is refused with a validation
-error. An entry's mirror that is still cloning, retrying a failed clone or has not fetched
-the indexed head yet answers 503 `BACKEND_UNAVAILABLE` with a retry hint when this host
-clones or fetches it (the entry names a remote this host may reach): the read starts that
-clone or fetch. Otherwise what the mirror lacks is refused. A git call that fails or times
-out answers 503 too. A namespace no entry indexes reads the scalar entry's mirror when it
-is in the scalar entry's org (`LOOM_CODE_ORG`), and is refused otherwise. Nothing fetches
-into its mirror for such a read, so a host that keeps no mirrors or holds none of it, or a
-mirror that does not hold the indexed head, is refused too. No refusal falls back to an
-answer at the head.
+abbreviation that matches more than one object on the mirror and no single commit, is
+refused with a validation error. An entry's mirror that is still cloning, retrying a
+failed clone or has not fetched the indexed head yet answers 503 `BACKEND_UNAVAILABLE`
+with a retry hint when this host clones or fetches it (the entry names a remote this host
+may reach): the read starts that clone or fetch. Otherwise what the mirror lacks is
+refused. A git call that fails or times out answers 503 too. A namespace no entry indexes
+reads the scalar entry's mirror when it is in the scalar entry's org (`LOOM_CODE_ORG`),
+and is refused otherwise. Nothing fetches into its mirror for such a read, so a host that
+keeps no mirrors or holds none of it, or a mirror that does not hold the indexed head, is
+refused too. No refusal falls back to an answer at the head.
 
 ## History, PRs and releases
 

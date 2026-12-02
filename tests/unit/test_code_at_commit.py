@@ -4,6 +4,8 @@ older commit does not hold, checked on a real bare mirror in one batch."""
 
 from __future__ import annotations
 
+import hashlib
+import itertools
 import json
 import subprocess
 from pathlib import Path
@@ -192,6 +194,45 @@ async def test_an_abbreviation_that_names_two_commits_is_refused_as_ambiguous(
         await at_commit.resolve(_State(head), "o", "n", one[:4], op="code.test_gate")
     got = await at_commit.resolve(_State(head), "o", "n", one[:12], op="code.test_gate")
     assert got is not None and got.sha == one
+
+
+@pytest.fixture
+def blob_prefix(colliding) -> tuple[str, str, str]:
+    """(`colliding`'s clone, its tip, a prefix two loose blobs share and no other object
+    does, so it names no commit)."""
+    git_dir, head, _ = colliding
+    listed = _git(Path(git_dir), "cat-file", "--batch-all-objects", "--batch-check=%(objectname)")
+    taken = {oid[:4] for oid in listed.split()}
+    first: dict[str, bytes] = {}
+    for i in itertools.count():
+        body = b"blob %d\n" % i
+        prefix = hashlib.sha1(b"blob %d\0" % len(body) + body).hexdigest()[:4]
+        if prefix in taken:
+            continue
+        if prefix in first:
+            break
+        first[prefix] = body
+    for blob in (first[prefix], body):
+        oid = subprocess.run(
+            ["git", f"--git-dir={git_dir}", "hash-object", "-w", "--stdin"],
+            input=blob,
+            check=True,
+            capture_output=True,
+        ).stdout.decode()
+        assert oid.startswith(prefix)
+    return git_dir, head, prefix
+
+
+async def test_an_abbreviation_of_several_objects_and_no_commit_is_refused_as_ambiguous(
+    blob_prefix, monkeypatch
+) -> None:
+    """Two blobs share the prefix and no commit does: nothing peels to a commit and the
+    bare name says "ambiguous", so the read asks for more characters."""
+    git_dir, head, prefix = blob_prefix
+    assert await gitrepo.commit_ids(git_dir, (prefix,)) == ({}, {prefix})
+    _serve(monkeypatch, git_dir, head=head)
+    with pytest.raises(ValidationError, match="is ambiguous on the mirror; give more"):
+        await at_commit.resolve(_State(head), "o", "n", prefix, op="code.tests_for")
 
 
 async def test_a_batch_the_mirror_does_not_answer_is_a_retry(mirror, monkeypatch) -> None:
@@ -479,6 +520,23 @@ async def test_a_full_test_map_read_the_commit_left_rows_out_of_is_capped(intel,
     assert "truncated" in out.causes and out.at["dropped"] == 199
 
 
+async def test_a_full_neighbour_read_the_commit_left_rows_out_of_is_capped(intel, mirror) -> None:
+    """More file neighbours than the read takes, of which the commit holds one: the ones
+    past the read were never checked, so `tests` is capped and the answer `truncated`."""
+    repo = _GateRepo(mirror["head"])
+    later = [f"tests/queries/0_stateless/9{i:04}_later.sql" for i in range(250)]
+    repo.neighbors = [{"path": p, "callees": 1} for p in [STEADY, *later]]
+    out = await _gate(intel, repo, diff=_DIFF, at=mirror["old"])
+    assert repo.neighbor_limit == settings.code_test_neighbor_rows
+    assert [(t["test_path"], t["why"]) for t in out.tests] == [
+        (MAPPED, "test_map"),
+        (STEADY, "file_neighbor"),
+    ]
+    assert out.tests_total == len(out.tests) and out.tests_capped is True
+    # the later fix's test and every later neighbour read
+    assert "truncated" in out.causes and out.at["dropped"] == settings.code_test_neighbor_rows
+
+
 async def test_untested_is_empty_at_an_older_commit(intel, mirror) -> None:
     """Only a run at the indexed head counts a definition unexecuted, and an older commit
     keeps only the runs it contains: what the head's run measured is no coverage there."""
@@ -536,10 +594,13 @@ async def test_a_change_of_test_files_only_reads_nothing_of_the_head(intel, mirr
     assert out.at == {"sha": mirror["old"], "head": mirror["head"], "dropped": 0}
 
 
-async def test_the_gate_at_the_head_is_the_gate_without_at(intel, mirror) -> None:
+@pytest.mark.parametrize("width", [40, 12], ids=["full_sha", "abbreviation"])
+async def test_the_gate_at_the_head_is_the_gate_without_at(intel, mirror, width) -> None:
+    """The head's full sha reads no mirror; an abbreviation of it resolves on the mirror
+    to the head, and both answer as the gate does without `at`."""
     repo = _GateRepo(mirror["head"])
     now = await _gate(intel, repo, diff=_DIFF)
-    out = await _gate(intel, repo, diff=_DIFF, at=mirror["head"])
+    out = await _gate(intel, repo, diff=_DIFF, at=mirror["head"][:width])
     assert out.tests == now.tests and out.unlinked == now.unlinked
     assert out.touched_symbols == now.touched_symbols and out.by_hop_counts == now.by_hop_counts
     assert out.causes == now.causes and "head_links" not in out.causes
@@ -683,14 +744,15 @@ async def test_tests_for_at_the_merge_that_leaves_out_every_row_read_is_no_answe
     assert out.verdict == "" and out.abstain is False and out.at["dropped"] == 500
 
 
-async def test_tests_for_at_the_head_is_tests_for_without_at(monkeypatch, mirror) -> None:
+@pytest.mark.parametrize("width", [40, 12], ids=["full_sha", "abbreviation"])
+async def test_tests_for_at_the_head_is_tests_for_without_at(monkeypatch, mirror, width) -> None:
     from server.code.app import coverage as cc
 
     repo = _FacetRepo([_row(GTEST), _row(MAPPED), _row(STEADY)], total=3, head=mirror["head"])
     facets._patch(monkeypatch, repo)
 
     class _In(facets._Input):
-        at = mirror["head"]
+        at = mirror["head"][:width]
 
     out = await cc.handle_code_tests_for(_In())
     now = await cc.handle_code_tests_for(facets._Input())
