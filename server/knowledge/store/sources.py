@@ -217,10 +217,12 @@ def _source(row: dict[str, Any]) -> KnowledgeSource:
     raw_config = str(row.get("config_json") or "")
     raw_items = str(row.get("items_json") or "")
     # The raw columns, as WORKER_HISTORY tests them: the merged kind can hide a legacy mark.
-    worker_row = worker_source_marker(source_kind, legacy_kind, mode)
-    if worker_row:
+    history: WorkerSourceHistory | None = None
+    if worker_source_marker(source_kind, legacy_kind, mode):
         # Nothing in this build reads a worker registration; its bytes stay in history.
         config, items = {}, []
+        options = str(row.get("options_json") or "")
+        history = WorkerSourceHistory(legacy_kind, source_kind, raw_config, raw_items, options)
     else:
         legacy_config = json_object(raw_config)
         config = options_in(kind, legacy_config)
@@ -234,15 +236,7 @@ def _source(row: dict[str, Any]) -> KnowledgeSource:
         source_id=str(row.get("source_id") or ""),
         config=config,
         items=items,
-        worker_history=WorkerSourceHistory(
-            legacy_kind,
-            source_kind,
-            raw_config,
-            raw_items,
-            str(row.get("options_json") or ""),
-        )
-        if worker_row
-        else None,
+        worker_history=history,
         credential_enc=str(row.get("credential_enc") or ""),
         secret_enc=str(row.get("secret_enc") or ""),
         access=str(row.get("access") or NAMESPACE_ACCESS),
@@ -250,7 +244,7 @@ def _source(row: dict[str, Any]) -> KnowledgeSource:
         owner_subject=str(row.get("owner_subject") or ""),
         connection_id=str(row.get("connection_id") or ""),
         # A worker row's options are another build's bytes, kept only in its history.
-        crawl_options={} if worker_row else _crawl_options(row),
+        crawl_options={} if history is not None else _crawl_options(row),
         registrant_subject=str(row.get("registrant_subject") or ""),
         approval_enc=str(row.get("approval_enc") or ""),
         crawl_generation=str(row.get("crawl_generation") or ""),
