@@ -7,6 +7,9 @@ compared through the content hashes of the `code_chunks` rows tagged with them. 
 namespace is one branch's indexed head, so the answer says what the two indexes hold, not
 what a merge would do. Both heads are pinned in the answer, and `divergence` gives their
 merge-base and ahead/behind counts from the shared git mirror when this process holds it.
+`heads_stable` is false when either head moved during the reads, or when either side was
+partway through publishing a commit, before or after them: its rows may then hold files of
+a commit its `git_head` does not name yet.
 
 Both namespaces are authorized before any read (fail closed: one unreadable side refuses
 the call). `overlaps` adds the other namespaces of the repository that Loom itself looks up;
@@ -44,6 +47,7 @@ from server.code.domain.index.branch_diff import (
     same_blob,
     shared_changes,
 )
+from server.code.domain.index.state import IndexState
 from server.code.store.index import CodeRepo
 
 # Rows one side's manifest may hold before the call asks for a narrower `path_prefix`
@@ -76,9 +80,7 @@ async def handle_code_branch_diff(input: CodeBranchDiffInput) -> CodeBranchDiffO
         raise ValidationError("code.branch.diff: `against` must name another namespace")
     await authorize(org, [ns, against], op="code.branch.diff")
     repo = CodeRepo()
-    head_commit, base_commit = await asyncio.gather(
-        repo.get_state(org, ns, "git_head"), repo.get_state(org, against, "git_head")
-    )
+    (head_commit, base_commit), publishing = await _published_heads(repo, org, ns, against)
     missing = [n for n, c in ((ns, head_commit), (against, base_commit)) if not c]
     if missing:
         raise PreconditionFailedError(
@@ -118,10 +120,8 @@ async def handle_code_branch_diff(input: CodeBranchDiffInput) -> CodeBranchDiffO
             files,
             input.limit,
         )
-    heads_after = await asyncio.gather(
-        repo.get_state(org, ns, "git_head"), repo.get_state(org, against, "git_head")
-    )
-    stable = tuple(heads_after) == (head_commit, base_commit)
+    heads_after, publishing_after = await _published_heads(repo, org, ns, against)
+    stable = heads_after == (head_commit, base_commit) and not (publishing or publishing_after)
     limit = input.limit
     out = CodeBranchDiffOutput(
         compares=COMPARES,
@@ -152,6 +152,28 @@ async def handle_code_branch_diff(input: CodeBranchDiffInput) -> CodeBranchDiffO
         consumer=input.consumer,
     )
     return out
+
+
+async def _published_heads(
+    repo: CodeRepo, org: str, ns: str, against: str
+) -> tuple[tuple[str, str], bool]:
+    """Both sides' `git_head`, and whether either side is partway through publishing a
+    commit: an incremental pass stopped between the rounds of a commit (its slice cursor
+    set), or a bootstrap between its slices (its index cursor set). The writer moves
+    `git_head` and clears the cursor only once the commit's last file is durable, so while
+    a cursor is set the rows already hold files `git_head` does not name. One read of
+    both sides' state rows."""
+    from server.code.app.index.bootstrap import CURSOR_KEY
+    from server.code.app.index.pass_stream import SLICE_KEY
+
+    states = await repo.all_state_many([(org, ns), (org, against)])
+    here, there = states.get((org, ns)) or {}, states.get((org, against)) or {}
+
+    def value(state: IndexState, key: str) -> str:
+        return str((state.get(key) or {}).get("value") or "")
+
+    publishing = any(value(s, k) for s in (here, there) for k in (SLICE_KEY, CURSOR_KEY))
+    return (value(here, "git_head"), value(there, "git_head")), publishing
 
 
 def _truncated(

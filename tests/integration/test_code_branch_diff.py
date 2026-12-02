@@ -384,3 +384,43 @@ async def test_editing_one_sql_statement_flags_the_statements_of_its_chunk_only(
     flagged = {_name(d.qualified_name) for d in out.definitions}
     assert "stmt_0002" in flagged
     assert flagged <= {"stmt_0001", "stmt_0002", "stmt_0003"}
+
+
+async def _two_branches(tmp_path: Path, name: str, extra: str) -> tuple[Path, dict[str, str]]:
+    """`main` holds `_LIB`; `feature` appends one function, so every other definition of
+    the file keeps its chunk."""
+    root = tmp_path / name
+    root.mkdir()
+    _git(root, "init", "-q", "-b", "main")
+    _git(root, "config", "user.email", "it@example.com")
+    _git(root, "config", "user.name", "it")
+    commits = {"main": _commit(root, {"src/lib.py": _LIB})}
+    _git(root, "checkout", "-q", "-b", "feature")
+    commits["feature"] = _commit(root, {"src/lib.py": _LIB + extra})
+    return root, commits
+
+
+async def test_a_paused_slice_in_the_store_makes_the_pair_unstable(
+    ch_client, tmp_path, monkeypatch
+) -> None:
+    """The slice cursor as the ingest worker leaves it when it stops between the rounds
+    of a commit: `git_head` stays at the last whole commit while the rows already hold
+    the next one's files. The comparison says the pair is not stable."""
+    from server.code.api.models_branch import CodeBranchDiffInput
+    from server.code.app.branch_diff import handle_code_branch_diff
+    from server.code.app.index.pass_stream import SLICE_KEY
+    from server.code.store.index import CodeRepo
+    from server.core.ch import get_client
+
+    await get_client().connect()
+    root, commits = await _two_branches(tmp_path, "paused", "\n\ndef later():\n    return 8\n")
+    ns = await _index_branches(monkeypatch, root, "paused", commits)
+    _all_readable(monkeypatch)
+    ask = CodeBranchDiffInput(org=ORG, namespace=ns["feature"], against=ns["main"])
+    assert (await handle_code_branch_diff(ask)).heads_stable
+    repo = CodeRepo()
+    await repo.set_state(ORG, ns["feature"], SLICE_KEY, f"{commits['feature']}..{'e' * 40}:1")
+    out = await handle_code_branch_diff(ask)
+    assert out.head.git_head == commits["feature"] and not out.heads_stable
+    await repo.set_state(ORG, ns["feature"], SLICE_KEY, "")
+    assert (await handle_code_branch_diff(ask)).heads_stable

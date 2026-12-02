@@ -44,12 +44,24 @@ class FakeRepo:
         self.files = files
         self.symbols = symbols
         self.fps: dict[str, dict[tuple[str, str], str]] = {}
+        # index-state rows other than `git_head`, per namespace
+        self.state: dict[str, dict[str, str]] = {}
         self.reads: list[str] = []
 
     async def get_state(self, org: str, ns: str, key: str) -> str:
         assert key == "git_head"
         self.reads.append(f"state:{ns}")
         return self.heads.get(ns, "")
+
+    async def all_state_many(self, pairs):
+        out = {}
+        for org, ns in pairs:
+            self.reads.append(f"state:{ns}")
+            rows = {k: {"value": v} for k, v in self.state.get(ns, {}).items()}
+            if ns in self.heads:
+                rows["git_head"] = {"value": self.heads[ns]}
+            out[(org, ns)] = rows
+        return out
 
     async def file_manifest(self, org, ns, *, prefix="", paths=None, limit=0):
         self.reads.append(f"files:{ns}")
@@ -303,6 +315,58 @@ async def test_a_head_that_moves_during_the_read_is_flagged(world) -> None:
     fake.live_symbols_for_paths = moving
     out = await branch_diff.handle_code_branch_diff(call())
     assert out.head.git_head == H[FEATURE] and not out.heads_stable
+
+
+@pytest.mark.asyncio
+async def test_a_paused_ingest_slice_is_not_presented_as_a_stable_diff(world) -> None:
+    """The worker wrote the first round of FEATURE's next commit and stopped: its slice
+    cursor names that commit and `git_head` still names the one before. The rows already
+    hold the new commit's file, so the answer must not claim a stable pair of heads."""
+    from server.code.app.index.pass_stream import SLICE_KEY
+
+    fake, _ = world
+    fake.files[FEATURE]["half.py"] = blob("half")  # a file of the unpublished commit
+    fake.state[FEATURE] = {SLICE_KEY: f"{H[FEATURE]}..{'e' * 40}:1"}
+    out = await branch_diff.handle_code_branch_diff(call())
+    assert out.head.git_head == H[FEATURE] and "half.py" in out.files_added
+    assert not out.heads_stable
+
+
+@pytest.mark.asyncio
+async def test_a_bootstrap_between_slices_on_against_is_not_a_stable_diff(world) -> None:
+    from server.code.app.index.bootstrap import CURSOR_KEY
+
+    fake, _ = world
+    fake.state[TRUNK] = {CURSOR_KEY: "500"}
+    out = await branch_diff.handle_code_branch_diff(call())
+    assert not out.heads_stable
+
+
+@pytest.mark.asyncio
+async def test_a_slice_that_pauses_during_the_read_is_flagged(world) -> None:
+    from server.code.app.index.pass_stream import SLICE_KEY
+
+    fake, _ = world
+    original = fake.live_symbols_for_paths
+
+    async def pausing(org, ns, paths, tier):
+        fake.state[TRUNK] = {SLICE_KEY: f"{H[TRUNK]}..{'e' * 40}:1"}
+        return await original(org, ns, paths, tier)
+
+    fake.live_symbols_for_paths = pausing
+    out = await branch_diff.handle_code_branch_diff(call())
+    assert not out.heads_stable
+
+
+@pytest.mark.asyncio
+async def test_cleared_cursors_leave_the_pair_stable(world) -> None:
+    from server.code.app.index.bootstrap import CURSOR_KEY
+    from server.code.app.index.pass_stream import SLICE_KEY
+
+    fake, _ = world
+    fake.state[FEATURE] = {SLICE_KEY: "", CURSOR_KEY: ""}
+    out = await branch_diff.handle_code_branch_diff(call())
+    assert out.heads_stable
 
 
 @pytest.mark.asyncio

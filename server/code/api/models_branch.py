@@ -105,8 +105,10 @@ class CodeBranchDiffOutput(BaseModel):
     # The two heads' merge-base and how far each is from it, so a removal can be read as
     # this branch removing a path or the trunk adding it after the fork.
     divergence: BranchDiffDivergence | None = None
-    # False when either side's indexed head moved while the rows were read: the answer may
-    # mix two commits of that side. Call again.
+    # False when either side's indexed head moved while the rows were read, or when either
+    # side was partway through publishing a commit (an ingest stopped between the rounds of
+    # a commit, or a bootstrap between slices): the answer may mix two commits of that side.
+    # Call again once the publish completes.
     heads_stable: bool = True
     # Paths `namespace` has and `against` lacks, removed paths the other way round, and
     # paths both have with a different blob; each list is sorted and cut at `limit`.
