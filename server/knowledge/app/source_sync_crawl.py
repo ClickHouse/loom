@@ -30,9 +30,8 @@ from server.knowledge.store import mirrors as mirror_store
 from server.knowledge.store import sources as store
 from server.settings import settings
 
-# not a setting: the time the checks closing a cut turn and its listing guard need past
-# the pass's budget.
-_CLOSE_S = 30.0
+# The time the checks closing a cut turn and its listing guard need past the pass's budget.
+_CLOSE_S = 30.0  # not a setting: a fixed margin for the turn's own closing checks
 
 
 async def observe(
@@ -167,9 +166,9 @@ async def turn(
         # A rate limit or refused credential reads as the folder turn reports it.
         sync.vendor_failure(result, e)
         return result
-    except UnionTooLarge as e:
+    except UnionTooLarge:
         # Each listing fit, but together they reach more files than the crawl's bound.
-        result.fail("failed", str(e))
+        result.fail("failed", "crawl union exceeds its file bound")
         return result
     except ValueError:
         result.fail("failed", "crawl observation incomplete")

@@ -36,9 +36,8 @@ _TOKEN_URL = "https://oauth2.googleapis.com/token"
 _DIRECTORY = "https://admin.googleapis.com/admin/directory/v1"
 # not a setting: Directory members.list has a fixed documented page maximum.
 _PAGE_SIZE = 200
-# not a setting: the selector wire protocol caps the total people at 2000; equal to
-# server.knowledge.domain.source_crawl.MAX_PEOPLE; a platform client imports no plane.
-MAX_PEOPLE = 2000
+# Equal to server.knowledge.domain.source_crawl.MAX_PEOPLE; a platform client imports no plane.
+MAX_PEOPLE = 2000  # not a setting: the selector wire protocol caps the total people at 2000
 type MemberKind = Literal["USER", "GROUP", "CUSTOMER"]
 
 
