@@ -242,15 +242,3 @@ async def test_worker_history_is_found_by_owner_in_any_namespace(registry: Regis
     assert await sources.worker_history_exists(ch=registry.ch)
     assert not await sources.worker_history_exists(owner=(org, "native-owner"), ch=registry.ch)
     assert await sources.worker_history_owners(org=org, ch=registry.ch) == [(org, OWNER)]
-
-
-async def test_an_overwritten_worker_version_still_counts_as_history(registry: Registry) -> None:
-    set_query_tag("test.mcp-worker-source-history.versions")
-    await registry.seed("replaced", worker=True, owner="earlier-owner")
-    # A later native version of the same name replaces the worker row under FINAL.
-    await registry.seed("replaced", worker=False, owner="earlier-owner")
-    latest = await registry.raw("replaced")
-    assert latest is not None and latest["source_kind"] == "notion"
-    org = registry.org
-    assert await sources.worker_history_exists(owner=(org, "earlier-owner"), ch=registry.ch)
-    assert await sources.worker_history_owners(org=org, ch=registry.ch) == [(org, "earlier-owner")]

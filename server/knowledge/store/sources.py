@@ -721,8 +721,9 @@ __all__ = [
 async def worker_history_exists(
     *, owner: tuple[str, str] | None = None, ch: _CHClient | None = None
 ) -> bool:
-    """Whether any raw registry row, in any version, carries a worker marker; with
-    `owner`, only that (org, owner_subject)'s rows in any namespace."""
+    """Whether any raw registry row carries a worker marker, read without FINAL so an
+    older version a merge has not yet replaced counts too; with `owner`, only that
+    (org, owner_subject)'s rows in any namespace."""
     where = WORKER_HISTORY
     params: dict[str, Any] = {}
     if owner is not None:
@@ -738,8 +739,9 @@ async def worker_history_exists(
 async def worker_history_owners(
     *, org: str | None = None, ch: _CHClient | None = None
 ) -> list[tuple[str, str]]:
-    """Every (org, owner_subject) that owns a worker-marked row, in any namespace and
-    version; a larger set than the registry scan bound refuses rather than truncates."""
+    """Every (org, owner_subject) that owns a worker-marked row in any namespace, read
+    without FINAL like `worker_history_exists`; a larger set than the registry scan
+    bound refuses rather than truncates."""
     maximum = settings.knowledge_connected_registry_scan_limit
     where = WORKER_HISTORY
     params: dict[str, Any] = {"limit": maximum + 1}
