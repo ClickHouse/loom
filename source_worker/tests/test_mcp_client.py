@@ -87,6 +87,7 @@ class _Source(httpx.MockTransport):
         self.calls: list[tuple[httpx.Request, str]] = []
         self.tool: dict[str, Any] | None = None
         self.tool_result: dict[str, Any] = {"content": []}
+        self.tools_page: dict[str, Any] | None = None
         self.read_started = asyncio.Event()
         self.read_cancelled = asyncio.Event()
         self.closed = False
@@ -198,7 +199,7 @@ class _Source(httpx.MockTransport):
                     stream=_Body(frames.encode()),
                     headers={"content-type": "text/event-stream"},
                 )
-            result = {"tools": [self.tool]}
+            result = self.tools_page or {"tools": [self.tool]}
         elif method == "tools/call":
             result = self.tool_result
         else:
@@ -896,7 +897,12 @@ async def test_resource_content_respects_tightened_data_caps(
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "contents",
-    [[], [{"uri": _DOCUMENT, "text": 5}], [{"uri": _DOCUMENT, "text": "t", "mimeType": 5}]],
+    [
+        [],
+        [{"text": "t"}],
+        [{"uri": _DOCUMENT, "text": 5}],
+        [{"uri": _DOCUMENT, "text": "t", "mimeType": 5}],
+    ],
 )
 async def test_a_resource_reply_of_the_wrong_shape_is_a_schema_error(
     pin: list[str], contents: list[Any]
@@ -905,6 +911,42 @@ async def test_a_resource_reply_of_the_wrong_shape_is_a_schema_error(
     source.resource_extensions = {"contents": contents}
     async with _client(source) as client:
         with pytest.raises(MCPSourceError, match="^MCP source schema$"):
+            await client.read(_DOCUMENT)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("page", "result", "result_format"),
+    [
+        ({"tools": ["read"]}, None, "structured"),
+        ("cursor", None, "structured"),
+        (None, {"content": [{"type": "text", "text": 5}]}, "structured"),
+        (None, {"content": []}, "structured"),
+        (None, {"content": []}, "json_text"),
+    ],
+)
+async def test_a_tool_reply_of_the_wrong_shape_is_a_schema_error(
+    pin: list[str], page: Any, result: dict[str, Any] | None, result_format: str
+) -> None:
+    source, mapping = _mapped_source()
+    if page == "cursor":
+        page = {"tools": [source.tool], "nextCursor": 5}
+    source.tools_page = page
+    if result is not None:
+        source.tool_result = result
+    mapping = replace(mapping, result_format=result_format)
+    async with _client(source, read=mapping) as client:
+        with pytest.raises(MCPSourceError, match="^MCP source schema$"):
+            await client.read(_DOCUMENT)
+
+
+@pytest.mark.asyncio
+async def test_json_text_nested_past_the_interpreter_is_a_limit(pin: list[str]) -> None:
+    source, mapping = _mapped_source()
+    source.tool_result = {"content": [{"type": "text", "text": "[" * 5000 + "]" * 5000}]}
+    mapping = replace(mapping, result_format="json_text")
+    async with _client(source, read=mapping) as client:
+        with pytest.raises(MCPSourceError, match="^MCP source limit$"):
             await client.read(_DOCUMENT)
 
 

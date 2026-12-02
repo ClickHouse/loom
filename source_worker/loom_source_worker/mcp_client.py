@@ -62,6 +62,9 @@ def _error_code(error: BaseException) -> ErrorCode:
         return "unavailable"
     if isinstance(error, McpError) and error.error.code == httpx.codes.REQUEST_TIMEOUT:
         return "timeout"
+    # A reply the SDK cannot parse into its result type has the wrong shape.
+    if isinstance(error, ValidationError):
+        return "schema"
     if isinstance(error, BaseExceptionGroup):
         codes = {_error_code(child) for child in error.exceptions}
         priorities: tuple[ErrorCode, ...] = (
@@ -506,7 +509,9 @@ def _text_json(text: str, maximum: int, policy: MCPDataPolicy) -> Any:
     _bounded_data(text, maximum, policy)
     try:
         return json.loads(text, object_pairs_hook=_json_pairs, parse_constant=_nonfinite)
-    except (ValueError, TypeError, RecursionError):
+    except RecursionError:
+        raise MCPSourceError("limit") from None  # nesting deeper than the interpreter reads
+    except (ValueError, TypeError):
         raise MCPSourceError("schema") from None
 
 
@@ -521,10 +526,10 @@ def _tool_value(
     if mapping.result_format == "structured":
         value: Any = result.structuredContent
         if value is None:
-            raise MCPSourceError("protocol")
+            raise MCPSourceError("schema")
     else:
         if result.structuredContent is not None or len(result.content) != 1:
-            raise MCPSourceError("protocol")
+            raise MCPSourceError("schema")
         block = result.content[0]
         assert isinstance(block, types.TextContent)  # every block was checked above
         value = _text_json(block.text, limits.max_wire_bytes, policy)
@@ -547,7 +552,7 @@ def _resource_value(
     mime_type = "text/plain"
     size = 0
     for part in contents:
-        if not isinstance(part, dict):
+        if not isinstance(part, dict) or not isinstance(part.get("uri"), str):
             raise MCPSourceError("schema")
         # Another resource's part, or binary content, is not a document this worker serves.
         if part.get("uri") != identity or "blob" in part:
