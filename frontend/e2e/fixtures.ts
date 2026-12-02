@@ -228,6 +228,8 @@ export interface RecordedCalls {
   knowledge: Record<string, unknown>[];
   /** Every `audit.list` body — the Audit log page asks for the four fields its rows read. */
   audit: Record<string, unknown>[];
+  /** Every `namespace.browse` body — a search over a full page goes to the server. */
+  browse: Record<string, unknown>[];
   other: string[];
 }
 
@@ -456,7 +458,10 @@ export function knowledgeSourcesFixture(): Record<string, unknown>[] {
     {
       name: "design-docs",
       kind: "gdrive",
+      credential_mode: "shared",
+      access: "namespace",
       config: { folder_ids: ["1AbCdEfGhIjKlMnOp"], include: ["docs", "slides", "pdf", "pptx"] },
+      items: [{ type: "folder", id: "1AbCdEfGhIjKlMnOp" }],
       created_by: "maintainer@example.com",
       created_at: "2026-10-01T00:00:00Z",
       sync: {
@@ -946,6 +951,7 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
     list: [],
     knowledge: [],
     audit: [],
+    browse: [],
     other: [],
   };
   // The tracker sources and the caller's standing on each namespace; a join, a withdrawal
@@ -1001,6 +1007,16 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
     switch (url.pathname) {
       case "/v1/whoami":
         return json(who);
+      case "/v1/connection.list":
+        return json({
+          connections: ["gdrive", "notion", "linear"].map((kind) => ({
+            kind,
+            connected: false,
+            account_email: null,
+            scopes: [],
+            connect_url: `/settings/connected-accounts?kind=${kind}`,
+          })),
+        });
       // Well-shaped empties for the two summaries the Sharing and Usage views read fields
       // of; the default answer's bare rows/entries would make them throw.
       case "/v1/me/sharing-summary":
@@ -1060,9 +1076,17 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
       case "/v1/audit.list":
         calls.audit.push(body);
         return json({ rows: auditRowsFixture(options.auditRows ?? 0), next_cursor: null });
-      case "/v1/namespace.browse":
+      case "/v1/namespace.browse": {
+        calls.browse.push(body);
         if (!options.browseRows) break;
-        return json({ rows: browseRowsFixture(options.browseRows) });
+        // As the server answers: a substring of the name or description, then the limit.
+        const q = typeof body.query === "string" ? body.query.toLowerCase() : "";
+        const limit = typeof body.limit === "number" ? body.limit : 50;
+        const rows = browseRowsFixture(options.browseRows).filter(
+          (r) => !q || `${r.namespace}\n${r.description}`.toLowerCase().includes(q),
+        );
+        return json({ rows: rows.slice(0, limit) });
+      }
       case "/v1/ui.vitals":
         return json({ recorded: true, route: body.route ?? "" });
       case "/v1/memory.list":
@@ -1765,6 +1789,7 @@ export const ROUTES = [
   "/memories",
   "/recall",
   "/settings",
+  "/settings/connected-accounts",
   "/repositories",
   "/flow",
   "/library",

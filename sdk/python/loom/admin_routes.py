@@ -44,7 +44,7 @@ class AdminRoutes:
         )
 
     async def bots_list(self, body: dict[str, Any] | None = None) -> Any:
-        """`POST /v1/admin/bots.list` (platform_admin). Every registered bot, or with self_only the caller's fresh bounded public identity."""
+        """`POST /v1/admin/bots.list` (platform_admin). Every registered bot: its namespaces and roles, key or issuer, and limits."""
         return await self._agent.transport.request_json(
             "POST", "/v1/admin/bots.list", json=body or {}
         )
@@ -74,9 +74,15 @@ class AdminRoutes:
         )
 
     async def cell_blacklist_global_list(self, body: dict[str, Any] | None = None) -> Any:
-        """`POST /v1/admin/cell.blacklist_global_list` (platform_admin automation bot). List bounded exact-global blacklist rows and report whether more rows exist."""
+        """`POST /v1/admin/cell.blacklist_global_list` (platform_admin automation bot). List exact-global blacklist rows and report whether more rows exist."""
         return await self._agent.transport.request_json(
             "POST", "/v1/admin/cell.blacklist_global_list", json=body or {}
+        )
+
+    async def cell_bot_identity(self, body: dict[str, Any] | None = None) -> Any:
+        """`POST /v1/admin/cell.bot_identity` (platform_admin bot). Report the calling bot's fresh public identity; it grants no automation purpose."""
+        return await self._agent.transport.request_json(
+            "POST", "/v1/admin/cell.bot_identity", json=body or {}
         )
 
     async def cell_budget_set(self, body: dict[str, Any] | None = None) -> Any:
@@ -98,7 +104,7 @@ class AdminRoutes:
         )
 
     async def cell_settings_history(self, body: dict[str, Any] | None = None) -> Any:
-        """`POST /v1/admin/cell.settings_history` (platform_admin automation bot). Read the bounded change history of one live setting in this verified cell."""
+        """`POST /v1/admin/cell.settings_history` (platform_admin automation bot). Read the newest changes of one live setting in this verified cell."""
         return await self._agent.transport.request_json(
             "POST", "/v1/admin/cell.settings_history", json=body or {}
         )
@@ -134,7 +140,7 @@ class AdminRoutes:
         )
 
     async def cell_subject_revoke(self, body: dict[str, Any] | None = None) -> Any:
-        """`POST /v1/admin/cell.subject_revoke` (platform_admin automation bot). Revoke one exact global subject through the bounded ordinary security owner."""
+        """`POST /v1/admin/cell.subject_revoke` (platform_admin automation bot). Revoke one exact global subject through the ordinary subject revocation owner."""
         return await self._agent.transport.request_json(
             "POST", "/v1/admin/cell.subject_revoke", json=body or {}
         )

@@ -39,13 +39,23 @@ _READABLE_INBOX = "server.tasks.app.common._load_readable_inbox"
 
 # (op, field) -> the function that authorizes the field's value.
 AUTHORIZED: dict[tuple[str, str], str] = {
+    ("collection.budget_set", "budget_alert_inbox"): (
+        "server.tasks.app.budget_notifications.inbox_owned_by"
+    ),
     ("namespace.register", "budget_alert_inbox"): (
         "server.tasks.app.budget_notifications.inbox_owned_by"
     ),
     ("code.search", "namespaces"): _FANOUT,
     ("code.symbol", "namespaces"): _FANOUT,
     ("code.grep", "namespaces"): _FANOUT,
+    ("code.grep", "lesson_namespaces"): "server.memory.app.code_plane_reads.lesson_namespaces",
+    ("code.read", "lesson_namespaces"): "server.memory.app.code_plane_reads.lesson_namespaces",
+    ("code.enclosing", "lesson_namespaces"): "server.memory.app.code_plane_reads.lesson_namespaces",
     ("code.symbol", "lesson_namespaces"): "server.memory.app.code_plane_reads.lesson_namespaces",
+    (
+        "code.edit_context",
+        "lesson_namespaces",
+    ): "server.memory.app.code_plane_reads.lesson_namespaces",
     ("code.callees", "lesson_namespaces"): "server.memory.app.code_plane_reads.lesson_namespaces",
     ("code.callers", "lesson_namespaces"): "server.memory.app.code_plane_reads.lesson_namespaces",
     (

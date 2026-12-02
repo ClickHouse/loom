@@ -48,19 +48,19 @@ async def _otel_unindexed_for_health(ch_ok: bool) -> tuple[str, ...] | None:
         return None
 
 
-def _is_platform_admin(request: Request) -> bool:
+async def _is_platform_admin(request: Request) -> bool:
     """Whether the caller's bearer token verifies as a platform admin's, who reads
     each code-index entry that is not restricted. No token, or one that does not
     verify, is an anonymous caller: `/v1/health` refuses no one."""
     from server.auth.bearer import bearer_token
-    from server.auth.jwt import TokenError, verify_token
+    from server.auth.jwt import TokenError, authenticate_token
     from server.operations.base import Role
 
     try:
         token = bearer_token(request.headers.get("Authorization"))
         if token is None:
             return False
-        info = verify_token(token)
+        info = await authenticate_token(token)
     except TokenError:
         return False
     # the admin routes' rule: a scoped token's `ns_roles` is no deployment authority
@@ -88,14 +88,16 @@ def _health_provider_fields(
     from server.assistant.app.service import assistant_state
     from server.auth import claims as signin_claims
     from server.auth import keyring, revocation
-    from server.code.app.index import tier_health
+    from server.code.app.index import ingest_trigger, tier_health
     from server.code.app.index.sandbox import LAYOUT_REFUSED, layout_refusal, sandbox_state
+    from server.code.domain.index.repos import known_repo_count
     from server.core.ch import reader_user_error, reader_user_state
     from server.core.vectors import codes_state
     from server.embedding.embedder import effective_embedding_dim, embedder_is_fake
     from server.insights.app import provider_runtime
     from server.insights.app.analysis import analysis_state
     from server.llm.client import llm_is_fake
+    from server.memory.app import code_link_lag
     from server.observability import instance as _instance
     from server.observability import provider_health
     from server.observability.problems import HealthState, collect_problems, derive_status
@@ -145,6 +147,9 @@ def _health_provider_fields(
             refused_configuration=provider_runtime.refused_configuration(),
             code_tier_failures=tier_health.problem_rows(),
             code_tier_names="unrestricted" if platform_admin else "none",
+            code_repos=known_repo_count(),
+            code_repos_untriggered=ingest_trigger.untriggered(),
+            memory_links_behind=code_link_lag.behind(),
         ),
     )
     return {
@@ -391,16 +396,16 @@ async def health(
     does not**, so a probe that reads only the code (Docker's healthcheck,
     a load balancer, an uptime monitor) sees the outage.
 
-    `?include=workers,langfuse,events,embedding_cache,llm_cache,otel,mirrors,postgres` opts
-    in to per-subsystem checks, each reported independently: only
-    `clickhouse` makes the whole response degraded.
+    `?include=workers,langfuse,events,embedding_cache,llm_cache,otel,mirrors,postgres,capacity`
+    opts in to per-subsystem checks, each reported independently: only `clickhouse` makes
+    the whole response degraded. `capacity` answers only an unscoped platform admin.
     """
     from server.core.provider_process import process_identity
     from server.observability import instance as _instance
 
     requested = {s.strip() for s in include.split(",") if s.strip()}
     ch_ok, ch_error = await _ping_clickhouse()
-    platform_admin = _is_platform_admin(request)
+    platform_admin = await _is_platform_admin(request)
     prov = _health_provider_fields(
         ch_ok, await _otel_unindexed_for_health(ch_ok), platform_admin=platform_admin
     )

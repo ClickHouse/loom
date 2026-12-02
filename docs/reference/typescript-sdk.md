@@ -18,7 +18,8 @@ The SDK's version is the server release's
 ([supported versions](../operations/supported-versions.md)). A release not yet on npm
 installs from its assets
 ([installing from a GitHub Release](../development/release-process.md#installing-from-a-github-release)).
-For a clone at `<clone>`, build it with
+The source build requires Node 22.22 or later on the 22.x line, Node 24.11 or later
+on the 24.x line, or Node 26 or later. For a clone at `<clone>`, build it with
 `npm --prefix <clone>/sdk/typescript ci && npm --prefix <clone>/sdk/typescript run build`,
 then run `npm install <clone>/sdk/typescript` in your project.
 
@@ -26,8 +27,8 @@ The package ships ESM and CommonJS builds with their own declaration files and
 imports no Node built-in when it loads; signing in loads `node:fs` and the
 other built-ins it needs on first use. The framework adapters are their own entry
 points: `@clickhouse/loom/integrations/ai-sdk`, `@clickhouse/loom/integrations/langchain`,
-`@clickhouse/loom/integrations/mastra`, `@clickhouse/loom/integrations/openai-agents` and
-`@clickhouse/loom/integrations/strands`.
+`@clickhouse/loom/integrations/langgraph`, `@clickhouse/loom/integrations/mastra`,
+`@clickhouse/loom/integrations/openai-agents` and `@clickhouse/loom/integrations/strands`.
 
 ## Credentials
 
@@ -224,6 +225,22 @@ validates required arguments, and truncates past `maxResultChars` (`loom_recall`
 out its lowest-ranked memories whole to fit, counted in `omitted`). The schemas
 match the Python SDK's.
 
+`bot.tools(scope, { codeNamespace: "code-repo" })` offers the read-only
+`loom_code_lookup` first. `only: ["loom_code_lookup"]` selects just that tool; memory
+still uses the Agent's namespace. Code results remain valid JSON under `maxResultChars`
+with explicit omissions. See [code tools](../guides/code-tools.md) for request bounds,
+model guidance and uncertainty.
+
+`bot.pointerBlock(prompt, { namespace: "code-repo" })` returns the code pointer block
+to put above a coding agent's task prompt, or `""`, built by the coding-agent plugins'
+rule: the same query, and the same gate and text for the same answer. `topK` (1 to 5,
+default 3) caps the pointers, `checkoutPrefix` is written before each path and `org`
+names the namespace's org when it is not the Agent's. It sends one `code.search` with no
+reranker and no model-backed leg (`serverDefaults: true` leaves both to the deployment's
+settings), and of the prompt at most 2,000 characters of the
+request inside it, with credentials replaced; `pointerRequest(prompt)` returns that body.
+See [code pointers for a task prompt](../guides/issue-code-pointers.md).
+
 ```ts
 const session = bot.session("thread-42", { userId: "u1", flushEvery: 8 });
 const { system, messages } = await session.resume({ query: "resume the billing migration" });
@@ -261,6 +278,19 @@ dependency (`ai` 7.x, which needs Node 22.12 or later). See
 `@langchain/core`, an optional peer dependency: install it next to the SDK. They
 search `knowledge.search` and `memory.search` and return one `Document` per chunk
 or memory. See [Frameworks](../features/integrations/frameworks.md#langchain).
+
+## LangGraph.js adapter
+
+`LoomStore(agent, { tags?, searchTopKCap?, capture? })` from
+`@clickhouse/loom/integrations/langgraph` extends `BaseStore` from
+`@langchain/langgraph-checkpoint`, an optional peer dependency (1.2.3 or later in the 1.x
+line). Pass it to `compile({ store })`. Namespaces and keys become the same memory keys
+and tags as the Python store, so both SDKs read each other's items. A compiled graph's
+store wrapper drops `index` and `ttl`, so graph puts are semantic with no TTL; a direct
+`batch()` put keeps both. `listNamespaces` works on the store but not from graph nodes.
+Writes need a nonempty namespace, and a ranked search asks for at most `searchTopKCap`
+(default 50, 1 to 500) candidates. See
+[Frameworks](../features/integrations/frameworks.md#langgraph).
 
 ## Mastra adapter
 

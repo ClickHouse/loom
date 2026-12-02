@@ -1,3 +1,9 @@
+---
+description: Resume an AI agent after a crash with a durable checkpoint. Run a catalog job twice and verify that retrying a saved item creates one result.
+seo:
+  title: How to resume an AI agent after a crash
+---
+
 # Trace and resume long agent runs
 
 A long run (process 300 files, crawl a repository, work through a plan) can stop part way: a
@@ -58,6 +64,87 @@ await agent.working_memory.delete("checkpoint", run_id=RUN)
 For a progress log rather than one snapshot, `working_memory.append(..., run_id=RUN)` adds
 to a block and `working_memory.render(run_id=RUN)` reads the blocks back.
 
+## Resume an AI agent after a crash
+
+A job that stops after committing an item's result may retry that item because
+its checkpoint still points there. Save each result with a stable operation
+key and have the destination accept that key once. Advance the checkpoint
+only after the destination confirms the result.
+
+Try both steps on the [single-user quickstart](../getting-started/quickstart.md#fast-path-released-image-no-clone)
+with the [Python SDK](../reference/python-sdk.md). This job keeps its next input
+position in Loom and saves results in a SQLite file. The input order and the
+output file stay the same across both runs. Save this as `catalog.py`.
+
+```python
+import argparse
+import asyncio
+import sqlite3
+from contextlib import closing
+
+from loom import Agent
+
+ITEMS = ("batch-01", "batch-02", "batch-03")
+
+
+async def run(job_id: str, output: str, stop_after_save: bool) -> None:
+    async with Agent(org="dev", namespace="local", agent="catalog-worker") as agent:
+        state = await agent.working_memory.resume(run_id=job_id)
+        start = int(state) if state is not None else 0
+        print(f"Next input index: {start}")
+        with closing(sqlite3.connect(output)) as results:
+            results.execute("CREATE TABLE IF NOT EXISTS completed (key TEXT PRIMARY KEY)")
+            for index in range(start, len(ITEMS)):
+                item = ITEMS[index]
+                with results:
+                    results.execute(
+                        "INSERT INTO completed VALUES (?) ON CONFLICT(key) DO NOTHING",
+                        (f"{job_id}/{item}",),
+                    )
+                if stop_after_save and index == 1:
+                    raise SystemExit("Stopped after committing batch-02")
+                await agent.working_memory.checkpoint(str(index + 1), run_id=job_id)
+            count = results.execute("SELECT count(*) FROM completed").fetchone()[0]
+            print(f"Unique results: {count}")
+
+
+parser = argparse.ArgumentParser()
+parser.add_argument("job_id")
+parser.add_argument("output")
+parser.add_argument("--stop-after-save", action="store_true")
+args = parser.parse_args()
+asyncio.run(run(args.job_id, args.output, args.stop_after_save))
+```
+
+```bash
+demo_dir=$(mktemp -d)
+job_id=$(basename "$demo_dir")
+LOOM_BASE_URL=http://localhost:7777 python catalog.py "$job_id" "$demo_dir/catalog.sqlite" --stop-after-save
+```
+
+The first process prints `Next input index: 0` and exits with
+`Stopped after committing batch-02`. To check that the cursor survives a Loom server
+restart, restart the server on this disposable stack before running the next command.
+Keep the ClickHouse data volume and SQLite output file.
+
+```bash
+LOOM_BASE_URL=http://localhost:7777 python catalog.py "$job_id" "$demo_dir/catalog.sqlite"
+```
+
+The second process reads cursor `1` and retries `batch-02` with the same key. The
+SQLite primary key keeps one row per input, and the process prints:
+
+```text
+Next input index: 1
+Unique results: 3
+```
+
+Use a checkpoint with one active worker per job. Give a replacement the same
+job ID, identity and input snapshot. Keep the destination's deduplication
+keys for as long as the job can retry. On a shared deployment, configure the
+[agent's own scoped credential](tokens-and-grants.md) and its namespace.
+Clear the checkpoint once your scheduler has recorded the job as finished.
+
 ## Over MCP
 
 `working_memory.set` is listed (`loom_working_memory_set`) on the `coding`, `atomic` and
@@ -94,6 +181,55 @@ state to its plane.
   returned ([debugging](debugging.md)).
 
 Loom does not snapshot in-process variables. The checkpoint holds what you put in it.
+
+## Inspect a captured coding-agent session
+
+Loom can keep coding-agent conversations, tool observations and run records on your
+self-hosted server. These are separate records: a run summary is not a full transcript,
+and tool observations are not unrestricted recordings of every tool input and output.
+
+1. [Run Loom](../getting-started/quickstart.md) and
+   [connect the coding-agent plugin](../getting-started/connect-a-coding-agent.md) to
+   the intended namespace with a writer token. For Codex, approve the plugin's hooks;
+   an MCP connection alone does not capture the transcript.
+2. The namespace owner enables **Record conversations** on the dashboard's
+   Conversations page. Recording is off by default; changing it with
+   `conversation.set_logging` needs admin access. Capture hooks send new transcript
+   turns when recording is enabled. Do not append the same turns manually.
+3. Run an ordinary task in that coding-agent session. The run hooks record its goal
+   and final response; they do not determine whether the task succeeded. Claude Code's tool hooks submit bounded, redacted observations,
+   skipping Loom and harness meta tools and deduplicating repeated file reads. See
+   [capture and data handling](../features/integrations/claude-code.md#data-handling).
+4. Use a token with viewer access to the same namespace to list recent threads:
+
+   ```bash
+   curl --fail-with-body "$LOOM_BASE_URL/v1/conversation.threads" \
+     -H "Authorization: Bearer $LOOM_TOKEN" \
+     -H 'Content-Type: application/json' \
+     -d '{"org":"example","namespace":"coding","agent":"*","window_days":7,"limit":5}'
+   ```
+
+   Replace the example scope with your own. Take a `thread_id` from `threads` and
+   read its newest recorded turns:
+
+   ```bash
+   curl --fail-with-body "$LOOM_BASE_URL/v1/conversation.get" \
+     -H "Authorization: Bearer $LOOM_TOKEN" \
+     -H 'Content-Type: application/json' \
+     -d '{"org":"example","namespace":"coding","agent":"*","thread_id":"<thread_id>","include_messages":true,"order":"desc","limit":20}'
+   ```
+
+   These examples show the request shapes; they are not a captured session result.
+   `conversation.get` is experimental. Read the run summary with `run.get` as
+   described under [Runs](../features/runs.md).
+
+An empty thread list is not proof the agent did nothing: check the namespace, token,
+hook setup and recording switch. Tool observations are stored without extraction when
+`LOOM_OBSERVE_EXTRACT_ENABLED` is off (the default). Neither this workflow nor
+[Loom's own request telemetry](../features/observability/telemetry.md) supplies automatic
+traces of every model call in arbitrary agents. See
+[conversations and sessions](../features/conversations-and-sessions.md) for storage,
+search and retention limits.
 
 ## Why it holds
 

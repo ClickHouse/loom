@@ -17,11 +17,13 @@ def native_lifetime(monkeypatch):
 
     gate = retirement.get_gate()
     model_gate = ModelWorkGate()
+    finishes = []
 
     async def enroll():
         gate.enrolled = True
 
     async def finish():
+        finishes.append(gate.enrolled)
         gate.stopped()
 
     # These store-admission cases keep the real owner contexts with fake native I/O.
@@ -30,6 +32,7 @@ def native_lifetime(monkeypatch):
     monkeypatch.setattr(provider_command, "_adopt_overrides", AsyncMock(return_value=True))
     monkeypatch.setattr(provider_command, "_finish_participant", finish)
     monkeypatch.setattr(provider_command, "get_model_work_gate", lambda: model_gate)
+    return SimpleNamespace(gate=gate, finishes=finishes)
 
 
 def test_missing_credential_names_only_the_environment_variable(monkeypatch):
@@ -114,6 +117,15 @@ def test_unexpected_failure_does_not_print_secret(monkeypatch, capsys):
     assert capsys.readouterr().err == "tracker feed refused: OSError\n"
 
 
+def test_a_provider_failure_prints_its_fixed_text(monkeypatch, capsys):
+    from server.clients.github_feed import FeedProviderError
+
+    failure = FeedProviderError("Linear feed RateLimited")
+    monkeypatch.setattr(cli, "_run", AsyncMock(side_effect=failure))
+    assert cli._command(SimpleNamespace()) == 1
+    assert capsys.readouterr().err == "tracker feed refused: Linear feed RateLimited\n"
+
+
 @pytest.mark.asyncio
 async def test_init_refuses_unusable_org_before_connecting(monkeypatch):
     from server.core import ch
@@ -149,7 +161,7 @@ async def test_writer_refuses_record_engines_without_acknowledged_read_consisten
                     "grant": "GRANT SELECT, INSERT, CREATE TABLE, CREATE VIEW ON team_record.* TO writer"
                 }
             ]
-        assert params == {"tables": list(store.TABLES)}
+        assert params == {"tables": list(store.TABLES), "limit": len(store.TABLES)}
         assert "database = currentDatabase()" in sql
         return [{"name": "feed_repositories", "engine": engine}] if engine else []
 
@@ -299,7 +311,10 @@ async def test_init_checks_actual_deployment_before_external_record_and_closes_b
     record.connect.assert_awaited_once()
     record.disconnect.assert_awaited_once()
     deployment.disconnect.assert_awaited_once()
-    close_pool.assert_awaited_once()
+    assert native_lifetime.finishes == [True]
+    assert native_lifetime.gate.closed
+    # The participant teardown owns terminal PG closure; the outer wrapper must not wait again.
+    close_pool.assert_not_awaited()
     assert events[-2:] == ["record disconnect", "deployment disconnect"]
 
 
@@ -330,3 +345,64 @@ async def test_external_record_connect_refuses_unadmitted_deployment(monkeypatch
     record.connect.assert_not_awaited()
     deployment.disconnect.assert_awaited_once()
     close_pool.assert_awaited_once()
+
+
+def _parse(*argv):
+    import argparse
+
+    parser = argparse.ArgumentParser()
+    cli.register_tracker_feed(parser.add_subparsers(dest="command"))
+    return parser.parse_args(["tracker-feed", *argv])
+
+
+def test_configure_provider_selects_the_default_credential_variable():
+    base = ["configure", "--org", "acme", "--writer-user", "w", "--source", "s"]
+    github = _parse(*base, "--repo", "acme/widgets")
+    linear = _parse(*base, "--repo", "acme/ENG", "--provider", "linear")
+    assert (github.provider, github.token_env) == ("github", None)
+    assert (linear.provider, linear.token_env) == ("linear", None)
+    with pytest.raises(SystemExit):
+        _parse(*base, "--repo", "acme/ENG", "--provider", "other")
+    # Sync reads the provider from the record.
+    assert not hasattr(_parse("sync", *base[1:], "--repo", "acme/ENG"), "provider")
+
+
+@pytest.mark.asyncio
+async def test_registered_source_reports_repositories_in_standard_namespaces(monkeypatch):
+    from server.settings import settings
+    from server.tracker.app import registry_sources
+    from server.tracker.domain import sources
+
+    entries = {
+        "open": sources.NamespaceEntry("open", "feed", ("acme/OPS",), False),
+        "closed": sources.NamespaceEntry("closed", "feed", ("acme/ENG",), True),
+        "elsewhere": sources.NamespaceEntry("elsewhere", "other", ("acme/HR",), False),
+    }
+    endpoint = SimpleNamespace(mapping_json="")
+    monkeypatch.setattr(settings, "tracker_org", "acme")
+    monkeypatch.setattr(registry_sources, "refresh_db_sources", AsyncMock())
+    monkeypatch.setattr(sources, "endpoint", lambda name: endpoint)
+    monkeypatch.setattr(sources, "credentials_for", lambda name: ("reader", "secret"))
+    monkeypatch.setattr(sources, "namespace_entries", lambda: entries)
+    args = SimpleNamespace(org="acme", source="feed", writer_user="writer")
+    assert await cli._registered(args) == (
+        endpoint,
+        {"acme/OPS", "acme/ENG"},
+        {"acme/OPS"},
+        "reader",
+    )
+
+
+@pytest.mark.parametrize(
+    ("provider", "named", "read"),
+    [
+        ("github", None, "LOOM_TRACKER_FEED_GITHUB_TOKEN"),
+        ("linear", None, "LOOM_TRACKER_FEED_LINEAR_API_KEY"),
+        ("linear", "OWN_KEY", "OWN_KEY"),
+    ],
+)
+def test_configure_reads_the_provider_s_credential_variable_unless_one_is_named(
+    provider, named, read
+):
+    args = SimpleNamespace(provider=provider, token_env=named)
+    assert cli._token_variable(args) == read

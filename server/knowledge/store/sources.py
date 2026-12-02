@@ -2,14 +2,15 @@
 each source's sync state (a `loom.code_index_state` row under
 `knowledge_source:<name>`).
 
-Both tables are ReplacingMergeTree(version): every write is a full version row
-and every read uses FINAL. A registry row changes only on add, update, rotate, remove
-and the retirement when its namespace goes (`code.repo.remove`, `namespace.delete`,
+Both tables are ReplacingMergeTree(version): every write is a full version row and every
+read uses FINAL. A registry row changes only on add, update, rotate, remove and the
+retirement when its namespace goes (`code.repo.remove`, `namespace.delete`,
 `collection.delete`, the erasure step `knowledge_sources.retire`), all under the
-namespace's lease, and on `loom secrets reseal`, the one writer outside it: it
+namespace's lease, and on `loom secrets reseal`, the one writer outside it. The reseal
 writes the row it read at version + 1, so any later write wins while the ClickHouse
-servers' clocks differ by less than the time between the two writes. The sync state is
-a separate row, so a sync never rewrites the row that holds the credential.
+servers' clocks differ by less than the time between the two writes; a crawl approval is
+resealed in place across its raw versions, under the namespace's lease. The sync state
+is a separate row, so a sync never rewrites the row that holds the credential.
 
 A source a build without items can read (`id_list_config` is not None) is written as
 that build writes it, `kind`, `config_json` and the credential in `credential_enc`,
@@ -26,9 +27,11 @@ import json
 from datetime import datetime
 from typing import Any, Literal, NamedTuple
 
+from server.core.ch import own_write_reads
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.live_chunks import has_live_chunks_sql
+from server.knowledge.domain.source_crawl import Options
 from server.knowledge.domain.sources import (
     NAMESPACE_ACCESS,
     SYNC_WORKER_ACTOR,
@@ -40,6 +43,7 @@ from server.knowledge.domain.sources import (
     state_key,
     stored_config,
 )
+from server.settings import settings
 
 TABLE = "loom.knowledge_sources"
 STATE_TABLE = "loom.code_index_state"
@@ -51,9 +55,131 @@ REVISIONS_PAGE = 10_000  # not a setting: a bound on one statement
 
 _COLUMNS = (
     "org, namespace, name, source_id, kind, source_kind, config_json, items_json, "
-    "credential_enc, secret_enc, access, created_by, active, pending_delete, created_at, "
+    "credential_enc, secret_enc, access, credential_mode, owner_subject, connection_id, "
+    "options_json, registrant_subject, approval_enc, crawl_generation, "
+    "crawl_customer_id, crawl_credential_hash, "
+    "created_by, active, pending_delete, created_at, "
     "updated_at"
 )
+
+
+async def crawl_approval_page(
+    after: tuple[str, str, str], *, maximum: int, ch: _CHClient | None = None
+) -> list[tuple[str, str, str]]:
+    if type(maximum) is not int or maximum <= 0:
+        raise ValueError("crawl approval page bound refused")
+    with own_write_reads():
+        rows = await (ch or _default_client()).query_all(
+            f"SELECT DISTINCT org, namespace, name FROM {TABLE} "
+            "WHERE (org, namespace, name) > {after:Tuple(String, String, String)} "
+            "AND approval_enc != '' ORDER BY org, namespace, name LIMIT {limit:UInt32}",
+            params={"after": after, "limit": maximum},
+        )
+    keys = [(str(row["org"]), str(row["namespace"]), str(row["name"])) for row in rows]
+    if len(keys) > maximum or keys != sorted(set(keys)) or any(key <= after for key in keys):
+        raise RuntimeError("crawl_approval_page_unverified")
+    return keys
+
+
+async def crawl_approval_values(
+    org: str,
+    namespace: str,
+    name: str,
+    *,
+    maximum: int,
+    ch: _CHClient,
+) -> list[dict[str, Any]]:
+    rows = await ch.query_all(
+        f"SELECT DISTINCT toString(source_id) AS source_id, approval_enc FROM {TABLE} "
+        "WHERE org = {org:String} AND namespace = {ns:String} AND name = {name:String} "
+        "AND credential_mode = 'crawl' AND approval_enc != '' LIMIT {limit:UInt32}",
+        params={"org": org, "ns": namespace, "name": name, "limit": maximum + 1},
+    )
+    if len(rows) > maximum:
+        raise RuntimeError("crawl_approval_history_bound")
+    return rows
+
+
+async def reseal_crawl_approval(
+    org: str,
+    namespace: str,
+    source_id: str,
+    before: str,
+    after: str,
+    *,
+    ch: _CHClient,
+) -> None:
+    where = (
+        "org = {org:String} AND namespace = {ns:String} AND source_id = {id:String} "
+        "AND credential_mode = 'crawl' AND approval_enc = {old:String}"
+    )
+    params = {"org": org, "ns": namespace, "id": source_id, "old": before, "new": after}
+    await ch.execute(
+        f"ALTER TABLE loom.knowledge_sources UPDATE approval_enc = {{new:String}} WHERE {where}",
+        params=params,
+        settings={"mutations_sync": 2},
+    )
+    residue = await ch.query_one(f"SELECT count() AS n FROM {TABLE} WHERE {where}", params=params)
+    if residue is None or residue["n"]:
+        raise RuntimeError("crawl_approval_reseal_residue")
+
+
+async def crawl_history(
+    org: str, *, maximum: int, ch: _CHClient | None = None
+) -> list[KnowledgeSource]:
+    """Raw registrations include retired sources and earlier names, not only FINAL rows."""
+    if not isinstance(org, str) or not org or type(maximum) is not int or maximum <= 0:
+        raise ValueError("crawl history scope refused")
+    with own_write_reads():
+        rows = await (ch or _default_client()).query_all(
+            f"SELECT DISTINCT {_COLUMNS} FROM {TABLE} WHERE org = {{org:String}} "
+            "AND credential_mode = 'crawl' "
+            "ORDER BY namespace, name, source_id, updated_at LIMIT {limit:UInt32}",
+            params={"org": org, "limit": maximum + 1},
+        )
+    if len(rows) > maximum or any(
+        row["org"] != org or row["credential_mode"] != "crawl" for row in rows
+    ):
+        raise RuntimeError("crawl_history_unverified")
+    return [_source(row) for row in rows]
+
+
+async def crawl_orgs(*, maximum: int, ch: _CHClient) -> list[str]:
+    """Every org with a crawl registration in raw history, retired ones included."""
+    if maximum <= 0:
+        raise RuntimeError("crawl_restore_inventory_unverified")
+    with own_write_reads():
+        rows = await ch.query_all(
+            f"SELECT DISTINCT org FROM {TABLE} WHERE credential_mode = 'crawl' "
+            "ORDER BY org LIMIT {limit:UInt32}",
+            params={"limit": maximum + 1},
+        )
+    orgs = [row["org"] for row in rows]
+    if (
+        len(orgs) > maximum
+        or orgs != sorted(set(orgs))
+        or any(not isinstance(org, str) or not org or "\0" in org for org in orgs)
+    ):
+        raise RuntimeError("crawl_restore_inventory_unverified")
+    return orgs
+
+
+async def invalidate_crawl_approvals(org: str, *, ch: _CHClient) -> None:
+    """A restore never reactivates historical delegated source authority: every raw
+    crawl version of the org loses its approval and generation."""
+    where = "org = {org:String} AND credential_mode = 'crawl'"
+    stale = " AND (active OR approval_enc != '' OR crawl_generation != '')"
+    await ch.execute(
+        "ALTER TABLE loom.knowledge_sources UPDATE "
+        f"active = 0, approval_enc = '', crawl_generation = '' WHERE {where}",
+        params={"org": org},
+        settings={"mutations_sync": 2},
+    )
+    residue = await ch.query_one(
+        f"SELECT count() AS n FROM {TABLE} WHERE {where}{stale}", params={"org": org}
+    )
+    if residue is None or residue["n"]:
+        raise RuntimeError("crawl_restore_approval_residue")
 
 
 def _items(raw: str) -> list[dict[str, Any]]:
@@ -63,6 +189,18 @@ def _items(raw: str) -> list[dict[str, Any]]:
     except ValueError:
         return []
     return [i for i in data if isinstance(i, dict)] if isinstance(data, list) else []
+
+
+def _crawl_options(row: dict[str, Any]) -> dict[str, Any]:
+    if row.get("credential_mode") != "crawl":
+        return {}
+    raw = str(row.get("options_json") or "{}")
+    try:
+        return Options.parse(json.loads(raw)).stored()
+    except ValueError:
+        # A retired row holds none (this build's retirement writes {}, and an N-1 one the
+        # column's default); crawl authority refuses a source whose options do not parse.
+        return {}
 
 
 def _source(row: dict[str, Any]) -> KnowledgeSource:
@@ -82,6 +220,15 @@ def _source(row: dict[str, Any]) -> KnowledgeSource:
         credential_enc=str(row.get("credential_enc") or ""),
         secret_enc=str(row.get("secret_enc") or ""),
         access=str(row.get("access") or NAMESPACE_ACCESS),
+        credential_mode=str(row.get("credential_mode") or "shared"),
+        owner_subject=str(row.get("owner_subject") or ""),
+        connection_id=str(row.get("connection_id") or ""),
+        crawl_options=_crawl_options(row),
+        registrant_subject=str(row.get("registrant_subject") or ""),
+        approval_enc=str(row.get("approval_enc") or ""),
+        crawl_generation=str(row.get("crawl_generation") or ""),
+        crawl_customer_id=str(row.get("crawl_customer_id") or ""),
+        crawl_credential_hash=str(row.get("crawl_credential_hash") or ""),
         created_by=str(row.get("created_by") or ""),
         active=bool(row.get("active")),
         pending_delete=bool(row.get("pending_delete")),
@@ -116,6 +263,25 @@ async def sources_in(
         params={"org": org, "names": namespaces},
     )
     return [(str(r["namespace"]), str(r["name"])) for r in rows]
+
+
+async def connected_sources(
+    org: str, subject: str, *, ch: _CHClient | None = None
+) -> list[KnowledgeSource]:
+    """Every owned source, including inactive rows whose cleanup may still be owed."""
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT {_COLUMNS} FROM {TABLE} FINAL WHERE org = {{org:String}} "
+        "AND credential_mode = 'connected' AND owner_subject = {subject:String} "
+        "ORDER BY namespace, name LIMIT {limit:UInt64}",
+        params={
+            "org": org,
+            "subject": subject,
+            "limit": settings.knowledge_connected_registry_scan_limit + 1,
+        },
+    )
+    if len(rows) > settings.knowledge_connected_registry_scan_limit:
+        raise RuntimeError("connected_source_owner_bound")
+    return [_source(dict(row)) for row in rows]
 
 
 async def all_active_sources(*, ch: _CHClient | None = None) -> list[KnowledgeSource]:
@@ -197,13 +363,52 @@ async def latest_source(
     return _source(row) if row else None
 
 
-async def active_count(org: str, namespace: str, *, ch: _CHClient | None = None) -> int:
+async def active_count(
+    org: str,
+    namespace: str,
+    *,
+    connected: bool = False,
+    owner_subject: str = "",
+    ch: _CHClient | None = None,
+) -> int:
     row = await (ch or _default_client()).query_one(
         f"SELECT count() AS n FROM {TABLE} FINAL "
-        "WHERE org = {org:String} AND namespace = {ns:String} AND active",
-        params={"org": org, "ns": namespace},
+        "WHERE org = {org:String} AND namespace = {ns:String} AND active "
+        "AND (credential_mode = 'connected') = {connected:Bool} "
+        "AND ({owner:String} = '' OR owner_subject = {owner:String})",
+        params={"org": org, "ns": namespace, "connected": connected, "owner": owner_subject},
     )
     return int((row or {}).get("n") or 0)
+
+
+async def connected_owner_namespaces(
+    org: str, subject: str, kind: str, *, ch: _CHClient | None = None
+) -> list[str]:
+    """Include historical bindings hidden by a newer source of a different owner."""
+    maximum = settings.knowledge_connected_registry_scan_limit
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT DISTINCT namespace FROM {TABLE} "
+        "WHERE org = {org:String} AND owner_subject = {owner:String} "
+        "AND credential_mode = 'connected' AND source_kind = {kind:String} "
+        "ORDER BY namespace LIMIT {limit:UInt64}",
+        params={"org": org, "owner": subject, "kind": kind, "limit": maximum + 1},
+    )
+    if len(rows) > maximum:
+        raise RuntimeError("connected_source_owner_bound")
+    return [str(row["namespace"]) for row in rows]
+
+
+async def erase_connected_owner(
+    org: str, namespace: str, subject: str, kind: str, *, ch: _CHClient | None = None
+) -> None:
+    """The caller holds the stopped account and this namespace's source lease."""
+    await (ch or _default_client()).execute(
+        f"DELETE FROM {TABLE} WHERE org = {{org:String}} AND namespace = {{ns:String}} "
+        "AND owner_subject = {owner:String} AND credential_mode = 'connected' "
+        "AND source_kind = {kind:String}",
+        params={"org": org, "ns": namespace, "owner": subject, "kind": kind},
+        settings={"lightweight_deletes_sync": 2},
+    )
 
 
 async def insert_source(src: KnowledgeSource, *, ch: _CHClient | None = None) -> None:
@@ -212,6 +417,15 @@ async def insert_source(src: KnowledgeSource, *, ch: _CHClient | None = None) ->
     writing replica's: the lease-serialized writes stay ordered while those clocks
     differ by less than the lease's handoff between writes."""
     now = naive_utc_now_seconds()
+    # A live crawl source's options are written strictly; retirement and restore write a
+    # retired one with none.
+    retired_without = not src.active and not src.crawl_options
+    stored = (
+        Options.parse(src.crawl_options).stored()
+        if src.credential_mode == "crawl" and not retired_without
+        else {}
+    )
+    options = json.dumps(stored, sort_keys=True, separators=(",", ":"))
     row = {
         "org": src.org,
         "namespace": src.namespace,
@@ -224,6 +438,15 @@ async def insert_source(src: KnowledgeSource, *, ch: _CHClient | None = None) ->
         "credential_enc": src.credential_enc,
         "secret_enc": src.secret_enc,
         "access": src.access,
+        "credential_mode": src.credential_mode,
+        "owner_subject": src.owner_subject,
+        "connection_id": src.connection_id,
+        "options_json": options,
+        "registrant_subject": src.registrant_subject,
+        "approval_enc": src.approval_enc,
+        "crawl_generation": src.crawl_generation,
+        "crawl_customer_id": src.crawl_customer_id,
+        "crawl_credential_hash": src.crawl_credential_hash,
         "created_by": src.created_by,
         "active": src.active,
         "pending_delete": src.pending_delete,
@@ -452,3 +675,36 @@ __all__ = [
     "sources_in",
     "write_state",
 ]
+
+
+async def connected_history(
+    *, owner: tuple[str, str, str] | None = None, ch: _CHClient | None = None
+) -> list[KnowledgeSource]:
+    """Metadata of every historical connected source id, including replaced names."""
+    where = "credential_mode = 'connected'"
+    if owner:
+        where += " AND (org, owner_subject, source_kind) = {owner:Tuple(String, String, String)}"
+    maximum = settings.knowledge_connected_registry_scan_limit
+    rows = await (ch or _default_client()).query_all(
+        "SELECT DISTINCT org, namespace, name, source_id, source_kind, owner_subject, "
+        f"connection_id FROM {TABLE} WHERE {where} "
+        "ORDER BY org, owner_subject, source_kind, namespace, name, source_id, connection_id "
+        "LIMIT {limit:UInt64}",
+        params={"owner": owner or ("", "", ""), "limit": maximum + 1},
+    )
+    if len(rows) > maximum:
+        raise RuntimeError("connected_restore_inventory_bound")
+    return [
+        KnowledgeSource(
+            org=row["org"],
+            namespace=row["namespace"],
+            name=row["name"],
+            kind=row["source_kind"],
+            source_id=row["source_id"],
+            owner_subject=row["owner_subject"],
+            connection_id=row["connection_id"],
+            credential_mode="connected",
+            access="mirrored",
+        )
+        for row in rows
+    ]

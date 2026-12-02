@@ -18,14 +18,16 @@ from typing import Any
 import server.memory.store as memory_repo
 from server.core import pg
 from server.core.naming import is_anonymous_user, session_spellings
-from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import scope_and
 from server.memory.app import conflicts
+from server.memory.app import standing as row_standing
 from server.memory.app.auto_resolution import (
     SAME_KEY_NEWEST_WINS,
     Follow,
     RetirementTracker,
+    kept_entries,
     owe_retirements,
+    refuse_outranked,
     settle_retirements,
 )
 from server.memory.domain import lock
@@ -151,13 +153,14 @@ async def keys_held_elsewhere(
         "own_user": user,
         "own_sessions": session_spellings(str(writer["session_id"])),
     }
+    scope = conflicts._writer_scope(user)
+    if scope is None:
+        return set()
     if pg.enabled():
         # The authority's heads: a first write of the key elsewhere answers at its
         # commit, before ClickHouse holds it.
         own = set(params["own_sessions"])
-        heads = await pg_memory.live_key_heads(
-            org, namespace, params["keys"], scope=request_scope()
-        )
+        heads = await pg_memory.live_key_heads(org, namespace, params["keys"], scope=scope)
         return {
             str(h["memory_key"])
             for h in heads
@@ -166,7 +169,7 @@ async def keys_held_elsewhere(
             and h.get("sensitivity") != "high"
             and h.get("status") in ("active", "conflicted")
         }
-    in_scope = scope_and(request_scope(), params)
+    in_scope = scope_and(scope, params)
     rows = await ch.query_all(
         f"""
         SELECT DISTINCT memory_key
@@ -187,14 +190,18 @@ _SUPERSEDABLE = ("active", "duplicate", "conflicted")
 
 
 async def _live_same_key_rows(
-    org: str, namespace: str, keys: list[str], *, ch: Any
+    org: str, namespace: str, keys: list[str], *, ch: Any, user_id: str = ""
 ) -> list[dict[str, Any]]:
-    """The live rows of `keys` in the writer's read scope that a same-key write may retire,
+    """The live rows of `keys` in the write's scope that a same-key write may retire,
     each with its identity, type, value and `pinned`. Under Postgres the authority's heads: a
     first write of the key in another session answers at its commit, before ClickHouse
-    holds it."""
+    holds it. A write that names its user, under a namespace-wide token, reads that
+    user's rows only; a write that names no user keeps the request's scope."""
+    scope = conflicts._writer_scope(user_id)
+    if scope is None:
+        return []
     if pg.enabled():
-        heads = await pg_memory.live_key_heads(org, namespace, keys, scope=request_scope())
+        heads = await pg_memory.live_key_heads(org, namespace, keys, scope=scope)
         return [
             {
                 "memory_id": str(h["memory_id"]),
@@ -211,8 +218,7 @@ async def _live_same_key_rows(
     # the new rows and not retired themselves (CH Cloud replicas; no-op on plain
     # MergeTree).
     params: dict[str, Any] = {"org": org, "ns": namespace, "keys": keys}
-    # A write retires only rows inside the writer's read scope.
-    in_scope = scope_and(request_scope(), params)
+    in_scope = scope_and(scope, params)
     rows: list[dict[str, Any]] = await ch.query_all(
         f"""
         SELECT toString(memory_id) AS memory_id, namespace, agent, user_id, session_id,
@@ -254,12 +260,25 @@ async def supersede_same_key_rows(
         keys = sorted({str(r.get("memory_key") or "") for r in new_rows} - {""})
         if not keys:
             return 0
-        live = await _live_same_key_rows(org, namespace, keys, ch=ch)
+        live: list[dict[str, Any]] = []
+        by_user: dict[str, list[str]] = {}
+        for r in new_rows:
+            key = str(r.get("memory_key") or "")
+            if key:
+                by_user.setdefault(str(r.get("user_id") or ""), []).append(key)
+        for user_id, user_keys in by_user.items():
+            live.extend(
+                await _live_same_key_rows(
+                    org, namespace, sorted(set(user_keys)), ch=ch, user_id=user_id
+                )
+            )
         victims = same_key_victims(new_rows, live)
         if not victims:
             return 0
-        # The tracker also refuses a row retired since the read (it is not re-pointed).
-        tracker = RetirementTracker(lock.refuses_retirement)
+        # The tracker also refuses a row retired since the read (it is not re-pointed),
+        # and one whose standing is above the new row's: that pair goes to review.
+        behind = await row_standing.behind(org, namespace, victims, ch=ch, known=new_rows)
+        tracker = RetirementTracker(lock.refuses_retirement, behind=behind)
         planned = [{**v, "superseded_by_key": v["memory_key"]} for v in victims]
         intent = await owe_retirements(
             org=org, namespace=namespace, victims=planned, reason=SAME_KEY_NEWEST_WINS, agent=agent
@@ -288,6 +307,12 @@ async def supersede_same_key_rows(
                 follows=follows,
                 agent=agent,
                 intent=intent,
+            )
+            await refuse_outranked(
+                org=org,
+                namespace=namespace,
+                kept=kept_entries(tracker.outranked, planned),
+                path=SAME_KEY_NEWEST_WINS,
             )
         log.info(
             "same-key supersession (%s): %d older rows retired behind %d keys in %s/%s",

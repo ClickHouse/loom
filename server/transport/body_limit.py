@@ -12,8 +12,8 @@ header read:
   `413 PAYLOAD_TOO_LARGE` in the same `{"detail": {code, message}}` shape
   every other loom error uses — the body is never read;
 * a chunked / undeclared body is counted as it streams and cut off at the
-  cap with the same 413 (the handler's `await request.json()` then fails
-  closed as a 400, since the body was never delivered whole).
+  cap with the same 413; an overflow aborts the downstream body read
+  before a complete JSON prefix can reach a handler.
 
 The cap is `LOOM_MAX_REQUEST_BYTES` (32 MiB by default — a 400-message
 `memory.set_from_messages` is a few hundred KB, the largest `memory.import`
@@ -31,24 +31,18 @@ import json
 from typing import Any
 
 from server.core.errors import classified
+from server.insights.api.models_cell_admin import MAX_BODY_BYTES
 
 CODE = "PAYLOAD_TOO_LARGE"
 
-_CELL_BODY_LIMITS = {
-    "/v1/admin/cell.capabilities": 1024,
-    "/v1/admin/cell.settings_list": 65536,
-    "/v1/admin/cell.settings_set": 65536,
-    "/v1/admin/cell.settings_history": 65536,
-    "/v1/admin/cell.signing_keys_list": 65536,
-    "/v1/admin/cell.signing_keys_rotate": 65536,
-    "/v1/admin/cell.signing_keys_retire": 65536,
-    "/v1/admin/cell.subject_revoke": 65536,
-    "/v1/admin/cell.ratelimit_namespace_set": 65536,
-    "/v1/admin/cell.budget_set": 65536,
-    "/v1/admin/cell.blacklist_global_add": 65536,
-    "/v1/admin/cell.blacklist_global_list": 65536,
-    "/v1/admin/cell.blacklist_global_remove": 65536,
-}
+
+def _cell_limit(path: Any) -> int | None:
+    # Every cell administration route takes a small body; the prefix covers new ones.
+    if path == "/v1/admin/cell.capabilities":
+        return 1024
+    if isinstance(path, str) and path.startswith("/v1/admin/cell."):
+        return MAX_BODY_BYTES
+    return None
 
 
 def _too_large_response(limit: int, declared: int | None) -> tuple[dict[str, Any], bytes]:
@@ -64,6 +58,10 @@ def _too_large_response(limit: int, declared: int | None) -> tuple[dict[str, Any
     return {"type": "http.response.start", "status": 413, "headers": headers}, body
 
 
+class _BodyTooLarge(Exception):
+    """Stop body parsing without exposing a valid truncated prefix."""
+
+
 class BodyLimitMiddleware:
     """Refuse bodies above the global and fixed administration caps."""
 
@@ -74,7 +72,7 @@ class BodyLimitMiddleware:
 
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
         limit = self.max_bytes
-        fixed_limit = _CELL_BODY_LIMITS.get(scope.get("path"))
+        fixed_limit = _cell_limit(scope.get("path"))
         if fixed_limit is not None:
             limit = min(limit, fixed_limit) if limit > 0 else fixed_limit
         if (
@@ -109,9 +107,7 @@ class BodyLimitMiddleware:
                 seen += len(message.get("body") or b"")
                 if seen > limit:
                     tripped = True
-                    # Starve the downstream reader: a truncated body with
-                    # more_body=False makes `request.json()` fail closed.
-                    return {"type": "http.request", "body": b"", "more_body": False}
+                    raise _BodyTooLarge
             return message
 
         sent_start = False
@@ -130,7 +126,13 @@ class BodyLimitMiddleware:
                 sent_start = True
             await send(message)
 
-        await self.app(scope, counting_receive, guarded_send)
+        try:
+            await self.app(scope, counting_receive, guarded_send)
+        except _BodyTooLarge:
+            if not sent_start:
+                start, body = _too_large_response(limit, None)
+                await send(start)
+                await send({"type": "http.response.body", "body": body})
 
 
 __all__ = ["CODE", "BodyLimitMiddleware"]

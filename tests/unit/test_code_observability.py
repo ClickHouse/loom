@@ -317,6 +317,8 @@ def test_outcome_pass_reason_is_the_source_from_a_fixed_vocabulary() -> None:
         "cap_spent",  # Read-window cap budget spent
         "symbol_grep_spent",  # Single-file symbol grep budget spent
         "budget_unrecorded",  # A denial budget's spend could not be written
+        "compound_command",  # A Bash command of several parts is never refused
+        "index_unanswered",  # The index did not answer the lookup in full
     }
     # The plugin's vocabulary is the same list, in the same order of concern.
     plugin = (
@@ -443,8 +445,6 @@ def test_freshness_status_word_and_the_as_of_cache(monkeypatch: pytest.MonkeyPat
     """`status` is the freshness envelope in one word (+7
     tokens measured), and the block is served from a 30 s per-namespace
     cache that code.refresh invalidates."""
-    from datetime import UTC, datetime
-
     assert cc.freshness_status(0, False) == "fresh"
     assert cc.freshness_status(3, False) == "behind"
     assert cc.freshness_status(40, True) == "stale"
@@ -455,9 +455,8 @@ def test_freshness_status_word_and_the_as_of_cache(monkeypatch: pytest.MonkeyPat
     class _Repo:
         async def all_state(self, org: str, ns: str) -> dict[str, Any]:
             calls.append(ns)
-            return {
-                "git_head": {"value": "a" * 40, "updated_at": datetime(2026, 9, 14, tzinfo=UTC)}
-            }
+            # no index time: the mirror-age verdict (its own test) has nothing to judge
+            return {"git_head": {"value": "a" * 40, "updated_at": None}}
 
     monkeypatch.setattr(
         "server.code.domain.index.repos.repo_for_namespace",
@@ -577,6 +576,12 @@ class _GraphRepo:
 
     async def test_map_for(self, org, ns, paths):
         return [{"test_path": "tests/t.cpp", "src_path": "src/A.cpp", "confidence": 0.9}]
+
+    async def test_files_calling(self, org, ns, definitions, *, limit):
+        return []
+
+    async def coverage_files_for(self, org, ns, paths):
+        return {}
 
     async def pr_history_for(self, org, ns, *, paths, limit):
         return []
@@ -750,12 +755,14 @@ def test_grep_traces_literal_and_regex_routes(monkeypatch: pytest.MonkeyPatch) -
                 {
                     "path": "src/A.cpp",
                     "start_line": 1,
+                    "end_line": 2,
                     "scope": "f",
                     "content": "int x;\nLOGICAL_ERROR here\n",
                 },
                 {
                     "path": "src/B.cpp",
                     "start_line": 40,
+                    "end_line": 40,
                     "scope": "g",
                     "content": "LOGICAL_ERROR again\n",
                 },
@@ -787,7 +794,7 @@ def test_context_pack_traces_precomputed_and_orientation(
             return None
 
     async def _map(repo, org, ns, prefix, budget):
-        return "# Repo map\n- **src/** (included by 3)"
+        return hc._MapArtifact("# Repo map\n- **src/** (included by 3)", "abc")
 
     monkeypatch.setattr(hc, "_render_map", _map)
     with patch.object(hc, "CodeRepo", return_value=_Repo()):

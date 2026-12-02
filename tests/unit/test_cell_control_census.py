@@ -102,11 +102,17 @@ def test_cell_control_migrations_are_classified():
 # Entries name every sink, including nested callbacks and dynamic table expressions.
 # A new sink, including another statement in an existing owner, requires classification.
 GUARDED_WRITERS = {
+    "server/cli/cell_update_pg.py": {("write.change", "UPDATE", "loom.cell_self"): 1},
     "server/cli/cell_attach_pg.py": {("_mode_transaction", "UPDATE", "loom.tenancy_mode"): 1},
     "server/cli/cell_control.py": {
         ("backout.clear_state", "ALTER TABLE", "loom.cell_first"): 3,
         ("backout.clear_state", "DELETE FROM", "loom.{table}"): 1,
         ("backout.clear_triggers", "DROP TRIGGER", "loom.{table}"): 1,
+    },
+    "server/cli/cell_restore_pg.py": {
+        ("state.write", "INSERT INTO", "loom.cell_first"): 1,
+        ("state.write", "INSERT INTO", "loom.tenancy_mode"): 1,
+        ("state.write", "INSERT INTO", "loom.cell_self"): 1,
     },
     "server/cli/cell_prepare.py": {
         ("_write_rows.write", "INSERT INTO", "loom.cell_first"): 1,
@@ -114,10 +120,14 @@ GUARDED_WRITERS = {
         ("_write_rows.write", "INSERT INTO", "loom.cell_self"): 1,
     },
     "server/router/directory.py": {
+        ("update_addresses.change", "UPDATE", "loom_router.cells"): 1,
         ("set_administration.change_locked", "UPDATE", "loom_router.cells"): 1,
         ("set_limit.change", "UPDATE", "loom_router.cells"): 1,
         ("rotate_credential.change", "UPDATE", "loom_router.cells"): 1,
         ("claim.change_locked", "UPDATE", "loom_router.cells"): 1,
+        ("_configuration_commit", "INSERT INTO", "loom_router.placements"): 1,
+        ("_configuration_commit", "INSERT INTO", "loom_router.audit"): 2,
+        ("_configuration_commit", "UPDATE", "loom_router.cells"): 1,
         ("attach_begin.change_locked", "UPDATE", "loom_router.cells"): 1,
         ("attach_place.change_locked", "INSERT INTO", "loom_router.placements"): 1,
         ("attach_place.change_locked", "UPDATE", "loom_router.cells"): 1,
@@ -144,7 +154,7 @@ EXEMPT_WRITERS = {
         ("register", "INSERT INTO", "loom_router.audit"): 1,
         ("_place_one", "INSERT INTO", "loom_router.placements"): 1,
         ("_place_one", "UPDATE", "loom_router.cells"): 1,
-        ("_place_one", "INSERT INTO", "loom_router.audit"): 1,
+        ("place", "INSERT INTO", "loom_router.audit"): 1,
         ("_audit", "INSERT INTO", "loom_router.audit"): 1,
     },
 }
@@ -159,7 +169,7 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/tracker/store/github_feed.py": {
         ("create_table", "CREATE TABLE IF NOT EXISTS", "{name}"): 1
     },
-    "server/cli/cell_prepare.py": {("_write_nonces", "INSERT INTO", "{leases.LOCK_TABLE}"): 1},
+    "server/cli/cell_prepare.py": {("write_nonces", "INSERT INTO", "{leases.LOCK_TABLE}"): 1},
     "server/code/store/index/prefix_twin.py": {("fill_sql", "INSERT INTO", "{table}"): 1},
     "server/core/ch.py": {("_fenced_statement", "INSERT INTO", "{qualify(table)}"): 1},
     "server/core/leases.py": {
@@ -227,6 +237,8 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/knowledge/store/chunks.py": {
         ("_record_supersessions", "INSERT INTO", "{SUPERSESSIONS_TABLE}"): 1
     },
+    # Account erasure deletes only the connected registry, not cell control rows.
+    "server/knowledge/store/connected_accounts.py": {("erase", "DELETE FROM", "{TABLE}"): 1},
     "server/knowledge/store/conversations.py": {
         ("mark_message_saved", "ALTER TABLE", "{table}"): 1,
         ("unsave_message", "DELETE FROM", "{table}"): 1,
@@ -247,13 +259,15 @@ GENERIC_SQL_EXCLUSIONS = {
         ("delete_builds", "DELETE FROM", "{GAPS}"): 1,
     },
     "server/knowledge/store/restore.py": {("unretire", "DELETE FROM", "{SUPERSESSIONS_TABLE}"): 1},
+    # The stopped owner and namespace lease scope deletion to knowledge sources.
+    "server/knowledge/store/sources.py": {("erase_connected_owner", "DELETE FROM", "{TABLE}"): 1},
     "server/memory/app/reembed.py": {
         ("in_database_sql", "INSERT INTO", "loom.{table}"): 1,
         ("delete_off_model", "DELETE FROM", "loom.{table}"): 1,
     },
     "server/memory/store/code_links.py": {
         ("_purge_tombstones", "DELETE FROM", "{TABLE}"): 1,
-        ("_drop_gone", "DELETE FROM", "{TABLE}"): 1,
+        ("_drop_unlinkable", "DELETE FROM", "{TABLE}"): 1,
     },
     "server/memory/store/graph_projections.py": {("KeeperLayout", "INSERT INTO", "{TABLE}"): 1},
     "server/memory/store/lifecycle.py": {("_tombstone_where", "ALTER TABLE", "{table}"): 1},
@@ -272,8 +286,8 @@ GENERIC_SQL_EXCLUSIONS = {
 }
 
 # Schema creation/extension and immutable-trigger installation run as migrations,
-# never as live acceptance writers. Offline restore generation rotation stays stopped
-# and fenced as described in the recovery guide, not a live SQL exemption.
+# never as live acceptance writers. Restore acceptance sinks are classified above
+# and enter only after a fresh claim on the retained ATTACH session.
 MIGRATION_WRITERS = {
     "schemas/pg_migrations/008_cells.sql": {
         ("CREATE TABLE IF NOT EXISTS", "loom.cell_first"): 1,
@@ -312,6 +326,92 @@ def function(path: str, name: str) -> ast.AST:
 @pytest.mark.parametrize(
     ("path", "name", "required"),
     [
+        (
+            "server/cli/cell_restore.py",
+            "Restore.control",
+            [
+                "cell_control.check_lock(self.conn)",
+                "cell_control.paired(self.conn, row)",
+                "cell_control.claim(self.conn, self.operator, row)",
+                "cell_control.preconditions(self.claimed)",
+            ],
+        ),
+        (
+            "server/cli/cell_restore.py",
+            "Restore.run",
+            [
+                "self.control(first['descriptor'], claim=True)",
+                "_migrate(self.conn, self.budget.left())",
+                "cell_control.check_lock(self.conn)",
+                "stores.nonces(ch, self.conn)",
+            ],
+        ),
+        (
+            "server/cli/cell_restore.py",
+            "Restore.finish",
+            [
+                "self.control(descriptor)",
+                "self.control(first['descriptor'])",
+                "local.state(self.conn, descriptor, self.recorded)",
+                "repair(self.conn, descriptor)",
+            ],
+        ),
+        (
+            "server/cli/cell_restore.py",
+            "Restore.copy",
+            ["local.tenancy(self.conn, descriptor, self.recorded, answer['orgs'])"],
+        ),
+        (
+            "server/cli/cell_restore.py",
+            "_migrate",
+            ["pg_migrate.migrate_borrowed(conn)"],
+        ),
+        *[
+            (
+                "server/cli/cell_restore_pg.py",
+                name,
+                ["checked(conn, descriptor, recorded)", "transaction(conn, write)"],
+            )
+            for name in ("tenancy", "state")
+        ],
+        (
+            "server/cli/cell_restore_triggers.py",
+            "repair",
+            ["apg.lock_held(conn)", "_tables(conn, descriptor)"],
+        ),
+        (
+            "server/cli/cell_update_run.py",
+            "update",
+            ['cell_control.run("update", run.start)'],
+        ),
+        (
+            "server/cli/cell_update_run.py",
+            "Run.start",
+            [
+                "cell_control.claim(owner.conn, self.call, self.row)",
+                "local.paired(self.state, self.row)",
+            ],
+        ),
+        (
+            "server/cli/cell_update_pg.py",
+            "write",
+            ["owner.transaction(change)"],
+        ),
+        (
+            "server/cli/cell_update_pg.py",
+            "write.change",
+            ["cell_control.paired(conn, registered)", "read(conn, expected.cell)"],
+        ),
+        (
+            "server/router/directory.py",
+            "update_addresses",
+            ["_attach_change(cell_name, expected, change)"],
+        ),
+        (
+            "server/router/directory.py",
+            "configuration_placements",
+            ["_attach_change(cell_name, expected, read)"],
+        ),
         (
             "server/cli/cell_automation.py",
             "command",
@@ -409,6 +509,7 @@ def function(path: str, name: str) -> ast.AST:
             "server/router/directory.py",
             "_control_transaction",
             [
+                "_ControlOwner(seconds)",
                 "owner.start(lambda: owner.work(change))",
                 "owner.wait(task, owner.work_end)",
                 "owner.finish(task)",
@@ -453,6 +554,15 @@ def function(path: str, name: str) -> ast.AST:
             "server/router/directory.py",
             "claim",
             ["_attach_change(cell_name, expected, change_locked, claim=True)"],
+        ),
+        (
+            "server/router/directory.py",
+            "update_configuration",
+            [
+                "_control_transaction(locked, seconds=CONTROL_MAX_S)",
+                "control_refusal(found, expected)",
+                "_configuration_commit(conn, found, current, pending, new, action)",
+            ],
         ),
         *[
             (
@@ -512,9 +622,9 @@ def test_reads_registration_and_immutable_placement_are_explicit_exceptions():
     # Operator reads may audit, but cannot bypass control guards for a state write.
     assert any(call.startswith("_audit(") for call in calls(found.functions["attach_read"]))
     assert "_rerun_refusal(held, reg)" in calls(found.functions["register"])
-    assert "_place_one(conn, org, cell_name, _cell(locked), refusal)" in calls(
-        found.functions["place"]
-    )
+    assert "_place_one(conn, org, cell_name, candidate, refusal)" in calls(found.functions["place"])
+    assert "_cell(locked)" in calls(found.functions["place"])
+    assert "verify(candidate)" in calls(found.functions["place"])
     assert "refusal(candidate)" in calls(found.functions["_place_one"])
     for name in ("set_limit", "rotate_credential"):
         assert not any(call.startswith("claim(") for call in calls(found.functions[name]))
@@ -587,6 +697,39 @@ def test_acceptance_writer_callsites_are_classified():
     )
 
 
+def test_restore_claim_precedes_schema_probes_and_acceptance():
+    run = function("server/cli/cell_restore.py", "Restore.run")
+    found = {ast.unparse(node.func): node for node in ast.walk(run) if isinstance(node, ast.Call)}
+    claim = found["self.control"]
+    gate = found["self.check_stores"]
+    assert (
+        found["self.open"].lineno
+        < gate.lineno
+        < found["apg.direct_refusals"].lineno
+        < found["apg.encoding_refusals"].lineno
+        < found["apg.take_lock"].lineno
+        < claim.lineno
+    )
+    policy = function("server/cli/cell_restore.py", "Restore.check_stores")
+    declarations = [
+        node
+        for node in ast.walk(policy)
+        if isinstance(node, ast.Call) and ast.unparse(node.func) == "check_org_free"
+    ]
+    assert len(declarations) == 1
+    declaration = declarations[0].args[0]
+    assert isinstance(declaration, ast.Call) and ast.unparse(declaration.func) == "writes"
+    assert ast.literal_eval(declaration.args[0]) == "restores this cell's metadata"
+    assert any(kw.arg == "state_reader" for kw in declarations[0].keywords)
+    assert any(kw.arg == "claim" and ast.literal_eval(kw.value) is True for kw in claim.keywords)
+    assert (
+        claim.lineno
+        < found["_migrate"].lineno
+        < found["stores.nonces"].lineno
+        < found["self.finish"].lineno
+    )
+
+
 def test_cte_data_modification_classifies_every_literal_sink():
     source = """
 async def unclassified(conn):
@@ -598,4 +741,22 @@ async def unclassified(conn):
             ("unclassified", "DELETE FROM", "loom.cell_self"): 1,
             ("unclassified", "UPDATE", "loom_router.cells"): 1,
         }
+    )
+
+
+def test_restore_page_reuses_bounded_directory_owner_without_global_lock():
+    (owner,) = [
+        node
+        for node in ast.walk(function("server/router/directory.py", "restore_read"))
+        if isinstance(node, ast.Call) and ast.unparse(node.func) == "_control_transaction"
+    ]
+    (work,) = owner.args
+    assert isinstance(work, ast.Lambda) and isinstance(work.body, ast.Call)
+    assert ast.unparse(work.body.func) == "_restore_page"
+    assert [(kw.arg, ast.unparse(kw.value)) for kw in owner.keywords] == [
+        ("seconds", "RESTORE_READ_MAX_S")
+    ]
+    page = calls(function("server/router/directory.py", "_restore_page"))
+    assert not any(
+        "advisory" in call or "transaction(" in call or "__aenter__" in call for call in page
     )

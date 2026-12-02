@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from server.clients import gdrive
+from server.clients._checked_access import Credential
 from server.knowledge.domain.sources import (
     MAX_DEPTH,
     MAX_WALK_FOLDERS,
@@ -79,7 +80,7 @@ def _matches(item: dict[str, Any], mime_types: list[str], state: dict[str, Any])
 
 
 async def walk(
-    token: str,
+    token: Credential,
     roots: list[str],
     out: Listing,
     *,
@@ -125,7 +126,7 @@ async def walk(
 
 
 async def list_items(
-    token: str,
+    token: Credential,
     items: list[dict[str, Any]],
     include: list[str],
     *,
@@ -133,6 +134,7 @@ async def list_items(
     fields: str = gdrive.LISTED,
     pace_s: float = gdrive.PAGE_PACE_S,
     out_of_time: Callable[[], bool] = lambda: False,
+    limit: int | None = None,
 ) -> Listing:
     """Every file the items list, each once, or only those changed after
     `modified_after`. A rate limit, a refused credential or a failed query raises;
@@ -143,13 +145,23 @@ async def list_items(
     folder listing or other item starts, and the listing records that it ran out, so
     the turn keeps its stamp and lists again. A `file` item is one metadata read on
     every listing, an incremental one too. `fields`: what is read of each file
-    (`gdrive.LISTED_WITH_PERMISSIONS` adds its permissions)."""
+    (`gdrive.LISTED_WITH_PERMISSIONS` adds its permissions). With `limit`, more unique
+    files than it raises `gdrive.TooLarge`, and a query stopped at it leaves the listing
+    not whole."""
+    if limit is not None and (type(limit) is not int or limit <= 0):
+        raise ValueError("listing file bound refused")
     out = Listing(mime_types=include_mime_types(include))
     files: dict[str, dict[str, Any]] = {}
 
-    def add(found: list[dict[str, Any]]) -> None:
+    def add(found: list[dict[str, Any]], whole: bool = True) -> None:
+        # A bounded query stops paging once its raw rows pass the bound, and a repeated
+        # file can take them past it with unique files still under: then pages or
+        # folders were left, and the listing is not whole.
+        out.whole = out.whole and whole and (limit is None or len(found) <= limit)
         for f in found:
             files.setdefault(str(f.get("id") or ""), f)
+            if limit is not None and len(files) > limit:
+                raise gdrive.TooLarge("listing exceeds its file bound")
 
     roots = [i["id"] for i in items if i["type"] == "folder" and i.get("recursive")]
     if roots:
@@ -165,9 +177,9 @@ async def list_items(
         modified_after=modified_after,
         fields=fields,
         pace_s=pace_s,
+        limit=limit,
     )
-    add(found)
-    out.whole = out.whole and whole
+    add(found, whole)
     for n, item in enumerate(items):
         # A folder item was listed above; every other type asks the store.
         if item["type"] != "folder" and out_of_time():
@@ -183,14 +195,14 @@ async def list_items(
                     modified_after=modified_after,
                     fields=fields,
                     pace_s=pace_s,
+                    limit=limit,
                 )
             except gdrive.NotFound:
                 # A drive the account left lists nothing, which says nothing is absent.
                 out.notes.append(f"item {n}: http_404")
                 out.lost_item = True
                 continue
-            add(found)
-            out.whole = out.whole and whole
+            add(found, whole)
         elif item["type"] == "filter":
             # Add and update refuse a filter whose kinds share none with include.
             mime_types = include_mime_types(include, item.get("kinds"))
@@ -201,9 +213,9 @@ async def list_items(
                 modified_after=modified_after,
                 fields=fields,
                 pace_s=pace_s,
+                limit=limit,
             )
-            add(found)
-            out.whole = out.whole and whole
+            add(found, whole)
         elif item["type"] == "file":
             out.file_ids.add(item["id"])
             meta = await _file_item(token, n, item["id"], out, fields)
@@ -216,7 +228,7 @@ async def list_items(
 
 
 async def _file_item(
-    token: str, n: int, file_id: str, out: Listing, fields: str
+    token: Credential, n: int, file_id: str, out: Listing, fields: str
 ) -> dict[str, Any] | None:
     """The metadata of the `file` item `n`, or None with a note on `out` when it lists
     nothing (gone, trashed, or of a kind the source does not read)."""

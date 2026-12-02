@@ -199,7 +199,7 @@ class NamespaceRegisterInput(BaseModel):
     # and serves it again when the code returns), `flag` (only the links are marked) or
     # `revise` (as retire_removed, and a changed claim is re-checked against the new code;
     # one that no longer holds gets a suggested correction, from the code's next edit on).
-    # Loom never writes the memory. None keeps the stored policy.
+    # No policy writes the memory. None keeps the stored policy.
     code_change_policy: CodeChangePolicy | None = None
 
 
@@ -553,6 +553,7 @@ class _SnapshotMemoryRow(BaseModel):
     status: Literal[
         "active", "conflicted", "tombstoned", "duplicate", "superseded", "rejected", "proposed"
     ] = "active"
+    requires_review: bool | None = None
     conflict_with: list[str] = Field(default_factory=list)
     duplicate_of: str = ""
     evidence_count: UInt32 = 1
@@ -685,9 +686,9 @@ class NamespaceRestoreInput(BaseModel):
     """
 
     org: str
-    # Where the payload is written, never a collection (`col-…`, `@me`) or a mirror's name
-    # (`acl-` and 24 hex digits); created (with the caller as admin) when absent, and
-    # reactivated when soft-deleted.
+    # Where the payload is written, never a collection (`col-…`, `@me`) or a mirror's or code
+    # store's name (`acl-` or `crs-` and 24 hex digits); created (with the caller as admin)
+    # when absent, and reactivated when soft-deleted.
     target_namespace: str
     # A `namespace.snapshot` output, unchanged.
     payload: NamespaceSnapshotOutput

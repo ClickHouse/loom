@@ -16,8 +16,10 @@ import json
 import re
 import time
 from dataclasses import dataclass, field
+from enum import StrEnum
 from typing import Any
 
+from server.clients._checked_access import Credential
 from server.clients._http import get_client
 from server.clients._vendor import (
     CredentialRefused,
@@ -66,6 +68,19 @@ class ServiceAccount:
     private_key: str = field(repr=False)
 
 
+class ReadScope(StrEnum):
+    DRIVE = _SCOPE
+    DIRECTORY_USERS = "https://www.googleapis.com/auth/admin.directory.user.readonly"
+    DIRECTORY_MEMBERS = "https://www.googleapis.com/auth/admin.directory.group.member.readonly"
+
+
+class WriteScope(StrEnum):
+    DRIVE = "https://www.googleapis.com/auth/drive"
+    DIRECTORY_USERS = "https://www.googleapis.com/auth/admin.directory.user"
+    DIRECTORY_GROUPS = "https://www.googleapis.com/auth/admin.directory.group"
+    DIRECTORY_MEMBERS = "https://www.googleapis.com/auth/admin.directory.group.member"
+
+
 def parse_service_account(credential: str) -> ServiceAccount:
     """The service account a JSON key names; CredentialRefused when it is not one."""
     try:
@@ -81,23 +96,41 @@ def parse_service_account(credential: str) -> ServiceAccount:
     return ServiceAccount(client_email=email, private_key=key)
 
 
-async def access_token(account: ServiceAccount) -> str:
-    """A read-only access token for the service account."""
+def _signed_assertion(
+    account: ServiceAccount, *, scope: ReadScope | WriteScope, subject: str | None = None
+) -> str:
     import jwt
 
+    if not isinstance(scope, (ReadScope, WriteScope)):
+        raise CredentialRefused("the delegated scope is not supported")
+    if subject is not None and (
+        not isinstance(subject, str)
+        or len(subject) > 512
+        or subject.count("@") != 1
+        or not all(subject.split("@"))
+        or not re.fullmatch(r"[A-Za-z0-9@._+\-]+", subject)
+    ):
+        raise CredentialRefused("the delegated subject is not an email")
     now = int(time.time())
     claims = {
         "iss": account.client_email,
-        "scope": _SCOPE,
+        "scope": scope.value,
         "aud": _TOKEN_URL,
         "iat": now,
         "exp": now + 600,
     }
+    if subject is not None:
+        claims["sub"] = subject
     try:
-        assertion = jwt.encode(claims, account.private_key, algorithm="RS256")
+        return jwt.encode(claims, account.private_key, algorithm="RS256")
     # A public key or a non-RSA key raises AttributeError or InvalidKeyError here.
     except (ValueError, TypeError, AttributeError, jwt.PyJWTError):
         raise CredentialRefused("the service account's private_key is not an RSA key") from None
+
+
+async def access_token(account: ServiceAccount) -> str:
+    """A read-only access token for the service account."""
+    assertion = _signed_assertion(account, scope=ReadScope.DRIVE)
     answer = await exchange_token(
         get_client(),
         _TOKEN_URL,
@@ -107,7 +140,7 @@ async def access_token(account: ServiceAccount) -> str:
     return str(answer["access_token"])
 
 
-async def require_folder(token: str, folder_id: str) -> dict[str, Any]:
+async def require_folder(token: Credential, folder_id: str) -> dict[str, Any]:
     """The folder's metadata, with its `driveId` (a shared drive's own id names its
     root folder); NotFound when the account cannot see `folder_id` or it is no folder."""
     what = f"folder {folder_id}"
@@ -123,7 +156,7 @@ async def require_folder(token: str, folder_id: str) -> dict[str, Any]:
     return data
 
 
-async def require_drive(token: str, drive_id: str) -> None:
+async def require_drive(token: Credential, drive_id: str) -> None:
     """NotFound when the account is no member of the shared drive `drive_id`."""
     if not valid_file_id(drive_id):
         raise ValueError("not a drive id")
@@ -165,7 +198,7 @@ def filter_query(item: dict[str, Any], mime_types: list[str]) -> str:
 
 
 async def list_files(
-    token: str, query: str, *, drive_id: str = "", fields: str = _PAGE_FIELDS
+    token: Credential, query: str, *, drive_id: str = "", fields: str = _PAGE_FIELDS
 ) -> tuple[list[dict[str, Any]], bool]:
     """One page (1000 at most) of the files `query` matches, most recently changed
     first, and whether more may match: a next page, or a search the store did not
@@ -215,23 +248,33 @@ def valid_stamp(stamp: str) -> bool:
 
 
 async def list_all(
-    token: str,
+    token: Credential,
     folder_ids: list[str],
     mime_types: list[str],
     *,
     modified_after: str = "",
     fields: str = LISTED,
     pace_s: float = PAGE_PACE_S,
+    limit: int | None = None,
 ) -> tuple[list[dict[str, Any]], bool]:
     """Every file of `mime_types` in any of `folder_ids`, oldest change first, or only
     those changed after `modified_after` (a `valid_stamp`), and whether the store
-    searched everything (`list_query`); MAX_PARENTS folders per query."""
+    searched everything (`list_query`); MAX_PARENTS folders per query. With `limit`,
+    no folder is searched once more than `limit` files are in, and the flag does not
+    say so: a caller compares the count with its bound."""
     files: list[dict[str, Any]] = []
     whole = True
     for start in range(0, len(folder_ids), MAX_PARENTS):
+        if limit is not None and len(files) > limit:
+            break
         query = folder_query(folder_ids[start : start + MAX_PARENTS], mime_types)
         found, complete = await list_query(
-            token, query, modified_after=modified_after, fields=fields, pace_s=pace_s
+            token,
+            query,
+            modified_after=modified_after,
+            fields=fields,
+            pace_s=pace_s,
+            limit=None if limit is None else limit - len(files),
         )
         files.extend(found)
         whole = whole and complete
@@ -239,7 +282,7 @@ async def list_all(
 
 
 async def list_query(
-    token: str,
+    token: Credential,
     query: str,
     *,
     drive_id: str = "",
@@ -252,7 +295,8 @@ async def list_query(
     change first, or only those changed after `modified_after` (a `valid_stamp`),
     and whether the store searched everything: False when any page says
     `incompleteSearch`. Pages are paced; a failure on any page raises, so every page
-    was read. With `limit`, paging stops once more than `limit` files are in."""
+    was read. With `limit`, paging stops once more than `limit` files are in; the flag
+    then does not say pages were left, so a caller compares the count with its bound."""
     if modified_after and not valid_stamp(modified_after):
         raise ValueError("modified_after is not a modification stamp")
     if modified_after:
@@ -280,7 +324,7 @@ async def list_query(
 
 
 async def subfolders(
-    token: str, parent_ids: list[str], *, limit: int, pace_s: float = PAGE_PACE_S
+    token: Credential, parent_ids: list[str], *, limit: int, pace_s: float = PAGE_PACE_S
 ) -> tuple[list[str], bool]:
     """The ids of the folders directly in any of `parent_ids`, and whether the store
     searched everything; MAX_PARENTS parents per query, and no page read once more
@@ -299,7 +343,7 @@ async def subfolders(
     return [f for f in found if valid_file_id(f)], whole
 
 
-async def any_subfolder(token: str, parent_ids: list[str], seen: set[str]) -> bool:
+async def any_subfolder(token: Credential, parent_ids: list[str], seen: set[str]) -> bool:
     """Whether any of `parent_ids` holds a folder not in `seen`, from one page per
     MAX_PARENTS parents; a page with more to follow, or from a search the store did not
     finish, counts as holding one."""
@@ -311,7 +355,7 @@ async def any_subfolder(token: str, parent_ids: list[str], seen: set[str]) -> bo
     return False
 
 
-async def file_meta(token: str, file_id: str, *, fields: str = LISTED) -> dict[str, Any]:
+async def file_meta(token: Credential, file_id: str, *, fields: str = LISTED) -> dict[str, Any]:
     """One file as a listing reads it (`fields`), with `trashed`; NotFound when the
     account cannot see it."""
     return await bearer_get(
@@ -324,7 +368,7 @@ async def file_meta(token: str, file_id: str, *, fields: str = LISTED) -> dict[s
 
 
 async def file_permissions(
-    token: str, file_id: str, *, pace_s: float = PAGE_PACE_S
+    token: Credential, file_id: str, *, pace_s: float = PAGE_PACE_S
 ) -> list[dict[str, Any]] | None:
     """Every permission of one file, read page by page; None when the store will not
     say (the file is gone, or the account may not see who it is shared with). A rate
@@ -360,7 +404,7 @@ async def file_permissions(
         await asyncio.sleep(pace_s)
 
 
-async def file_state(token: str, file_id: str) -> dict[str, Any]:
+async def file_state(token: Credential, file_id: str) -> dict[str, Any]:
     """What says whether a file is still a source's: `trashed`, `parents`, `driveId`,
     and what a filter matches (`name`, `mimeType`, `modifiedTime`); NotFound when the
     account cannot see it."""
@@ -376,7 +420,7 @@ async def file_state(token: str, file_id: str) -> dict[str, Any]:
     )
 
 
-async def export_markdown(token: str, file_id: str, *, max_bytes: int) -> str:
+async def export_markdown(token: Credential, file_id: str, *, max_bytes: int) -> str:
     """A native document exported as Markdown."""
     data = await get_capped(
         get_client(),
@@ -389,7 +433,7 @@ async def export_markdown(token: str, file_id: str, *, max_bytes: int) -> str:
     return data.decode("utf-8", errors="replace")
 
 
-async def presentation(token: str, file_id: str, *, max_bytes: int) -> dict[str, Any]:
+async def presentation(token: Credential, file_id: str, *, max_bytes: int) -> dict[str, Any]:
     """A native presentation's slides, shapes and speaker notes, its description
     read up to `max_bytes`."""
     if not valid_file_id(file_id):
@@ -401,7 +445,7 @@ async def presentation(token: str, file_id: str, *, max_bytes: int) -> dict[str,
     return json_object(data, what)
 
 
-async def download(token: str, file_id: str, *, max_bytes: int) -> bytes:
+async def download(token: Credential, file_id: str, *, max_bytes: int) -> bytes:
     """An uploaded file's bytes."""
     return await get_capped(
         get_client(),

@@ -110,8 +110,9 @@ def test_the_titler_counts_a_held_thread_as_no_error(monkeypatch, error) -> None
 @held
 def test_code_summaries_record_no_error_for_a_held_repository_or_file(monkeypatch, error) -> None:
     from server.code.workers import summary as w
+    from tests.unit.code_fixtures import repo_config
 
-    repos = [SimpleNamespace(org="acme", namespace="code-a")]
+    repos = [repo_config(org="acme", namespace="code-a")]
     monkeypatch.setattr("server.code.domain.index.repos.configured_repos", lambda: repos)
     monkeypatch.setattr(w, "_summarize_repo", _raise(error))
     result = w.CodeSummaryResult()
@@ -174,7 +175,7 @@ def test_a_summary_pass_held_at_one_file_leaves_the_rest_of_the_repository(
     monkeypatch.setattr(settings, "code_summary_concurrency", concurrency)
     result = w.CodeSummaryResult()
     with pytest.raises(type(error)):  # `_run` skips the repository on it
-        asyncio.run(w._summarize_repo("acme", "code-a", result, cap=100))
+        asyncio.run(w._summarize_repo("acme", "code-a", result, excluded=lambda _p: False, cap=100))
     assert result.errors == [] and result.cards_written == 0
     assert len(read) <= 2 * concurrency  # not every remaining file of the repository
 
@@ -280,13 +281,11 @@ def test_the_period_digest_records_no_failure_when_its_call_is_held(monkeypatch,
     async def idents(ch: Any, cfg: Any) -> list[dict[str, Any]]:
         return [{"org": "acme", "namespace": "n", "agent": "a", "user_id": "u"}]
 
-    async def nothing(*a: Any, **k: Any) -> Any:
-        return set()
+    async def planned(*a: Any, **k: Any) -> Any:
+        return [period], 0
 
     monkeypatch.setattr(pd, "_fetch_namespaces", idents)
-    monkeypatch.setattr(pd, "_fetch_digests", nothing)
-    monkeypatch.setattr(pd, "_skipped_period_keys", nothing)
-    monkeypatch.setattr(pd, "plan_periods", lambda *a, **k: ([period], 0))
+    monkeypatch.setattr(pd, "_plan_digest_pages", planned)
     monkeypatch.setattr(pd, "build_period_prompt", lambda p: ("system", "user"))
     llm = SimpleNamespace(complete=_raise(error))
     result = asyncio.run(pd.run_period_digest(ch=object(), llm=llm, embedder=object()))
@@ -363,7 +362,7 @@ def test_code_ingest_records_no_error_for_a_held_repository_or_leg(monkeypatch, 
     monkeypatch.setattr(ip, "selected_repos", lambda org, ns: repos)
     monkeypatch.setattr(ip, "_without_unsandboxed", lambda repos, result: repos)
     monkeypatch.setattr(ip, "prefetch_mirrors", nothing)
-    monkeypatch.setattr(ip, "ingest_oldest_first", nothing)
+    monkeypatch.setattr(ip, "ingest_round_robin", nothing)
     monkeypatch.setattr(ip, "_run_repo", _raise(error))
     result = ip.CodeIngestResult()
     asyncio.run(ip._run(result))
@@ -420,6 +419,8 @@ def test_a_held_link_judgement_leaves_the_link_due_with_no_backoff(monkeypatch, 
         "policy_due": 1,
         "path": "p.py",
         "fingerprint_version": 1,
+        "checked_hash": "h2",
+        "judged_hash": "",
     }
     result = SimpleNamespace(errors=[], suggested=0)
     out = asyncio.run(
@@ -460,8 +461,10 @@ def test_a_held_projection_retry_is_no_error_and_leaves_the_row_open(monkeypatch
     class _Refusing:
         model_name, dim = "m", 2
         per_chunk = 0
+        document_calls = 0
 
         async def embed_many(self, texts: list[str]) -> list[list[float]]:
+            self.document_calls += 1
             raise error
 
         async def embed(self, text: str) -> list[float]:
@@ -488,14 +491,22 @@ def test_a_held_projection_retry_is_no_error_and_leaves_the_row_open(monkeypatch
     assert out.reason == "model_calls_held"
     assert resolved == [] and ch.inserted == []  # the row stays open, no chunk written
     assert refusing.per_chunk == 0  # a held batch is not retried chunk by chunk
+    assert refusing.document_calls == 1
 
     class _BatchDown(_Refusing):  # the batch fails on its own; each chunk is then held
-        async def embed_many(self, texts: list[str]) -> list[list[float]]:
-            raise RuntimeError("provider down")
+        batch_failed = False
 
-    monkeypatch.setattr("server.embedding.get_embedder", lambda: _BatchDown())
+        async def embed_many(self, texts: list[str]) -> list[list[float]]:
+            if not self.batch_failed:
+                self.batch_failed = True
+                raise RuntimeError("provider down")
+            return await super().embed_many(texts)
+
+    batch_down = _BatchDown()
+    monkeypatch.setattr("server.embedding.get_embedder", lambda: batch_down)
     (out,) = asyncio.run(pf.retry_failures([failure], ch=ch))
     assert out.reason == "model_calls_held" and resolved == []
+    assert batch_down.batch_failed and batch_down.document_calls == 1
 
 
 @held

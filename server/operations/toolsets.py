@@ -46,6 +46,8 @@ _MCP_HIDDEN_OPS: frozenset[str] = frozenset(
         "memory.unlock",
         "memory.sweep_expired",
         "memory.search_trace",
+        # Native history clients require one indivisible episodic occurrence batch.
+        "memory.append_batch",
         "memory.bulk_set",
         "memory.bulk_get",
         # A sync job's reads and deletes: one answer of every key in the namespace, and a
@@ -110,8 +112,23 @@ _MCP_HIDDEN_OPS: frozenset[str] = frozenset(
         "code.scip_status",
         "code.reindex",
         "code.calibrate",
+        # Adding a repository or a branch clones it, stores and embeds its files and
+        # may run its build code; the remote read before it names a repository to
+        # its host. No MCP tool starts that; HTTP serves the ops by their roles.
+        "code.repo.remote_branches",
+        "code.repo.add",
+        "code.repo.add_branch",
+        # Nor does an MCP tool change who may read an index.
+        "code.repo.set_access",
     }
 )
+
+
+# The compiler-tier upload ops. Hidden with the rest of the ingest surface, except on a
+# deployment whose uploader reaches Loom through MCP only (LOOM_MCP_CODE_UPLOAD_TOOLS=true):
+# there both are callable by tool name and through loom_op, and `all` lists them by its
+# own rules. No curated roster names them, so the default listings stay as they are.
+_MCP_CODE_UPLOAD_OPS: frozenset[str] = frozenset({"code.scip_ingest", "code.scip_status"})
 
 
 # Code-intelligence tools joining the core listing when the deployment
@@ -193,6 +210,8 @@ _MCP_CODING_OPS: frozenset[str] = frozenset(
         "code.bisect_candidates",
         "code.pr_check",
         "code.impact",
+        "code.read",
+        "code.edit_context",
     }
 )
 
@@ -375,7 +394,7 @@ def is_assistant(toolset: str | None) -> bool:
 
 # How an assistant answer's tool calls bear on its label (server/assistant/domain/support.py):
 # a call to a CITABLE op returns rows the answer can cite and the citation check verifies; an
-# UNCITABLE op's output (counts, findings, history) has no citation form; a NO_NAMESPACE_DATA
+# UNCITABLE op's output (counts, findings) has no citation form; a NO_NAMESPACE_DATA
 # op returns Loom's own guide, documentation or catalog, never the namespace's data. Every
 # assistant op is in exactly one (tests/unit/test_assistant_support.py).
 ASSISTANT_CITABLE_OPS: frozenset[str] = frozenset(
@@ -385,6 +404,7 @@ ASSISTANT_CITABLE_OPS: frozenset[str] = frozenset(
         "memory.get",
         "memory.list",
         "memory.inspect",
+        "memory.history",
         "knowledge.search",
         "knowledge.get",
         "knowledge.list",
@@ -511,13 +531,23 @@ def curated_roster(toolset: str, *, code_tools: bool) -> frozenset[str] | None:
     return None
 
 
-def listed_under_all(op: Operation) -> bool:
+def hidden_from_mcp(name: str, *, code_upload_tools: bool) -> bool:
+    """Whether MCP neither lists nor calls the op named ``name``: a hidden op, less the
+    compiler-tier upload ops on a deployment that serves them (``code_upload_tools``)."""
+    if code_upload_tools and name in _MCP_CODE_UPLOAD_OPS:
+        return False
+    return name in _MCP_HIDDEN_OPS
+
+
+def listed_under_all(op: Operation, *, code_upload_tools: bool = False) -> bool:
     """Whether a `tools/list` on ``all`` carries ``op``: never a hidden op,
     always a synthetic tool, else the stable surface plus every op the core
     (code tools included) or atomic roster names regardless of maturity, so
     core ⊆ all holds. The experimental remainder stays callable by name.
-    The `code.*` ops also need the code tools flag; the listing applies it."""
-    if op.name in _MCP_HIDDEN_OPS:
+    The `code.*` ops also need the code tools flag; the listing applies it.
+    ``code_upload_tools`` is the deployment's switch for the compiler-tier upload
+    ops, which the listing passes; the catalogue describes the default, off."""
+    if hidden_from_mcp(op.name, code_upload_tools=code_upload_tools):
         return False
     if op.name in SYNTHETIC_TOOL_OPS or op.maturity == "stable":
         return True

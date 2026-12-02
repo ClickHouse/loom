@@ -95,8 +95,7 @@ class HealthState:
     analysis_error: str = ""
     # The finding's own fix, when it has one.
     analysis_fix: str = ""
-    # The assistant's LibreChat service: None = not set up yet, being set up again or
-    # no LibreChat configured, False = its setup failed (`assistant_error` says why).
+    # Native assistant configuration readiness; None when disabled.
     assistant_ok: bool | None = None
     assistant_error: str = ""
     # Whether a sign-in lately found loom.oauth_signin_state at its key limit.
@@ -120,6 +119,16 @@ class HealthState:
     # reads a restricted namespace) or `all` (the doctor, run on the host with the
     # deployment's own credentials).
     code_tier_names: Literal["none", "unrestricted", "all"] = "none"
+    # Repository entries this process knows are configured (`repos.known_repo_count`);
+    # None = not counted here.
+    code_repos: int | None = None
+    # Configured repositories nothing indexes (`ingest_trigger.untriggered`). None =
+    # not read here.
+    code_repos_untriggered: int | None = None
+    # Repositories whose memory links have trailed their indexed head for longer than a
+    # link pass may take (`server.memory.app.code_link_lag.behind`): None = not read
+    # here, or linking is off.
+    memory_links_behind: int | None = None
     env: Mapping[str, str] = field(default_factory=lambda: os.environ)
     # Saved keys take precedence over the environment, including explicit empty keys.
     saved_keys: Mapping[str, bool] = field(default_factory=saved_key_presence)
@@ -306,6 +315,11 @@ def _runtime_problems(state: HealthState) -> list[Problem]:
             fix = (
                 "Check that the model server at LOOM_LOCAL_LLM_BASE_URL is running and "
                 "serves the models Loom names (Ollama: ollama pull <model>)"
+            )
+        elif name.startswith("vertex:"):
+            fix = (
+                "Check Google Application Default Credentials, Vertex AI permissions, "
+                "model availability and project quota"
             )
         else:
             key_env = _key_env_for_health_name(name)
@@ -775,8 +789,15 @@ def _sandbox_problems(settings: Any, state: HealthState) -> list[Problem]:
     """Repository jobs run without the sandbox: an operator's repositories still
     get their build-based tiers, which execute the repository's code on this
     host; self-registered ones get none, are not fetched over the network, and
-    adding one is refused."""
+    adding one is refused. LOOM_CODE_SELF_SERVICE_GIT_UNSANDBOXED lifts the last
+    two, and the warning stays: their git jobs then reach the remote with
+    nothing vetting its address. With no repository configured no job is owed,
+    and nothing is reported until this process probes (it refused a
+    `code.repo.add`), unless the deployment requires the sandbox."""
     if not settings.code_ingest_enabled:
+        return []
+    unprobed = state.code_repos == 0 and state.repo_sandbox is None
+    if unprobed and not settings.code_sandbox_required:
         return []
     problems = _layout_problems(state)
     if state.repo_sandbox is not False:
@@ -795,6 +816,17 @@ def _sandbox_problems(settings: Any, state: HealthState) -> list[Problem]:
                 source="runtime",
             ),
         ]
+    self_registered = (
+        "self-registered repositories get no build tier, those with a network remote are "
+        "not cloned or fetched, and adding one from the page is refused."
+    )
+    if settings.code_self_service_git_unsandboxed:
+        self_registered = (
+            "self-registered repositories get no build tier, and those with a network "
+            "remote no compiler tier at all: LOOM_CODE_SELF_SERVICE_GIT_UNSANDBOXED lets "
+            "platform admins add them and runs their clone and fetch as plain processes, "
+            "which reach the remote with no egress proxy vetting its address."
+        )
     return [
         *problems,
         Problem(
@@ -802,13 +834,59 @@ def _sandbox_problems(settings: Any, state: HealthState) -> list[Problem]:
             "warn",
             "Repository jobs (clone, fetch, dependency installs, compiler tiers) run "
             "unsandboxed: operator repositories' build tiers execute repository code on "
-            "this host; self-registered repositories get no build tier, those with a "
-            "network remote are not cloned or fetched, and adding one from the page is "
-            "refused.",
+            f"this host; {self_registered}",
             f"{_SANDBOX_FIX} Where the sandbox cannot run, list the repositories you trust "
             f"in LOOM_CODE_REPOS_JSON — {_SANDBOX_DOCS}.",
             source="runtime",
         ),
+    ]
+
+
+def _ingest_trigger_problems(settings: Any, state: HealthState) -> list[Problem]:
+    """Repositories are configured and nothing indexes them (`ingest_trigger`), so
+    their index never follows a push. A count only: `/v1/health` answers anyone, and
+    `code.repos` names each entry to whoever may read it."""
+    count = state.code_repos_untriggered or 0
+    if settings.code_ingest_enabled or not count:
+        return []
+    noun, them = ("repository is", "it") if count == 1 else ("repositories are", "them")
+    return [
+        Problem(
+            "code_repos_untriggered",
+            "error",
+            f"{count} configured {noun} not indexed after a push: LOOM_CODE_INGEST_ENABLED "
+            f"is false, no ingest pass ran in the last day and code.refresh was never "
+            f"called for {them}.",
+            "Set LOOM_CODE_INGEST_ENABLED=true (its default) so the code_ingest worker "
+            "polls every configured repository, or call code.refresh from the CI job that "
+            "runs after each push — 'Pushing freshness from CI' in "
+            "docs/features/code-index/freshness.md.",
+            source="workers",
+        )
+    ]
+
+
+def _git_proxy_problems(settings: Any, state: HealthState) -> list[Problem]:
+    """LOOM_CODE_GIT_PROXY_URL on a host that runs repository jobs in the sandbox: the
+    sandbox's network does not go through that proxy, so every network git job is
+    refused (`server.code.app.index.git_proxy`). Unknown before the probe."""
+    if not (settings.code_intel_enabled and settings.code_git_proxy_url):
+        return []
+    if state.repo_sandbox is not True:
+        return []
+    return [
+        Problem(
+            "repo_git_proxy_sandboxed",
+            "error",
+            "The code index's network git (clone, fetch, ls-remote, submodule update) is "
+            "refused: LOOM_CODE_GIT_PROXY_URL is set and this host runs repository jobs in "
+            "the sandbox, whose network does not go through that proxy.",
+            "The two are not used together: unset LOOM_CODE_GIT_PROXY_URL, or run this host "
+            "without the repository-job sandbox (its container profile and "
+            "LOOM_CODE_SANDBOX_REQUIRED) — 'Git through a forward proxy' in "
+            "docs/operations/code-index-operations.md.",
+            source="runtime",
+        )
     ]
 
 
@@ -845,8 +923,7 @@ def _reader_user_problems(settings: Any, state: HealthState) -> list[Problem]:
 
 
 def _assistant_problems(settings: Any, state: HealthState) -> list[Problem]:
-    """The assistant needs its LibreChat service user and agent; until a boot sets them
-    up, the assistant is unavailable."""
+    """A configured native assistant that cannot answer remains visible."""
     del settings
     if state.assistant_ok is not False:
         return []
@@ -855,11 +932,8 @@ def _assistant_problems(settings: Any, state: HealthState) -> list[Problem]:
             "assistant_service_failing",
             "warn",
             f"The assistant is unavailable: {state.assistant_error}",
-            "Check that LibreChat answers at LOOM_ASSISTANT_LIBRECHAT_URL; the next try "
-            "of the setup clears this. A sign-in LibreChat refuses (a 4xx other than its "
-            "429 limit) means its database came from elsewhere: empty it and run "
-            "`TRUNCATE TABLE loom.assistant_service`. A 5xx is LibreChat or its database "
-            "being unavailable: nothing to delete.",
+            "Check the native assistant provider, model price and credentials. "
+            "No database deletion or service restart is needed to inspect configuration.",
             source="runtime",
         )
     ]
@@ -1015,6 +1089,29 @@ def _code_tier_problems(st: HealthState) -> list[Problem]:
     ]
 
 
+def _memory_link_problems(st: HealthState) -> list[Problem]:
+    """One `memory_links_behind` warning for the repositories whose memory links trail
+    their indexed head: a count, since `/v1/health` answers anyone."""
+    count = st.memory_links_behind
+    if not count:
+        return []
+    noun = "repository" if count == 1 else "repositories"
+    return [
+        Problem(
+            "memory_links_behind",
+            "warn",
+            f"The memory links of {count} {noun} have trailed the indexed code for longer "
+            "than a link pass may take: a memory linked there reads `fresh`, `changed` or "
+            "`missing` as of an older commit.",
+            "Read the memory_code_links worker's last passes in /v1/admin/workers.status: "
+            "a failed leg names the repository, and a pass cut at its deadline needs a "
+            "longer LOOM_MEMORY_CODE_LINKS_MAX_PASS_SECONDS "
+            "(loom.memory.code_link_lag_commits says how far each repository trails).",
+            source="workers",
+        )
+    ]
+
+
 # Problems about the data a deployment holds, not the deployment: they are listed, and
 # never make `status` degraded (a repository's failing code-index tier would otherwise
 # fail `loom up`, `helm test` and every health gate over a missing token).
@@ -1037,12 +1134,15 @@ def collect_problems(settings: Any, state: HealthState | None = None) -> list[Pr
         + _otel_problems(settings, st)
         + _drift_problems(st)
         + _sandbox_problems(settings, st)
+        + _ingest_trigger_problems(settings, st)
+        + _git_proxy_problems(settings, st)
         + _reader_user_problems(settings, st)
         + _analysis_problems(settings, st)
         + _assistant_problems(settings, st)
         + _oauth_claim_problems(settings, st)
         + _participant_problems(st)
         + _code_tier_problems(st)
+        + _memory_link_problems(st)
     )
     # within a severity, the deployment's own problems first
     return sorted(

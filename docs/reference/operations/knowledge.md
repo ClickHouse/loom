@@ -610,25 +610,28 @@ Search the user's uploaded document library — bills, contracts, receipts, resu
 
 ## `knowledge.source.add`
 
-Register a document source on a namespace: a kind, what it reads (items and links, or a config) and a read-only credential.
+Register a document source on a namespace, read with a shared credential, the caller's connected account, or a delegated Workspace crawl.
 
-`POST /v1/knowledge.source.add` · MCP `loom_knowledge_source_add` · role `admin` · write · audited · not listed under the MCP `all` toolset
+`POST /v1/knowledge.source.add` · MCP `loom_knowledge_source_add` · role `writer` · write · audited · not listed under the MCP `all` toolset
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `org` | `str` | required | The org. |
 | `namespace` | `str` | required | The namespace or collection the documents live in; a person's own (personal-…, single sign-on u-<name>-<hash>, col-me-…, or one claimed at sign-up) is refused. |
 | `name` | `str` | required | Source name: 2-32 lower-case letters, digits, - or _, starting with a letter; trimmed and lower-cased. |
-| `kind` | `str` | required | The source kind: `gdrive` (a shared-folder store), `linear` (a project tracker's project documents), `notion` (a page store's pages and databases) or `recording` (a meeting store's transcripts). |
+| `kind` | `str` | required | The source kind: `gdrive` (a shared-folder store), `linear` (a project tracker's project documents), `notion` (a page store's pages and databases) or `recording` (Zoom recording transcripts). |
 | `items` | `list[dict[str, Any]] \| None` | `None` | The things the source reads, each an object with a `type`: 1-300 for gdrive, 1-20 for linear and 1-20 for notion; gdrive: {type: folder, id, recursive (default false; subfolders to a depth of 8, at most 500 subfolders per source)}, {type… |
 | `links` | `list[str] \| None` | `None` | Links to folders, files, documents, slides, pages, databases or projects, read as items (`knowledge.source.parse_links`); an unreadable link refuses the call (BAD_LINK). |
 | `config` | `dict[str, Any] \| None` | `None` | What the source reads in the form that names ids per kind, instead of items or links; gdrive: {folder_ids: [1-20 folder ids], include: [docs, slides, pdf, pptx, docx] (default all but docx)}; linear: {project_ids: [1-20 project ids… |
 | `include` | `list[str] \| None` | `None` | gdrive with items or links: the file kinds read, of docs, slides, pdf, pptx, docx (default all but docx). |
-| `credential` | `str` | required | The source's read-only credential (gdrive: a service account's JSON key, with the folders shared to the account read-only; linear: a read-only API key of an account that sees the projects; notion: an integration token with read content… |
+| `credential_mode` | `Literal['shared', 'connected', 'crawl']` | `'shared'` | Use shared credentials, your connected account, or approved Workspace delegation. |
+| `crawl_options` | `KnowledgeSourceCrawlOptions \| None` | `None` | Crawl only: delegation identity and explicit people or groups; default none. |
+| `credential` | `str` | `''` | The source's read-only credential (gdrive: a service account's JSON key, with the folders shared to the account read-only; linear: a read-only API key of an account that sees the projects; notion: an integration token with read content… |
 | `dry_run` | `bool` | `False` | Probe and write nothing. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `crawl_proof` | `KnowledgeSourceCrawlProof \| None` | Crawl only: checked scope and keyed-subject proof; None for another credential mode. |
 | `name` | `str` | The registered source's name, normalised. |
 | `kind` | `str` | The source kind, normalised. |
 | `namespace` | `str` | The namespace the source was registered on. |
@@ -640,9 +643,9 @@ Register a document source on a namespace: a kind, what it reads (items and link
 
 ## `knowledge.source.check`
 
-Probe a registered document source with its stored credential now (a check of every item, or of the 20 added last, and a listing), nothing written.
+Probe a registered document source with its stored credential or its owner's connection now (a check of every item, or of the 20 added last, and a listing), nothing written.
 
-`POST /v1/knowledge.source.check` · MCP `loom_knowledge_source_check` · role `admin` · idempotent · not listed under the MCP `all` toolset
+`POST /v1/knowledge.source.check` · MCP `loom_knowledge_source_check` · role `writer` · idempotent · not listed under the MCP `all` toolset
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -678,10 +681,15 @@ One registered document source: its items, its sync state and the documents it w
 | --- | --- | --- |
 | `name` | `str` | The source's name. |
 | `kind` | `str` | The source's kind. |
+| `credential_mode` | `str` | The registration's credential class; never the credential or account identity. |
+| `owned_by_caller` | `bool` | Whether the caller is this connected source's canonical owner; false when that cannot be verified. |
+| `access` | `str` | Namespace-wide or checked mirrored document access. |
+| `crawl_options` | `dict[str, Any]` | Crawl selectors, only for a current org and namespace administrator. |
+| `owner_subject` | `str` | Canonical connected owner, only in the owner's permitted detail projection. |
 | `items` | `list[dict[str, Any]]` | The things the source reads; [] for a recording source. |
 | `include` | `list[str]` | The file kinds a gdrive source reads; [] for another kind. |
 | `config` | `dict[str, Any]` | The source's config in the form that names ids per kind, or {} when an item has no place in it; never a credential. |
-| `created_by` | `str` | Token subject of the admin who added it; '' with auth off. |
+| `created_by` | `str` | Token subject of whoever added it (a connected source's owner); '' with auth off. |
 | `created_at` | `str` | When it was added, ISO UTC. |
 | `sync` | `KnowledgeSourceSync` | The source's sync state: a waiting request and the last pass. |
 | `documents` | `list[KnowledgeSourceDocument]` | The source's live documents, most recently ingested first, at most 200. |
@@ -702,6 +710,7 @@ The document sources registered on a namespace, with each one's sync state.
 | `sources` | `list[KnowledgeSourceEntry]` | The namespace's active sources, by name. |
 | `enabled` | `bool` | Whether this deployment runs the sync worker (LOOM_KNOWLEDGE_SOURCE_SYNC_ENABLED); false: sources are stored and probed, but nothing pulls from them. |
 | `accepts_sources` | `bool` | False where add would refuse the namespace (PERSONAL_NAMESPACE, NAMESPACE_INACTIVE). |
+| `self_service` | `bool` | Whether knowledge.source.add and rotate answer on this deployment (LOOM_KNOWLEDGE_SOURCE_SELF_SERVICE_ENABLED); the page offers neither when false. |
 
 ## `knowledge.source.parse_links`
 
@@ -806,7 +815,7 @@ Read push setup as a namespace admin.
 
 Retire a registered document source: its registry row goes inactive and its credential is cleared.
 
-`POST /v1/knowledge.source.remove` · MCP `loom_knowledge_source_remove` · role `admin` · write · audited · not listed under the MCP `all` toolset
+`POST /v1/knowledge.source.remove` · MCP `loom_knowledge_source_remove` · role `writer` · write · audited · not listed under the MCP `all` toolset
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -836,6 +845,7 @@ Replace a registered document source's credential.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `crawl_proof` | `KnowledgeSourceCrawlProof \| None` | Crawl only: checked scope and keyed-subject proof; None for another credential mode. |
 | `name` | `str` | The source whose credential was replaced. |
 | `probe` | `KnowledgeSourceProbe` | What the probe with the new credential found. |
 | `rotated_at` | `str` | When the credential was replaced, ISO UTC. |
@@ -844,7 +854,7 @@ Replace a registered document source's credential.
 
 Record a request to sync one document source in its sync state: the sync worker starts its next pass with it.
 
-`POST /v1/knowledge.source.sync_now` · MCP `loom_knowledge_source_sync_now` · role `admin` · idempotent · audited · not listed under the MCP `all` toolset
+`POST /v1/knowledge.source.sync_now` · MCP `loom_knowledge_source_sync_now` · role `writer` · idempotent · audited · not listed under the MCP `all` toolset
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -862,7 +872,7 @@ Record a request to sync one document source in its sync state: the sync worker 
 
 Add items to a registered document source or remove them, or change a gdrive source's file kinds.
 
-`POST /v1/knowledge.source.update` · MCP `loom_knowledge_source_update` · role `admin` · write · audited · not listed under the MCP `all` toolset
+`POST /v1/knowledge.source.update` · MCP `loom_knowledge_source_update` · role `writer` · write · audited · not listed under the MCP `all` toolset
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -873,10 +883,12 @@ Add items to a registered document source or remove them, or change a gdrive sou
 | `add_links` | `list[str]` | *(computed)* | Links to add, read as items; a link to something the source holds names it as held (a recursive folder, a drive at its root), and an add_items entry for the same thing wins. |
 | `remove_items` | `list[dict[str, Any]]` | *(computed)* | Items to remove, matched by type and id (a filter by its fields); a folder entry also removes a shared drive of the same id the source holds. |
 | `remove_links` | `list[str]` | *(computed)* | Links to remove, read as items; a folder link also removes a shared drive of the same id the source holds. |
+| `crawl_options` | `KnowledgeSourceCrawlOptions \| None` | `None` | Crawl only: replace the explicit delegation selectors; default unchanged. |
 | `include` | `list[str] \| None` | `None` | gdrive only: the new file kinds read, of docs, slides, pdf, pptx, docx; default unchanged. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `crawl_proof` | `KnowledgeSourceCrawlProof \| None` | Crawl only: checked scope and keyed-subject proof; None for another credential mode. |
 | `name` | `str` | The source updated. |
 | `items` | `list[dict[str, Any]]` | The source's items as now stored. |
 | `include` | `list[str]` | The file kinds a gdrive source reads; [] for another kind. |

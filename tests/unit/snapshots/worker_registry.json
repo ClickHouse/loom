@@ -31,6 +31,22 @@
   {
    "deadline_seconds()": 900.0,
    "due_scope": null,
+   "first_pass_due": {
+    "id": "server.insights.workers.adoption_telemetry:first_pass_due"
+   },
+   "has_first_pass_hook": true,
+   "idle_interval_seconds": null,
+   "interval_seconds": 300,
+   "max_pass_seconds": null,
+   "name": "adoption_telemetry",
+   "owned_tables": [],
+   "pass_callable": {
+    "id": "server.insights.workers.adoption_telemetry:run_pass"
+   }
+  },
+  {
+   "deadline_seconds()": 900.0,
+   "due_scope": null,
    "first_pass_due": null,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
@@ -848,6 +864,22 @@
   {
    "deadline_seconds()": 900.0,
    "due_scope": null,
+   "first_pass_due": {
+    "id": "server.insights.workers.adoption_telemetry:first_pass_due"
+   },
+   "has_first_pass_hook": true,
+   "idle_interval_seconds": null,
+   "interval_seconds": 300,
+   "max_pass_seconds": null,
+   "name": "adoption_telemetry",
+   "owned_tables": [],
+   "pass_callable": {
+    "id": "server.insights.workers.adoption_telemetry:run_pass"
+   }
+  },
+  {
+   "deadline_seconds()": 900.0,
+   "due_scope": null,
    "first_pass_due": null,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
@@ -1140,6 +1172,20 @@
    }
   },
   {
+   "deadline_seconds()": 900.0,
+   "due_scope": null,
+   "first_pass_due": null,
+   "has_first_pass_hook": false,
+   "idle_interval_seconds": null,
+   "interval_seconds": 120,
+   "max_pass_seconds": 900.0,
+   "name": "code_ingest",
+   "owned_tables": [],
+   "pass_callable": {
+    "id": "server.code.workers.ingest:run_pass"
+   }
+  },
+  {
    "deadline_seconds()": 5400.0,
    "due_scope": null,
    "first_pass_due": null,
@@ -1404,6 +1450,22 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.insights.workers.audit_verifier:run_pass"
+   }
+  },
+  {
+   "deadline_seconds()": 900.0,
+   "due_scope": null,
+   "first_pass_due": {
+    "id": "server.insights.workers.adoption_telemetry:first_pass_due"
+   },
+   "has_first_pass_hook": true,
+   "idle_interval_seconds": null,
+   "interval_seconds": 300,
+   "max_pass_seconds": null,
+   "name": "adoption_telemetry",
+   "owned_tables": [],
+   "pass_callable": {
+    "id": "server.insights.workers.adoption_telemetry:run_pass"
    }
   },
   {

@@ -11,6 +11,10 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
 
+from server.cli.cell_each_state import ARGUMENTS_BYTES
+from server.core.cell_identity import is_text
+from server.core.principals import revocation_refusal
+
 MAX_MULTIPLIER_BYTES = 32  # not a setting: canonical multiplier width is part of the wire grammar
 
 
@@ -19,16 +23,7 @@ def _refuse() -> ValueError:
 
 
 def _text(value: str, maximum: int, *, empty: bool = False, allow_controls: bool = False) -> str:
-    try:
-        size = len(value.encode("utf-8"))
-    except UnicodeError:
-        raise _refuse() from None
-    if (
-        (not empty and not size)
-        or size > maximum
-        or "\0" in value
-        or (not allow_controls and any(ord(c) < 32 or ord(c) == 127 for c in value))
-    ):
+    if not is_text(value, maximum, empty=empty, controls=allow_controls):
         raise _refuse()
     return value
 
@@ -96,7 +91,8 @@ class Command:
 
     @property
     def arguments(self) -> dict[str, Any]:
-        return json.loads(self._arguments_json)
+        arguments: dict[str, Any] = json.loads(self._arguments_json)
+        return arguments
 
     @property
     def path(self) -> str:
@@ -105,7 +101,7 @@ class Command:
 
 def _command(action: str, arguments: dict[str, Any], *, mutating: bool = True) -> Command:
     encoded = json.dumps(arguments, sort_keys=True, separators=(",", ":"), allow_nan=False)
-    if len(encoded.encode()) > 65536:
+    if len(encoded.encode()) > ARGUMENTS_BYTES:
         raise _refuse()
     intent = json.dumps(
         {"action": action, "arguments": arguments},
@@ -175,7 +171,8 @@ def _revoke(tokens: list[str]) -> Command:
     if "--subject" not in options:
         raise _refuse()
     subject = _text(options["--subject"], 512)
-    if "/user:" in subject:
+    # A padded subject is refused, not stripped, so the request digest is the key's.
+    if subject != subject.strip() or "/user:" in subject or revocation_refusal(subject):
         raise _refuse()
     return _command(
         "subject_revoke",
@@ -251,12 +248,6 @@ def _blacklist(tokens: list[str]) -> Command:
             {"limit": _integer(options.get("--limit", "50"), 50, 1)},
             mutating=False,
         )
-    if verb == "remove" and len(rest) == 1:
-        try:
-            pattern_id = str(uuid.UUID(rest[0]))
-        except ValueError:
-            raise _refuse() from None
-        return _command("blacklist_global_remove", {"pattern_id": pattern_id})
     if verb == "add" and rest:
         options = _options(rest[1:], {"--type", "--reason"})
         kind = options.get("--type", "substring")
@@ -278,12 +269,7 @@ def _blacklist(tokens: list[str]) -> Command:
 
 def parse_command(argv: list[str]) -> Command:
     """Parse intent only; server capabilities and owning validation still authorize work."""
-    if (
-        not isinstance(argv, list)
-        or not argv
-        or len(argv) > 256
-        or any(type(x) is not str for x in argv)
-    ):
+    if not argv or len(argv) > 256:
         raise _refuse()
     try:
         size = sum(len(token.encode("utf-8")) + 1 for token in argv)
@@ -303,27 +289,3 @@ def parse_command(argv: list[str]) -> Command:
     if parser is None:
         raise _refuse()
     return parser(argv[1:])
-
-
-def new_state(command: Command, *, targets: list[dict[str, Any]], run_id: str) -> dict[str, Any]:
-    from server.cli.cell_each_state import new_state as create
-
-    return create(command, targets=targets, run_id=run_id)
-
-
-def read_state(path: Any) -> dict[str, Any]:
-    from server.cli.cell_each_state import read_state as read
-
-    return read(path)
-
-
-def write_state(path: Any, state: dict[str, Any], *, exclusive: bool = False) -> None:
-    from server.cli.cell_each_state import write_state as write
-
-    write(path, state, exclusive=exclusive)
-
-
-def main(argv: list[str] | None = None) -> int:
-    from server.cli.cell_each_run import main as run
-
-    return run(argv)

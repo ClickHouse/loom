@@ -47,7 +47,8 @@ async def active_sources(
     if not namespaces:
         return []
     return await (ch or _default_client()).query_all(
-        "SELECT namespace, toString(source_id) AS source_id FROM loom.knowledge_sources FINAL "
+        "SELECT namespace, name, credential_mode, toString(source_id) AS source_id "
+        "FROM loom.knowledge_sources FINAL "
         "WHERE org = {org:String} AND namespace IN {names:Array(String)} "
         "AND active AND access = 'mirrored' ORDER BY namespace, name",
         params={"org": org, "names": sorted(set(namespaces))},
@@ -60,7 +61,8 @@ async def listings(
     if not pairs:
         return []
     return await (ch or _default_client()).query_all(
-        "SELECT namespace, source_id, started_at FROM loom.knowledge_source_listings FINAL "
+        "SELECT namespace, source_id, started_at, crawl_generation "
+        "FROM loom.knowledge_source_listings FINAL "
         "WHERE org = {org:String} AND (namespace, source_id) "
         "IN {pairs:Array(Tuple(String, String))} "
         "LIMIT {limit:UInt32}",

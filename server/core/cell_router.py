@@ -9,6 +9,10 @@ answered for no state of this cell, or it is late (older than the period it is r
 `LOOM_CELL_ROUTER_TIMEOUT_S`). Once the process has read `serving` it keeps it for its life
 and asks no more: only `loom cell restore` lowers it, and that restarts the processes.
 
+Apart from that, `placement_capacity` reads any cell's own placement limits
+(`GET /cells/v1/cells/<cell>/capacity`) on demand, for `/v1/health?include=capacity`; it
+is not limited to the first cell.
+
 A server process runs one background reader (`start_reader`) that asks every
 `min(LOOM_INSTANCE_HEARTBEAT_SECONDS, LOOM_TENANCY_MODE_CACHE_S)`; nothing awaits it, so a
 slow router never delays a request or a beat. A process without the reader (a CLI, the
@@ -26,13 +30,15 @@ last value, and while the key is `null` `router_why` names the last transient ca
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import time
 from datetime import datetime
 from typing import TYPE_CHECKING
 
 from server.core import cell
+from server.core.capped_body import read_capped
+from server.core.cell_identity import is_cell_name
+from server.core.strict_json import decode_json
 from server.settings import settings
 
 if TYPE_CHECKING:
@@ -234,8 +240,6 @@ async def placement_capacity() -> dict[str, object]:
     """Fresh own-cell placement evidence for the authorized opt-in health answer."""
     import httpx
 
-    from server.clients._vendor import read_capped
-
     global _capacity_reading
     unknown: dict[str, object] = {
         "status": "unknown",
@@ -243,7 +247,7 @@ async def placement_capacity() -> dict[str, object]:
         "reason": "placement evidence unavailable",
     }
     name, deployment_id = settings.cell, cell.deployment_id()
-    if not cell.NAME.fullmatch(name) or not deployment_id or unset():
+    if not is_cell_name(name) or not deployment_id or unset():
         return unknown
     if _capacity_reading:
         return {**unknown, "reason": "a capacity observation is already in progress"}
@@ -257,16 +261,19 @@ async def placement_capacity() -> dict[str, object]:
             async with client.stream(
                 "GET",
                 f"{router_url()}/cells/v1/cells/{name}/capacity",
-                headers={"Authorization": f"Bearer {settings.cell_router_token}"},
+                headers={
+                    "Authorization": f"Bearer {settings.cell_router_token}",
+                    "Accept-Encoding": "identity",
+                },
             ) as response:
-                if response.status_code != 200:
+                # A compressed reply would be inflated before the byte bound sees it.
+                encoding = response.headers.get("content-encoding", "identity")
+                if response.status_code != 200 or encoding.lower() != "identity":
                     return unknown
-                raw = await read_capped(response, _CAPACITY_MAX_BYTES)
-            answer = (
-                _placement_evidence(json.loads(raw), name, deployment_id)
-                if raw is not None
-                else None
-            )
+                body = await read_capped(response, _CAPACITY_MAX_BYTES)
+            if body is None:
+                return unknown
+            answer = _placement_evidence(decode_json(body.decode()), name, deployment_id)
             return (
                 {"status": "known", "source": "router", **answer} if answer is not None else unknown
             )

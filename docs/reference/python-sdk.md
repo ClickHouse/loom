@@ -78,7 +78,7 @@ only with a real LLM provider configured.
 ```python
 Agent(org="", namespace="", agent=None, *, base_url=None, api_key=None, timeout_s=60.0,
       pacing=True, coalesce_sets=True, ratelimit_max_wait_s=None, auto_run=None,
-      retry=None, consumer="", mentor_brief=None, profile=None)
+      retry=None, consumer="", mentor_brief=None, profile=None, session_protection=None)
 ```
 
 | Argument                    | Meaning                                                                                                                                                                                                                                                                                                                                   |
@@ -92,6 +92,41 @@ Agent(org="", namespace="", agent=None, *, base_url=None, api_key=None, timeout_
 | `coalesce_sets`             | From the third `memory.set` inside one 200 ms window, gather sets with the same identity into one `memory.bulk_set`. A coalesced result carries `coalesced: true` and no `memory_id` / `content_sha256`; a set with `if_match_sha256` or an expiry policy is never coalesced. `memory.flush_sets()` sends a batch now; `close()` flushes. |
 | `auto_run`                  | Bind an ambient run to the Agent's lifetime (or `LOOM_AUTO_RUN=1`): writes carry its `run_id`, reads are labelled with `X-Loom-Run-Id`. Off by default, because a write under a run is scoped to it: a restatement of another scope's row is stored as a duplicate, not merged.                                                           |
 | `mentor_brief`              | Fetch `mentor.brief` in the background on the first call (or `LOOM_MENTOR_BRIEF=on`); `await bot.mentor()` does it explicitly.                                                                                                                                                                                                            |
+
+### Session protection
+
+`session_protection` accepts an application-owned `SessionProtection` from
+`loom.session_protection`. Share the same capsule across clients, servers and tokens
+that serve one logical conversation. Create it explicitly for an independent family
+before receiving content; reopen its saved pointer on restore. Missing, damaged or
+inaccessible state suppresses automatic capture. The capsule stores control state,
+not conversation text, and requires private POSIX files. Native Windows refuses until
+a durable ACL-backed adapter is available.
+
+JSON responses are observed before typed conversion, error handling or retry. Bound
+SSE responses retain every opening producer and observe each complete frame before
+releasing its original bytes, including through raw buffered requests. Pending frames
+are limited to 4 MiB; malformed or interrupted observations protect the family and
+withhold unconfirmed bytes. Bound assistant streams request identity encoding and
+refuse compressed responses before output. Unbound streams keep their existing
+behavior.
+
+A marked response durably protects every known family before returning. A failed durable mark
+withholds the response. `with family.automatic():` classifies an application's callback;
+the final request hook checks protection after authentication and on every replay.
+Explicit actions outside automatic callbacks remain available after protection and still
+observe responses. This option does not declare protocol capability. The serving build,
+other consumers, launchers and framework callbacks require their separate qualification
+before mirrored reads are enabled.
+
+`Session.resume()` and `history()` are automatic reads. The first marked recall can
+return after durable observation; a marked pack skips the optional history request.
+Subsequent automatic reads and writes stop. `append()` and `flush()` retain their
+producer families across buffering and carry-over, discard protected text rather than
+retrying it, and stop a multi-turn append after a response marks the family. Explicit
+`offload()`, `fetch()` and `note()` remain available and observe replies for the retained
+families. Deferred coalesced writes keep their producer's automatic status and run context,
+including when another caller flushes them.
 
 ### Identity defaults
 
@@ -208,6 +243,31 @@ What an agent framework holds between turns:
   `await execute(name, arguments)` that returns the string the model reads:
   `loom_remember`, `loom_recall`, `loom_ask`, `loom_offload`, `loom_fetch`,
   `loom_note`. The schemas match the TypeScript SDK's.
+  An explicit `code_namespace` offers `loom_code_lookup` first; `only=["loom_code_lookup"]`
+  selects just that read-only tool. The application fixes the code scope separately
+  from memory. See [code tools](../guides/code-tools.md) for arguments, evidence limits
+  and valid JSON result budgeting.
+  `loom_remember` also accepts `files`, `tags` and `source_resource_id`. These
+  preserve a finding's supporting references; inspect the server receipt before
+  claiming a code link was resolved. `only=["loom_recall", "loom_update"]`
+  opts into correction of an existing key. This optional tool requires an explicit
+  named `user_id`; `None`, an empty name and `"-"` refuse before a request because
+  they mean all users to the key-update operation. Names with surrounding whitespace
+  also refuse rather than resolve under a different identity. A correction keeps
+  the configured namespace and user scope, resolves the key across writing agents
+  and sessions, and preserves ambiguity and hash-precondition refusals. The default six tools
+  do not include `loom_update`.
+- `await bot.code.pointer_block(prompt, namespace="code-repo")` returns the code
+  pointer block to put above a coding agent's task prompt, or `""`, built by the
+  coding-agent plugins' rule: the same query, and the same gate and text for the same
+  answer. `top_k` (1 to 5, default 3) caps the pointers, `checkout_prefix` is written
+  before each path and `org` names the namespace's org when it is not the Agent's. It
+  sends one `code.search` with no reranker and no model-backed leg
+  (`server_defaults=True` leaves both to the deployment's settings), and of the prompt at most
+  2,000 characters of the request inside it, with credentials replaced;
+  `loom.pointers.search_request(prompt)` returns that body. `python -m loom pointers`
+  prints the block for a prompt on standard input. See
+  [code pointers for a task prompt](../guides/issue-code-pointers.md).
 - `bot.run_scope(goal=...)` is an `async with` block that begins a run, stamps
   its `run_id` on the writes inside and labels the reads with it (the
   `X-Loom-Run-Id` header, not a filter), and on exit credits the keys a
@@ -245,6 +305,12 @@ system prompt of an agent with no plugin; `part="reference"` lists every plane.
 - `loom.integrations.haystack.LoomDocumentStore(org, namespace, ...)` stores native
   Haystack documents in Loom knowledge; `LoomRetriever(store)` is a retrieval
   component. Install the `[haystack]` extra.
+- `loom.integrations.dspy.LoomKnowledgeRetriever(agent)` and
+  `LoomMemoryRetriever(agent, user_id=...)` are DSPy retrievers over
+  `knowledge.search` and `memory.search`: calling one returns a `dspy.Prediction`
+  with `passages`, `sources`, `scores` and `metadata`, and `as_tool()` hands the
+  search to `dspy.ReAct`; install the `[dspy]` extra. A call needs a `SyncAgent`,
+  `acall` takes either agent.
 - `loom.integrations.openai_agents.loom_tools(agent, user_id=...)` returns
   `AgentTools` as OpenAI Agents SDK `FunctionTool`s, and
   `LoomSession(agent, session_id, user_id=...)` is its `Session`, the history kept as
@@ -442,6 +508,13 @@ its [GitHub Release](https://github.com/ClickHouse/loom/releases) notes.
 
 - [`sdk/python/examples/agent_memory.py`](../../sdk/python/examples/agent_memory.py):
   probe → remember → recall → ask with citations → outcome → typed errors.
+- [`sdk/python/examples/document_search.py`](../../sdk/python/examples/document_search.py):
+  add two documents → search with citations → abstain on an off-topic question → delete.
+- [`sdk/python/examples/support_agent_memory.py`](../../sdk/python/examples/support_agent_memory.py):
+  two customers kept apart → revise a fact → erase one customer and check it is gone.
+- [`sdk/python/examples/audience_scoped_retrieval.py`](../../sdk/python/examples/audience_scoped_retrieval.py):
+  one person asks in private and in a shared conversation → the shared reply reads only
+  what its readers may see → scope expansion refused → nothing after a revoke.
 - [`examples/`](../../examples/): `claude_agent_loop.py` (needs an Anthropic
   key), `ledger_run.py`, `log_conversation.py`, `onboarding_walkthrough.py`.
 

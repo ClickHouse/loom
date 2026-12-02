@@ -3,7 +3,8 @@ that owns it in each scope, and the count that proves a saga left nothing.
 
 `_CENSUS` is the one registry the census, the sagas' step lists and a
 resumed saga's re-opened steps all read; `STEP_ONLY_TABLES` and
-`NO_MEMORY_CONTENT` classify the rest of the schema. One count is not a
+`NO_MEMORY_CONTENT` classify the rest of the schema. `CANONICAL_OWNER_TABLES`
+classifies auth-owner registries erased by their private lifecycle. One count is not a
 table's: `OBJECT_RESIDUE`, the scope's objects in the document bucket, which
 re-opens `documents.tombstone`.
 """
@@ -20,8 +21,8 @@ from server.core import object_store, pg
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.store.mutations import namespaces_of, ns_list_predicate, purge_mode
 from server.erasure.store.predicates import (
+    ANSWER_NS_EQ,
     LIVE,
-    MEMORY_NS_EQ,
     MISS_ASKER,
     NS_EQ,
     ORPHAN_LEARNINGS,
@@ -53,6 +54,13 @@ log = logging.getLogger(__name__)
 OBJECT_RESIDUE = "objects.document_originals"
 _OBJECT_OWNER = "documents.tombstone"
 
+# Canonical sign-in owners are independent of namespace and end-user scopes.
+# Their private lifecycle physically erases provider identity and credential history;
+# sealed PII is counted here rather than exempted as non-memory configuration.
+CANONICAL_OWNER_TABLES: dict[str, str] = {
+    "loom.connected_accounts": "connected_accounts.erase",
+}
+
 
 # One census row per substrate: the live predicate the census counts ("1" =
 # every row), the user-scope predicate (None → namespace-only), and the saga
@@ -68,9 +76,9 @@ class Substrate:
     # illegal there (loom.conversations). Tables whose live predicate is "1"
     # never read FINAL whatever this says.
     final: bool = True
-    # The namespace-scope predicate for a table whose `namespace` column is not the
-    # scope's: "1" counts org-wide (no namespace column), MEMORY_NS_EQ the memory a
-    # code answer quoted; None → the namespace predicate.
+    # The namespace-scope predicate for a table the plain `namespace` column does not
+    # scope alone: "1" counts org-wide (no namespace column), ANSWER_NS_EQ a code answer
+    # asked in the namespace or quoting its memory; None → the namespace predicate.
     ns_pred: str | None = None
 
     def counted_in(self, scope_type: str) -> bool:
@@ -81,6 +89,8 @@ class Substrate:
 
 
 _HOLDS_TEXT = "(answer != '' OR citations != '')"
+# A negative entry holds only the question it was asked.
+_HOLDS_QUESTION = "(answer != '' OR citations != '' OR question != '')"
 
 _CENSUS: tuple[Substrate, ...] = (
     # Sealed provider setup is namespace configuration; retirement fences writers
@@ -236,16 +246,17 @@ _CENSUS: tuple[Substrate, ...] = (
         "llm_response_cache.delete",
         "llm_response_cache.delete",
     ),
-    # code.ask's answer cache: an answer that quoted memory excerpts names their
-    # namespace and keys. Every version holding text counts, a tombstone an older build
-    # wrote among them; this build's tombstones hold none.
+    # code.ask's answer cache: an answer asked in the namespace quotes its code, and one
+    # that quoted memory excerpts names their namespace and keys. Every version holding
+    # text counts in the namespace scope, its question included: a negative entry holds
+    # no more, and a tombstone keeps the question.
     Substrate(
         "loom.code_answers",
         "1",
         f"{USER_MEMORY_KEYS} AND {_HOLDS_TEXT}",
         "code_answers.delete",
         "code_answers.delete",
-        ns_pred=f"{MEMORY_NS_EQ} AND {_HOLDS_TEXT}",
+        ns_pred=f"{ANSWER_NS_EQ} AND {_HOLDS_QUESTION}",
     ),
     # User scope deletes the triples/edges only the user's memories (or summaries of
     # them) carried, through the link tables — but the census cannot count
@@ -522,6 +533,8 @@ CODE_INDEX_STEP_ONLY_TABLES: tuple[str, ...] = (
 )
 
 STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
+    # Captures retained hash-only consent policy; this auxiliary step erases no table.
+    "memory.refusals": (),
     "entity_canonical_map.tombstone": ("loom.entity_canonical_map",),
     "agent_events.scrub": ("loom.agent_events", "loom.agent_events_private"),
     "subject_last_seen.delete": ("loom.subject_last_seen",),
@@ -540,8 +553,9 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     "grants.revoke": ("loom.namespace_grants",),
     "groups.remove_member": ("loom.principal_groups",),
     "personal.retire": ("loom.namespaces",),
-    # Deactivates the namespace's sources and clears their credentials: configuration
-    # an admin wrote (ids, names, a filter's name fragment), no memory or document content.
+    # Deactivates the namespace's sources and clears their credentials, and a crawl's
+    # selected addresses, approval and registrant: configuration an admin wrote (ids,
+    # names, a filter's name fragment), no memory or document content.
     "knowledge_sources.retire": ("loom.knowledge_sources",),
     # Connection metadata and sealed credentials, no query text; removed so the source
     # cannot draft again into the erased namespace.
@@ -578,7 +592,7 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "names and scopes, no content."
     ),
     "loom.assistant_service": (
-        "One row: the assistant's LibreChat service user (its email and agent id) and its "
+        "Retained assistant provisioning metadata (email and agent id) and its "
         "sealed password and API key; no org, namespace or content."
     ),
     "loom.chunk_supersessions": (
@@ -687,8 +701,14 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "auth plane: the people the identity provider provisions (email, the emails "
         "list it sent, userName, active) and the subjects a deactivation revoked; no memory."
     ),
-    "loom.oauth_signin_state": "auth plane: sign-in state in Keeper (codes, sessions); no memory.",
-    "loom.oauth_state": "auth plane: OAuth client registrations and codes; no memory rows.",
+    "loom.oauth_signin_state": (
+        "auth plane: Keeper sign-in state (codes, devices, sessions), including optional "
+        "verified sign-in email metadata; no memory content."
+    ),
+    "loom.oauth_state": (
+        "auth plane: OAuth client registrations, refresh grants with optional verified "
+        "sign-in email metadata, and owed revocations; no memory content."
+    ),
     "loom.oauth_claims": "auth plane: no code path writes it; never holds memory content.",
     "loom.grant_claims": "auth plane: no code path writes it; never holds memory content.",
     "loom.service_accounts": "auth plane: service-account definitions.",
@@ -753,6 +773,10 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "profile built from one is a loom.memory row."
     ),
     "loom.blacklist": "consent patterns authored by admins; policy, not subject data.",
+    "loom.memory_refusals": (
+        "durable deletion consent fingerprints; no removed plaintext or TTL. "
+        "Retained so erasure cannot permit the same value to be learned again."
+    ),
     # -- tracker plane: org-shared reference data mirrored from CI, not anyone's
     # memory; rebuilt from the source, never read into a memory answer.
     "loom.qa_test_daily": (
@@ -767,7 +791,7 @@ NO_MEMORY_CONTENT: dict[str, str] = {
 
 def classified_tables() -> dict[str, str]:
     """Every table the registry knows → which list holds it
-    (`census` | `step_only` | `no_memory_content`)."""
+    (`census` | `step_only` | `no_memory_content` | `canonical_owner`)."""
     out: dict[str, str] = {}
     for sub in _CENSUS:
         out[sub.table] = "census"
@@ -776,7 +800,62 @@ def classified_tables() -> dict[str, str]:
             out.setdefault(t, "step_only")
     for t in NO_MEMORY_CONTENT:
         out.setdefault(t, "no_memory_content")
+    for t in CANONICAL_OWNER_TABLES:
+        out.setdefault(t, "canonical_owner")
     return out
+
+
+async def connected_account_residue(
+    org: str,
+    subject: str,
+    kind: str,
+    *,
+    keep_connection: str | None = None,
+    ch: _CHClient | None = None,
+) -> int:
+    """Count every historical row for one canonical owner, never a namespace/user id.
+
+    Disconnect may retain exactly its empty inactive marker. A canonical-person
+    deletion passes no marker and counts every row, including that identity key.
+    """
+    predicate = "org = {org:String} AND subject = {subject:String} AND kind = {kind:String}"
+    params = {"org": org, "subject": subject, "kind": kind}
+    if keep_connection is not None:
+        predicate += (
+            " AND NOT (connection_id = {keep:String} AND NOT active "
+            "AND account_id = '' AND workspace_id = '' AND account_email_enc = '' "
+            "AND credential_enc = '' AND empty(scopes) AND refresh_id = '' "
+            "AND connected_at IS NULL)"
+        )
+        params["keep"] = keep_connection
+    row = await (ch or _default_client()).query_one(
+        "SELECT count() AS n FROM loom.connected_accounts WHERE " + predicate,
+        params=params,
+    )
+    if row is None or "n" not in row:
+        raise RuntimeError("connected_account_census_unavailable")
+    return int(row["n"])
+
+
+async def connected_source_residue(
+    org: str,
+    namespace: str,
+    subject: str,
+    kind: str,
+    *,
+    ch: _CHClient | None = None,
+) -> int:
+    """Canonical-owner deletion includes historical bindings, without matching user_id."""
+    row = await (ch or _default_client()).query_one(
+        "SELECT count() AS n FROM loom.knowledge_sources "
+        "WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND owner_subject = {owner:String} AND credential_mode = 'connected' "
+        "AND source_kind = {kind:String}",
+        params={"org": org, "ns": namespace, "owner": subject, "kind": kind},
+    )
+    if row is None or "n" not in row:
+        raise RuntimeError("connected_source_census_unavailable")
+    return int(row["n"])
 
 
 def _pg_census() -> dict[str, str]:
@@ -808,8 +887,8 @@ _BESIDE_OTHER_ROWS = frozenset(
 def namespace_tables() -> list[str]:
     """The census tables that hold a namespace's rows under its `namespace` column:
     the namespace scope's substrates less those with a predicate of their own (counted
-    org-wide, or by the memory namespace they quote) and those whose rows sit beside
-    rows of the others (`_BESIDE_OTHER_ROWS`)."""
+    org-wide, or by the namespace asked in and the memory namespace quoted) and those
+    whose rows sit beside rows of the others (`_BESIDE_OTHER_ROWS`)."""
     return [s.table for s in _CENSUS if s.ns_pred is None and s.table not in _BESIDE_OTHER_ROWS]
 
 
@@ -979,3 +1058,21 @@ async def _owned_on_first_page(bucket: str, org: str, namespace: str) -> int:
         if owned or not page.more or not page.objects:
             return owned
         after = page.objects[-1].key
+
+
+async def connected_restore_residue(*, ch: _CHClient | None = None) -> int:
+    """Offline restore purges all account and connected-source history in this deployment."""
+    from server.core.ch import set_query_tag
+
+    set_query_tag("erasure.connected_accounts.restore")
+    client = ch or _default_client()
+    total = 0
+    for table, predicate in (
+        ("loom.connected_accounts", "1"),
+        ("loom.knowledge_sources", "credential_mode = 'connected'"),
+    ):
+        row = await client.query_one(f"SELECT count() AS n FROM {table} WHERE {predicate}")
+        if row is None or "n" not in row:
+            raise RuntimeError("connected_restore_census_unavailable")
+        total += int(row["n"])
+    return total

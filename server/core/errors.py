@@ -514,11 +514,9 @@ class AnalysisUnavailableError(LoomServerError):
 
 
 class AssistantUnavailableError(LoomServerError):
-    """The assistant cannot answer in this web process: no LibreChat is configured
-    (`LOOM_ASSISTANT_LIBRECHAT_URL`), auth is off (an answer is delegated from its
-    caller's token), or this process's setup has not succeeded yet (at boot, or again
-    after LibreChat refused the stored key). `detail.reason` says which; `/v1/health`
-    (`assistant_service_failing`) names a setup try that failed."""
+    """The native assistant cannot answer: it is disabled, authentication is off,
+    or its provider, model price or credentials are missing. `detail.reason` names
+    the refusal; `/v1/health` reports a configured assistant that cannot answer."""
 
     code = "ASSISTANT_UNAVAILABLE"
     status_code = 503
@@ -533,10 +531,9 @@ class AssistantSelfCallError(LoomServerError):
 
 
 class AssistantUpstreamError(LoomServerError):
-    """LibreChat could not give this answer: it was unreachable, refused the
-    request, ended the answer with an error, or ran past the answer's limit. The
-    message names none of LibreChat's text. Ask again: each answer spends model
-    budget, so the SDKs do not resend one on their own."""
+    """The native assistant could not complete its answer: a model or tool failed,
+    a citation was unverified, or an answer budget was exhausted. Each answer spends
+    model budget, so clients ask again explicitly rather than retrying it."""
 
     code = "ASSISTANT_UPSTREAM_FAILED"
     status_code = 503
@@ -550,6 +547,9 @@ class AssistantUpstreamError(LoomServerError):
 # `retry_after_s` when the error names one). The status decides unless the code is listed;
 # an error that knows better (a refusal whose check could not run) sets its own.
 ErrorCategory = Literal["input", "auth", "capacity", "dependency", "configuration", "internal"]
+
+# Codes that mean a call ran out of time, whatever their category.
+TIMEOUT_CODES = frozenset({"BACKEND_TIMEOUT", "EMBED_TIMEOUT"})
 
 CLASS_BY_CODE: dict[str, tuple[ErrorCategory, bool]] = {
     # Busy or not ready, not down: the same request succeeds once that passes. On an op
@@ -586,6 +586,11 @@ CLASS_BY_CODE: dict[str, tuple[ErrorCategory, bool]] = {
     "NO_OPERATOR_CREDENTIAL": ("configuration", False),
     # The router's operator API names a cell the directory does not hold: a settled answer.
     "NO_SUCH_CELL": ("input", False),
+    # A cell's administration read before `loom cell automation` registered its bots.
+    "ADMINISTRATION_UNPROVISIONED": ("configuration", False),
+    # The router's administration census or point read names a cell that is not serving and
+    # enforced: a first cell mid-attach, or a later cell, which `loom cell remove` takes out.
+    "CELL_NOT_READY": ("configuration", False),
     # The router's placement of a new org name past cell.ORG_MAX_BYTES: no resend places it.
     "ORG_TOO_LONG": ("input", False),
     # A registration's probe: the listener is past its rate, unreachable, or unable to

@@ -162,14 +162,10 @@ Paste into HyperDX → Dashboards → new chart → SQL panel.
 
 ### The two traps these queries avoid
 
-1. **`SpanName LIKE 'POST /v1/%'` also matches ASGI child spans.**
-   FastAPI auto-instrumentation emits `POST /v1/memory.get http send` and
-   `… http receive` alongside the real parent span — typically two child
-   spans per real `memory.get` call, so any
-   `count()`/`avg()` over that filter is ~3x inflated and "slowest
-   traces" fills with 0.02ms rows. The discriminator is
-   `mapContains(SpanAttributes, 'loom.operation')`: only the parent span
-   carries `loom.*` attributes (set in `set_loom_attributes`).
+1. **A call can produce multiple spans.** The HTTP request span is a
+   separate root, and provider children can also carry `loom.operation`.
+   For counts and durations, select call roots with
+   `SpanAttributes['loom.call.root'] = 'true'`.
 
 2. **Both Loom metrics are CUMULATIVE** (`AggregationTemporality = 2`,
    OTel Python's default). `sum(Value)` over a window sums running
@@ -205,7 +201,7 @@ Attributes, StartTimeUnix)`: a cumulative series' start time is the moment its
 process first observed it, so it separates the four workers that share one
 container `HOSTNAME` (and any restart starts a new series). Checked against
 `loom.search.top_similarity` for `memory.search` per 30 min over 3 h: this form
-read 39 / 26 / 27 / 16 searches, matching the `memory.search` root spans
+read 39 / 26 / 27 / 16 searches, matching the `memory.search` call roots
 exactly; the within-bucket form without `StartTimeUnix` read 276 / 291 / 312 /
 322 — seven times the traffic, from mixing four processes' totals.
 
@@ -226,8 +222,9 @@ differences consecutive points. The two Memory Health SQL tiles ("Mean top
 similarity", "Mean retrieval confidence") take the SQL below. The counter panels are labelled "rate/volume", not "exact",
 because a reset loses the interval in which it happened.
 
-Where an exact count matters, prefer **traces** — one parent span per request,
-with `Duration` carrying the true per-request value.
+Where an exact count matters, prefer **traces** — one call root
+(`SpanAttributes['loom.call.root'] = 'true'`) per call, with `Duration` carrying
+the true per-call value.
 
 ### Retrieval quality trend — the flagship panel
 
@@ -510,12 +507,13 @@ SELECT
     count() / 60 AS rps
 FROM default.otel_traces
 WHERE Timestamp > now() - INTERVAL 1 HOUR
-  AND mapContains(SpanAttributes, 'loom.operation')
+  AND SpanAttributes['loom.call.root'] = 'true'
 GROUP BY time, op
 ORDER BY time ASC
 ```
 
-Time-series chart, group by `op`. Exact — one parent span per request.
+Time-series chart, group by `op`. Counts exported call attempts, including
+each MCP tool call in a batch. Sampling and export filters can reduce coverage.
 
 <details>
 <summary>Counter-based alternative (needs cumulative deltas)</summary>
@@ -555,14 +553,17 @@ SELECT
     quantile(0.99)(Duration / 1e6) AS p99_ms
 FROM default.otel_traces
 WHERE Timestamp > now() - INTERVAL 1 HOUR
-  AND mapContains(SpanAttributes, 'loom.operation')
+  AND SpanAttributes['loom.call.root'] = 'true'
 GROUP BY time, op
 ORDER BY time ASC
 ```
 
-True percentiles over per-request durations. For a mean from the
-histogram instead, delta `Sum` and `Count` across buckets — do not
-`quantile()` them.
+Percentiles over call durations: the call's gates, its handler and the
+rows written after it. The request span (`SpanKind = 'Server'` with
+`SpanAttributes['loom.call.enclosing'] = 'true'`; MCP batch entries
+carry the attribute too) adds response serialization and tail writes,
+the latency a client sees. For a mean from the histogram instead, delta
+`Sum` and `Count` across buckets — do not `quantile()` them.
 
 ---
 
@@ -575,14 +576,17 @@ SELECT
     countIf(StatusCode = 'Error') / count() AS error_rate
 FROM default.otel_traces
 WHERE Timestamp > now() - INTERVAL 1 HOUR
-  AND mapContains(SpanAttributes, 'loom.operation')
+  AND SpanAttributes['loom.call.root'] = 'true'
 GROUP BY time, op
 ORDER BY time ASC
 ```
 
+Errors and timeouts only. Refusals, including capacity refusals such as
+`OVERLOADED`, are counted by `SpanAttributes['loom.call.outcome']`.
+
 ---
 
-### 4. Slowest requests (last hour)
+### 4. Slowest calls (last hour)
 
 ```sql
 SELECT
@@ -593,14 +597,14 @@ SELECT
     TraceId
 FROM default.otel_traces
 WHERE Timestamp > now() - INTERVAL 1 HOUR
-  AND mapContains(SpanAttributes, 'loom.operation')
+  AND SpanAttributes['loom.call.root'] = 'true'
 ORDER BY Duration DESC
 LIMIT 20
 ```
 
-Table panel. Click TraceId → drills into the trace waterfall (the child
-spans excluded above are exactly what the waterfall shows: `embed.compute`,
-`ch.insert.memory`, `ch.insert.memory_embeddings`, …).
+Table panel, by call duration. Click TraceId → drills into the trace
+waterfall (the child spans excluded above are exactly what the waterfall
+shows: `embed.compute`, `ch.insert.memory`, `ch.insert.memory_embeddings`, …).
 
 ---
 
@@ -614,8 +618,8 @@ SELECT
     avg(Duration) / 1e6 AS avg_ms
 FROM default.otel_traces
 WHERE Timestamp > now() - INTERVAL 1 HOUR
-  AND mapContains(SpanAttributes, 'loom.operation')
-  AND SpanAttributes['loom.namespace'] != ''
+  AND SpanAttributes['loom.call.root'] = 'true'
+  AND SpanAttributes['loom.namespace'] NOT IN ('', '-')
 GROUP BY namespace, op
 ORDER BY calls DESC
 LIMIT 50
@@ -666,13 +670,13 @@ vs clickstack.delete_user) is the long-tail of the cascade.
 
 ### 8. Saved searches (HyperDX → Search → save query)
 
-| Name               | Query bar                                                             |
-| ------------------ | --------------------------------------------------------------------- |
-| Loom errors        | `SeverityText:ERROR service.name:loom`                                |
-| Request spans only | `SpanAttributes['loom.operation']:*`                                  |
-| One tenant         | `SpanAttributes['loom.namespace']:eng-tooling`                        |
-| One user           | `enduser.id:<your-user-id>`                                           |
-| Slow knowledge.add | `SpanAttributes['loom.operation']:knowledge.add Duration:>1000000000` |
+| Name               | Query bar                                                                                                   |
+| ------------------ | ----------------------------------------------------------------------------------------------------------- |
+| Loom errors        | `SeverityText:ERROR service.name:loom`                                                                      |
+| Call spans only    | `SpanAttributes['loom.call.root']:true`                                                                     |
+| One tenant         | `SpanAttributes['loom.namespace']:eng-tooling`                                                              |
+| One user           | `enduser.id:<your-user-id>`                                                                                 |
+| Slow knowledge.add | `SpanAttributes['loom.call.root']:true SpanAttributes['loom.operation']:knowledge.add Duration:>1000000000` |
 
 "Loom errors" is empty until something actually logs at ERROR — the
 handler is attached at INFO, so a healthy service shows only
@@ -727,9 +731,9 @@ What the tiles answer, in the order they sit on the board:
 | Fast-tier index age, compiler-tier age (C++, Python), PR-cursor age | Is the index current, per namespace?                                                          | `loom.code.index_age_seconds`, `loom.code.scip_age_seconds`, `loom.code.scip_py_age_seconds`, `loom.code.pr_cursor_age_seconds` gauges, attribute `loom.namespace`       |
 | Tier lag (s), by namespace and tier                                 | Has every tier reached new merges, and since when not?                                        | `loom.code.tier_lag_seconds{tier}`: age of the oldest commit the tier has not reached; alert "code tier lag" at 1800 s                                                   |
 | Files the indexer could not process                                 | Is anything being dropped at ingest?                                                          | `loom.code.files_errored` gauge; the same number `code.coverage` and the dashboard's Health page show                                                                    |
-| Code ops per 5 min; p50/p95/p99 per op                              | Who is calling what, and is each op inside its `budget_p99_ms`?                               | root spans with `loom.operation LIKE 'code.%'`                                                                                                                           |
+| Code ops per 5 min; p50/p95/p99 per op                              | Who is calling what, and is each op inside its `budget_p99_ms`?                               | call roots (`loom.call.root=true`) with `loom.operation LIKE 'code.%'`                                                                                                   |
 | Where code.callers spends its time                                  | Which leg is slow: resolve, dispatch, edge walk?                                              | child spans `code.<op>.<leg>`                                                                                                                                            |
-| Failed code requests                                                | 4xx/5xx by op and status                                                                      | `http.status_code` on root spans (and `loom.requests{success=false}` once the HTTP transport records failures)                                                           |
+| Failed code calls                                                   | Which code calls ended in an error, refusal, or timeout?                                      | `loom.call.outcome` on call roots (`loom.call.root=true`), grouped by operation and outcome                                                                              |
 | Share of answers served from a stale index                          | How often did an agent get an answer more than `LOOM_CODE_STALE_AFTER_COMMITS` behind master? | `loom.code.stale` span attribute                                                                                                                                         |
 | Abstain / ambiguous rate by op                                      | Is the index refusing more than usual?                                                        | `loom.code_search_trace`, benches filtered out by `consumer`                                                                                                             |
 | code.search top cosine similarity                                   | The flagship retrieval-quality line, code edition                                             | `loom.search.top_similarity{loom.operation='code.search'}` — populated from the response-level `top_similarity` because code hits carry RRF scores, not cosine distances |

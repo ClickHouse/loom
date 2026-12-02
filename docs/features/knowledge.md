@@ -27,6 +27,33 @@ Use [unified search](./unified-search.md) to retrieve both, then `knowledge.get`
 with `knowledge.upsert`; the memory claim is revised separately through the
 [memory write operations](./memory/writing.md).
 
+For a claim your agent writes, `memory.set` accepts `source_resource_id` and
+[`memory.provenance`](./memory/history-and-provenance.md#who-wrote-it-actor-and-source-class)
+returns that pointer. The writer supplies it; storing it does not verify that the
+document supports the claim.
+
+The [knowledge factory walkthrough](../use-cases/knowledge-factory.md#run-a-knowledge-factory-walkthrough)
+shows how to compare that pointer with the current runbook revision.
+
+The [read-only Python walkthrough](https://github.com/ClickHouse/loom/blob/main/sdk/python/examples/README.md#fact_document_evidencepy)
+retrieves an existing fact and a caller-selected document section, preserving the
+returned provenance and passage fields for operator review. It makes no model call
+and leaves support unevaluated.
+
+[`loom decisions extract`](./tasks-and-decisions.md#extract-decisions-from-a-document)
+is a separate operator command for decisions stated in a document. It checks quotations
+against the document text, checks the claims with the configured model, and writes
+decisions with a source reference of the form
+`knowledge:<namespace>/<source_uri>#<section breadcrumb>`. It calls the model even in a
+dry run. Open the cited document with `knowledge.get`, or select a section with
+`knowledge.outline`.
+
+[`memory.evidence`](./memory/history-and-provenance.md#evidence-which-turns-a-fact-came-from)
+returns source conversation turns and consolidation lineage. Document search returns
+passages with their own citations; a passage retrieved beside a memory does not by itself
+establish that it supports the memory. The extractor's section reference does not add
+document quotation spans to `memory.evidence`.
+
 ## What Loom does with a document
 
 1. **Stores the text and, optionally, the original file.** `knowledge.add` takes
@@ -97,23 +124,56 @@ Markdown built from its text, and the `X-Loom-Download-Source` header says `blob
 ## Document sources
 
 A namespace's admins register the document sources Loom pulls the namespace's documents
-from. A source lives on the namespace its documents live in, so whoever reads the
-namespace sees where its documents come from, and only the namespace's admins change
-that. Any shared namespace can hold sources: a team's, a shared collection, or a
-repository's trunk code namespace, whose sources' documents also carry the repository's
-`repo:<id>` tag so the repository's documentation legs read them. Four kinds are served:
-`gdrive`, a shared folder of docs, slides, PDFs, `.pptx` decks and `.docx` documents,
-read with a service account the folders are shared to read-only, whose credential is the
-account's JSON key; `linear`, the documents of a project tracker's projects, read with a
-read-only API key of an account that sees the projects; `notion`, a page store's pages
-and databases, read with an integration that has read content access and that the pages
-and databases are shared with, whose credential is the integration's token; and
-`recording`, the transcripts of a meeting store's recordings
-([recordings](#a-recording-source)). The `knowledge_source_sync` worker pulls each
-source's files into the namespace's documents ([syncing](#syncing-a-source)); `list`
-says whether this deployment runs it (`enabled`, `LOOM_KNOWLEDGE_SOURCE_SYNC_ENABLED`,
-off by default). The design of connected accounts and access that follows the store's
-permissions is in [document sources](../architecture/document-sources.md).
+from, and its writers register sources from their own connected accounts. A source lives
+on the namespace its documents live in, so whoever reads the namespace sees where its
+documents come from; only its admins and each connected source's owner change that. Any
+shared namespace can hold sources: a team's, a shared collection, or a repository's trunk
+code namespace, whose sources' documents also carry the repository's `repo:<id>` tag so
+the repository's documentation legs read them. Four kinds are served: `gdrive`, a shared
+folder of docs, slides, PDFs, `.pptx` decks and `.docx` documents, read with a service
+account the folders are shared to read-only, whose credential is the account's JSON key;
+`linear`, the documents of a project tracker's projects, read with a read-only API key of
+an account that sees the projects; `notion`, a page store's pages and databases, read with
+an integration that has read content access and that the pages and databases are shared
+with, whose credential is the integration's token; and `recording`, the transcripts of a
+meeting store's recordings ([recordings](#a-recording-source)). The
+`knowledge_source_sync` worker pulls each source's files into the namespace's documents
+([syncing](#syncing-a-source)); `list` says whether this deployment runs it (`enabled`,
+`LOOM_KNOWLEDGE_SOURCE_SYNC_ENABLED`, off by default).
+`LOOM_KNOWLEDGE_SOURCE_SELF_SERVICE_ENABLED=false` turns off the two operations that take
+a member's source credential: `add` and `rotate` then answer `SELF_SERVICE_OFF` before any
+probe or write, the other source operations still answer, `list` says so (`self_service`),
+and the dashboard offers neither. Connected accounts are governed separately: while a
+provider's OAuth client is set (`LOOM_CONNECT_GDRIVE_CLIENT_ID`,
+`LOOM_CONNECT_NOTION_CLIENT_ID`, `LOOM_CONNECT_LINEAR_CLIENT_ID`), a member can still
+connect an account, and its callback stores the account's refresh token. Leave a
+provider's client id empty to keep its connections off. The design of connected accounts
+and access that follows the store's permissions is in [document
+sources](../architecture/document-sources.md).
+
+Open **Settings → Connected accounts** to connect your Google Drive, Notion or Linear
+account. Choose **Connect**, complete the provider's consent screen, and return to the
+dashboard to see its status. An account email appears only when the provider supplies
+one. **Reconnect** and **Disconnect** each ask for confirmation: both stop your document
+sources that use that connection and retire their imported copies, so add the sources
+again after reconnecting. A connection that is stored but cannot be used now shows as Not
+usable and offers Disconnect, and Reconnect where the provider is configured, since
+connecting again replaces it the same way. Connections belong to your signed-in account
+in the current organization, independently of the namespace selected in the dashboard.
+The deployment must have that provider's OAuth application configured; consent requires a
+personal primary sign-in session.
+
+[`connection.list`](../reference/operations/connection.md#connectionlist) returns a
+`connect_url` that opens this page on the named provider. Browser consent returns to the
+page without OAuth parameters. API clients receive the JSON callback result unless
+their HTTP `Accept` header prefers `text/html` over `application/json`.
+
+`loom connect google`, `loom connect notion` and `loom connect linear` print the
+server's dashboard link for your account. They use the session from `loom login`;
+`--profile` selects another session and `--server` selects a server. Open the link,
+sign in to the dashboard as the intended account owner, and choose Connect or Reconnect.
+Consent completes in that browser. `google` selects the `gdrive` source kind. The command
+does not wait for consent or report that the account is connected.
 
 On the dashboard, an opened repository on the Repositories page shows its sources under
 Sources, and the Library's **Sources** button, in the header's actions and counting them
@@ -121,32 +181,39 @@ Sources, and the Library's **Sources** button, in the header's actions and count
 view below the header, so a closed list takes no room from the rows. Both show each
 source's kind, last sync and counts, to anyone who reads the namespace (or the
 repository). The Library's button shows once the list answers; on a place that takes no
-new source (a person's own, or an inactive one) its list offers no Add, and it shows
-only while the place still holds a source; a reader who cannot add one sees no button on
-a place that holds none, nor when the list cannot be read, where an admin sees the
-error. A caller with the role the table below names gets the verbs: Add a source, Check,
-Sync now, Rotate credential and Retire. Add a source takes a kind, then that kind's
-`config` fields as listed below (a `gdrive` folder or a `notion` page or database may
-also be given as a pasted link, a `meet` space with its `spaces/` prefix, a `zoom`
-meeting id with the spaces it is shown with) and its credential. The form checks the
-server's rules for those ids before Check is offered; Check sends `knowledge.source.add`
-with `dry_run`, and Add stays off until the form it would send is the one that passed. A
-refused check or add shows the server's error as it came back. The credential is typed
-into a password field, sent with the request and never shown again; changing the kind or
-the `recording` provider clears it, so it only goes to the store it was typed for, and
-changing the provider also clears the ids typed for the other one.
+new source (a person's own, or an inactive one) its list offers no Add, and it shows only
+while the place still holds a source; a reader who cannot add one sees no button on a
+place that holds none, nor when the list cannot be read, where a caller who can add a
+source sees the error. The table's role is the one each op needs: a shared-credential
+source also needs the namespace's admin, and a connected one its owner, or that admin for
+check, sync and retire. A caller with it gets the verbs: Add a source, Edit items, Check,
+Sync now, Rotate credential and Retire. A writer gets them for the sources they added
+from their own connected account, without Rotate credential, and with Manage connection,
+which opens their connected account: reconnecting it retires the sources that use it. A
+namespace admin can also check, sync and retire those. Add a source takes a name, a kind
+and the account: your connected account, where you can use one, or a shared credential
+for an admin. For every kind but `recording`, Select content then takes pasted links or
+ids: a `gdrive` folder or a `notion` page or database may be given as a link. A
+`recording` source takes Zoom meeting ids instead. With pasted links, Check first shows
+what each one resolves to, then checks access. Edit items adds pasted links to a source
+or removes its items. The form checks the server's rules for those ids before Check is
+offered; Check sends `knowledge.source.add` with `dry_run`, and Add stays off until the
+form it would send is the one that passed. A refused check or add shows the server's
+error as it came back. A shared credential is typed into a password field, sent with the
+request and never shown again; changing the kind or the account clears it, so it only
+goes to the store it was typed for.
 
-| Operation                                                                                         | Role   | Does                                                                                                                              |
-| ------------------------------------------------------------------------------------------------- | ------ | --------------------------------------------------------------------------------------------------------------------------------- |
-| [`knowledge.source.list`](../reference/operations/knowledge.md#knowledgesourcelist)               | viewer | The namespace's sources, each with its items and last sync request.                                                               |
-| [`knowledge.source.parse_links`](../reference/operations/knowledge.md#knowledgesourceparse_links) | viewer | Read pasted links as items, each with the kind that reads it or why it is unreadable; no store request, nothing written.          |
-| [`knowledge.source.inspect`](../reference/operations/knowledge.md#knowledgesourceinspect)         | viewer | One source, its last sync request and the 200 documents the sync worker most recently wrote for it.                               |
-| [`knowledge.source.add`](../reference/operations/knowledge.md#knowledgesourceadd)                 | admin  | Probe the credential, then store the source; `dry_run` only probes.                                                               |
-| [`knowledge.source.update`](../reference/operations/knowledge.md#knowledgesourceupdate)           | admin  | Probe the items it adds with the stored credential, then store the source with its items added and removed and its new `include`. |
-| [`knowledge.source.check`](../reference/operations/knowledge.md#knowledgesourcecheck)             | admin  | Probe a stored source with its own credential now; nothing is written.                                                            |
-| [`knowledge.source.rotate`](../reference/operations/knowledge.md#knowledgesourcerotate)           | admin  | Probe a new credential, then replace the stored one.                                                                              |
-| [`knowledge.source.remove`](../reference/operations/knowledge.md#knowledgesourceremove)           | admin  | Retire a source (`confirm` equals the name); `delete_documents` records a request to retire its documents.                        |
-| [`knowledge.source.sync_now`](../reference/operations/knowledge.md#knowledgesourcesync_now)       | admin  | Record a request for a sync pass over this source (`full`: list every document).                                                  |
+| Operation                                                                                         | Role   | Does                                                                                                                                                          |
+| ------------------------------------------------------------------------------------------------- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [`knowledge.source.list`](../reference/operations/knowledge.md#knowledgesourcelist)               | viewer | The namespace's sources, each with its items and last sync request.                                                                                           |
+| [`knowledge.source.parse_links`](../reference/operations/knowledge.md#knowledgesourceparse_links) | viewer | Read pasted links as items, each with the kind that reads it or why it is unreadable; no store request, nothing written.                                      |
+| [`knowledge.source.inspect`](../reference/operations/knowledge.md#knowledgesourceinspect)         | viewer | One source, its last sync request and the 200 documents the sync worker most recently wrote for it.                                                           |
+| [`knowledge.source.add`](../reference/operations/knowledge.md#knowledgesourceadd)                 | writer | Probe the credential or the caller's connection, then store the source; `dry_run` only probes.                                                                |
+| [`knowledge.source.update`](../reference/operations/knowledge.md#knowledgesourceupdate)           | writer | Probe the items it adds with the source's credential or its owner's connection, then store the source with its items added and removed and its new `include`. |
+| [`knowledge.source.check`](../reference/operations/knowledge.md#knowledgesourcecheck)             | writer | Probe a stored source with its own credential or its owner's connection now; nothing is written.                                                              |
+| [`knowledge.source.rotate`](../reference/operations/knowledge.md#knowledgesourcerotate)           | admin  | Probe a new credential, then replace the stored one.                                                                                                          |
+| [`knowledge.source.remove`](../reference/operations/knowledge.md#knowledgesourceremove)           | writer | Retire a source (`confirm` equals the name); `delete_documents` records a request to retire its documents.                                                    |
+| [`knowledge.source.sync_now`](../reference/operations/knowledge.md#knowledgesourcesync_now)       | writer | Record a request for a sync pass over this source (`full`: list every document).                                                                              |
 
 A source reads its items, of mixed types, each an object with a `type`: at most 300
 (`MAX_ITEMS`) for `gdrive`, and 20 for `linear` and `notion`, whose turns read every

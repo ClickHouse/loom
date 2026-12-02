@@ -41,6 +41,7 @@ from server.cli.code_prs import (
 )
 from server.cli.code_run import _identity, _run
 from server.cli.code_scip import _entries, _entry_locked, _scip_delta, _scip_full, _scip_retry
+from server.cli.ops import _positive_int
 from server.code.domain.index.tier_health import COMPILER_TIERS
 
 
@@ -62,7 +63,10 @@ def _add_backfill_pass_flags(p_bf: argparse.ArgumentParser) -> None:
     p_bf.add_argument(
         "--no-edges-second-pass",
         action="store_true",
-        help="skip the implied second pass of a first full backfill",
+        help="skip the implied second pass of a first full backfill; the run then "
+        "stays in one process unless --workers or LOOM_CODE_BACKFILL_WORKERS names a count. "
+        "A pass owed by batches written side by side, in this run or an earlier one "
+        "whose count was sized or set, cannot be declined",
     )
     p_bf.add_argument(
         "--dialect-folder-pass",
@@ -196,7 +200,21 @@ def _add_backfill_parser(csub: argparse._SubParsersAction[argparse.ArgumentParse
         help="repair mode: re-ingest ONLY these repo-relative paths (one per line) at "
         "the branch tip; leaves the git_head watermark and cursor untouched",
     )
-    p_bf.add_argument("--concurrency", type=int, default=4)
+    p_bf.add_argument(
+        "--concurrency",
+        type=int,
+        default=4,
+        help="files each process ingests at once (default: 4)",
+    )
+    p_bf.add_argument(
+        "--workers",
+        type=_positive_int,
+        default=None,
+        help="--phase index: processes that index the cursor batches and run the edge "
+        "pass, each with its own connection and --concurrency (1: this process; "
+        "default: LOOM_CODE_BACKFILL_WORKERS, else sized from the host's CPUs and free "
+        "memory and from the number of files, for a run that runs the edge pass anyway)",
+    )
     _add_backfill_pass_flags(p_bf)
     p_bf.set_defaults(func=_cmd_backfill)
 
@@ -229,25 +247,71 @@ def _add_pr_history_parsers(csub: argparse._SubParsersAction[argparse.ArgumentPa
     )
     p_rp.add_argument("--org", default=None, help="default: LOOM_CODE_ORG")
     p_rp.add_argument("--namespace", default=None, help="default: LOOM_CODE_NAMESPACE")
-    p_rp.add_argument("--days", type=int, default=60)
-    p_rp.add_argument("--limit", type=int, default=400)
-    p_rp.add_argument("--dry-run", action="store_true")
+    p_rp.add_argument(
+        "--days", type=int, default=60, help="repack PRs merged in the last N days (default: 60)"
+    )
+    p_rp.add_argument("--limit", type=int, default=400, help="most PRs to repack (default: 400)")
+    p_rp.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="print each pack's symbol and token counts and write nothing",
+    )
     p_rp.set_defaults(func=_cmd_repack)
+
+
+def _count(text: str) -> int:
+    """An argparse type: an integer, 0 or more."""
+    value = int(text)
+    if value < 0:
+        raise argparse.ArgumentTypeError("must be 0 or more")
+    return value
+
+
+def _dollars(text: str) -> float:
+    """An argparse type: a dollar amount, 0 or more."""
+    value = float(text)
+    if not value >= 0:  # a NaN compares false and is refused with the negatives
+        raise argparse.ArgumentTypeError("must be 0 or more")
+    return value
 
 
 def _add_describe_parser(csub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     """`loom code describe`: LLM one-liners for the top-PageRank chunks."""
     p_desc = csub.add_parser("describe", help="LLM contextual one-liners for top-PageRank chunks.")
     _add_common(p_desc)
-    p_desc.add_argument("--top-pct", type=float, default=20.0)
-    p_desc.add_argument("--limit", type=int, default=0, help="max chunks (0 = all in pct)")
+    p_desc.add_argument(
+        "--top-pct",
+        type=float,
+        default=20.0,
+        help="percent of files, ranked by PageRank, whose chunks are described (default: 20)",
+    )
+    p_desc.add_argument(
+        "--limit",
+        type=_count,
+        default=0,
+        help="most chunks this run describes (0 = all in pct); a rerun skips described chunks",
+    )
+    p_desc.add_argument(
+        "--max-usd",
+        type=_dollars,
+        default=0.0,
+        help="stop before a description that would take this run's provider spend past "
+        "this many dollars (0 = no cap); needs a price for the description model and for an "
+        "embedding model that reports usage",
+    )
     p_desc.add_argument(
         "--suffix",
         default="",
         help="only files with this suffix (e.g. .cpp — implementation files "
         "move conceptual retrieval; headers dominate PageRank)",
     )
-    p_desc.add_argument("--concurrency", type=int, default=8)
+    p_desc.add_argument(
+        "--concurrency",
+        type=int,
+        default=8,
+        help="limit on concurrent file reads and, separately, on concurrent chunk "
+        "descriptions (default: 8)",
+    )
     p_desc.set_defaults(func=_cmd_describe)
 
 
@@ -255,9 +319,7 @@ def _add_answers_purge_parser(csub: argparse._SubParsersAction[argparse.Argument
     """`loom code answers-purge`: tombstone cached code.ask answers."""
     p_purge = csub.add_parser(
         "answers-purge",
-        help="Tombstone cached code.ask answers (after a synthesis-model "
-        "upgrade, stale weaker-model answers would otherwise be served "
-        "forever — the cache only self-invalidates on cited-file change). "
+        help="Tombstone stored code.ask answers. "
         "Dry run by default (counts and samples the matches); --apply tombstones.",
     )
     p_purge.add_argument(
@@ -316,14 +378,32 @@ def _add_export_matrix_parser(csub: argparse._SubParsersAction[argparse.Argument
     )
     _add_common(p_matrix)
     p_matrix.add_argument("--prs", type=int, default=3000, help="window of most recent merged PRs")
-    p_matrix.add_argument("--min-together", type=int, default=4)
-    p_matrix.add_argument("--min-conf", type=float, default=0.5)
-    p_matrix.add_argument("--max-partners", type=int, default=6)
+    p_matrix.add_argument(
+        "--min-together",
+        type=int,
+        default=4,
+        help="fewest merged PRs a file pair must have changed together in (default: 4)",
+    )
+    p_matrix.add_argument(
+        "--min-conf",
+        type=float,
+        default=0.5,
+        help="lowest confidence a pair needs: PRs that changed both files / PRs that "
+        "changed the source file (default: 0.5)",
+    )
+    p_matrix.add_argument(
+        "--max-partners",
+        type=int,
+        default=6,
+        help="most co-changing files listed per source file (default: 6)",
+    )
     p_matrix.add_argument(
         "--max-rows", type=int, default=40, help="cap on source files (0 = all); ~55 tokens per row"
     )
     p_matrix.add_argument("--out", default="", help="write markdown here instead of stdout")
-    p_matrix.add_argument("--json", action="store_true")
+    p_matrix.add_argument(
+        "--json", action="store_true", help="print the pairs as JSON instead of markdown"
+    )
     p_matrix.set_defaults(func=_cmd_export_matrix)
 
 
@@ -405,7 +485,9 @@ def register_code_cli(sub: argparse._SubParsersAction[argparse.ArgumentParser]) 
         "reranker fine-tuning.",
     )
     _add_common(p_pairs)
-    p_pairs.add_argument("--days", type=int, default=90)
+    p_pairs.add_argument(
+        "--days", type=int, default=90, help="read traffic from the last N days (default: 90)"
+    )
     p_pairs.add_argument("--out", required=True, help="output JSONL path")
     p_pairs.set_defaults(func=_cmd_export_pairs)
 
@@ -437,7 +519,7 @@ def register_code_cli(sub: argparse._SubParsersAction[argparse.ArgumentParser]) 
         help="Pre-seed the code.ask answer cache from a question list (one "
         "question per line, or JSONL with a 'question' field). Each miss "
         "pays one synthesis; every future asker fleet-wide gets the "
-        "cached answer. Safe to re-run: hits are free.",
+        "cached answer. Safe to re-run: a hit skips synthesis.",
     )
     p_warm.add_argument("file", help="questions file (text lines or JSONL)")
     _add_common(p_warm)
@@ -459,10 +541,22 @@ def register_code_cli(sub: argparse._SubParsersAction[argparse.ArgumentParser]) 
 
 
 def _register_backfill_prs(csub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
-    p_prs = csub.add_parser("backfill-prs", help="Merged-PR history from GitHub.")
+    p_prs = csub.add_parser("backfill-prs", help="Merged-PR history from GitHub or a Forgejo host.")
     _add_common(p_prs)
-    p_prs.add_argument("--months", type=int, default=None)
-    p_prs.add_argument("--max-prs", type=int, default=100000)
+    p_prs.add_argument(
+        "--months",
+        type=int,
+        default=None,
+        help="how many months back to fetch merged PRs (default: the code_pr_backfill_months "
+        "setting)",
+    )
+    p_prs.add_argument(
+        "--max-prs",
+        type=int,
+        default=100000,
+        help="stop after this many PRs; checked between days, so the last day's PRs are "
+        "all written and can take the total past it",
+    )
     p_prs.set_defaults(func=_cmd_backfill_prs)
 
 
@@ -487,8 +581,18 @@ def _add_reconcile_parser(csub: Any) -> None:
     p_rec.add_argument("--namespace", default=None, help="default: LOOM_CODE_NAMESPACE")
     p_rec.add_argument("--heal", action="store_true", help="re-ingest the stale paths")
     p_rec.add_argument("--limit", type=int, default=0, help="max paths to heal (0 = all)")
-    p_rec.add_argument("--max-commits", type=int, default=1000)
-    p_rec.add_argument("--no-fetch", action="store_true")
+    p_rec.add_argument(
+        "--max-commits",
+        type=int,
+        default=1000,
+        help="most distinct chunk commits checked (default: 1000); past it the stale count "
+        "is a lower bound",
+    )
+    p_rec.add_argument(
+        "--no-fetch",
+        action="store_true",
+        help="check the clone's current tip without fetching upstream",
+    )
     p_rec.add_argument("--show", type=int, default=20, help="stale paths to print")
     p_rec.set_defaults(func=_cmd_reconcile)
 

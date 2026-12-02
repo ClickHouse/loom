@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import gzip
+import json
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -183,6 +185,10 @@ def test_default_health_and_probes_do_not_read_capacity(app: FastAPI, router: _R
         "bad-time",
         "oversized",
         "timeout",
+        "deep-json",
+        "duplicate-key",
+        "redirect",
+        "gzip",
     ],
 )
 def test_unavailable_or_untrusted_router_evidence_never_becomes_a_zero_count(
@@ -200,6 +206,34 @@ def test_unavailable_or_untrusted_router_evidence_never_becomes_a_zero_count(
         router.answer["placements_max"] = False
     elif failure == "bad-time":
         router.answer["observed_at"] = "not-an-observation"
+    elif failure in ("deep-json", "duplicate-key"):
+        body = {
+            "deep-json": b"[" * 8000,
+            # A complete answer whose count a second `placed_orgs` would replace.
+            "duplicate-key": json.dumps(router.answer)[:-1].encode() + b', "placed_orgs": 0}',
+        }[failure]
+
+        async def raw(request: httpx.Request) -> httpx.Response:
+            router.calls.append(request)
+            return httpx.Response(200, content=body)
+
+        monkeypatch.setattr(router, "handle", raw)
+    elif failure == "gzip":
+
+        async def compressed(request: httpx.Request) -> httpx.Response:
+            router.calls.append(request)
+            assert request.headers["Accept-Encoding"] == "identity"
+            packed = gzip.compress(json.dumps(router.answer).encode())
+            return httpx.Response(200, content=packed, headers={"Content-Encoding": "gzip"})
+
+        monkeypatch.setattr(router, "handle", compressed)
+    elif failure == "redirect":
+
+        async def redirect(request: httpx.Request) -> httpx.Response:
+            router.calls.append(request)
+            return httpx.Response(307, headers={"Location": "https://elsewhere.test/"})
+
+        monkeypatch.setattr(router, "handle", redirect)
     elif failure == "timeout":
 
         async def unanswered(_request: httpx.Request) -> httpx.Response:

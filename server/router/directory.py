@@ -8,11 +8,13 @@ Every statement the router runs against it is here. Three things serialize place
   (`attach_place`) both take before they insert, so a cell's count and quota are judged one
   placement at a time; a live placement reads the winner again once it holds the lock, so an
   org a batch placed meanwhile is answered as placed;
-- a transaction-scoped lock on the org (`_PLACE_LOCK`) between live placements, so two cells
-  placing one org at once agree on the winner, and a retry of the same call answers the
-  same; a batch takes none, since no other cell exists while it runs;
-- the placements' primary key, as a backstop: every insert is `ON CONFLICT DO NOTHING`, and
-  only a row it returns is counted and audited.
+- transaction-scoped org locks (`_PLACE_LOCK`) before cell locks for live placements and
+  configuration updates. Configuration takes distinct numeric hash keys in order; the
+  first attach batch needs none while no other cell exists;
+- the placements' primary key, as a backstop. Live placement and first attach use
+  `ON CONFLICT DO NOTHING`; configuration inserts after its locked winner read. Only
+  inserted rows are counted. Every successful call writes an audit row before committing,
+  so a duplicate winner waits for synchronous durability too.
 """
 
 from __future__ import annotations
@@ -30,9 +32,17 @@ from uuid import UUID
 
 from server.core import cell as cell_state
 from server.core import pg
+from server.core.cell_identity import IDENTITY_BYTES
 from server.core.paths import ROUTER_MIGRATIONS_DIR
-from server.router import cell_admin
-from server.router.limits import MAX_BODY_BYTES
+from server.router import cell_admin, fingerprints, restore
+from server.router.limits import (
+    ATTACH_BATCH,
+    MAX_BODY_BYTES,
+    MAX_CELLS,
+    MAX_PAIR_BYTES,
+    MAX_RESERVATION_BYTES,
+    json_exceeds,
+)
 from server.settings import settings
 
 # The directory's own migration lock: never the memory authority's.
@@ -63,14 +73,19 @@ def _bound_s(statements: int) -> int:
     return STATEMENT_TIMEOUT_S + (statements + 1) * (STATEMENT_TIMEOUT_S + 1)
 
 
+# New placement: BEGIN, org lock, winner, cell lock, winner, insert, counter, winner,
+# audit, COMMIT. The audit also gives duplicate winners a synchronous durability fence.
+PLACE_STATEMENTS = 10
+PLACE_MAX_S = _bound_s(PLACE_STATEMENTS)  # not a setting: derived
 # The longest limit/credential change has ten statements: begin, directory lock, row,
 # other row, WAL, credential check, update, audit, read-back and commit.
 OPERATOR_CHANGE_MAX_S = _bound_s(10)  # not a setting: derived from the bound above
-# The longest a registration's directory write can take: thirteen statements (begin, lock,
-# row, five refusal reads, three inserts, read-back, commit); and its read before the probe:
-# six statements (the row, the first cell, then the credential, deployment id, host and
-# bucket reads). tests/unit/test_cell_register.py counts the statements against the code.
-REGISTER_STATEMENTS, REFUSAL_READ_STATEMENTS = 13, 6
+# Registration under the lock: begin, lock, row, seven refusal reads (first cell,
+# credential, deployment id, host, bucket, reservations, placements), three inserts,
+# read-back, commit. The read before the probe: the row, the first cell, then the
+# credential, deployment id, host, bucket, reservation and placement reads.
+# tests/unit/test_cell_register.py counts them.
+REGISTER_STATEMENTS, REFUSAL_READ_STATEMENTS = 15, 8
 REGISTER_MAX_S = _bound_s(REGISTER_STATEMENTS)
 REFUSAL_READ_MAX_S = _bound_s(REFUSAL_READ_STATEMENTS)
 # The attach calls' statements, which tests/unit/test_router_attach.py counts against the
@@ -82,6 +97,8 @@ REFUSAL_READ_MAX_S = _bound_s(REFUSAL_READ_STATEMENTS)
 OPERATOR_READ_STATEMENTS, ATTACH_READ_STATEMENTS = 3, 2
 ATTACH_CHANGE_STATEMENTS, ATTACH_PLACE_STATEMENTS, REMOVE_STATEMENTS = 9, 10, 9
 OPERATOR_READ_MAX_S = _bound_s(OPERATOR_READ_STATEMENTS)  # not a setting: derived
+RESTORE_READ_STATEMENTS = 7  # begin, index, cell lock, other, placements, audit, commit
+RESTORE_READ_MAX_S = _bound_s(RESTORE_READ_STATEMENTS)  # not a setting: derived
 REMOVE_MAX_S = _bound_s(REMOVE_STATEMENTS)  # not a setting: derived
 # Every directory connection commits through the synchronous standby and reads what
 # committed before each statement, whatever the database's defaults: a placement the
@@ -115,14 +132,13 @@ class Cell:
 
     def holds(self, presented: str) -> bool:
         """Whether `presented` (a credential's SHA-256) is this cell's, current or next."""
-        hashes = (self.credential_sha256, self.credential_next_sha256)
-        return holds(presented, [h for h in hashes if h])
+        return holds(presented, (self.credential_sha256, self.credential_next_sha256))
 
 
-def holds(presented: str, hashes: Iterable[str]) -> bool:
-    """Whether `presented` (a credential's SHA-256) is one of `hashes` (each set), in
-    constant time each."""
-    return any(hmac.compare_digest(presented, h) for h in hashes)
+def holds(presented: str, hashes: Iterable[str | None]) -> bool:
+    """Whether `presented` (a credential's SHA-256) is one of `hashes`, in constant time
+    each; an unset hash (no rotation pending) matches nothing."""
+    return any(h and hmac.compare_digest(presented, h) for h in hashes)
 
 
 class Refusal(RuntimeError):
@@ -168,11 +184,20 @@ async def _init(conn: Any) -> None:
                 typ, encoder=json.dumps, decoder=json.loads, schema="pg_catalog"
             )
     except BaseException as original:
-        # Only builtin codecs run here: this raw session has never been borrowed or
-        # held command locks. Quarantine before the driver can lose its ownership.
+        # Failed initialization cannot admit this raw session. A local abort alone
+        # does not acknowledge backend exit, so finish public close while still owned.
+        task = asyncio.current_task()
+        unknown = task is None or bool(task.cancelling())
+        if not unknown:
+            try:
+                await conn.close(timeout=STATEMENT_TIMEOUT_S)
+            except BaseException:  # noqa: BLE001 — close must preserve the first init failure.
+                unknown = True
         try:
             conn.terminate()
-        except BaseException:  # noqa: BLE001 — disposal must preserve the first init failure.
+        except BaseException:  # noqa: BLE001 — abort cannot replace the first init failure.
+            unknown = True
+        if unknown:
             try:
                 original.add_note("directory initialization session closure is unknown")
             except BaseException:  # noqa: BLE001 — diagnostics must preserve the first failure.
@@ -273,15 +298,17 @@ _CELL = f"SELECT {_CELL_COLUMNS} FROM loom_router.cells"
 
 
 # The row as registration reads it again: the Cell's columns and what a rerun compares
-# (its bucket, prefix and addresses, which never move on a rerun).
+# (its bucket, prefix and addresses, which never move on a rerun, and a later cell's
+# root-secret fingerprint).
 _REGISTERED = ("bucket", "bucket_prefix", "probe_url", "upstream_url")
-_CELL_REGISTERED = f"SELECT {_CELL_COLUMNS}, {', '.join(_REGISTERED)} FROM loom_router.cells"
+_RERUN = (*_REGISTERED, "keys_fp")
+_CELL_REGISTERED = f"SELECT {_CELL_COLUMNS}, {', '.join(_RERUN)} FROM loom_router.cells"
 _ROUTING = "SELECT cell, host, state, is_first, issuers, upstream_url FROM loom_router.cells"
 
 # Public administration identities are projected before driver materialization. The
 # generation is the update foundation's existing UUID, never a locally invented counter.
 _ADMINISTRATION = (
-    "cell, left(deployment_id, 257) AS deployment_id, "
+    f"cell, left(deployment_id, {IDENTITY_BYTES + 1}) AS deployment_id, "
     "left(break_glass::text, 1025) AS administration"
 )
 _ADMINISTRATION_READ_S = 2.0  # not a setting: fresh identity reads fit the fixed action envelope
@@ -310,7 +337,10 @@ async def _administration_read() -> AsyncIterator[Any]:
     """One fresh bounded read, with no fleet credential or successful-state cache."""
     async with _reading(), asyncio.timeout(_ADMINISTRATION_READ_S), _connection() as conn:
         async with conn.transaction(readonly=True):
-            await conn.execute("SET LOCAL statement_timeout = '2s'")
+            # SET takes no bind parameter; the value is this module's constant, in ms.
+            await conn.execute(
+                f"SET LOCAL statement_timeout = {int(_ADMINISTRATION_READ_S * 1000)}"
+            )
             yield conn
 
 
@@ -318,16 +348,17 @@ async def administration_identity(name: str, presented: str) -> dict[str, Any] |
     """Authenticate this exact row before exposing its two public bot identities."""
     async with _administration_read() as conn:
         row = await conn.fetchrow(
-            f"SELECT {_ADMINISTRATION}, credential_sha256, credential_next_sha256 "
+            f"SELECT {_ADMINISTRATION}, left(host, 513) AS host, state, mode, "
+            "credential_sha256, credential_next_sha256 "
             "FROM loom_router.cells WHERE cell = $1 LIMIT 1",
             name,
             timeout=_ADMINISTRATION_READ_S,
         )
         if row is None or not holds(
-            presented,
-            [value for value in (row["credential_sha256"], row["credential_next_sha256"]) if value],
+            presented, (row["credential_sha256"], row["credential_next_sha256"])
         ):
             return None
+        cell_admin.ready_host(row)
         return cell_admin.identity(row)
 
 
@@ -341,7 +372,7 @@ async def administration_cells(name: str | None = None) -> dict[str, Any]:
                 timeout=_ADMINISTRATION_READ_S,
             )
             if row is None:
-                raise cell_admin.InvalidAdministration("No such administration cell")
+                raise NoSuchCell(f"cell {name!r} is not in the directory")
             return {
                 "version": 1,
                 "cell": cell_admin.target(cell_admin.selected_record(row["payload"])),
@@ -349,7 +380,8 @@ async def administration_cells(name: str | None = None) -> dict[str, Any]:
         cells: list[dict[str, Any]] = []
         size = len(b'{"version":1,"cells":[]}')
         query = _administration_projection("ORDER BY cell LIMIT 4097")
-        async for row in conn.cursor(query, prefetch=1, timeout=_ADMINISTRATION_READ_S):
+        # Rows are at most 1 KiB, so a batch of 128 costs little past an unsupported cell.
+        async for row in conn.cursor(query, prefetch=128, timeout=_ADMINISTRATION_READ_S):
             target = cell_admin.target(cell_admin.selected_record(row["payload"]))
             size += len(
                 json.dumps(target, ensure_ascii=True, separators=(",", ":")).encode()
@@ -377,7 +409,7 @@ async def set_administration(
             raise OperatorRefused(reason)
         if found.row.state == "attaching":
             first = await conn.fetchrow(
-                "SELECT cell, state, mode FROM loom_router.cells WHERE is_first LIMIT 1"
+                "SELECT state, mode FROM loom_router.cells WHERE is_first LIMIT 1"
             )
             if first is None or first["state"] != "serving" or first["mode"] != "enforced":
                 raise OperatorRefused("the first cell must be serving and enforced")
@@ -431,6 +463,14 @@ class OperatorRefused(Refusal):
 
 class NoSuchCell(OperatorRefused):
     """The directory has no row for the cell named."""
+
+
+class SnapshotMoved(Exception):
+    """An audited restore read found another descriptor than the caller expected."""
+
+    def __init__(self, answer: dict[str, Any]) -> None:
+        super().__init__("the restore descriptor changed")
+        self.answer = answer
 
 
 # The directory lock, apart from the placements' per-org one. It keeps the rule the unique
@@ -544,7 +584,9 @@ class Registration:
     """What `loom cell prepare` registers: the cell's host (as `normalise_host` writes
     it), the deployment id its stores record, the SHA-256 of the credential it calls the
     router with, its document bucket and prefix, and the address its probe listener
-    answers at (the router's own LOOM_ROUTER_UPSTREAM_PROBE_URL for the first cell)."""
+    answers at (the router's own LOOM_ROUTER_UPSTREAM_PROBE_URL for the first cell).
+    A later registration also reserves the fingerprint pair its live processes and own row
+    agree on."""
 
     cell: str
     host: str
@@ -561,8 +603,37 @@ class Registration:
     processes_without_cell: int
     # Where the router forwards to the cell: the first cell's is the deployment the
     # router was put in front of (LOOM_ROUTER_UPSTREAM_URL), so registering it changes no
-    # route; a later cell's is '' until attach writes it.
+    # route; a later cell supplies its independently verified main-port origin.
     upstream_url: str = ""
+    current_fp: dict[str, Any] | None = None
+    next_fp: dict[str, Any] | None = None
+    # A later cell's root-secret fingerprint: the row's value, which `loom cell update`
+    # is checked against.
+    keys_fp: str = ""
+
+
+_REGISTRATION_RESERVATIONS = """
+WITH candidates AS MATERIALIZED (
+    SELECT cell, current_fp, next_fp, keys_fp,
+           coalesce(octet_length(current_fp::text), 0) AS current_bytes,
+           coalesce(octet_length(next_fp::text), 0) AS next_bytes,
+           octet_length(keys_fp) AS keys_bytes
+    FROM loom_router.cells ORDER BY cell LIMIT $1
+), checks AS (
+    SELECT count(*) < $1 AS count_fits,
+           coalesce(sum(current_bytes + next_bytes + keys_bytes), 0) <= $2 AS total_fits,
+           coalesce(bool_and(current_bytes <= $3 AND next_bytes <= $3
+                             AND keys_bytes <= $3), true) AS values_fit
+    FROM candidates
+), bounds AS (
+    SELECT *, count_fits AND total_fits AND values_fit AS fits FROM checks
+)
+SELECT cell, CASE WHEN fits THEN current_fp END AS current_fp,
+       CASE WHEN fits THEN next_fp END AS next_fp,
+       CASE WHEN fits THEN keys_fp END AS keys_fp,
+       count_fits, total_fits, values_fit
+FROM bounds LEFT JOIN candidates ON true ORDER BY cell
+"""
 
 
 def _overlaps(prefix: str, other: str) -> bool:
@@ -575,31 +646,40 @@ def _overlaps(prefix: str, other: str) -> bool:
 async def register(reg: Registration) -> tuple[Cell, bool]:
     """`loom cell prepare`: the cell's row as `attaching` (mode `recording` on the first
     cell, `enforced` on a later one), its host row and an audit row, in one transaction
-    under the directory lock; and whether this call wrote them.
+    under the directory lock; and whether this call wrote them. It expects a Registration
+    the router's parser (`app._registration`) already judged against the registered
+    stores.
 
     A rerun (a row of the same name) answers that row, or is refused when its first-cell
-    standing, deployment id, host, bucket, prefix or addresses differ from the row's or its
-    hash is neither the row's current nor next (`_rerun_refusal`); it runs none of the
-    checks below.
+    standing, deployment id, host, bucket, prefix, addresses or (on a later cell) pair or
+    root-secret fingerprint differ from the row's, or its hash is neither the row's current
+    nor next (`_rerun_refusal`); it runs none of the checks below.
 
     Refused: stores holding tenancy or state rows, a later cell whose bucket prefix holds
     objects or whose processes run without its LOOM_CELL, a second first cell, a later cell
     before the first is `serving`, a first cell with no upstream to copy, a credential hash
-    any cell holds as current or next, a deployment id or host another cell holds, and a
-    bucket prefix that shares objects with another cell's in a bucket of the same name."""
+    any cell holds as current or next, a deployment id or host another cell holds, a bucket
+    prefix that shares objects with another cell's in a bucket of the same name, and on a
+    later cell a root-secret fingerprint another cell records or a configured org placed in
+    another cell.
+    A later cell also publishes its verified current and next reservation in this transaction;
+    exact reruns retain that pair and its root-secret fingerprint, and never fill a missing
+    old reservation."""
     async with _reading(), _connection() as conn, conn.transaction():
         await conn.execute("SELECT pg_advisory_xact_lock($1)", _DIRECTORY_LOCK)
         held = await conn.fetchrow(f"{_CELL_REGISTERED} WHERE cell = $1 FOR UPDATE", reg.cell)
         if held is not None:
-            row = _cell({k: v for k, v in dict(held).items() if k not in _REGISTERED})
+            row = _cell({k: v for k, v in dict(held).items() if k not in _RERUN})
             if refusal := _rerun_refusal(held, reg):
                 raise OperatorRefused(refusal)
             return row, False
         await _refuse_registration(conn, reg)
+        # A first cell registers None, None and '', the values attach/begin replaces.
         await conn.execute(
             "INSERT INTO loom_router.cells (cell, is_first, host, state, mode, mode_set_at, "
-            "credential_sha256, deployment_id, bucket, bucket_prefix, probe_url, upstream_url) "
-            "VALUES ($1, $2, $3, 'attaching', $4, now(), $5, $6, $7, $8, $9, $10)",
+            "credential_sha256, deployment_id, bucket, bucket_prefix, probe_url, upstream_url, "
+            "current_fp, next_fp, keys_fp) VALUES ($1, $2, $3, 'attaching', $4, now(), $5, $6, "
+            "$7, $8, $9, $10, $11, $12, $13)",
             reg.cell,
             reg.is_first,
             reg.host,
@@ -610,6 +690,9 @@ async def register(reg: Registration) -> tuple[Cell, bool]:
             reg.bucket_prefix,
             reg.probe_url,
             reg.upstream_url,
+            reg.current_fp,
+            reg.next_fp,
+            reg.keys_fp,
         )
         await conn.execute(
             "INSERT INTO loom_router.hosts (host, cell) VALUES ($1, $2)", reg.host, reg.cell
@@ -626,6 +709,8 @@ async def register(reg: Registration) -> tuple[Cell, bool]:
                 "bucket_prefix": reg.bucket_prefix,
                 "probe_url": reg.probe_url,
                 "upstream_url": reg.upstream_url,
+                "keys_fp": reg.keys_fp,
+                "fingerprints_written": not reg.is_first,
             },
         )
         written = await conn.fetchrow(f"{_CELL} WHERE cell = $1", reg.cell)
@@ -646,8 +731,9 @@ def _rerun_refusal(held: Mapping[str, Any], reg: Registration) -> str:
         )
     if (held["deployment_id"], held["host"]) != (reg.deployment_id, reg.host):
         return f"cell {cell!r} is registered with another deployment id or host"
-    hashes = [h for h in (held["credential_sha256"], held["credential_next_sha256"]) if h]
-    if not holds(reg.credential_sha256, hashes):
+    if not holds(
+        reg.credential_sha256, (held["credential_sha256"], held["credential_next_sha256"])
+    ):
         return f"that credential hash is not cell {cell!r}'s: rotate it with `loom cell credential`"
     if (held["bucket"], held["bucket_prefix"]) != (reg.bucket, reg.bucket_prefix):
         return (
@@ -664,11 +750,41 @@ def _rerun_refusal(held: Mapping[str, Any], reg: Registration) -> str:
             f"cell {cell!r} is registered with probe address {held['probe_url']}: run "
             "`loom cell prepare` with that --probe-url"
         )
+    if not reg.is_first and held["upstream_url"] != reg.upstream_url:
+        if not held["upstream_url"]:
+            return (
+                f"cell {cell!r} is registered with a blank upstream, which prepare never "
+                "fills: a cell with no placements may clear its state (fenced state "
+                f"cleanup), run `loom cell remove --cell {cell}` and prepare again"
+            )
+        return f"cell {cell!r} is registered with another upstream; prepare never moves it"
     if reg.is_first and reg.upstream_url and held["upstream_url"] != reg.upstream_url:
         return (
             f"cell {cell!r} is registered with upstream {held['upstream_url']}: set this router "
             "replica's LOOM_ROUTER_UPSTREAM_URL to it"
         )
+    if not reg.is_first:
+        if fingerprints.later_pair_refusal(held):
+            return (
+                "the later cell has no readable registered fingerprint pair; "
+                "prepare never repairs it"
+            )
+        if _as_json(held["current_fp"], held["next_fp"]) != _as_json(reg.current_fp, reg.next_fp):
+            return (
+                f"cell {cell!r} is registered with another fingerprint pair: run its processes "
+                "on the registered configuration, or, once prepare has written its rows, use "
+                "`loom cell update`; a cell with no placements may instead run `loom cell "
+                f"remove --cell {cell}` (after the fenced state cleanup if it has local rows) "
+                "and prepare again"
+            )
+        if held["keys_fp"] != reg.keys_fp:
+            return (
+                f"cell {cell!r} runs with another root secret than it was prepared with: "
+                "prepare and `loom cell update` refuse it until it runs with the original "
+                "root secret again; a cell with no placements may instead clear its "
+                f"state (fenced state cleanup), run `loom cell remove --cell {cell}` and "
+                "prepare again"
+            )
     return ""
 
 
@@ -770,6 +886,48 @@ async def _refuse_registration(conn: Any, reg: Registration) -> None:
                     f"bucket {reg.bucket!r} prefix {reg.bucket_prefix!r} shares objects "
                     f"with cell {other['cell']!r}'s ({other['bucket_prefix']!r})"
                 )
+    if not reg.is_first:
+        reservations = await conn.fetch(
+            _REGISTRATION_RESERVATIONS,
+            MAX_CELLS,
+            MAX_RESERVATION_BYTES,
+            MAX_BODY_BYTES,
+        )
+        bounds = reservations[0]
+        if not bounds["count_fits"]:
+            raise OperatorRefused(f"the directory holds {MAX_CELLS} cells, its most")
+        if not bounds["total_fits"]:
+            raise OperatorRefused(
+                f"the cells' registered current and next values and keys_fp exceed "
+                f"{MAX_RESERVATION_BYTES} bytes in total: shrink cell configurations with "
+                "`loom cell update`, or remove an attaching cell that holds no placement, "
+                "before registering another"
+            )
+        if not bounds["values_fit"]:
+            raise OperatorRefused(
+                f"a registered pair value or keys_fp exceeds {MAX_BODY_BYTES} bytes"
+            )
+        accepted = [value for value in (reg.current_fp, reg.next_fp) if value is not None]
+        for other in reservations:
+            if other["keys_fp"] and other["keys_fp"] == reg.keys_fp:
+                raise OperatorRefused(
+                    f"cell {other['cell']!r} records the same root-secret fingerprint (keys_fp)"
+                )
+            pair = [value for value in (other["current_fp"], other["next_fp"]) if value is not None]
+            if reason := fingerprints.reservation_refusal(accepted, pair):
+                raise OperatorRefused(f"cell {other['cell']!r}: {reason}")
+        # `update_configuration` refuses a configured org placed in another cell, so a
+        # pair naming one would register and then never update.
+        orgs = sorted(
+            {org for value in accepted for org in value["fields"].get("configured_orgs", [])}
+        )
+        placed = await conn.fetchrow(
+            "SELECT org, cell FROM loom_router.placements WHERE org = ANY($1::text[]) "
+            "ORDER BY org LIMIT 1",
+            orgs,
+        )
+        if placed is not None:
+            raise OperatorRefused(f"org {placed['org']!r} is placed in cell {placed['cell']!r}")
 
 
 async def first_cell() -> Cell | None:
@@ -788,59 +946,82 @@ async def first_cell_named(cell_name: str) -> Cell | None:
     return _cell(row) if row else None
 
 
-async def capacity(cell_name: str) -> tuple[Cell, datetime] | None:
-    """One named cell's placement limits and the database statement's observation time."""
+@dataclass(frozen=True)
+class Capacity:
+    """One cell's placement limits, its credential hashes and when the statement read them."""
+
+    cell: str
+    deployment_id: str
+    placed: int
+    placements_max: int | None
+    closed: bool
+    credential_sha256: str
+    credential_next_sha256: str | None
+    observed_at: datetime
+
+    def holds(self, presented: str) -> bool:
+        return holds(presented, (self.credential_sha256, self.credential_next_sha256))
+
+
+async def capacity(cell_name: str) -> Capacity | None:
+    """One named cell's placement limits, reading no fingerprint."""
     async with _reading(), _connection() as conn:
         row = await conn.fetchrow(
-            f"SELECT capacity.*, statement_timestamp() AS observed_at "
-            f"FROM ({_CELL} WHERE cell = $1) AS capacity",
+            "SELECT cell, deployment_id, placed, placements_max, closed, credential_sha256, "
+            "credential_next_sha256, statement_timestamp() AS observed_at "
+            "FROM loom_router.cells WHERE cell = $1",
             cell_name,
         )
-    if row is None:
-        return None
-    fields = dict(row)
-    observed_at = fields.pop("observed_at")
-    return _cell(fields), observed_at
+    return Capacity(**dict(row)) if row else None
 
 
-async def place(org: str, cell_name: str, refusal: Callable[[Cell], str]) -> tuple[str, str]:
-    """Place `org` in `cell_name` unless it is placed already; the (cell, deployment id)
-    that holds it. An org placed already answers its cell, whatever the cell's state.
-    Otherwise the cell's row is locked, the winner read again (an attach batch holds the row
-    lock, not the org's), and the row judged (`refusal`, then its quota), so a change to it
-    waits for the placement and the quota holds across router replicas; a refused placement
-    raises PlacementRefused and writes nothing, and a new org name longer than
-    `cell.ORG_MAX_BYTES` raises OrgTooLong (one placed before the limit answers its cell, as
-    any placed org does)."""
+async def place(
+    org: str,
+    cell_name: str,
+    refusal: Callable[[Cell], str],
+    *,
+    actor: str,
+    verify: Callable[[Cell], str] | None = None,
+) -> tuple[str, str]:
+    """The permanent winner of `org`, with every successful call audited and committed
+    synchronously. `verify` judges the requested cell's locked identity even for a winner
+    already there; `refusal` and quota judge new placements only. A winner elsewhere needs
+    neither check. The org lock and cell row lock serialize live and attach placements."""
     async with _reading(), _connection() as conn, conn.transaction():
-        # Placements of one org run one at a time, whichever cell asks: the later one
-        # reads the earlier one's winner.
         await conn.execute("SELECT pg_advisory_xact_lock($1, hashtext($2))", _PLACE_LOCK, org)
         row = await conn.fetchrow(_WINNER, org)
-        if row is None:
-            _refuse_long([org])
+        if row is None or (verify is not None and row["cell"] == cell_name):
+            if row is None:
+                _refuse_long([org])
             locked = await conn.fetchrow(f"{_CELL} WHERE cell = $1 FOR UPDATE", cell_name)
             if locked is None:
                 raise PlacementRefused(f"cell {cell_name!r} is not in the directory")
-            # An attach batch of this cell, which holds the row lock and not the org's, may
-            # have placed the org since the first read: it is answered as placed.
+            candidate = _cell(locked)
+            # An attach batch holds this row's lock rather than the org's.
             row = await conn.fetchrow(_WINNER, org)
+            if (row is None or row["cell"] == cell_name) and verify is not None:
+                if reason := verify(candidate):
+                    raise PlacementRefused(reason)
             if row is None:
-                await _place_one(conn, org, cell_name, _cell(locked), refusal)
+                await _place_one(conn, org, cell_name, candidate, refusal)
                 row = await conn.fetchrow(_WINNER, org)
-    return str(row["cell"]), str(row["deployment_id"])
+        winner = str(row["cell"]), str(row["deployment_id"])
+        await conn.execute(
+            "INSERT INTO loom_router.audit (actor, action, detail) VALUES ($1, 'place', $2)",
+            actor,
+            {"org": org, "cell": winner[0]},
+        )
+    return winner
 
 
 async def _place_one(
     conn: Any, org: str, cell_name: str, candidate: Cell, refusal: Callable[[Cell], str]
 ) -> None:
-    """Judge the locked row (`refusal`, then its quota) and insert the placement; its count
-    and audit row only when the insert wrote it."""
+    """Judge the locked row and insert the placement, counted only when written."""
     if reason := refusal(candidate):
         raise PlacementRefused(reason)
-    quota = candidate.placements_max
-    if quota is not None and candidate.placed >= quota:
-        raise PlacementRefused(f"cell {cell_name!r} holds its quota of orgs")
+    if reason := _quota_refusal(candidate, 1):
+        raise PlacementRefused(reason)
     inserted = await conn.fetchval(
         "INSERT INTO loom_router.placements (org, cell) VALUES ($1, $2) "
         "ON CONFLICT DO NOTHING RETURNING org",
@@ -852,11 +1033,12 @@ async def _place_one(
     await conn.execute(
         "UPDATE loom_router.cells SET placed = placed + 1 WHERE cell = $1", cell_name
     )
-    await conn.execute(
-        "INSERT INTO loom_router.audit (actor, action, detail) VALUES ($1, 'place', $2)",
-        f"cell:{cell_name}",
-        {"org": org, "cell": cell_name},
-    )
+
+
+def _quota_refusal(row: Cell, additional: int) -> str:
+    if row.placements_max is not None and row.placed + additional > row.placements_max:
+        return f"cell {row.cell!r} holds its quota of orgs"
+    return ""
 
 
 def _refuse_long(orgs: Iterable[str]) -> None:
@@ -950,50 +1132,6 @@ def attach_refusal(
     return ""
 
 
-def _fingerprint_refusal(found: Attaching, name: str, value: dict[str, Any]) -> str:
-    """Why a posted fingerprint is not this row's cell ('' when it is): its stores and
-    hosts, the servers' own values, equal the row's."""
-    fields = value["fields"]
-    row = found.row
-    expected = {
-        "deployment_id": row.deployment_id,
-        "bucket": found.bucket,
-        "bucket_prefix": found.bucket_prefix,
-        "public_host": row.host,
-    }
-    differ = [k for k, want in expected.items() if fields.get(k, cell_state.DEFAULTS[k]) != want]
-    if differ:
-        return f"{name}'s {', '.join(differ)} differ from cell {row.cell!r}'s registration"
-    issuer_host = fields.get("oauth_issuer_host", cell_state.DEFAULTS["oauth_issuer_host"])
-    if issuer_host != row.host:
-        return (
-            f"{name}'s oauth_issuer_host is not cell {row.cell!r}'s host {row.host!r}: the "
-            "router attaches no issuer host other than the cell's own"
-        )
-    return ""
-
-
-# An org as a placement body carries it at most: ORG_MAX_BYTES bytes, each escaped in JSON
-# to at most six (`\u00XX`).
-_PLACEMENT_ORG_MAX = 6 * cell_state.ORG_MAX_BYTES  # not a setting: derived
-
-
-def _placement_refusal(cell: str, name: str, value: dict[str, Any]) -> str:
-    """Why a fingerprint is too large for the cell's live placements ('' when it is not): a
-    placement body (`{org, cell, fingerprint}`, the org at its longest) past the router's
-    MAX_BODY_BYTES would refuse every new org; the largest fields are named."""
-    # The default encoding is the longest: spaces after separators, non-ASCII escaped.
-    size = len(json.dumps({"org": "", "cell": cell, "fingerprint": value})) + _PLACEMENT_ORG_MAX
-    if size <= MAX_BODY_BYTES:
-        return ""
-    sizes = sorted(((len(json.dumps(v)), k) for k, v in value["fields"].items()), reverse=True)
-    largest = ", ".join(k for _, k in sizes[:3])
-    return (
-        f"{name} makes a placement body of up to {size} bytes, past the router's "
-        f"{MAX_BODY_BYTES}: its largest fields are {largest}"
-    )
-
-
 def _as_json(*values: Any) -> str:
     """Values in one canonical JSON text, which tells `false`, `0` and `0.0` apart."""
     return json.dumps(values, sort_keys=True)
@@ -1005,13 +1143,17 @@ def begin_refusal(found: Attaching, begin: Begin) -> str:
     if reason := attach_refusal(found, begin.deployment_id, begun=False):
         return reason
     row = found.row
-    for name, value in (("current_fp", begin.current_fp), ("next_fp", begin.next_fp)):
-        if value is None:
-            continue
-        if reason := _fingerprint_refusal(found, name, value) or _placement_refusal(
-            row.cell, name, value
-        ):
-            return reason
+    registered = {
+        "cell": row.cell,
+        "deployment_id": row.deployment_id,
+        "bucket": found.bucket,
+        "bucket_prefix": found.bucket_prefix,
+        "host": row.host,
+    }
+    if reason := fingerprints.registration_pair_refusal(
+        registered, begin.current_fp, begin.next_fp
+    ):
+        return reason
     # Compared as JSON, not as Python values, where `false == 0` and `1 == 1.0`: a rerun
     # writes the fingerprints again only when they are the row's to the type.
     if row.current_fp is not None and _as_json(row.current_fp, row.next_fp) != _as_json(
@@ -1032,6 +1174,67 @@ async def attach_read(cell_name: str, *, audited: bool = False) -> Attaching:
     if found is None:
         raise NoSuchCell(f"cell {cell_name!r} is not in the directory")
     return _attaching(found, other)
+
+
+async def _restore_page(
+    conn: Any,
+    cell_name: str,
+    deployment_id: str,
+    after: str | None,
+    expected_sha256: str | None,
+) -> dict[str, Any] | SnapshotMoved:
+    if not await conn.fetchval(
+        "SELECT indisvalid AND indisready FROM pg_index "
+        "WHERE indexrelid=to_regclass('loom_router.placements_by_cell_org')"
+    ):
+        raise OperatorRefused("restore needs the current directory schema: run loom router migrate")
+    row = await conn.fetchrow(f"{_CELL_REGISTERED} WHERE cell = $1 FOR UPDATE", cell_name)
+    if row is None:
+        raise NoSuchCell(f"cell {cell_name!r} is not in the directory")
+    if row["deployment_id"] != deployment_id:
+        raise OperatorRefused("the restored stores name another deployment")
+    descriptor = {k: row[k] for k in restore.DESCRIPTOR_KEYS if k != "sole_cell"}
+    descriptor["sole_cell"] = await conn.fetchval(_OTHER, cell_name) is None
+    restore.validate_descriptor(descriptor)
+    sha = restore.digest(descriptor)
+    answer: dict[str, Any] | SnapshotMoved
+    if expected_sha256 is not None and sha != expected_sha256:
+        answer = SnapshotMoved({"descriptor": descriptor, "sha256": sha})
+    else:
+        predicate = " AND org > $2" if after is not None else ""
+        args = [cell_name, after] if after is not None else [cell_name]
+        rows = await conn.fetch(
+            "SELECT org FROM loom_router.placements WHERE cell = $1 "
+            + predicate
+            + f" ORDER BY org LIMIT {ATTACH_BATCH + 1}",
+            *args,
+        )
+        answer = restore.page(descriptor, [r["org"] for r in rows])
+    await _audit(conn, "restore_read", {"cell": cell_name, "after": after})
+    return answer
+
+
+async def restore_read(
+    cell_name: str, deployment_id: str, after: str | None, expected_sha256: str | None
+) -> dict[str, Any]:
+    """One audited page; one supervisor closes its session before pool release. A changed
+    descriptor is raised as SnapshotMoved after its audit row commits."""
+    try:
+        answer = await _control_transaction(
+            lambda conn: _restore_page(conn, cell_name, deployment_id, after, expected_sha256),
+            seconds=RESTORE_READ_MAX_S,
+        )
+    except DirectoryUnavailable as error:
+        if isinstance(error.__cause__, TimeoutError):
+            raise DirectoryUnavailable(
+                "restore-read reached its directory deadline"
+            ) from error.__cause__
+        raise
+    except ValueError as error:
+        raise OperatorRefused("the directory restore metadata is invalid") from error
+    if isinstance(answer, SnapshotMoved):
+        raise answer
+    return answer
 
 
 # Every acceptance controller compares the full registration and exact JSON pair.
@@ -1091,7 +1294,7 @@ class _ControlOwner:
 
     def start[T](self, work: Callable[[], Awaitable[T]]) -> asyncio.Task[T | _ControlFatal]:
         task = asyncio.create_task(_control_result(work))
-        task.add_done_callback(pg._retrieve_task)
+        task.add_done_callback(pg.retrieve_task)
         return task
 
     async def wait[T](self, task: asyncio.Task[T | _ControlFatal], end: float) -> T:
@@ -1247,6 +1450,246 @@ async def claim(cell_name: str, expected: Control) -> Attaching:
         return _attaching(written, _found.other)
 
     return await _attach_change(cell_name, expected, change_locked, claim=True)
+
+
+async def update_addresses(
+    cell_name: str,
+    probe_url: str,
+    upstream_url: str,
+    *,
+    expected: Control,
+    configured: Callable[[], bool],
+) -> Attaching:
+    """Commit only the addresses whose stores were just proved outside this transaction."""
+
+    async def change(conn: Any, found: Attaching) -> Attaching:
+        if not configured():
+            raise OperatorRefused(
+                "the contacted router's configured addresses changed during proof"
+            )
+        if not found.row.is_first and upstream_url != found.upstream_url:
+            raise OperatorRefused("a later cell probe refresh cannot change its upstream address")
+        await conn.execute(
+            (
+                "UPDATE loom_router.cells SET probe_url=$2, upstream_url=$3, updated_at=now() "
+                "WHERE cell=$1"
+            ),
+            cell_name,
+            probe_url,
+            upstream_url,
+        )
+        await _audit(
+            conn,
+            "addresses",
+            {"cell": cell_name, "probe_url": probe_url, "upstream_url": upstream_url},
+        )
+        row = await conn.fetchrow(f"{_CELL_ATTACH} WHERE cell=$1", cell_name)
+        return _attaching(row, found.other)
+
+    return await _attach_change(cell_name, expected, change)
+
+
+async def configuration_placements(
+    cell_name: str, orgs: list[str], *, expected: Control, keys_fp: str
+) -> list[str]:
+    """Acknowledge actual immutable winners before the cell repairs local tenancy."""
+    _refuse_long(orgs)
+
+    async def read(conn: Any, found: Attaching) -> list[str]:
+        if (
+            await conn.fetchval("SELECT keys_fp FROM loom_router.cells WHERE cell=$1", cell_name)
+            != keys_fp
+        ):
+            raise OperatorRefused(
+                "cell root-secret fingerprint changed; configuration update refuses"
+            )
+        accepted = [
+            value for value in (found.row.current_fp, found.row.next_fp) if value is not None
+        ]
+        if not accepted or any(not fingerprints.readable(value) for value in accepted):
+            raise OperatorRefused(
+                "configured placement proof needs readable directory reservations"
+            )
+        configured = {
+            org for value in accepted for org in value["fields"].get("configured_orgs", [])
+        }
+        if not set(orgs) <= configured:
+            raise OperatorRefused("placement proof names an org outside the reserved configuration")
+        rows = await conn.fetch(
+            "SELECT org, cell FROM loom_router.placements WHERE org=ANY($1::text[]) ORDER BY org",
+            sorted(set(orgs)),
+        )
+        for row in rows:
+            if row["cell"] != cell_name:
+                raise OperatorRefused(f"org {row['org']!r} is placed in cell {row['cell']!r}")
+        await _audit(
+            conn,
+            "configuration_placements",
+            {"cell": cell_name, "named": len(set(orgs)), "held": len(rows)},
+        )
+        return [str(row["org"]) for row in rows]
+
+    return await _attach_change(cell_name, expected, read)
+
+
+def _later_configuration_refusal(
+    row: Cell,
+    expected: Control,
+    current: dict[str, Any],
+    pending: dict[str, Any] | None,
+) -> str:
+    """A later cell's pair keeps registration's bound, so a prepare rerun's body can
+    carry it, and, until the cell serves, one configured-org set; checked before the
+    placements read, as `loom cell update` checks it first. A first cell has neither."""
+    if row.is_first:
+        return ""
+    if json_exceeds((current, pending), MAX_PAIR_BYTES):
+        return f"a later cell's configuration pair exceeds {MAX_PAIR_BYTES // 1024} KiB"
+    if row.state == "serving":
+        return ""
+    held = (expected.values["current_fp"], expected.values["next_fp"])
+    return fingerprints.org_change_refusal([*held, current, pending])
+
+
+async def update_configuration(
+    cell_name: str,
+    target: dict[str, Any],
+    action: str,
+    *,
+    keys_fp: str,
+    refusal: Callable[[Cell], str],
+    expected: Control,
+) -> Attaching:
+    """Reserve acceptance and configured placements in one bounded directory commit."""
+    try:
+        current, pending = fingerprints.configuration_pair(
+            expected.values.get("current_fp"), expected.values.get("next_fp"), target, action
+        )
+    except fingerprints.ConfigurationRefused as error:
+        raise OperatorRefused(error.reason) from None
+    accepted = [value for value in (current, pending) if value is not None]
+    desired_orgs = {org for value in accepted for org in value["fields"].get("configured_orgs", [])}
+    prior_orgs = {
+        org
+        for value in (expected.values["current_fp"], expected.values["next_fp"])
+        if value is not None
+        for org in value["fields"].get("configured_orgs", [])
+    }
+    orgs = sorted(desired_orgs | prior_orgs)
+    _refuse_long(orgs)
+
+    async def locked(conn: Any) -> Attaching:
+        # Numeric hash order matches live placement locks, including hash collisions.
+        await conn.execute(
+            "WITH keys AS MATERIALIZED (SELECT DISTINCT hashtext(org) AS key "
+            "FROM unnest($2::text[]) AS org ORDER BY key) "
+            "SELECT pg_advisory_xact_lock($1, key) FROM keys ORDER BY key",
+            _PLACE_LOCK,
+            orgs,
+        )
+        await conn.execute("SELECT pg_advisory_xact_lock($1)", _DIRECTORY_LOCK)
+        raw = await conn.fetchrow(
+            f"SELECT {_CELL_COLUMNS}, {', '.join(_ATTACH_EXTRA)}, keys_fp "
+            "FROM loom_router.cells WHERE cell=$1 FOR UPDATE",
+            cell_name,
+        )
+        if raw is None:
+            raise NoSuchCell(f"cell {cell_name!r} is not in the directory")
+        row = dict(raw)
+        recorded_keys = row.pop("keys_fp")
+        others = await conn.fetch(
+            "SELECT cell, current_fp, next_fp FROM loom_router.cells WHERE cell<>$1 ORDER BY cell",
+            cell_name,
+        )
+        found = _attaching(row, str(others[0]["cell"]) if others else None)
+        if reason := control_refusal(found, expected):
+            raise OperatorRefused(reason)
+        if recorded_keys != keys_fp:
+            raise OperatorRefused(
+                "cell root-secret fingerprint changed; configuration update refuses"
+            )
+        registered = {name: getattr(found, name) for name in ("bucket", "bucket_prefix")}
+        registered.update(
+            cell=cell_name, deployment_id=found.row.deployment_id, host=found.row.host
+        )
+        if reason := fingerprints.registration_pair_refusal(registered, current, pending):
+            raise OperatorRefused(reason)
+        for other in others:
+            reserved = [
+                other[name] for name in ("current_fp", "next_fp") if other[name] is not None
+            ]
+            if reason := fingerprints.reservation_refusal(accepted, reserved):
+                raise OperatorRefused(f"cell {other['cell']!r}: {reason}")
+        if reason := _later_configuration_refusal(found.row, expected, current, pending):
+            raise OperatorRefused(reason)
+        await conn.execute("SELECT pg_logical_emit_message(true, 'loom.control', '')")
+        placed = await conn.fetch(
+            "SELECT org, cell FROM loom_router.placements WHERE org=ANY($1::text[]) ORDER BY org",
+            orgs,
+        )
+        elsewhere = next((row for row in placed if row["cell"] != cell_name), None)
+        if elsewhere is not None:
+            raise OperatorRefused(
+                f"org {elsewhere['org']!r} is placed in cell {elsewhere['cell']!r}"
+            )
+        new = sorted(set(orgs) - {row["org"] for row in placed})
+        if set(new) & prior_orgs:
+            if found.row.state != "attaching":
+                raise OperatorRefused(
+                    "configured org placement is missing; "
+                    "restore the directory metadata before updating"
+                )
+            # An attaching cell's original orgs stay unplaced: the first cell's attach
+            # places its own.
+            new = sorted(set(new) - prior_orgs)
+        if new:
+            if reason := refusal(found.row):
+                raise OperatorRefused(reason)
+            if reason := _quota_refusal(found.row, len(new)):
+                raise OperatorRefused(reason)
+        return await _configuration_commit(conn, found, current, pending, new, action)
+
+    return await _control_transaction(locked, seconds=CONTROL_MAX_S)
+
+
+async def _configuration_commit(
+    conn: Any,
+    found: Attaching,
+    current: dict[str, Any],
+    pending: dict[str, Any] | None,
+    new_orgs: list[str],
+    action: str,
+) -> Attaching:
+    accepted_issuers = sorted(
+        {
+            issuer
+            for value in (current, pending)
+            if value is not None
+            for issuer in value["fields"].get("bearer_issuers", [])
+            if issuer
+        }
+    )
+    written = await conn.fetchrow(
+        "WITH inserted AS (INSERT INTO loom_router.placements (org, cell) "
+        "SELECT org, $1 FROM unnest($2::text[]) AS org RETURNING org), "
+        "placed_audit AS (INSERT INTO loom_router.audit (actor, action, detail) "
+        "SELECT 'operator', 'place', jsonb_build_object('org', org, 'cell', $1::text) "
+        "FROM inserted), "
+        "changed AS (UPDATE loom_router.cells SET current_fp=$3, next_fp=$4, "
+        "issuers=$5, placed=placed+(SELECT count(*) FROM inserted), updated_at=now() "
+        f"WHERE cell=$1 RETURNING {_CELL_COLUMNS}, {', '.join(_ATTACH_EXTRA)}), "
+        "changed_audit AS (INSERT INTO loom_router.audit (actor, action, detail) "
+        "SELECT 'operator', 'configuration_' || $6::text, "
+        "jsonb_build_object('cell', cell, 'placed', (SELECT count(*) FROM inserted)) FROM changed) "
+        "SELECT * FROM changed",
+        found.row.cell,
+        new_orgs,
+        current,
+        pending,
+        accepted_issuers if found.row.state == "serving" else [],
+        action,
+    )
+    return _attaching(written, found.other)
 
 
 async def _audit(conn: Any, action: str, detail: dict[str, Any]) -> None:

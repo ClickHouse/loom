@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  detailsHidden,
   credentialLabel,
   emptySourceForm,
   folderIds,
@@ -18,6 +19,7 @@ import {
   toggleInclude,
   unconvertedDetail,
   type KnowledgeSourceSync,
+  type SourceForm,
 } from "./knowledgeSources";
 
 function sync(over: Partial<KnowledgeSourceSync> = {}): KnowledgeSourceSync {
@@ -36,6 +38,12 @@ function sync(over: Partial<KnowledgeSourceSync> = {}): KnowledgeSourceSync {
   };
 }
 
+function idConfig(form: SourceForm) {
+  const body = sourceAddBody("o", "code-x", form, true);
+  if (!("config" in body)) throw new Error("Expected the ID form to send config");
+  return body.config;
+}
+
 const FOLDER = "1AbCdEfGhIjKlMnOp";
 
 describe("syncBadge", () => {
@@ -45,6 +53,20 @@ describe("syncBadge", () => {
     expect(syncBadge(sync({ status: "rate_limited" }))).toMatchObject({ tone: "warn" });
     expect(syncBadge(sync({ status: "credential_invalid" }))).toMatchObject({ tone: "danger" });
     expect(syncBadge(sync({ status: "failed", error: "http_403" })).tip).toContain("http_403");
+  });
+
+  it("asks a refused crawl to be checked before its key is replaced", () => {
+    const tip = syncBadge(sync({ status: "credential_invalid" }), "crawl").tip;
+    expect(tip).toContain("Check the source and its delegation");
+    expect(tip).toContain("knowledge.source.rotate");
+  });
+
+  it("directs retired Meet sources to Google Drive without suggesting credential rotation", () => {
+    expect(syncBadge(sync({ status: "provider_removed" }))).toEqual({
+      text: "Meet sync retired",
+      tone: "warn",
+      tip: "Add a Google Drive source for Meet transcripts and notes. Existing documents stay unless you ask to delete them.",
+    });
   });
 
   it("reads an ok turn cut short as incomplete, one with another note as synced with a note", () => {
@@ -174,9 +196,10 @@ describe("the add form's other kinds", () => {
     expect(pageIds(badPeek)).toEqual([badPeek]);
     // In the databases field the same link is its database.
     expect(databaseIds(peekLink)).toEqual([DATABASE]);
-    expect(sourceAddBody("o", "x", { ...emptySourceForm(), kind: "notion", databases: peekLink }, true).config).toEqual(
-      { page_ids: [], database_ids: [DATABASE] },
-    );
+    expect(idConfig({ ...emptySourceForm(), kind: "notion", databases: peekLink })).toEqual({
+      page_ids: [],
+      database_ids: [DATABASE],
+    });
     // Kept as typed, so the problem names it: an id one digit long is not cut to 32.
     expect(pageIds(`${PAGE}0`)).toEqual([`${PAGE}0`]);
     // A link whose id is mistyped one digit long is not cut to another id.
@@ -184,8 +207,8 @@ describe("the add form's other kinds", () => {
     expect(pageIds(`https://pages.example/team/${PAGE}0`)).toEqual([`https://pages.example/team/${PAGE}0`]);
     const f = { ...named, kind: "notion" as const, pages: PAGE, databases: DATABASE.toUpperCase() };
     expect(sourceFormProblems(f)).toEqual([]);
-    expect(sourceAddBody("o", "code-x", f, true).config).toEqual({ page_ids: [PAGE], database_ids: [DATABASE] });
-    expect(sourceAddBody("o", "code-x", { ...f, databases: "" }, true).config).toEqual({
+    expect(idConfig(f)).toEqual({ page_ids: [PAGE], database_ids: [DATABASE] });
+    expect(idConfig({ ...f, databases: "" })).toEqual({
       page_ids: [PAGE],
       database_ids: [],
     });
@@ -201,33 +224,25 @@ describe("the add form's other kinds", () => {
     ).toEqual(["At most 20 pages and databases in all."]);
   });
 
-  it("sends a meeting store's provider and ids, each provider with its own id rule", () => {
-    const meet = {
-      ...named,
-      kind: "recording" as const,
-      provider: "meet" as const,
-      meetings: "spaces/abc-DEF_1\nabc-DEF_1",
-    };
-    expect(sourceFormProblems(meet)).toEqual([]);
-    expect(sourceAddBody("o", "code-x", meet, true).config).toEqual({ provider: "meet", ids: ["abc-DEF_1"] });
-    const zoom = { ...meet, provider: "zoom" as const, meetings: "81234567890" };
+  it("sends Zoom meeting ids and rejects space ids and meeting links", () => {
+    const zoom = { ...named, kind: "recording" as const, meetings: "81234567890" };
     expect(sourceFormProblems(zoom)).toEqual([]);
-    expect(sourceAddBody("o", "code-x", zoom, true).config).toEqual({ provider: "zoom", ids: ["81234567890"] });
+    expect(idConfig(zoom)).toEqual({ provider: "zoom", ids: ["81234567890"] });
     expect(sourceFormProblems({ ...zoom, meetings: "abc-DEF_1" })).toEqual([
       "Not a meeting id (9-12 digits): abc-DEF_1.",
     ]);
-    expect(meetingIds("spaces/x", "zoom")).toEqual(["spaces/x"]);
-    // A meeting id as it is shown, with spaces; one per line or comma-separated.
-    expect(meetingIds("812 3456 7890\n 912 3456 7890 , 81234567890\n\n", "zoom")).toEqual([
-      "81234567890",
-      "91234567890",
+    expect(meetingIds("spaces/x")).toEqual(["spaces/x"]);
+    expect(sourceFormProblems({ ...zoom, meetings: "spaces/81234567890" })).toEqual([
+      "Not a meeting id (9-12 digits): spaces/81234567890.",
     ]);
+    // A meeting id as it is shown, with spaces; one per line or comma-separated.
+    expect(meetingIds("812 3456 7890\n 912 3456 7890 , 81234567890\n\n")).toEqual(["81234567890", "91234567890"]);
     expect(sourceFormProblems({ ...zoom, meetings: "812 3456 7890" })).toEqual([]);
     // A link is no id: it is named, not parsed.
     expect(sourceFormProblems({ ...zoom, meetings: "https://meet.example/j/81234567890" })).toEqual([
       "Not a meeting id (9-12 digits): https://meet.example/j/81234567890.",
     ]);
-    expect(meetingIds("a b", "meet")).toEqual(["a", "b"]);
+    expect(meetingIds("a b")).toEqual(["a b"]);
     // Two ids on one line are named as typed, not joined into one long number.
     expect(sourceFormProblems({ ...zoom, meetings: "812 3456 7890 912 3456 7890" })).toEqual([
       "Put one meeting id per line, or comma-separated: 812 3456 7890 912 3456 7890.",
@@ -243,16 +258,16 @@ describe("the add form's other kinds", () => {
     expect(sourceFormProblems({ ...zoom, meetings: "8123 4567" })).toEqual([
       "Not a meeting id (9-12 digits): 81234567.",
     ]);
-    expect(sourceFormProblems({ ...meet, meetings: "" })).toEqual(["Add at least one space id."]);
+    expect(sourceFormProblems({ ...zoom, meetings: "" })).toEqual(["Add at least one meeting id."]);
   });
 
   it("sends only the chosen kind's config, so switching kinds keeps the other kinds' ids out of the body", () => {
     const f = { ...named, folders: FOLDER, projects: PROJECT };
-    expect(sourceAddBody("o", "x", f, true).config).toEqual({
+    expect(idConfig(f)).toEqual({
       folder_ids: [FOLDER],
       include: ["docs", "slides", "pdf", "pptx"],
     });
-    expect(sourceAddBody("o", "x", { ...f, kind: "linear" }, true).config).toEqual({ project_ids: [PROJECT] });
+    expect(idConfig({ ...f, kind: "linear" })).toEqual({ project_ids: [PROJECT] });
     expect(sourceFormFingerprint(f)).not.toBe(sourceFormFingerprint({ ...f, kind: "linear" }));
   });
 });
@@ -271,10 +286,12 @@ describe("toggleInclude", () => {
 
 describe("retiredMessage", () => {
   it("says whether the documents stay, how many go, and that they wait while sync is off", () => {
-    expect(retiredMessage("d", false, 5, true)).toBe("Retired d; its documents stay");
-    expect(retiredMessage("d", true, 0, true)).toBe("Retired d; it has no documents left to retire");
-    expect(retiredMessage("d", true, 1, true)).toBe("Retired d; its 1 document is retired over the next sync passes");
-    expect(retiredMessage("d", true, 3, false)).toBe(
+    expect(retiredMessage("d", false, 5, true, "namespace")).toBe("Retired d; its documents stay");
+    expect(retiredMessage("d", true, 0, true, "namespace")).toBe("Retired d; it has no documents left to retire");
+    expect(retiredMessage("d", true, 1, true, "namespace")).toBe(
+      "Retired d; its 1 document is retired over the next sync passes",
+    );
+    expect(retiredMessage("d", true, 3, false, "namespace")).toBe(
       "Retired d; its 3 documents are retired once sync is on for this deployment",
     );
   });
@@ -282,14 +299,77 @@ describe("retiredMessage", () => {
 
 describe("kind words", () => {
   it("names each served kind and its credential, and an unknown one by its wire name", () => {
-    expect(kindLabel("gdrive")).toBe("shared folder");
-    expect(kindLabel("linear")).toBe("project documents");
-    expect(kindLabel("notion")).toBe("pages");
+    expect(kindLabel("gdrive")).toBe("Google Drive");
+    expect(kindLabel("linear")).toBe("Linear");
+    expect(kindLabel("notion")).toBe("Notion");
     expect(kindLabel("recording")).toBe("meeting transcripts");
     expect(kindLabel("other")).toBe("other");
     expect(credentialLabel("linear")).toMatch(/^Read-only API key/);
     expect(credentialLabel("notion")).toMatch(/^Integration token/);
     expect(credentialLabel("recording")).toMatch(/^Read-only credential/);
     expect(credentialLabel("other")).toMatch(/^Credential/);
+  });
+});
+
+describe("connected source requests", () => {
+  it("sends the selected links and own-account mode, without any credential or unrelated ID config", () => {
+    const first = "https://drive.google.com/file/d/selected-file/view";
+    const second = "https://docs.google.com/document/d/selected-doc/edit";
+    const f: SourceForm = {
+      ...emptySourceForm(),
+      name: "selected",
+      credentialMode: "connected",
+      inputMode: "links",
+      links: `${first}\n${second}\n${first}`,
+      credential: "must-never-leave",
+      folders: "unselected-folder",
+    };
+    expect(sourceFormProblems(f)).toEqual([]);
+    const body = sourceAddBody("o", "col-library", f, true);
+    expect(body).toEqual({
+      org: "o",
+      namespace: "col-library",
+      name: "selected",
+      kind: "gdrive",
+      credential_mode: "connected",
+      links: [first, second],
+      include: ["docs", "slides", "pdf", "pptx"],
+      dry_run: true,
+    });
+    expect(body).not.toHaveProperty("credential");
+    expect(body).not.toHaveProperty("config");
+    expect(sourceFormFingerprint(f)).not.toBe(sourceFormFingerprint({ ...f, links: second }));
+    expect(sourceFormFingerprint(f)).not.toBe(sourceFormFingerprint({ ...f, credentialMode: "shared" }));
+  });
+
+  it("bounds content selection and leaves unsupported link resolution to Check", () => {
+    const f: SourceForm = {
+      ...emptySourceForm(),
+      name: "selected",
+      kind: "linear",
+      credentialMode: "connected",
+      inputMode: "links",
+      links: "",
+    };
+    expect(sourceFormProblems(f)).toContain("Paste at least one content link.");
+    expect(sourceFormProblems({ ...f, links: "http://linear.app/project" })).toContain(
+      "Use complete https links, one per line.",
+    );
+    expect(
+      sourceFormProblems({
+        ...f,
+        links: Array.from({ length: 21 }, (_, n) => `https://linear.app/project/${n}`).join("\n"),
+      }),
+    ).toContain("Use at most 20 links.");
+  });
+});
+
+describe("detailsHidden", () => {
+  it("reads a non-shared source answered with no items as withheld", () => {
+    expect(detailsHidden({ credential_mode: "crawl", items: [] })).toBe(true);
+    expect(detailsHidden({ credential_mode: "connected", items: [] })).toBe(true);
+    expect(detailsHidden({ credential_mode: "later-mode", items: [] })).toBe(true);
+    expect(detailsHidden({ credential_mode: "crawl", items: [{ type: "folder", id: "f" }] })).toBe(false);
+    expect(detailsHidden({ credential_mode: "shared", items: [] })).toBe(false);
   });
 });

@@ -1,3 +1,9 @@
+---
+description: Deploy Loom on Kubernetes with its Helm chart, connect the pods to ClickHouse, and configure ingress and worker replicas.
+seo:
+  title: Self-host AI agent memory on Kubernetes
+---
+
 # Kubernetes
 
 `deploy/helm/loom` runs Loom as [N identical replicas](./replicas.md) on Kubernetes: one
@@ -19,7 +25,6 @@ Postgres](./clickhouse-cloud.md)).
 | Optional `<release>-publish`          | A pre-upgrade Job for a change that cannot roll ([below](#changing-what-cannot-roll)).                                                                        |
 | Optional `<release>-analytics-export` | A daily CronJob and its own ServiceAccount (`analyticsExport.enabled`, [below](#analytics-export)).                                                           |
 | Optional `<release>-extractor`        | The document extractor's Deployment, Service and NetworkPolicy (`extractor.enabled`, [below](#document-extractor)).                                           |
-| Optional `<release>-librechat`        | The assistant: LibreChat's Deployment, Service, ConfigMap and NetworkPolicy, and its MongoDB (`-librechat-mongo`) (`assistant.enabled`, [below](#assistant)). |
 | NetworkPolicy `<release>`             | Full policy with `networkPolicy.enabled`; else all egress but [`egressExcept`](#instance-metadata-service), unless it is `[]` or `guardMetadata: false`.      |
 | Optional `<release>-code-tiers`       | A PrometheusRule on the failing code-index tiers (`alerts.prometheusRule.enabled`, [below](#alert-rules)).                                                    |
 | Optional dev ClickHouse               | `devClickhouse.enabled`: one ClickHouse pod with embedded Keeper. For test clusters only.                                                                     |
@@ -193,8 +198,7 @@ helm install loom deploy/helm/loom -n loom -f deploy/helm/loom/values-eks.yaml
 - **ClickHouse Cloud's IP access list** must allow the cluster's NAT gateway addresses.
 - **Image.** Pin `image.digest`, and `extractor.image.digest` with `extractor.enabled`;
   each release's run summary prints both, after each image passed a CVE scan. The
-  assistant's LibreChat and MongoDB images are pinned by digest in `values.yaml`
-  (`assistant.image.digest`, `assistant.mongo.image.digest`).
+  assistant runs in the Loom web image.
 
 ## Upgrades and scaling
 
@@ -343,7 +347,10 @@ node's storage, and the kubelet evicts a pod that outgrows it. `cache.volume: ep
 gives each pod its own volume from a StorageClass instead (`cache.ephemeral`). Size it
 for full clones of every indexed repository plus the module cache. `workers.cache` is
 merged over `cache` for the workers pods, which also keep a checkout per compiler tier:
-about 30 GB beside the mirror for a ClickHouse-sized C++ entry with its build tree.
+about 30 GB beside the mirror for a ClickHouse-sized C++ entry with its build tree, or
+about 17 GB with `LOOM_CODE_COMPILER_SHARE_MIRROR_PACKS` (less the 13 GB copy of the
+repository, not measured). A checkout shares the mirror's packs by hard link, which
+needs both on the cache volume.
 
 `cache.ephemeral.dataSourceRef` starts each new pod's volume from a snapshot instead of
 empty, e.g. a `VolumeSnapshot` of a warm workers volume (on EKS this needs the CSI
@@ -375,8 +382,13 @@ Loom runs them under bubblewrap, which needs unprivileged user namespaces. The d
 pod security does not allow them, so by default (`sandbox.required: false`) the compiler
 tiers of the repositories the operator lists in `LOOM_CODE_REPOS_JSON` run as plain
 processes in the pod, and a repository added from the dashboard is refused. List only
-repositories you trust. With `sandbox.required: true` a pod is not ready until the sandbox
-works, so set it only once the nodes are prepared:
+repositories you trust. `LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY` and
+`LOOM_CODE_SELF_SERVICE_GIT_UNSANDBOXED` in `env` let platform admins add repositories
+with `code.repo.add` in such pods: their clone and fetches run as plain processes too,
+and they get no compiler tier
+([without the sandbox](./code-index-operations.md#repository-job-sandbox)). With
+`sandbox.required: true` a pod is not ready until the sandbox works, so set it only once
+the nodes are prepared:
 
 1. Run Loom on nodes whose OS allows unprivileged user namespaces.
 2. Install `dev/seccomp/loom-repo-sandbox.json` under the kubelet's seccomp directory
@@ -465,9 +477,8 @@ clients to it. A client in the cluster that calls the Service by URL, such as
 `deploy/okf-sync/cronjob.yaml` (`PRIVATE_URL`), switches to `https://` and trusts the CA
 that issued the certificate. For the `loom` CLI, `SSL_CERT_FILE` names that CA and
 replaces the system roots, so set it on the command that calls the Service only, or point
-it at a bundle of the system roots and the CA. The assistant calls the port
-over plain HTTP, so the chart refuses `assistant.enabled` with `tls.secretName`. The hop
-from Loom to the release's extractor (`extractor.enabled`) stays plain HTTP. Keep
+it at a bundle of the system roots and the CA. The hop from Loom to the release's
+extractor (`extractor.enabled`) stays plain HTTP. Keep
 `tls.minVersion` at `"1.2"` unless every client of the port, the balancer included,
 speaks TLS 1.3. `helm test` calls the Service over HTTPS without verifying the
 certificate.
@@ -502,29 +513,29 @@ Deployments (web, and workers when enabled) and the extractor's, and while they 
 Loom pod and an extractor pod may hold different tokens: extraction answers unavailable
 until every roll finishes.
 
+## Vertex AI on GKE
+
+Use the Loom pods' Kubernetes service account as the workload identity. Configure
+its binding and grant the identity permission to invoke the model in the target
+project. The chart supports an IAM service account binding through
+`serviceAccount.annotations`. Set `llm_provider`, `llm_model`, `vertex_project`
+and `vertex_location` in `settingsFile`.
+
+The web and worker pods need egress to the GKE metadata server and their Vertex AI
+endpoint. See [instance metadata service](#instance-metadata-service) for the chart's
+default restrictions. Scope the identity to model invocation and allow metadata
+egress through the deployment's network policy.
+[GKE Workload Identity configuration](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/workload-identity)
+covers identity binding and network requirements.
+
 ## Assistant
 
-`assistant.enabled: true` runs LibreChat headless beside Loom with a MongoDB of its own
-([deployment](../architecture/assistant.md#deployment)): a Deployment of one pod,
-replaced rather than rolled and restarted when its configuration changes, its Service
-and ConfigMap, and a MongoDB StatefulSet with `assistant.mongo.storage` of disk. It
-needs `assistant.existingSecret`, a Secret with `CREDS_KEY`, `CREDS_IV`, `JWT_SECRET`,
-`JWT_REFRESH_SECRET`, and `ANTHROPIC_API_KEY` while the assistant runs on Anthropic or
-`LOCAL_LLM_BASE_URL` for `LOOM_ASSISTANT_PROVIDER=local`; the chart refuses to render
-without it.
-The Loom pods get `LOOM_ASSISTANT_LIBRECHAT_URL` pointing at it, unless `env` or
-`extraEnv` sets one, and set the service user and agent up at boot. LibreChat's
-NetworkPolicy admits only the release's Loom pods and lets it reach DNS, its MongoDB,
-the Loom pods and TCP 443 for its model provider; MongoDB's admits only LibreChat and
-reaches nothing, and Loom's own policy admits LibreChat when it names its peers. Both
-run non-root on a read-only root filesystem. `assistant.nodeSelector`,
-`assistant.tolerations` and `imagePullSecrets` apply to both pods.
-
-For `LOOM_ASSISTANT_PROVIDER=local`, a model server you run instead of Anthropic, add
-`LOCAL_LLM_BASE_URL` to the Secret and write a NetworkPolicy of your own that lets the
-LibreChat pod reach the server; the
-[local-model setup](../getting-started/models-and-keys.md#a-model-server-on-your-machine-no-api-key)
-lists the rest.
+`assistant.nativeEnabled: true` runs the native assistant in each Loom web process. Configure
+its provider and model through `env` or `settingsFile`, and provider keys through the
+release Secret. It needs no separate Deployment, database, Service, or ingress peer.
+The existing model egress policy applies. See [assistant setup](assistant.md) for
+verification and the retained-volume cutover procedure. TLS on Loom's port is supported:
+internal tools run through the authenticated in-process MCP transport.
 
 ## Analytics export
 
@@ -619,6 +630,76 @@ env:
   LOOM_INFERENCE_GATEWAY_HOSTS: gateway.example
   LOOM_INFERENCE_IDENTITY_HEADERS_JSON: '{"X-Agent": "{agent}"}'
 ```
+
+## Git through a forward proxy
+
+To send the code index's network git through a forward proxy
+([git through a forward proxy](./code-index-operations.md#git-through-a-forward-proxy)),
+give every Loom pod the proxy's address, a token file for its password and, for a proxy
+that terminates TLS under its own authority, the CA bundle:
+
+```yaml
+env:
+  LOOM_CODE_GIT_PROXY_URL: http://git-proxy.example:3128
+  LOOM_CODE_GIT_PROXY_TOKEN_FILE: /var/run/secrets/git-proxy/token
+  LOOM_CODE_GIT_PROXY_CA_FILE: /etc/git-proxy/ca.crt
+  LOOM_CODE_GIT_PROXY_IDENTITY: loom
+extraVolumes:
+  - name: git-proxy-token
+    projected:
+      sources:
+        - serviceAccountToken:
+            audience: git-proxy.example # what the proxy expects
+            expirationSeconds: 21600 # well above the longest git job
+            path: token
+  - name: git-proxy-ca
+    configMap:
+      name: git-proxy-ca
+extraVolumeMounts:
+  - name: git-proxy-token
+    mountPath: /var/run/secrets/git-proxy
+    readOnly: true
+  - name: git-proxy-ca
+    mountPath: /etc/git-proxy
+    readOnly: true
+```
+
+`env` and the two mounts reach the web pods and the workers alike: both fetch mirrors.
+The kubelet renews the token file and Loom reads it again for every git job, so nothing
+restarts. A job presents the token it read at its start for as long as it runs (a fetch
+up to `LOOM_CODE_GIT_FETCH_TIMEOUT_S`, an hour by default), so the proxy must accept a
+token for that long after Loom read it. With `networkPolicy.enabled`, a proxy on a port
+other than 443 needs a `networkPolicy.extraEgress` rule.
+
+An `http://` proxy URL, as above, sends the identity and the token to the proxy in clear
+on every job: keep that path inside a network you trust, or give the proxy an `https://`
+URL. Git then verifies the proxy's certificate before it sends them, against its default
+roots. For a certificate under an authority of your own, mount that authority's bundle
+and name it:
+
+```yaml
+env:
+  LOOM_CODE_GIT_PROXY_URL: https://git-proxy.example:8443
+  LOOM_CODE_GIT_PROXY_TLS_CA_FILE: /etc/git-proxy/proxy-ca.crt
+```
+
+`proxy-ca.crt` is one more key of the `git-proxy-ca` config map here. It is not
+`LOOM_CODE_GIT_PROXY_CA_FILE`, which verifies the remotes behind a proxy that terminates
+their TLS: a proxy that does both under one authority gets the same file in both
+settings. The proxy's certificate must name `git-proxy.example`, the host the URL
+spells.
+
+The proxy and the [repository-job sandbox](#repository-job-sandbox) are not used
+together. `sandbox.required: false` alone does not keep the sandbox off: a pod whose
+profiles let bubblewrap run uses it whatever that value says, and then every network git
+job is refused. Where the proxy is set, leave `sandbox.securityContext` and
+`sandbox.hostUsers` at their defaults as well. Repository jobs are then plain processes:
+a compiler tier's build runs as Loom's user and can read the token file, so run compiler
+tiers there only for repositories you trust. To add repositories with `code.repo.add` in
+such pods, set `LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY` and
+`LOOM_CODE_SELF_SERVICE_GIT_UNSANDBOXED` as well
+([repository-job sandbox](#repository-job-sandbox)): their git goes through the proxy
+under the identity the add names, else the default one.
 
 ## Related
 

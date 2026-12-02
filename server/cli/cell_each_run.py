@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from pathlib import Path
+from typing import NoReturn
 
 from server.cli.cell_each_state import has_uncertainty, read_state, resume_read, run_lock
 
 
 class _Parser(argparse.ArgumentParser):
-    def error(self, _message: str) -> None:
+    def error(self, _message: str) -> NoReturn:
         self.exit(2, "Invalid cell administration options\n")
 
 
@@ -31,11 +33,11 @@ def _parser(*, add_help: bool = True) -> argparse.ArgumentParser:
     return parser
 
 
-def add_each_parser(sub: argparse._SubParsersAction) -> None:
+def add_each_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     """Share the exact client flags with normal CLI help and its generated tree."""
     parser = sub.add_parser(
         "each",
-        help="Run a supported admin command in every cell",
+        help="Run a supported admin command in every cell.",
         parents=[_parser(add_help=False)],
     )
     parser.set_defaults(func=_locked)
@@ -56,6 +58,11 @@ def _run(args: argparse.Namespace) -> int:
                 print("UNSETTLED: an earlier action has no confirmed completion", file=sys.stderr)
                 return 1
         else:
+            if os.path.lexists(args.state):
+                print(
+                    "The state file already exists; continue its run with --resume", file=sys.stderr
+                )
+                return 2
             tokens = args.command[1:] if args.command[:1] == ["--"] else args.command
             command = parse_command(tokens)
     except (OSError, ValueError):
@@ -86,17 +93,4 @@ def _locked(args: argparse.Namespace) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     """Lock and inspect local history before any credential or HTTP facilities."""
-    raw = sys.argv[1:] if argv is None else argv
-    try:
-        if (
-            type(raw) is not list
-            or len(raw) + 3 > 256
-            or any(type(value) is not str or "\0" in value for value in raw)
-            or sum(len(value.encode("utf-8")) + 1 for value in raw) + len(b"loom\0cell\0each\0")
-            > 16384
-        ):
-            raise ValueError
-    except (ValueError, UnicodeError):
-        print("Invalid cell administration options", file=sys.stderr)
-        return 2
-    return _locked(_parser().parse_args(raw))
+    return _locked(_parser().parse_args(sys.argv[1:] if argv is None else argv))

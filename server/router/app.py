@@ -16,13 +16,28 @@
 - `POST /cells/v1/operator/cells/<cell>/limit` and `.../credential`: the operator's changes
   to a cell's row (`loom cell limit`, `loom cell credential`), with the router's operator
   credential;
+- `POST /cells/v1/operator/cells/<cell>/place`: `loom cell place` places an org with the
+  operator credential, verifying the requested cell's deployment id and fingerprint;
 - `POST /cells/v1/operator/cells/<cell>/register`: `loom cell prepare` registers a cell,
   once the probe listener (the first cell's at LOOM_ROUTER_UPSTREAM_PROBE_URL, a later
   cell's at its `probe_url`) answers its deployment id, prepare's nonces and the bucket and
   prefix it stores under;
+- `GET /cells/v1/cells/<cell>/administration`: the cell's two public bot identities,
+  automation and recovery, for that cell's own credential only, rate-limited per cell
+  (a budget `/capacity` shares);
+- `GET /cells/v1/operator/cells`: the census `loom cell each` runs over, every registered
+  cell's identity, origin, configuration fingerprints and public bot identities, refused
+  while any cell is not serving and enforced;
+- `GET /cells/v1/operator/cells/<cell>/administration`: that census row for one cell, read
+  fresh before each action; `POST` to it records the two public bot identities that
+  `loom cell automation` proved, with the claimed generation;
 - `GET /cells/v1/operator/cells/<cell>`: the cell's row as attach reads it;
+- `POST /cells/v1/operator/cells/<cell>/restore-read`: `loom cell restore` reads bounded,
+  audited pages of the cell's permanent placements;
 - `POST /cells/v1/operator/cells/<cell>/attach/begin`, `.../attach/place`,
   `.../attach/enforced` and `.../attach/serving`: the first cell's attach, in that order;
+- `POST /cells/v1/operator/cells/<cell>/configuration`: reserve or narrow the cell's
+  configuration after store proof, with the claimed generation and exact observed pair;
 - `DELETE /cells/v1/operator/cells/<cell>`: `loom cell remove` removes the row of a cell
   that is `attaching` with no placement;
 - `GET /livez` and `GET /readyz` (the directory answers, read at most once a second).
@@ -30,9 +45,9 @@
 Every refusal of a placement writes nothing. A malformed placement body answers 400; the
 directory's refusals answer 503, so the cell's request answers 503 and its retry is safe,
 except a new org longer than `cell.ORG_MAX_BYTES`, which answers 400 `ORG_TOO_LONG` and no
-retry places; a credential that names no cell, or not this one, answers 401. An operator
-route answers a cell the directory does not hold 404 with the code `NO_SUCH_CELL`, so a 404
-without it is a router of an earlier build.
+retry places; a credential that names no cell, or not this one, answers 401. Operator
+placement refusals answer 409; the other operator routes answer a cell the directory does
+not hold 404 with `NO_SUCH_CELL`, so a 404 without it is a router of an earlier build.
 """
 
 from __future__ import annotations
@@ -50,6 +65,7 @@ import time
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from typing import Any, NamedTuple, Protocol
 from urllib.parse import parse_qs
 from uuid import UUID
@@ -62,8 +78,9 @@ from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 
 from server.core import cell as cell_state
+from server.core.cell_identity import IDENTITY_BYTES, is_cell_name, is_text
 from server.core.cell_probe import PATH as PROBE_PATH
-from server.router import cell_admin, directory, routing
+from server.router import cell_admin, directory, fingerprints, routing
 from server.router.limits import (
     ATTACH_BATCH,
     ATTACH_BEGIN_MAX_BYTES,
@@ -200,10 +217,13 @@ class Router:
         self._probe_transport = probe_transport
         self.placements = Limiter(settings.router_placements_per_minute, clock=clock)
         self.lookups = Limiter(settings.router_lookups_per_minute, clock=clock)
-        # Fresh administration reads share lookup admission's configured per-address
-        # budget, with separate counters so they do not consume ordinary lookups.
+        # A cell's fresh administration identity and capacity reads, per authenticated cell,
+        # share lookup admission's configured budget, with separate counters so they do not
+        # consume ordinary lookups. The operator's administration reads, like its other
+        # routes, are unlimited.
         self._administration = Limiter(settings.router_lookups_per_minute, clock=clock)
-        self._capacity_reading = False
+        # The cells with a capacity read in flight: one each, never queued.
+        self._capacity_reading: set[str] = set()
         # The cells' credential hashes, read from the directory at most once per
         # LOOM_ROUTER_DIRECTORY_CACHE_S: a call with a wrong credential reads nothing.
         # A failed read stands for the window too, so an outage is not read once per call.
@@ -223,6 +243,7 @@ class Router:
         # and the last one kept while the directory cannot be read.
         self._table: routing.Table | None = None
         self._table_at: float | None = None
+        self._table_gen = 0
         self._table_lock = asyncio.Lock()
         self._refreshing: asyncio.Task[None] | None = None
         self._http: httpx.AsyncClient | None = None
@@ -262,7 +283,7 @@ class Router:
         caches it, else the refusal: 401, or 503 while the directory cannot be read. A
         wrong credential reads nothing; each route checks the hash against its row too."""
         token = _bearer(request)
-        if not token or not cell_state.NAME.fullmatch(name):
+        if not token or not is_cell_name(name):
             return _refused(401, "the credential names no cell of this directory")
         try:
             expected = await self._credential(name)
@@ -280,7 +301,7 @@ class Router:
         if not isinstance(body, dict):
             return _refused(400, "a placement is a JSON object: org, cell, fingerprint")
         org, name = cell_state.named_org(body.get("org")), body.get("cell")
-        if org is None or not isinstance(name, str) or not cell_state.NAME.fullmatch(name):
+        if org is None or not is_cell_name(name):
             return _refused(400, "a placement names an org and a cell")
         presented = await self._authenticated(request, name)
         if isinstance(presented, JSONResponse):
@@ -307,7 +328,7 @@ class Router:
             return ""
 
         try:
-            winner, deployment_id = await directory.place(org, name, refusal)
+            winner, deployment_id = await directory.place(org, name, refusal, actor=f"cell:{name}")
         except directory.OrgTooLong as e:
             return _refused(400, e.reason, code="ORG_TOO_LONG")
         except (directory.PlacementRefused, directory.DirectoryUnavailable) as e:
@@ -319,6 +340,41 @@ class Router:
             return _refused(503, e.reason)
         log.info("placement of %s: %s (asked by %s)", org, winner, name)
         return JSONResponse({"cell": winner, "deployment_id": deployment_id})
+
+    async def operator_place(self, request: Request) -> JSONResponse:
+        """Place with the operator credential. The CLI checks its local Postgres mode;
+        this route trusts that check and verifies the directory's locked identity."""
+        body = await self._operator_body(request, MAX_BODY_BYTES)
+        if isinstance(body, JSONResponse):
+            return body
+        org = cell_state.named_org(body.get("org"))
+        deployment_id = _text(body, "deployment_id", needed=True)
+        if (
+            set(body) != {"org", "deployment_id", "fingerprint"}
+            or org is None
+            or deployment_id is None
+        ):
+            return _refused(400, "a placement names org, deployment_id and fingerprint")
+        if reason := cell_state.org_name_refusal(org):
+            return _refused(400, reason, code="ORG_TOO_LONG")
+        name = request.path_params["cell"]
+
+        def verify(locked: directory.Cell) -> str:
+            if locked.deployment_id != deployment_id:
+                return "the calling process names another deployment id"
+            if not fingerprint_matches(locked, body["fingerprint"]):
+                return f"the calling process's configuration matches no value of {name!r}"
+            return ""
+
+        try:
+            winner, deployment = await directory.place(
+                org, name, placement_refusal, actor="operator", verify=verify
+            )
+        except directory.PlacementRefused as e:
+            return _refused(409, e.reason)
+        except directory.DirectoryUnavailable as e:
+            return _refused(503, e.reason, code="BACKEND_UNAVAILABLE")
+        return JSONResponse({"org": org, "cell": winner, "deployment_id": deployment})
 
     async def cell_state(self, request: Request) -> JSONResponse:
         """`GET /cells/v1/cells/<cell>`: the first cell's state, for its own credential
@@ -351,28 +407,39 @@ class Router:
         if isinstance(presented, JSONResponse):
             presented.headers.update(headers)
             return presented
-        if refusal := self._administration_limit(request):
-            refusal.headers.update(headers)
-            return refusal
-        if self._capacity_reading:
+        # Checked first, so a read refused as in progress spends none of the budget.
+        if name in self._capacity_reading:
             return _refused(
                 429, "a capacity read is already in progress", {**headers, "Retry-After": "1"}
             )
-        self._capacity_reading = True
+        # The administration read's per-cell limit, keyed after authentication.
+        if not self._administration.admit(name):
+            return _refused(
+                429,
+                "administration read limit reached",
+                {**headers, "Retry-After": str(self._administration.wait_s(name))},
+            )
+        self._capacity_reading.add(name)
         try:
             found = await directory.capacity(name)
         except directory.DirectoryUnavailable as e:
             return _refused(503, e.reason, headers)
         finally:
-            self._capacity_reading = False
-        if found is None or found[0].cell != name or not found[0].holds(presented):
+            self._capacity_reading.discard(name)
+        if found is None or not found.holds(presented):
             self._forget_credentials()
             return _refused(401, "the credential names no cell of this directory", headers)
-        row, observed_at = found
-        answer = _limits(row)
-        del answer["next_credential_pending"]
-        answer.update(deployment_id=row.deployment_id, observed_at=observed_at.isoformat())
-        return JSONResponse(answer, headers=headers)
+        return JSONResponse(
+            {
+                "cell": found.cell,
+                "deployment_id": found.deployment_id,
+                "placed_orgs": found.placed,
+                "placements_max": found.placements_max,
+                "closed": found.closed,
+                "observed_at": found.observed_at.isoformat(),
+            },
+            headers=headers,
+        )
 
     async def _state_row(self, name: str) -> _StateRead:
         """Cell `name`'s row for its state route, read from the directory at most once per
@@ -453,6 +520,7 @@ class Router:
                 )
                 if fresh:  # read by the request this one waited behind
                     return
+                generation = self._table_gen
                 try:
                     cells, aliases = await directory.routing()
                 except directory.DirectoryUnavailable as e:
@@ -464,7 +532,10 @@ class Router:
                         shared_host=settings.router_shared_host,
                         passthrough=settings.router_upstream_url,
                     )
-                self._table_at = self._clock()  # when the read ended, failed or not
+                # A registration during the read leaves the table stale: read again.
+                # A failed read stands for the window like a fresh one.
+                if generation == self._table_gen:
+                    self._table_at = self._clock()
         finally:
             self._refreshing = None
 
@@ -635,6 +706,10 @@ class Router:
             self._forget_credentials()
         return response
 
+    def _forget_routing(self) -> None:
+        self._table_gen += 1
+        self._table_at = None
+
     async def register(self, request: Request) -> JSONResponse:
         """`loom cell prepare`: register the cell once its probe address shows the stores
         prepare wrote its nonces to are the ones the cell serves from. The first cell
@@ -655,18 +730,26 @@ class Router:
             return _refused(503, e.reason, code="BACKEND_UNAVAILABLE")
         if refusal := await _probe(reg, nonces, self._probe_transport):
             return refusal
-        # Only a first cell has an upstream, and a rerun may come with none: it copies none.
-        if reg.upstream_url and (refusal := await _upstream_check(reg, self._probe_transport)):
+        # Both addresses must name the nonce-verified deployment before any insert.
+        if reg.upstream_url and (
+            refusal := await _upstream_check(
+                reg,
+                self._probe_transport,
+                names=_REGISTERING if reg.is_first else _LATER_REGISTERING,
+            )
+        ):
             return refusal
+        # A failed, cancelled or interrupted commit may still have landed, so every
+        # outcome, a refusal included, reads the hashes and routes again.
         try:
             row, written = await directory.register(reg)
         except directory.OperatorRefused as e:
             return _refused(409, e.reason)
         except directory.DirectoryUnavailable as e:
-            # Its commit may have landed: this replica reads the hashes again.
-            self._forget_credentials()
             return _refused(503, e.reason, code="BACKEND_UNAVAILABLE")
-        self._forget_credentials()  # its credential places from this replica at once
+        finally:
+            self._forget_credentials()
+            self._forget_routing()
         return JSONResponse(
             {
                 "cell": row.cell,
@@ -674,7 +757,7 @@ class Router:
                 "state": row.state,
                 "mode": row.mode,
                 "registered": written,
-                # The fingerprints attach accepted, which a rerun writes into the cell.
+                # A later cell's registered pair; the first cell's is None until attach/begin.
                 "current_fp": row.current_fp,
                 "next_fp": row.next_fp,
             }
@@ -697,28 +780,33 @@ class Router:
             return _refused(400, "this call's body is a JSON object")
         return body
 
-    def _administration_limit(self, request: Request) -> JSONResponse | None:
-        key = request.client.host if request.client else "unknown"
-        if not self._administration.admit(key):
-            return _refused(
-                429,
-                "administration read limit reached",
-                {"Retry-After": str(self._administration.wait_s(key))},
-            )
-        return None
-
     async def administration_identity(self, request: Request) -> JSONResponse:
         """Return only this freshly authenticated cell's two public bot identities."""
         if refusal := _malformed_cell_refusal(request):
             return refusal
+        name = request.path_params["cell"]
         token = _bearer(request)
         if not token.startswith("lcr_") or len(token) > 256:
             return _refused(401, "the cell credential is not this cell's")
-        if refusal := self._administration_limit(request):
-            return refusal
+        # The cached credential check comes first, so a stranger neither reads the
+        # directory nor spends the limit of a cell it does not hold.
+        presented = await self._authenticated(request, name)
+        if isinstance(presented, JSONResponse):
+            return presented
+        if not self._administration.admit(name):
+            return _refused(
+                429,
+                "administration read limit reached",
+                {"Retry-After": str(self._administration.wait_s(name))},
+            )
         try:
-            answer = await directory.administration_identity(
-                request.path_params["cell"], hashlib.sha256(token.encode()).hexdigest()
+            answer = await directory.administration_identity(name, presented)
+        except cell_admin.Unprovisioned:
+            # Not an outage: the cell answers automation_unprovisioned, never a retry.
+            return _refused(
+                404,
+                "this cell has no administration identities; run `loom cell automation`",
+                code="ADMINISTRATION_UNPROVISIONED",
             )
         except (directory.DirectoryUnavailable, cell_admin.InvalidAdministration):
             return _refused(503, "cell administration identity is unavailable")
@@ -733,11 +821,33 @@ class Router:
         if "cell" in request.path_params:
             if refusal := _malformed_cell_refusal(request):
                 return refusal
-        if refusal := self._administration_limit(request):
-            return refusal
         try:
             return JSONResponse(
                 await directory.administration_cells(request.path_params.get("cell"))
+            )
+        except directory.NoSuchCell as e:
+            return _refused(404, e.reason, code="NO_SUCH_CELL")
+        except cell_admin.Unprovisioned as e:
+            # Not an outage: no retry passes until `loom cell automation` runs for the cell.
+            return JSONResponse(
+                {
+                    "error": "this cell has no administration identities; "
+                    "run `loom cell automation`",
+                    "code": "ADMINISTRATION_UNPROVISIONED",
+                    "cell": e.cell,
+                },
+                status_code=404,
+            )
+        except cell_admin.NotReady as e:
+            # Not an outage: no retry passes while the cell is not serving (a later cell
+            # never is).
+            return JSONResponse(
+                {
+                    "error": "this cell is not serving and enforced",
+                    "code": "CELL_NOT_READY",
+                    "cell": e.cell,
+                },
+                status_code=409,
             )
         except (directory.DirectoryUnavailable, cell_admin.InvalidAdministration):
             return _refused(503, "cell administration census is unavailable")
@@ -784,6 +894,35 @@ class Router:
             lambda answer: answer,
         )
 
+    async def restore_read(self, request: Request) -> JSONResponse:
+        """Read permanent placements for a stopped cell's metadata repair."""
+        body = await self._operator_body(request, MAX_BODY_BYTES)
+        if isinstance(body, JSONResponse):
+            return body
+        after, expected = body.get("after"), body.get("expected_sha256")
+        deployment = _text(body, "deployment_id", needed=True)
+        if (
+            set(body) != {"deployment_id", "after", "expected_sha256"}
+            or deployment is None
+            or (
+                after is not None
+                and (cell_state.named_org(after) is None or cell_state.org_name_refusal(after))
+            )
+            or (
+                expected is not None
+                and (
+                    not isinstance(expected, str) or re.fullmatch("[0-9a-f]{64}", expected) is None
+                )
+            )
+        ):
+            return _refused(400, "restore-read names deployment_id, after and expected_sha256")
+        return await _answered(
+            lambda: directory.restore_read(
+                request.path_params["cell"], deployment, after, expected
+            ),
+            lambda value: value,
+        )
+
     async def claim(self, request: Request) -> JSONResponse:
         body = await self._operator_body(request, ATTACH_BEGIN_MAX_BYTES)
         if isinstance(body, JSONResponse):
@@ -796,6 +935,139 @@ class Router:
         return await _answered(
             lambda: directory.claim(request.path_params["cell"], expected), _attach_answer
         )
+
+    async def addresses(self, request: Request) -> JSONResponse:
+        if request.method == "GET":
+            if refused := self._operator(request) or _malformed_cell_refusal(request):
+                return refused
+            found = await _read_attaching(request.path_params["cell"])
+            if isinstance(found, JSONResponse):
+                return found
+            return JSONResponse(
+                {
+                    **_attach_answer(found),
+                    "router_upstream_url": routing.cell_address(settings.router_upstream_url) or "",
+                    "router_upstream_probe_url": routing.cell_address(
+                        settings.router_upstream_probe_url
+                    )
+                    or "",
+                }
+            )
+        body = await self._operator_body(request, ATTACH_BEGIN_MAX_BYTES)
+        if isinstance(body, JSONResponse):
+            return body
+        expected = _control(body)
+        if isinstance(expected, JSONResponse):
+            return expected
+        if set(body) != {"probe_url", "upstream_url", "nonces"} or not _nonces_shaped(
+            body.get("nonces")
+        ):
+            return _refused(
+                400, "address refresh requires probe_url, upstream_url and store nonces"
+            )
+        probe_text = _text(body, "probe_url", needed=True)
+        upstream_text = _text(body, "upstream_url")
+        probe_url = routing.cell_address(probe_text) if probe_text is not None else None
+        upstream_url = routing.cell_address(upstream_text) if upstream_text else ""
+        if not probe_url or upstream_text is None or upstream_url is None:
+            return _refused(400, "address refresh requires normalized HTTP(S) host-only addresses")
+        found = await _read_attaching(request.path_params["cell"])
+        if isinstance(found, JSONResponse):
+            return found
+        if reason := directory.control_refusal(found, expected):
+            return _refused(409, reason)
+        proposed = replace(found, probe_url=probe_url, upstream_url=upstream_url)
+
+        def configured() -> bool:
+            return not found.row.is_first or (probe_url, upstream_url) == (
+                routing.cell_address(settings.router_upstream_probe_url),
+                routing.cell_address(settings.router_upstream_url),
+            )
+
+        if not configured():
+            return _refused(
+                409, "proposed addresses differ from this router's configured upstreams"
+            )
+        if not found.row.is_first and upstream_url != found.upstream_url:
+            return _refused(409, "a later cell probe refresh cannot change its upstream address")
+        if refused := await _probe(
+            proposed, body["nonces"], self._probe_transport, writer="update"
+        ):
+            return refused
+        if found.row.is_first:
+            if refused := await _upstream_check(proposed, self._probe_transport):
+                return refused
+        response = await _answered(
+            lambda: directory.update_addresses(
+                found.row.cell, probe_url, upstream_url, expected=expected, configured=configured
+            ),
+            _attach_answer,
+        )
+        if response.status_code in (200, 503):
+            self._forget_routing()
+        return response
+
+    async def configuration_placements(self, request: Request) -> JSONResponse:
+        body = await self._operator_body(request, ATTACH_BEGIN_MAX_BYTES)
+        if isinstance(body, JSONResponse):
+            return body
+        expected = _control(body)
+        if isinstance(expected, JSONResponse):
+            return expected
+        orgs = body.get("orgs")
+        keys_fp = _text(body, "keys_fp", needed=True)
+        if (
+            set(body) != {"orgs", "keys_fp"}
+            or keys_fp is None
+            or not isinstance(orgs, list)
+            or any(cell_state.named_org(org) is None for org in orgs)
+        ):
+            return _refused(
+                400, "placement proof requires keys_fp and an explicit list of configured org names"
+            )
+        if any(cell_state.org_name_refusal(org) for org in orgs):
+            return _refused(400, "a configured org name is too long", code="ORG_TOO_LONG")
+        return await _answered(
+            lambda: directory.configuration_placements(
+                request.path_params["cell"], orgs, expected=expected, keys_fp=keys_fp
+            ),
+            lambda held: {"cell": request.path_params["cell"], "orgs": held},
+        )
+
+    async def configuration(self, request: Request) -> JSONResponse:
+        body = await self._operator_body(request, ATTACH_BEGIN_MAX_BYTES)
+        if isinstance(body, JSONResponse):
+            return body
+        expected = _control(body)
+        if isinstance(expected, JSONResponse):
+            return expected
+        if set(body) != {"action", "target_fp", "keys_fp", "nonces"}:
+            return _refused(400, "configuration requires action, target_fp, keys_fp and nonces")
+        action, target = body["action"], body["target_fp"]
+        keys_fp = _text(body, "keys_fp", needed=True)
+        if action not in ("config", "finish", "revert") or not fingerprints.readable(target):
+            return _refused(400, "configuration requires a supported action and readable target_fp")
+        if keys_fp is None:
+            return _refused(400, f"keys_fp is text of 1 to {_TEXT_MAX} characters, no NUL")
+        if not _nonces_shaped(body["nonces"]):
+            return _refused(400, _NONCES_REFUSAL)
+        name = request.path_params["cell"]
+        found = await _read_attaching(name)
+        if isinstance(found, JSONResponse):
+            return found
+        if reason := directory.control_refusal(found, expected):
+            return _refused(409, reason)
+        if refused := await self._stores_check(found, body["nonces"]):
+            return refused
+        response = await _answered(
+            lambda: directory.update_configuration(
+                name, target, action, keys_fp=keys_fp, refusal=placement_refusal, expected=expected
+            ),
+            _attach_answer,
+        )
+        if response.status_code in (200, 503):
+            self._forget_routing()
+        return response
 
     async def attach_begin(self, request: Request) -> JSONResponse:
         """`attach/begin`: once the probe listener echoes attach's nonces from the stores
@@ -913,7 +1185,7 @@ class Router:
         # A 503's change may have committed: this replica reads the cell's issuers and state
         # on its next request either way.
         if response.status_code in (200, 503):
-            self._table_at = None
+            self._forget_routing()
             # Under the lock: a state read in flight stores its row first, then loses it.
             async with self._states_lock:
                 self._states.pop(name, None)
@@ -940,7 +1212,7 @@ class Router:
         # A 503 is included: the removal may have committed (BACKEND_UNAVAILABLE).
         if response.status_code in (200, 503):
             self._forget_credentials()
-            self._table_at = None
+            self._forget_routing()
         return response
 
     async def _stores_check(
@@ -1026,7 +1298,7 @@ def proxy_client(transport: httpx.AsyncBaseTransport | None = None) -> httpx.Asy
 
 def _malformed_cell_refusal(request: Request) -> JSONResponse | None:
     """The refusal of a cell name no cell can have, before the directory is asked."""
-    if not cell_state.NAME.fullmatch(request.path_params["cell"]):
+    if not is_cell_name(request.path_params["cell"]):
         return _refused(404, "no cell has that name", code="NO_SUCH_CELL")
     return None
 
@@ -1035,7 +1307,7 @@ def _malformed_cell_refusal(request: Request) -> JSONResponse | None:
 PROBE_TIMEOUT = httpx.Timeout(10.0, connect=5.0)  # not a setting: the probe's shape bounds it
 PROBE_DEADLINE_S = 15.0  # not a setting: the whole probe, however slowly it answers
 # The longest a registration's answer can take: the read before the probe, the probe and
-# the first cell's upstream check, then the write. A client waits at least this long.
+# the main-port check and write. The client waits at least this long.
 REGISTER_ANSWER_MAX_S = (  # not a setting: derived
     directory.REFUSAL_READ_MAX_S + 2 * PROBE_DEADLINE_S + directory.REGISTER_MAX_S
 )
@@ -1095,6 +1367,11 @@ def _nonces_shaped(nonces: Any) -> bool:
     )
 
 
+# Cell administration reads the deployment id back, so registration and attach/begin
+# refuse one past IDENTITY_BYTES.
+_DEPLOYMENT_ID_REFUSAL = (
+    f"deployment_id is text of 1 to {IDENTITY_BYTES} UTF-8 bytes, with no control character"
+)
 _NONCES_REFUSAL = (
     "nonces names postgres, clickhouse and bucket (null with no bucket), each ASCII text of 1 "
     f"to {_NONCE_MAX} characters"
@@ -1146,12 +1423,12 @@ def _begin(body: dict[str, Any]) -> tuple[directory.Begin, dict[str, str | None]
     known = {"deployment_id", "current_fp", "next_fp", "keys_fp", "nonces", *_ALLOW_LISTS}
     if set(body) != known:
         return _refused(400, "attach/begin is a JSON object of " + ", ".join(sorted(known)))
-    deployment_id = _text(body, "deployment_id", needed=True)
+    deployment_id = body["deployment_id"]
+    if not is_text(deployment_id, IDENTITY_BYTES):
+        return _refused(400, _DEPLOYMENT_ID_REFUSAL)
     keys_fp = _text(body, "keys_fp", needed=True)
-    if deployment_id is None or keys_fp is None:
-        return _refused(
-            400, f"deployment_id and keys_fp are text of 1 to {_TEXT_MAX} characters, no NUL"
-        )
+    if keys_fp is None:
+        return _refused(400, f"keys_fp is text of 1 to {_TEXT_MAX} characters, no NUL")
     current, nxt = body["current_fp"], body["next_fp"]
     if not _fingerprint_shaped(current) or not (nxt is None or _fingerprint_shaped(nxt)):
         return _refused(400, "current_fp is a fingerprint, and next_fp one or null")
@@ -1185,32 +1462,35 @@ def _is_operator_hash(sha: str) -> bool:
     return hmac.compare_digest(sha, settings.router_operator_sha256)
 
 
+# What only a later cell's registration names; a build that sends none of them predates it.
+_LATER_FIELDS = frozenset({"upstream_url", "current_fp", "next_fp", "keys_fp"})
+
+
 def _registration(
     cell: str, body: Any
 ) -> tuple[directory.Registration, dict[str, str | None]] | JSONResponse:
     known = {"host", "deployment_id", "credential_sha256", "bucket", "bucket_prefix"}
-    if not isinstance(body, dict) or set(body) - known - {"probe_url", "nonces", "held"}:
-        return _refused(
-            400,
-            "a registration is a JSON object of " + ", ".join(sorted(known)) + ", held and "
-            "nonces, with a later cell's probe_url",
-        )
-    host_text = _text(body, "host", needed=True)
-    deployment_id = _text(body, "deployment_id", needed=True)
-    sha = _text(body, "credential_sha256", needed=True)
-    bucket, prefix = _text(body, "bucket"), _text(body, "bucket_prefix")
-    probe = _text(body, "probe_url")
-    if (
-        host_text is None
-        or deployment_id is None
-        or bucket is None
-        or prefix is None
-        or probe is None
+    if not isinstance(body, dict) or (
+        set(body) - known - {"probe_url", "nonces", "held"} - _LATER_FIELDS
     ):
         return _refused(
             400,
-            f"host and deployment_id are required; each field is text of at most {_TEXT_MAX} "
-            "characters, with no NUL and no lone surrogate",
+            "a registration is a JSON object of " + ", ".join(sorted(known)) + ", held and "
+            "nonces, with a later cell's probe_url, upstream_url, current_fp, next_fp and "
+            "keys_fp",
+        )
+    deployment_id = body.get("deployment_id")
+    if not is_text(deployment_id, IDENTITY_BYTES):
+        return _refused(400, _DEPLOYMENT_ID_REFUSAL)
+    host_text = _text(body, "host", needed=True)
+    sha = _text(body, "credential_sha256", needed=True)
+    bucket, prefix = _text(body, "bucket"), _text(body, "bucket_prefix")
+    probe = _text(body, "probe_url")
+    if host_text is None or bucket is None or prefix is None or probe is None:
+        return _refused(
+            400,
+            f"host is required, and host, bucket, bucket_prefix and probe_url are text of at "
+            f"most {_TEXT_MAX} characters, with no NUL and no lone surrogate",
         )
     host = cell_state.normalise_host(host_text)
     # A host is written once and never moved: the address rule, one spelling.
@@ -1255,6 +1535,10 @@ def _registration(
             return _refused(
                 400, "the first cell is probed at the router's own address: no probe_url"
             )
+        if "upstream_url" in body:
+            return _refused(400, "the first cell uses the router's upstream: no upstream_url")
+        if "current_fp" in body or "next_fp" in body or "keys_fp" in body:
+            return _refused(400, "the first cell registers no fingerprint pair or keys_fp")
         # The router's own configuration, never prepare's: the deployment it fronts.
         address = routing.cell_address(settings.router_upstream_probe_url) or ""
         if not address:
@@ -1266,9 +1550,28 @@ def _registration(
         # The upstream may be '': only a new row copies it (the directory refuses one
         # without it), and a rerun probes and answers without it.
         upstream = routing.cell_address(settings.router_upstream_url) or ""
+        keys_fp = ""
     else:
+        # Before the upgrade check: an older prepare always sent probe_url.
         if not probe_address:
             return _refused(400, "a later cell names its probe_url")
+        if not _LATER_FIELDS & body.keys():
+            return _refused(
+                400,
+                "a later cell's registration needs an upgraded `loom cell prepare`, which "
+                "sends " + ", ".join(sorted(_LATER_FIELDS)),
+            )
+        if not {"current_fp", "next_fp"} <= body.keys():
+            return _refused(400, "a later cell names current_fp and next_fp explicitly")
+        keys_fp = _text(body, "keys_fp", needed=True) or ""
+        if not keys_fp:
+            return _refused(400, f"a later cell names keys_fp: text of 1 to {_TEXT_MAX} characters")
+        proposed = _text(body, "upstream_url", needed=True)
+        upstream = (routing.cell_address(proposed) if proposed else None) or ""
+        if not upstream:
+            return _refused(400, "a later cell names its main-port upstream_url origin")
+        if upstream == probe_address:
+            return _refused(400, "the main-port upstream_url must differ from probe_url")
         address = probe_address
     reg = directory.Registration(
         cell=cell,
@@ -1280,11 +1583,17 @@ def _registration(
         probe_url=address,
         is_first=is_first,
         upstream_url=upstream,
+        current_fp=body.get("current_fp"),
+        next_fp=body.get("next_fp"),
+        keys_fp=keys_fp,
         tenancy_rows=held["tenancy_rows"],
         state_rows=held["state_rows"],
         prefix_objects=held["prefix_objects"],
         processes_without_cell=held["processes_without_cell"],
     )
+    # A first cell's pair fields are refused above; only a later cell records a pair.
+    if not is_first and (reason := fingerprints.later_pair_refusal(vars(reg))):
+        return _refused(400, reason)
     return reg, dict(nonces)
 
 
@@ -1403,6 +1712,8 @@ async def _probe(
 
 # What registration's upstream check names: the router's own settings, which it copies.
 _REGISTERING = ("LOOM_ROUTER_UPSTREAM_URL", "LOOM_ROUTER_UPSTREAM_PROBE_URL")
+# What a later cell's registration names: the addresses its own request sends.
+_LATER_REGISTERING = ("upstream_url", "probe_url")
 # What attach's names: the addresses the directory row records.
 _ATTACHING = ("the directory row's upstream_url", "its probe_url")
 
@@ -1413,11 +1724,11 @@ async def _upstream_check(
     *,
     names: tuple[str, str] = _REGISTERING,
 ) -> JSONResponse | None:
-    """None when the first cell's upstream (the deployment the shared host forwards to)
-    reports the deployment id its probe listener did, else the refusal, naming the upstream
-    and probe addresses as `names` does: the row's upstream must be the deployment probed.
-    The main port answers the id from memory and sets no rate of its own: a 429, 502, 503 or
-    504 there is a proxy's in front of it, and is asked again."""
+    """None when the main port reports the deployment id its probe listener did, else the
+    refusal, naming the upstream and probe addresses as `names` does: the row's upstream
+    must be the deployment probed. The main port answers the id from memory and sets no
+    rate of its own: a 429, 502, 503 or 504 there is a proxy's in front of it, and is asked
+    again."""
     upstream, probe = names
     fetched = await _fetch(reg.upstream_url + PROBE_PATH, transport)
     if fetched is None or fetched[0] in (429, 502, 503, 504):
@@ -1455,6 +1766,8 @@ async def _answered[T](
         result = await call()
     except directory.NoSuchCell as e:
         return _refused(404, e.reason, code="NO_SUCH_CELL")
+    except directory.SnapshotMoved as e:
+        return JSONResponse(e.answer, status_code=409)
     except directory.OperatorRefused as e:
         return _refused(409, e.reason)
     except directory.OrgTooLong as e:
@@ -1553,6 +1866,12 @@ def build_app(router: Router | None = None) -> Starlette:
     return Starlette(
         routes=[
             Route("/cells/v1/placements", router.place, methods=["POST"]),
+            Route("/cells/v1/operator/cells/{cell}/place", router.operator_place, methods=["POST"]),
+            Route(
+                "/cells/v1/operator/cells/{cell}/restore-read",
+                router.restore_read,
+                methods=["POST"],
+            ),
             Route("/cells/v1/cells/{cell}", router.cell_state, methods=["GET"]),
             Route("/cells/v1/cells/{cell}/capacity", router.capacity, methods=["GET"]),
             Route(
@@ -1580,6 +1899,21 @@ def build_app(router: Router | None = None) -> Starlette:
             ),
             Route("/cells/v1/operator/cells/{cell}", router.operator_cell, methods=["GET"]),
             Route("/cells/v1/operator/cells/{cell}/claim", router.claim, methods=["POST"]),
+            Route(
+                "/cells/v1/operator/cells/{cell}/addresses",
+                router.addresses,
+                methods=["GET", "POST"],
+            ),
+            Route(
+                "/cells/v1/operator/cells/{cell}/configuration/placements",
+                router.configuration_placements,
+                methods=["POST"],
+            ),
+            Route(
+                "/cells/v1/operator/cells/{cell}/configuration",
+                router.configuration,
+                methods=["POST"],
+            ),
             Route("/cells/v1/operator/cells/{cell}", router.remove, methods=["DELETE"]),
             Route(
                 "/cells/v1/operator/cells/{cell}/attach/begin",

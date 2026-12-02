@@ -15,10 +15,18 @@ from tests.unit.test_cell_attach import FakeConn
 
 @pytest.mark.asyncio
 async def test_uncertain_commit_closes_before_cancelling_work(monkeypatch):
+    from server.core import pg
+    from tests.unit.clock_fake import ManualClock
+
+    clock = ManualClock()
+    monkeypatch.setattr(cell_control, "time", clock)
+    monkeypatch.setattr(pg, "time", clock)
+
     class Stalled(FakeConn):
         async def execute(self, sql: str, *args: Any) -> str:
             answer = await super().execute(sql, *args)
             if sql == "COMMIT":
+                clock.advance(0.03)
                 try:
                     await asyncio.Future()
                 finally:
@@ -61,11 +69,27 @@ async def test_cancellation_during_body_closes_before_work_cancel():
         await asyncio.Future()
 
     task = asyncio.create_task(owner.transaction(body))
-    await entered.wait()
-    task.cancel("original cancellation")
-    with pytest.raises(asyncio.CancelledError, match="original cancellation"):
-        await task
-    assert conn.executed[-1] == "CLOSE" and "ROLLBACK" not in conn.executed
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=0.5)
+        task.cancel("original cancellation")
+        with pytest.raises(asyncio.CancelledError, match="original cancellation"):
+            done, _ = await asyncio.wait({task}, timeout=0.5)
+            if not done:
+                raise TimeoutError("owned test task did not finish")
+            await task
+        assert conn.executed[-1] == "CLOSE" and "ROLLBACK" not in conn.executed
+    except TimeoutError:
+        if task.done():
+            task.result()
+        raise
+    finally:
+        owned_tasks = {task, *owner._tasks}
+        if owner._close_task is not None:
+            owned_tasks.add(owner._close_task)
+        for child in owned_tasks:
+            if not child.done():
+                child.cancel()
+        await asyncio.gather(*owned_tasks, return_exceptions=True)
 
 
 def snapshot():
@@ -88,9 +112,9 @@ def snapshot():
 @pytest.mark.parametrize("after_claim", [False, True])
 async def test_lost_lock_never_reconnects_or_continues_claim(monkeypatch, after_claim):
     lock = AsyncMock(
-        side_effect=[None, cell_control._refused("lost")]
+        side_effect=[None, cell_control.refused("lost")]
         if after_claim
-        else cell_control._refused("lost")
+        else cell_control.refused("lost")
     )
     monkeypatch.setattr(cell_control, "check_lock", lock)
     monkeypatch.setattr(cell_control, "paired", AsyncMock())
@@ -208,10 +232,18 @@ async def test_terminal_mode_failure_never_resets_unknown_or_retries(failed):
 async def test_expired_phase_does_not_receive_another_exit_allowance(monkeypatch):
     import time
 
+    from server.core import pg
+    from tests.unit.clock_fake import ManualClock
+
+    clock = ManualClock()
+    monkeypatch.setattr(cell_control, "time", clock)
+    monkeypatch.setattr(pg, "time", clock)
+
     class StalledClose(FakeConn):
         async def close(self, **kwargs):
             self.timeouts = [kwargs["timeout"]]
             self.executed.append("CLOSE START")
+            clock.advance(kwargs["timeout"])
             await asyncio.Future()
 
     conn = StalledClose()
@@ -222,8 +254,12 @@ async def test_expired_phase_does_not_receive_another_exit_allowance(monkeypatch
     monkeypatch.setattr(cell_control.Owner, "_open", opening)
     monkeypatch.setattr(cell_control, "TRANSACTION_S", 0.04)
 
+    async def stalled():
+        clock.advance(0.03)
+        await asyncio.Future()
+
     async def body(owned):
-        return await owned.transaction(lambda: asyncio.Future())
+        return await owned.transaction(stalled)
 
     started = time.monotonic()
     with pytest.raises(TimeoutError):
@@ -236,7 +272,13 @@ async def test_expired_phase_does_not_receive_another_exit_allowance(monkeypatch
 
 @pytest.mark.asyncio
 async def test_late_connection_is_discarded_without_starting_command_work(monkeypatch):
+    import asyncpg
+
     from server.core import pg
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "pg_dsn", "postgres://not-connected")
+    monkeypatch.setattr(pg, "_expected", None)
 
     connected, discarded = asyncio.Event(), asyncio.Event()
 
@@ -247,7 +289,7 @@ async def test_late_connection_is_discarded_without_starting_command_work(monkey
 
     conn = Late()
 
-    async def connect(**_):
+    async def connect(*args, **kwargs):
         try:
             await asyncio.Future()
         except asyncio.CancelledError:
@@ -258,7 +300,7 @@ async def test_late_connection_is_discarded_without_starting_command_work(monkey
                     pass
         return conn
 
-    monkeypatch.setattr(pg, "_connect_dedicated", connect)
+    monkeypatch.setattr(asyncpg, "connect", connect)
     monkeypatch.setattr(cell_control, "OPEN_S", 0.04)
     body = AsyncMock()
     with pytest.raises(TimeoutError):
@@ -288,17 +330,23 @@ async def test_successful_body_cannot_hide_failed_required_close(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_late_connection_arriving_inside_reserve_is_closed_once(monkeypatch):
+    import asyncpg
+
     from server.core import pg
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "pg_dsn", "postgres://not-connected")
+    monkeypatch.setattr(pg, "_expected", None)
 
     conn = FakeConn()
 
-    async def connect(**_):
+    async def connect(*args, **kwargs):
         try:
             await asyncio.Future()
         except asyncio.CancelledError:
             return conn
 
-    monkeypatch.setattr(pg, "_connect_dedicated", connect)
+    monkeypatch.setattr(asyncpg, "connect", connect)
     monkeypatch.setattr(cell_control, "OPEN_S", 0.08)
     work = AsyncMock()
     with pytest.raises(TimeoutError):

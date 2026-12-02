@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import builtins
+import contextvars
 import json
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
@@ -42,6 +43,12 @@ SENTINEL = "-"
 from loom.errors import from_response  # noqa: E402
 from loom.records import MemoryRecordClient, MemorySchemaClient  # noqa: E402
 from loom.run import credit_answer, current_run_id  # noqa: E402  (after the module constants)
+from loom.session_protection import (  # noqa: E402
+    SessionProtection,
+    automatic_for,
+    automatic_roots,
+    require_automatic_allowed,
+)
 
 # Set coalescing. From the COALESCE_MIN_BURST-th `set` inside
 # one COALESCE_WINDOW_S window per identity, sets are gathered and flushed at
@@ -76,10 +83,14 @@ _IDENTITY_KEYS = ("org", "namespace", "agent", "user_id", "session_id", "run_id"
 
 
 class _CoalesceWindow:
-    __slots__ = ("t0", "count", "pending", "timer", "identity", "first_sets")
+    __slots__ = ("t0", "count", "pending", "timer", "identity", "first_sets", "roots", "context")
 
-    def __init__(self, t0: float, identity: dict[str, str]) -> None:
+    def __init__(
+        self, t0: float, identity: dict[str, str], roots: tuple[SessionProtection, ...]
+    ) -> None:
         self.t0 = t0
+        self.roots = roots
+        self.context = contextvars.copy_context()
         self.count = 0
         self.pending: list[tuple[dict[str, Any], asyncio.Future[dict[str, Any]]]] = []
         self.timer: asyncio.TimerHandle | None = None
@@ -121,19 +132,21 @@ class _SetCoalescer:
         loop = asyncio.get_running_loop()
         now = loop.time()
         key = self._key(identity)
+        roots = automatic_roots(getattr(self._transport, "session_protection", None))
+        require_automatic_allowed(getattr(self._transport, "session_protection", None))
         window = self._windows.get(key)
-        if window is not None and now - window.t0 >= COALESCE_WINDOW_S:
+        if window is not None and (now - window.t0 >= COALESCE_WINDOW_S or window.roots != roots):
             self._close(key, window)  # its timer has not run yet: its flush goes first
             window = None
         if window is None:
-            window = _CoalesceWindow(now, identity)
+            window = _CoalesceWindow(now, identity, roots)
             self._windows[key] = window
             # It ends at its time, flushed if it gathered sets, so an idle one is not kept.
             window.timer = loop.call_later(COALESCE_WINDOW_S, self._close, key, window)
         window.count += 1
         if window.count < COALESCE_MIN_BURST:
             first = self._after(
-                [self._flushes.get(key)], lambda: self._transport.post("/v1/memory.set", payload)
+                [self._flushes.get(key)], lambda: self._post("/v1/memory.set", payload), window
             )
             window.first_sets.append(first)
             self._inflight.add(first)
@@ -158,7 +171,9 @@ class _SetCoalescer:
         batch, window.pending = window.pending, []
         first_sets, window.first_sets = window.first_sets, []
         task = self._after(
-            [self._flushes.get(key), *first_sets], lambda: self._flush(window.identity, batch)
+            [self._flushes.get(key), *first_sets],
+            lambda: self._flush(window.identity, batch),
+            window,
         )
         self._flushes[key] = task
         self._inflight.add(task)
@@ -166,7 +181,10 @@ class _SetCoalescer:
         task.add_done_callback(lambda done: self._flush_done(key, done, batch))
 
     def _after(
-        self, before: list[asyncio.Task[Any] | None], request: Callable[[], Awaitable[_T]]
+        self,
+        before: list[asyncio.Task[Any] | None],
+        request: Callable[[], Awaitable[_T]],
+        window: _CoalesceWindow,
     ) -> asyncio.Task[_T]:
         """A task that runs `request()` once every task in `before` is done."""
 
@@ -174,9 +192,17 @@ class _SetCoalescer:
             waits = [t for t in before if t is not None]
             if waits:
                 await asyncio.wait(waits)
-            return await request()
+            with automatic_for(window.roots):
+                return await request()
 
-        return asyncio.get_running_loop().create_task(run())
+        # Manual flush callers cannot replace a producer's family or SDK run context.
+        return asyncio.get_running_loop().create_task(run(), context=window.context.copy())
+
+    async def _post(self, path: str, payload: dict[str, Any]) -> dict[str, Any]:
+        require_automatic_allowed(getattr(self._transport, "session_protection", None))
+        out: dict[str, Any] = await self._transport.post(path, payload)
+        require_automatic_allowed(getattr(self._transport, "session_protection", None))
+        return out
 
     def _flush_done(
         self,
@@ -239,7 +265,7 @@ class _SetCoalescer:
         `sizes`, by future) of the ones it did check."""
         payload: dict[str, Any] = dict(identity)
         payload["entries"] = [entry for entry, _ in batch]
-        res = await self._transport.post("/v1/memory.bulk_set", payload)
+        res = await self._post("/v1/memory.bulk_set", payload)
         # Results are matched by key, in order, not by position: an older server leaves
         # a blacklisted entry out of `written`, which would shift every later result.
         rows_by_key: dict[str, list[dict[str, Any]]] = {}
@@ -284,7 +310,7 @@ class _SetCoalescer:
     ) -> None:
         """Send one entry as a memory.set and hand its caller the answer."""
         try:
-            res = await self._transport.post("/v1/memory.set", {**identity, **entry})
+            res = await self._post("/v1/memory.set", {**identity, **entry})
         except Exception as e:  # noqa: BLE001 — hand the caller its own failure
             if not fut.done():
                 fut.set_exception(e)
@@ -372,10 +398,23 @@ class MemorySearchHit:
     # the number to threshold on.
     similarity: float = 0.0
     namespace: str = ""
-    # The hit's worst link to code ('' when it names no indexed code): `fresh`,
-    # `moved`, `changed` (check the code before relying on it), `unresolved` (gone
-    # where it was, maybe renamed) or `missing`.
+    # The hit's worst link to code, compared with the repository's indexed head
+    # (not the caller's checkout): `fresh`, `moved`, `changed` (check the code
+    # before relying on it), `unresolved` (gone where it was, maybe renamed) or
+    # `missing`. `unlinked` for a hit that shows no link and whose text names a
+    # file by its path: the search has no comparison with code for it. '' when
+    # it names none.
     code_state: str = ""
+    # The commit that put `code_state` at `changed`, `unresolved` or `missing`; ''
+    # for any other state, and when no commit is known.
+    code_changed_since: str = field(default="", kw_only=True)
+    # The commit the hit's worst link was anchored at: the repository's indexed
+    # head when the memory was linked or last re-anchored. '' with no link.
+    code_rev: str = field(default="", kw_only=True)
+    # The hit's links whose code is now at another path or symbol than the memory
+    # was written against: each names where it is (`path`, `symbol`, `start_line`,
+    # `end_line`) and what the text still calls it (`was_path`, `was_symbol`).
+    code_moved: list[dict[str, Any]] = field(default_factory=list, kw_only=True)
     # Final blended rank score: the value the served order follows,
     # mode-dependent (about 0.03 under rrf), not a similarity. The terms that
     # moved the row are itemised in `score_components`. After a reranker that
@@ -596,6 +635,9 @@ def _parse_search_hit(r: dict[str, Any]) -> MemorySearchHit:
         similarity=float(r["similarity"]),
         namespace=str(r.get("namespace") or ""),
         code_state=str(r.get("code_state") or ""),
+        code_changed_since=str(r.get("code_changed_since") or ""),
+        code_rev=str(r.get("code_rev") or ""),
+        code_moved=list(r.get("code_moved") or []),
         rank_score=float(r.get("rank_score") or 0.0),
         below_threshold=bool(r.get("below_threshold") or False),
         governed=bool(r.get("governed") or False),
@@ -794,6 +836,7 @@ class MemoryClient:
         *,
         tags: list[str] | None = None,
         entities: list[str] | None = None,
+        files: list[str] | None = None,
         user_id: str | None = None,
         session_id: str | None = None,
         run_id: str | None = None,
@@ -823,6 +866,11 @@ class MemoryClient:
         find them immediately — without waiting on server-side LLM extraction
         (which skips point writes under a keyless/fake provider). Stored
         lowercased.
+
+        `files`: repository-relative references for file context and code linking.
+        A code namespace or explicit `repo:<id>` tag selects the repository.
+        None detects from the value and retains prior references on an empty
+        detection; [] clears them. Linking runs asynchronously after the write.
 
         `valid_at`: real-world time when this fact became true. Distinct
         from `created_at` (when Loom records the row). Read paths accept
@@ -900,6 +948,8 @@ class MemoryClient:
             relations=[list(f) for f in relations or []],
             dry_run=dry_run,
         )
+        if files is not None:
+            payload["files"] = list(files)  # [] explicitly clears prior references
         coalescer = self._set_coalescer()
         if coalescer is not None and set(payload) - set(_IDENTITY_KEYS) <= _BULK_ENTRY_KEYS:
             # From the third set inside one 200 ms window this
@@ -1352,8 +1402,10 @@ class MemoryClient:
         if_superseded_by: str | None = None,
         only_if_superseded: bool = False,
     ) -> dict[str, Any]:
-        """Bring back a deleted memory (within the 14-day grace window) or one
-        Loom retired on its own (status `superseded`).
+        """Reverse an automatic tombstone within its 14-day grace window, or
+        an automatic supersession. Explicit deletion and clearing record a
+        permanent refusal: restoring that content raises VALIDATION_FAILED
+        with reason `forgotten`.
 
         `if_superseded_by` restores the row only while it is still retired
         behind that memory id (as a `memory.auto_supersede` record names it);
@@ -1365,13 +1417,12 @@ class MemoryClient:
           - `memory_id: str | None` — UUID of the restored row.
           - `version: int | None` — new version assigned.
           - `expired: bool` — True when the tombstone aged past the 14d
-            grace window. The data is being GC'd; restoration is no longer
-            possible.
-          - `from_status: str` — `"tombstoned"` (a delete undone) or
+            grace window; restoration is no longer available.
+          - `from_status: str` — `"tombstoned"` (automatic expiry reversed) or
             `"superseded"` (a retirement reversed); empty on a no-op.
 
         Preserves the original char_limit, pinned, tags, and entities
-        across the restore. An undone delete clears `expires_at`, so the row
+        across the restore. Reversing an automatic tombstone clears `expires_at`, so the row
         gets a fresh lease (its old expiry may have passed, which would
         tombstone it again at once); an undone retirement keeps it.
         """
@@ -1400,9 +1451,8 @@ class MemoryClient:
 
         Returns `{cleared_at, rows_affected: {table: count}, total, locked_skipped}`;
         locked rows stay and are counted in `locked_skipped`.
-        Tombstone-not-hard-delete: cleared rows are recoverable for the
-        14-day grace window by re-writing the same key. For
-        cross-system erasure use `erasure.request_user_id` or
+        History remains, but restoration and re-writing refused content are
+        blocked. For physical erasure across stores use `erasure.request_user_id` or
         `erasure.request_namespace`.
         """
         payload: dict[str, Any] = {

@@ -55,6 +55,7 @@ _WAIT_S = 45
 
 cell_clickhouse_databases = attach_fixtures.cell_clickhouse_databases
 cell_stores = attach_fixtures.cell_stores
+router_dsn = attach_fixtures.router_dsn
 
 
 @pytest.fixture
@@ -439,6 +440,7 @@ async def test_attach_with_two_live_api_replicas(
                         host=host,
                         credential_sha256=hashlib.sha256(_CREDENTIAL.encode()).hexdigest(),
                         probe_url="",
+                        upstream_url=None,
                         wait=20,
                         router=str(router),
                     )

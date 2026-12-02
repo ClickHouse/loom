@@ -491,11 +491,11 @@ async def test_the_pages_drop_step_removes_the_cell_triggers_for_good() -> None:
         await conn.execute("ALTER TABLE loom.cell_first ENABLE ALWAYS TRIGGER cell_first_immutable")
         holder = await asyncpg.connect(dsn)
         try:
-            await holder.execute("SELECT pg_advisory_lock($1)", pg_migrate._LOCK_KEY)
+            await holder.execute("SELECT pg_advisory_lock($1)", pg_migrate.LOCK_KEY)
             with pytest.raises(asyncpg.exceptions.LockNotAvailableError):
                 await conn.execute(before)
             await conn.execute("ROLLBACK")
-            await holder.execute("SELECT pg_advisory_unlock($1)", pg_migrate._LOCK_KEY)
+            await holder.execute("SELECT pg_advisory_unlock($1)", pg_migrate.LOCK_KEY)
         finally:
             await holder.close()
         await conn.execute(before)
@@ -517,7 +517,8 @@ async def test_doctors_sessions_read_the_marker_as_the_pool_sends_it() -> None:
         saved = (settings.pg_dsn, settings.cell, pg._expected)
         settings.pg_dsn, settings.cell, pg._expected = dsn, "eu-1", None
         try:
-            state, marked, defects = await doctor_cell._marked_session()
+            state, first, marked, defects = await doctor_cell._marked_session()
+            assert first == (True, "eu-1")
             assert (state, marked) == ("enforced", True) and defects == []
             assert await doctor_cell._unmarked_session() is False
             # A database setting marks every session: doctor names it.

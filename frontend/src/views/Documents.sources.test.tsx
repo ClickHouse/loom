@@ -9,8 +9,8 @@ import { Documents } from "./Documents";
 import { listQueryHistory } from "../api/queryHistory";
 import { axeViolations } from "../test/axe";
 
-// The Library's Sources section: the sources of the place in view, with Add for its
-// admins only.
+// The Library's Sources section: shared-source management for admins and own-account
+// source registration for signed-in writers.
 
 const api = vi.hoisted(() => ({
   listKnowledge: vi.fn(async (..._args: unknown[]) => ({ rows: [], next_cursor: null })),
@@ -34,11 +34,11 @@ const mine = (role: MyNamespaceEntry["role"]): MyNamespaceEntry[] => [
   { namespace: "team", role, status: "active", kind: "memory" } as never,
 ];
 
-function show(role: MyNamespaceEntry["role"] | null) {
+function show(role: MyNamespaceEntry["role"] | null, principal: WhoAmI = whoami) {
   useStore.setState({
     identity: { org: "acme", namespace: "team", agent: "loom-ui" },
     view: "knowledge",
-    whoami,
+    whoami: principal,
     myNamespaces: role ? mine(role) : [],
   });
   render(<Documents />);
@@ -55,7 +55,10 @@ const LISTED = {
     {
       name: "team-notes",
       kind: "gdrive",
+      credential_mode: "shared",
+      access: "namespace",
       config: { folder_ids: ["1AbCdEfGhIjKlMnOp"] },
+      items: [{ type: "folder", id: "1AbCdEfGhIjKlMnOp" }],
       created_by: "alice",
       created_at: "2026-01-01T00:00:00Z",
       sync: {
@@ -129,12 +132,31 @@ describe("Library sources", () => {
     expect(screen.getByRole("button", { name: "Add a source" })).toBeInTheDocument();
   });
 
-  it.each(["viewer", "writer", null] as const)("offers no Add to a role of %s", async (role) => {
+  it.each(["viewer", null] as const)("offers no Add to a role of %s", async (role) => {
     show(role);
     await openSources();
     expect(await screen.findByText("team-notes")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Add a source" })).toBeNull();
   });
+
+  it("offers a personal writer Add without actions on the listed shared source", async () => {
+    show("writer");
+    await openSources();
+    expect(await screen.findByText("team-notes")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Add a source" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Actions for team-notes" })).toBeNull();
+  });
+
+  it.each([{ is_service_account: true }, { org: "another-org" }])(
+    "offers no connected-source Add to an ineligible principal (%j)",
+    async (over) => {
+      show("writer", { ...whoami, ...over });
+      await openSources();
+      expect(await screen.findByText("team-notes")).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Add a source" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Actions for team-notes" })).toBeNull();
+    },
+  );
 
   it.each([
     ["admin", true],
@@ -302,6 +324,23 @@ describe("Library sources", () => {
         .getAllByRole("menuitem")
         .map((m) => m.textContent),
     ).toEqual(["Check", "Retire"]);
+  });
+
+  it("offers no Add and no Rotate where the deployment turned self-service off", async () => {
+    sources.listKnowledgeSources.mockResolvedValue({ ...LISTED, self_service: false });
+    show("admin");
+    await openSources();
+    expect(await screen.findByText("team-notes")).toBeInTheDocument();
+    expect(screen.getByText("Adding document sources is turned off on this deployment.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Add a source" })).toBeNull();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Actions for team-notes" }));
+    const menu = await screen.findByRole("menu", { name: "Actions for team-notes" });
+    expect(
+      within(menu)
+        .getAllByRole("menuitem")
+        .map((m) => m.textContent),
+    ).toEqual(["Check", "Edit items", "Sync now", "Push notifications", "Retire"]);
   });
 
   it("keeps the list closed, counted on its button, until it is pressed, and closes again", async () => {

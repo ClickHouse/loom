@@ -14,6 +14,7 @@ from typing import Any
 
 from server.auth import agents, machines, revocation, sso_links
 from server.auth.grant_claims import account_change, bot_change, trusts_change
+from server.core.logging_config import log_value
 from server.core.naming import SSO_NAMESPACE_PREFIX
 from server.observability import audit
 from server.settings import settings
@@ -262,6 +263,7 @@ async def link_account(
     SSO sign-in makes a second account for it meanwhile. Returns the address it
     had, the namespaces carried, and whether that address is another account's
     verified email, as read under the account and email claims."""
+    from server.auth.authz import identity_write
     from server.auth.self_signup import CLAIM_TTL_S, email_claim
     from server.core import leases
     from server.core.ch import get_client
@@ -283,10 +285,11 @@ async def link_account(
         if was:  # first, so a link stopped part way leaves no link a re-run can't redo
             await sso_links.unlink(was, [(org, namespace)], by)
         # Insert-as-replace carrying every other column forward.
-        await get_client().insert(
-            "loom.namespaces",
-            [{**row, "contact_email": email, "updated_at": max(now, row["updated_at"])}],
-        )
+        with identity_write():
+            await get_client().insert(
+                "loom.namespaces",
+                [{**row, "contact_email": email, "updated_at": max(now, row["updated_at"])}],
+            )
         await sso_links.link(email, [(org, namespace)], by)
     await audit.emit(
         "auth.sso_linked",
@@ -569,7 +572,7 @@ async def create_bot(bot: machines.Machine, *, by: str, replace: bool) -> None:
             },
         )
     except Exception as e:  # noqa: BLE001 — the bot is saved; its caller must keep the key
-        log.warning("bot %s saved, but its audit row was not: %s", name, e)
+        log.warning("bot %s saved, but its audit row was not: %s", log_value(name), log_value(e))
 
 
 async def _refuse_overlap(name: str) -> None:

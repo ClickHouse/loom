@@ -60,7 +60,10 @@ class ChildWorkers:
     """The supervisor's start/stop/status surface, backed by a child process."""
 
     def __init__(
-        self, lease: leader.SupervisorLease, *, retire_child: Callable[[str], Awaitable[None]]
+        self,
+        lease: leader.SupervisorLease,
+        *,
+        retire_child: Callable[[str, float], Awaitable[None]],
     ) -> None:
         self._lease = lease
         self._retire_callback = retire_child
@@ -91,7 +94,12 @@ class ChildWorkers:
         kill_at = min(self._deadline + drain_timeout_s, time.monotonic() + STOP_TIMEOUT_S)
         if self._watch is not None:
             self._watch.cancel()
-            await asyncio.gather(self._watch, return_exceptions=True)
+            try:
+                await asyncio.gather(self._watch, return_exceptions=True)
+            except asyncio.CancelledError:
+                # Cancellation can arrive before _reap owns the child's cleanup.
+                self._kill_and_close(self._proc)
+                raise
         await self._reap(kill_at)
 
     def status(self) -> list[dict[str, object]]:
@@ -228,10 +236,9 @@ class ChildWorkers:
         ):
             return
         try:
-            async with asyncio.timeout(
-                min(settings.workers_child_retirement_timeout_s, max(0.0, end - time.monotonic()))
-            ):
-                await self._retire_callback(proof)
+            end = min(end, time.monotonic() + settings.workers_child_retirement_timeout_s)
+            async with asyncio.timeout_at(end):
+                await self._retire_callback(proof, end)
         except Exception:  # noqa: BLE001 — unproved retirement must not replace child cleanup
             log.warning("reaped workers child retirement remains unproved")
 
@@ -295,12 +302,18 @@ class ChildWorkers:
                 await proc.wait()
                 await self._retire_child(proc, kill_at)
         finally:
-            if proc is not None and proc.returncode is None:
-                with contextlib.suppress(ProcessLookupError):
-                    proc.kill()  # a cancelled stop
-            if proc is not None:
-                self.last_exit = proc.returncode
-            self._close_pipe()
+            self._kill_and_close(proc)
+
+    def _kill_and_close(self, proc: asyncio.subprocess.Process | None) -> None:
+        """SIGKILL the child if it still runs (a cancelled stop), without waiting;
+        record the exit code it has so far (None right after the kill) and close
+        its pipes."""
+        if proc is not None and proc.returncode is None:
+            with contextlib.suppress(ProcessLookupError):
+                proc.kill()
+        if proc is not None:
+            self.last_exit = proc.returncode
+        self._close_pipe()
 
 
 def child_argv(lease_fd: int, alive_fd: int) -> list[str]:
@@ -328,7 +341,7 @@ _RUNNER: WorkerSupervisor | ChildWorkers | None = None
 
 
 def worker_runner(
-    lease: leader.SupervisorLease, *, retire_child: Callable[[str], Awaitable[None]]
+    lease: leader.SupervisorLease, *, retire_child: Callable[[str, float], Awaitable[None]]
 ) -> WorkerSupervisor | ChildWorkers:
     """What runs the workers here: a child process for an `auto` lease holder
     (`LOOM_WORKERS_PROCESS=child`), else the in-process supervisor."""
