@@ -23,3 +23,10 @@ def writer_actor(fallback: str = "") -> str:
     if not subject:
         return pipeline_actor_var.get() or fallback or ""
     return trust.actor_for(subject, is_service_account=bool(auth.is_service_account))
+
+
+def label_actor() -> str:
+    """The principal an agent's usage label (`used`, `evidence`, `harm`) is stamped
+    with: the token's actor, '-' with no auth. Never '', which marks the server's own
+    usage events, so a caller's retraction never reaches them."""
+    return writer_actor() or "-"

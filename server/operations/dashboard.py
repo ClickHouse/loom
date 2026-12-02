@@ -177,6 +177,7 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "observe.crystallize",
             "observe.record",
             "ops.capabilities",
+            "run.retract_credit",
         ),
         CLIENT_CALL,
     ),

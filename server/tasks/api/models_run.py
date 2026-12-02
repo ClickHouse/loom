@@ -7,11 +7,13 @@ session's run, since a body `run_id` on a read filters. `run.complete` closes it
 terminal status, the memories the agent RELIED on (`memories_used` → a `used`
 usage event, distinct from `recall` = returned) and an outcome that feeds the
 evidence counters. `run.get` / `run.list` render the story: goal → recalled →
-used → written → cost → outcome.
+used → written → cost → outcome. `run.retract_credit` cancels a run's labels with
+compensating events.
 """
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -154,6 +156,10 @@ class RunCompleteInput(BaseModel):
     # event too — the credit-assignment signal a returned-but-ignored row
     # never earns; on a negative outcome, a `harm` event.
     memories_used: list[str] = Field(default_factory=list, max_length=500)
+    # The memory_keys the client put in front of the model (after any prompt cap); when
+    # set, only memories_used keys in it earn credit, the rest are counted in
+    # `undelivered`. Unset (null) bounds nothing; [] credits nothing.
+    memories_delivered: list[str] | None = Field(default=None, max_length=500)
     # The memory keys the session's Loom tools SERVED (the
     # plugin's PostToolUse hook stashes them from loom_search / memory.get
     # results and hands them over at SessionEnd). Recalled, not relied on:
@@ -194,6 +200,8 @@ class RunCompleteOutput(BaseModel):
     duration_ms: int
     # memories_used keys that resolved to a live memory row (each got `used`).
     used_applied: int = 0
+    # memories_used keys left uncredited because memories_delivered did not name them.
+    undelivered: int = 0
     # rows that also received a positive-outcome evidence event.
     evidence_applied: int = 0
     # rows that received a negative-outcome harm event.
@@ -220,6 +228,42 @@ class RunCompleteOutput(BaseModel):
     demoted: int = 0
     # Rows given an expiry by `retain=expire`.
     expiring: int = 0
+
+
+class RunRetractCreditInput(BaseModel):
+    """Cancel the usage credit (`used`, `evidence`, `harm`) already posted: a run's,
+    or the caller's own over a window. Each label gets an event of the opposite count,
+    so the totals net to what they were before it and the ledger keeps both. Name
+    exactly one of `run_id` and `since`."""
+
+    org: str
+    namespace: str
+    # The run whose credit to cancel ("" = none): the caller's own labels on it, or
+    # every principal's for an admin of the namespace.
+    run_id: str = Field(default="", max_length=128)
+    # Start of the window (UTC): the caller's own labels credited at or after it, in
+    # any run or none. At most 30 days before `until`.
+    since: datetime | None = None
+    # End of the window, exclusive (UTC); unset or later than now means now.
+    until: datetime | None = None
+    # True reports what would be cancelled and writes nothing.
+    dry_run: bool = False
+
+
+class RunRetractCreditOutput(BaseModel):
+    # The run named, or "" for a window.
+    run_id: str = ""
+    # Memories whose `used` credit was cancelled (or would be, under dry_run).
+    used_retracted: int = 0
+    # Memories whose `evidence` credit was cancelled.
+    evidence_retracted: int = 0
+    # Memories whose `harm` charge was cancelled.
+    harm_retracted: int = 0
+    # Compensating events written (0 under dry_run, and when the credit was already cancelled).
+    events_written: int = 0
+    # True when more credit is left in scope than one call cancels; call again.
+    more: bool = False
+    dry_run: bool = False
 
 
 class RunRow(ProjectedRow):

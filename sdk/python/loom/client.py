@@ -3071,6 +3071,15 @@ class RunOps:
         """`run.list`."""
         return cast("_ops.RunListOutput", await self._agent.call("run.list", body, **options))
 
+    async def retract_credit(
+        self, body: _ops.RunRetractCreditBody | None = None, /, **options: Any
+    ) -> _ops.RunRetractCreditOutput:
+        """`run.retract_credit`."""
+        return cast(
+            "_ops.RunRetractCreditOutput",
+            await self._agent.call("run.retract_credit", body, **options),
+        )
+
 
 class SearchOps:
     """The `search.*` operations."""

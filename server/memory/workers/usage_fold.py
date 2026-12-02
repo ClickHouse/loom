@@ -335,13 +335,16 @@ def _targets(
             # (the totals view maps only `used` into used_count; `used_cited` is
             # summed from the events beside the identity read, one statement).
             used_cited_total = int(ident.get("used_cited_total") or 0)
-            # Harm counts as activity so the floor below is applied, not skipped.
+            # Harm counts as activity so the floor below is applied, not skipped; a
+            # retraction does too, so a memory whose every credit it cancelled gets
+            # its base back instead of keeping the last folded boost.
             reinforcing = (
                 recall_total > 0
                 or evidence_total > 0
                 or used_total > 0
                 or used_cited_total > 0
                 or harm_total > 0
+                or int(ident.get("retractions") or 0) > 0
             )
             base_rc = int(ident.get("reinforcement_count") or 1)
             out.append(
@@ -511,21 +514,26 @@ async def _derive_watermark(ch: _CHClient, hwm: datetime) -> datetime:
 
 # The identity read of a batch: each (org, namespace, memory_id)'s keys, fold identity
 # and write-time base. The totals view (memory_usage_totals_mv) maps only `used` into
-# used_count, so memory.ask's `used_cited` credit is summed here from the events table.
+# used_count, so memory.ask's `used_cited` credit is summed here from the events table,
+# beside the count of compensations (run.retract_credit's negative labels): a memory
+# whose credit a retraction cancelled is refolded even when every total is back to 0.
 IDENTITY_STATEMENT = f"""
         SELECT toString(m.memory_id) AS mid, m.org AS org, m.namespace AS namespace,
                m.agent AS agent, m.user_id AS user_id, m.memory_key AS memory_key,
                m.reinforcement_count AS reinforcement_count,
-               coalesce(c.used_cited_total, 0) AS used_cited_total
+               coalesce(c.used_cited_total, 0) AS used_cited_total,
+               coalesce(c.retractions, 0) AS retractions
         FROM (
             SELECT memory_id, org, namespace, agent, user_id, memory_key, reinforcement_count
             FROM loom.memory FINAL
             WHERE {_FOLD_SCOPE} AND tombstoned_at IS NULL
         ) AS m
         LEFT JOIN (
-            SELECT org, namespace, memory_id, sum(event_count) AS used_cited_total
+            SELECT org, namespace, memory_id,
+                   sumIf(event_count, event_type = 'used_cited') AS used_cited_total,
+                   countIf(event_count < 0) AS retractions
             FROM loom.memory_usage_events
-            WHERE {_FOLD_SCOPE} AND event_type = 'used_cited'
+            WHERE {_FOLD_SCOPE} AND event_type IN ('used_cited', 'used', 'evidence', 'harm')
             GROUP BY org, namespace, memory_id
         ) AS c ON c.org = m.org AND c.namespace = m.namespace AND c.memory_id = m.memory_id
 """

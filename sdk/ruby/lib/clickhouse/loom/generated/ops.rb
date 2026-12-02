@@ -8,7 +8,7 @@ module ClickHouse
     # Every served operation: its spec in OPS, and one method per op on the class
     # of its group (`client.memory.set(...)` is `memory.set`).
     module Generated
-      OP_COUNT = 379
+      OP_COUNT = 380
 
       # The declared spec of every served op, by name; the HTTP path is /v1/<name>.
       OPS = {
@@ -331,10 +331,11 @@ module ClickHouse
         "profile_schema.get" => OpSpec.new("profile_schema.get", "profile_schema", "get", true, true, "viewer", "experimental", %w[org namespace].freeze, %w[org namespace].freeze),
         "profile_schema.set" => OpSpec.new("profile_schema.set", "profile_schema", "set", true, false, "admin", "experimental", %w[org namespace json_schema].freeze, %w[org namespace json_schema].freeze),
         "run.begin" => OpSpec.new("run.begin", "run", "begin", true, false, "writer", "stable", %w[org namespace agent user_id session_id run_id goal user_request expected_outcome environment model consumer role metadata budget_usd budget_seconds].freeze, %w[org namespace agent goal].freeze),
-        "run.complete" => OpSpec.new("run.complete", "run", "complete", false, false, "writer", "stable", %w[org namespace user_id session_id run_id status final_response confidence memories_used recalled_keys outcome weight duration_ms metadata reflection retain].freeze, %w[org namespace run_id status].freeze),
+        "run.complete" => OpSpec.new("run.complete", "run", "complete", false, false, "writer", "stable", %w[org namespace user_id session_id run_id status final_response confidence memories_used memories_delivered recalled_keys outcome weight duration_ms metadata reflection retain].freeze, %w[org namespace run_id status].freeze),
         "run.get" => OpSpec.new("run.get", "run", "get", true, true, "viewer", "stable", %w[org namespace run_id].freeze, %w[org namespace run_id].freeze),
         "run.grade" => OpSpec.new("run.grade", "run", "grade", true, false, "writer", "experimental", %w[org namespace run_id session_id grade source reason ref].freeze, %w[org namespace grade].freeze),
         "run.list" => OpSpec.new("run.list", "run", "list", true, true, "viewer", "stable", %w[org namespace agent session_id status limit offset order_by q memory_activity grade fields].freeze, %w[org namespace].freeze),
+        "run.retract_credit" => OpSpec.new("run.retract_credit", "run", "retract_credit", true, false, "writer", "experimental", %w[org namespace run_id since until dry_run].freeze, %w[org namespace].freeze),
         "search.query" => OpSpec.new("search.query", "search", "query", true, true, "viewer", "experimental", %w[org namespace agent query top_k tags namespace_scope recipe bodies explain live page].freeze, %w[org namespace query].freeze),
         "session.brief_delete" => OpSpec.new("session.brief_delete", "session", "brief_delete", true, false, "writer", "experimental", %w[org namespace agent user_id session_id run_id brief_key].freeze, %w[org namespace agent brief_key].freeze),
         "session.brief_get" => OpSpec.new("session.brief_get", "session", "brief_get", true, true, "viewer", "experimental", %w[org namespace agent user_id session_id run_id brief_key from_session project revision snapshot_id include_sections full].freeze, %w[org namespace agent].freeze),
@@ -2587,6 +2588,13 @@ module ClickHouse
         # Required: org, namespace.
         def list(body = nil, request_options: nil, **fields)
           call_op("run.list", body, fields, request_options)
+        end
+
+        # `run.retract_credit` (writer, writes, Idempotency-Key, experimental).
+        # Cancel the usage credit (`used`, `evidence`, `harm`) already posted: a run's,
+        # Required: org, namespace.
+        def retract_credit(body = nil, request_options: nil, **fields)
+          call_op("run.retract_credit", body, fields, request_options)
         end
       end
 

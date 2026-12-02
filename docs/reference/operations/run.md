@@ -57,6 +57,7 @@ Close a run opened with run.begin — call EXACTLY ONCE when the task ends.
 | `final_response` | `str` | `''` | The agent's final answer; stored on the run row. |
 | `confidence` | `float` | `0.0` | The agent's confidence in the result (0–1), stored on the run; 0 records the session outcome label at full confidence. |
 | `memories_used` | `list[str]` | *(computed)* | memory_keys the agent actually relied on (a subset of what it recalled). |
+| `memories_delivered` | `list[str] \| None` | `None` | The memory_keys the client put in front of the model (after any prompt cap); when set, only memories_used keys in it earn credit, the rest are counted in `undelivered`. |
 | `recalled_keys` | `list[str]` | *(computed)* | The memory keys the session's Loom tools SERVED (the plugin's PostToolUse hook stashes them from loom_search / memory.get results and hands them over at SessionEnd). |
 | `outcome` | `Literal['', 'positive', 'negative', 'none']` | `''` | Outcome applied to memories_used. "" derives from status: completed → positive, failed → negative, cancelled → none. |
 | `weight` | `int` | `1` | Event count each usage, evidence or harm event for `memories_used` carries (1–100). |
@@ -71,6 +72,7 @@ Close a run opened with run.begin — call EXACTLY ONCE when the task ends.
 | `status` | `Literal['active', 'completed', 'failed', 'cancelled']` | The status the run was closed with. |
 | `duration_ms` | `int` | Run length in milliseconds: `duration_ms` from the call, else now minus `started_at`. |
 | `used_applied` | `int` | memories_used keys that resolved to a live memory row (each got `used`). |
+| `undelivered` | `int` | memories_used keys left uncredited because memories_delivered did not name them. |
 | `evidence_applied` | `int` | rows that also received a positive-outcome evidence event. |
 | `harm_applied` | `int` | rows that received a negative-outcome harm event. |
 | `memories_written` | `list[str]` | memory_keys written under this run_id (derived from loom.memory). |
@@ -160,5 +162,30 @@ A page of a namespace's agent runs and their match count (`total`), filtered and
 | --- | --- | --- |
 | `runs` | `list[RunRow]` | Matching runs in `order_by` order (newest `started_at` first by default), projected to `fields` when given. |
 | `total` | `int \| None` | How many runs match the filters; null on a full page after the first. |
+
+## `run.retract_credit`
+
+Cancel the usage credit (`used`, `evidence`, `harm`) already posted: a run's, or the caller's own over a window.
+
+`POST /v1/run.retract_credit` · MCP `loom_run_retract_credit` · role `writer` · idempotent · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `run_id` | `str` | `''` | The run whose credit to cancel ("" = none): the caller's own labels on it, or every principal's for an admin of the namespace. |
+| `since` | `datetime \| None` | `None` | Start of the window (UTC): the caller's own labels credited at or after it, in any run or none. |
+| `until` | `datetime \| None` | `None` | End of the window, exclusive (UTC); unset or later than now means now. |
+| `dry_run` | `bool` | `False` | True reports what would be cancelled and writes nothing. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `run_id` | `str` | The run named, or "" for a window. |
+| `used_retracted` | `int` | Memories whose `used` credit was cancelled (or would be, under dry_run). |
+| `evidence_retracted` | `int` | Memories whose `evidence` credit was cancelled. |
+| `harm_retracted` | `int` | Memories whose `harm` charge was cancelled. |
+| `events_written` | `int` | Compensating events written (0 under dry_run, and when the credit was already cancelled). |
+| `more` | `bool` | True when more credit is left in scope than one call cancels; call again. |
+| `dry_run` | `bool` |  |
 
 <!-- prettier-ignore-end -->

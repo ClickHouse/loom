@@ -1,19 +1,26 @@
 """What a closing run writes back into memory: usage events on the rows it
 relied on, one procedure run per procedure it followed, and its reflection
 with the edges to what the reflection rests on. `run.complete` decides what
-to write and calls these with plain values."""
+to write and calls these with plain values; `run.retract_credit` cancels the
+usage labels again."""
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 import server.memory.store as memory_repo
+from server.core.datetimes import naive_utc_now
 from server.memory.api.models_crud import MemorySetInput
 from server.memory.api.models_graph import MemoryLinkInput
 from server.memory.api.models_procedure import ProcedureRecordRunInput
 from server.memory.app import ops as memory_ops
 from server.memory.app import procedure as procedure_handlers
 from server.memory.app import write as write_mod
+from server.memory.app.provenance import label_actor
+from server.memory.store import usage as usage_store
+from server.memory.store import usage_credit
 
 
 async def record_usage(
@@ -24,8 +31,11 @@ async def record_usage(
     event_type: str,
     event_count: int,
     agent: str,
+    run_id: str,
     ch: Any,
 ) -> None:
+    """One label of the run, stamped with the run and the caller's principal, so
+    `run.retract_credit` can cancel it."""
     await memory_repo.record_usage_event(
         memory_id=memory_id,
         org=org,
@@ -33,7 +43,68 @@ async def record_usage(
         event_type=event_type,
         event_count=event_count,
         agent=agent,
+        run_id=run_id,
+        actor=label_actor(),
         ch=ch,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class CreditRetraction:
+    """What one retraction cancelled: distinct memories per label kind, the
+    compensating events written, and whether credit is left in scope past `limit`."""
+
+    used: int
+    evidence: int
+    harm: int
+    events_written: int
+    more: bool
+
+
+async def retract_credit(
+    org: str,
+    namespace: str,
+    *,
+    ts_from: datetime,
+    run_id: str | None = None,
+    since: datetime | None = None,
+    until: datetime | None = None,
+    actors: list[str] | None = None,
+    dry_run: bool,
+    limit: int,
+    ch: Any = None,
+) -> CreditRetraction:
+    """Cancel every label in scope that still counts: a run's (`run_id`), else the
+    ones credited in [since, until), only `actors`' when given. Each non-zero net gets
+    one event of the opposite count, so a second call finds nothing left."""
+    # This process's buffered labels land first, so a retraction right after a
+    # run.complete on the same process cancels them too.
+    await usage_store.drain()
+    groups = await usage_credit.net_credit(
+        org,
+        namespace,
+        ts_from=ts_from,
+        run_id=run_id,
+        since=since,
+        until=until,
+        actors=actors,
+        limit=limit + 1,
+        ch=ch,
+    )
+    more, groups = len(groups) > limit, groups[:limit]
+    rows = usage_credit.compensating_rows(org, namespace, groups, now=naive_utc_now())
+    if not dry_run:
+        await usage_credit.insert_compensation(rows, ch=ch)
+
+    def memories(kind: str) -> int:
+        return len({str(g["mid"]) for g in groups if g["event_type"] == kind})
+
+    return CreditRetraction(
+        used=memories("used"),
+        evidence=memories("evidence"),
+        harm=memories("harm"),
+        events_written=0 if dry_run else len(rows),
+        more=more,
     )
 
 

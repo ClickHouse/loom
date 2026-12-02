@@ -207,6 +207,26 @@ _ADMIN_ROWS = rows_by_substring(
 )
 
 
+async def _usage_credit(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """run.retract_credit's read of the labels still counting: a run's or a window's,
+    every principal's (an admin on a run) or the caller's own."""
+    from server.memory.store import usage_credit
+
+    at = datetime(2026, 1, 1)
+    by_run = c["form"] == "run"
+    await usage_credit.net_credit(
+        ORG,
+        NS,
+        ts_from=at,
+        run_id="r1" if by_run else None,
+        since=None if by_run else at,
+        until=None if by_run else datetime(2026, 1, 2),
+        actors=["user:a"] if c["own"] else None,
+        limit=10,
+        ch=ch,
+    )
+
+
 async def _first_pass(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The empty-table first-pass read, one statement per
     owned table, for every table a worker declares today."""
@@ -495,6 +515,12 @@ def cases() -> list[Case]:
             {"held": (False, True)},
         ),
         Case("workers.first_pass", "server.workers.first_pass", _first_pass, {}),
+        Case(
+            "memory.usage_credit",
+            "server.memory.store.usage_credit",
+            _usage_credit,
+            {"form": ("run", "window"), "own": (False, True)},
+        ),
         Case(
             "workers.resolver_cluster",
             "server.memory.store.conflict_resolver",

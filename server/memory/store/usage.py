@@ -166,9 +166,11 @@ async def record_usage_event(
     event_count: int = 1,
     agent: str = "",
     consumer: str | None = None,
+    run_id: str = "",
+    actor: str = "",
     ch: _CHClient | None = None,
 ) -> None:
-    """Append a usage event for the AggregatingMergeTree totals. Buffered and
+    """Append a usage event for the SummingMergeTree totals. Buffered and
     flushed by the background loop; the call that fills the buffer waits for its
     flush (the short batched window). A failed flush requeues its batch, dropping it
     when the buffer would pass 10x the bound.
@@ -179,6 +181,9 @@ async def record_usage_event(
     ledger so the credit audit reads (agent, consumer)):
     None takes the request's own,
     '' is a path with no request (a worker, an import).
+    `run_id` and `actor` name the run and principal of an agent's label (the closer
+    ops set them, `run.retract_credit` finds the label by them); '' for the
+    server's own events.
     """
 
     _ensure_usage_flusher_started()
@@ -190,6 +195,8 @@ async def record_usage_event(
         "event_count": int(event_count),
         "agent": agent,
         "consumer": _event_consumer(consumer),
+        "run_id": run_id,
+        "actor": actor,
         "ts": naive_utc_now(),
     }
     should_flush = False

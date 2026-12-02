@@ -78,6 +78,10 @@ Two lists travel on `run.complete`:
   event, plus an `evidence` event on a positive outcome or a `harm` event on a negative
   one. `outcome` defaults from `status`: `completed` is positive, `failed` is negative,
   `cancelled` is none.
+- **`memories_delivered`** — optional: the keys the client put in front of the model.
+  When it is set, a `memories_used` key outside it earns nothing and `undelivered` in
+  the response counts those keys. A client that trims recalled memories to fit a prompt
+  sends the keys it kept; `[]` credits nothing.
 - **`recalled_keys`** — the keys Loom's tools served during the run (the Claude Code
   and Codex plugins stash them from `loom_search` and `memory.get` results and send them
   at session end). They are recorded for `run.get` and never credited.
@@ -98,6 +102,32 @@ A procedure key named in `memories_used` also gets a row in the procedure ledger
 empty, `ok` from the outcome); an agent that calls `procedure.record_run` itself should
 leave that key out of `memories_used` so the run is not counted twice. See
 [procedures and learnings](memory/procedures-and-learnings.md).
+
+## Taking back a run's credit
+
+`run.retract_credit` cancels the `used`, `evidence` and `harm` events that a run's
+labels wrote: `run.complete(memories_used)`, `memory.outcome` and `memory.outcome_run`
+under the run. Use it when a client credited memories the model never read, or when a
+run's verdict was wrong. It never deletes anything. Each label gets a compensating event
+with the negated count, so the usage totals net to zero and the history keeps both events.
+The next `usage_fold` pass writes the memory's reinforcement back from what is left.
+
+- `run_id` addresses one run. A writer cancels the labels its own principal posted on
+  it, and a namespace admin cancels every principal's labels. A run the caller cannot see
+  answers as not found.
+- `since` and `until`, instead of `run_id`, address a window of at most 30 days, in any
+  run or none. They cancel only the caller's own labels, admin or not. `until` defaults
+  to now.
+- A second call over the same labels finds them at zero and writes nothing. A compensating
+  event carries the cancelled label's credit time, so a window that covers a run already
+  retracted finds that run at zero too.
+- `dry_run=true` reports the counts and writes nothing. One call cancels at most 5,000
+  labels; `more=true` says some are left, and the next call continues.
+
+A retraction reaches only labels that carry a run id and a principal, never the server's
+own usage events (recalls, an answer's citations). It does not lower the `evidence_count`
+and `recall_count` kept on the memory row, which only ever grow, and it does not undo a
+quarantine that negative outcomes triggered.
 
 ## Reflections
 
@@ -184,13 +214,14 @@ so no run dated before the erasure comes back.
 
 ## Operations
 
-| Operation      | Role   | Does                                                                                                                                                                                                                                                                               |
-| -------------- | ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `run.begin`    | writer | Open a run: `goal` (required), `user_request`, `expected_outcome`, `run_id` (empty or `-`: minted), `session_id`, `role`, `model`, `metadata`. Re-sending the same `run_id` replaces the row; an id of the MCP transport's shape (`mcp-` and 40 hex digits) gets an id of its own. |
-| `run.complete` | writer | Close it once: `status`, `memories_used`, `recalled_keys`, `outcome`, `reflection`, `retain`. Not idempotent: completing twice appends usage events twice.                                                                                                                         |
-| `run.get`      | viewer | One run with its live derivations.                                                                                                                                                                                                                                                 |
-| `run.list`     | viewer | One page of runs, filtered by `agent`, `session_id`, `status`, `grade`, `q` and `memory_activity` (`with` keeps runs that relied on or wrote a memory, `without` the hollow ones; filters apply before `limit`).                                                                   |
-| `run.grade`    | writer | Grade a closed run or a session's runs `pass` / `fail`.                                                                                                                                                                                                                            |
+| Operation            | Role   | Does                                                                                                                                                                                                                                                                               |
+| -------------------- | ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `run.begin`          | writer | Open a run: `goal` (required), `user_request`, `expected_outcome`, `run_id` (empty or `-`: minted), `session_id`, `role`, `model`, `metadata`. Re-sending the same `run_id` replaces the row; an id of the MCP transport's shape (`mcp-` and 40 hex digits) gets an id of its own. |
+| `run.complete`       | writer | Close it once: `status`, `memories_used`, `memories_delivered`, `recalled_keys`, `outcome`, `reflection`, `retain`. Not idempotent: completing twice appends usage events twice.                                                                                                   |
+| `run.get`            | viewer | One run with its live derivations.                                                                                                                                                                                                                                                 |
+| `run.list`           | viewer | One page of runs, filtered by `agent`, `session_id`, `status`, `grade`, `q` and `memory_activity` (`with` keeps runs that relied on or wrote a memory, `without` the hollow ones; filters apply before `limit`).                                                                   |
+| `run.grade`          | writer | Grade a closed run or a session's runs `pass` / `fail`.                                                                                                                                                                                                                            |
+| `run.retract_credit` | writer | Cancel the `used`, `evidence` and `harm` events of a run's labels, or of the caller's labels in a window (`since`, `until`), with compensating events; `dry_run` reports only. Idempotent.                                                                                         |
 
 `run.list` pages with `order_by` (start time, duration or memories relied on, each
 ascending or descending; `started_desc`, newest first, by default) and `offset` (at most
@@ -266,7 +297,7 @@ See [configuration: dedup and expiry](../reference/configuration.md#dedup-and-ex
 - A key in `memories_used` that does not resolve to a live row earns nothing;
   `used_applied` in the response counts the ones that did.
 - `run.complete` is not idempotent. A retried completion double-counts usage events;
-  complete once.
+  complete once. `run.retract_credit` cancels all of the run's credit, not only the copy.
 - The SDK's `run.scope` writes the ledger best-effort: a failed `run.complete` never
   masks the block's own exception, so a run whose completion failed stays `active`.
 - `turns` and `cost_usd` are 0 when the run has no `session_id` or the client does not

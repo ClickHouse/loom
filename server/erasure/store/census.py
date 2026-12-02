@@ -722,7 +722,10 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "length (`audit.input_subject`)."
     ),
     # -- counters and aggregates: ids or counts, no text -----------------------
-    "loom.memory_usage_events": "usage ledger keyed by memory_id; counts only.",
+    "loom.memory_usage_events": (
+        "usage ledger keyed by memory_id: counts, and on an agent's label the run id and "
+        "the principal that posted it; no text."
+    ),
     "loom.memory_usage_totals": "SummingMergeTree of the usage ledger; counts by memory_id.",
     "loom.memory_served_daily": "agent reads that returned a memory, per day; counts by memory_id.",
     "loom.memory_exposure_breadth_hourly": "hourly exposure breadth per actor/agent; no keys.",

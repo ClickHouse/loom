@@ -1,4 +1,5 @@
-"""Run ledger handlers (`run.begin`, `run.complete`, `run.get`, `run.list`).
+"""Run ledger handlers (`run.begin`, `run.complete`, `run.get`, `run.list`,
+`run.grade`, `run.retract_credit`).
 
 One row per agent execution in `loom.agent_runs` (ReplacingMergeTree on
 org/namespace/run_id). begin inserts it active; complete re-inserts the same
@@ -25,6 +26,7 @@ from typing import Any
 
 from server.core.ch import get_client, sequential_reads
 from server.core.datetimes import naive_utc_now as _now
+from server.core.datetimes import to_naive_utc
 from server.core.errors import (
     AuthInsufficientError,
     IdentityIncompleteError,
@@ -48,6 +50,8 @@ from server.tasks.api.models_run import (
     RunGradeProposal,
     RunListInput,
     RunListOutput,
+    RunRetractCreditInput,
+    RunRetractCreditOutput,
     RunRow,
 )
 from server.tasks.domain.budgets import budgets_exceeded
@@ -490,6 +494,7 @@ class _UsageCredit:
     used: int = 0
     evidence: int = 0
     harm: int = 0
+    undelivered: int = 0
 
 
 async def _credit_used(
@@ -497,10 +502,17 @@ async def _credit_used(
 ) -> _UsageCredit:
     """`used` for every memory the agent relied on; `evidence` on top when the run
     succeeded, `harm` on top when it failed (a failed run costs what it used, never
-    what it merely recalled). All are best-effort usage events (never fail the close)."""
+    what it merely recalled). All are best-effort usage events (never fail the close).
+    With `memories_delivered`, a key the client never put in front of the model earns
+    nothing: the agent cannot have relied on it."""
     used_keys = list(dict.fromkeys(k.strip() for k in input.memories_used if k and k.strip()))
+    undelivered = 0
+    if input.memories_delivered is not None:
+        delivered = {k.strip() for k in input.memories_delivered if k and k.strip()}
+        kept = [k for k in used_keys if k in delivered]
+        undelivered, used_keys = len(used_keys) - len(kept), kept
     if not used_keys:
-        return _UsageCredit(used_keys=[], id_rows=[])
+        return _UsageCredit(used_keys=[], id_rows=[], undelivered=undelivered)
     used_applied = 0
     evidence_applied = 0
     harm_applied = 0
@@ -510,7 +522,7 @@ async def _credit_used(
     try:
         scope = request_scope()
     except (AuthInsufficientError, IdentityIncompleteError):
-        return _UsageCredit(used_keys=[], id_rows=[])
+        return _UsageCredit(used_keys=[], id_rows=[], undelivered=undelivered)
     id_rows = await runs_store.live_memories_by_key(
         ch, input.org, input.namespace, used_keys, scope=scope
     )
@@ -533,6 +545,7 @@ async def _credit_used(
                 event_type="used",
                 event_count=int(input.weight),
                 agent=str(existing.get("agent") or ""),
+                run_id=input.run_id,
                 ch=ch,
             )
             used_applied += 1
@@ -544,6 +557,7 @@ async def _credit_used(
                     event_type="evidence",
                     event_count=int(input.weight),
                     agent=str(existing.get("agent") or ""),
+                    run_id=input.run_id,
                     ch=ch,
                 )
                 evidence_applied += 1
@@ -555,6 +569,7 @@ async def _credit_used(
                     event_type="harm",
                     event_count=int(input.weight),
                     agent=str(existing.get("agent") or ""),
+                    run_id=input.run_id,
                     ch=ch,
                 )
                 harm_applied += 1
@@ -566,6 +581,7 @@ async def _credit_used(
         used=used_applied,
         evidence=evidence_applied,
         harm=harm_applied,
+        undelivered=undelivered,
     )
 
 
@@ -685,6 +701,7 @@ async def _complete(
         status=input.status,
         duration_ms=duration_ms,
         used_applied=credit.used,
+        undelivered=credit.undelivered,
         evidence_applied=credit.evidence,
         harm_applied=credit.harm,
         memories_written=written,
@@ -947,6 +964,79 @@ async def handle_run_grade(input: RunGradeInput) -> RunGradeOutput:
             RunGradeProposal(memory_key=k, decision=d, passes=c.passes, fails=c.fails)
             for k, d, c in decided
         ],
+    )
+
+
+# A window retraction spans at most this long, and one call cancels at most this many
+# labels (a call that reaches it answers `more`; the next continues, as the cancelled
+# ones net to zero).
+RETRACT_WINDOW_MAX = timedelta(days=30)
+RETRACT_MAX_LABELS = 5000
+
+
+async def handle_run_retract_credit(input: RunRetractCreditInput) -> RunRetractCreditOutput:
+    """Cancel usage credit already posted, with compensating events (never a delete):
+    a run's, or the caller's own labels credited inside a bounded window.
+
+    On a run, a writer cancels the labels its own principal posted and an admin of the
+    namespace every principal's; a run outside the caller's read scope answers like a
+    missing one. The window form always keeps to the caller's own labels."""
+    from server.auth.authz import row_in_scope
+    from server.memory.app.provenance import label_actor
+    from server.memory.app.search.trace import reader_actors
+    from server.operations.base import Role
+
+    run_id = named(input.run_id.strip()) or ""
+    if bool(run_id) == (input.since is not None):
+        raise ValidationError("pass exactly one of run_id or since")
+    actors: list[str] | None = await reader_actors(input.org, label_actor())
+    if run_id:
+        with sequential_reads():
+            run = await runs_store.fetch_run(get_client(), input.org, input.namespace, run_id)
+        if run is None or not _run_in_scope(run):
+            raise NotFoundError(
+                f"run {run_id!r} not found in {input.org}/{input.namespace}", run_id=run_id
+            )
+        if await row_in_scope(input.org, input.namespace, Role.ADMIN, hides_answer=False):
+            actors = None
+        started = run.get("started_at")
+        # The run's labels land after it began; the bound only prunes partitions, so a
+        # day of slack costs nothing and covers another replica's clock running behind.
+        scope: dict[str, Any] = {
+            "run_id": run_id,
+            "ts_from": (
+                started - timedelta(days=1)
+                if isinstance(started, datetime)
+                else datetime(1970, 1, 1)
+            ),
+        }
+    else:
+        now = _now()
+        since = to_naive_utc(input.since)
+        until = min(to_naive_utc(input.until) or now, now)
+        if since is None or since >= until:
+            raise ValidationError("since must be before until and before now")
+        if until - since > RETRACT_WINDOW_MAX:
+            raise ValidationError(
+                f"the window spans at most {RETRACT_WINDOW_MAX.days} days; split it"
+            )
+        scope = {"since": since, "until": until, "ts_from": since}
+    done = await run_feedback.retract_credit(
+        input.org,
+        input.namespace,
+        actors=actors,
+        dry_run=input.dry_run,
+        limit=RETRACT_MAX_LABELS,
+        **scope,
+    )
+    return RunRetractCreditOutput(
+        run_id=run_id,
+        used_retracted=done.used,
+        evidence_retracted=done.evidence,
+        harm_retracted=done.harm,
+        events_written=done.events_written,
+        more=done.more,
+        dry_run=input.dry_run,
     )
 
 

@@ -1035,6 +1035,19 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     mirrored sources' [procedure](document-sources.md#rolling-upgrades) says.
     `tests/unit/test_crawl_fleet_migration.py` checks N's side, and the mixed-version
     gate does not check this rule.
+70. **An agent's usage label names its run and principal** (migration
+    `120_usage_label_provenance.sql`): N adds `run_id`, `actor` and `credited_at`
+    (default `ts`) to `loom.memory_usage_events`, with a bloom index on `run_id`, and
+    stamps the run and principal on every `used`, `evidence` and `harm` label it writes.
+    N-1 stamps neither, so its labels read as the server's own events and
+    `run.retract_credit` never reaches them. A compensation is an event of an existing
+    `event_type` with a negative `event_count`, and every reader of the table (the totals
+    view, the fold, the search payload, the label gauge) sums `event_count`, so N-1 nets it
+    as N does: nothing double counts and nothing new is parsed. One difference: an N-1 fold
+    leader skips a memory whose every total is zero after a retraction and leaves its last
+    folded boost until the memory's next event, where N counts the compensations and writes
+    the base back. `tests/unit/test_usage_credit_retraction_sql.py` checks N's side, and
+    the mixed-version gate does not check this rule.
 
 ## What checks them
 

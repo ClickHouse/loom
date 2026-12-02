@@ -476,8 +476,12 @@ async def test_usage_event_carries_the_consumer_column(monkeypatch: pytest.Monke
         "event_count",
         "agent",
         "consumer",
+        "run_id",
+        "actor",
         "ts",
     }
+    # Only an agent's label names a run and a principal; the server's own events do not.
+    assert all((r["run_id"], r["actor"]) == ("", "") for r in rows)
 
 
 def test_usage_events_are_projected_onto_the_live_table() -> None:

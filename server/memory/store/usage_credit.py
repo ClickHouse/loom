@@ -1,0 +1,150 @@
+"""Retracting usage credit: the net of each label a run or a principal posted, and
+the compensating events that cancel it.
+
+A label is a `used`, `evidence` or `harm` event that `run.complete`, `memory.outcome`
+or `memory.outcome_run` wrote, stamped with its `run_id` and `actor`. A retraction
+never deletes or rewrites one. It appends an event of the opposite count under the
+same (run_id, memory_id, event_type, credited_at, actor, agent, consumer), so
+`memory_usage_totals_mv` sums the pair to zero and the ledger keeps both rows.
+`credited_at` is the time of the credit a row counts: a label's own `ts`, and for a
+compensation the time of the label it cancels, so a window over `credited_at` holds a
+credit and its cancellation together and a second retraction of it finds nothing.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from datetime import datetime
+from typing import Any
+
+from server.core.repo_base import _CHClient, _default_client
+
+TABLE = "loom.memory_usage_events"
+# The agent labels a retraction cancels. `recall`, `used_cited` (memory.ask's own
+# credit), `acted` (the fold's observation) and the quarantine's `rejection` count
+# are the server's, not a label the caller posted.
+RETRACTABLE_EVENT_TYPES: tuple[str, ...] = ("used", "evidence", "harm")
+
+
+def net_credit_sql(*, by_run: bool, by_actor: bool) -> str:
+    """The non-zero net of each label in scope: a run's (`by_run`), else the labels
+    credited in [since, until). `by_actor` keeps only the caller's own labels.
+    `ts >= ts_from` prunes months: a label and its compensations are written at or
+    after the credit, and the caller passes a bound no later than that."""
+    where = [
+        "org = {org:String}",
+        "namespace = {ns:String}",
+        "event_type IN {kinds:Array(String)}",
+        "ts >= {ts_from:DateTime}",
+    ]
+    if by_run:
+        where.append("run_id = {run_id:String}")
+    else:
+        where += ["credited_at >= {since:DateTime}", "credited_at < {until:DateTime}"]
+    if by_actor:
+        where.append("actor IN {actors:Array(String)}")
+    return f"""
+        SELECT run_id, toString(memory_id) AS mid, event_type, credited_at,
+               actor, agent, consumer, sum(event_count) AS net
+        FROM {TABLE}
+        WHERE {" AND ".join(where)}
+        GROUP BY run_id, memory_id, event_type, credited_at, actor, agent, consumer
+        HAVING net != 0
+        ORDER BY credited_at, mid, event_type, run_id, actor, agent, consumer
+        LIMIT {{lim:UInt32}}
+    """
+
+
+async def net_credit(
+    org: str,
+    namespace: str,
+    *,
+    ts_from: datetime,
+    run_id: str | None = None,
+    since: datetime | None = None,
+    until: datetime | None = None,
+    actors: list[str] | None = None,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """`net_credit_sql`'s groups, at most `limit`; read sequentially consistent so a
+    retry sees the compensations an earlier call committed on another replica."""
+    from server.core.ch import sequential_reads
+
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "kinds": list(RETRACTABLE_EVENT_TYPES),
+        "ts_from": ts_from,
+        "lim": int(limit),
+    }
+    if run_id is not None:
+        params["run_id"] = run_id
+    else:
+        params["since"], params["until"] = since, until
+    if actors is not None:
+        params["actors"] = actors
+    sql = net_credit_sql(by_run=run_id is not None, by_actor=actors is not None)
+    with sequential_reads():
+        return await (ch or _default_client()).query_all(sql, params=params)
+
+
+def compensating_rows(
+    org: str, namespace: str, groups: list[dict[str, Any]], *, now: datetime
+) -> list[dict[str, Any]]:
+    """One event of -net per group, under the group's own keys. Its `ts` is now, so
+    the totals' `bumped_at` moves and the usage fold re-folds the memory."""
+    return [
+        {
+            "memory_id": str(g["mid"]),
+            "org": org,
+            "namespace": namespace,
+            "event_type": str(g["event_type"]),
+            "event_count": -int(g["net"]),
+            "ts": now,
+            "agent": str(g.get("agent") or ""),
+            "consumer": str(g.get("consumer") or ""),
+            "run_id": str(g.get("run_id") or ""),
+            "actor": str(g.get("actor") or ""),
+            "credited_at": g["credited_at"],
+        }
+        for g in groups
+    ]
+
+
+def compensation_token(rows: list[dict[str, Any]]) -> str:
+    """The insert's dedup token: the rows less their `ts`. Two retractions racing over
+    the same scope read the same nets and write one block between them."""
+    keyed = sorted(
+        json.dumps({k: v for k, v in r.items() if k != "ts"}, default=str, sort_keys=True)
+        for r in rows
+    )
+    return "usage.retract:" + hashlib.sha256("\n".join(keyed).encode()).hexdigest()
+
+
+async def insert_compensation(rows: list[dict[str, Any]], *, ch: _CHClient | None = None) -> None:
+    """Committed before the answer (no async buffer), so a retry reads them back. A
+    table without the provenance columns failed the read that built `rows`, so the
+    projected insert never drops them."""
+    if not rows:
+        return
+    await (ch or _default_client()).insert(
+        TABLE,
+        rows,
+        settings={
+            "async_insert": 0,
+            "wait_for_async_insert": 1,
+            "insert_deduplication_token": compensation_token(rows),
+        },
+    )
+
+
+__all__ = [
+    "RETRACTABLE_EVENT_TYPES",
+    "compensating_rows",
+    "compensation_token",
+    "insert_compensation",
+    "net_credit",
+    "net_credit_sql",
+]

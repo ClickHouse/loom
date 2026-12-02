@@ -1,0 +1,215 @@
+"""run.retract_credit's statements on clickhouse-local, over the events table as
+migration 120 leaves it and the totals view that sums it: a retraction nets a run's
+labels to zero in the totals, leaves every other label, and a second one writes nothing."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from server.core.schema.journal import split_statements
+from server.memory.app import run_feedback
+from server.memory.workers import usage_fold
+from tests.unit.clickhouse_local import CLICKHOUSE, ROOT, KeptCH, ddl, view
+
+pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+
+M1 = "6b47c9b7-0000-0000-0000-0000000000a1"
+M2 = "6b47c9b7-0000-0000-0000-0000000000a2"
+STARTED = datetime(2026, 1, 5, 9, 0, 0)
+NOW = datetime(2026, 2, 1, 12, 0, 0)
+ALICE, BOB = "user:alice", "user:bob"
+
+
+def _migration() -> list[str]:
+    """Migration 120's statements, split as the runner splits them, applied on the
+    table as schemas/schema.sql has it."""
+    text = (ROOT / "schemas/migrations/120_usage_label_provenance.sql").read_text()
+    return split_statements(text)
+
+
+@pytest.fixture
+def kept(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> KeptCH:
+    monkeypatch.setattr(run_feedback, "naive_utc_now", lambda: NOW)
+    return KeptCH(
+        tmp_path,
+        ddl("memory_usage_events"),
+        *_migration(),
+        ddl("memory_usage_totals"),
+        view("memory_usage_totals_mv"),
+    )
+
+
+async def _labels(kept: KeptCH, *rows: tuple[str, str, int, str, str, str]) -> None:
+    """(memory_id, event_type, count, run_id, actor, ts) labels, as the closer ops write them."""
+    values = ", ".join(
+        f"('{m}', 'o', 'n', '{kind}', {n}, '{run}', '{actor}', 'bot', 'pr-review', '{ts}')"
+        for m, kind, n, run, actor, ts in rows
+    )
+    await kept.execute(
+        "INSERT INTO loom.memory_usage_events (memory_id, org, namespace, event_type, "
+        f"event_count, run_id, actor, agent, consumer, ts) VALUES {values}"
+    )
+
+
+async def _totals(kept: KeptCH) -> dict[str, tuple[int, int, int, int]]:
+    rows = await kept.query_all(
+        "SELECT toString(memory_id) AS mid, sum(used_count) AS u, sum(evidence_count) AS e, "
+        "sum(harm_count) AS h, sum(recall_count) AS r "
+        "FROM loom.memory_usage_totals GROUP BY memory_id"
+    )
+    return {r["mid"]: (int(r["u"]), int(r["e"]), int(r["h"]), int(r["r"])) for r in rows}
+
+
+async def _retract(kept: KeptCH, **scope: Any) -> run_feedback.CreditRetraction:
+    return await run_feedback.retract_credit(
+        "o", "n", dry_run=scope.pop("dry_run", False), limit=100, ch=kept, **scope
+    )
+
+
+async def _seed_run(kept: KeptCH) -> None:
+    """Run r1 relied on M1 and M2 and succeeded, posted by alice; bob posted one label on
+    r1 too; r2 is another of alice's runs; M1 also has a recall and the server's evidence."""
+    await _labels(
+        kept,
+        (M1, "used", 1, "r1", ALICE, "2026-01-05 10:00:00"),
+        (M1, "evidence", 1, "r1", ALICE, "2026-01-05 10:00:00"),
+        (M2, "used", 3, "r1", ALICE, "2026-01-05 10:00:00"),
+        (M2, "evidence", 3, "r1", ALICE, "2026-01-05 10:00:00"),
+        (M1, "harm", 1, "r1", BOB, "2026-01-06 10:00:00"),
+        (M1, "used", 1, "r2", ALICE, "2026-01-07 10:00:00"),
+        (M1, "evidence", 1, "", "", "2026-01-05 10:00:01"),
+        (M1, "recall", 4, "", "", "2026-01-05 09:59:00"),
+    )
+
+
+async def test_a_writer_cancels_its_own_labels_on_the_run_and_nothing_else(kept: KeptCH) -> None:
+    await _seed_run(kept)
+    assert await _totals(kept) == {M1: (2, 2, 1, 4), M2: (3, 3, 0, 0)}
+    done = await _retract(kept, run_id="r1", ts_from=STARTED, actors=[ALICE])
+    assert (done.used, done.evidence, done.harm, done.events_written, done.more) == (
+        2,
+        2,
+        0,
+        4,
+        False,
+    )
+    # r1's labels by alice are gone from the totals; bob's harm, r2 and the server's stay.
+    assert await _totals(kept) == {M1: (1, 1, 1, 4), M2: (0, 0, 0, 0)}
+    # Every compensation keeps the label's run, principal, agent, consumer and credit time.
+    rows = await kept.query_all(
+        "SELECT toString(memory_id) AS mid, event_type, event_count, run_id, actor, agent, "
+        "consumer, credited_at, ts FROM loom.memory_usage_events WHERE event_count < 0 "
+        "ORDER BY mid, event_type"
+    )
+    assert [
+        (r["mid"], r["event_type"], r["event_count"], r["run_id"], r["actor"]) for r in rows
+    ] == [
+        (M1, "evidence", -1, "r1", ALICE),
+        (M1, "used", -1, "r1", ALICE),
+        (M2, "evidence", -3, "r1", ALICE),
+        (M2, "used", -3, "r1", ALICE),
+    ]
+    assert {(r["agent"], r["consumer"]) for r in rows} == {("bot", "pr-review")}
+    assert {(r["credited_at"], r["ts"]) for r in rows} == {(datetime(2026, 1, 5, 10), NOW)}
+    again = await _retract(kept, run_id="r1", ts_from=STARTED, actors=[ALICE])
+    assert (again.used, again.evidence, again.events_written) == (0, 0, 0)
+    assert await _totals(kept) == {M1: (1, 1, 1, 4), M2: (0, 0, 0, 0)}
+
+
+async def test_an_admin_cancels_every_principals_labels_on_the_run(kept: KeptCH) -> None:
+    await _seed_run(kept)
+    done = await _retract(kept, run_id="r1", ts_from=STARTED, actors=None)
+    assert (done.used, done.evidence, done.harm, done.events_written) == (2, 2, 1, 5)
+    assert await _totals(kept) == {M1: (1, 1, 0, 4), M2: (0, 0, 0, 0)}
+
+
+async def test_a_dry_run_reports_and_writes_nothing(kept: KeptCH) -> None:
+    await _seed_run(kept)
+    done = await _retract(kept, run_id="r1", ts_from=STARTED, actors=[ALICE], dry_run=True)
+    assert (done.used, done.evidence, done.events_written) == (2, 2, 0)
+    assert await _totals(kept) == {M1: (2, 2, 1, 4), M2: (3, 3, 0, 0)}
+
+
+async def test_a_window_holds_a_credit_and_its_cancellation_together(kept: KeptCH) -> None:
+    """A window covering r1's credit, after r1 was retracted, finds r1 already at zero:
+    the compensations were written later, but carry r1's credit time. It cancels the
+    rest of alice's labels credited in it, in any run or none, and nobody else's."""
+    await _seed_run(kept)
+    await _labels(kept, (M2, "used", 1, "", ALICE, "2026-01-08 10:00:00"))
+    await _retract(kept, run_id="r1", ts_from=STARTED, actors=[ALICE])
+    since, until = datetime(2026, 1, 5), datetime(2026, 1, 8)
+    done = await _retract(kept, since=since, until=until, ts_from=since, actors=[ALICE])
+    # r2's label (Jan 7) only; the Jan 8 label is past `until`, bob's is bob's.
+    assert (done.used, done.evidence, done.events_written) == (1, 0, 1)
+    assert await _totals(kept) == {M1: (0, 1, 1, 4), M2: (1, 0, 0, 0)}
+
+
+async def test_more_says_credit_is_left_and_the_next_call_continues(kept: KeptCH) -> None:
+    await _seed_run(kept)
+    first = await run_feedback.retract_credit(
+        "o", "n", run_id="r1", ts_from=STARTED, actors=[ALICE], dry_run=False, limit=3, ch=kept
+    )
+    assert (first.events_written, first.more) == (3, True)
+    rest = await _retract(kept, run_id="r1", ts_from=STARTED, actors=[ALICE])
+    assert (rest.events_written, rest.more) == (1, False)
+    assert await _totals(kept) == {M1: (1, 1, 1, 4), M2: (0, 0, 0, 0)}
+
+
+async def test_a_racing_double_cancel_is_repaired_by_the_next_retraction(kept: KeptCH) -> None:
+    """Two retractions over different scopes can both cancel one label; the next sees
+    its net below zero and puts it back to exactly zero."""
+    await _seed_run(kept)
+    cancel = (
+        f"('{M2}', 'o', 'n', 'used', -3, 'r1', '{ALICE}', 'bot', 'pr-review', "
+        "'{ts}', '2026-01-05 10:00:00')"
+    )
+    await kept.execute(
+        "INSERT INTO loom.memory_usage_events (memory_id, org, namespace, event_type, "
+        "event_count, run_id, actor, agent, consumer, ts, credited_at) VALUES "
+        + ", ".join(cancel.format(ts=ts) for ts in ("2026-01-20 00:00:00", "2026-01-20 00:00:01"))
+    )
+    assert (await _totals(kept))[M2] == (-3, 3, 0, 0)
+    done = await _retract(kept, run_id="r1", ts_from=STARTED, actors=[ALICE])
+    assert (done.used, done.evidence, done.events_written) == (2, 2, 4)
+    assert (await _totals(kept))[M2] == (0, 0, 0, 0)
+
+
+async def test_the_fold_counts_a_memory_with_compensations_as_reinforcing(kept: KeptCH) -> None:
+    """M2's every total is zero after the retraction; its compensations make the fold
+    write its base back instead of leaving the boost it last folded."""
+    kept.create(ddl("memory"))
+    await kept.execute(
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+        f"memory_id, value, version, reinforcement_count) VALUES "
+        f"('o', 'n', 'bot', '-', '-', 'k2', '{M2}', 'v', 1, 1)"
+    )
+    await _seed_run(kept)
+    await _retract(kept, run_id="r1", ts_from=STARTED, actors=[ALICE])
+    keys = [("o", "n", M2)]
+    idents = await kept.query_all(
+        usage_fold.IDENTITY_STATEMENT, params=usage_fold._scope_params(keys)
+    )
+    assert [(r["memory_key"], int(r["retractions"])) for r in idents] == [("k2", 2)]
+    totals = [
+        {
+            "org": "o",
+            "namespace": "n",
+            "memory_id": M2,
+            "recall_total": 0,
+            "evidence_total": 0,
+            "used_total": 0,
+            "harm_total": 0,
+            "last_recalled": None,
+            "bumped": NOW,
+        }
+    ]
+    by_id = {("o", "n", M2): idents}
+    (target,) = usage_fold._targets(totals, by_id)
+    assert target.reinforcement == 1
+    idents[0]["retractions"] = 0
+    (untouched,) = usage_fold._targets(totals, by_id)
+    assert untouched.reinforcement is None

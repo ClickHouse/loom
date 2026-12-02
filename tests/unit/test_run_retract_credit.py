@@ -1,0 +1,346 @@
+"""run.retract_credit's handler, the labels the closer ops stamp so it can find
+them, and run.complete's `memories_delivered` bound. The statements themselves run
+on clickhouse-local in test_usage_credit_retraction_sql.py."""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import patch
+
+import pytest
+
+from server.core.errors import NotFoundError, ValidationError
+from server.memory.api.models_temporal import MemoryOutcomeInput, MemoryOutcomeRunInput
+from server.memory.app.run_feedback import CreditRetraction
+from server.memory.store import usage_credit
+from server.tasks.api.models_run import RunCompleteInput, RunRetractCreditInput
+
+NOW = datetime(2026, 3, 1, 12, 0, 0)
+STARTED = datetime(2026, 2, 27, 8, 0, 0)
+
+
+class _FakeCH:
+    def __init__(self) -> None:
+        self.one: list[dict[str, Any] | None] = []
+        self.all: list[list[dict[str, Any]]] = []
+        self.inserted: list[tuple[str, list[dict[str, Any]], Any]] = []
+
+    async def query_one(self, sql, params=None):
+        return self.one.pop(0) if self.one else None
+
+    async def query_all(self, sql, params=None):
+        return self.all.pop(0) if self.all else []
+
+    async def insert(self, table, rows, settings=None):
+        self.inserted.append((table, rows, settings))
+
+    async def execute(self, sql, params=None):
+        return None
+
+
+@pytest.fixture
+def env(monkeypatch: pytest.MonkeyPatch):
+    """The handler with its collaborators scripted: the run row, the admin gate, the
+    caller's principal and the retraction itself (which records the scope it got)."""
+    from server.memory.app import provenance, run_feedback
+    from server.memory.app.search import trace
+    from server.tasks.app import run as h
+    from server.tasks.store import runs as runs_store
+
+    state: dict[str, Any] = {"run": {"run_id": "r1", "started_at": STARTED}, "admin": False}
+    calls: list[dict[str, Any]] = []
+
+    async def fetch_run(ch, org, namespace, run_id):
+        return state["run"]
+
+    async def row_in_scope(org, namespace, role, *, hides_answer=True):
+        return state["admin"]
+
+    async def reader_actors(org, me):
+        return [me, "user:alice@example.test"]
+
+    async def retract(org, namespace, **kw):
+        calls.append({"org": org, "namespace": namespace, **kw})
+        return CreditRetraction(used=2, evidence=1, harm=0, events_written=3, more=False)
+
+    monkeypatch.setattr(runs_store, "fetch_run", fetch_run)
+    monkeypatch.setattr("server.auth.authz.row_in_scope", row_in_scope)
+    monkeypatch.setattr(trace, "reader_actors", reader_actors)
+    monkeypatch.setattr(provenance, "label_actor", lambda: "user:alice")
+    monkeypatch.setattr(run_feedback, "retract_credit", retract)
+    monkeypatch.setattr(h, "_now", lambda: NOW)
+    with patch.object(h, "get_client", return_value=_FakeCH()):
+        yield h, state, calls
+
+
+async def test_a_writer_retracts_its_own_labels_on_the_run(env) -> None:
+    h, _, calls = env
+    out = await h.handle_run_retract_credit(
+        RunRetractCreditInput(org="o", namespace="n", run_id="r1")
+    )
+    assert (out.run_id, out.used_retracted, out.evidence_retracted, out.events_written) == (
+        "r1",
+        2,
+        1,
+        3,
+    )
+    (call,) = calls
+    assert call["run_id"] == "r1" and call["ts_from"] == STARTED - timedelta(days=1)
+    # Every spelling of the caller's own principal, never another's.
+    assert call["actors"] == ["user:alice", "user:alice@example.test"]
+    assert call["dry_run"] is False and call["limit"] == h.RETRACT_MAX_LABELS
+
+
+async def test_an_admin_retracts_every_principals_labels_on_the_run(env) -> None:
+    h, state, calls = env
+    state["admin"] = True
+    await h.handle_run_retract_credit(RunRetractCreditInput(org="o", namespace="n", run_id="r1"))
+    assert calls[0]["actors"] is None
+
+
+@pytest.mark.parametrize("run", [None, {"run_id": "r1", "user_id": "bob", "session_id": "s"}])
+async def test_a_missing_or_out_of_scope_run_answers_not_found(env, monkeypatch, run) -> None:
+    h, state, calls = env
+    state["run"] = run
+    if run is not None:
+        monkeypatch.setattr(h, "_run_in_scope", lambda r: False)
+    with pytest.raises(NotFoundError):
+        await h.handle_run_retract_credit(
+            RunRetractCreditInput(org="o", namespace="n", run_id="r1")
+        )
+    assert calls == []
+
+
+async def test_the_window_form_keeps_to_the_callers_labels_even_for_an_admin(env) -> None:
+    h, state, calls = env
+    state["admin"] = True
+    since = NOW - timedelta(days=3)
+    out = await h.handle_run_retract_credit(
+        RunRetractCreditInput(org="o", namespace="n", since=since, dry_run=True)
+    )
+    assert out.run_id == "" and out.dry_run is True
+    (call,) = calls
+    assert (call["since"], call["until"], call["ts_from"]) == (since, NOW, since)
+    assert call["actors"] == ["user:alice", "user:alice@example.test"]
+    assert "run_id" not in call and call["dry_run"] is True
+
+
+async def test_a_window_ending_after_now_ends_now(env) -> None:
+    h, _, calls = env
+    await h.handle_run_retract_credit(
+        RunRetractCreditInput(
+            org="o", namespace="n", since=NOW - timedelta(days=1), until=NOW + timedelta(days=5)
+        )
+    )
+    assert calls[0]["until"] == NOW
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {},
+        {"run_id": "r1", "since": NOW - timedelta(days=1)},
+        {"run_id": "-"},
+        {"since": NOW},
+        {"since": NOW - timedelta(days=2), "until": NOW - timedelta(days=3)},
+        {"since": NOW - timedelta(days=31)},
+    ],
+    ids=["neither", "both", "sentinel-run", "empty-window", "reversed", "over-30-days"],
+)
+async def test_the_scope_is_one_run_or_one_bounded_window(env, body) -> None:
+    h, _, calls = env
+    with pytest.raises(ValidationError):
+        await h.handle_run_retract_credit(RunRetractCreditInput(org="o", namespace="n", **body))
+    assert calls == []
+
+
+def test_racing_retractions_of_one_scope_write_one_block() -> None:
+    """The dedup token names the rows less their `ts`: two calls that read the same nets
+    send the same token, and storage keeps one block."""
+    groups = [
+        {
+            "mid": "m1",
+            "event_type": "used",
+            "net": 2,
+            "run_id": "r1",
+            "actor": "user:alice",
+            "agent": "bot",
+            "consumer": "c",
+            "credited_at": STARTED,
+        }
+    ]
+    first = usage_credit.compensating_rows("o", "n", groups, now=NOW)
+    second = usage_credit.compensating_rows("o", "n", groups, now=NOW + timedelta(seconds=3))
+    assert first[0]["event_count"] == -2 and first[0]["credited_at"] == STARTED
+    assert usage_credit.compensation_token(first) == usage_credit.compensation_token(second)
+    other = usage_credit.compensating_rows("o", "n", [{**groups[0], "net": 1}], now=NOW)
+    assert usage_credit.compensation_token(other) != usage_credit.compensation_token(first)
+
+
+async def test_the_compensation_is_a_committed_insert_under_its_token() -> None:
+    ch = _FakeCH()
+    rows = [{"memory_id": "m1", "event_type": "used", "event_count": -1, "ts": NOW}]
+    await usage_credit.insert_compensation(rows, ch=ch)
+    ((table, inserted, settings),) = ch.inserted
+    assert table == "loom.memory_usage_events" and inserted == rows
+    assert settings["async_insert"] == 0
+    assert settings["insert_deduplication_token"] == usage_credit.compensation_token(rows)
+
+
+def test_the_net_statement_scopes_by_run_or_by_window_and_actor() -> None:
+    by_run = usage_credit.net_credit_sql(by_run=True, by_actor=False)
+    assert "run_id = {run_id:String}" in by_run and "credited_at >=" not in by_run
+    assert "actor IN" not in by_run
+    window = usage_credit.net_credit_sql(by_run=False, by_actor=True)
+    assert (
+        "credited_at >= {since:DateTime}" in window and "credited_at < {until:DateTime}" in window
+    )
+    assert "actor IN {actors:Array(String)}" in window and "run_id =" not in window
+    for sql in (by_run, window):
+        assert "org = {org:String}" in sql and "namespace = {ns:String}" in sql
+        assert "HAVING net != 0" in sql and "LIMIT {lim:UInt32}" in sql
+
+
+# ---------------------------------------------------------------- the labels
+
+
+@pytest.fixture
+def labels(monkeypatch: pytest.MonkeyPatch):
+    import server.core.ch as ch_mod
+    from server.memory import store as memory_repo
+    from server.memory.app import ops, run_feedback
+
+    fake = _FakeCH()
+    events: list[dict[str, Any]] = []
+
+    async def record(**kw):
+        events.append(kw)
+
+    async def get_by_id(memory_id, **kw):
+        return SimpleNamespace(memory_id=memory_id, namespace="n")
+
+    monkeypatch.setattr(memory_repo, "record_usage_event", record)
+    monkeypatch.setattr(memory_repo, "get_by_id", get_by_id)
+    monkeypatch.setattr(ch_mod, "get_client", lambda: fake)
+    monkeypatch.setattr(ops, "label_actor", lambda: "sa:review-bot")
+    monkeypatch.setattr(run_feedback, "label_actor", lambda: "sa:review-bot")
+    return fake, events
+
+
+async def test_memory_outcome_labels_name_the_bound_run_and_the_principal(labels) -> None:
+    from server.memory.app.ops import handle_memory_outcome
+    from server.observability.run_context import reset_ledger_run, set_ledger_run
+
+    fake, events = labels
+    fake.one.append({"evidence_count": 2})
+    token = set_ledger_run("mcp-run")
+    try:
+        await handle_memory_outcome(
+            MemoryOutcomeInput(org="o", namespace="n", memory_id="id-a", outcome="positive")
+        )
+    finally:
+        reset_ledger_run(token)
+    assert [(e["event_type"], e["run_id"], e["actor"]) for e in events] == [
+        ("evidence", "mcp-run", "sa:review-bot")
+    ]
+
+
+async def test_memory_outcome_run_labels_name_the_run_they_grade(labels) -> None:
+    from server.memory.app.ops import handle_memory_outcome_run
+
+    fake, events = labels
+    fake.all.append([{"memory_id": "id-a", "memory_key": "k1"}])
+    await handle_memory_outcome_run(
+        MemoryOutcomeRunInput(
+            org="o", namespace="n", outcome="used", memory_keys=["k1"], run_id="r9"
+        )
+    )
+    assert [(e["event_type"], e["run_id"], e["actor"]) for e in events] == [
+        ("used", "r9", "sa:review-bot")
+    ]
+
+
+def _run_row() -> dict[str, Any]:
+    return {
+        "org": "o",
+        "namespace": "n",
+        "agent": "bot",
+        "user_id": "-",
+        "session_id": "-",
+        "run_id": "r1",
+        "goal": "review a PR",
+        "user_request": "",
+        "expected_outcome": "",
+        "environment": "",
+        "model": "",
+        "consumer": "",
+        "status": "active",
+        "started_at": STARTED,
+        "completed_at": None,
+        "duration_ms": 0,
+        "final_response": "",
+        "confidence": 0.0,
+        "memories_used": [],
+        "memories_written": [],
+        "metadata": "{}",
+    }
+
+
+_IDS = {"shown": "id-a", "also-shown": "id-b", "capped": "id-c"}
+
+
+async def _complete(labels, monkeypatch: pytest.MonkeyPatch, **body: Any) -> Any:
+    """run.complete over a fake store; the key lookup records the keys it was asked."""
+    from server.tasks.app import run as h
+    from server.tasks.store import runs as runs_store
+
+    fake, _ = labels
+    fake.one.append(_run_row())
+    asked: list[list[str]] = []
+
+    async def live_memories_by_key(ch, org, namespace, keys, *, scope):
+        asked.append(list(keys))
+        return [{"memory_id": _IDS[k], "memory_key": k} for k in keys if k in _IDS]
+
+    monkeypatch.setattr(runs_store, "live_memories_by_key", live_memories_by_key)
+    with patch.object(h, "get_client", return_value=fake):
+        out = await h.handle_run_complete(
+            RunCompleteInput(org="o", namespace="n", run_id="r1", status="completed", **body)
+        )
+    return out, asked
+
+
+async def test_run_complete_labels_name_the_run_and_the_principal(labels, monkeypatch) -> None:
+    _, events = labels
+    out, _ = await _complete(labels, monkeypatch, memories_used=["shown", "also-shown"])
+    assert out.used_applied == 2 and out.undelivered == 0
+    assert {(e["event_type"], e["run_id"], e["actor"]) for e in events} == {
+        ("used", "r1", "sa:review-bot"),
+        ("evidence", "r1", "sa:review-bot"),
+    }
+
+
+async def test_run_complete_credits_only_what_was_delivered(labels, monkeypatch) -> None:
+    """A prompt cap kept `capped` from the model: the agent cannot have relied on it."""
+    fake, events = labels
+    out, asked = await _complete(
+        labels,
+        monkeypatch,
+        memories_used=["shown", "capped", "also-shown"],
+        memories_delivered=["shown", "also-shown", "unused"],
+    )
+    assert (out.used_applied, out.evidence_applied, out.undelivered) == (2, 2, 1)
+    assert asked == [["shown", "also-shown"]]
+    assert {e["memory_id"] for e in events} == {"id-a", "id-b"}
+    (_, rows, _) = fake.inserted[-1]
+    assert rows[0]["memories_used"] == ["shown", "also-shown"]
+
+
+async def test_an_empty_delivered_list_credits_nothing(labels, monkeypatch) -> None:
+    _, events = labels
+    out, asked = await _complete(
+        labels, monkeypatch, memories_used=["shown"], memories_delivered=[]
+    )
+    assert (out.used_applied, out.undelivered) == (0, 1) and events == [] and asked == []

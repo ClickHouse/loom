@@ -2771,6 +2771,12 @@ type RunListOutput = wire.RunListOutput
 // RunReflection is a model used by Loom operations.
 type RunReflection = wire.RunReflection
 
+// RunRetractCreditInput is the request to run.retract_credit.
+type RunRetractCreditInput = wire.RunRetractCreditInput
+
+// RunRetractCreditOutput is the response from run.retract_credit.
+type RunRetractCreditOutput = wire.RunRetractCreditOutput
+
 // RunRow is a model used by Loom operations.
 type RunRow = wire.RunRow
 
@@ -7980,6 +7986,19 @@ func (s RunService) List(ctx context.Context, opts ...Option[RunListInput]) (*Ru
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[RunListOutput](s.client, ctx, "run.list", in)
+}
+
+// RetractCredit calls run.retract_credit.
+// Use WithInput to supply additional request fields.
+func (s RunService) RetractCredit(ctx context.Context, opts ...Option[RunRetractCreditInput]) (*RunRetractCreditOutput, error) {
+	in := applyOptions(opts)
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[RunRetractCreditOutput](s.client, ctx, "run.retract_credit", in)
 }
 
 // Query calls search.query.
