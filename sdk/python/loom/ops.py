@@ -6907,6 +6907,7 @@ class CodeHistoryInput(TypedDict, total=False):
     path: NotRequired[str]
     numbers: NotRequired[list[int]]
     limit: NotRequired[int]
+    offset: NotRequired[int]
     reviews_per_pr: NotRequired[int]
 
 
@@ -6921,6 +6922,7 @@ class CodeHistoryBody(TypedDict, total=False):
     path: NotRequired[str]
     numbers: NotRequired[list[int]]
     limit: NotRequired[int]
+    offset: NotRequired[int]
     reviews_per_pr: NotRequired[int]
 
 
@@ -14515,6 +14517,7 @@ class MemoryForFileOutput(TypedDict, total=False):
     rendered: NotRequired[str]
     tokens_estimate: NotRequired[int]
     truncated: NotRequired[bool]
+    printed: NotRequired[list["MemoryForFilePrintedRow"]]
 
 
 class MemoryForFileHit(TypedDict, total=False):
@@ -14540,6 +14543,13 @@ class MemoryForFileHit(TypedDict, total=False):
         Union[Literal["fresh", "moved", "changed", "unresolved", "missing"], Literal[""]]
     ]
     code_moved: NotRequired[list["CodeLink"]]
+
+
+class MemoryForFilePrintedRow(TypedDict, total=False):
+    namespace: Required[str]
+    memory_key: Required[str]
+    line: Required[str]
+    binding: NotRequired[bool]
 
 
 class MemoryGetInput(TypedDict, total=False):

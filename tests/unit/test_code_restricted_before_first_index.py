@@ -42,11 +42,22 @@ async def _pr_history_pass(cfg: Any, repo: AsyncMock) -> list[str]:
         called.append("items")
         return []
 
+    async def _window(*_a: Any, **_k: Any) -> Any:
+        called.append("window")
+        for pr in ():
+            yield pr
+
     with (
         patch("server.code.store.index.CodeRepo", return_value=repo),
         patch("server.code.domain.index.repos.configured_repos", return_value=[cfg]),
         patch("server.clients.github.merged_prs_since", _prs),
         patch("server.clients.github.github_items_since", _items),
+        patch("server.clients.github.merged_prs_window", _window),
+        patch.object(w, "asyncio", SimpleNamespace(sleep=AsyncMock())),  # search pacing
+        patch.object(w, "_walked", []),
+        patch.object(w, "_walk_failed", {}),
+        patch.object(w, "_searched", {}),
+        patch("server.code.app.index.erasing.being_erased", AsyncMock(return_value=False)),
     ):
         await w.run_pass()
     return called
@@ -64,9 +75,9 @@ async def test_pr_history_writes_nothing_for_a_configured_entry_before_its_first
 @pytest.mark.asyncio
 async def test_pr_history_syncs_an_indexed_entry_and_a_self_service_one() -> None:
     indexed = repo_config(repo="Org/Private", github_token="tok")
-    assert "pulls" in await _pr_history_pass(indexed, _repo("a" * 40))
+    assert {"pulls", "window"} <= set(await _pr_history_pass(indexed, _repo("a" * 40)))
     added = repo_config(repo="Org/Added", github_token="tok", source="registry")
-    assert "pulls" in await _pr_history_pass(added, _repo(""))
+    assert {"pulls", "window"} <= set(await _pr_history_pass(added, _repo("")))
 
 
 def _mirror(tmp_path: Any) -> str:

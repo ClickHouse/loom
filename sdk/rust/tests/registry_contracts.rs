@@ -539,6 +539,11 @@ fn memory_for_file() {
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "memory.for_file:truncated"
     );
+    assert_eq!(
+        encoded["printed"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.for_file:printed"
+    );
 }
 #[test]
 fn memory_search() {

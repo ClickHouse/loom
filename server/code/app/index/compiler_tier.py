@@ -24,10 +24,12 @@ from server.code.app.index import erasing, tier_health
 from server.code.app.index.entry_lock import EntryLockHeld, EntryLockLost, check_held, entry_lock
 from server.code.app.index.git_proxy import GitProxyRefused, NetworkGit
 from server.code.app.index.gitrepo import is_local_remote, upload_pack_args
+from server.code.app.index.output_mask import Unmasked
 from server.code.app.index.producer_inference import worker_owns
 from server.code.app.index.repo_modes import PRIVATE_DIR_MODE, set_repo_dir_mode
 from server.code.app.index.sandbox import JobOptions, run_job, sandbox_available
 from server.code.app.index.untrusted_files import FileRefused
+from server.code.domain.index import tier_health as tier_health_rules
 from server.code.domain.index.repos import checkout_for
 from server.code.domain.index.tier_health import REFUSAL_HELD
 from server.core.errors import caller_text
@@ -447,11 +449,25 @@ def resolve_checkout(cfg: RepoConfig, producer: str) -> tuple[Path, Path, str | 
     return checkout, bare.resolve(), None
 
 
-def harness_failure(returncode: int | None, tail: str) -> RuntimeError:
-    """The error for a harness exit: `BaseUnknown` for `BASE_UNKNOWN_EXIT`."""
+# How much of a failed harness's output its error keeps.
+HARNESS_TAIL_CHARS = 2000
+
+
+def harness_failure(
+    returncode: int | None, output: str, printed: Unmasked, *, without_module_lines: bool = False
+) -> RuntimeError:
+    """The error for a harness exit: `BaseUnknown` for `BASE_UNKNOWN_EXIT`. Its message
+    ends with the end of `output` (masked); its kind is read from the output as printed
+    (`printed`). With `without_module_lines` the Go harness's module lines are left out
+    of both: for a run that failed outright, a module it skipped earlier is not the cause."""
+    if without_module_lines:
+        output = tier_health_rules.without_module_failures(output)
+    tail = output[-HARNESS_TAIL_CHARS:]
     if returncode == BASE_UNKNOWN_EXIT:
         return BaseUnknown(f"harness exit {returncode}: base commit unknown: {tail[-500:]}")
-    return tier_health.ToolOutputError(f"harness exit {returncode}: {tail}")
+    head = f"harness exit {returncode}: "
+    kind = printed.kind(head, chars=HARNESS_TAIL_CHARS, without_module_lines=without_module_lines)
+    return tier_health.ToolOutputError(f"{head}{tail}", kind=kind)
 
 
 async def restart_full(
@@ -623,10 +639,13 @@ SCIP_HEAD_REF = "refs/loom/scip-head"
 def checkout_fetch_args(bare: Path | str, target: str) -> list[str]:
     """`git` arguments that fetch `target` from the local bare clone into a
     checkout: no submodule recursion, and the commit recorded on
-    `SCIP_HEAD_REF` so the next fetch sends only what is new."""
+    `SCIP_HEAD_REF` so the next fetch sends only what is new. A mirror of a remote
+    that serves truncated history is shallow, and without `--update-shallow` git
+    drops the ref and still exits 0."""
     return [
         "fetch",
         "--recurse-submodules=no",
+        "--update-shallow",
         *upload_pack_args(str(bare)),
         str(bare),
         f"+{target}:{SCIP_HEAD_REF}",
@@ -707,6 +726,40 @@ async def git(
         return
 
 
+def _passthrough_names() -> set[str]:
+    return {n.strip() for n in settings.code_tier_env_passthrough.split(",")} - {""}
+
+
+def passthrough_env(cfg: RepoConfig) -> dict[str, str]:
+    """The worker's own values of the variables `code_tier_env_passthrough` names, for
+    an operator's entry; unset ones left out. Any other entry gets none: a self-registered
+    repository is chosen by an org member, and its files would read them. A tier spreads
+    it first, so a variable the tier sets keeps the tier's value. A job that carries
+    them passes `forwarded_values` to `run_job`, which masks them in its output."""
+    if cfg.source != "config":
+        return {}
+    return {n: os.environ[n] for n in sorted(_passthrough_names()) if n in os.environ}
+
+
+def forwarded_values(env: Mapping[str, str]) -> tuple[str, ...]:
+    """The values in a job's `env` of the variables `code_tier_env_passthrough` names
+    that are the worker's own (`passthrough_env` forwarded them; a value the tier set
+    itself is not one) and not empty: what a job that carries `env` passes `run_job`
+    as `forwarded`, to be masked in its output. A value of any length is one: the
+    setting may name a short password. A named flag (`true`) costs the masking of its
+    characters, and one of one or two bytes (`1`) the job's whole output, which
+    `run_job` withholds."""
+    return tuple(
+        sorted(
+            {
+                env[name]
+                for name in _passthrough_names()
+                if env.get(name) and env[name] == os.environ.get(name)
+            }
+        )
+    )
+
+
 async def run_harness(
     harness: Path,
     checkout: Path,
@@ -718,8 +771,10 @@ async def run_harness(
     writable: Sequence[Path] = (),
     readonly: Sequence[Path] = (),
     network: bool = False,
-) -> tuple[int, str]:
-    """A tier harness as a repository job: (exit code, output). It runs the
+) -> tuple[int, str, Unmasked]:
+    """A tier harness as a repository job: (exit code, output, output as printed). The
+    output is masked (`run_job`); the output as printed is for `harness_failure` and the
+    Go tier's module lines alone. It runs the
     repository's own build files, so only the checkout, `out_dir` and `writable`
     are writable; the checkout's .git stays read-only (a hook or config planted
     there would run outside the sandbox later), as do the harness scripts.
@@ -735,7 +790,8 @@ async def run_harness(
             readonly=[checkout / ".git", SCIP_HARNESS_DIR, *readonly],
             network=network,
             merge_stderr=True,
+            forwarded=forwarded_values(env),
         )
     except TimeoutError:
         raise tier_health.ToolOutputError(f"harness timed out after {timeout_s}s") from None
-    return done.returncode, done.stdout.decode("utf-8", "replace")
+    return done.returncode, done.stdout.decode("utf-8", "replace"), done.printed()

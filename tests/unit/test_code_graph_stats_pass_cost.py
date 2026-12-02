@@ -85,6 +85,8 @@ class _CH:
         return [{"state_key": k, "value": v} for k, v in rows.items() if k in keys]
 
     async def query_one(self, sql: str, params: dict[str, Any]) -> dict[str, Any] | None:
+        if "max(version) + 1" in sql:  # `set_state` reads its version first
+            return {"v": 1}
         self.sql.append(sql)
         if "code_index_state" in sql:  # get_state
             v = self.state.get((params["org"], params["ns"]), {}).get(params["key"])

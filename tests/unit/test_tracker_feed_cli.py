@@ -1,5 +1,6 @@
 """Operator errors stay actionable without exposing database credentials."""
 
+import argparse
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -406,3 +407,21 @@ def test_configure_reads_the_provider_s_credential_variable_unless_one_is_named(
 ):
     args = SimpleNamespace(provider=provider, token_env=named)
     assert cli._token_variable(args) == read
+
+
+def test_tracker_feed_help_describes_every_command_and_argument():
+    root = argparse.ArgumentParser(prog="loom")
+    cli.register_tracker_feed(root.add_subparsers(dest="command"))
+    feed = root._subparsers._group_actions[0].choices["tracker-feed"]
+    feed_commands = next(a for a in feed._actions if isinstance(a, argparse._SubParsersAction))
+
+    assert [c.dest for c in feed_commands._choices_actions if c.help] == [
+        "init",
+        "configure",
+        "sync",
+    ]
+    for name, command in feed_commands.choices.items():
+        for action in command._actions:
+            if isinstance(action, argparse._HelpAction):
+                continue
+            assert action.help, f"tracker-feed {name} {action.option_strings} has no help"
