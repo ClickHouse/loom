@@ -111,7 +111,7 @@ class WorkerSourceHistory:
     source_kind: str
     config_json: str
     items_json: str
-    options_json: str = "{}"
+    options_json: str
 
 
 @dataclass(frozen=True)

@@ -982,7 +982,7 @@ def test_list_and_inspect_hide_details_of_a_worker_marked_shared_source(fake):
         fake.rows[key],
         owner_subject="synthetic-owner",
         created_by="synthetic-creator",
-        worker_history=domain.WorkerSourceHistory("mcp", "gdrive", "{}", "[]"),
+        worker_history=domain.WorkerSourceHistory("mcp", "gdrive", "{}", "[]", "{}"),
     )
     fake.states[name] = {"detail": '{"status":"private-worker-status"}'}
 
@@ -1011,7 +1011,7 @@ def test_a_callers_connected_worker_row_is_not_owned_and_reads_no_state(fake, mo
         fake.rows[key],
         credential_mode="connected",
         owner_subject="synthetic-owner",
-        worker_history=domain.WorkerSourceHistory("mcp", "gdrive", "{}", "[]"),
+        worker_history=domain.WorkerSourceHistory("mcp", "gdrive", "{}", "[]", "{}"),
     )
     monkeypatch.setattr(app.request_work, "mark_mirrored", lambda: True)
     monkeypatch.setattr(
@@ -1043,7 +1043,7 @@ def test_native_sync_refuses_a_worker_marker_without_writing(fake, monkeypatch, 
     native = dataclasses.replace(fake.rows[key], credential_mode="connected", access="mirrored")
     worker = dataclasses.replace(
         native,
-        worker_history=domain.WorkerSourceHistory("mcp", "gdrive", "{}", "[]"),
+        worker_history=domain.WorkerSourceHistory("mcp", "gdrive", "{}", "[]", "{}"),
     )
     selected = iter((native, worker) if after_lease else (worker, worker))
 
@@ -1066,7 +1066,7 @@ def test_update_refuses_a_worker_marker_without_writing(fake, monkeypatch, after
     key = (ORG, NS, "design-decks")
     native = fake.rows[key]
     worker = dataclasses.replace(
-        native, worker_history=domain.WorkerSourceHistory("mcp", "gdrive", "{}", "[]")
+        native, worker_history=domain.WorkerSourceHistory("mcp", "gdrive", "{}", "[]", "{}")
     )
     selected = iter((native, worker) if after_lease else (worker,))
 
@@ -1087,7 +1087,7 @@ def test_rotate_refuses_a_worker_source(fake, monkeypatch, after_lease):
     key = (ORG, NS, "design-decks")
     native = fake.rows[key]
     worker = dataclasses.replace(
-        native, worker_history=domain.WorkerSourceHistory("mcp", "gdrive", "{}", "[]")
+        native, worker_history=domain.WorkerSourceHistory("mcp", "gdrive", "{}", "[]", "{}")
     )
     # Before the probe, or only on the reread under the lease after it.
     selected = iter((native, worker) if after_lease else (worker,))
@@ -1111,7 +1111,7 @@ def test_check_refuses_a_worker_source_before_authorization(fake, monkeypatch):
     asyncio.run(app.handle_knowledge_source_add(_add()))
     key = (ORG, NS, "design-decks")
     fake.rows[key] = dataclasses.replace(
-        fake.rows[key], worker_history=domain.WorkerSourceHistory("mcp", "gdrive", "{}", "[]")
+        fake.rows[key], worker_history=domain.WorkerSourceHistory("mcp", "gdrive", "{}", "[]", "{}")
     )
 
     async def not_admin(*args):

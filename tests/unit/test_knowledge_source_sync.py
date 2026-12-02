@@ -956,7 +956,7 @@ def test_pending_native_retirement_rechecks_worker_history(
     asyncio.run(source_sync.run_sync())
     native = _source(active=False, pending_delete=True, credential_enc="")
     worker = dataclasses.replace(
-        native, worker_history=WorkerSourceHistory("mcp", "gdrive", "{}", "[]")
+        native, worker_history=WorkerSourceHistory("mcp", "gdrive", "{}", "[]", "{}")
     )
     rereads = iter(
         [worker if marked_at == "start" else native, worker if marked_at == "finish" else native]

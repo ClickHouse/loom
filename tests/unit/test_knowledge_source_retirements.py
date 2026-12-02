@@ -91,7 +91,7 @@ def _seed_worker_row(fake: Any, legacy_only: bool) -> tuple[Any, Any]:
         credential_mode="connected" if legacy_only else "worker",
         access=MIRRORED_ACCESS,
         worker_history=WorkerSourceHistory(
-            "mcp" if legacy_only else "", "notion" if legacy_only else "mcp", "{}", "[]"
+            "mcp" if legacy_only else "", "notion" if legacy_only else "mcp", "{}", "[]", "{}"
         ),
     )
     return native_key, worker_key
@@ -285,7 +285,7 @@ def test_pending_mirror_retirement_rechecks_worker_history(
     _put(work, item, "private-address")
     native = dataclasses.replace(item.source(), active=False, pending_delete=True)
     worker = dataclasses.replace(
-        native, worker_history=WorkerSourceHistory("mcp", "gdrive", "{}", "[]")
+        native, worker_history=WorkerSourceHistory("mcp", "gdrive", "{}", "[]", "{}")
     )
     rereads = iter(
         [worker if marked_at == "start" else native, worker if marked_at == "finish" else native]

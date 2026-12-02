@@ -238,7 +238,7 @@ def _source(row: dict[str, Any]) -> KnowledgeSource:
             source_kind,
             raw_config,
             raw_items,
-            str(row.get("options_json") or "{}"),
+            str(row.get("options_json") or ""),
         )
         if worker_row
         else None,

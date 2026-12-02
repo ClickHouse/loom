@@ -187,7 +187,7 @@ async def test_native_stop_rechecks_worker_marker_under_source_lease(monkeypatch
     worker = replace(
         listed,
         connection_id=str(UUID(int=2)),
-        worker_history=WorkerSourceHistory("mcp", "gdrive", "{}", "[]"),
+        worker_history=WorkerSourceHistory("mcp", "gdrive", "{}", "[]", "{}"),
     )
     world.sources[worker.name] = worker
     world.stale_sources = [listed, native]

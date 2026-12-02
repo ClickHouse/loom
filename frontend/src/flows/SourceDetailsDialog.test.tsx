@@ -80,6 +80,25 @@ describe("SourceDetailsDialog", () => {
     expect(screen.queryByText("Never synced")).toBeNull();
   });
 
+  it.each([
+    ["a worker connection", { credential_mode: "worker" }],
+    ["a shared row carrying the worker kind", { kind: "mcp" }],
+  ])("shows %s's details as not shown, not as never synced", async (_name, change) => {
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
+      ...DETAIL,
+      ...change,
+      created_by: "",
+      items: [],
+      config: {},
+      documents: [],
+      sync: { ...DETAIL.sync, status: "", error: "", last_synced_at: "" },
+    });
+    render(<SourceDetailsDialog org="acme" namespace="code-x" name="design-docs" onClose={() => {}} />);
+    expect(await screen.findByText("A worker source's documents are not shown.")).toBeInTheDocument();
+    expect(screen.getAllByText("Not shown for worker sources")).toHaveLength(3);
+    expect(screen.queryByText("Never synced")).toBeNull();
+  });
+
   it("tells an owner the server could not verify their access", async () => {
     vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
       ...DETAIL,
