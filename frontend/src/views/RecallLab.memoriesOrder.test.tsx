@@ -256,7 +256,27 @@ describe("Recall Lab and the Memories list", () => {
     render(<RecallLab />);
     await userEvent.type(screen.getByLabelText("Recall query"), "Azure");
     await waitFor(() => expect(screen.getAllByText("older_azure")).toHaveLength(3), { timeout: 3000 });
-    expect(vi.mocked(listMemories)).toHaveBeenCalledTimes(1); // no lookup for an ambiguous key
+    // the lookup finds two rows at the hit's revision and names no writer
+    await waitFor(() => expect(vi.mocked(listMemories)).toHaveBeenCalledTimes(2));
+  });
+
+  it("merges a legacy hit into the one keyword row that holds its revision when the key has several", async () => {
+    const rows = [
+      { ...entry("older_azure"), user_id: "u", session_id: "s1", version_text: "v1" },
+      { ...entry("older_azure"), user_id: "u", session_id: "s2", version_text: "v2" },
+    ];
+    const page = { entries: rows, total: 2, today: 0, truncated: false, namespace_version: "1" };
+    vi.mocked(listMemories).mockResolvedValueOnce(page);
+    vi.mocked(listMemories).mockResolvedValueOnce(page); // the lookup reads both rows
+    vi.mocked(searchMemory).mockResolvedValueOnce({
+      results: [{ ...hit("older_azure", 0.9), version_text: "v2", user_id: undefined, session_id: undefined }],
+      embedding_model: "m",
+    });
+    useStore.setState({ view: "recall" });
+    render(<RecallLab />);
+    await userEvent.type(screen.getByLabelText("Recall query"), "Azure");
+    await waitFor(() => expect(screen.getAllByText("older_azure")).toHaveLength(2), { timeout: 3000 });
+    expect(screen.getAllByText("0.900")).toHaveLength(1);
   });
 
   it("draws the rows while a writer lookup hangs", async () => {
