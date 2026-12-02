@@ -220,7 +220,7 @@ The optional fields are:
 - `fixed_arguments`: constant arguments sent with every call.
 - `result_format`: `structured` (default) reads `structuredContent`;
   `json_text` parses the single text block as JSON.
-- `items_path`: the path to the document object in the result, default `[]`.
+- `document_path`: the path to the document object in the result, default `[]`.
 - `id_path`, `title_path`, `text_path`, `uri_path`: paths within that object,
   defaulting to `["id"]`, `["title"]`, `["text"]` and `["uri"]`. A `null`
   title or URI path uses the ID; the text path cannot be `null`.

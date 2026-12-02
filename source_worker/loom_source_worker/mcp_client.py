@@ -196,7 +196,7 @@ class MCPToolMapping:
     output_schema: dict[str, Any]
     argument_name: str
     fixed_arguments: dict[str, Any] = field(default_factory=dict)
-    items_path: tuple[str, ...] = ()
+    document_path: tuple[str, ...] = ()
     id_path: tuple[str, ...] = ("id",)
     title_path: tuple[str, ...] | None = ("title",)
     text_path: tuple[str, ...] = ("text",)
@@ -460,7 +460,7 @@ def validate_mcp_tool_mapping(mapping: MCPToolMapping, *, policy: MCPDataPolicy)
     if mapping.argument_name in mapping.fixed_arguments:
         raise MCPSourceError("config")
     optional = (mapping.title_path, mapping.uri_path, mapping.revision_path)
-    required = (mapping.items_path, mapping.id_path, mapping.text_path)
+    required = (mapping.document_path, mapping.id_path, mapping.text_path)
     for path in (*required, *(path for path in optional if path is not None)):
         if not isinstance(path, tuple) or len(path) > 8:
             raise MCPSourceError("config")
@@ -1158,7 +1158,7 @@ class MCPSourceClient:
         mapping = self._config.read
         assert mapping is not None
         result = await self._tool(session, mapping, identity)
-        evidence = self._evidence(_path(result, mapping.items_path), mapping)
+        evidence = self._evidence(_path(result, mapping.document_path), mapping)
         if evidence.resource_id != identity:
             raise MCPSourceError("protocol")
         return evidence

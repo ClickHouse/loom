@@ -643,6 +643,10 @@ _DIALECT = "https://json-schema.org/draft/2020-12/schema"
     [
         {"type": "object", "$schema": "https://json-schema.org/draft/2019-09/schema"},
         {"type": "object", "$schema": []},
+        # Near spellings of the accepted dialects.
+        {"type": "object", "$schema": "http://json-schema.org/draft-07/schema"},
+        {"type": "object", "$schema": "https://json-schema.org/draft-07/schema#"},
+        {"type": "object", "$schema": "https://json-schema.org/draft/2020-12/schema#"},
         {"type": "object", "properties": {"id": {"type": "string", "$schema": _DIALECT}}},
         {"type": "object", "properties": {"id": {"type": "integer", "format": "int32"}}},
         {"type": "object", "properties": {"id": {"type": "string", "pattern": "^a"}}},
@@ -682,7 +686,7 @@ def test_mapping_accepts_listed_schema_keywords(schema: dict[str, Any]) -> None:
     )
 
 
-@pytest.mark.parametrize("field", ["items_path", "id_path", "text_path"])
+@pytest.mark.parametrize("field", ["document_path", "id_path", "text_path"])
 def test_client_refuses_a_missing_required_path(field: str) -> None:
     mapping = replace(_mapped_source()[1], **{field: None})
     with pytest.raises(MCPSourceError, match="^MCP source config$"):
