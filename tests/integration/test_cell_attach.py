@@ -151,8 +151,7 @@ async def cell_stores(
     cell_clickhouse_databases: tuple[str, str],
     genuine_cell_processes: bool,
 ) -> AsyncIterator[dict[str, Any]]:
-    cell_dsn = os.environ.get("LOOM_PG_DSN") or pytest.skip("LOOM_PG_DSN not set")
-    os.environ.get("LOOM_CH_HOST") or pytest.skip("LOOM_CH_HOST not set")
+    cell_dsn = os.environ["LOOM_PG_DSN"]  # cell_clickhouse_databases skipped without it
     cell_db, own_cell = await create_database(cell_dsn)
     try:
         router_db, own_router = await create_database(router_dsn)

@@ -114,6 +114,17 @@ def test_the_gate_catches_each_implicit_target(tmp_path: Path) -> None:
     ], found
 
 
+def test_cell_stores_skips_without_a_router_before_the_clickhouse_pair_migrates():
+    """Pytest sets up same-scope fixtures in the order a fixture requests them, so the
+    module-scoped router guard must come before the module-scoped ClickHouse pair."""
+    import inspect
+
+    from tests.integration import test_cell_attach as attach
+
+    requested = list(inspect.signature(attach.cell_stores).parameters)
+    assert requested.index("router_dsn") < requested.index("cell_clickhouse_databases")
+
+
 @pytest.mark.parametrize("fault", ["none", "second_create", "migration", "first_drop"])
 def test_cell_attach_owns_only_its_created_clickhouse_databases(monkeypatch, fault):
     from server.core.schema import migrate
