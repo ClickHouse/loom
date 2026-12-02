@@ -8,7 +8,14 @@ from typing import Any
 
 import pytest
 
-from server.knowledge.domain.source_crawl import Expansion, Options, Person, Union, UnionTooLarge
+from server.knowledge.domain.source_crawl import (
+    Expansion,
+    Options,
+    Person,
+    Union,
+    UnionTooLarge,
+    crawl_access,
+)
 from server.knowledge.domain.sources import KnowledgeSource, mirror_synced
 from server.knowledge.store import sources
 
@@ -91,6 +98,17 @@ def _file(**changes: Any) -> dict[str, Any]:
         "mimeType": "text/plain",
         **changes,
     }
+
+
+def test_a_file_reached_only_through_a_group_names_its_group_not_its_presenter() -> None:
+    # Only the group's membership row admits its members, and only a selected group has
+    # one: the presenter who listed the file is not added for it.
+    one, _ = _people()
+    shared = _file(
+        permissions=[{"type": "group", "role": "reader", "emailAddress": "eng@example.com"}]
+    )
+    access = crawl_access(one, shared)
+    assert access.groups == ("eng@example.com",) and access.emails == ()
 
 
 def test_one_person_absence_cannot_retire_another_persons_file() -> None:

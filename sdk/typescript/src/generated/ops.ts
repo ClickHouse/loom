@@ -4485,8 +4485,9 @@ export interface KnowledgeSourceCrawlOptions {
 }
 
 export interface KnowledgeSourceCrawlSubject {
+  /** `person`, or `group`, which the Directory expands to its members. */
   type: "person" | "group";
-  /** The selected person's or group's address. */
+  /** The selected person's address, or a group's primary address. */
   email: string;
 }
 

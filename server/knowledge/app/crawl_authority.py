@@ -31,18 +31,11 @@ _now = time.monotonic
 _CURRENT: ContextVar[Checkout | None] = ContextVar("crawl_checkout", default=None)
 
 
-@dataclass(frozen=True)
-class Bounds:
-    directory: crawl_expansion.Limits
-
-
-def configured_bounds() -> Bounds:
-    return Bounds(
-        crawl_expansion.Limits(
-            settings.knowledge_crawl_directory_max_response_bytes,
-            settings.knowledge_crawl_directory_max_pages,
-            settings.knowledge_crawl_max_groups,
-        )
+def configured_bounds() -> crawl_expansion.Limits:
+    return crawl_expansion.Limits(
+        settings.knowledge_crawl_directory_max_response_bytes,
+        settings.knowledge_crawl_directory_max_pages,
+        settings.knowledge_crawl_max_groups,
     )
 
 
@@ -136,7 +129,7 @@ async def resolve(
     source: KnowledgeSource,
     *,
     deadline: float,
-    bounds: Bounds,
+    bounds: crawl_expansion.Limits,
     presenter: source_registration.AdminPermit | None = None,
 ) -> Authority:
     """A worker-only checkout; ordinary live credential selection never calls this path."""
@@ -189,7 +182,7 @@ class Authority:
         source: KnowledgeSource,
         approval: source_registration.Approval,
         deadline: float,
-        bounds: Bounds,
+        bounds: crawl_expansion.Limits,
         *,
         presenter: source_registration.AdminPermit | None = None,
     ) -> None:
@@ -281,7 +274,7 @@ class Authority:
                         Options.parse(self.source.crawl_options),
                         self._service_account(),
                         standing=self,
-                        limits=self.bounds.directory,
+                        limits=self.bounds,
                         deadline=self.deadline,
                     )
                     if result.customer != self.source.crawl_customer_id:
@@ -291,7 +284,7 @@ class Authority:
                         subject=Options.parse(self.source.crawl_options).directory_subject,
                         standing=self,
                         deadline=self.deadline,
-                        max_bytes=self.bounds.directory.body_bytes,
+                        max_bytes=self.bounds.body_bytes,
                     )
                     await self.validate()
                     self._expansion = result
@@ -314,13 +307,13 @@ class Authority:
                 subject=Options.parse(self.source.crawl_options).directory_subject,
                 scope=gdrive.ReadScope.DIRECTORY_USERS,
                 deadline=self.deadline,
-                max_bytes=self.bounds.directory.body_bytes,
+                max_bytes=self.bounds.body_bytes,
             )
         current = await google.user(
             self._directory_token,
             person.id,
             customer_id=person.customer,
-            max_bytes=self.bounds.directory.body_bytes,
+            max_bytes=self.bounds.body_bytes,
         )
         if (
             current.id != person.id
@@ -345,7 +338,7 @@ class Authority:
                     subject=person.email,
                     scope=gdrive.ReadScope.DRIVE,
                     deadline=self.deadline,
-                    max_bytes=self.bounds.directory.body_bytes,
+                    max_bytes=self.bounds.body_bytes,
                 )
                 await self._directory(person)
                 await self._current(person)

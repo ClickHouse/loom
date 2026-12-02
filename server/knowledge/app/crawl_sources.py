@@ -148,7 +148,7 @@ async def _approve(
             Options.parse(source.crawl_options),
             account,
             standing=draft,
-            limits=bounds.directory,
+            limits=bounds,
             deadline=draft.deadline,
         )
         await crawl_delegation.require_read_only(
@@ -156,7 +156,7 @@ async def _approve(
             subject=Options.parse(source.crawl_options).directory_subject,
             standing=draft,
             deadline=draft.deadline,
-            max_bytes=bounds.directory.body_bytes,
+            max_bytes=bounds.body_bytes,
         )
         draft.members = len(expansion.people)
         await draft.validate()

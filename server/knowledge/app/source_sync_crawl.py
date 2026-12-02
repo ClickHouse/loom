@@ -12,7 +12,7 @@ from server.clients import gdrive
 from server.clients._checked_access import CheckedAccess
 from server.clients._vendor import VendorError
 from server.core.ch import sequential_reads, set_query_tag
-from server.knowledge.app import crawl_authority, mirrors, private_sync
+from server.knowledge.app import crawl_authority, crawl_expansion, mirrors, private_sync
 from server.knowledge.app import source_gdrive_items as items
 from server.knowledge.app import source_sync as sync
 from server.knowledge.app import source_sync_mirror as mirror_sync
@@ -129,7 +129,7 @@ async def turn(
     state: dict[str, str],
     run: sync.Pass,
     *,
-    bounds: crawl_authority.Bounds | None = None,
+    bounds: crawl_expansion.Limits | None = None,
     membership_bound: int | None = None,
     maximum_files: int | None = None,
 ) -> sync.TurnResult:
@@ -144,8 +144,10 @@ async def turn(
         source, deadline=run.budget.stop_after + _CLOSE_S, bounds=bounds
     )
     if membership_bound is None:
-        # A group can be reached by configured alias, primary address and provider id.
-        membership_bound = 3 * bounds.directory.groups + len(source.crawl_options["subjects"])
+        # A row per group address the expansion visits (each counted by the group bound);
+        # the room above it lets a turn after a lowered bound still read and tombstone
+        # the rows an earlier turn stored.
+        membership_bound = 3 * bounds.groups + len(source.crawl_options["subjects"])
     asked = json_object(state.get("detail", ""))
     known = await mirrors.live_mirror(source.org, source.namespace)
     detail = await mirror_sync._own_state(source, known, asked)

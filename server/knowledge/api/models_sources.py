@@ -178,8 +178,15 @@ class KnowledgeSourceCrawlSubject(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    type: Literal["person", "group"]
-    email: str = Field(..., max_length=512, description="The selected person's or group's address.")
+    type: Literal["person", "group"] = Field(
+        ...,
+        description="`person`, or `group`, which the Directory expands to its members.",
+    )
+    email: str = Field(
+        ...,
+        max_length=512,
+        description="The selected person's address, or a group's primary address.",
+    )
 
 
 class KnowledgeSourceCrawlOptions(BaseModel):

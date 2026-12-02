@@ -196,7 +196,7 @@ async def test_unproven_or_incomplete_expansion_never_returns_partial_readers(
     monkeypatch.setattr(
         settings, "knowledge_crawl_max_groups", 1 if failure == "group-bound" else 10
     )
-    limits = crawl_authority.configured_bounds().directory
+    limits = crawl_authority.configured_bounds()
     if failure == "cycle":
         directory.members["nested"] = [{"type": "GROUP", "id": "team", "email": "team@example.com"}]
     elif failure == "customer":
@@ -301,6 +301,6 @@ async def test_directory_page_budget_is_global_across_selected_groups(
                 _options(("group", "team@example.com"), ("group", "other@example.com")),
                 account,
                 _Standing(),
-                limits=crawl_authority.configured_bounds().directory,
+                limits=crawl_authority.configured_bounds(),
             )
     assert sum("/groups/" in r.url.path for r in calls) == 1

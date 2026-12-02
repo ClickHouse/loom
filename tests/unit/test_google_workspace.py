@@ -498,7 +498,7 @@ async def test_response_cap_stops_reading_and_closes_stream(
     cap = 16
     if configured:
         monkeypatch.setattr(settings, "knowledge_crawl_directory_max_response_bytes", 1024)
-        cap = crawl_authority.configured_bounds().directory.body_bytes
+        cap = crawl_authority.configured_bounds().body_bytes
     body = _Body(b"x" * (cap // 2), b"x" * (cap // 2 + 1), b"must-not-be-read")
     async with _http(monkeypatch, lambda request: httpx.Response(200, stream=body)) as calls:
         with pytest.raises(TooLarge):
