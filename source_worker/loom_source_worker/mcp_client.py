@@ -223,10 +223,11 @@ class MCPEvidence:
 
 
 def _json(value: Any, maximum: int) -> bytes:
+    # UTF-8, so a limit counts the bytes the README promises, not escaped characters.
     try:
         encoded = json.dumps(
-            value, ensure_ascii=True, allow_nan=False, separators=(",", ":"), sort_keys=True
-        ).encode()
+            value, ensure_ascii=False, allow_nan=False, separators=(",", ":"), sort_keys=True
+        ).encode("utf-8")
     except (ValueError, TypeError, RecursionError):
         raise MCPSourceError("schema") from None
     if len(encoded) > maximum:

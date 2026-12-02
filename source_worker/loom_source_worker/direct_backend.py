@@ -125,10 +125,15 @@ class _MCPReader:
             if self.profile.config.bearer_audience is not None:
                 raise ReadFailure("denied")
             return None
-        if self.record.token is None or self.record.audience != self.profile.config.bearer_audience:
+        audience = self.record.audience
+        # A bearer record needs a token and the profile's own, present audience.
+        if (
+            self.record.token is None
+            or audience is None
+            or audience != self.profile.config.bearer_audience
+        ):
             raise ReadFailure("denied")
-        assert self.record.audience is not None
-        return MCPBearer(self.record.token.get_secret_value(), self.record.audience)
+        return MCPBearer(self.record.token.get_secret_value(), audience)
 
 
 class DirectBackend:

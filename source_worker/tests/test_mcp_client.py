@@ -396,6 +396,20 @@ def _mapped_source() -> tuple[_Source, MCPToolMapping]:
 
 
 @pytest.mark.asyncio
+async def test_content_limits_count_utf8_bytes_not_escapes(pin: list[str]) -> None:
+    source, mapping = _mapped_source()
+    text = "ж" * 400  # 800 UTF-8 bytes; 2,400 once JSON escapes each character
+    source.tool_result["structuredContent"]["text"] = text
+    async with _client(
+        source,
+        read=mapping,
+        approved_resource_ids=(_DOCUMENT,),
+        limits=MCPLimits(max_content_bytes=1000),
+    ) as client:
+        assert (await client.read(_DOCUMENT)).text == text
+
+
+@pytest.mark.asyncio
 async def test_mapping_snapshots_approved_schemas_and_refuses_drift(pin: list[str]) -> None:
     source, mapping = _mapped_source()
     async with _client(source, read=mapping, approved_resource_ids=(_DOCUMENT,)) as client:
