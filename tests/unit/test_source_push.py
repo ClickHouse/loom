@@ -636,4 +636,4 @@ async def test_push_setup_refuses_a_worker_source_for_good(
     ):
         with pytest.raises(app.ValidationError) as refused:
             await call()
-        assert refused.value.code == "SOURCE_WORKER_OWNED"
+        assert refused.value.to_detail()["code"] == "SOURCE_WORKER_OWNED"

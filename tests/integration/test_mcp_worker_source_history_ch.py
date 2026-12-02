@@ -10,7 +10,7 @@ from uuid import UUID, uuid4
 
 import pytest
 
-from server.core.ch import CHClient, set_query_tag
+from server.core.ch import CHClient, get_client, set_query_tag
 from server.core.errors import OverloadedError
 from server.erasure.app.connected_accounts import require_sources_erased
 from server.knowledge.app import sources as sources_app
@@ -112,7 +112,8 @@ class Registry:
 
 @pytest.fixture
 async def registry() -> AsyncIterator[Registry]:
-    ch = CHClient()
+    # The shared client, which the app paths under test (namespace retirement) use.
+    ch = get_client()
     await ch.connect()
     state = Registry(ch, unique_org("mcp-worker-source-history"))
     try:
