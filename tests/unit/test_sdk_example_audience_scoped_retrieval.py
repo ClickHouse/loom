@@ -110,8 +110,9 @@ class Server:
                 if user in users or (self.lists_revoked and (c, user) in self.revoked)
             ]
             if self.never_arrives or self.listing_count in self.stale_listings:
-                self.stale_served += 1
-                rows = [r for r in rows if not r["namespace"].startswith(self.lagging_prefix)]
+                kept = [r for r in rows if not r["namespace"].startswith(self.lagging_prefix)]
+                self.stale_served += len(kept) < len(rows)
+                rows = kept
             self.listing_count += 1
             return httpx.Response(200, json={"collections": rows, "next_cursor": None})
         if op == "collection.create":
