@@ -1128,9 +1128,8 @@ async def test_two_reconciles_past_a_stale_lease_keep_each_others_record(monkeyp
     """Two reconciles of one namespace overlap only past a stale lease. The one that
     records second keeps the first one's paths, and the one that clears drops only
     the paths it resolved."""
-    from server.code.app.index import ingest_pass as w
     from server.code.app.index import pass_budget as ingest_budget
-    from server.code.app.index.reconcile import resolve_owed_dependents
+    from server.code.app.index.reconcile import owe_dependents, resolve_owed_dependents
 
     monkeypatch.setattr(settings, "code_ingest_dependents_enabled", True)
     monkeypatch.setattr(settings, "code_closure_repair_enabled", True)
@@ -1142,8 +1141,8 @@ async def test_two_reconciles_past_a_stale_lease_keep_each_others_record(monkeyp
     cfg = repo_config(org="o", namespace="n", git_dir="/git", embed_reuse_from="")
     owed_a: dict[str, Any] = {}
     owed_b: dict[str, Any] = {}
-    await w._owe_dependents(repo, cfg, owed_a, ["src/a.cpp"])
-    await w._owe_dependents(repo, cfg, owed_b, ["src/b.cpp"])
+    await owe_dependents(repo, cfg, owed_a, ["src/a.cpp"])
+    await owe_dependents(repo, cfg, owed_b, ["src/b.cpp"])
     assert set(_owed(repo)) == {"src/a.cpp", "src/b.cpp"}, "the second keeps the first's paths"
 
     async def fake_run(*a: Any, **k: Any) -> Any:

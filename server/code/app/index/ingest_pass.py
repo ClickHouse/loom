@@ -552,25 +552,6 @@ async def _drain_dependents(
     return drained, max(0, heal_budget - drained.files)
 
 
-async def _owe_dependents(repo: Any, cfg: Any, owed: dict[str, Any], paths: list[str]) -> None:
-    """Before a reconcile writer changes `paths`, record their symbols as they are
-    (`reconcile.symbol_keys`) beside the dependents queue (`dependents.OWED_FIELD`).
-    Once the write lands a path is no longer stale, so this record is what tells the
-    next reconcile the dependents step is still owed when this one dies before it. A
-    path already owed keeps its older record."""
-    if not (settings.code_ingest_dependents_enabled or settings.code_closure_repair_enabled):
-        return
-    new = [p for p in paths if p not in owed]
-    if not new:
-        return
-    from server.code.app.index.dependents import owe
-    from server.code.app.index.reconcile import symbol_keys
-
-    keys = await symbol_keys(repo, cfg.org, cfg.namespace, new)
-    owed.update(keys)
-    await owe(repo, cfg.org, cfg.namespace, keys)
-
-
 async def _backfill_missing(
     repo: Any,
     cfg: Any,
@@ -631,6 +612,7 @@ async def _maybe_reconcile(
         from server.code.app.index.reconcile import (
             find_stale_paths,
             heal,
+            owe_dependents,
             resolve_owed_dependents,
         )
         from server.embedding.embedder import get_embedder
@@ -651,7 +633,7 @@ async def _maybe_reconcile(
         healed = None
         if found.stale and heal_budget:
             result.files_planned += len(found.stale[:heal_budget])
-            await _owe_dependents(repo, cfg, owed, found.stale[:heal_budget])
+            await owe_dependents(repo, cfg, owed, found.stale[:heal_budget])
             healed = await heal(
                 repo,
                 cfg,
@@ -669,7 +651,7 @@ async def _maybe_reconcile(
                     cfg=cfg,
                 )
         left = heal_budget - (healed.files if healed else 0)
-        await _owe_dependents(repo, cfg, owed, list(found.missing)[: max(0, left)])
+        await owe_dependents(repo, cfg, owed, list(found.missing)[: max(0, left)])
         backfilled, refused, unindexable = await _backfill_missing(
             repo, cfg, head, found, unindexable, budget, left=left
         )
@@ -678,7 +660,7 @@ async def _maybe_reconcile(
         # would have, inside the same budget.
         gone_paths = list(getattr(found, "gone", ()) or ())
         gone_budget = max(0, left - (backfilled.files if backfilled else 0))
-        await _owe_dependents(repo, cfg, owed, gone_paths[:gone_budget])
+        await owe_dependents(repo, cfg, owed, gone_paths[:gone_budget])
         gone_stats = await _tombstone_gone(repo, cfg, gone_paths[:gone_budget])
         deps = await resolve_owed_dependents(
             repo,

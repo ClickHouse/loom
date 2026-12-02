@@ -354,3 +354,51 @@ async def test_a_dependents_step_that_fails_is_run_again_by_the_next_reconcile(
         dependents.OWED_FIELD
         not in (await dependents.read_pending(repo, cfg.org, cfg.namespace))[1]
     )
+
+
+async def test_a_cli_heal_killed_before_its_dependents_leaves_them_to_the_next_run(
+    env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`loom code reconcile --heal` records what it is about to heal as the worker's
+    reconcile does: killed between the heal and the dependents step, the next run
+    finds nothing stale and still binds the caller from the record."""
+    import argparse
+    from unittest.mock import AsyncMock
+
+    from server.cli import code_maintenance
+    from server.code.app.index import dependents, gitrepo, reconcile
+
+    repo, cfg, work, embedder = env
+    monkeypatch.setattr(embedder, "model_name", "cli-heal-model")  # not the fallback's name
+    first = _commit(work, {"src/lib.cpp": _LIB, "src/caller0.cpp": _caller(0)})
+    await _index(repo, cfg, embedder, first, ["src/lib.cpp", "src/caller0.cpp"])
+    head = _commit(work, {"src/lib.cpp": _LIB_HELPER})  # caller0.cpp untouched
+    monkeypatch.setattr(code_maintenance, "_repo_cfg", lambda _a: cfg)
+    monkeypatch.setattr(code_maintenance, "connect_declared", AsyncMock())
+    monkeypatch.setattr(gitrepo, "head_sha", AsyncMock(return_value=head))
+    args = argparse.Namespace(heal=True, no_fetch=True, max_commits=50, show=0, limit=0)
+
+    async def killed(*_a: Any, **_k: Any) -> Any:
+        raise _Killed
+
+    with monkeypatch.context() as m:
+        m.setattr(reconcile, "resolve_heal_dependents", killed)
+        with pytest.raises(_Killed):
+            await code_maintenance._reconcile(args)
+    helper = await _helper_id(repo, cfg)  # the heal's rows are durable
+    assert await _edges_to(repo, cfg, "src/caller0.cpp", helper) == []
+    assert await _declined(repo, cfg, "src/caller0.cpp") == [("helper", "unresolved", 2, first)]
+
+    assert await code_maintenance._reconcile(args) == 0
+
+    edges = await _edges_to(repo, cfg, "src/caller0.cpp", helper)
+    assert len(edges) == 1, "the next run binds the caller's declined site"
+    assert (_text(edges[0]["to_qualified_name"]), edges[0]["confidence"]) == (
+        "DB::helper",
+        pytest.approx(0.6),
+    )
+    assert await _declined(repo, cfg, "src/caller0.cpp") == [], "the declined site is retired"
+    assert (
+        dependents.OWED_FIELD
+        not in (await dependents.read_pending(repo, cfg.org, cfg.namespace))[1]
+    )

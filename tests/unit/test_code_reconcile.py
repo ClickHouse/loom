@@ -541,8 +541,9 @@ def test_the_cli_heal_re_resolves_the_dependents_of_what_it_healed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """`loom code reconcile --heal` leaves its files no longer stale, so no later
-    reconcile rebuilds what they changed in the name table: the CLI runs the dependents
-    step over the heal's own stats."""
+    reconcile rebuilds what they changed in the name table: the CLI records the files
+    before it heals them and runs the dependents step from the rows against that
+    record, then clears it."""
     import argparse
     import types
     from unittest.mock import AsyncMock
@@ -576,7 +577,8 @@ def test_the_cli_heal_re_resolves_the_dependents_of_what_it_healed(
     monkeypatch.setattr(code_maintenance, "_repo_cfg", lambda _a: cfg)
     monkeypatch.setattr(code_maintenance, "connect_declared", AsyncMock())
     monkeypatch.setattr(ch_mod, "get_client", lambda: object())
-    monkeypatch.setattr(code_index, "CodeRepo", lambda: object())
+    repo = _Repo([])
+    monkeypatch.setattr(code_index, "CodeRepo", lambda: repo)
     monkeypatch.setattr(gitrepo, "head_sha", AsyncMock(return_value=head))
     monkeypatch.setattr(reconcile, "find_stale_paths", find)
     monkeypatch.setattr(reconcile, "heal", do_heal)
@@ -587,4 +589,6 @@ def test_the_cli_heal_re_resolves_the_dependents_of_what_it_healed(
     args = argparse.Namespace(heal=True, no_fetch=True, max_commits=10, show=0, limit=0)
 
     assert asyncio.run(code_maintenance._reconcile(args)) == 0
-    assert seen == {"cfg": cfg, "head": head, "stats": stats}
+    assert (seen["cfg"], seen["head"]) == (cfg, head)
+    assert [s.path for s in seen["stats"]] == ["src/a.py"], "the healed path, from the record"
+    assert dependents.OWED_FIELD not in json.loads(repo.state["dependents_pending"]["detail"])
