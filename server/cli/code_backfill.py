@@ -779,7 +779,14 @@ async def _close_index(
     mode: str,
 ) -> None:
     """The index phase's end, after its last watermark write: compact what it wrote,
-    record its pass and republish its counts."""
+    record its pass and republish its counts. A repair moves no watermark, so it records
+    `name_table`: the state generation then moves with the name rows it rewrote."""
+    if mode == "repair":
+        from server.code.app.index.reconcile import record_name_table
+
+        await record_name_table(
+            repo, org, ns, head, by="repair", files=counters["files"], errors=counters["errors"]
+        )
     await _compact_after_bulk(counters["chunks"] + counters.get("moved", 0), model_name)
     await _record_manual_pass(
         "code_ingest",

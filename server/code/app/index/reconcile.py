@@ -26,6 +26,7 @@ the same `stale` list.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 from collections import defaultdict
@@ -305,11 +306,93 @@ async def heal(
     every round: past it no further round starts, the in-flight one finishes, and the
     result says how many paths were attempted and that it is partial — the caller's
     cursor advances by `attempted`. A held model call (`customer.HOLDS`) raises
-    instead, its round's peers cancelled, so the caller's cursor stays."""
+    instead, its round's peers cancelled, so the caller's cursor stays.
+
+    Once a file's rows may have been written, the heal records `name_table` on its way
+    out, when it raises too, so every caller (the server's reconcile and re-chunk, and
+    `loom code reconcile --heal`) moves the state generation. A heal that wrote nothing
+    records nothing."""
     if ingest_file is None:
         from server.code.app.index.ingest import ingest_file as _if
 
         ingest_file = _if
+    inner = ingest_file
+    started: list[str] = []  # files whose ingest began: their rows may be written
+
+    async def _ingest(*a: Any, **k: Any) -> Any:
+        started.append(str(k.get("path") or ""))
+        return await inner(*a, **k)
+
+    out = HealResult()
+    try:
+        await _heal_rounds(
+            out,
+            repo,
+            cfg,
+            head,
+            paths,
+            embedder=embedder,
+            ingest_file=_ingest,
+            show_file=show_file,
+            concurrency=concurrency,
+            stages=stages,
+            live_hashes=live_hashes,
+            stop_after=stop_after,
+            round_files=round_files,
+        )
+    except BaseException:
+        if started or out.files or out.errors:
+            await _record_heal(repo, cfg, head, out, raising=True)
+        raise
+    if started or out.files or out.errors:
+        await _record_heal(repo, cfg, head, out, raising=False)
+    return out
+
+
+# The state row a repair writes after it rewrites the name table at a fixed commit.
+NAME_TABLE_KEY = "name_table"
+
+
+async def record_name_table(
+    repo: Any, org: str, ns: str, head: str, *, by: str, files: int, errors: int
+) -> None:
+    """Record that `by` rewrote the namespace's name table at `head` without moving
+    `git_head`. Written after the rows, the row moves `CodeRepo.state_generation`, so a
+    server that keeps name answers under the old generation reads them again."""
+    detail = {"at": int(time.time()), "by": by, "files": files, "errors": errors}
+    await repo.set_state(org, ns, NAME_TABLE_KEY, head, detail=json.dumps(detail))
+
+
+async def _record_heal(repo: Any, cfg: Any, head: str, out: HealResult, *, raising: bool) -> None:
+    """The heal's `name_table` row. While the heal raises, a failed write is logged, so
+    the caller still sees the heal's own exception (a held model call keeps its cursor)."""
+    try:
+        await record_name_table(
+            repo, cfg.org, cfg.namespace, head, by="heal", files=out.files, errors=out.errors
+        )
+    except Exception as e:
+        if not raising:
+            raise
+        logger.warning("reconcile heal: name_table not recorded at %s: %s", head[:12], e)
+
+
+async def _heal_rounds(
+    out: HealResult,
+    repo: Any,
+    cfg: Any,
+    head: str,
+    paths: list[str],
+    *,
+    embedder: Any,
+    ingest_file: Any,
+    show_file: Any = None,
+    concurrency: int = 4,
+    stages: frozenset[str] | None = None,
+    live_hashes: Mapping[str, str] | None = None,
+    stop_after: float | None = None,
+    round_files: int | None = None,
+) -> None:
+    """The heal's rounds, counted into `out` (see `heal`)."""
     if show_file is None:
         from server.code.app.index.gitrepo import show_file as _sf
 
@@ -319,7 +402,6 @@ async def heal(
     from server.code.app.index.round_reads import RoundReads, round_size, rounds
     from server.settings import settings
 
-    out = HealResult()
     denylist = await load_denylist(cfg, head, show_file)
     sem = asyncio.Semaphore(max(1, concurrency))
     size = round_size() if round_files is None else max(0, int(round_files))
@@ -391,7 +473,6 @@ async def heal(
             await gather_or_cancel(*(_one(reads, p, sources[p]) for p in batch if p in sources))
         out.read_hits += reads.hits
         out.read_misses += reads.misses
-    return out
 
 
 async def backfill_missing(

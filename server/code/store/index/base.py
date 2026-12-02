@@ -77,10 +77,16 @@ class CodeRepoBase:
 
     async def state_generation(self, org: str, ns: str) -> int:
         """The newest version among the namespace's state rows, 0 when it has none. Each
-        `set_state` writes a newer one, and every pass that writes the name table records
-        its state after the write (the stream's `git_head`, `reconcile`, the extractor
-        stamp, the compiler-tier watermarks), so the value moves when the name table
-        does, also at a fixed indexed commit. A point read on the namespace's few rows."""
+        `set_state` writes a newer one, and every writer of the name table records state
+        after its write: the stream's `git_head`, a bootstrap's or backfill's cursor and
+        `git_head`, every heal and a `--paths-file` repair (`name_table`, so the server's
+        reconcile and re-chunk and `loom code reconcile --heal`), the dependents drain
+        (`dependents_pending`), and the compiler tier's watermarks. So the value moves
+        when the name table does, also at a fixed indexed commit. Routine rows written on
+        every ingest pass (`clone_head`) move it too: name answers live about one ingest
+        interval. Versions are wall-clock nanoseconds, so a writer whose clock trails the
+        newest row's by more than the gap between them does not move it. A point read on
+        the namespace's few rows."""
         row = await self._ch.query_one(
             """
             SELECT max(version) AS generation FROM loom.code_index_state
