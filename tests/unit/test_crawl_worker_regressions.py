@@ -19,7 +19,7 @@ from server.clients import gdrive
 from server.knowledge.app import crawl_authority, private_sync, source_sync_crawl
 from server.knowledge.app import source_sync as sync
 from server.knowledge.domain import access_list
-from server.knowledge.domain.source_crawl import Expansion, File, Person
+from server.knowledge.domain.source_crawl import Expansion, File, Person, UnionTooLarge
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, mirror_uri
 from server.knowledge.store import documents
 from server.memory.domain.provenance import pipeline_actor
@@ -622,16 +622,43 @@ async def test_a_refused_drive_credential_while_listing_reads_as_invalid(world: 
     assert result.status == "credential_invalid" and not world.listings
 
 
-async def test_an_incomplete_listing_fails_the_turn_as_incomplete(world: _World) -> None:
+@pytest.mark.parametrize("cut", ["search", "lost-item", "walk"])
+async def test_an_incomplete_listing_fails_the_turn_as_incomplete(
+    world: _World, monkeypatch: pytest.MonkeyPatch, cut: str
+) -> None:
     await _register(world)
     original = world.handle
+    listed = source_sync_crawl.items.list_items
 
     async def provider(request: httpx.Request) -> httpx.Response:
         if request.url.host == "www.googleapis.com" and request.url.path == "/drive/v3/files":
             return httpx.Response(200, json={"files": [], "incompleteSearch": True})
         return await original(request)
 
-    world.handle = provider
+    async def cut_listing(*args: Any, **kwargs: Any) -> Any:
+        listing = await listed(*args, **kwargs)
+        if cut == "lost-item":
+            return dataclasses.replace(listing, lost_item=True)
+        return dataclasses.replace(listing, walk_cut="more subfolders than a walk reads")
+
+    if cut == "search":
+        world.handle = provider
+    else:
+        monkeypatch.setattr(source_sync_crawl.items, "list_items", cut_listing)
     result, _ = await _work(world)
     assert (result.status, result.error) == ("failed", "crawl observation incomplete")
+    assert not world.listings and not world.document_writes
+
+
+async def test_a_union_over_its_file_bound_says_so(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _register(world)
+
+    async def too_many(*_a: Any, **_k: Any) -> Any:
+        raise UnionTooLarge("crawl union exceeds its file bound")
+
+    monkeypatch.setattr(source_sync_crawl, "observe", too_many)
+    result, _ = await _work(world)
+    assert (result.status, result.error) == ("failed", "crawl union exceeds its file bound")
     assert not world.listings and not world.document_writes

@@ -17,7 +17,7 @@ from server.knowledge.app import source_gdrive_items as items
 from server.knowledge.app import source_sync as sync
 from server.knowledge.app import source_sync_mirror as mirror_sync
 from server.knowledge.domain import access_list
-from server.knowledge.domain.source_crawl import Expansion, File, Union
+from server.knowledge.domain.source_crawl import Expansion, File, Union, UnionTooLarge
 from server.knowledge.domain.sources import (
     KnowledgeSource,
     home,
@@ -165,6 +165,10 @@ async def turn(
     except VendorError as e:
         # A rate limit or refused credential reads as the folder turn reports it.
         sync.vendor_failure(result, e)
+        return result
+    except UnionTooLarge as e:
+        # Each listing fit, but together they reach more files than the crawl's bound.
+        result.fail("failed", str(e))
         return result
     except ValueError:
         result.fail("failed", "crawl observation incomplete")

@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from server.knowledge.domain.source_crawl import Expansion, Options, Person, Union
+from server.knowledge.domain.source_crawl import Expansion, Options, Person, Union, UnionTooLarge
 from server.knowledge.domain.sources import KnowledgeSource, mirror_synced
 from server.knowledge.store import sources
 
@@ -158,19 +158,19 @@ def test_union_refuses_two_differing_observations_of_one_revision() -> None:
         union.complete()
 
 
-def test_a_union_missing_a_person_never_completes() -> None:
+def test_a_person_listed_twice_is_refused() -> None:
     one, two = _people()
     union = Union(Expansion("customer", (one, two), ()), 100)
-    union.add(two, [])
-    with pytest.raises(ValueError, match="incomplete"):
-        union.complete()
+    union.add(one, [_file()])
+    with pytest.raises(ValueError, match="incomplete or changed"):
+        union.add(one, [_file()])
 
 
 def test_global_file_bound_applies_to_the_union_not_each_person_separately() -> None:
     one, two = _people()
     union = Union(Expansion("customer", (one, two), ()), 1)
     union.add(one, [_file(id="first")])
-    with pytest.raises(ValueError, match="file bound"):
+    with pytest.raises(UnionTooLarge, match="file bound"):
         union.add(two, [_file(id="second")])
     with pytest.raises(ValueError, match="incomplete"):
         union.complete()

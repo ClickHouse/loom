@@ -157,6 +157,10 @@ def _revision(metadata: dict[str, Any]) -> str:
     return str(metadata.get("modifiedTime") or "")
 
 
+class UnionTooLarge(ValueError):
+    """The people's listings together reach more files than the crawl's bound."""
+
+
 @dataclass(repr=False)
 class Union:
     """Absence is meaningful only after every admitted person's full listing finishes."""
@@ -205,7 +209,7 @@ class Union:
                     (*previous.presenters, person.id),
                 )
             if len(next_files) > self.maximum_files:
-                raise ValueError("crawl union exceeds its file bound")
+                raise UnionTooLarge("crawl union exceeds its file bound")
         self._files = next_files
         self._done.add(person.id)
 
