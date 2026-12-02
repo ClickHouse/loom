@@ -21,6 +21,7 @@ import asyncio
 import dataclasses
 import logging
 import re
+from collections.abc import Callable
 from typing import Any, Literal, NamedTuple
 
 from server.core import cell, pg, readiness
@@ -125,35 +126,50 @@ def _when(event: str) -> str:
     return f"({_UNMARKED})"
 
 
-_ON_TABLE = re.compile(r" ON \S+ FOR EACH ROW ")
+_ON_TABLE = re.compile(r" ON \S+ FOR EACH ")
 
 
 def definition_shape(definition: str) -> str:
     """A trigger's definition as `pg_get_triggerdef` prints it, its table left out: its
     timing, events (with any column list), level, WHEN and function."""
-    return _ON_TABLE.sub(" ON - FOR EACH ROW ", definition, count=1)
+    return _ON_TABLE.sub(" ON - FOR EACH ", definition, count=1)
 
 
-async def expected_definitions(conn: Any, names: tuple[str, ...]) -> dict[str, str]:
-    """Each named trigger's definition, as this server prints the one `_create` writes, its
+async def expected_definitions(
+    conn: Any, names: tuple[str, ...], create: Callable[[str, str], str]
+) -> dict[str, str]:
+    """Each named trigger's definition, as this server prints the one `create` writes, its
     table left out: read from triggers created on a temporary table in a transaction rolled
     back."""
     tx = conn.transaction()
     await tx.start()
     try:
-        await conn.execute("CREATE TEMP TABLE loom_when_probe (org text)")
+        await conn.execute("CREATE TEMP TABLE loom_trigger_probe (org text)")
         out = {}
         for name in names:
-            await conn.execute(_create("loom_when_probe", name))
+            await conn.execute(create("loom_trigger_probe", name))
             definition = await conn.fetchval(
                 "SELECT pg_get_triggerdef(oid) FROM pg_trigger "
-                "WHERE tgrelid = 'loom_when_probe'::regclass AND tgname = $1",
+                "WHERE tgrelid = 'loom_trigger_probe'::regclass AND tgname = $1",
                 name,
             )
             out[name] = definition_shape(definition)
         return out
     finally:
         await tx.rollback()
+
+
+# The first guards as migration 008 creates them: when each fires and at what level.
+_FIRST_FIRES = {
+    "cell_first_immutable": "UPDATE OR DELETE ON {table} FOR EACH ROW",
+    "cell_first_no_truncate": "TRUNCATE ON {table} FOR EACH STATEMENT",
+}
+
+
+def _create_first(qualified: str, name: str) -> str:
+    """The CREATE TRIGGER for the first guard `name` on the table `qualified` names."""
+    fires = _FIRST_FIRES[name].format(table=qualified)
+    return f"CREATE TRIGGER {name} BEFORE {fires} EXECUTE FUNCTION loom.cell_first_immutable()"
 
 
 def expected_functions(function: str) -> list[tuple[str, list[str]]]:
@@ -169,17 +185,19 @@ def expected_functions(function: str) -> list[tuple[str, list[str]]]:
         found = pattern.search(f.read_text())
         if found is None:  # a file that does not define it, or only alters or drops it
             continue
-        out.append((found["body"], [f"search_path={found['path'].strip()}"]))
+        path = found["path"]
+        out.append((found["body"], [f"search_path={path.strip()}"] if path else []))
     if not out:
         raise RuntimeError(f"no migration defines {function}()")
     return out
 
 
 def _function_sql(function: str) -> re.Pattern[str]:
-    """A function's definition in a migration file: its search_path and $$-quoted body."""
+    """A function's definition in a migration file: its search_path, if it sets one, and
+    $$-quoted body."""
     return re.compile(
         rf"CREATE OR REPLACE FUNCTION {re.escape(function)}\(\)[^$]*?"
-        r"SET search_path = (?P<path>[^\n]+)\s+AS \$\$(?P<body>.*?)\$\$",
+        r"(?:SET search_path = (?P<path>[^\n]+)\s+)?AS \$\$(?P<body>.*?)\$\$",
         re.S,
     )
 
@@ -285,6 +303,31 @@ async def ensure_table(
     state = await cell.read_state(conn)
     if state != "enforced" and not (recording_first and state == "recording"):
         raise RuntimeError(f"cell triggers: not created in state {state!r}")
+    return await _ensure_planned_table(conn, table, lock_timeout, attempts)
+
+
+async def ensure_restore_missing_own_table(
+    conn: Any,
+    table: str,
+    *,
+    cell_name: str,
+    is_first: bool,
+) -> Outcome:
+    """A stopped restore adds backstops without inventing an absent own approval. The
+    restore's state repair has already written the mode (a later cell's as `enforced`)."""
+    row = await conn.fetchrow(cell.STATE_READ)
+    if (
+        row["cell"] != cell_name
+        or row["is_first"] != is_first
+        or row["has_own"]
+        or row["mode"] not in cell.MODES
+        or (not is_first and row["mode"] != "enforced")
+    ):
+        raise RuntimeError("cell restore triggers require exactly first/mode with own absent")
+    return await _ensure_planned_table(conn, table, LOCK_TIMEOUT, 1)
+
+
+async def _ensure_planned_table(conn: Any, table: str, lock_timeout: str, attempts: int) -> Outcome:
     planned = [
         (r, names) for r, names in _planned(await conn.fetch(ORG_TABLES)) if r["relname"] == table
     ]
@@ -429,7 +472,7 @@ async def missing(conn: Any) -> list[Defect]:
     expected = None
     if comparable:
         try:
-            expected = await expected_definitions(conn, comparable)
+            expected = await expected_definitions(conn, comparable, _create)
         except Exception as e:  # noqa: BLE001 — the other checks stand without the compare
             found.append(
                 Defect("definition", f"trigger definitions not compared: {type(e).__name__}")
@@ -478,6 +521,42 @@ async def missing(conn: Any) -> list[Defect]:
         elif row["enabled"] != "A":
             found.append(
                 Defect("cell_first", f"loom.cell_first: {name} is {row['enabled']!r}, not 'A'")
+            )
+    return found
+
+
+async def first_missing(conn: Any) -> list[Defect]:
+    """Restore verifies the immutable first guards' definitions and function too;
+    missing() reports an absent or disabled guard."""
+    function = "loom.cell_first_immutable"
+    fn = await conn.fetchrow(_FUNCTION, function + "()")
+    found = _function_defects(function, fn)
+    if fn is not None and not await conn.fetchval(
+        "SELECT p.prorettype = 'trigger'::regtype AND l.lanname = 'plpgsql' "
+        "FROM pg_proc p JOIN pg_language l ON l.oid=p.prolang WHERE p.oid=$1",
+        fn["oid"],
+    ):
+        found.append(Defect("cell_first", "loom.cell_first: immutable function has another type"))
+    if found:  # the probe creates triggers on the function, which needs it sound
+        return found
+    first = await _triggers(conn, CELL_FIRST_TRIGGERS)
+    # As in missing(): a role that may not create a temporary table cannot compare, and the
+    # guards then count as unverified.
+    expected = None
+    try:
+        expected = await expected_definitions(conn, CELL_FIRST_TRIGGERS, _create_first)
+    except Exception as e:  # noqa: BLE001 — an unverified guard is a defect, not a crash
+        found.append(
+            Defect("cell_first", f"first guard definitions not compared: {type(e).__name__}")
+        )
+    for name in CELL_FIRST_TRIGGERS:
+        row = first.get(("cell_first", name))
+        if row is not None and (
+            row["function_oid"] != fn["oid"]
+            or (expected is not None and definition_shape(row["definition"]) != expected[name])
+        ):
+            found.append(
+                Defect("cell_first", f"loom.cell_first: {name} has another definition or function")
             )
     return found
 

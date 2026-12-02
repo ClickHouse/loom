@@ -119,6 +119,20 @@ namespace neither a pass nor a backfill has published for reads the whole ledger
 one with nothing indexed has no head to stay inside. `pr_leg_before` on `code.search`
 pins the history leg to an earlier instant on top of the bound.
 
+## Forgejo hosts
+
+An entry in `LOOM_CODE_REPOS_JSON` with `"forge": "forgejo"` and an HTTPS or SSH
+`git_remote` reads its merged PRs from that host's REST API (`https://<host>[:port]/api/v1`)
+into `loom.code_pr_history`; the Repositories page does not set `forge`. The entry's
+`github_token` is then the host's access token (scope `read:repository`; a public
+repository reads without one), never `LOOM_CODE_GITHUB_TOKEN`, which is not sent to a
+Forgejo host. The entry's `repo` is `host/owner/name`; its PR links are built from
+`git_remote`, port included. `backfill-prs` sorts by close time (`sort=recentclose`), which needs
+Forgejo 12 or later. Review comments, the issue mirror and open-PR heads stay GitHub-only. The API has no target-branch filter and
+no merged-date search, so the branch is matched on each PR's `base.ref` and
+`backfill-prs` walks closed PRs newest close first back to
+`LOOM_CODE_PR_BACKFILL_MONTHS`, resuming after the close time it stopped at.
+
 ## Which op answers which question
 
 | Question                                                                  | Op                                                                                       |
