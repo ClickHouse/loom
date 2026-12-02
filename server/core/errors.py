@@ -586,6 +586,11 @@ CLASS_BY_CODE: dict[str, tuple[ErrorCategory, bool]] = {
     "NO_OPERATOR_CREDENTIAL": ("configuration", False),
     # The router's operator API names a cell the directory does not hold: a settled answer.
     "NO_SUCH_CELL": ("input", False),
+    # A cell's administration read before `loom cell automation` registered its bots.
+    "ADMINISTRATION_UNPROVISIONED": ("configuration", False),
+    # The router's administration census or point read names a cell that is not serving and
+    # enforced: a first cell mid-attach, or a later cell, which `loom cell remove` takes out.
+    "CELL_NOT_READY": ("configuration", False),
     # The router's placement of a new org name past cell.ORG_MAX_BYTES: no resend places it.
     "ORG_TOO_LONG": ("input", False),
     # A registration's probe: the listener is past its rate, unreachable, or unable to

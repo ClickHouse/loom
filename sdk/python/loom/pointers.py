@@ -128,6 +128,17 @@ _CARD_REQUEST = _js(
 _QUOTED_VALUE = _js(r"""^(?:"(?:[^"\\]|\\.)*"|'(?:[^']|'')*')$""", re.S)
 _SENTENCE_END = _js(r"(?<=[.!?])\s+|\n{2,}")
 _SPACES = _js(r"\s+")
+# A Markdown heading line (`#` to `######`, then text), a form field left empty, and the
+# line that opens or closes a fenced block.
+_HEADING_LINE = _js(r"^[ \t]{0,3}#{1,6}[ \t]+\S")
+_EMPTY_FIELD = _js(r"^[ \t]*_No response_[ \t\r]*$")
+_FENCE = _js(r"^[ \t]{0,3}(```|~~~)")
+# A text with this many heading lines is a filled-in form: a tracker's issue form puts
+# one above every field.
+_FORM_MIN_HEADINGS = 3
+# What a host opens a turn with that it writes itself, when a command it ran in the
+# background ends: nobody asked anything.
+_HOST_NOTICE = "<task-notification>"
 
 
 def _wrapped_block(prompt: str) -> str | None:
@@ -155,19 +166,49 @@ def _card_request(prompt: str) -> str | None:
     return value[1:-1].strip(_WS_CHARS) if _QUOTED_VALUE.search(value) else value
 
 
+def _without_form_lines(text: str) -> str:
+    """`text` without the heading lines of a filled-in form and the fields left empty.
+    A repository keeps the same headings in its issue template and in the code that
+    writes a report for one, and the search ranks those first. A `#` line inside a
+    fenced block is a comment of the code pasted there and stays, as does all of a text
+    with fewer headings."""
+    kept: list[str] = []
+    headings = 0
+    fence = ""
+    for line in text.split("\n"):
+        mark = _FENCE.search(line)
+        if mark and fence in ("", mark[1]):
+            fence = "" if fence else mark[1]
+        elif not fence and _HEADING_LINE.search(line):
+            headings += 1
+            continue
+        elif not fence and _EMPTY_FIELD.search(line):
+            continue
+        kept.append(line)
+    return "\n".join(kept) if headings >= _FORM_MIN_HEADINGS else text
+
+
+def _one_line(body: str) -> str:
+    """`body` without the sentences that only instruct the agent, as one line."""
+    kept = [s for s in _SENTENCE_END.split(body) if not _INSTRUCTION.search(s)]
+    return _SPACES.sub(" ", " ".join(kept)).strip(_WS_CHARS)
+
+
 def search_query(prompt: str) -> str:
     """The text the index is searched with: the request inside a wrapper block
     (`<issue>…</issue>`), or the value of the request field of a card of labelled
     lines, when there is one, without the sentences that only instruct the agent (how
     to work, how to format the answer). Their words match CI scripts and tests, not the
-    code the request is about."""
+    code the request is about. The headings of a filled-in form are not searched,
+    unless what they leave is no request: under MIN_PROMPT_CHARS, or one word."""
     body = prompt
     for inner in (_wrapped_block(prompt), _card_request(prompt)):
         if inner is not None and _units(inner) >= MIN_PROMPT_CHARS:
             body = inner
             break
-    kept = [s for s in _SENTENCE_END.split(body) if not _INSTRUCTION.search(s)]
-    query = _SPACES.sub(" ", " ".join(kept)).strip(_WS_CHARS)
+    query = _one_line(_without_form_lines(body))
+    if _units(query) < MIN_PROMPT_CHARS or " " not in query:
+        query = _one_line(body)
     return query if _units(query) >= MIN_PROMPT_CHARS else prompt.strip(_WS_CHARS)
 
 
@@ -237,11 +278,11 @@ _MEMORY = (
 
 def _is_searched(prompt: str) -> bool:
     """Whether the hook answers `prompt` with a pointer search. Not a short prompt, a
-    slash command, thanks, a task over supplied text only, a literal search, a task
-    about uncommitted work, a question about history or saved memory, or a question
-    about one named definition."""
+    slash command, a host's notice that a background task ended, thanks, a task over
+    supplied text only, a literal search, a task about uncommitted work, a question
+    about history or saved memory, or a question about one named definition."""
     trimmed = prompt.strip(_WS_CHARS)
-    if _units(trimmed) < MIN_PROMPT_CHARS or trimmed.startswith("/"):
+    if _units(trimmed) < MIN_PROMPT_CHARS or trimmed.startswith(("/", _HOST_NOTICE)):
         return False
     asked = search_query(trimmed)
     if any(p.search(asked) for p in (_SELF_CONTAINED, _LITERAL, _LOCAL, _CHAT, _HISTORY)):

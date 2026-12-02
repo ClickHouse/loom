@@ -191,16 +191,28 @@ class CodeSymbolInput(_CodeIdentity):
 
 
 class CodeEditContextTarget(BaseModel):
+    @model_serializer(mode="wrap")
+    def _drop_unset_picked_by(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        data: dict[str, Any] = handler(self)
+        if not data.get("picked_by"):
+            data.pop("picked_by", None)
+        return data
+
     name: str
     status: Literal["resolved", "ambiguous", "dependency", "not_found"]
     # Zero-based offsets into the shared response definitions, in resolver order.
     definition_indices: list[int] = Field(default_factory=list)
+    # Near misses of a name that resolved nothing, or the name's other definitions
+    # ({path, qualified_name, start_line}, no body) when `picked_by` is set.
     candidates: list[dict[str, Any]] = Field(default_factory=list)
     resolved_by: str = ""
     presence: list[dict[str, Any]] = Field(default_factory=list)
     hierarchy: dict[str, list[dict[str, Any]]] = Field(default_factory=dict)
     documented_in: list[dict[str, Any]] = Field(default_factory=list)
     trace_run_id: str = ""
+    # same_file | same_dir when the files of the batch's other names placed this bare
+    # name on one of several definitions. "" and off the wire otherwise.
+    picked_by: str = ""
 
 
 class CodeEditReadSite(BaseModel):

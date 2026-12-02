@@ -637,7 +637,10 @@ memory the workers process has. The full index of such a tree takes about an hou
 - **C/C++ entry locks.** The `code_scip_full` and `code_scip_delta` workers never work
   on the same entry at once: each takes the entry's lock file in `LOOM_CODE_SCIP_LOCK_DIR`
   (`var/cron/locks`), `scip.<org>.<namespace>.lock` with both names percent-encoded
-  (`loom code scip-lock-path --org ORG --namespace NS` prints it). A full pass waits for
+  (`loom code scip-lock-path --org ORG --namespace NS` prints it). Entry lock files are
+  owner-only by default. To share newly created locks across user IDs, assign the lock
+  directory to `LOOM_CODE_REPOS_SHARED_GID`, give that group write and search permissions,
+  and set the directory's setgid bit. A full pass waits for
   a delta already on its entry; a delta skips an entry a full pass holds and names it
   under `skipped` ("entry lock held (full pass running)"). Different entries run side by
   side. These passes also take the entry's key in ClickHouse (`scip_entry:<org>/<namespace>`
