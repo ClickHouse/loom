@@ -5,6 +5,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
+from server.knowledge.domain.mcp_worker_source import WorkerFailure
+
 _ScopeName = Annotated[str, StringConstraints(min_length=1, max_length=255)]
 _ResourceId = Annotated[str, StringConstraints(min_length=1, max_length=2048)]
 
@@ -40,9 +42,7 @@ class KnowledgeSourceLiveDocument(BaseModel):
 
 
 class KnowledgeSourceLiveOutput(BaseModel):
-    status: Literal[
-        "ok", "denied", "reconnect", "overloaded", "timeout", "unavailable", "unsupported"
-    ] = Field(
+    status: Literal["ok", WorkerFailure] = Field(
         description=(
             "`ok` carries the document; otherwise `denied` (no current access), `reconnect`"
             " (re-authorize the upstream connection), `overloaded` or `timeout` (retry"

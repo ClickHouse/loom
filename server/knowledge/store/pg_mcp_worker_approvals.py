@@ -85,8 +85,6 @@ async def current_on(
     conn: Connection, key: ApprovalKey, *, lock: bool = False
 ) -> WorkerApproval | None:
     """The caller uses a transaction for a read it will rely on during a write."""
-    if not pg.enabled():
-        return None
     if lock and not conn.is_in_transaction():
         raise RuntimeError("worker approval lock requires an authority transaction")
     # Like the account and link rows: a change in progress withholds the frame at once.
@@ -97,8 +95,6 @@ async def current_on(
 async def current_generation(
     org: str, namespace: str, worker_id: UUID, digest: str, mode: WorkerMode, team_reader: bool
 ) -> int | None:
-    if not pg.enabled():
-        return None
     key = ApprovalKey(org, namespace, worker_id, digest)
     approval = _result(await pg.fetchrow(_CURRENT, *key.arguments()))
     required = _MODE_BITS.get(mode, 0)

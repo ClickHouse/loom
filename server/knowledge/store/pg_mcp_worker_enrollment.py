@@ -186,8 +186,6 @@ async def consume_challenge(
 async def current_reader_account(
     org: str, namespace: str, owner: str, worker_id: UUID, connection_id: UUID
 ) -> tuple[str, AccountState] | None:
-    if not pg.enabled():
-        return None
     return _reader_account(
         await pg.fetchrow(_CURRENT_READER, org, namespace, owner, worker_id, connection_id)
     )
@@ -203,8 +201,6 @@ async def reader_account_on(
     *,
     lock: bool = False,
 ) -> tuple[str, AccountState] | None:
-    if not pg.enabled():
-        return None
     if lock:
         _require_transaction(conn)
     query = _CURRENT_READER + " FOR SHARE NOWAIT" if lock else _CURRENT_READER

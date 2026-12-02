@@ -8,24 +8,46 @@ one, so a writer waits for the frames already running, never for a stream of new
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 
 import asyncpg
 
 from server.core import pg
+from server.core.background import TaskSet
 from server.core.errors import OverloadedError
+
+# Connections kept past their block (`Hold.keep_s`), referenced until released.
+_kept = TaskSet()
+
+
+class Hold:
+    """How long the lock outlasts its block: `keep_s` seconds from the block's exit."""
+
+    def __init__(self) -> None:
+        self.keep_s = 0.0
+
+
+async def _release_after(stack: AsyncExitStack, delay_s: float) -> None:
+    try:
+        await asyncio.sleep(delay_s)
+    finally:
+        await stack.aclose()
 
 
 @asynccontextmanager
-async def exclusive(org: str, namespace: str, *, wait_s: float) -> AsyncIterator[None]:
-    """Hold the lock on one pooled connection for the block. Releasing the connection ends
-    it: the pool's reset unlocks every advisory lock and resets `lock_timeout`,
-    `statement_timeout` and the `tcp_keepalives_*` settings, so a cancelled block leaves
-    nothing held. Getting a pooled connection can wait up to the pool's own timeout on
-    top of `wait_s`."""
+async def exclusive(org: str, namespace: str, *, wait_s: float) -> AsyncIterator[Hold]:
+    """Hold the lock on one pooled connection for the block, and for `Hold.keep_s` after
+    it when the block sets that: a background task keeps the connection, so cancelling
+    the block cannot end the lock early. Releasing the connection ends it: the pool's
+    reset unlocks every advisory lock and resets `lock_timeout`, `statement_timeout` and
+    the `tcp_keepalives_*` settings. Getting a pooled connection can wait up to the
+    pool's own timeout on top of `wait_s`."""
     wait_ms = max(1, int(wait_s * 1000))
-    async with pg.connection() as conn:
+    hold = Hold()
+    async with AsyncExitStack() as stack:
+        conn = await stack.enter_async_context(pg.connection())
         try:
             # The pool's statement timeout must not end the wait before lock_timeout does.
             # The session holds the lock while it idles, so keepalives let Postgres drop it
@@ -55,4 +77,9 @@ async def exclusive(org: str, namespace: str, *, wait_s: float) -> AsyncIterator
             if pg.is_outage(e):
                 raise pg.PostgresUnavailableError("Postgres did not answer") from e
             raise
-        yield
+        try:
+            yield hold
+        finally:
+            if hold.keep_s > 0:
+                kept = stack.pop_all()
+                _kept.spawn(_release_after(kept, hold.keep_s), name="source lock hold")

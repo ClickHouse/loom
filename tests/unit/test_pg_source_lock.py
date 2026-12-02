@@ -1,5 +1,8 @@
 """The Postgres source lock: how a source write takes it, waits and refuses."""
 
+import asyncio
+import contextlib
+import time
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any
@@ -7,7 +10,7 @@ from typing import Any
 import asyncpg
 import pytest
 
-from server.core import pg
+from server.core import pg, rmt_carry
 from server.core.errors import OverloadedError
 from server.knowledge.app import sources
 from server.knowledge.store import pg_source_lock
@@ -95,7 +98,7 @@ async def test_a_source_write_holds_the_lock_within_its_lease_wait(monkeypatch):
         held.append(wait_s)
         inside = True
         try:
-            yield
+            yield pg_source_lock.Hold()
         finally:
             inside = False
 
@@ -108,6 +111,54 @@ async def test_a_source_write_holds_the_lock_within_its_lease_wait(monkeypatch):
         assert inside
     # The lock gets only what the lease wait left of the 5 s.
     assert held == [pytest.approx(4.8)] and not inside
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answered", [True, False])
+async def test_an_unanswered_source_write_keeps_the_lock_until_its_send_bound(
+    monkeypatch, answered
+):
+    bound_s = 0.3
+    released: list[float] = []
+
+    @asynccontextmanager
+    async def connection():
+        try:
+            yield _Conn(busy=False)
+        finally:
+            released.append(time.monotonic())
+
+    @asynccontextmanager
+    async def lease(name, *, ttl_s, wait_s, ch, settle_writes):
+        # As leases.holding: the block's sends are tracked, and an unanswered one keeps
+        # the lease key and fails the block.
+        with rmt_carry.claim_writes(time.monotonic() + ttl_s) as pending:
+            yield True
+        if pending:
+            raise sources.leases.LeaseUnavailable("claim has unanswered writes")
+
+    monkeypatch.setattr(pg_source_lock.pg, "connection", connection)
+    monkeypatch.setattr(sources.pg, "enabled", lambda: True)
+    monkeypatch.setattr(sources.leases, "holding", lease)
+    monkeypatch.setattr(sources.rmt_carry, "send_bound_s", lambda: bound_s)
+    raised = pytest.raises(sources.leases.LeaseUnavailable)
+    with contextlib.nullcontext() if answered else raised:
+        async with sources.sources_lease("org", "docs", wait_s=1.0):
+            rmt_carry.note_send("retire-insert")
+            if answered:
+                rmt_carry.note_ended("retire-insert")
+    exited = time.monotonic()
+    if answered:
+        assert released and released[0] <= exited
+        return
+    # The insert can still land: a frame's shared request must not get the lock yet.
+    await asyncio.sleep(bound_s / 3)
+    assert not released
+    for _ in range(100):
+        if released:
+            break
+        await asyncio.sleep(0.02)
+    assert released and released[0] - exited >= bound_s - 0.01
 
 
 class _LostConn:

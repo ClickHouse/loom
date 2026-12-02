@@ -24,8 +24,8 @@ _SCOPE = WorkerReadScope(
     _PROFILE,
     2,
     "urn:resource:selected",
-    3,
     ReaderConnection("alice", _WORKER, _ALICE, 5, _PROFILE),
+    3,
 )
 
 

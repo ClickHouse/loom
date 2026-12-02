@@ -41,7 +41,7 @@ from server.auth.context import current_auth, current_caller
 from server.auth.personal_namespace import is_own_namespace
 from server.auth.sharing import is_collection
 from server.clients._checked_access import Credential
-from server.core import ch, leases, pg, request_work
+from server.core import ch, leases, pg, request_work, rmt_carry
 from server.core.ch import sequential_reads
 from server.core.datetimes import as_aware_utc
 from server.core.diagnostics import private_work
@@ -669,8 +669,14 @@ async def sources_lease(
         # Live source frames hold this lock shared while they hand off a source's bytes.
         # The lease wait and the lock wait share one wait_s (see pg_source_lock).
         remaining = max(0.0, end - time.monotonic())
-        async with pg_source_lock.exclusive(org, namespace, wait_s=remaining):
-            yield
+        async with pg_source_lock.exclusive(org, namespace, wait_s=remaining) as lock:
+            try:
+                yield
+            finally:
+                # The lease outlives a send the server has not answered; so must the
+                # lock, or a frame could pass its reread before that write lands.
+                if rmt_carry.unanswered_claim_writes():
+                    lock.keep_s = rmt_carry.send_bound_s()
 
 
 async def _require_free(org: str, namespace: str, name: str, *, owner_subject: str = "") -> None:

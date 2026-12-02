@@ -23,23 +23,26 @@ from server.knowledge.app.mcp_worker_read import (
     WorkerReadScope,
     live_grant_seconds,
 )
+from server.knowledge.domain.mcp_worker_source import ReaderConnection
 
 
 class TestWorkerReadChannel(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
         self.key = Ed25519PrivateKey.generate()
+        worker_id, connection_id = uuid4(), uuid4()
         self.scope = WorkerReadScope(
-            worker_id=uuid4(),
+            worker_id=worker_id,
             org="org",
             namespace="team",
             source_id=uuid4(),
             selection_generation=3,
             requester="alice",
-            connection_id=uuid4(),
+            connection_id=connection_id,
             connection_generation=2,
             profile_digest="e" * 64,
             approval_generation=4,
             resource_id="urn:source:Résumé",
+            source_owner=ReaderConnection("alice", worker_id, connection_id, 2, "e" * 64),
         )
 
     async def _wire_fixture(

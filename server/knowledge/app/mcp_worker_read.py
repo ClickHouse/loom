@@ -18,11 +18,8 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 
 from server.core.diagnostics import private_work
-from server.knowledge.domain.mcp_worker_source import ReaderConnection
+from server.knowledge.domain.mcp_worker_source import ReaderConnection, WorkerFailure
 
-WorkerFailure = Literal[
-    "denied", "reconnect", "overloaded", "timeout", "unavailable", "unsupported"
-]
 _LIVE_PATH = "/v1/live"
 # not a setting: worker and Loom clocks count whole seconds and may differ by one.
 _CLOCK_SKEW_S = 1
@@ -67,8 +64,8 @@ class WorkerReadScope:
     profile_digest: str
     approval_generation: int
     resource_id: str
+    source_owner: ReaderConnection
     enrollment_generation: int = 0
-    source_owner: ReaderConnection | None = None
 
 
 @dataclass(frozen=True, repr=False)

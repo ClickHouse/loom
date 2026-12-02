@@ -577,6 +577,8 @@ def test_private_statuses_match_the_live_output_model() -> None:
 
     from server.core.operation_privacy import PRIVATE_STATUSES
     from server.knowledge.api.models_source_live import KnowledgeSourceLiveOutput
+    from server.knowledge.domain.mcp_worker_source import WorkerFailure
 
     annotation = KnowledgeSourceLiveOutput.model_fields["status"].annotation
     assert set(get_args(annotation)) == PRIVATE_STATUSES
+    assert PRIVATE_STATUSES == {"ok", *get_args(WorkerFailure)}

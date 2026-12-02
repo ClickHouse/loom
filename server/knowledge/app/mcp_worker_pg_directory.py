@@ -67,11 +67,7 @@ async def fence_live_delivery(
     """Keep revocation, erasure and source changes fenced until this frame has been
     handed off. `recheck_source` reads the source again under the source lock."""
     owner = scope.source_owner
-    if (
-        owner is None
-        or owner.worker_id != scope.worker_id
-        or owner.profile_digest != scope.profile_digest
-    ):
+    if owner.worker_id != scope.worker_id or owner.profile_digest != scope.profile_digest:
         raise WorkerReadRefused("denied")
     key = approvals.ApprovalKey(scope.org, scope.namespace, scope.worker_id, scope.profile_digest)
     async with (

@@ -66,14 +66,10 @@ RETURNING link_generation
 
 
 async def current(key: LinkKey) -> Link | None:
-    if not pg.enabled():
-        return None
     return _link(await pg.fetchrow(_GET, *key.parameters()))
 
 
 async def current_on(conn: Connection, key: LinkKey, *, lock: bool = False) -> Link | None:
-    if not pg.enabled():
-        return None
     if lock and not conn.is_in_transaction():
         raise RuntimeError("source reader lock requires an authority transaction")
     query = _GET + " FOR SHARE NOWAIT" if lock else _GET

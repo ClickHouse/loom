@@ -23,6 +23,11 @@ _Items: TypeAdapter[tuple[ResourceIdentity, ...]] = TypeAdapter(
 
 
 type WorkerMode = Literal["live", "snapshot", "selected_refresh"]
+# How a live read that returns no document ends; `knowledge.source.live` answers one of
+# these or `ok`.
+WorkerFailure = Literal[
+    "denied", "reconnect", "overloaded", "timeout", "unavailable", "unsupported"
+]
 
 
 @dataclass(frozen=True, repr=False)

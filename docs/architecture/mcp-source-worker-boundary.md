@@ -87,7 +87,9 @@ Postgres queues a new frame behind a waiting write, so a write waits only for th
 frames already running. No upstream call happens while these locks are held. A frame
 holds one pooled Postgres connection while it waits for the shared lock and sends, and
 a source write holds one for as long as its source lease, so a burst of live reads
-behind a write can use up to the server process's pool for at most the frame deadline. If a
+behind a write can use up to the server process's pool for at most the frame deadline. A
+write whose insert the server has not answered keeps its lease until that insert can no
+longer run, and keeps the lock as long, even when its request is cancelled. If a
 holder's host disappears, Postgres drops its session over TCP keepalives, so for about
 a minute source writes of that collection answer `overloaded` and its live reads wait
 out their frame deadline and are refused; the keepalives apply only to TCP sessions,
@@ -96,9 +98,9 @@ source write's lock, answers 503; one during a frame's handoff withholds the res
 A build without the lock takes only the source lease when it writes, so during a
 rolling upgrade a retirement from such a replica can let the one frame already past
 its reread through; the next frame's reread stops the response. The same holds if a
-writer's Postgres session ends during its write (a failover, or a keepalive drop): the
-lock is released and a frame can pass its reread before the write lands, and the next
-frame's reread stops the response.
+writer's Postgres session ends during its write or while it keeps the lock (a failover,
+a keepalive drop, or its process stopping): the lock is released and a frame can pass
+its reread before the write lands, and the next frame's reread stops the response.
 
 `knowledge.source.live` is experimental. It requires a protected session with a
 namespace-scoped token, an approved route, and a current source selection. It refuses
