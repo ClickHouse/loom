@@ -478,15 +478,10 @@ function isHttpsLink(link: string): boolean {
   }
 }
 
-/** The most items a source of `kind` holds. */
-export function maxSourceItems(kind: string): number {
-  return kind === "gdrive" ? MAX_GDRIVE_ITEMS : MAX_IDS;
-}
-
-/** Pasted content links, as the add form and the item editor both check them: within the
- *  kind's item cap, and each a complete https address. */
+/** Pasted content links, as the add form and the item editor both check them: no more
+ *  links than the kind's item cap, and each a complete https address. */
 export function sourceLinkProblems(kind: string, links: string[]): string[] {
-  const max = maxSourceItems(kind);
+  const max = kind === "gdrive" ? MAX_GDRIVE_ITEMS : MAX_IDS;
   const problems = links.length > max ? [`Use at most ${max} links.`] : [];
   if (links.some((link) => !isHttpsLink(link))) problems.push("Use complete https links, one per line.");
   return problems;
