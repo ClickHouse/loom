@@ -15,7 +15,6 @@ from server.auth.authz import row_in_scope
 from server.code.domain.index.repos import (
     RegistryUnread,
     configured_repos,
-    entry_repo_key,
     repo_for_namespace,
     repo_members,
 )
@@ -31,7 +30,7 @@ def trunk_namespace_of(org: str, code_namespace: str) -> str:
     cfg = repo_for_namespace(org, code_namespace)
     if cfg is None:
         return ""
-    members = repo_members(org, entry_repo_key(cfg.repo, cfg.git_remote))
+    members = repo_members(org, cfg.repo)
     return members[0].namespace if members else ""
 
 

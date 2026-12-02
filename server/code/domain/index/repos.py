@@ -34,7 +34,6 @@ failure on one repo never blocks the others (each is wrapped by the caller).
 
 from __future__ import annotations
 
-import functools
 import json
 import logging
 import os
@@ -772,29 +771,20 @@ def _trunk_rank(branch: str) -> tuple[int, Any]:
     return (2, branch)
 
 
-@functools.lru_cache(maxsize=4096)
-def entry_repo_key(repo: str, git_remote: str) -> str:
-    """`remote.repo_key` of an entry, memoized: a listing keys every entry against every
-    other."""
-    from server.code.domain.index.remote import repo_key
-
-    return repo_key(repo, git_remote)
-
-
 def repo_members(
-    org: str, repo_key: str, entries: Iterable[RepoConfig] | None = None
+    org: str, repo: str, entries: Iterable[RepoConfig] | None = None
 ) -> list[RepoConfig]:
-    """Every configured entry of the repository `repo_key` (`remote.repo_key`) in `org`,
-    in the Repositories page's branch order: the trunk first, then the release branches
-    newest first, then the rest by name. The first is the repository's trunk, whose
-    namespace holds its documents, so every branch reads the same docs under the
-    repository's own access rules. `entries` is one snapshot to read, default the
-    configured entries."""
+    """Every configured entry of `org` whose `repo` is `repo` as written, in the
+    Repositories page's branch order: the trunk first, then the release branches newest
+    first, then the rest by name. The first is the repository's trunk, whose namespace
+    holds its documents, so every branch reads the same docs under the repository's own
+    access rules. An entry that fetches the repository from another remote (a fork) is
+    one of them. `entries` is one snapshot to read, default the configured entries."""
     return sorted(
         (
             c
             for c in (configured_repos() if entries is None else entries)
-            if c.org == org and entry_repo_key(c.repo, c.git_remote) == repo_key
+            if c.org == org and c.repo == repo
         ),
         key=lambda c: (_trunk_rank(str(c.git_branch or "")), c.namespace),
     )

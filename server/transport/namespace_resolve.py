@@ -116,7 +116,6 @@ async def resolve_branch(
     returns."""
     from server.code.domain.index.repos import (
         RegistryUnread,
-        entry_repo_key,
         repo_for_namespace,
         repo_members,
     )
@@ -134,7 +133,7 @@ async def resolve_branch(
         cfg = repo_for_namespace(org, via) if via else None
         if cfg is None:
             return None
-        members = repo_members(org, entry_repo_key(cfg.repo, cfg.git_remote))
+        members = repo_members(org, cfg.repo)
     except RegistryUnread:
         return None
     checks = [(m, await may_read(m.namespace)) for m in members if m.git_branch]

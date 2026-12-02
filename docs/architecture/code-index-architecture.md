@@ -85,8 +85,8 @@ it on the host that served the call; every other host's sweep removes its own co
 
 ### A repository's branches
 
-The entries of one org that name the same repository (`remote.repo_key`) are the
-repository's members, and `repo_members(org, repo_key)` in
+The entries of one org whose `repo` spells the same repository, whatever remote each
+fetches it from, are the repository's members, and `repo_members(org, repo)` in
 `code/domain/index/repos.py` is the one place that lists them. They come in the
 Repositories page's branch order: `master` or `main` first, then release branches newest
 first, then the rest by name. The first is the repository's trunk, and its namespace is

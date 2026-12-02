@@ -31,7 +31,7 @@ def _cfg(ns: str, repo: str, branch: str) -> Any:
 
 def _docs_namespace(repo: str) -> str:
     """The first of the repository's members: the namespace its documents live in."""
-    return repos.repo_members(ORG, repos.entry_repo_key(repo, ""))[0].namespace
+    return repos.repo_members(ORG, repo)[0].namespace
 
 
 ENTRIES = [

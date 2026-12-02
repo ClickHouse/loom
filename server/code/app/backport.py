@@ -103,11 +103,11 @@ def resolve_branches(org: str, code_ns: str, wanted: list[str]) -> list[tuple[st
     first: the other namespaces of the repository `code_ns` indexes whose
     branch is a release, never the trunk. Operator configuration, not a guess
     from names."""
-    from server.code.domain.index.repos import entry_repo_key, repo_for_namespace, repo_members
+    from server.code.domain.index.repos import repo_for_namespace, repo_members
 
     me = repo_for_namespace(org, code_ns)
     configured: list[tuple[str, str]] = []
-    for r in repo_members(org, entry_repo_key(me.repo, me.git_remote)) if me else []:
+    for r in repo_members(org, me.repo) if me else []:
         v = bp.version_key(r.git_branch)
         if r.namespace != code_ns and v is not None:
             configured.append((r.namespace, f"{v[0]}.{v[1]}"))
@@ -525,15 +525,13 @@ async def _fix_stage(
 def branch_refs(org: str, code_ns: str) -> tuple[str, dict[str, str]]:
     """(the repository's bare mirror, branch namespace → its git ref) from the
     configuration: what the history leg reads the release branches with."""
-    from server.code.domain.index.repos import entry_repo_key, repo_for_namespace, repo_members
+    from server.code.domain.index.repos import repo_for_namespace, repo_members
 
     me = repo_for_namespace(org, code_ns)
     if me is None:
         return "", {}
     return me.git_dir, {
-        r.namespace: r.git_branch
-        for r in repo_members(org, entry_repo_key(me.repo, me.git_remote))
-        if r.namespace != code_ns
+        r.namespace: r.git_branch for r in repo_members(org, me.repo) if r.namespace != code_ns
     }
 
 

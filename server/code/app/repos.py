@@ -184,7 +184,7 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
         if readable:
             st = await _repo_status_cached(cfg)
             stage = st.state.get(STAGE_KEY) or {}
-            members = repo_members(cfg.org, repo_key(cfg.repo, cfg.git_remote), every)
+            members = repo_members(cfg.org, cfg.repo, every)
             trunk_ns = members[0].namespace if members else ""
             out.append(
                 CodeRepoSummary(

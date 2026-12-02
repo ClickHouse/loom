@@ -55,7 +55,6 @@ from server.code.domain.index import symbol_history as sh
 from server.code.domain.index.compiler_tiers import state_value
 from server.code.domain.index.repos import (
     default_git_dir,
-    entry_repo_key,
     repo_for_namespace,
     repo_members,
 )
@@ -742,7 +741,7 @@ async def handle_code_blame_range(input: Any) -> Any:
     org, ns = resolve_code_identity(input.org, input.namespace)
     repo = CodeRepo()
     cfg = repo_for_namespace(org, ns)
-    siblings = repo_members(org, entry_repo_key(cfg.repo, cfg.git_remote)) if cfg else []
+    siblings = repo_members(org, cfg.repo) if cfg else []
     # the window's default end is the indexed head: read once, for both
     head = (
         await _namespace_head(repo, org, ns)

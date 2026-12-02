@@ -184,13 +184,39 @@ def test_a_registry_not_yet_read_resolves_nothing(monkeypatch: pytest.MonkeyPatc
 
 
 def test_repo_members_lists_one_repository_of_one_org_in_the_pages_branch_order() -> None:
-    key = repos.entry_repo_key("Acme/kj", "")
-    got = repos.repo_members(ORG, key)
+    got = repos.repo_members(ORG, "Acme/kj")
     assert [c.namespace for c in got] == ["code-kj", "code-kj-26-10", "code-kj-26-7"]
-    assert [c.namespace for c in repos.repo_members("elsewhere", key)] == ["code-kj"]
-    assert repos.repo_members(ORG, repos.entry_repo_key("Acme/nope", "")) == []
+    assert [c.namespace for c in repos.repo_members("elsewhere", "Acme/kj")] == ["code-kj"]
+    assert repos.repo_members(ORG, "Acme/nope") == []
+    # the repository as its entries spell it, as the documents namespace always grouped
+    assert repos.repo_members(ORG, "acme/kj") == []
     # a snapshot handed in is the one read
-    assert repos.repo_members(ORG, key, ENTRIES[:1]) == ENTRIES[:1]
+    assert repos.repo_members(ORG, "Acme/kj", ENTRIES[:1]) == ENTRIES[:1]
+
+
+def test_an_entry_of_the_repository_on_a_fork_remote_stays_one_of_its_branches(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An entry that spells the repository as the others do and fetches it from a fork is
+    one of its branches: it reads the trunk's documents, is in its release set, and its
+    branch resolves, as before `repo_members`."""
+    from server.code.app import backport, memory_links, repo_scope
+
+    fork = "https://github.com/SomeFork/kj.git"
+    entries = [
+        *ENTRIES,
+        _entry("code-kj-fork", "Acme/kj", "26.9", git_dir="/m/kf", git_remote=fork),
+    ]
+    monkeypatch.setattr(repos, "configured_repos", lambda: list(entries))
+    assert repo_scope.trunk_namespace_of(ORG, "code-kj-fork") == "code-kj"
+    assert memory_links.trunk_namespace(ORG, "code-kj-fork") == "code-kj"
+    assert backport.resolve_branches(ORG, "code-kj", []) == [
+        ("code-kj-26-10", "26.10"),
+        ("code-kj-fork", "26.9"),
+        ("code-kj-26-7", "26.7"),
+    ]
+    assert "code-kj-fork" in backport.branch_refs(ORG, "code-kj")[1]
+    assert _resolve("kj@26.9") == "code-kj-fork"
 
 
 # ------------------------------------------------------------------ both transports
@@ -584,8 +610,7 @@ def test_the_docs_namespace_the_release_set_and_the_siblings_answer_as_they_did(
                 backport.resolve_branches(c.org, c.namespace, [])
                 == _was_release_namespaces(entries, c.org, c.namespace)[: backport.MAX_BRANCHES]
             )
-            key = repos.entry_repo_key(c.repo, c.git_remote)
-            assert sorted(m.namespace for m in repos.repo_members(c.org, key)) == (
+            assert sorted(m.namespace for m in repos.repo_members(c.org, c.repo)) == (
                 _was_repo_siblings(entries, c.org, c.namespace)
             )
         assert repo_scope.trunk_namespace_of(ORG, "code-nosuch") == ""
