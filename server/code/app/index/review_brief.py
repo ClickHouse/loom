@@ -790,6 +790,11 @@ def wiring_kind(qualified_name: str, *, lines: int, path: str) -> str:
 
 # An include or import line: what it brings in is read where it is used
 _IMPORTS = ("#include", "import ", "from ")
+# A namespace opener (`namespace X {`, `namespace X`, `namespace {`) or closer
+# (`}  // namespace X`), or an access specifier: they scope declarations and do nothing
+_SCOPE_LINE = re.compile(
+    r"namespace(\s+[A-Za-z_][\w:]*)?\s*\{?|\}\s*//.*|(public|private|protected)\s*:"
+)
 # Where a declaration's name ends: its parameters, initializer, end, body, array bound or
 # type annotation (a `:` that is not half of `::`)
 _DECLARATION_END = re.compile(r"[(=;{\[]|(?<!:):(?!:)")
@@ -798,10 +803,12 @@ _IDENTIFIER = re.compile(r"[A-Za-z_]\w*")
 
 def inert_line(path: str, text: str) -> bool:
     """Whether a changed line has no behaviour of its own: blank, a comment or punctuation
-    in the file's language (`blame_range.is_noise_line`), or an include or import."""
+    in the file's language (`blame_range.is_noise_line`), an include or import, a
+    namespace opener or closer, or an access specifier."""
     from server.code.domain.index.blame_range import is_noise_line
 
-    return is_noise_line(text, path) or text.lstrip().startswith(_IMPORTS)
+    s = text.strip()
+    return is_noise_line(text, path) or s.startswith(_IMPORTS) or bool(_SCOPE_LINE.fullmatch(s))
 
 
 def declared_name(text: str) -> str:

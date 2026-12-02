@@ -125,9 +125,14 @@ def test_a_reversed_diff_reads_from_the_new_side_and_keys_lines_as_impact_maps_t
 
 def test_a_line_outside_every_function_is_inert_or_declares_a_name() -> None:
     inert = ["", "   ", "// why", "/* why */", "{", "};", "#include <memory>", "#pragma once"]
+    # namespace openers and closers, access specifiers
+    inert += ["namespace DB", "namespace DB {", "namespace {", "namespace DB::Detail"]
+    inert += ["}  // namespace DB", "public:", "  private:", "protected :"]
     assert all(rb.inert_line("a.cpp", t) for t in inert)
+    assert rb.inert_line("a.ts", "namespace Shapes {")
     assert all(rb.inert_line("a.py", t) for t in ("# why", "import os", "from a import b"))
-    assert not any(rb.inert_line("a.cpp", t) for t in ("int counter = 0;", "#define N 8"))
+    code = ("int counter = 0;", "#define N 8", "namespace DB { int x; }", "public: int x;")
+    assert not any(rb.inert_line("a.cpp", t) for t in code)
     assert not rb.inert_line("a.py", "x: int = 0")
     declares = {
         # a C++ prototype, a data member, an `extern` constant, a namespace
@@ -1381,6 +1386,84 @@ async def test_a_merged_brief_maps_a_hunk_below_a_line_shift_to_its_own_function
     sym = await _shift_symbols(diff, repo)
     assert [r["qualified_name"] for r in sym["rows"]] == ["DB::Shift::k"]
     assert sym["causes"] == []
+
+
+_GET_FOO = "src/Functions/getFoo.cpp"
+_GET_FOO_TEXT = """#include <Functions/IFunction.h>
+
+namespace DB
+{
+class FunctionGetFoo : public IFunction
+{
+public:
+    static constexpr auto name = "getFoo";
+    static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionGetFoo>(); }
+    String getName() const override { return name; }
+    ColumnPtr executeImpl(const ColumnsWithTypeAndName & args, size_t rows) const override
+    {
+        auto col = args[0].column->cloneEmpty();
+        for (size_t i = 0; i < rows; ++i)
+            col->insertDefault();
+        return col;
+    }
+};
+
+REGISTER_FUNCTION(GetFoo)
+{
+    factory.registerFunction<FunctionGetFoo>();
+}
+}  // namespace DB
+"""
+
+
+class _GetFooRepo(_WiringRepo):
+    """The index at the merge commit of a PR that adds `getFoo.cpp`: its rows and text."""
+
+    async def functions_for_paths(self, *a: Any, **kw: Any) -> list[dict[str, Any]]:
+        return [
+            _fn("c-foo", _GET_FOO, "DB::FunctionGetFoo", 5, 18, "scip", "class"),
+            _fn("s-foo-create", _GET_FOO, "DB::FunctionGetFoo::create", 9, 9),
+            _fn("s-foo-name", _GET_FOO, "DB::FunctionGetFoo::getName", 10, 10),
+            _fn("s-foo-exec", _GET_FOO, "DB::FunctionGetFoo::executeImpl", 11, 17),
+            _fn("s-foo-reg", _GET_FOO, "DB::REGISTER_FUNCTION", 20, 23),
+        ]
+
+    async def source_chunks_for_span(
+        self, org: str, ns: str, path: str, start: int, end: int, model: str
+    ) -> list[dict[str, Any]]:
+        lines = _GET_FOO_TEXT.splitlines(True)[start - 1 : end]
+        return [
+            {"kind": "function", "start_line": start, "end_line": end, "content": "".join(lines)}
+        ]
+
+
+@pytest.mark.asyncio
+async def test_a_pr_that_adds_a_whole_file_whose_functions_are_covered_settles() -> None:
+    """Every line of the file outside a function is inert (its include, namespace lines,
+    braces and access specifier) or declares a name a listed function uses (the class,
+    which `create` makes, and `name`, which `getName` returns): no cause is left, the
+    wiring folds, and the covered `executeImpl` settles the brief."""
+    lines = _GET_FOO_TEXT.splitlines()
+    diff = (
+        f"diff --git a/{_GET_FOO} b/{_GET_FOO}\n--- /dev/null\n+++ b/{_GET_FOO}\n"
+        f"@@ -0,0 +1,{len(lines)} @@\n" + "".join(f"+{ln}\n" for ln in lines)
+    )
+    repo = _GetFooRepo()
+    inp = dataclasses.replace(_inputs(), diff=diff, changed_paths=[_GET_FOO])
+    payload = await review_brief_build.build_brief(
+        inp,
+        call=_WiringCalls(covered=True, repo=repo),
+        repo=repo,
+        tracker_rows=_tracker_not_bound,
+        now=_fixed_now,
+    )
+    secs = payload["sections"]
+    sym = secs["symbols"]
+    assert [r["qualified_name"] for r in sym["rows"]] == ["DB::FunctionGetFoo::executeImpl"]
+    assert sym["collapsed"] == {"registration": 1, "factory": 1, "one_line": 1}
+    assert sym["causes"] == []
+    with_rationale = {**secs, "rationale": {"verdict": "none"}}
+    assert rb.brief_verdict(with_rationale) == ("covered_no_gaps", [])
 
 
 @pytest.mark.asyncio

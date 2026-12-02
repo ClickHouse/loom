@@ -232,16 +232,16 @@ is `gaps` or `unsettled`.
 `code.impact` maps a diff on its old side. A merged PR's brief sends it the diff read
 from the merge commit, which the index holds, so its lines fall on the functions the PR
 changed or added there, not on the ones its base's line numbers land on below a net
-shift. Functions in the PR's test files are not listed: a test is what a claim reads. A
-changed source line in no function is no `unmapped_changes` when it has no behaviour of
-its own (a blank, a comment, punctuation, an include or import), or when the name it
-declares (the last identifier before its first `(`, `=`, `;`, `{`, `[` or `:`) is a
-listed function's or is used in a listed function's text at the merge commit: a
-prototype, a constant a listed function throws, a member a listed constructor
-initializes. A member or declaration no listed function names stays `unmapped_changes`,
-and so does every such line when the functions of the PR's files were not read whole.
-An open PR's diff is mapped as written onto its base's rows, and the functions it adds
-come from its overlay (`via: added`).
+shift. A function the PR changes in a test file is not listed: it is no coverage
+obligation. A changed source line in no function is no `unmapped_changes` when it has no
+behaviour of its own (a blank, a comment, punctuation, an include or import, a namespace
+opener or closer, an access specifier), or when the name it declares (the last
+identifier before its first `(`, `=`, `;`, `{`, `[` or `:`) is a listed function's or is
+used in a listed function's text at the merge commit: a prototype, a constant a listed
+function throws, a member a listed constructor initializes. A member or declaration no
+listed function names stays `unmapped_changes`, and so does every such line when the
+functions of the PR's files were not read whole. An open PR's diff is mapped as written
+onto its base's rows, and the functions it adds come from its overlay (`via: added`).
 
 The symbols section lists the wiring the PR adds as counts in `collapsed`, not as rows,
 and the tests and history sections do not fan out over it. The kinds follow the index's
