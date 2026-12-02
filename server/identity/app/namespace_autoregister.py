@@ -36,6 +36,7 @@ import logging
 from datetime import UTC, datetime
 from typing import Any, Final
 
+from server.core.logging_config import log_value
 from server.core.naming import reserved_for_sso
 from server.identity.api.models import NamespaceRegisterInput
 from server.identity.app.directory import IdentityDirectory
@@ -175,15 +176,20 @@ async def ensure_registered(
         note_registered(org, namespace, row)
         log.info(
             "namespace auto-registered: %s/%s kind=%s owner=%s via %s",
-            org,
-            namespace,
-            kind,
-            row["owner_email"] or "-",
-            op_name,
+            log_value(org),
+            log_value(namespace),
+            log_value(kind),
+            log_value(row["owner_email"] or "-"),
+            log_value(op_name),
         )
         return True
     except Exception as e:  # noqa: BLE001 — never fail the write it rides on
-        log.warning("namespace auto-register failed for %s/%s: %s", org, namespace, e)
+        log.warning(
+            "namespace auto-register failed for %s/%s: %s",
+            log_value(org),
+            log_value(namespace),
+            log_value(e),
+        )
         return False
 
 

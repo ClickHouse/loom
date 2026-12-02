@@ -17,7 +17,7 @@ import pytest
 
 from server import boot
 from server.auth import machines
-from server.core import cell, ch_names, pg, provider_process
+from server.core import cell, ch_names, namespace_write_marks, pg, provider_process
 from server.core import ch as ch_core
 from server.insights.store import provider_participants
 from server.observability import audit
@@ -185,6 +185,8 @@ async def _bootstrap(cell_clickhouse_databases, monkeypatch, tmp_path, dsn):
         monkeypatch.setattr(settings, key, value)
     ch = ch_core.CHClient()
     monkeypatch.setattr(ch_core, "_ch", ch)
+    # Marks an earlier test left buffered would flush through this client into the pair.
+    monkeypatch.setattr(namespace_write_marks, "_pending", {})
     try:
         await pg.close_pool()
         pg.expect_deployment(None)

@@ -33,7 +33,8 @@ from typing import Any
 import httpx
 
 from server.auth.public_url import is_loopback_host
-from server.core.cell import NAME, PLACEMENTS_MAX, SHA256, TROUBLESHOOTING
+from server.core import cell_identity
+from server.core.cell import PLACEMENTS_MAX, SHA256, TROUBLESHOOTING
 from server.router.directory import (
     CONTROL_MAX_S,
     OPERATOR_CHANGE_MAX_S,
@@ -66,7 +67,7 @@ def new_credential(prefix: str = "lcr_") -> tuple[str, str]:
 
 
 def _cmd_scim_token(args: argparse.Namespace) -> int:
-    if not NAME.fullmatch(args.cell):
+    if not cell_identity.is_cell_name(args.cell):
         print("loom cell scim-token: cell must match [a-z0-9-]{1,32}", file=sys.stderr)
         return 2
     print(f"lsc_{args.cell}_{secrets.token_hex(32)}")
@@ -117,10 +118,10 @@ def operator_router(args: argparse.Namespace) -> httpx.URL | str:
     return router
 
 
-def _cell_router(args: argparse.Namespace) -> httpx.URL | int:
+def cell_router(args: argparse.Namespace) -> httpx.URL | int:
     """The router an operator command on `--cell` calls, or its exit code (2) once the
     refusal is printed."""
-    if not NAME.fullmatch(args.cell or ""):
+    if not cell_identity.is_cell_name(args.cell):
         print(f"loom cell: {args.cell!r} is no cell name (1 to 32 of a-z, 0-9, -)", file=sys.stderr)
         return 2
     router = operator_router(args)
@@ -162,7 +163,7 @@ def _operator_call(
     `NO_SUCH_CELL` (`coded_404`), a 404 without it is a router replica that does not answer
     the route: nothing was done."""
     if router is None:
-        found = _cell_router(args)
+        found = cell_router(args)
         if isinstance(found, int):
             return found
         router = found
@@ -330,7 +331,7 @@ def _read_row(router: httpx.URL, cell: str) -> dict[str, Any] | str:
 
 
 def _cmd_remove(args: argparse.Namespace) -> int:
-    router = _cell_router(args)
+    router = cell_router(args)
     if isinstance(router, int):
         return router
     row = _read_row(router, args.cell)
@@ -437,6 +438,12 @@ def _add_cell_parser(sub: Any) -> None:
     scim_new = scim_sub.add_parser("new", help="Print a random token for the named cell.")
     scim_new.add_argument("--cell", required=True, help="The cell's exact LOOM_CELL name")
     scim_new.set_defaults(func=_cmd_scim_token)
+
+    from server.cli.cell_automation import add_automation_parser
+    from server.cli.cell_each_run import add_each_parser
+
+    add_each_parser(csub)
+    add_automation_parser(csub)
 
     cred = csub.add_parser("credential", help="Make a router credential, or rotate a cell's.")
     cred.add_argument("action", nargs="?", choices=["new"], help="new: make one offline")
