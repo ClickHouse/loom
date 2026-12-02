@@ -86,18 +86,21 @@ _NOISE_RE = re.compile(r"^(?:[0-9]+|(?=.*[0-9])[0-9a-f]{4,})$")
 # indent: under a list item the block is indented as the item's text is. Inside a
 # line the same characters are a mention ("the <details> element is not rendered") or
 # inline code. A fence is a run of three or more backticks with no other backtick on
-# its line, or three tildes, and it closes at a line that starts with the same run, no
-# more than three columns past the opener's indent or the margin: a deeper run is the
-# block's own text, a longer run of tildes is a reStructuredText underline, and a run
-# with text and a backtick after it is inline code. A block with no close runs to the
-# end of the text (a text cut inside one), which also keeps the scan to one pass.
+# its line, or three tildes, and it closes at a line that starts with the same run, at
+# any indent up to three columns past the opener's: a deeper run is the block's own
+# text, a longer run of tildes is a reStructuredText underline, and a run with text and
+# a backtick after it is inline code. A block with no close runs to the end of the text
+# (a text cut inside one), which also keeps the scan to one pass. The match takes the
+# rest of the closing line when that is blank (a carriage return is: a form posts its
+# lines with one), so a removed block leaves no blank line that would end the list
+# item it stands in.
 _PASTED_BLOCK_RE = re.compile(
     r"^([ \t]*+)(?:"
-    r"(`{3,}(?=[^`\n]*$)|~~~(?!~)).*?(?:^(?:\1)?[ \t]{0,3}\2|\Z)"
+    r"(`{3,}(?=[^`\n]*$)|~~~(?!~)).*?(?:^(?!\1[ \t]{4})[ \t]*+\2|\Z)"
     r"|\{\{\{.*?(?:\}\}\}|\Z)"
     r"|<details\b.*?(?:</details>|\Z)"
     r"|<!--.*?(?:-->|\Z)"
-    r")",
+    r")(?:[ \t\r]*+\n)?",
     re.DOTALL | re.IGNORECASE | re.MULTILINE,
 )
 # An interpreter prompt line and the line that continues its statement, at any indent
@@ -105,9 +108,9 @@ _PASTED_BLOCK_RE = re.compile(
 _PROMPT_LINE_RE = re.compile(r"[ \t]*+>>>(?:[ \t]|$)")
 _PROMPT_MORE_RE = re.compile(r"[ \t]*+\.\.\.(?:[ \t]|$)")
 _TASK_LINE_RE = re.compile(r"\s*[-*] \[[ xX]\]")
-# A quote line one or two levels deep. In a text that holds one, a `>>>` line is a
-# quote three levels deep and not a prompt.
-_QUOTE_LINE_RE = re.compile(r"^[ \t]{0,3}>{1,2}(?!>)", re.MULTILINE)
+# A quote line one or two levels deep, at any indent, as a prompt line is. In a text
+# that holds one, a `>>>` line is a quote three levels deep and not a prompt.
+_QUOTE_LINE_RE = re.compile(r"^[ \t]*+>{1,2}(?!>)", re.MULTILINE)
 # The first line of a list item: a bullet or a number, one space, then text. A line of
 # a pasted diff that adds or removes an indented line has more spaces there.
 _LIST_ITEM_RE = re.compile(r"[ \t]{0,3}(?:[-*+]|\d{1,9}[.)]) \S")
@@ -147,8 +150,9 @@ def _prose_lines(text: str) -> list[str]:
     code, unless it stands directly under a list item, with no blank line between: there
     it is the item's wrapped text or a nested item. A prompt line and the `...` lines
     under it are code; the output under them is kept, since a report often goes on in
-    prose with no blank line after it. A task-list line is a form's."""
-    body = _PASTED_BLOCK_RE.sub(" ", text)
+    prose with no blank line after it. A task-list line is a form's. A removed block
+    and a prompt's lines end no list item: the line under them is still the item's."""
+    body = _PASTED_BLOCK_RE.sub("", text)
     quoted = bool(_QUOTE_LINE_RE.search(body))
     lines: list[str] = []
     item = prompt = False  # the line above is a list item's text; is a prompt's code
@@ -159,7 +163,8 @@ def _prose_lines(text: str) -> list[str]:
         dropped = (
             prompt or (not item and ln.startswith(("    ", "\t"))) or bool(_TASK_LINE_RE.match(ln))
         )
-        item = not dropped and bool(ln.strip()) and (item or bool(_LIST_ITEM_RE.match(ln)))
+        kept_text = not dropped and bool(ln.strip())
+        item = (item and (prompt or kept_text)) or (kept_text and bool(_LIST_ITEM_RE.match(ln)))
         if not dropped:
             lines.append(ln)
     return lines
