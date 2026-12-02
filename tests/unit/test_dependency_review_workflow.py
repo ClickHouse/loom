@@ -18,7 +18,8 @@ from unittest.mock import patch
 
 import yaml
 
-WORKFLOW_PATH = Path(__file__).resolve().parents[2] / ".github/workflows/dependency-review.yml"
+ROOT = Path(__file__).resolve().parents[2]
+WORKFLOW_PATH = ROOT / ".github/workflows/dependency-review.yml"
 WORKFLOW = yaml.safe_load(WORKFLOW_PATH.read_text())
 RUN = WORKFLOW["jobs"]["dependencies"]["steps"][0]["run"]
 SOURCE = RUN.split("python3 - <<'PY'\n", 1)[1].rsplit("\nPY", 1)[0]
@@ -297,7 +298,7 @@ class DependencyReviewTests(unittest.TestCase):
 
     def test_a_version_bump_of_the_rust_sdk_manifest_as_it_is_laid_out_passes(self):
         # The bump must fall in one hunk from line 1, so `version` stays near `[package]`.
-        old = (WORKFLOW_PATH.parents[2] / "sdk/rust/Cargo.toml").read_text().splitlines()
+        old = (ROOT / "sdk/rust/Cargo.toml").read_text().splitlines()
         at = next(i for i, line in enumerate(old) if line.startswith("version = "))
         new = [*old[:at], 'version = "99.0.0"', *old[at + 1 :]]
         hunk = "\n".join(list(difflib.unified_diff(old, new, n=3, lineterm=""))[2:])
