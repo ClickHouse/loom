@@ -474,3 +474,79 @@ async def test_a_side_without_an_indexed_head_refuses(world) -> None:
     del fake.heads[TRUNK]
     with pytest.raises(PreconditionFailedError, match=TRUNK):
         await branch_diff.handle_code_branch_diff(call())
+
+
+# ---- the merge-base divergence ---------------------------------------------------
+
+
+def _git(root, *args: str) -> str:
+    import subprocess
+
+    return subprocess.run(
+        ["git", *args], cwd=root, check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+@pytest.fixture
+def mirror(world, tmp_path, monkeypatch):
+    """A real repository as the shared mirror: `main` and `feature` fork at one commit,
+    then each gains one; the fake's indexed heads are the two tips."""
+    import dataclasses
+
+    fake, _ = world
+    root = tmp_path / "w"
+    root.mkdir()
+    _git(root, "init", "-q", "-b", "main")
+    _git(root, "config", "user.email", "t@example.com")
+    _git(root, "config", "user.name", "t")
+    shas = {}
+    for name in ("fork", "feature", "trunk"):
+        if name == "feature":
+            _git(root, "checkout", "-q", "-b", "feature")
+        elif name == "trunk":
+            _git(root, "checkout", "-q", "main")
+        (root / f"{name}.txt").write_text(name)
+        _git(root, "add", f"{name}.txt")
+        _git(root, "commit", "-q", "-m", name)
+        shas[name] = _git(root, "rev-parse", "HEAD")
+    entries = [
+        dataclasses.replace(c, git_dir=str(root / ".git")) if c.repo == "acme/w" else c
+        for c in repos_mod.configured_repos()
+    ]
+    monkeypatch.setattr(repos_mod, "configured_repos", lambda: entries)
+    fake.heads[FEATURE], fake.heads[TRUNK] = shas["feature"], shas["trunk"]
+    return fake, shas
+
+
+@pytest.mark.asyncio
+async def test_the_divergence_gives_the_merge_base_and_both_counts(mirror) -> None:
+    _, shas = mirror
+    out = await branch_diff.handle_code_branch_diff(call())
+    d = out.divergence
+    assert (d.state, d.merge_base, d.ahead, d.behind, d.reason) == (
+        "known",
+        shas["fork"],
+        1,
+        1,
+        "",
+    )
+    assert out.head.git_head == shas["feature"] and out.base.git_head == shas["trunk"]
+
+
+@pytest.mark.asyncio
+async def test_a_head_the_mirror_lacks_leaves_the_divergence_unknown(mirror) -> None:
+    fake, _ = mirror
+    fake.heads[FEATURE] = "f" * 40
+    out = await branch_diff.handle_code_branch_diff(call())
+    assert out.divergence.state == "unknown" and out.divergence.merge_base == ""
+    assert out.divergence.reason == "head_not_in_mirror: " + "f" * 40
+    # the tip-to-tip comparison is answered all the same
+    assert out.files_changed == ["lib.py"]
+
+
+@pytest.mark.asyncio
+async def test_without_a_mirror_the_divergence_is_unknown_and_the_call_answers(world) -> None:
+    out = await branch_diff.handle_code_branch_diff(call())
+    assert out.divergence.state == "unknown"
+    assert out.divergence.reason.startswith("no_git_mirror")
+    assert out.files_added == ["new.py"]

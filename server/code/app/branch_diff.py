@@ -5,8 +5,8 @@
 differ, the definitions from the two namespaces' tree-sitter `code_symbols` rows, their text
 compared through the content hashes of the `code_chunks` rows tagged with them. Each
 namespace is one branch's indexed head, so the answer says what the two indexes hold, not
-what a merge would do: it does not walk history and states no merge-base divergence. Both
-heads are pinned in the answer.
+what a merge would do. Both heads are pinned in the answer, and `divergence` gives their
+merge-base and ahead/behind counts from the shared git mirror when this process holds it.
 
 Both namespaces are authorized before any read (fail closed: one unreadable side refuses
 the call). `overlaps` adds the other namespaces of the repository that Loom itself looks up;
@@ -16,11 +16,13 @@ an unreadable one is skipped and disclosed, as in every fan-out Loom expands.
 from __future__ import annotations
 
 import asyncio
+import logging
 from dataclasses import dataclass
 from typing import Any
 
 from server.code.api.models_branch import (
     BranchDiffDefinition,
+    BranchDiffDivergence,
     BranchDiffOverlap,
     BranchDiffSide,
     CodeBranchDiffInput,
@@ -51,11 +53,15 @@ MAX_MANIFEST_FILES = 200_000
 MAX_DEFINITION_PATHS = 2_000
 # Namespaces the overlap read compares.
 MAX_OVERLAP_NAMESPACES = 16
+# Bound on each git read of the divergence (the merge-base and the ahead/behind count).
+DIVERGENCE_TIMEOUT_S = 2.0
 COMPARES = (
     "the two indexed heads, tip to tip: each namespace's own index at the commit pinned "
     "in `head` and `base`. It is not a merge-base diff and does not say what a merge "
-    "would change."
+    "would change; `divergence` gives the heads' merge-base and how far each is from it."
 )
+
+logger = logging.getLogger("loom.code_index.branch_diff")
 _TIER = "treesitter"
 
 
@@ -79,9 +85,10 @@ async def handle_code_branch_diff(input: CodeBranchDiffInput) -> CodeBranchDiffO
             f"code.branch.diff: {missing} has no indexed head yet; compare once it is indexed"
         )
     with code_span("branch_diff.files", route="branch_diff") as sp:
-        head_files, base_files = await asyncio.gather(
+        head_files, base_files, divergence = await asyncio.gather(
             _manifest(repo, org, ns, input.path_prefix),
             _manifest(repo, org, against, input.path_prefix),
+            _divergence(org, ns, against, head_commit, base_commit),
         )
         files = diff_files(head_files, base_files)
         span_attrs(
@@ -120,6 +127,7 @@ async def handle_code_branch_diff(input: CodeBranchDiffInput) -> CodeBranchDiffO
         compares=COMPARES,
         head=_side(org, ns, head_commit),
         base=_side(org, against, base_commit),
+        divergence=divergence,
         heads_stable=stable,
         files_added=files.added[:limit],
         files_removed=files.removed[:limit],
@@ -152,6 +160,64 @@ def _truncated(
     return max(
         len(files.added), len(files.removed), len(files.changed), definitions
     ) > limit or any(o.definitions_total > limit for o in overlaps)
+
+
+async def _divergence(
+    org: str, ns: str, against: str, head: str, base: str
+) -> BranchDiffDivergence:
+    """The two heads' merge-base and how many commits each has that the other lacks, from
+    the mirror both namespaces share on this process: two git reads, gathered, each bounded
+    by `DIVERGENCE_TIMEOUT_S`. It never clones or fetches; anything it cannot read answers
+    as unknown with the reason and never fails the call."""
+    from server.code.app.index import gitrepo, mirrors
+    from server.code.domain.index.repos import repo_for_namespace
+
+    here, there = repo_for_namespace(org, ns), repo_for_namespace(org, against)
+    if here is None or there is None or not here.git_dir or here.git_dir != there.git_dir:
+        return _unknown("no_shared_mirror: the two namespaces name no common git mirror")
+    git_dir = await mirrors.present_dir(here)
+    if not git_dir:
+        return _unknown("no_git_mirror: this process holds no mirror of the repository")
+    try:
+        merge_base, counts = await asyncio.gather(
+            gitrepo.run(git_dir, "merge-base", head, base, timeout_s=DIVERGENCE_TIMEOUT_S),
+            gitrepo.run(
+                git_dir,
+                "rev-list",
+                "--left-right",
+                "--count",
+                f"{head}...{base}",
+                timeout_s=DIVERGENCE_TIMEOUT_S,
+            ),
+        )
+        ahead, behind = (int(n) for n in counts.split())
+    except (gitrepo.GitError, ValueError) as e:
+        logger.debug("code.branch.diff: divergence of %s and %s: %s", ns, against, e)
+        return _unknown(await _why_unknown(git_dir, [head, base], e))
+    return BranchDiffDivergence(
+        state="known", merge_base=merge_base.strip(), ahead=ahead, behind=behind
+    )
+
+
+async def _why_unknown(git_dir: str, heads: list[str], error: Exception) -> str:
+    """The reason a divergence read failed: a timeout, a head the mirror lacks (one
+    `cat-file --batch-check`, read only on this path), or git failing otherwise. The
+    reason names no path on the host."""
+    from server.code.app.index import gitrepo
+
+    if "timed out" in str(error):
+        return "git_timeout"
+    try:
+        missing = await gitrepo.missing_commits(git_dir, heads)
+    except gitrepo.GitError:
+        missing = []
+    if missing:
+        return f"head_not_in_mirror: {', '.join(missing)}"
+    return "git_failed: no merge-base or count"
+
+
+def _unknown(reason: str) -> BranchDiffDivergence:
+    return BranchDiffDivergence(state="unknown", reason=reason)
 
 
 def _side(org: str, ns: str, commit: str) -> BranchDiffSide:

@@ -261,6 +261,7 @@ The files, then the definitions, that `namespace` has and `against` lacks or hol
 | `compares` | `str` | What the answer compares, in words: the two indexed heads, tip to tip. |
 | `head` | `BranchDiffSide \| None` | `namespace`'s side, then `against`'s: each head is the commit pinned for every row below. |
 | `base` | `BranchDiffSide \| None` |  |
+| `divergence` | `BranchDiffDivergence \| None` | The two heads' merge-base and how far each is from it, so a removal can be read as this branch removing a path or the trunk adding it after the fork. |
 | `heads_stable` | `bool` | False when either side's indexed head moved while the rows were read: the answer may mix two commits of that side. |
 | `files_added` | `list[str]` | Paths `namespace` has and `against` lacks, removed paths the other way round, and paths both have with a different blob; each list is sorted and cut at `limit`. |
 | `files_removed` | `list[str]` |  |
@@ -268,7 +269,7 @@ The files, then the definitions, that `namespace` has and `against` lacks or hol
 | `files_added_total` | `int` |  |
 | `files_removed_total` | `int` |  |
 | `files_changed_total` | `int` |  |
-| `definitions` | `list[BranchDiffDefinition]` | The definitions (tree-sitter tier) on the added, removed and changed paths that one side has and the other lacks or holds with another signature or span length, by path then name, cut at `limit`. |
+| `definitions` | `list[BranchDiffDefinition]` | The definitions (tree-sitter tier) on the added, removed and changed paths that one side has and the other lacks or holds with another signature, span length or text, by path then name, cut at `limit`. |
 | `definitions_total` | `int` |  |
 | `definitions_moved` | `int` | Definitions whose only difference is their start line. |
 | `definitions_complete` | `bool` | False when more paths differ than the definition read covers; the definitions listed are those of the first paths in order. |

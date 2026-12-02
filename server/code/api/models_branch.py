@@ -81,6 +81,20 @@ class BranchDiffOverlap(BaseModel):
     definitions_total: int = 0
 
 
+class BranchDiffDivergence(BaseModel):
+    """Where the two indexed heads stand in the repository's git mirror."""
+
+    # `known`, or `unknown` with `reason` (no mirror on this process, a head the mirror
+    # lacks, a git read that failed or ran out of time).
+    state: str = "unknown"
+    # The best common ancestor of the two heads.
+    merge_base: str = ""
+    # Commits `head` has that `base` lacks, and commits `base` has that `head` lacks.
+    ahead: int = 0
+    behind: int = 0
+    reason: str = ""
+
+
 class CodeBranchDiffOutput(BaseModel):
     # What the answer compares, in words: the two indexed heads, tip to tip. It is not
     # a merge-base diff and does not say what a merge would do.
@@ -88,6 +102,9 @@ class CodeBranchDiffOutput(BaseModel):
     # `namespace`'s side, then `against`'s: each head is the commit pinned for every row below.
     head: BranchDiffSide | None = None
     base: BranchDiffSide | None = None
+    # The two heads' merge-base and how far each is from it, so a removal can be read as
+    # this branch removing a path or the trunk adding it after the fork.
+    divergence: BranchDiffDivergence | None = None
     # False when either side's indexed head moved while the rows were read: the answer may
     # mix two commits of that side. Call again.
     heads_stable: bool = True

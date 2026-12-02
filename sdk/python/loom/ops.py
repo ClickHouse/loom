@@ -5988,6 +5988,7 @@ class CodeBranchDiffOutput(TypedDict, total=False):
     compares: NotRequired[str]
     head: NotRequired[Optional["BranchDiffSide"]]
     base: NotRequired[Optional["BranchDiffSide"]]
+    divergence: NotRequired[Optional["BranchDiffDivergence"]]
     heads_stable: NotRequired[bool]
     files_added: NotRequired[list[str]]
     files_removed: NotRequired[list[str]]
@@ -6010,6 +6011,16 @@ class BranchDiffSide(TypedDict, total=False):
     namespace: Required[str]
     git_branch: NotRequired[str]
     git_head: Required[str]
+
+
+class BranchDiffDivergence(TypedDict, total=False):
+    "Where the two indexed heads stand in the repository's git mirror."
+
+    state: NotRequired[str]
+    merge_base: NotRequired[str]
+    ahead: NotRequired[int]
+    behind: NotRequired[int]
+    reason: NotRequired[str]
 
 
 class BranchDiffDefinition(TypedDict, total=False):

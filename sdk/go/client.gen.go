@@ -119,6 +119,9 @@ type BlacklistSweepOutput = wire.BlacklistSweepOutput
 // BranchDiffDefinition is a model used by Loom operations.
 type BranchDiffDefinition = wire.BranchDiffDefinition
 
+// BranchDiffDivergence is a model used by Loom operations.
+type BranchDiffDivergence = wire.BranchDiffDivergence
+
 // BranchDiffOverlap is a model used by Loom operations.
 type BranchDiffOverlap = wire.BranchDiffOverlap
 

@@ -190,6 +190,9 @@ async def test_two_branches_of_one_repository_compared_tip_to_tip(
     assert out.head.git_head == feature_commit and out.base.git_head == trunk_commit
     assert out.head.git_branch == "feature" and out.base.git_branch == "main"
     assert "tip to tip" in out.compares and out.heads_stable
+    # both branches fork at the trunk's commit; `feature` is one commit ahead
+    assert (out.divergence.state, out.divergence.merge_base) == ("known", trunk_commit)
+    assert (out.divergence.ahead, out.divergence.behind) == (1, 0)
     assert out.files_added == ["src/new.py"]
     assert out.files_removed == ["src/old.py"]
     assert out.files_changed == ["src/lib.py"]

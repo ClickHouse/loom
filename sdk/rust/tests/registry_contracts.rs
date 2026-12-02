@@ -9856,6 +9856,11 @@ fn code_branch_diff() {
         "code.branch.diff:base"
     );
     assert_eq!(
+        encoded["divergence"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "code.branch.diff:divergence"
+    );
+    assert_eq!(
         encoded["heads_stable"],
         serde_json::from_str::<serde_json::Value>("true").unwrap(),
         "code.branch.diff:heads_stable"

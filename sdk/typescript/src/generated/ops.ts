@@ -440,6 +440,14 @@ export interface BranchDiffSide {
   git_head: string;
 }
 
+export interface BranchDiffDivergence {
+  state?: string;
+  merge_base?: string;
+  ahead?: number;
+  behind?: number;
+  reason?: string;
+}
+
 export interface BranchDiffDefinition {
   path: string;
   qualified_name: string;
@@ -466,6 +474,7 @@ export interface CodeBranchDiffOutput {
   compares?: string;
   head?: BranchDiffSide | null;
   base?: BranchDiffSide | null;
+  divergence?: BranchDiffDivergence | null;
   heads_stable?: boolean;
   files_added?: string[];
   files_removed?: string[];

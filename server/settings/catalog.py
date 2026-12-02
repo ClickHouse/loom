@@ -6309,7 +6309,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # side, gathered, the symbol rows of the differing paths (≤ 2000, rounds of 100) and
     # their chunk fingerprints (one statement per 500 paths); `overlaps` repeats the
     # manifest (≤ 4 statements), symbol and fingerprint reads per sibling namespace (≤ 16),
-    # gathered. A design target, not measured on a large index.
+    # gathered; beside the manifests, two git reads of the shared mirror (2 s cap
+    # each) for the divergence. A design target, not measured on a large index.
     "code.branch.diff": 3000,
     # Probes the live embedder over the whole corpus: slow by design.
     "code.calibrate": 30000,
