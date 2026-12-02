@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 from server.code.app import search as cs
 from server.code.app.search import gather, pipeline
+from server.code.app.search.priors import asks_for_tests
 from server.code.domain.extract.tokenize import code_tokens
 from server.code.domain.index import query_trim as qt
 from server.settings import settings
@@ -138,8 +139,9 @@ def test_embed_text_is_the_first_page() -> None:
     assert qt.embed_text_for("short text") == "short text"
 
 
-# A report as its form renders it: a title, prose, a pasted reproducer and its output,
-# a checklist and a version listing. `zz*` names occur only in what is pasted.
+# A report as its form renders it: a title, a heading above each field, prose, a pasted
+# reproducer and its output, a checklist and a version listing. `zz*` names occur only
+# in what is pasted.
 _SUBJECT = (
     "Concatenating two datasets along a new dimension loads every variable into memory "
     "when one of them was cast with astype, and the dask graph is computed eagerly. "
@@ -155,6 +157,8 @@ _REPORT = f"""concat fails on datasets with mixed dtypes
 ### What happened?
 
 {_SUBJECT}
+
+### Minimal example
 
 ```python
 zz_big_arr = zz_make_arr(10)
@@ -197,6 +201,28 @@ def test_prose_drops_pasted_blocks_and_the_lines_that_are_not_prose() -> None:
     )
 
 
+def test_prose_keeps_a_heading_that_is_not_a_form_field() -> None:
+    # under three headings the text is no form: a heading is its title or its request
+    assert qt.prose("# Add tests for concat\nthe body\n## Notes\nmore") == (
+        "# Add tests for concat the body ## Notes more"
+    )
+    # a line that opens with an issue reference is a sentence
+    form = "## One\n#1234 regressed this\n## Two\n### Three\nthe rest"
+    assert qt.prose(form) == "#1234 regressed this the rest"
+
+
+def test_prose_reads_a_fence_as_a_line_that_opens_with_its_run() -> None:
+    # a run of four backticks closes at four, not at the three inside it
+    assert qt.prose("before\n````\n```\nzz_a\n```\nzz_b\n````\nafter") == "before after"
+    # a longer run of tildes is an underline, and what follows it is read
+    assert qt.prose("The section\n~~~~~~~~~~~\nthe text after") == (
+        "The section ~~~~~~~~~~~ the text after"
+    )
+    # a run inside a line, or one with a backtick after it on its line, is inline code
+    assert qt.prose("call ```concat``` on\nthe two") == "call ```concat``` on the two"
+    assert qt.prose("```concat``` fails on\nthe two") == "```concat``` fails on the two"
+
+
 def test_prose_reads_an_unclosed_block_to_the_end() -> None:
     # a text cut inside a fence: what follows the opening is still the pasted code
     assert qt.prose("the title\n```python\nzz_a = zz_b()\nzz_c(zz_a)") == "the title"
@@ -214,12 +240,24 @@ def test_search_text_is_the_prose_of_a_long_report() -> None:
     work: dict[str, int] = {}
     query = _one_line(_REPORT)
     assert qt.search_text(query, _REPORT, 48, work) == _PROSE
-    assert work == {"query_prose_tokens_in": len(code_tokens(query))}
+    assert work == {"query_as_sent_tokens_in": len(code_tokens(query))}
     # sent alone with its line breaks, the query is the report
     assert qt.search_text(_REPORT, "", 48, {}) == _PROSE
     # the prose is read no further than the length the caller cut the query to
-    cut = _one_line(_REPORT, 700)
-    assert qt.search_text(cut, _REPORT, 48, {}) == _PROSE[:700]
+    cut = _one_line(_REPORT, 400)
+    assert len(_PROSE) > 400 and len(code_tokens(cut)) > 48
+    assert qt.search_text(cut, _REPORT, 48, {}) == _PROSE[:400]
+
+
+def test_search_text_keeps_the_title_a_heading_holds() -> None:
+    # a title written as a heading still says what the report asks for
+    report = f"# Add tests for concat with mixed dtypes\n\n{_SUBJECT}\n\n{_EXPECTED}\n"
+    pasted = report + "\n```python\nzz_big_arr = zz_make_arr(10)\n```\n"
+    with patch.object(settings, "code_search_query_max_tokens", 48):
+        for text in (report, pasted):
+            read = qt.search_text(_one_line(text), text, 48, {})
+            assert "Add tests for concat" in read and "zz" not in read
+            assert asks_for_tests(read)
 
 
 def test_search_text_of_a_short_prose_lead_is_the_query() -> None:
@@ -485,5 +523,5 @@ def test_a_long_report_is_searched_by_its_prose_and_named_from_the_text_as_sent(
     # the names and frames of the pasted code are read from the text as sent
     assert named == [(_PROSE, _REPORT), (_PROSE, _REPORT)]
     w = res.retrieval_work
-    assert w["query_prose_tokens_in"] == len(code_tokens(query))
+    assert w["query_as_sent_tokens_in"] == len(code_tokens(query))
     assert w["query_trimmed_tokens_in"] == len(code_tokens(_PROSE))

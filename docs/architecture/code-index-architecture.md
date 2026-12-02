@@ -767,14 +767,16 @@ report.
 A report that long is searched by its prose. The lexical leg keeps the 32 rarest
 lexemes of a long question, and in a report with a pasted reproducer those are the
 reporter's own variable names. The routes, the legs and the priors read the text
-without its fenced, `{{{ }}}` and `<details>` blocks, HTML comments, heading lines,
-indented code lines, interpreter prompt lines and task-list lines. A block with no
-close runs to the end of the text. The text is the request's `report` when it sends
-one, read no further than the length of `query`. The prose replaces the question only
-when the prose itself has more lexemes than the cap, so a report that is mostly code is
-searched as sent. The definition leg reads the text as sent: a name or a traceback
-frame inside the pasted code still gets its place. A reranker also reads the query as
-sent.
+without its fenced, `{{{ }}}` and `<details>` blocks, HTML comments, indented code
+lines, interpreter prompt lines and task-list lines. A fence is a line that starts with
+three or more backticks or with three tildes. The heading lines of a text with three or
+more of them, a filled-in form, are not read either; with fewer, a heading is the title
+or the request and is read. A block with no close runs to the end of the text. The text
+is the request's `report` when it sends one, read no further than the length of `query`.
+The prose replaces the question only when the prose itself has more lexemes than the
+cap, so a report that is mostly code is searched as sent. The definition leg reads the
+text as sent: a name or a traceback frame inside the pasted code still gets its place. A
+reranker also reads the query as sent.
 
 Under the `functions_first` kind prior (`LOOM_CODE_SEARCH_KIND_PRIOR`, or `kind_prior`
 on a request) a question that long is ranked functions first: the fix of a report most

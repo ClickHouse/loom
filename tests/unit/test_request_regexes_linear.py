@@ -121,6 +121,8 @@ CASES: list[tuple[str, Callable[[str], object], str, str]] = [
     ("citations diff prefixes", _then(citations.extract, "x.py"), "", "a/"),
     ("citations fenced citations", citations.extract, "", "```a``` a/b.py "),
     ("query_trim._QUALIFIED_RE", _finditer(query_trim, "_QUALIFIED_RE"), "", "_"),
+    ("query_trim.prose unclosed fences", query_trim.prose, "````\n", "```\n"),
+    ("query_trim.prose inline code runs", query_trim.prose, "", "```a`\n"),
     ("query_trim.prose unclosed details", query_trim.prose, "", "<details>"),
     ("query_trim.prose unclosed wiki blocks", query_trim.prose, "", "{{{"),
     ("query_trim.prose unclosed comments", query_trim.prose, "", "<!--"),

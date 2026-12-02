@@ -81,18 +81,27 @@ _QUALIFIED_RE = re.compile(
 # commit / fiddle hash (letters a–f with at least one digit, 4+ chars).
 _NOISE_RE = re.compile(r"^(?:[0-9]+|(?=.*[0-9])[0-9a-f]{4,})$")
 # What a report pastes beside its prose: a fenced block, a `{{{ }}}` block, a
-# `<details>` block and an HTML comment. A block with no close runs to the end of the
-# text (a text cut inside one), which also keeps the scan to one pass.
+# `<details>` block and an HTML comment. A fence is a line that starts with a run of
+# three or more backticks and holds no other backtick, or with three tildes, and it
+# closes at a line that starts with the same run: a longer run of tildes is a
+# reStructuredText underline, and a run with text and a backtick after it is inline
+# code. A block with no close runs to the end of the text (a text cut inside one),
+# which also keeps the scan to one pass.
 _PASTED_BLOCK_RE = re.compile(
-    r"(```|~~~).*?(?:\1|\Z)"
+    r"^[ \t]{0,3}(`{3,}(?=[^`\n]*$)|~~~(?!~)).*?(?:^[ \t]{0,3}\1|\Z)"
     r"|\{\{\{.*?(?:\}\}\}|\Z)"
     r"|<details\b.*?(?:</details>|\Z)"
     r"|<!--.*?(?:-->|\Z)",
-    re.DOTALL | re.IGNORECASE,
+    re.DOTALL | re.IGNORECASE | re.MULTILINE,
 )
-# A line that is not prose: a heading, an indented code line, an interpreter prompt
-# line, a task-list line.
-_NOT_PROSE_LINE_RE = re.compile(r"\s*#|    |\t|>>>|\s*[-*] \[[ xX]\]")
+# A line that is not prose: an indented code line, an interpreter prompt line, a
+# task-list line.
+_NOT_PROSE_LINE_RE = re.compile(r"    |\t|>>>|\s*[-*] \[[ xX]\]")
+# A Markdown heading line. A text with this many is a filled-in form, whose headings
+# are the template's and not the report's; with fewer, a heading is the title or the
+# request. The plugins cut the query they send by the same rule (`withoutFormLines`).
+_HEADING_LINE_RE = re.compile(r"[ \t]{0,3}#{1,6}[ \t]+\S")
+_FORM_MIN_HEADINGS = 3
 
 
 @dataclass(frozen=True)
@@ -121,10 +130,17 @@ def strip_boilerplate(text: str) -> tuple[str, int]:
 
 def prose(text: str) -> str:
     """`text` on one line without what a report pastes beside its prose: fenced,
-    `{{{ }}}` and `<details>` blocks, HTML comments, heading lines, indented code
-    lines, interpreter prompt lines and task-list lines."""
-    lines = _PASTED_BLOCK_RE.sub(" ", text).splitlines()
-    return " ".join(" ".join(ln for ln in lines if not _NOT_PROSE_LINE_RE.match(ln)).split())
+    `{{{ }}}` and `<details>` blocks, HTML comments, indented code lines, interpreter
+    prompt lines, task-list lines and the heading lines of a filled-in form."""
+    lines = [
+        ln
+        for ln in _PASTED_BLOCK_RE.sub(" ", text).splitlines()
+        if not _NOT_PROSE_LINE_RE.match(ln)
+    ]
+    form = sum(1 for ln in lines if _HEADING_LINE_RE.match(ln)) >= _FORM_MIN_HEADINGS
+    return " ".join(
+        " ".join(ln for ln in lines if not (form and _HEADING_LINE_RE.match(ln))).split()
+    )
 
 
 def search_text(query: str, report: str, max_tokens: int, work: dict[str, int]) -> str:
@@ -134,7 +150,7 @@ def search_text(query: str, report: str, max_tokens: int, work: dict[str, int]) 
     cut `query` to. The prose replaces a query with more lexemes than `max_tokens`
     (the deployment's code_search_query_max_tokens, <= 0 = off) only when the prose is
     itself that long and holds other lexemes: a report that is mostly code, or one with
-    nothing pasted, is searched as sent. `work` receives the query's lexeme count when
+    nothing dropped, is searched as sent. `work` receives the query's lexeme count when
     the prose is read."""
     cap = int(max_tokens)
     tokens = code_tokens(query)
@@ -144,7 +160,7 @@ def search_text(query: str, report: str, max_tokens: int, work: dict[str, int]) 
     lead_tokens = code_tokens(lead)
     if len(lead_tokens) <= cap or lead_tokens == tokens:
         return query
-    work["query_prose_tokens_in"] = len(tokens)
+    work["query_as_sent_tokens_in"] = len(tokens)
     return lead
 
 

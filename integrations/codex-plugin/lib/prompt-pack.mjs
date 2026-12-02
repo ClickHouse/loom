@@ -237,7 +237,8 @@ export const REPORT_MAX_CHARS = 20000;
  *  (one line that stops at 2,000 characters). The index reads the definitions a
  *  text names from it: a pasted traceback is read by its lines and prints its
  *  innermost frame last, so the query alone gives the index no frame, or the
- *  outermost ones. The search itself reads the query. */
+ *  outermost ones. The search itself reads the query, or for a long report
+ *  the prose of this text. */
 function requestReport(prompt, token) {
   const text = requestText(prompt);
   const query = oneLine(text);
@@ -419,9 +420,12 @@ const DOCUMENT_RES = [
 // indexer's denylist keeps them out of the index.
 const NOT_SOURCE_RES = [/(?:^|\/)migrations\/\d[^/]*\.py$/, /^(?:(?:extern|release)\/|(?:setup|fabfile|noxfile)\.py$)/];
 
-// The index ranks tests first for a query that holds one of these words. The
-// hook reads the query the same way, so it keeps the tests the index ranked on
-// purpose (tests/fixtures/search-intent.json holds both sides to one rule).
+// The index ranks tests first for a text that holds one of these words. The
+// hook reads the query it sent by the same rule, so it keeps the tests the
+// index ranked on purpose (tests/fixtures/search-intent.json holds both sides
+// to one rule). The index reads a long report by its prose, without the code
+// it pastes: where code sits in the report's opening, the two read different
+// words.
 export const TEST_WORDS = new Set([
   "test",
   "tests",

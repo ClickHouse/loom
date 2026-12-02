@@ -40,9 +40,9 @@ QUERY_MAX_CHARS = 20000
 class CodeSearchInput(_CodeIdentity, _ResultLessons):
     # The question, identifier or phrase to search for; a symbol-shaped query tries the
     # symbol table first (`route` says which path answered). A long one (a pasted issue
-    # body) is clipped to QUERY_MAX_CHARS, never refused: the search reads its prose,
-    # without the code it pastes, and keeps the rarest terms of that
-    # (code_search_query_max_tokens) whatever its length.
+    # body) is clipped to QUERY_MAX_CHARS, never refused: the search keeps its rarest
+    # terms (code_search_query_max_tokens) whatever its length, read from its prose,
+    # without the code it pastes, when the prose is itself past that cap.
     query: str = Field(
         min_length=1,
         description="Issue, task, behavior question or identifier to locate in indexed code.",
