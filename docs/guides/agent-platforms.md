@@ -33,8 +33,8 @@ plugin hooks and model choices; no particular factory controller is required.
 
 ## Call Loom explicitly from an SDK
 
-The [Claude Agent SDK](headless-bots.md) loads Loom as an MCP server; that page lists the
-ways a session can load it. To call an operation directly from application code, use
+The [Claude Agent SDK](headless-bots.md) can load Loom as an MCP server or as the plugin,
+with its hooks and skills; that page lists each route. To call an operation directly from application code, use
 the SDK.
 
 Install the [Python SDK](../reference/python-sdk.md) and set `LOOM_BASE_URL` to the

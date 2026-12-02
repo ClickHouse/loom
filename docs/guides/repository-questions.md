@@ -60,9 +60,10 @@ caps that skip synthesis while retrieval still answers.
 A grounded answer returns `answer`. Its `citations` contain indexed file ranges, so an
 answer based only on pull-request or issue history can have no file citations. Use
 `code.search` to retrieve the underlying history record rather than treating an empty
-`citations` list as an abstention. Without `no_cache: true`, a matching cached synthesized answer can
-still be returned. The [code operation
-reference](../reference/operations/code.md#codeask) gives the full contract.
+`citations` list as an abstention. Without `no_cache: true`, a matching cached
+synthesized answer can still be returned. The
+[code operation reference](../reference/operations/code.md#codeask) gives the full
+contract.
 
 To verify a citation, open its file and line range in the repository browser at
 the result's `as_of.commit`. Check that those lines support the claim. If the
