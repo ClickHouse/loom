@@ -301,7 +301,8 @@ def test_a_dry_run_reports_a_private_source_failure_without_a_traceback(
 
     async def refused(ch: Any, *, apply: bool) -> None:
         assert not apply
-        raise RuntimeError("connected-account cleanup could not read its inventory")
+        # The refusal connected restore raises itself when a worker ran recently.
+        raise RuntimeError("a worker reported a recent pass: stop every server and worker")
 
     monkeypatch.setattr(replay, "completed_since", none)
     monkeypatch.setattr(replay, "still_open", none)
@@ -310,7 +311,7 @@ def test_a_dry_run_reports_a_private_source_failure_without_a_traceback(
     monkeypatch.setattr(cli_restore, "_restore_private_sources", refused)
     rc = asyncio.run(cli_restore.reconcile("clickhouse", _now(), apply=False, live=True, ch=_CH()))
     assert rc == 1
-    assert "check failed: RuntimeError" in capsys.readouterr().err
+    assert "check failed: a worker reported a recent pass" in capsys.readouterr().err
 
 
 def test_the_ledger_row_is_written_before_the_clickhouse_checkpoint(

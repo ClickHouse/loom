@@ -169,9 +169,10 @@ async def reconcile(
         except Exception as e:  # noqa: BLE001 — a dry run reports its failure, not a traceback
             from server.core.error_summary import error_summary
 
+            # A restore refusal is a fixed message that quotes no stored value.
+            why = str(e) if type(e) is RuntimeError else error_summary(e)
             print(
-                f"loom reconcile: connected-account or crawl check failed: {error_summary(e)}",
-                file=sys.stderr,
+                f"loom reconcile: connected-account or crawl check failed: {why}", file=sys.stderr
             )
             return 1
         return 0
