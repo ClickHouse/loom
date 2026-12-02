@@ -107,8 +107,8 @@ class People:
                     qualified.update(row["work_addresses"] & set(p["missing"]))
             return {"qualified": sorted(qualified)}
         if "loom.scim_users" in sql:
-            row = self.users.get(p["id"])
-            return {"x": 1} if row and not row["active"] else None
+            rows = [self.users.get(uid) for uid in p["ids"]]
+            return {"x": 1} if any(row and not row["active"] for row in rows) else None
         raise AssertionError(sql)
 
 

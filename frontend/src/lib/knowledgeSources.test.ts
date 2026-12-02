@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  detailsHidden,
   credentialLabel,
   emptySourceForm,
   folderIds,
@@ -52,6 +53,12 @@ describe("syncBadge", () => {
     expect(syncBadge(sync({ status: "rate_limited" }))).toMatchObject({ tone: "warn" });
     expect(syncBadge(sync({ status: "credential_invalid" }))).toMatchObject({ tone: "danger" });
     expect(syncBadge(sync({ status: "failed", error: "http_403" })).tip).toContain("http_403");
+  });
+
+  it("asks a refused crawl to be checked before its key is replaced", () => {
+    const tip = syncBadge(sync({ status: "credential_invalid" }), "crawl").tip;
+    expect(tip).toContain("Check the source and its delegation");
+    expect(tip).toContain("knowledge.source.rotate");
   });
 
   it("directs retired Meet sources to Google Drive without suggesting credential rotation", () => {
@@ -354,5 +361,15 @@ describe("connected source requests", () => {
         links: Array.from({ length: 21 }, (_, n) => `https://linear.app/project/${n}`).join("\n"),
       }),
     ).toContain("Use at most 20 links.");
+  });
+});
+
+describe("detailsHidden", () => {
+  it("reads a non-shared source answered with no items as withheld", () => {
+    expect(detailsHidden({ credential_mode: "crawl", items: [] })).toBe(true);
+    expect(detailsHidden({ credential_mode: "connected", items: [] })).toBe(true);
+    expect(detailsHidden({ credential_mode: "later-mode", items: [] })).toBe(true);
+    expect(detailsHidden({ credential_mode: "crawl", items: [{ type: "folder", id: "f" }] })).toBe(false);
+    expect(detailsHidden({ credential_mode: "shared", items: [] })).toBe(false);
   });
 });

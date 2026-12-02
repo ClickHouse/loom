@@ -9,6 +9,7 @@ from server.code.app.search.calibrate import _calibrate
 from server.code.app.search.fusion import _fuse
 from server.code.app.search.gather import _gather_legs
 from server.code.app.search.history import _serve_history_anchors
+from server.code.app.search.priors import asks_for_docs, asks_for_tests
 from server.code.app.search.rank import _rank_units
 from server.code.app.search.routes import _route_before_legs
 from server.code.app.search.serve import _abstain_no_hits, _explain_score, _serve_page
@@ -17,8 +18,32 @@ from server.code.app.search.vector import _resolve_vector_arm
 from server.code.app.search.window import _order_window
 from server.code.app.search_legs import resolve_deadline_ms
 from server.code.domain import deadline as code_deadline
+from server.code.domain.extract.tokenize import code_tokens
+from server.code.domain.index import query_trim
 from server.code.domain.search_scope import SearchScope
 from server.code.store.index import CodeRepo
+from server.settings import settings
+
+
+def _search_text(query: str, report: str, work: dict[str, int]) -> str:
+    """The text the routes, the legs and the priors read for `query`: the query, or
+    under `code_search_report_prose` the prose of a long report
+    (`query_trim.search_text`). The prose is read only when it asks for tests and for
+    documentation as the query does: a caller reads what a search asked for from the
+    query it sent, and keeps the tests and the documents of the answer by it. `work`
+    receives the query's lexeme count when the prose is read."""
+    if not settings.code_search_report_prose:
+        return query
+    lead = query_trim.search_text(query, report, settings.code_search_query_max_tokens)
+    if lead is query or _asks(lead) != _asks(query):
+        return query
+    work["query_as_sent_tokens_in"] = len(code_tokens(query))
+    return lead
+
+
+def _asks(text: str) -> tuple[bool, bool]:
+    """Whether `text` asks for tests, and for documentation."""
+    return asks_for_tests(text), asks_for_docs(text)
 
 
 async def search(
@@ -27,7 +52,8 @@ async def search(
     ns: str,
     *,
     query: str,
-    # the text `query` opens, for the definition leg; "" = the query
+    # the text `query` opens, for the definition leg and a long report's prose; "" = the
+    # query
     report: str = "",
     top_k: int = 5,
     token_budget: int = 0,
@@ -81,6 +107,11 @@ async def search(
     )
     work = {"lexical_queries": 0, "vector_queries": 0, "symbol_queries": 0, "embedding_calls": 0}
     result.retrieval_work = work
+    # The routes, the legs and the priors read one text. The definition leg reads the
+    # text as sent, for the names and the frames its pasted code holds, and a reranker
+    # reads the query as sent.
+    as_sent, asked = report or query, query
+    query = _search_text(query, report, work)
     st = await _route_before_legs(
         repo,
         org,
@@ -109,7 +140,7 @@ async def search(
         ns,
         st,
         query=query,
-        report=report,
+        report=as_sent,
         embedder=embedder,
         vec_embedder=vec_embedder,
         shortlist_n=shortlist_n,
@@ -152,6 +183,7 @@ async def search(
         st,
         fused,
         query=query,
+        rerank_query=asked,
         top_k=top_k,
         min_fan_in=min_fan_in,
         sort_by=sort_by,
