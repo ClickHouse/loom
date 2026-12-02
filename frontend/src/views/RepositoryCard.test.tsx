@@ -37,6 +37,8 @@ const SOURCES = vi.hoisted(() => [
   {
     name: "design-docs",
     kind: "gdrive",
+    credential_mode: "shared",
+    access: "namespace",
     config: { folder_ids: ["1AbCdEfGhIjKlMnOp"], include: ["docs"] },
     created_by: "maintainer@example.com",
     created_at: "2026-10-01T00:00:00Z",

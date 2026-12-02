@@ -33,11 +33,11 @@ export interface KnowledgeSource {
   kind: string;
   /** "shared" or "connected"; a later build may write another, which this one serves
    *  no action for but Retire. */
-  credential_mode?: string;
+  credential_mode: string;
   owner_subject?: string;
   owned_by_caller?: boolean;
   /** "namespace" or "mirrored"; a later build may write another. */
-  access?: string;
+  access: string;
   /** The ids and filters the source reads, in the form that names ids per kind; {} when
    *  an item has no place in it. Never a credential. */
   config: Record<string, unknown>;

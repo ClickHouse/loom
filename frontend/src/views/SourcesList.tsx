@@ -267,7 +267,7 @@ function ScopedSourcesList({
     // Apart from a connected source, the server serves only a shared source its namespace
     // reads: check, sync, rotate, edit and push refuse any other (a mode or access a later
     // build wrote included), and only Retire remains.
-    const served = (s.credential_mode ?? "shared") === "shared" && (s.access ?? "namespace") === "namespace";
+    const served = s.credential_mode === "shared" && s.access === "namespace";
     if (!connected) {
       if (!manageable) return [];
       if (!served) return disable([retire]);

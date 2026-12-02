@@ -139,7 +139,7 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
       if (
         !fresh ||
         fresh.kind !== source.kind ||
-        (fresh.credential_mode ?? "shared") !== (source.credential_mode ?? "shared") ||
+        fresh.credential_mode !== source.credential_mode ||
         (fresh.credential_mode === "connected" && (fresh.owned_by_caller !== true || detailsHidden(fresh)))
       ) {
         setError("This source is no longer available to edit. Close this dialog and refresh sources.");

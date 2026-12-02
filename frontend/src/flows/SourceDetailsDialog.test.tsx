@@ -7,6 +7,8 @@ import { SourceDetailsDialog } from "./SourceDetailsDialog";
 const DETAIL: KnowledgeSourceDetail = {
   name: "design-docs",
   kind: "gdrive",
+  credential_mode: "shared",
+  access: "namespace",
   config: { folder_ids: ["abc", "def"] },
   created_by: "alice",
   created_at: "",
@@ -116,7 +118,7 @@ describe("SourceDetailsDialog", () => {
   it.each([
     ["mirrored", "Provider access must be verified for each reader. Unverified access stays hidden."],
     ["namespace", "Everyone who can read this destination can read the imported content."],
-    [undefined, "Access mode is not available from this server."],
+    ["delegated", "This server stores an access mode this dashboard does not know."],
   ] as const)("shows the stored %s access mode without promising a provider check", async (access, text) => {
     vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({ ...DETAIL, access });
     render(<SourceDetailsDialog org="acme" namespace="code-x" name="design-docs" onClose={() => {}} />);

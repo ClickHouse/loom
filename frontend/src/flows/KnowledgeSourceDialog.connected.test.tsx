@@ -391,6 +391,17 @@ describe("connected account to document source", () => {
     expect(addKnowledgeSource).not.toHaveBeenCalled();
   });
 
+  it("clears a typed shared credential when the account is switched", async () => {
+    render(<AddSourceDialog open onOpenChange={() => {}} {...NS} label="Team library" allowShared onAdded={vi.fn()} />);
+    await screen.findByText("Using reader@example.com.");
+    await userEvent.click(screen.getByRole("radio", { name: "Shared credential" }));
+    fireEvent.change(screen.getByLabelText(/^Service account key/), { target: { value: "private-shared-key" } });
+    await userEvent.click(screen.getByRole("radio", { name: "My connected account" }));
+    await userEvent.click(screen.getByRole("radio", { name: "Shared credential" }));
+    // The key belonged to the shared account mode: switching away dropped it.
+    expect(screen.getByLabelText(/^Service account key/)).toHaveValue("");
+  });
+
   it("keeps keyboard focus on Refresh account during its own read", async () => {
     open();
     await screen.findByText("Using reader@example.com.");

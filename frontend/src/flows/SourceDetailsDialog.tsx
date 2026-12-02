@@ -55,7 +55,7 @@ export function SourceDetailsDialog({
                 ? "Provider access must be verified for each reader. Unverified access stays hidden."
                 : detail.access === "namespace"
                   ? "Everyone who can read this destination can read the imported content."
-                  : "Access mode is not available from this server."}
+                  : "This server stores an access mode this dashboard does not know."}
             </MetaRow>
             {/* What it reads: its items; a recording source's config, or an older
                 server's, which answers no items. */}

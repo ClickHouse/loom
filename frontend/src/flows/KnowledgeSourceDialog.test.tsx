@@ -491,7 +491,7 @@ describe("SyncNowDialog", () => {
 });
 
 describe("RetireSourceDialog", () => {
-  function renderRetire(enabled: boolean, onRetired: () => void, access: "namespace" | "mirrored" | undefined) {
+  function renderRetire(enabled: boolean, onRetired: () => void, access: string) {
     render(
       <RetireSourceDialog
         open
@@ -527,8 +527,8 @@ describe("RetireSourceDialog", () => {
     { enabled: false, requested: true, pending: 7 },
   ])("keeps unknown-policy retirement explicit: %j", async ({ enabled, requested, pending }) => {
     vi.mocked(removeKnowledgeSource).mockResolvedValue({ name: "design-docs", documents_pending: pending });
-    const onRetired = renderRetire(enabled, vi.fn(), undefined);
-    expect(screen.getByText(/stored access policy is unavailable/)).toBeInTheDocument();
+    const onRetired = renderRetire(enabled, vi.fn(), "delegated");
+    expect(screen.getByText(/stored access mode is one this dashboard does not know/)).toBeInTheDocument();
     expect(screen.queryByText(/documents it wrote stay/)).not.toBeInTheDocument();
     const request = screen.getByRole("checkbox", { name: "Request retirement of imported documents" });
     expect(request).not.toBeChecked();
