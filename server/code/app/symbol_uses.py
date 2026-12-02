@@ -228,9 +228,11 @@ def build_block(
     seeds: list[dict[str, Any]],
     *,
     floor: float,
+    stale: bool = False,
 ) -> dict[str, Any]:
     """The compact block from the two reads' rows. Pure; the tests hold it
-    to a stub repo."""
+    to a stub repo. `stale`: the namespace holds a file marked stale, which may hold a
+    caller no edge shows."""
     live = prefer_scip_edges(edges)
     edge_sites = {(str(e["path"]), int(e["line"])) for e in live}
     sites = [
@@ -259,7 +261,7 @@ def build_block(
         "files": len({s["path"] for s in sites}),
         "top": top,
         "truncated": len(sites) > len(top),
-        "epistemic": "exact" if compiler_seed and declined == 0 else "lower_bound",
+        "epistemic": "exact" if compiler_seed and declined == 0 and not stale else "lower_bound",
     }
 
 
@@ -284,6 +286,7 @@ async def uses_brief(
     handed on so the definitions' `fan_in` field does not read the table
     twice. Never raises: a read that did not answer yields the noted block."""
     from server.code.app import fan_in as code_fan_in
+    from server.code.app.symbol.coverage import _marked_stale
 
     ids = [str(r.get("symbol_id") or "") for r in rows if r.get("symbol_id")]
     stats: dict[str, dict[str, Any]] = {}
@@ -306,9 +309,10 @@ async def uses_brief(
         return mention_block(lines, truncated=truncated), stats
     names = bare_names(rows)
     try:
-        edges, misses = await asyncio.gather(
+        edges, misses, marked = await asyncio.gather(
             repo.edges_for_symbols(org, ns, ids, direction="callers", limit=READ_CAP),
             repo.live_call_misses_for_names(org, ns, names, limit=READ_CAP) if names else _none(),
+            _marked_stale(repo, org, ns),
         )
     except Exception as e:  # noqa: BLE001 — additive, never fatal
         logger.debug("code.symbol uses leg failed: %s", e)
@@ -316,7 +320,7 @@ async def uses_brief(
     if len(edges) >= READ_CAP or len(misses) >= READ_CAP:
         return hub_block(_count_floor(edges, misses, rows)), stats
     floor = float(settings.code_callers_candidate_min_confidence)
-    return build_block(edges, misses, rows, floor=floor), stats
+    return build_block(edges, misses, rows, floor=floor, stale=bool(marked)), stats
 
 
 async def _none() -> list[dict[str, Any]]:

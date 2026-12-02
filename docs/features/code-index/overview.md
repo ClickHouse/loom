@@ -298,8 +298,10 @@ generated from the same schemas.
   The first three are answers; no fallback grep is needed.
 
 - **`epistemic`.** `code.callers` and `code.impact` answer `exact` when the compiler
-  tier covers every seed file, no call site named like a seed was declined, and no
-  override seed lacks its base. Otherwise `lower_bound`, with `causes`:
+  tier covers every seed file, no call site named like a seed was declined, no
+  override seed lacks its base, and no file in the namespace is marked stale because the
+  compiler tier skipped its document (it may hold a caller no edge shows). Otherwise
+  `lower_bound`, with `causes`:
   `unresolved_calls`, `ambiguous_calls`, `dispatch_seeds_missing`,
   `treesitter_only_files`, `external_calls`, `ctor_edges_absent`, `scip_stale_files`,
   `truncated`. History answers are always `lower_bound`. No static index sees dispatch

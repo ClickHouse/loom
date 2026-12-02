@@ -16,9 +16,9 @@ from server.code.app.common import (
 )
 from server.code.app.spans import code_span, set_code_span_attributes, span_attrs
 from server.code.app.symbol.coverage import (
+    _coverage_and_marks,
     _declined_safe,
     _graph_paths,
-    _scip_coverage,
     _unindexed_paths,
 )
 from server.code.app.symbol.diff import (
@@ -72,7 +72,7 @@ async def handle_code_test_gate(input: CodeTestGateInput) -> CodeTestGateOutput:
         (
             links,
             (unresolved_n, ambiguous_n),
-            scip_paths,
+            (scip_paths, marked),
             unindexed,
         ) = await asyncio.gather(
             link_tests(
@@ -86,7 +86,7 @@ async def handle_code_test_gate(input: CodeTestGateInput) -> CodeTestGateOutput:
                 neighbors=settings.code_test_neighbor_rows,
             ),
             _declined_safe(repo, org, ns, touched),
-            _scip_coverage(repo, org, ns, known_paths, symbol_rows),
+            _coverage_and_marks(repo, org, ns, known_paths, symbol_rows),
             _unindexed_paths(repo, org, ns, bare_paths),
         )
         impacted = links.impacted
@@ -104,6 +104,7 @@ async def handle_code_test_gate(input: CodeTestGateInput) -> CodeTestGateOutput:
         seed_paths=[*known_paths, *sorted(unindexed)],
         scip_paths=scip_paths,
         unindexed_paths=unindexed,
+        scip_stale=bool(marked),
         truncated=links.capped,
     )
     # The graph is never proof that no test runs a definition: the answer is `measured`

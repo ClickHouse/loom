@@ -5,6 +5,7 @@ constructor call edges were ingested (process cache).
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
 
@@ -93,6 +94,34 @@ async def _scip_stale(
     except Exception as e:  # noqa: BLE001 — a freshness read must not fail the walk
         logger.debug("scip staleness read skipped: %s", e)
         return set(paths)
+
+
+# Stands for the namespace's marks when their read failed: the answer falls to a lower
+# bound, and the note says the marks were not read.
+MARKS_UNREAD = "(stale marks unread)"
+
+
+async def _marked_stale(repo: CodeRepo, org: str, ns: str) -> set[str]:
+    """Files any compiler tier holds marked stale in the namespace: a delta skipped their
+    document, so each may hold a call no edge shows, to a seed neither it nor any served
+    edge path names. An incoming answer (callers, an impact radius, the tests linked
+    through callers) is not exact while one is. One read of the namespace's mark rows
+    per query, never cached: a delta may mark a file at any time. Fail-open to UNPROVEN:
+    a failed read counts as a mark."""
+    try:
+        return await repo.scip_stale_marks(org, ns)
+    except Exception as e:  # noqa: BLE001 — a freshness read must not fail the answer
+        logger.debug("scip stale-marks read skipped: %s", e)
+        return {MARKS_UNREAD}
+
+
+async def _coverage_and_marks(
+    repo: CodeRepo, org: str, ns: str, paths: list[str], rows: list[dict[str, Any]]
+) -> tuple[set[str], set[str]]:
+    """(`_scip_coverage`, `_marked_stale`) for an incoming answer, read together."""
+    return await asyncio.gather(
+        _scip_coverage(repo, org, ns, paths, rows), _marked_stale(repo, org, ns)
+    )
 
 
 def _graph_paths(paths: list[str], rows: list[dict[str, Any]]) -> tuple[list[str], list[str]]:

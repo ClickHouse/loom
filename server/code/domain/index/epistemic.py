@@ -28,7 +28,10 @@ in fact exact. Both are knowable from what the handler already holds:
                                          run skipped: its line and caller come
                                          from content that tier never saw; or a
                                          seed in such a file, whose own calls
-                                         and callers may be missing
+                                         and callers may be missing; for an
+                                         incoming answer, any file the
+                                         namespace holds marked skipped, which
+                                         may hold a caller no edge shows
                  truncated               the walk stopped short of the graph (a node
                                          cap, a hop read cut at its row limit, a
                                          page): the answer lists part of it

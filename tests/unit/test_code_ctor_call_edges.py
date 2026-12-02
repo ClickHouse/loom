@@ -608,8 +608,8 @@ class _ReadRepo:
     async def scip_stale_paths(self, org, ns, paths):
         return {p for p in paths if p in getattr(self, "stale_paths", set())}
 
-    async def scip_stale_marks(self, org, ns, tier):
-        return set(self.stale_marks) if tier == "clang" else set()
+    async def scip_stale_marks(self, org, ns, tier=None):
+        return set(self.stale_marks) if tier in ("clang", None) else set()
 
     async def all_state(self, org, ns):
         self.state_reads += 1
@@ -708,7 +708,8 @@ async def test_a_skipped_file_withdraws_the_claim_a_clean_full_run_made(intel) -
             )
         )
     assert out.edges == [] and out.epistemic == "lower_bound"
-    assert out.causes == [ep.CAUSE_CTOR]
+    # and the marked file may hold any caller, not only a factory call
+    assert out.causes == [ep.CAUSE_CTOR, ep.CAUSE_STALE]
 
 
 async def test_a_mark_written_after_the_probe_is_cached_withdraws_exact(intel) -> None:
@@ -732,7 +733,7 @@ async def test_a_mark_written_after_the_probe_is_cached_withdraws_exact(intel) -
     assert (await callers()).epistemic == "exact"
     repo.stale_marks = {"src/new.cpp"}
     out = await callers()
-    assert out.epistemic == "lower_bound" and out.causes == [ep.CAUSE_CTOR]
+    assert out.epistemic == "lower_bound" and out.causes == [ep.CAUSE_CTOR, ep.CAUSE_STALE]
     repo.stale_marks = set()
     assert (await callers()).epistemic == "exact"
     assert repo.state_reads == 1  # all three answers went through the one cached probe

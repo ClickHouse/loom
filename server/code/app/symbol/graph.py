@@ -36,6 +36,7 @@ from server.code.app.symbol.coverage import (
     _declined_safe,
     _env_fields,
     _has_ctor_seed,
+    _marked_stale,
     _scip_coverage,
     _scip_stale,
 )
@@ -385,16 +386,19 @@ async def _floor_reads(
     """((unresolved, ambiguous), scip-covered seed paths, dispatch seeds missing, stale
     paths), gathered so a cancelled call takes every read down. The declined count is the
     walk's blind spot: sites named like the seed for callers, the seed's own declined call
-    sites for callees."""
+    sites for callees. A callers answer also counts every file the namespace holds
+    marked stale: it may hold the seed's first caller, which no edge or seed path names."""
     coverage = _scip_coverage(repo, org, ns, seed_paths, seeds)
     stale = _scip_stale(repo, org, ns, edges_out, seed_paths)
     dispatch_missing = False
+    marked: set[str] = set()
     if direction == "callers":
-        declined, scip_paths, dispatch_missing, stale_paths = await asyncio.gather(
+        declined, scip_paths, dispatch_missing, stale_paths, marked = await asyncio.gather(
             _declined_safe(repo, org, ns, seeds),
             coverage,
             _dispatch_missing(repo, org, ns, seeds, dispatch_rows, attempted=dispatch_attempted),
             stale,
+            _marked_stale(repo, org, ns),
         )
     else:
         declined, scip_paths, stale_paths = await asyncio.gather(
@@ -402,7 +406,7 @@ async def _floor_reads(
         )
     # a seed path the compiler tier does not cover is `treesitter_only_files` already
     served = {e.path for e in edges_out if e.tier == "scip"}
-    stale_paths = {p for p in stale_paths if p in served or p in scip_paths}
+    stale_paths = {p for p in stale_paths if p in served or p in scip_paths} | marked
     return declined, scip_paths, dispatch_missing, stale_paths
 
 
@@ -489,7 +493,7 @@ def _stale_note(stale_paths: set[str]) -> str:
     if not stale_paths:
         return ""
     return (
-        f"compiler-tier edges from {len(stale_paths)} file(s) changed since that tier "
-        f"last ran or skipped by it ({', '.join(sorted(stale_paths)[:3])}): their lines "
-        "may be stale"
+        f"{len(stale_paths)} file(s) changed since the compiler tier last ran or skipped "
+        f"by it ({', '.join(sorted(stale_paths)[:3])}): edges from them may be stale, and "
+        "calls in them missing"
     )
