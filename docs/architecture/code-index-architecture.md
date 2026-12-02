@@ -763,6 +763,40 @@ or the request a long prompt opens with. They are counted in the question as sen
 template's headings before the title are among them. A long prompt that states its
 request after that opening is ranked as a report.
 
+With `LOOM_CODE_SEARCH_REPORT_PROSE` on, a report that long is searched by its prose.
+The lexical leg keeps the 32 rarest lexemes of a long question, and in a report with a
+pasted reproducer those are the reporter's own variable names. The routes, the legs and
+the priors then read the text without what it pastes:
+
+- A fenced block, a `{{{ }}}` block, a `<details>` block and an HTML comment, each
+  opened at the start of a line, at any indent (under a list item the block is
+  indented as the item's text is). A fence is a line that starts with three or more
+  backticks or with three tildes. A block with no close runs to the end of the text.
+  The same characters inside a line are a mention or inline code, and are read.
+- An indented code line. An indented line directly under a list item, with no blank
+  line between, is the item's wrapped text or a nested item, and is read.
+- An interpreter prompt line (`>>>`) and the `...` lines under it, at any indent. The
+  output under them is read: a report often goes on in prose with no blank line after
+  it. In a text with a quote line one or two levels deep, a `>>>` line is a quote and
+  is read.
+- A task-list line, and the heading lines of a text with three or more of them, a
+  filled-in form. With fewer, a heading is the title or the request and is read.
+
+The text is the request's `report` when it sends one, read no further than the length
+of `query`. The prose replaces the question only when the prose itself has more lexemes
+than the cap and asks for tests and for documentation as the question does. A report
+that is mostly code is searched as sent, and so is one whose prose opens with another
+request than the question: a caller reads what a search asked for from the query it
+sent, and keeps the tests and the documents of an answer by it. The definition leg
+reads the text as sent: a name or a traceback frame inside the pasted code still gets
+its place. A reranker also reads the query as sent.
+
+A search that read the prose says so. `retrieval_work` carries
+`query_as_sent_tokens_in`, the lexeme count of the query as sent, and
+`score_explanation` reads `query_prose(tokens_as_sent=N)`. The long question trim then
+counts the prose: `query_trimmed_tokens_in`, and `tokens_in` in the
+`query_trimmed(...)` fragment of `score_explanation`, are the prose's lexemes.
+
 Under the `functions_first` kind prior (`LOOM_CODE_SEARCH_KIND_PRIOR`, or `kind_prior`
 on a request) a question that long is ranked functions first: the fix of a report most
 often edits a function, and a class skeleton or a module-level chunk that repeats the
