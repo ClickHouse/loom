@@ -5,9 +5,9 @@ it. The innermost frames of a pasted Python traceback are read by file and name 
 served there first, each as the chunk that holds its source line, and the names are
 then read outside the traceback. A caller that searches with the opening of a report
 sends the report for the leg to read. A plain word is never looked up, an owner is
-kept as written, an ambiguous name is dropped, and the fusion, every stage that orders
-the ranking and the confidence of the other units are those of the same search without
-the leg."""
+kept as written, an ambiguous name is dropped, a name the text only calls from pasted
+Python names no method, and the fusion, every stage that orders the ranking and the
+confidence of the other units are those of the same search without the leg."""
 
 from __future__ import annotations
 
@@ -46,7 +46,11 @@ pytestmark = pytest.mark.usefixtures("scalar_code_repo")
 
 
 def _names(query: str, limit: int = 32) -> list[str]:
-    return [".".join(name) for name in spelled_names(query, limit)]
+    return [".".join(name) for name in spelled_names(query, limit)[0]]
+
+
+def _pasted_calls(query: str, limit: int = 32) -> list[str]:
+    return sorted(name[0] for name in spelled_names(query, limit)[1])
 
 
 # ---- the names a query spells out ---------------------------------------------------
@@ -137,6 +141,76 @@ def test_names_come_in_reading_order_once_each_and_stop_at_the_limit() -> None:
     query = "bulk_update() then save_base then self.bulk_update again and `bulk_update`"
     assert _names(query) == ["bulk_update", "save_base"]
     assert _names("a_b c_d e_f g_h", limit=2) == ["a_b", "c_d"]
+
+
+_PASTED = """\
+`str.len()` is off by one, see `pad_to`.
+
+```Python
+import pkg
+from pkg.signing import dumps
+
+class Report(pkg.Base):
+    def render(self, rows):
+        self.pad_to(len(rows))
+        return dumps(Query(rows).combine(rows))
+
+report = Report()
+print(render_all(report), len(report.rows))
+```
+
+It prints nothing. Calling render() by hand works.
+"""
+
+
+def test_a_name_only_called_without_a_receiver_in_pasted_python_is_told_apart() -> None:
+    assert _names(_PASTED) == [
+        "str.len",
+        "pad_to",
+        "pkg.signing",
+        "Report",
+        "pkg.Base",
+        "render",
+        "len",
+        "dumps",
+        "Query",
+        "print",
+        "render_all",
+        "report.rows",
+    ]
+    # `pad_to` is backticked and called on `self`; `render` is defined by the code and
+    # called in a sentence; `Report` is defined there; `str.len` has an owner
+    assert _pasted_calls(_PASTED) == ["Query", "dumps", "len", "print", "render_all"]
+    # a receiver in the code, a spelling in the prose or the name's own `def` line each
+    # make it a name like any other
+    assert _pasted_calls("```python\nself.len()\nlen(rows)\n```") == []
+    assert _pasted_calls("`len()` is wrong\n```python\nlen(rows)\n```") == []
+    assert _pasted_calls("```python\nlen(rows)\n```\nlen() is wrong") == []
+    assert _pasted_calls("```python\nasync def  save_all(rows):\n    save_all(rows)\n```") == []
+    assert _pasted_calls("```python\nundef save_all(rows)\n```") == ["save_all"]
+    # a name that is not called is not one, in the code or outside it
+    assert _pasted_calls("```python\nsorted(rows, key=sort_key)\n```") == ["sorted"]
+    # a mention past the last name kept is still read
+    assert _pasted_calls("```py\nlen(rows)\n```\na_b then `len()`", limit=1) == []
+    assert _names("```py\nlen(rows)\n```\na_b then `len()`", limit=1) == ["len"]
+
+
+def test_only_a_fenced_block_marked_as_python_is_pasted_python() -> None:
+    def fenced(opening: str, closing: str = "```") -> list[str]:
+        return _pasted_calls(f"It fails.\n{opening}\nlen(rows)\n{closing}\n")
+
+    assert fenced("```python") == fenced("```py") == fenced("~~~ Python3", "~~~") == ["len"]
+    # as a browser sends it, indented under a list item, or cut before its closing fence
+    assert fenced("```python\r", "```\r") == fenced("  ```python", "  ```") == ["len"]
+    assert _pasted_calls("```python\nlen(rows)") == ["len"]
+    # a fence that names no language, or another one, may hold output: `len()` in an
+    # error message is how the message spells a method
+    assert fenced("```") == fenced("```pytb") == fenced("```python-traceback") == []
+    assert fenced("```console") == fenced("```cpp") == []
+    # the block ends at its closing fence, and a line of the query is no block
+    assert _pasted_calls("```python\nx = 1\n```\nlen(rows) fails") == []
+    assert _pasted_calls("see ```python len(rows) ```") == []
+    assert _pasted_calls("len(rows) fails") == []
 
 
 # ---- the definitions read for them --------------------------------------------------
@@ -285,7 +359,7 @@ def test_an_owner_the_symbol_table_does_not_record_names_nothing() -> None:
     # a module of another library: the repository's `dumps` is not `json.dumps`
     assert (
         named_definitions(
-            spelled_names("json.dumps(payload) raises", 32), _SYMBOLS, asks_tests=False
+            spelled_names("json.dumps(payload) raises", 32)[0], _SYMBOLS, asks_tests=False
         )
         == []
     )
@@ -294,11 +368,64 @@ def test_an_owner_the_symbol_table_does_not_record_names_nothing() -> None:
     assert named_definitions([_name("SubQuery.combine")], _SYMBOLS, asks_tests=False) == []
     # the same members named alone, or behind a receiver, are read
     assert named_definitions(
-        spelled_names("dumps(payload) raises", 32), _SYMBOLS, asks_tests=False
+        spelled_names("dumps(payload) raises", 32)[0], _SYMBOLS, asks_tests=False
     ) == [[("pkg/signing.py", "pkg.signing::dumps")]]
     assert named_definitions(
-        spelled_names("self.combine() fails", 32), _SYMBOLS, asks_tests=False
+        spelled_names("self.combine() fails", 32)[0], _SYMBOLS, asks_tests=False
     ) == [[("pkg/query.py", "pkg.query::Query::combine"), ("pkg/tree.py", "pkg.tree::Q::combine")]]
+
+
+def _reached(query: str, symbols: list[dict[str, Any]]) -> list[str]:
+    names, pasted_calls = spelled_names(query, 32)
+    found = named_definitions(names, symbols, pasted_calls=pasted_calls, asks_tests=False)
+    return [d[1] for name in found for d in name]
+
+
+def test_a_name_only_called_from_pasted_python_names_no_method() -> None:
+    symbols = [
+        _sym("len", "pkg.accessor::StringAccessor::len", "pkg/accessor.py"),
+        _sym("pad_to", "pkg.report::Base::pad_to", "pkg/report.py"),
+        _sym("render", "pkg.report::Base::render", "pkg/report.py"),
+        _sym("dumps", "pkg.signing::dumps", "pkg/signing.py"),
+        _sym("Query", "pkg.query::Query", "pkg/query.py"),
+        _sym("render_all", "pkg.report::render_all", "pkg/report.py"),
+        _sym("render_all", "pkg.report::Base::render_all", "pkg/report.py"),
+    ]
+    # `len(rows)` is the builtin: the one `len` of the repository is a method, which
+    # no bare call reaches. The method called on `self`, the one the prose calls, the
+    # function, the class and the function of the two `render_all` are named as before
+    assert _reached(_PASTED, symbols) == [
+        "pkg.report::Base::pad_to",
+        "pkg.report::Base::render",
+        "pkg.signing::dumps",
+        "pkg.query::Query",
+        "pkg.report::render_all",
+    ]
+    # the same call outside a Python block, or beside a spelling in the prose, names
+    # the method as it did
+    method = ["pkg.accessor::StringAccessor::len"]
+    assert _reached("len(rows) is off by one", symbols) == method
+    assert _reached("```\nlen(rows)\n```", symbols) == method
+    assert _reached("`len` is off by one\n```python\nlen(rows)\n```", symbols) == method
+    assert _reached("```python\nself.len()\n```", symbols) == method
+    # a function nested in another, or a class in a class, is not reached either
+    nested = [
+        _sym("helper", "pkg.a::outer::helper", "pkg/a.py"),
+        _sym("Meta", "pkg.a::Model::Meta", "pkg/a.pyi"),
+    ]
+    assert _reached("```python\nhelper(Meta())\n```", nested) == []
+    assert _reached("helper(Meta())", nested) == ["pkg.a::outer::helper", "pkg.a::Model::Meta"]
+    # a definition in another language stays: the rule reads Python's scopes
+    other = [_sym("len", "pkg::Buffer::len", "src/buffer.cpp")]
+    assert _reached("```python\nlen(rows)\n```", other) == ["pkg::Buffer::len"]
+    # the definitions are counted before the methods are left out: a name defined in
+    # too many places does not start to say where
+    crowd = [
+        _sym("load", "pkg.io::load", "pkg/io.py"),
+        *[_sym("load", f"pkg.m{i}::C{i}::load", f"pkg/m{i}.py") for i in range(3)],
+    ]
+    assert _reached("```python\nload(path)\n```", crowd) == []
+    assert _reached("```python\nload(path)\n```", crowd[:3]) == ["pkg.io::load"]
 
 
 def test_definitions_follow_the_query_order_within_the_prefix_and_the_bound() -> None:
@@ -976,6 +1103,26 @@ def test_a_name_spelled_with_its_owner_is_served_before_the_first_other_name() -
     )
     report = "`_format_float` is called by `_format_image`: see astropy.io.fits.card._format_float(value)."
     assert served(astropy, report) == ["_format_float"]
+
+
+def test_a_builtin_called_in_a_pasted_reproducer_takes_no_place() -> None:
+    repo = _Defined(
+        ("pkg/accessor.py", "pkg.accessor::StringAccessor::len"),
+        ("pkg/concat.py", "pkg.concat::concat"),
+    )
+    reproducer = "rows = concat([a, b])\nprint(len(rows.data))\n"
+    # the reproducer's `len` is not the accessor's method, and the function it calls
+    # is the first name with a definition
+    report = f"Concatenating runs out of memory.\n\n```python\n{reproducer}```\n"
+    assert _framed_leg(repo, report) == (["pkg.concat::concat"], {"named_definitions": 1})  # type: ignore[arg-type]
+    # with no other name defined, the leg serves nothing in the method's place
+    only = _Defined(("pkg/accessor.py", "pkg.accessor::StringAccessor::len"))
+    assert _framed_leg(only, report) == ([], {})  # type: ignore[arg-type]
+    # the same lines outside a Python block are read as before
+    assert _framed_leg(only, f"Concatenating runs out of memory.\n{reproducer}") == (  # type: ignore[arg-type]
+        ["pkg.accessor::StringAccessor::len"],
+        {"named_definitions": 1},
+    )
 
 
 def _unit(cid: str, score: float) -> CodeUnit:
