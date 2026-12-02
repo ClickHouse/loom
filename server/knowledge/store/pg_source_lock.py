@@ -66,6 +66,9 @@ async def exclusive(org: str, namespace: str, *, wait_s: float) -> AsyncIterator
                 "set_config('tcp_keepalives_count', '3', false)",
                 f"{wait_ms}ms",
                 f"{wait_ms + 1000}ms",
+                # The session has no timeout of its own: a backend that stops answering
+                # here must not hold the source lease for as long as TCP takes to notice.
+                timeout=settings.pg_statement_timeout_ms / 1000,
             )
             # The client timeout must outlast lock_timeout as well.
             await conn.execute(
