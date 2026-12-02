@@ -49,7 +49,6 @@ class EnrollmentAuthority:
     """Server-resolved identity and owner scope; none originates from submitted wire fields."""
 
     org: str
-    owner_namespace: str
     owner: str
     origin: enrollment.WriteOrigin
     route: EnrollmentRoute
@@ -81,10 +80,7 @@ def _challenge(
     route = authority.route
     if (
         authority.org != route.approval_org
-        or not authority.owner_namespace
-        # A live read finds an account only in the source's collection, so the account
-        # is enrolled in the collection whose approval this checks.
-        or authority.owner_namespace != route.approval_namespace
+        or not route.approval_namespace
         or not authority.owner
         or authority.owner == "-"
         or type(route.approval_generation) is not int
@@ -95,9 +91,11 @@ def _challenge(
         or not 0 < generation < 2**63
     ):
         raise EnrollmentRefused()
+    # A live read finds an account only in the source's collection, so the account is
+    # enrolled in the collection whose approval this checks.
     account = enrollment.AccountKey(
         authority.org,
-        authority.owner_namespace,
+        route.approval_namespace,
         authority.owner,
         route.worker_id,
         route.profile_digest,

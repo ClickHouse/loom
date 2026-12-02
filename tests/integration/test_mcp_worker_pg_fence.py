@@ -358,8 +358,21 @@ async def _assert_accounts_stay_in_their_collection(case: _Case) -> None:
         challenge = accounts.Challenge(elsewhere, 1, uuid4(), issued_at, issued_at + 60)
         assert await accounts.issue_challenge(conn, challenge, case.approver.origin)
         assert await accounts.consume_challenge(conn, challenge, resource_space=case.realm)
+        # The team reader's own connection cannot be enrolled here as well.
+        rebind = accounts.AccountKey(
+            scope.org,
+            "elsewhere",
+            reader.requester,
+            reader.worker_id,
+            reader.profile_digest,
+            reader.connection_id,
+        )
+        second = accounts.Challenge(rebind, 2, uuid4(), issued_at, issued_at + 60)
+        if await accounts.issue_challenge(conn, second, case.approver.origin):
+            assert not await accounts.consume_challenge(conn, second, resource_space=case.realm)
     args = (reader.requester, reader.worker_id)
-    assert await accounts.current_reader_account(scope.org, "team", *args, reader.connection_id)
+    team = await accounts.current_reader_account(scope.org, "team", *args, reader.connection_id)
+    assert team is not None and team[1].generation == 1 and team[1].active
     # Each collection's account answers only there.
     assert not await accounts.current_reader_account(
         scope.org, "elsewhere", *args, reader.connection_id

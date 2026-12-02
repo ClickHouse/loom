@@ -1,6 +1,5 @@
 """The enrollment challenge binds the account to the approval's own collection."""
 
-from dataclasses import replace
 from unittest.mock import AsyncMock, Mock
 from uuid import UUID
 
@@ -15,10 +14,10 @@ from server.knowledge.app.mcp_worker_enrollment_flow import (
 from server.knowledge.store.pg_mcp_worker_enrollment import WriteOrigin
 
 
-def _authority(owner_namespace: str = "team") -> EnrollmentAuthority:
+def _authority(collection: str = "team") -> EnrollmentAuthority:
     route = EnrollmentRoute(
         approval_org="org",
-        approval_namespace="team",
+        approval_namespace=collection,
         worker_id=UUID(int=2),
         profile_digest="a" * 64,
         approval_generation=3,
@@ -29,7 +28,6 @@ def _authority(owner_namespace: str = "team") -> EnrollmentAuthority:
     )
     return EnrollmentAuthority(
         org="org",
-        owner_namespace=owner_namespace,
         owner="alice",
         origin=WriteOrigin("agent", "-", "alice", "asserted"),
         route=route,
@@ -42,8 +40,6 @@ def test_the_account_is_enrolled_in_the_approval_collection() -> None:
     assert challenge.account.namespace == "team"
 
 
-def test_an_account_for_another_collection_is_refused() -> None:
+def test_an_approval_without_a_collection_is_refused() -> None:
     with pytest.raises(EnrollmentRefused):
-        _challenge(_authority("personal"), UUID(int=4), 1)
-    with pytest.raises(EnrollmentRefused):
-        _challenge(replace(_authority(), owner_namespace=""), UUID(int=4), 1)
+        _challenge(_authority(""), UUID(int=4), 1)
