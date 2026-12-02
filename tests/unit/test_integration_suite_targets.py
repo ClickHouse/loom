@@ -10,11 +10,12 @@ default host.
 from __future__ import annotations
 
 import ast
-import inspect
 import re
 from pathlib import Path
 
 import pytest
+
+pytest_plugins = ("pytester",)
 
 SUITE = Path(__file__).resolve().parents[1] / "integration"
 CLIENT_FACTORY = "_resources.py"
@@ -115,14 +116,35 @@ def test_the_gate_catches_each_implicit_target(tmp_path: Path) -> None:
     ], found
 
 
-def test_cell_stores_requests_the_router_guard_before_the_clickhouse_pair():
-    """For a test that requests only `cell_stores`, pytest sets up its module-scoped
-    fixtures in the order `cell_stores` requests them, so the router guard must come
-    before the ClickHouse pair."""
+def test_cell_stores_without_a_router_skips_before_the_clickhouse_pair_is_created(
+    pytester, monkeypatch
+):
+    from server.core.schema import migrate
     from tests.integration import test_cell_attach as attach
 
-    requested = list(inspect.signature(attach.cell_stores).parameters)
-    assert requested.index("router_dsn") < requested.index("cell_clickhouse_databases")
+    for name in ("LOOM_PG_DSN", "LOOM_CH_HOST"):
+        monkeypatch.setenv(name, "owned-test-target")
+    monkeypatch.delenv("LOOM_ROUTER_PG_DSN", raising=False)
+    reached = []
+
+    def admin(**kwargs):
+        reached.append("ClickHouse")
+        raise AssertionError("the pair was created")
+
+    monkeypatch.setattr(attach, "ch_client_from_env", admin)
+    monkeypatch.setattr(migrate, "main", lambda args: reached.append("migration"))
+    pytester.makepyfile(
+        "from tests.integration.test_cell_attach import (\n"
+        "    cell_clickhouse_databases, cell_stores, genuine_cell_processes, router_dsn\n"
+        ")\n"
+        "async def test_uses_the_stores(cell_stores):\n"
+        "    raise AssertionError('cell_stores was set up')\n"
+    )
+    result = pytester.runpytest_inprocess(
+        "-p", "no:randomly", "-p", "no:cacheprovider", "-o", "asyncio_mode=auto"
+    )
+    result.assert_outcomes(skipped=1)
+    assert reached == []
 
 
 @pytest.mark.parametrize("fault", ["none", "second_create", "migration", "first_drop"])

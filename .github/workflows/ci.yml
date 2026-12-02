@@ -1147,6 +1147,7 @@ jobs:
           tail -100 server.log
           exit 1
       - name: pytest (Postgres authority, memory, knowledge, isolation and the SQL surface)
+        id: storage_pytest
         if: ${{ matrix.profile == 'storage' }}
         env:
           NATIVE_BOT_BOOTSTRAP_RECEIPT: ${{ runner.temp }}/native-bot-bootstrap-receipt.json
@@ -1230,7 +1231,7 @@ jobs:
           tests/integration/test_marked_durable_folds_native.py
           tests/integration/test_marked_sql_surface_native.py
       - name: Upload native bot bootstrap receipt
-        if: ${{ !cancelled() && matrix.profile == 'storage' }}
+        if: ${{ !cancelled() && steps.storage_pytest.outcome != 'skipped' && matrix.profile == 'storage' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-bot-bootstrap-postgres-${{ matrix.postgres }}
