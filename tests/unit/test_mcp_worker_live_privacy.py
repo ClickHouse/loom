@@ -4,8 +4,19 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from server.core.operation_privacy import KNOWLEDGE_SOURCE_LIVE
 from server.observability import ledger
+from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
+
+KNOWLEDGE_SOURCE_LIVE = "knowledge.source.live"
+
+
+def test_only_the_live_read_retains_no_payload() -> None:
+    from server.operations.registry import retains_no_payload
+
+    assert {op.name for op in ALL_OPERATIONS if op.retains_no_payload} == {KNOWLEDGE_SOURCE_LIVE}
+    assert retains_no_payload(KNOWLEDGE_SOURCE_LIVE)
+    assert not retains_no_payload("knowledge.search")
+    assert not retains_no_payload("no.such.op")
 
 
 @pytest.mark.parametrize("success", [True, False])
@@ -56,10 +67,10 @@ async def test_live_http_capture_ignores_namespace_consent(monkeypatch) -> None:
     monkeypatch.setattr(capture_consent, "resolve", consent)
     monkeypatch.setattr(genai, "set_capture_level", granted)
     call = SimpleNamespace(identity={"org": "test-org", "namespace": "docs"})
-    await http._grant_capture_level(SimpleNamespace(name=KNOWLEDGE_SOURCE_LIVE), call)
+    await http._grant_capture_level(OPERATIONS_BY_NAME[KNOWLEDGE_SOURCE_LIVE], call)
     consent.assert_not_awaited()
     granted.assert_not_called()
-    await http._grant_capture_level(SimpleNamespace(name="knowledge.search"), call)
+    await http._grant_capture_level(OPERATIONS_BY_NAME["knowledge.search"], call)
     granted.assert_called_once_with("full")
 
 
@@ -71,16 +82,15 @@ async def test_live_mcp_capture_ignores_namespace_consent(monkeypatch) -> None:
     consent = AsyncMock(return_value="full")
     monkeypatch.setattr(capture_consent, "resolve", consent)
     identity = {"org": "test-org", "namespace": "docs"}
-    assert await _capture_level(KNOWLEDGE_SOURCE_LIVE, identity) == "off"
+    assert await _capture_level(OPERATIONS_BY_NAME[KNOWLEDGE_SOURCE_LIVE], identity) == "off"
     consent.assert_not_awaited()
-    assert await _capture_level("knowledge.search", identity) == "full"
+    assert await _capture_level(OPERATIONS_BY_NAME["knowledge.search"], identity) == "full"
     consent.assert_awaited_once_with("test-org", "docs")
 
 
 @pytest.mark.asyncio
 async def test_registered_live_operation_is_read_only_and_disabled_without_a_directory() -> None:
     from server.knowledge.api.models_source_live import KnowledgeSourceLiveInput
-    from server.operations.registry import OPERATIONS_BY_NAME
     from server.transport.http import build_router
 
     operation = OPERATIONS_BY_NAME["knowledge.source.live"]
@@ -104,7 +114,6 @@ async def test_live_read_scope_refuses_at_http_and_mcp_admission(monkeypatch, sc
 
     from server.auth.jwt import AuthInfo
     from server.knowledge.api.models_source_live import KnowledgeSourceLiveInput
-    from server.operations.registry import OPERATIONS_BY_NAME
     from server.transport import gates, http, mcp_call
 
     op = OPERATIONS_BY_NAME[KNOWLEDGE_SOURCE_LIVE]
@@ -306,7 +315,6 @@ async def test_live_refuses_an_escaped_lone_surrogate_argument_name(monkeypatch)
 def test_live_reports_ignored_names_only_to_the_caller(monkeypatch, caplog, transport) -> None:
     from fastapi.responses import JSONResponse
 
-    from server.operations.registry import OPERATIONS_BY_NAME
     from server.transport import arg_check, lean_results
 
     monkeypatch.setattr(arg_check, "_NOTED", set())

@@ -134,9 +134,8 @@ credential export. An agent's own integration does not establish that authority.
 The Postgres tables hold collection approvals, worker accounts, their enrollment
 challenges and team reader links. Each row holds scoped identity, provenance, opaque
 bindings, generations and, for a challenge, its expiry; none holds a credential or an
-upstream endpoint. Expired challenges can be removed in bounded batches. Account
-revocation keeps its generation fence until erasure, and erasure removes every row in
-scope.
+upstream endpoint. Account revocation keeps its generation fence until erasure, and
+erasure removes every row in scope.
 
 ## Stored copies and refresh
 

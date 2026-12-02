@@ -28,8 +28,6 @@ from urllib.parse import quote
 
 from pydantic import AliasChoices, AliasPath, BaseModel
 
-from server.core.operation_privacy import retains_no_payload
-
 # Keys the transports read off the raw arguments themselves (consumer,
 # traffic class, explain for the MCP lean shape, and the idempotency key MCP
 # pops before validation). Never "ignored".
@@ -247,13 +245,14 @@ def named_argument_error(op: Any, args: Any) -> Any:
 _NOTED: set[tuple[str, str]] = set()
 
 
-def _note(op_name: str, keys: list[str]) -> None:
+def _note(op: Any, keys: list[str]) -> None:
     """One INFO line per (op, key) per process: the operator sees which
     clients lose which fields without a line per call."""
     import logging
 
-    if retains_no_payload(op_name):
+    if op.retains_no_payload:
         return
+    op_name = op.name
     fresh = [k for k in keys if (op_name, k) not in _NOTED]
     if not fresh:
         return
@@ -274,7 +273,7 @@ def response_body(op: Any, args: Any, result: Any) -> Any:
     body = scrub(op.output_model, body)  # a zero date is "never"
     block = ignored_block(op, args)
     if block:
-        _note(op.name, block["ignored_args"])
+        _note(op, block["ignored_args"])
     body = attach(body, block)
     return flag_response(body) if isinstance(body, dict) else body
 

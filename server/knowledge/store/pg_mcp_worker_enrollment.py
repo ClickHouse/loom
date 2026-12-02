@@ -109,11 +109,6 @@ SELECT EXISTS (SELECT FROM written) OR EXISTS (
 )
 """
 
-_GET = f"""
-SELECT generation, active, resource_space FROM loom.mcp_worker_accounts
-WHERE {_ACCOUNT_SCOPE}
-"""
-
 # A collection's account rows only: they are written and erased with that collection.
 _CURRENT_READER = """
 SELECT profile_digest, generation, active, resource_space FROM loom.mcp_worker_accounts
@@ -126,18 +121,6 @@ SET active = false, updated_at = clock_timestamp(),
     agent = $8, session_id = $9, actor = $10, source_class = $11
 WHERE {_ACCOUNT_SCOPE} AND generation = $7 AND active
 RETURNING true
-"""
-
-_PRUNE = """
-WITH expired AS (
-    SELECT nonce FROM loom.mcp_worker_enrollment_challenges
-    WHERE org = $1 AND expires_at <= floor(extract(epoch FROM statement_timestamp()))::bigint
-    ORDER BY expires_at, nonce LIMIT 1000 FOR UPDATE SKIP LOCKED
-), removed AS (
-    DELETE FROM loom.mcp_worker_enrollment_challenges AS challenge USING expired
-    WHERE challenge.org = $1 AND challenge.nonce = expired.nonce RETURNING 1
-)
-SELECT count(*) FROM removed
 """
 
 
@@ -200,16 +183,6 @@ async def consume_challenge(
     return (await conn.fetchval(_CONSUME, *_challenge_args(challenge), resource_space)) is True
 
 
-async def get_account(conn: Connection, account: AccountKey) -> AccountState | None:
-    """Read only the owner's exact account; inactive rows are generation fences."""
-    if not pg.enabled():
-        return None
-    row = await conn.fetchrow(_GET, *_account_args(account))
-    if row is None:
-        return None
-    return AccountState(row["generation"], row["active"], row["resource_space"])
-
-
 async def current_reader_account(
     org: str, namespace: str, owner: str, worker_id: UUID, connection_id: UUID
 ) -> tuple[str, AccountState] | None:
@@ -256,9 +229,3 @@ async def revoke_account(
     return (
         await conn.fetchval(_REVOKE, *_account_args(account), generation, *_origin_args(origin))
     ) is True
-
-
-async def prune_expired_challenges(conn: Connection, org: str) -> int:
-    """Remove at most one org-scoped batch of expired challenges, never account fences."""
-    _require_transaction(conn)
-    return int(await conn.fetchval(_PRUNE, org))

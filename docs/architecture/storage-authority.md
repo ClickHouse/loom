@@ -1246,21 +1246,20 @@ An erasure's `pg_knowledge.delete` step, after `pg_memory.delete`, runs on a con
 of its own in one transaction:
 
 1. It takes each namespace's document lock (`pg.KNOWLEDGE_LOCK_KEY`) alone, which every
-   commit holds shared, so no commit lands in a locked namespace between its read and
-   its delete. A user's scope locks every namespace holding the user's heads, deliveries,
-   dataset catalog rows or source worker enrollment, account, approval or reader rows
-   (an approval adding a first Postgres row elsewhere is found
-   by the residue census), reading again until no namespace more holds one. The user's
-   namespaces that hold only ClickHouse rows are read for evidence without a lock: a
-   commit there during the step makes a head carrying the user's id, which the residue
-   census finds, so the saga fails and runs again. Until the transaction ends, a
-   knowledge write in the locked namespaces, any user's, waits
-   `LOOM_PG_COMMIT_LOCK_TIMEOUT_MS` and answers 503, so a scope with a long ClickHouse
-   history holds them for its whole evidence read.
-2. It locks the scope's heads in a commit's key order, deletes the deliveries, the
-   heads, the source worker metadata ([source worker boundary](mcp-source-worker-boundary.md))
-   and, last, the ingestion jobs ([ingestion jobs](#ingestion-jobs)) and the dataset catalog
-   rows ([datasets](#datasets)), and keeps the `doc_id` of every version of the
+   commit holds shared, so no commit lands in a locked namespace between its read and its
+   delete. A user's scope locks every namespace holding the user's heads, deliveries,
+   dataset catalog rows or source worker enrollment, account, approval or reader rows (an
+   approval adding a first Postgres row elsewhere is found by the residue census),
+   reading again until no namespace more holds one. The user's namespaces that hold only
+   ClickHouse rows are read for evidence without a lock: a commit there during the step
+   makes a head carrying the user's id, which the residue census finds, so the saga fails
+   and runs again. Until the transaction ends, a knowledge write in the locked
+   namespaces, any user's, waits `LOOM_PG_COMMIT_LOCK_TIMEOUT_MS` and answers 503, so a
+   scope with a long ClickHouse history holds them for its whole evidence read.
+2. It locks the scope's heads in a commit's key order, deletes the deliveries, the heads,
+   the source worker metadata ([source worker boundary](mcp-source-worker-boundary.md))
+   and, last, the ingestion jobs ([ingestion jobs](#ingestion-jobs)) and the dataset
+   catalog rows ([datasets](#datasets)), and keeps the `doc_id` of every version of the
    scope's documents, those ClickHouse holds included, in `loom.erased_documents` for
    `LOOM_PG_ERASURE_EVIDENCE_HOURS`. A row built from a read of a document keeps its
    `doc_id` (a delete's tombstone, a metadata edit), and a write that carries a live

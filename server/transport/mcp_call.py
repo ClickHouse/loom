@@ -31,7 +31,6 @@ from server.core.errors import (
 )
 from server.core.errors import ValidationError as LoomValidationError
 from server.core.naming import named, present
-from server.core.operation_privacy import retains_no_payload
 from server.identity.app.caller_home import home_namespace
 from server.observability import capture_consent, genai, invocation, otel
 from server.observability.consumer import ASSISTANT_CONSUMER
@@ -245,9 +244,9 @@ def _forbidden_result(
     return {"content": [{"type": "text", "text": msg}], "isError": True, "structuredContent": body}
 
 
-async def _capture_level(operation: str, identity: dict[str, Any]) -> str:
+async def _capture_level(op: Operation, identity: dict[str, Any]) -> str:
     """The namespace's consent, or "off" for an op that retains no payload."""
-    if retains_no_payload(operation):
+    if op.retains_no_payload:
         return "off"
     return await capture_consent.resolve_or_off(identity["org"], identity["namespace"])
 
@@ -361,7 +360,7 @@ async def _call_tool(
         return replay  # IDEMPOTENT_CONFLICT refusal, or the cached result replayed
 
     if span_identity is not None:
-        genai.set_capture_level(await _capture_level(op.name, span_identity))
+        genai.set_capture_level(await _capture_level(op, span_identity))
 
     with required_call_exit(
         op_name=op.name,
@@ -791,7 +790,7 @@ def _validated_input(
     """Phase 4 of `_call_tool`: the misspelled-argument refusal, then
     Pydantic validation. Returns the input model, or the refusal response
     (a dict) when the call ends here."""
-    if retains_no_payload(op.name) and not private_argument_names_fit(op.input_model, arguments):
+    if op.retains_no_payload and not private_argument_names_fit(op.input_model, arguments):
         _emit_refused(op.name, {}, error_code="VALIDATION_FAILED", request_id=request_id)
         return _ok(
             req_id,

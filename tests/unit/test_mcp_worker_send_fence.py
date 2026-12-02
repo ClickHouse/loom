@@ -139,7 +139,7 @@ async def test_final_send_is_refused_after_prior_authority_changes(authority, re
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("revoked", [False, True])
-async def test_large_live_body_fits_the_publication_budget_without_repeat_lookups(
+async def test_a_large_live_body_rechecks_authority_for_each_chunk_within_the_budget(
     monkeypatch, revoked
 ):
     from types import SimpleNamespace

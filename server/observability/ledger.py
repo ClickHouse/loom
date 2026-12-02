@@ -17,7 +17,7 @@ from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import Any
 
-from server.core.operation_privacy import PRIVATE_STATUSES, retains_no_payload
+from server.core.operation_privacy import PRIVATE_STATUSES
 from server.observability.event_args import redact_args
 from server.observability.events import AgentEvent, get_emitter
 
@@ -212,11 +212,13 @@ def emit_agent_event(
         project_result,
         response_tokens_of,
     )
+    from server.operations.registry import retains_no_payload
 
-    # The status class still reads the error; only what is written leaves it out, except
-    # the closed outcome status.
+    # A payload-free op's row keeps only its closed outcome status; the error still sets
+    # the status class.
+    private = retains_no_payload(op_name)
     private_status = ""
-    if retains_no_payload(op_name):
+    if private:
         private_status = _private_status(result)
         raw_args = result = None
     acc = cost_accumulator.current()
@@ -270,7 +272,7 @@ def emit_agent_event(
         args["out_hint_code"] = _hint
     if private_status:
         args["out_status"] = private_status
-    if not success and error is not None and not retains_no_payload(op_name):
+    if not success and error is not None and not private:
         _cls, _msg = bounded_error(error)
         args["error_class"] = _cls
         if _msg:

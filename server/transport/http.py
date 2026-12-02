@@ -40,7 +40,6 @@ from server.core.errors import (
     unverified_class,
 )
 from server.core.naming import present
-from server.core.operation_privacy import retains_no_payload
 from server.observability import capture_consent, genai, invocation, otel
 from server.observability.consumer import (
     bind_current_consumer,
@@ -281,7 +280,7 @@ async def _read_body(
     raw_body: dict[str, Any] = parsed
 
     set_current_consumer(explicit_consumer(raw_body))
-    if retains_no_payload(op.name) and not private_argument_names_fit(op.input_model, raw_body):
+    if op.retains_no_payload and not private_argument_names_fit(op.input_model, raw_body):
         _emit_event(op, request_id, {}, 0, success=False, error_code="VALIDATION_FAILED")
         raise HTTPException(
             status_code=422,
@@ -591,7 +590,7 @@ async def _grant_capture_level(op: Operation, call: _HttpCall) -> None:
     """Set the call's capture level to its namespace's consent. Runs after the
     replay gate, so a replay makes no consent lookup. An op that retains no
     payload keeps the stamped "off" level."""
-    if retains_no_payload(op.name):
+    if op.retains_no_payload:
         return
     level = await capture_consent.resolve_or_off(call.identity["org"], call.identity["namespace"])
     genai.set_capture_level(level)

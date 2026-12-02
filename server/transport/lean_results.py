@@ -232,8 +232,8 @@ def _with_ignored_args(op_name: str, out: Any, arguments: dict[str, Any] | None)
     if op is not None:
         out = scrub(op.output_model, out)  # a zero date is "never"
     block = ignored_block(op, arguments) if op is not None else {}
-    if block:
-        _note(op_name, block["ignored_args"])
+    if block and op is not None:
+        _note(op, block["ignored_args"])
     return attach(out, block)
 
 

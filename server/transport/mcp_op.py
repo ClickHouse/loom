@@ -31,10 +31,9 @@ import re
 from collections.abc import Set
 from typing import Any
 
-from server.core.operation_privacy import retains_no_payload
 from server.observability import invocation
 from server.operations.base import Operation
-from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
+from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME, retains_no_payload
 from server.operations.toolsets import hidden_from_mcp, resolve_toolset
 from server.transport.arg_check import bounded_json_string_size
 from server.transport.mcp_config import _ok
@@ -354,7 +353,7 @@ PRIVATE_REQUEST_ID_ERROR = "Request ID is invalid or too large for this operatio
 
 # The direct MCP tool names of ops that retain no payload.
 _PRIVATE_TOOLS = frozenset(
-    op.mcp_tool_name for op in OPERATIONS_BY_NAME.values() if retains_no_payload(op.name)
+    op.mcp_tool_name for op in OPERATIONS_BY_NAME.values() if op.retains_no_payload
 )
 
 

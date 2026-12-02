@@ -130,6 +130,10 @@ class Operation:
     # response, when the op picks it (a collection created from its title); None
     # files it under the namespace the gate authorized.
     audit_namespace: Callable[[Any, Any], str] | None = None
+    # The op's arguments and answer stay out of every diagnostic, even when the caller
+    # opts into capture; its ledger row keeps only a closed outcome status
+    # (`server.core.operation_privacy.PRIVATE_STATUSES`).
+    retains_no_payload: bool = False
 
     @property
     def read_only(self) -> bool:

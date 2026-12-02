@@ -34,6 +34,21 @@ class _Case:
     realm: str
 
 
+async def _account(
+    conn: Connection, account: accounts.AccountKey
+) -> tuple[str, accounts.AccountState] | None:
+    from server.knowledge.store import pg_mcp_worker_enrollment as accounts
+
+    return await accounts.reader_account_on(
+        conn,
+        account.org,
+        account.namespace,
+        account.requester,
+        account.worker_id,
+        account.connection_id,
+    )
+
+
 async def _seed_accounts(
     conn: Connection,
     owner: accounts.AccountKey,
@@ -50,7 +65,10 @@ async def _seed_accounts(
         challenge = accounts.Challenge(account, 1, uuid4(), issued_at, issued_at + 60)
         assert await accounts.issue_challenge(conn, challenge, origin)
         assert await accounts.consume_challenge(conn, challenge, resource_space=realm)
-        assert await accounts.get_account(conn, account) == accounts.AccountState(1, True, realm)
+        assert await _account(conn, account) == (
+            account.profile_digest,
+            accounts.AccountState(1, True, realm),
+        )
 
 
 async def _seed_source(org: str) -> _Case:
@@ -146,8 +164,9 @@ async def _assert_revoked(pg_conn: Connection, case: _Case, revocation: str) -> 
             case.link, active=False, link_generation=unlinked.link_generation
         )
     elif revocation == "account":
-        assert await accounts.get_account(pg_conn, case.reader) == accounts.AccountState(
-            1, False, case.realm
+        assert await _account(pg_conn, case.reader) == (
+            case.reader.profile_digest,
+            accounts.AccountState(1, False, case.realm),
         )
 
 

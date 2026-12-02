@@ -121,31 +121,6 @@ async def test_revocation_uses_same_lock_and_preserves_the_generation(conn: Mock
     assert "DELETE" not in sql
 
 
-@pytest.mark.asyncio
-async def test_get_requires_exact_owner_binding_and_returns_inactive_fence(conn: Mock) -> None:
-    assert await enrollment.get_account(conn, _ACCOUNT) is None
-    conn.fetchrow.return_value = {
-        "generation": _GENERATION,
-        "active": False,
-        "resource_space": _RESOURCE_SPACE,
-    }
-    assert await enrollment.get_account(conn, _ACCOUNT) == enrollment.AccountState(
-        _GENERATION, False, _RESOURCE_SPACE
-    )
-    assert conn.fetchrow.await_args_list == [call(enrollment._GET, *_ACCOUNT_ARGS)] * 2
-
-
-@pytest.mark.asyncio
-async def test_prune_limits_work_to_expired_challenges_in_one_org(conn: Mock) -> None:
-    conn.fetchval.return_value = 2
-    assert await enrollment.prune_expired_challenges(conn, _ORG) == 2
-    conn.fetchval.assert_awaited_once_with(enrollment._PRUNE, _ORG)
-    assert "WHERE org = $1 AND expires_at <=" in enrollment._PRUNE
-    assert "LIMIT 1000 FOR UPDATE SKIP LOCKED" in enrollment._PRUNE
-    assert "WHERE challenge.org = $1" in enrollment._PRUNE
-    assert "loom.mcp_worker_accounts" not in enrollment._PRUNE
-
-
 def test_migration_is_additive_and_stores_metadata_only() -> None:
     migration = (
         Path(__file__).resolve().parents[2] / "schemas/pg_migrations/015_mcp_worker_enrollment.sql"

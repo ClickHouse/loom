@@ -33,12 +33,12 @@ from server.core import retirement
 from server.core.ch import get_client, probe_reader_user
 from server.core.errors import classified
 from server.core.logging_config import configure_logging
-from server.core.operation_privacy import retains_no_payload
 from server.insights.app.provider_barrier import participant_lifespan
 from server.knowledge.app.mcp_worker_runtime import source_worker_runtime
 from server.memory.app import embedder_calibration
 from server.observability import get_emitter
 from server.operations.capabilities import operation_rows
+from server.operations.registry import retains_no_payload
 from server.settings import settings
 from server.transport import http as http_transport
 from server.transport import mcp as mcp_transport

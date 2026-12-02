@@ -140,4 +140,11 @@ ALL_OPERATIONS: list[Operation] = [op for mod in _OPERATION_MODULES for op in mo
 OPERATIONS_BY_NAME: dict[str, Operation] = index_by_name(ALL_OPERATIONS)
 
 
-__all__ = ["ALL_OPERATIONS", "OPERATIONS_BY_NAME", "index_by_name"]
+def retains_no_payload(name: str) -> bool:
+    """`Operation.retains_no_payload` for a caller holding only the op's name; False for
+    a name no op has."""
+    op = OPERATIONS_BY_NAME.get(name)
+    return op is not None and op.retains_no_payload
+
+
+__all__ = ["ALL_OPERATIONS", "OPERATIONS_BY_NAME", "index_by_name", "retains_no_payload"]
