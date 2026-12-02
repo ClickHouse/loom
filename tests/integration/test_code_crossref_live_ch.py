@@ -110,10 +110,6 @@ async def test_crossref_answers_over_stored_chunks(ch_client: Any) -> None:
     ch_client.insert("loom.code_chunks", rows, column_names=_COLUMNS)
 
     await get_client().connect()
-    try:
-        await get_client().query_all("SELECT multiMatchAny('a', ['a']) AS ok")
-    except Exception as e:  # noqa: BLE001 — a ClickHouse build without Hyperscan cannot run the pass
-        pytest.skip(f"this ClickHouse build has no multiMatchAny: {e!r:.120}")
     repo = CodeRepo()
     res = await run_crossref_pass(repo, org, ns)
 
