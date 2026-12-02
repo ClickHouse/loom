@@ -160,10 +160,11 @@ jobs:
               if not isinstance(patch, str) or (file.get("additions"), file.get("deletions")) != (1, 1):
                   return False
               table, changed = None, []
-              for line in patch.splitlines():
+              # TOML ends a line only at a newline and allows a header indented.
+              for line in patch.split("\n"):
                   if line.startswith("@@"):
                       table = None
-                  elif line[1:].startswith("["):
+                  elif line[1:].lstrip().startswith("["):
                       table = line[1:].strip()
                   if line.startswith(("+", "-")):
                       changed.append((table, line[1:]))

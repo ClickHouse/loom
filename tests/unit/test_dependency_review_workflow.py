@@ -240,7 +240,7 @@ class DependencyReviewTests(unittest.TestCase):
 
     def test_missing_snapshot_accepts_only_the_rust_sdk_version_bump_and_its_markdown(self):
         patch = (
-            '@@ -1,6 +1,6 @@\n [package]\n name = "clickhouse-loom"\n-version = "0.1.1"\n'
+            '@@ -1,5 +1,5 @@\n [package]\n name = "clickhouse-loom"\n-version = "0.1.1"\n'
             '+version = "0.1.2"\n edition = "2021"\n rust-version = "1.85"'
         )
         file = {
@@ -253,9 +253,16 @@ class DependencyReviewTests(unittest.TestCase):
         readme = {"filename": "sdk/rust/README.md", "status": "modified"}
         data = {"merge_base_commit": {"sha": BASE}, "files": [file, readme]}
         self.assertEqual(review(missing_head([]), Response(data))["snapshot_inputs"], "unchanged")
-        dependency = (
-            "@@ -20,3 +20,3 @@ [dependencies]\n [dependencies.base64]\n"
-            '-version = "0.22"\n+version = "0.23"'
+        dependency = '@@ -20,2 +20,2 @@\n [dependencies.base64]\n-version = "0.22"\n+version = "0.23"'
+        # The removal under [package] and an added `version` dependency in a later hunk.
+        two_hunks = (
+            '@@ -1,5 +1,4 @@\n [package]\n name = "clickhouse-loom"\n-version = "0.1.1"\n'
+            ' edition = "2021"\n rust-version = "1.85"\n'
+            '@@ -28,3 +27,4 @@\n log = "0.4"\n httpdate = "1"\n+version = "0.1.2"\n tokio = "1"'
+        )
+        indented = (
+            '@@ -1,3 +1,3 @@\n [package]\n   [dependencies.base64]\n-version = "0.22"\n'
+            '+version = "0.23"'
         )
         for changes in (
             {"patch": None},
@@ -265,6 +272,9 @@ class DependencyReviewTests(unittest.TestCase):
             {"patch": patch.replace("version", "rust-version", 1)},
             {"patch": patch.replace(" [package]\n", "")},
             {"patch": dependency},
+            {"patch": two_hunks},
+            {"patch": indented},
+            {"patch": patch.replace("\n", "\r\n")},
         ):
             with self.subTest(changes=changes), self.assertRaises(POLICY.ReviewError):
                 review(missing_head([]), Response({**data, "files": [{**file, **changes}]}))
