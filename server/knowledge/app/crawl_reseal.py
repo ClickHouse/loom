@@ -40,7 +40,7 @@ async def _approvals(
     dry_run: bool,
     ch: Any,
 ) -> tuple[int, bool]:
-    count = 0
+    count, unreadable = 0, False
     async with source_ops.sources_lease(org, namespace):
         rows = await source_store.crawl_approval_values(
             org,
@@ -52,7 +52,9 @@ async def _approvals(
         for row in rows:
             encoded = str(row["approval_enc"])
             if not unseal(PURPOSE, encoded, warn=False):
-                return count, True
+                # Reported, and the name's other envelopes are still resealed.
+                unreadable = True
+                continue
             # Validate source-bound historical metadata without requiring a live grant.
             check_scope(encoded, org=org, namespace=namespace, source_id=row["source_id"])
             new = resealed(PURPOSE, encoded)
@@ -67,4 +69,4 @@ async def _approvals(
                         new,
                         ch=ch,
                     )
-    return count, False
+    return count, unreadable

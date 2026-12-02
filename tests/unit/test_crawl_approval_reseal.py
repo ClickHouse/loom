@@ -114,6 +114,17 @@ async def test_unreadable_approval_is_reported_without_resetting_its_source(monk
     assert world.sources == before and not world.executed
 
 
+async def test_an_unreadable_approval_does_not_hide_a_readable_one_under_its_name(monkeypatch):
+    world = _HistoryWorld(monkeypatch)
+    monkeypatch.setattr(crawl_reseal, "get_client", lambda: world)
+    readable, _ = _approval(_FIRST, "later-generation")
+    # The fake reads a name's envelopes in text order, so the unreadable one comes first.
+    await world.seed(approval_enc="!unreadable-ciphertext")
+    await world.seed(approval_enc=readable)
+    _rotate(monkeypatch)
+    assert await crawl_reseal.approvals(dry_run=True, ch=world) == (1, ["org/namespace/documents"])
+
+
 async def test_approval_copied_from_another_scope_cannot_be_resealed_as_local_authority(
     monkeypatch,
 ):

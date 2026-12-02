@@ -1029,8 +1029,9 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     `SOURCE_NOT_SERVED` for a mirrored row. An N-1 `remove` or namespace retirement
     retires the row and queues its copies' retirement; `loom.knowledge_sources` is not a
     carried table, so the row it writes holds the new columns' defaults, which clears
-    the selection, approval and registrant. N-1 has no mirror leg, so it answers none of
-    a crawl's copies. A rollback follows the mirrored-source procedure ([document
+    the selection, approval and registrant. N-1's mirror leg admits only `shared` and
+    `connected` rows, so it answers none of a crawl's copies. A rollback follows the
+    mirrored-source procedure ([document
     sources](document-sources.md#rolling-upgrades)): stop every mirrored source and
     erase every mirror before an N-1 replica starts.
     `tests/unit/test_crawl_fleet_migration.py` checks N's side, and the mixed-version
