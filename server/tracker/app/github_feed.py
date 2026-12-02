@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import uuid
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
@@ -337,12 +337,11 @@ async def _publish(
     owner_uuid: str,
     target: str,
     stream: str,
-    cursor: Any,
-    records: _Records,
+    scan: domain.Scan,
     proof: _Observation,
-    retracted: Sequence[int],
 ) -> bool:
     """Publish one stream's records and then its cursor; a None cursor keeps the stored one."""
+    cursor = scan.cursor
     async with fenced(_key(target)) as uncertain:
         await require_owner(ch, row["org"], owner_uuid)
         current = await store.repository(ch, row["org"], row["repository"])
@@ -355,7 +354,7 @@ async def _publish(
         # A retracted item's stored comments are rewritten without text in bounded parts:
         # with more left, the cursor stays and the next turn repeats the scan, which skips
         # the comments already rewritten.
-        stored, more = await store.item_comments(ch, row["org"], row["repository"], retracted)
+        stored, more = await store.item_comments(ch, row["org"], row["repository"], scan.retracted)
         if more:
             cursor = None
         # Reset before the first public write so an interrupted replay resumes.
@@ -368,7 +367,7 @@ async def _publish(
         )
         uncertain(True)
         await _put(ch, current, spec.purpose)
-        tables = dict(records)
+        tables = dict(scan.records)
         if stored:
             blank = [comment | {"body": "", "author": ""} for comment in stored]
             tables["feed_comments"] = [*tables.get("feed_comments", []), *blank]
@@ -427,10 +426,8 @@ async def sync(
                 owner_uuid,
                 target,
                 stream,
-                scan.cursor,
-                scan.records,
+                scan,
                 proof,
-                scan.retracted,
             )
             if not published:
                 raise domain.FeedInputError("feed changed while fetching; retry the turn")

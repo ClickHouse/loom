@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from server.tracker.app import github_feed as app
+from server.tracker.domain import github_feed as domain
 from server.tracker.store import github_feed as store
 from tests.unit.ch_fake import RecordingCH
 
@@ -173,10 +174,8 @@ async def test_repository_controls_replace_persisted_rows_despite_clock_rollback
             owner,
             target,
             "items",
-            NOW.isoformat(),
-            {},
+            domain.Scan(0, {}, [], NOW.isoformat()),
             app._Observation(7, True, NOW, ""),
-            (),
         )
     written = ch.inserted("feed_repositories")[3:]
     expected_version = max(NOW, prior + timedelta(milliseconds=1))

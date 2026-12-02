@@ -121,17 +121,16 @@ classification.
 
 Incremental API lists do not report a hard deletion, a GitHub issue's transfer to another
 repository or a Linear issue's move to another team. The team handles those erasures
-explicitly; the feed does not claim deletion detection, beyond the Linear trash and archive
-it sees in a scan ([Providers](#providers)).
-Configuration, sealed credentials and cursors stay with the team's record, so CLI
-restarts do not depend on local files. Initialization binds the record to one Loom
-deployment's database UUID; configuration and sync refuse any other deployment.
-Concurrent jobs in that deployment use one publication lease keyed by the record
-database UUID, independent of source aliases and repository renames. Provider fetches
-happen outside that lease; initialization, configuration and publication share it so
-concurrent first-time identity observations cannot bypass serialization. An uncertain
-database write retains its claim through the bounded server send window. Record erasure
-requires the team to stop all writers first.
+explicitly; the feed does not claim deletion detection, beyond the Linear trash and
+archive it sees in a scan ([Providers](#providers)). Configuration, sealed credentials and
+cursors stay with the team's record, so CLI restarts do not depend on local files.
+Initialization binds the record to one Loom deployment's database UUID; configuration and
+sync refuse any other deployment. Concurrent jobs in that deployment use one publication
+lease keyed by the record database UUID, independent of source aliases and repository
+renames. Provider fetches happen outside that lease; initialization, configuration and
+publication share it so concurrent first-time identity observations cannot bypass
+serialization. An uncertain database write retains its claim through the bounded server
+send window. Record erasure requires the team to stop all writers first.
 
 ## Providers
 
@@ -161,19 +160,18 @@ only for exactly one unarchived team whose workspace URL key matches ignoring ca
 whose team key matches exactly. It sends the team key as the allowlist spells it, which
 `configure` stored, whatever `--repo` spelling a turn is given.
 
-Linear scans filter by team id and an inclusive `updatedAt` window and list newest
-first; a scan whose stamps increase is refused rather than skipping rows. Each issue and
-comment row must name the configured team; a row that names another team, or none,
-refuses the turn and hides the team. Each stream's
-cursor is `{"since"}`, with `until` and `next` added during a backfill. A complete scan
-moves `since` to its newest stamp. A spent page budget sets `until` to the lowest stamp
-read, replayed inclusively on the next turn, and keeps the first turn's newest stamp as
-`next`; the backfill continues downward until a complete scan sets `since` to `next`. A
-budget filled by one stamp is a capacity error, as for GitHub. Without a backfill the
-upper bound is a fixed far-future stamp, so the query text and its variables' types
-never vary. Requests use POST on the fixed API origin, refuse redirects and non-2xx
-answers, send ids only as variables and report failures by error class, never by
-response text.
+Linear scans filter by team id and an inclusive `updatedAt` window and list newest first;
+a scan whose stamps increase is refused rather than skipping rows. Each issue and comment
+row must name the configured team; a row that names another team, or none, refuses the
+turn and hides the team. Each stream's cursor is `{"since"}`, with `until` and `next`
+added during a backfill. A complete scan moves `since` to its newest stamp. A spent page
+budget sets `until` to the lowest stamp read, replayed inclusively on the next turn, and
+keeps the first turn's newest stamp as `next`; the backfill continues downward until a
+complete scan sets `since` to `next`. A budget filled by one stamp is a capacity error, as
+for GitHub. Without a backfill the upper bound is a fixed far-future stamp, so the query
+text and its variables' types never vary. Requests use POST on the fixed API origin,
+refuse redirects and non-2xx answers, send ids only as variables and report failures by
+error class, never by response text.
 
 When a Linear scan sees a trashed issue, its publication also reads that issue's stored
 comments that still carry text or an author back from the team's record and writes them
