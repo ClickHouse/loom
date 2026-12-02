@@ -62,6 +62,44 @@ describe("LoomClient", () => {
     expect(sent[1].version).toBe(exact);
   });
 
+  it("files and reads a report on a memory version above 2^53 exactly", async () => {
+    const exact = "1800000000000000001";
+    const sent: Array<Record<string, unknown>> = [];
+    let stored = "";
+    const fetch = async (url: string, init: RequestInit) => {
+      // Keep the version as text, as the server keeps it as an integer.
+      const raw = init.body as string;
+      sent.push(JSON.parse(raw));
+      let body = `{"found":true,"memory_key":"k","version":${exact},"version_text":"${exact}"}`;
+      if (url.endsWith("/knowledge.reports.submit")) {
+        stored = /"target_version":"?(\d+)"?/.exec(raw)?.[1] ?? "";
+        body = `{"report_id":"r1","state":"open","version":1}`;
+      } else if (url.endsWith("/knowledge.reports.get")) {
+        const changed = stored !== exact;
+        body = `{"found":true,"report":{"report_id":"r1","version":1,"kind":"outdated","state":"open","target_kind":"memory","target_key":"k","target_version":${stored},"target_version_text":"${stored}","target_changed":${changed},"reporter":"u","created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z","problem":"p"}}`;
+      }
+      return new Response(body, { status: 200 });
+    };
+    const c = new LoomClient(new Transport({ baseUrl: "http://x", fetch }));
+    const scope = { org: "o", namespace: "n" };
+    const got = await c.call("memory.get", { ...scope, agent: "a", memory_key: "k" });
+    // The number the client parsed is already rounded; the text is exact.
+    expect(String(got.version)).not.toBe(exact);
+    await c.call("knowledge.reports.submit", {
+      ...scope,
+      agent: "a",
+      kind: "outdated",
+      target_kind: "memory",
+      target_key: "k",
+      target_version: got.version_text ?? "",
+      problem: "p",
+    });
+    expect(sent[1].target_version).toBe(exact);
+    const read = await c.call("knowledge.reports.get", { ...scope, report_id: "r1" });
+    expect(read.report?.target_version_text).toBe(exact);
+    expect(read.report?.target_changed).toBe(false);
+  });
+
   it("exposes every generated group as a property", () => {
     const { c } = client();
     for (const g of new Set(OPS.map((o) => o.group))) {
