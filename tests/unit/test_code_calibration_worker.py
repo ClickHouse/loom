@@ -259,6 +259,11 @@ async def test_a_fake_embedder_is_not_calibrated_and_logs_nothing(
 async def test_a_failed_namespace_is_tried_again_after_the_cooldown(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from server.settings import settings
+
+    # A non-default interval: the cooldown is three passes of it, not three of 3600 s.
+    monkeypatch.setattr(settings, "code_calibration_interval_seconds", 7)
+    assert w.cooldown_seconds() == 21.0
     clock = [1000.0]
     monkeypatch.setattr(w, "_now", lambda: clock[0])
     world.failing = {"a"}
@@ -266,7 +271,10 @@ async def test_a_failed_namespace_is_tried_again_after_the_cooldown(
     await _pass()
     await _pass()
     assert world.calibrated == ["a"]
-    clock[0] += w.cooldown_seconds() + 1
+    clock[0] += 20
+    await _pass()
+    assert world.calibrated == ["a"]
+    clock[0] += 2
     await _pass()
     assert world.calibrated == ["a", "a"]
 
