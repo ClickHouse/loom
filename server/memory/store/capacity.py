@@ -15,10 +15,11 @@ from server.settings import settings
 
 
 def _ch_bounds() -> str:
-    """The operator's diagnostic ceilings, applied to every bounded read."""
+    """The operator's diagnostic ceilings, applied to every bounded read: time, bytes read
+    and memory. No physical-row ceiling, which would refuse a count past the threshold
+    before its `LIMIT` could report it as `at_least`."""
     return (
         f" SETTINGS max_execution_time = {settings.capacity_read_max_execution_s:g}, "
-        f"max_rows_to_read = {settings.capacity_scope_max_rows}, "
         f"max_bytes_to_read = {settings.capacity_read_max_bytes}, "
         f"max_memory_usage = {settings.capacity_read_max_bytes}, "
         "read_overflow_mode = 'throw', timeout_overflow_mode = 'throw', max_threads = 1"
@@ -37,13 +38,14 @@ WRITE_OPERATIONS = (
 
 
 async def write_requests(*, ch: _CHClient | None = None) -> dict[str, Any] | None:
-    """One complete five-minute window ending at the rollup's ingested watermark."""
+    """The five whole minutes ending one minute before the minute of the rollup's ingest
+    watermark, so the minute still being ingested is left out."""
     return await (ch or _default_client()).query_one(
         """
         WITH (
             SELECT maxOrNull(ingested_hwm) FROM loom_telemetry.sli_minute
             WHERE slo_class = '' AND minute >= toStartOfMinute(now() - INTERVAL 31 DAY)
-        ) AS mark, toStartOfMinute(mark) AS until
+        ) AS mark, toStartOfMinute(mark) - INTERVAL 1 MINUTE AS until
         SELECT mark AS ingested_hwm, now64(3) AS observed_at,
                until - INTERVAL 5 MINUTE AS window_start, until AS window_end,
                sumIf(requests - least(requests, server_errors + client_errors),
@@ -52,11 +54,28 @@ async def write_requests(*, ch: _CHClient | None = None) -> dict[str, Any] | Non
                      operation = 'memory.bulk_set') AS bulk_requests
         FROM loom_telemetry.sli_minute
         WHERE slo_class != '' AND minute >= until - INTERVAL 5 MINUTE AND minute < until
-          AND operation IN {operations:Array(String)} AND ingested_hwm <= mark
+          AND operation IN {operations:Array(String)}
         """
         + _ch_bounds(),
         {"operations": list(WRITE_OPERATIONS)},
     )
+
+
+async def _pg_live_heads(args: list[Any], where: str, statement_ms: int) -> dict[str, Any] | None:
+    async with pg.dedicated(statement_timeout_ms=statement_ms) as conn, conn.transaction():
+        await conn.execute("SET LOCAL transaction_read_only = on")
+        await conn.execute(f"SET LOCAL work_mem = '{settings.capacity_pg_work_mem_mib}MB'")
+        row = await conn.fetchrow(
+            "SELECT count(*) AS n, statement_timestamp() AS observed_at FROM ("
+            "SELECT 1 FROM loom.memory_current WHERE org = $1 AND namespace = $2 "
+            "AND row->>'tombstoned_at' IS NULL "
+            # A row an older build stored without `status` is served as active.
+            "AND coalesce(row->>'status', 'active') = ANY($4::text[])"
+            + where
+            + " LIMIT $3) AS heads",
+            *args,
+        )
+        return dict(row) if row is not None else None
 
 
 async def live_heads(
@@ -73,18 +92,13 @@ async def live_heads(
         where = pg_memory._scope_sql(scope, args)
         # A positive native deadline rounds up to at least PostgreSQL's 1 ms unit.
         statement_ms = math.ceil(settings.capacity_read_max_execution_s * 1000)
-        async with pg.dedicated(statement_timeout_ms=statement_ms) as conn, conn.transaction():
-            await conn.execute("SET LOCAL transaction_read_only = on")
-            await conn.execute(f"SET LOCAL work_mem = '{settings.capacity_pg_work_mem_mib}MB'")
-            row = await conn.fetchrow(
-                "SELECT count(*) AS n, statement_timestamp() AS observed_at FROM ("
-                "SELECT 1 FROM loom.memory_current WHERE org = $1 AND namespace = $2 "
-                "AND row->>'tombstoned_at' IS NULL AND row->>'status' = ANY($4::text[])"
-                + where
-                + " LIMIT $3) AS heads",
-                *args,
-            )
-            return dict(row) if row is not None else None
+        try:
+            return await _pg_live_heads(args, where, statement_ms)
+        except Exception as e:
+            # SQLSTATE 57014, query_canceled: the statement deadline, the native budget.
+            if getattr(e, "sqlstate", None) == "57014":
+                raise TimeoutError("capacity statement deadline") from e
+            raise
     params: dict[str, Any] = {
         "org": org,
         "ns": namespace,

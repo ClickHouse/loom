@@ -344,7 +344,7 @@
           "maximum": 1000000,
           "minimum": 1,
           "type": "integer",
-          "description": "Capacity count threshold and physical-row read ceiling; 1..1M, not a write quota."
+          "description": "Rows a capacity count reads before it reports at_least; 1..1M, not a write quota."
         },
         "cell": {
           "default": "",

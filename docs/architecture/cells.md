@@ -2319,14 +2319,14 @@ indexes and pending work change the footprint. Multiplying a key count by the
 baseline estimates bytes; it does not measure current disk usage or establish a
 write-throughput ceiling.
 
-The write rate reads the existing SLI rollup across serving processes writing the
-cell's telemetry store. It reports successful requests over a complete five-minute
-window ending at the rollup's ingested watermark, with both endpoints, observation
-time and lag. Bulk requests have a separate rate because one request can commit
-many rows. Committed rows per second remain unavailable. Telemetry can lose events;
-an absent rollup or a watermark older than `LOOM_CAPACITY_ROLLUP_MAX_LAG_S` is
-unknown. That freshness bound defaults to five minutes; it does not change the
-five-minute rate window.
+The write rate reads the existing SLI rollup across serving processes writing the cell's
+telemetry store. It reports successful requests over the five whole minutes ending one
+minute before the minute of the rollup's ingest watermark, leaving out the minute still
+being ingested, with both endpoints, observation time and lag. Bulk requests have a separate
+rate because one request can commit many rows. Committed rows per second remain unavailable.
+Telemetry can lose events; an absent rollup or a watermark older than
+`LOOM_CAPACITY_ROLLUP_MAX_LAG_S` is unknown. That freshness bound defaults to five minutes;
+it does not change the five-minute rate window.
 
 Adding both `capacity_org=<org>` and `capacity_namespace=<namespace>` observes one
 scope. Both selectors must be explicit names of at most 255 UTF-8 bytes; wildcards
@@ -2336,22 +2336,23 @@ before counting. It never records or places an org for this diagnostic. Omitting
 selectors performs no namespace enumeration.
 
 The scope block separates current served memory heads from physical rows in
-`memory_embeddings`. The latter includes versions and tombstones and does not
-count every vector table. Current heads use the inventory's served status and
-tombstone predicates; expired entries remain until their sweep. Each read stops
-after `LOOM_CAPACITY_SCOPE_MAX_ROWS` plus one matching row and reports
-`exact`, `at_least` or `unknown`, with its source, observation time and elapsed
-read time. The diagnostic threshold defaults to one million and can be lowered;
-it is separate from the vector serving policy. ClickHouse reads also enforce
-that physical-row ceiling, `LOOM_CAPACITY_READ_MAX_BYTES` for read bytes and memory,
-`LOOM_CAPACITY_READ_MAX_EXECUTION_S` for execution and throw semantics. Their
-defaults are one million rows, 64 MiB and two seconds. Postgres uses a read-only
-transaction, the same native deadline and `LOOM_CAPACITY_PG_WORK_MEM_MIB`, default
-4 MiB, for working memory. `LOOM_CAPACITY_OBSERVATION_TIMEOUT_S` bounds each read
-and scope authorization outside the store, default three seconds. A failed budget reports `unknown` rather than a false
-zero. `FINAL` can scan more physical versions than its logical output, and native
-limits can overshoot by processing blocks. Separate point-in-time observations
-are not a commit admission count or a quota decision.
+`memory_embeddings`. The latter includes versions and tombstones and does not count every
+vector table. Current heads use the inventory's served status and tombstone predicates;
+expired entries remain until their sweep. Each read stops after
+`LOOM_CAPACITY_SCOPE_MAX_ROWS` plus one matching row and reports `exact`, `at_least` or
+`unknown`, with its source, observation time and elapsed read time. The diagnostic threshold
+defaults to one million and can be lowered; it is separate from the vector serving policy.
+ClickHouse reads enforce `LOOM_CAPACITY_READ_MAX_BYTES` for read bytes and memory and
+`LOOM_CAPACITY_READ_MAX_EXECUTION_S` for execution, with throw semantics; their defaults are
+64 MiB and two seconds. They set no physical-row ceiling, so a count past the threshold
+reports `at_least` rather than failing. Postgres uses a read-only transaction, the same
+native deadline, reported as `scan_limit_hit` when it cancels the statement, and
+`LOOM_CAPACITY_PG_WORK_MEM_MIB`, default 4 MiB, for working memory.
+`LOOM_CAPACITY_OBSERVATION_TIMEOUT_S` bounds each read and scope authorization outside the
+store, default three seconds. A failed budget reports `unknown` rather than a false zero.
+`FINAL` can scan more physical versions than its logical output, and native limits can
+overshoot by processing blocks. Separate point-in-time observations are not a commit
+admission count or a quota decision.
 
 Capacity observations share the existing diagnostic rate bucket and permit one
 expensive observation per process. A concurrent request receives unavailable

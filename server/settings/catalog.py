@@ -4611,7 +4611,7 @@ class ObservabilitySettings(BaseModel):
     capacity_rollup_max_lag_s: float = Field(default=300.0, gt=0, allow_inf_nan=False)
     # Outer deadline for one capacity read or scope authorization, seconds; expiry is unknown.
     capacity_observation_timeout_s: float = Field(default=3.0, gt=0, allow_inf_nan=False)
-    # Capacity count threshold and physical-row read ceiling; 1..1M, not a write quota.
+    # Rows a capacity count reads before it reports at_least; 1..1M, not a write quota.
     capacity_scope_max_rows: int = Field(default=1_000_000, ge=1, le=1_000_000)
     # Native capacity statement deadline, seconds, in ClickHouse and Postgres; at least 1 ms.
     capacity_read_max_execution_s: float = Field(default=2.0, ge=0.001, allow_inf_nan=False)

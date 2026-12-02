@@ -81,7 +81,7 @@ async def _rates(ch: _CHClient | None) -> dict[str, object]:
                 "observed_at": observed.isoformat(),
                 "lag_s": lag,
             }
-        if end > mark or (end - start).total_seconds() != 300:
+        if end > mark:
             raise ValueError("invalid rollup window")
         single, bulk = row["single_requests"], row["bulk_requests"]
         if any(type(n) is not int or n < 0 for n in (single, bulk)):
@@ -174,7 +174,6 @@ async def observe(
     org: str | None = None,
     namespace: str | None = None,
     *,
-    scope: ReadFilters | None = None,
     scope_refused: bool = False,
     ch: _CHClient | None = None,
     authorize: Callable[[], Awaitable[ReadFilters]] | None = None,
@@ -193,20 +192,16 @@ async def observe(
         admit_route("insights.query", "-", org="*", actor=None, label="capacity")
         with query_tag("capacity.observe"):
             out["write_requests"] = await _rates(ch)
-            if scope_refused or (bool(org) != bool(namespace)):
-                out["scope"] = _unknown("selected namespace", "scope unavailable")
-            elif org and namespace:
-                if authorize is not None:
-                    try:
-                        async with asyncio.timeout(settings.capacity_observation_timeout_s):
-                            scope = await authorize()
-                    except Exception:  # noqa: BLE001 — no scope count follows an authorization failure
-                        out["scope"] = _unknown("selected namespace", "scope unavailable")
-                        return out
-                if scope is None:
+            if org and namespace and authorize is not None and not scope_refused:
+                try:
+                    async with asyncio.timeout(settings.capacity_observation_timeout_s):
+                        scope = await authorize()
+                except Exception:  # noqa: BLE001 — no scope count follows an authorization failure
                     out["scope"] = _unknown("selected namespace", "scope unavailable")
                     return out
                 out["scope"] = await _scope_counts(org, namespace, scope, ch)
+            elif org is not None or namespace is not None:
+                out["scope"] = _unknown("selected namespace", "scope unavailable")
         return out
     except Exception:  # noqa: BLE001 — pacing refusal is diagnostic unavailability
         out["write_requests"] = _unknown("loom_telemetry.sli_minute", "observation refused")

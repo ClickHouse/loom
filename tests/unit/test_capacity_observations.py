@@ -27,6 +27,8 @@ from tests.unit.test_health_placement_capacity import _headers
 from tests.unit.test_health_placement_capacity import router as router
 
 _CLIENT = httpx.AsyncClient
+# The real check, kept before the fixture replaces it.
+_CHECK_AUTHORIZED = authz.check_authorized
 _NOW = datetime(2026, 1, 1, 12, 10, 30, tzinfo=UTC)
 _MARK = _NOW - timedelta(seconds=90)
 _END = _MARK.replace(second=0)
@@ -171,7 +173,7 @@ def test_one_scope_has_separate_bounded_live_and_physical_vector_counts(
     assert scope["live_heads"]["read_s"] >= 0
     for sql, params in observed.calls[1:]:
         assert params["org"] == "org" and params["ns"] == "private" and params["cap"] == 1_000_001
-        assert "max_rows_to_read = 1000000" in sql and "max_memory_usage = 67108864" in sql
+        assert "max_rows_to_read" not in sql and "max_memory_usage = 67108864" in sql
         assert "max_execution_time = 2" in sql and "read_overflow_mode = 'throw'" in sql
         assert "LIMIT {cap:UInt32}" in sql
     assert "tombstoned_at IS NULL" in observed.calls[1][0]
@@ -278,11 +280,64 @@ def test_postgres_authority_counts_current_heads_with_bounded_read_only_session(
     assert len(statements) == 3
     sql, args = statements[-1]
     assert "FROM loom.memory_current WHERE org = $1 AND namespace = $2" in sql
-    assert "row->>'tombstoned_at' IS NULL" in sql and "row->>'status' = ANY($4::text[])" in sql
+    assert (
+        "row->>'tombstoned_at' IS NULL" in sql
+        and "coalesce(row->>'status', 'active') = ANY($4::text[])" in sql
+    )
     assert "user_id = $5" in sql and "LIMIT $3" in sql
     assert args == ("org", "private", 1_000_001, ["active", "conflicted"], "one-user")
     assert len(observed.calls) == 2
     assert all("FROM loom.memory FINAL" not in text for text, _ in observed.calls)
+
+
+def test_an_org_bound_platform_admin_cannot_observe_another_orgs_namespace(
+    app: FastAPI, observed: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(authz, "check_authorized", _CHECK_AUTHORIZED)
+    token = mint_token(
+        subject="capacity-reader", org="org", namespaces=["*"], roles=["platform_admin"]
+    )
+    answer = _capacity(
+        app,
+        "&capacity_org=other&capacity_namespace=private",
+        headers={"Authorization": "Bearer " + token},
+    )
+    assert answer["scope"]["status"] == "unknown"
+    assert all("loom.memory" not in sql for sql, _ in observed.calls)
+
+
+def test_a_postgres_statement_deadline_reports_the_scan_limit(
+    app: FastAPI, observed: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class Canceled(Exception):
+        sqlstate = "57014"
+
+    class Transaction:
+        async def __aenter__(self) -> None:
+            return None
+
+        async def __aexit__(self, *exc: Any) -> None:
+            return None
+
+    class Connection:
+        def transaction(self) -> Transaction:
+            return Transaction()
+
+        async def execute(self, sql: str) -> None:
+            return None
+
+        async def fetchrow(self, sql: str, *args: Any) -> Any:
+            raise Canceled("canceling statement due to statement timeout")
+
+    @asynccontextmanager
+    async def dedicated(**kwargs: Any) -> Any:
+        yield Connection()
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "dedicated", dedicated)
+    monkeypatch.setattr(health, "_pg_ok", AsyncMock(return_value=True))
+    heads = _selected(app)["live_heads"]
+    assert (heads["status"], heads["reason"]) == ("unknown", "scan_limit_hit")
 
 
 @pytest.mark.parametrize(

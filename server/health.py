@@ -13,7 +13,7 @@ import logging
 import os
 import time
 from collections.abc import Awaitable
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from fastapi import APIRouter, Request
 from fastapi.responses import Response
@@ -22,6 +22,9 @@ from server import __version__, boot
 from server.core.errors import shown_unauthenticated
 from server.operations.capabilities import SCHEMA_VERSION
 from server.settings import settings
+
+if TYPE_CHECKING:
+    from server.auth.jwt import AuthInfo
 
 log = logging.getLogger(__name__)
 
@@ -48,10 +51,10 @@ async def _otel_unindexed_for_health(ch_ok: bool) -> tuple[str, ...] | None:
         return None
 
 
-async def _is_platform_admin(request: Request) -> bool:
-    """Whether the caller's bearer token verifies as a platform admin's, who reads
+async def _platform_admin(request: Request) -> AuthInfo | None:
+    """The caller's auth when its bearer token verifies as a platform admin's, who reads
     each code-index entry that is not restricted. No token, or one that does not
-    verify, is an anonymous caller: `/v1/health` refuses no one."""
+    verify, is an anonymous caller (None): `/v1/health` refuses no one."""
     from server.auth.bearer import bearer_token
     from server.auth.jwt import TokenError, authenticate_token
     from server.operations.base import Role
@@ -59,12 +62,12 @@ async def _is_platform_admin(request: Request) -> bool:
     try:
         token = bearer_token(request.headers.get("Authorization"))
         if token is None:
-            return False
+            return None
         info = await authenticate_token(token)
     except TokenError:
-        return False
+        return None
     # the admin routes' rule: a scoped token's `ns_roles` is no deployment authority
-    return not info.has_ns_roles() and info.has_role(Role.PLATFORM_ADMIN)
+    return info if not info.has_ns_roles() and info.has_role(Role.PLATFORM_ADMIN) else None
 
 
 def _health_provider_fields(
@@ -405,7 +408,8 @@ async def health(
 
     requested = {s.strip() for s in include.split(",") if s.strip()}
     ch_ok, ch_error = await _ping_clickhouse()
-    platform_admin = await _is_platform_admin(request)
+    admin = await _platform_admin(request)
+    platform_admin = admin is not None
     prov = _health_provider_fields(
         ch_ok, await _otel_unindexed_for_health(ch_ok), platform_admin=platform_admin
     )
@@ -459,14 +463,14 @@ async def health(
     out["ratelimit"] = _ratelimit_block()
     if "mirrors" in requested and settings.code_intel_enabled:
         out["mirrors"] = await _mirrors_block()
-    if "capacity" in requested and platform_admin:
-        out["capacity"] = await _capacity_block(request, capacity_org, capacity_namespace)
+    if "capacity" in requested and admin is not None:
+        out["capacity"] = await _capacity_block(admin, capacity_org, capacity_namespace)
     out.update(_included_blocks(requested))
     return out
 
 
 async def _capacity_block(
-    request: Request,
+    auth: AuthInfo,
     org: str | None,
     namespace: str | None,
 ) -> dict[str, object]:
@@ -474,32 +478,22 @@ async def _capacity_block(
 
     return {
         "placement": await cell_router.placement_capacity(),
-        **await _capacity_observation(request, org, namespace),
+        **await _capacity_observation(auth, org, namespace),
     }
 
 
 async def _capacity_observation(
-    request: Request,
+    auth: AuthInfo,
     org: str | None,
     namespace: str | None,
 ) -> dict[str, object]:
-    """The positive admin gate precedes this optional, one-scope diagnostic."""
+    """`auth` is the verified, unscoped platform admin `_platform_admin` returned; this
+    optional diagnostic observes at most one scope."""
     from server.auth import authz, tenancy
-    from server.auth.bearer import bearer_token
-    from server.auth.jwt import TokenError, verify_token
     from server.identity.domain.read_scope import resolve_read_filters
     from server.memory.app import capacity
     from server.operations.base import Role
 
-    try:
-        token = bearer_token(request.headers.get("Authorization"))
-        if token is None:
-            return {}
-        auth = verify_token(token)
-        if auth.has_ns_roles() or not auth.has_role(Role.PLATFORM_ADMIN):
-            return {}
-    except TokenError:
-        return {}
     if org is None and namespace is None:
         return await capacity.observe()
     # No enumeration, wildcard, arbitrary-size selector or implicit scope selection.

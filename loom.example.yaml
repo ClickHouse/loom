@@ -5215,7 +5215,7 @@ settings:
   # unknown. [restart]
   # capacity_observation_timeout_s: 3.0
 
-  # Capacity count threshold and physical-row read ceiling; 1..1M, not a write quota.
+  # Rows a capacity count reads before it reports at_least; 1..1M, not a write quota.
   # [restart]
   # capacity_scope_max_rows: 1000000
 
