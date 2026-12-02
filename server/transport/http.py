@@ -587,9 +587,12 @@ def _stamp_admitted_tenant(op: Operation, call: _HttpCall) -> None:
     )
 
 
-async def _grant_capture_level(call: _HttpCall) -> None:
+async def _grant_capture_level(op: Operation, call: _HttpCall) -> None:
     """Set the call's capture level to its namespace's consent. Runs after the
-    replay gate, so a replay makes no consent lookup."""
+    replay gate, so a replay makes no consent lookup. An op that retains no
+    payload keeps the stamped "off" level."""
+    if retains_no_payload(op.name):
+        return
     level = await capture_consent.resolve_or_off(call.identity["org"], call.identity["namespace"])
     genai.set_capture_level(level)
 
@@ -831,9 +834,7 @@ def _make_endpoint(op: Operation) -> Callable[[Request, Response], Awaitable[Any
         if replay.hit is not None:
             return replay.hit.body
 
-        # An op that retains no payload keeps the stamped "off" level.
-        if not retains_no_payload(op.name):
-            await _grant_capture_level(call)
+        await _grant_capture_level(op, call)
 
         with required_call_exit(
             op_name=op.name,

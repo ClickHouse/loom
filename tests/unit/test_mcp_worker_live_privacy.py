@@ -45,6 +45,25 @@ def test_live_ledger_ignores_arguments_results_and_exception_text(monkeypatch, s
 
 
 @pytest.mark.asyncio
+async def test_live_http_capture_ignores_namespace_consent(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from server.observability import capture_consent, genai
+    from server.transport import http
+
+    consent = AsyncMock(return_value="full")
+    granted = Mock()
+    monkeypatch.setattr(capture_consent, "resolve", consent)
+    monkeypatch.setattr(genai, "set_capture_level", granted)
+    call = SimpleNamespace(identity={"org": "test-org", "namespace": "docs"})
+    await http._grant_capture_level(SimpleNamespace(name=KNOWLEDGE_SOURCE_LIVE), call)
+    consent.assert_not_awaited()
+    granted.assert_not_called()
+    await http._grant_capture_level(SimpleNamespace(name="knowledge.search"), call)
+    granted.assert_called_once_with("full")
+
+
+@pytest.mark.asyncio
 async def test_live_mcp_capture_ignores_namespace_consent(monkeypatch) -> None:
     from server.observability import capture_consent
     from server.transport.mcp_call import _capture_level
@@ -201,7 +220,9 @@ def _json_request(body: bytes):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("tool", ["direct", "loom_op"])
-@pytest.mark.parametrize("entry", ["single", "batch", "version", "surrogate", "null", "missing"])
+@pytest.mark.parametrize(
+    "entry", ["single", "batch", "version", "meta", "surrogate", "null", "missing"]
+)
 async def test_live_mcp_refuses_invalid_id_at_the_endpoint(monkeypatch, tool, entry) -> None:
     import json
     from types import SimpleNamespace
@@ -230,6 +251,9 @@ async def test_live_mcp_refuses_invalid_id_at_the_endpoint(monkeypatch, tool, en
             "arguments": {"op": "knowledge_source.live", "arguments": arguments},
         }
     )
+    if entry == "meta":
+        # A refusal of the _meta version echoes the id, so the id is checked first.
+        params["_meta"] = {"io.modelcontextprotocol/protocolVersion": "2099-01-01"}
     request = {"jsonrpc": "2.0", "id": request_id, "method": "tools/call", "params": params}
     if entry == "missing":
         del request["id"]

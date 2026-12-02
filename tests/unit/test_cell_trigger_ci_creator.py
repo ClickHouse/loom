@@ -1105,7 +1105,7 @@ def request_cost_api_case(keeper_config_case, tmp_path, monkeypatch):
         def stamp(op, call):
             return marker
 
-        async def grant(call):
+        async def grant(op, call):
             return marker
 
         async def handler(op, payload, call):
@@ -1167,7 +1167,7 @@ def request_cost_api_case(keeper_config_case, tmp_path, monkeypatch):
                     await http._idempotency_gate(marker, marker, marker, marker, marker, marker)
                     is marker
                 )
-                assert await http._grant_capture_level(marker) is marker
+                assert await http._grant_capture_level(marker, marker) is marker
                 assert await http._run_handler(marker, marker, marker) is marker
                 assert (
                     await http._finish_success(marker, marker, marker, marker, marker, marker)

@@ -191,6 +191,11 @@ async def _gate_and_observe(
     `tools/call` runs in its own call span."""
     if not isinstance(payload, dict):
         return await dispatch(payload)
+    # Before any refusal that echoes the id: a live read's id is bounded first.
+    if invalid_live_request_id(payload):
+        return _err(
+            _TRANSPORT_ERROR_ID, INVALID_REQUEST, "Live read request ID is invalid or too large"
+        )
     refusal = _version_refusal(payload)
     if payload.get("method") != "tools/call":
         return refusal if refusal is not None else await dispatch(payload)
@@ -505,7 +510,8 @@ def attach(app: FastAPI) -> None:
                 e,
             )
             auth = None
-        if auth is None and (gated := _first_method_requiring_auth(payload, mode)) is not None:
+        gated = _first_method_requiring_auth(payload, mode) if auth is None else None
+        if gated is not None:
             return _reject_unauthenticated(
                 request,
                 response,
@@ -517,12 +523,6 @@ def attach(app: FastAPI) -> None:
             nonlocal session_id
             if not isinstance(req, dict):
                 return await _dispatch_request(req)  # Invalid Request, per entry
-            if invalid_live_request_id(req):
-                return _err(
-                    _TRANSPORT_ERROR_ID,
-                    INVALID_REQUEST,
-                    "Live read request ID is invalid or too large",
-                )
             method = req.get("method", "")
             # Capture the client's self-reported name from the initialize
             # handshake and cache it against this session so later
