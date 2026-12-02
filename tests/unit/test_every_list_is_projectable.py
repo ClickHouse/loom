@@ -39,6 +39,7 @@ UNPROJECTED: dict[str, str] = {
     "CollectionListInput": "four short fields per collection; a page is read whole",
     "BlacklistListInput": "a short admin list; no page reads it in part",
     "KnowledgeGapsListInput": "a short admin list of at most 200 gaps; the tile reads it whole",
+    "KnowledgeReportsListInput": "an admin queue of at most 200 short rows that carry no text",
     "CodeHistoryInput": "a per-file history read whole",
     "CodeSymbolHistoryInput": "a per-symbol history read whole",
     "ConflictsAllowlistListInput": "a short admin list",
