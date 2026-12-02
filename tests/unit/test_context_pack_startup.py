@@ -90,6 +90,100 @@ def test_startup_pack_zero_query_recall(monkeypatch: pytest.MonkeyPatch) -> None
     assert "Pinned" in out.sections["memories"]  # pin surfaced, recency-merged
 
 
+# What the plugins' session-start hook asks for where the prompt recall follows
+# (`PRIMER_SECTIONS` in the plugin's lib/session-start.mjs).
+_PRIMER = [
+    "working_memory",
+    "profile",
+    "namespace_health",
+    "namespace_guide",
+    "mentor",
+    "memory_stack",
+    "knowledge",
+    "conversations",
+    "runs",
+]
+
+
+def test_startup_pack_without_query_or_memories_reads_the_stack_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No query and no memories, decisions or procedures section: the pack runs no
+    search, no pins-and-recency recall and no procedure match, and the memory stack still
+    serves the pinned rows filed under the request's session."""
+    from server.memory import store as memory_repo
+    from server.memory.api.models_context import ContextPackInput
+    from server.memory.app.context_pack import handle_context_pack
+
+    reached: list[str] = []
+
+    def _unreached(name: str) -> Any:
+        async def _call(*a: Any, **k: Any) -> Any:
+            reached.append(name)
+            raise AssertionError(f"{name} must not run")
+
+        return _call
+
+    monkeypatch.setattr("server.memory.app.search.handle_memory_search", _unreached("search"))
+    monkeypatch.setattr(memory_repo, "list_by_namespace", _unreached("startup recall"))
+    monkeypatch.setattr(
+        "server.memory.app.procedure.handle_procedure_match", _unreached("procedure match")
+    )
+
+    pinned_reads: list[dict[str, Any]] = []
+
+    class _StackCH:
+        """Answers the stack's pinned and recent-recall statements; every other read
+        fails soft."""
+
+        async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
+            if "AND recall_count > 0" in sql:
+                return []
+            if "AND pinned = 1" not in sql:
+                raise RuntimeError("no CH in unit test")
+            pinned_reads.append(dict(params or {}))
+            return [
+                {
+                    "memory_key": "deploys",
+                    "memory_type": "semantic",
+                    "value": "Deploys go out on Tuesdays.",
+                    "recall_count": 0,
+                    "last_recalled_at": None,
+                    "actor": "user:a",
+                }
+            ]
+
+        def __getattr__(self, _n: str) -> Any:
+            async def _boom(*a: Any, **k: Any) -> Any:
+                raise RuntimeError("no CH in unit test")
+
+            return _boom
+
+    monkeypatch.setattr("server.core.ch._ch", _StackCH())
+
+    out = asyncio.run(
+        handle_context_pack(
+            ContextPackInput(
+                org="o",
+                namespace="ns",
+                agent="a",
+                session_id="s1",
+                run_id="cc-s1",
+                mode="startup",
+                top_k=5,
+                token_budget=1200,
+                only_sections=_PRIMER,
+            )
+        )
+    )
+
+    assert reached == []
+    assert not {"memories", "decisions", "procedures"} & set(out.sections)
+    assert "Deploys go out on Tuesdays." in out.sections["memory_stack"]
+    assert out.section_meta["memory_stack"]["stack_layers"] == ["pinned"]
+    assert [read["sid"] for read in pinned_reads] == ["s1"]
+
+
 @pytest.mark.parametrize(
     ("user_id", "session_id", "read_scope", "read"),
     [

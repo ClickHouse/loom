@@ -1,5 +1,10 @@
 // The session-start context.pack request.
 //
+// A session whose prompt recall is still ahead (`recallFollows`) is not
+// searched for here: no prompt exists yet, and the recall searches with the
+// prompt as its query (lib/prompt-recall.mjs). Its pack sends no query and
+// asks for the sections no query selects (PRIMER_SECTIONS).
+//
 // `context.pack` can render a `runs` section — one line per recent session of
 // this identity (date, run status, goal, tool calls by kind with errors, files
 // touched, digest) — the shortlist an agent reads before opening a session with
@@ -9,7 +14,7 @@
 
 import path from "node:path";
 
-import { envNumber, envSwitch, hookClient } from "./loom-client.mjs";
+import { envNumber, envSwitch, hookClient, planeEnabled, promptRecallMode } from "./loom-client.mjs";
 import { recalledDataBlock } from "./prompt-recall.mjs";
 import { indexStanding } from "./repo-scope.mjs";
 import { sessionRunId } from "./run-hook.mjs";
@@ -44,19 +49,49 @@ export function bookmarkBranch(result, project) {
   return at < 0 ? "" : noteBranch(rendered.slice(at + open.length).split("</working-memory>")[0]);
 }
 
+/** The `context.pack` sections no query selects: every section of the op but
+ *  the prompt recall's (RECALL_SECTIONS in lib/prompt-recall.mjs). The two
+ *  lists together are the op's section names
+ *  (tests/unit/test_plugin_pack_sections.py). */
+export const PRIMER_SECTIONS = [
+  "working_memory",
+  "profile",
+  "namespace_health",
+  "namespace_guide",
+  "mentor",
+  "memory_stack",
+  "knowledge",
+  "conversations",
+  "runs",
+];
+
+/** Whether this wiring's prompts get the memory recall
+ *  (hooks/loom-prompt-recall.mjs): the mode runs the memory plane, the recall
+ *  is on, and the hooks are a plugin's, whose hooks.json runs it at a prompt:
+ *  Claude Code's (`ownsMcpEntry`) or Codex's. A hand-wired client
+ *  (hooks/hooks.generic.json) wires no recall. */
+export function recallFollows(env = process.env, client = hookClient(process.argv, env)) {
+  if (!planeEnabled("memory", env) || promptRecallMode(env) === "off") return false;
+  return ownsMcpEntry(env, client) || client === "codex";
+}
+
 /** The body of the session-start pack. `runId` is the run hook's id for the
- *  session ("" when none); `bookmark: false` asks for no project's bookmark. */
+ *  session ("" when none); `bookmark: false` asks for no project's bookmark;
+ *  `recallAhead` leaves the search to the prompt recall: no query, and the
+ *  sections no query selects. */
 export function startPackBody(
   scope,
   payload,
-  { tokenBudget = 1200, runId = "", env = process.env, bookmark = true } = {},
+  { tokenBudget = 1200, runId = "", env = process.env, bookmark = true, recallAhead = false } = {},
 ) {
   const sessionId = payload.session_id || "";
   const body = {
     org: scope.org,
     namespace: scope.namespace,
     agent: scope.agent,
-    query: `Resume work on ${scope.project}. Recent decisions, conventions, open issues, recurring errors.`,
+    ...(recallAhead
+      ? { only_sections: PRIMER_SECTIONS }
+      : { query: `Resume work on ${scope.project}. Recent decisions, conventions, open issues, recurring errors.` }),
     // The session's run: a pack that names the run also
     // carries the run's scratchpad, ahead of the session note.
     run_id: runId || "-",

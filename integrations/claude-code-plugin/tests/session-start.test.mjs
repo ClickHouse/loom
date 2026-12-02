@@ -21,6 +21,8 @@ import {
   notIndexedLine,
   opensConversation,
   ownsMcpEntry,
+  PRIMER_SECTIONS,
+  recallFollows,
   renderPrimer,
   repoTagLine,
   runsLimit,
@@ -28,7 +30,7 @@ import {
   startPackBody,
   wantsRuns,
 } from "../lib/session-start.mjs";
-import { recalledDataBlock } from "../lib/prompt-recall.mjs";
+import { RECALL_SECTIONS, recalledDataBlock } from "../lib/prompt-recall.mjs";
 import {
   dropClaim,
   HEADER_NOTE_MS,
@@ -266,6 +268,68 @@ test("the pack asked again without the bookmark differs in that field alone", ()
   assert.equal(body(true).session_block, "session:hooktest");
   assert.equal(body(false).session_block, "-");
   assert.deepEqual({ ...body(false), session_block: "" }, { ...body(true), session_block: "" });
+});
+
+// The prompt recall searches with the prompt as its query: a session it is
+// still ahead of is not searched for at its start, with a query no prompt wrote.
+test("the pack of a session whose prompt recall is ahead sends no query and asks for the sections no query selects", () => {
+  const payload = { session_id: "s1", cwd: "/repo" };
+  const searched = {
+    org: "o",
+    namespace: "coding",
+    agent: "claude-code",
+    query: "Resume work on loom. Recent decisions, conventions, open issues, recurring errors.",
+    run_id: "cc-s1",
+    mode: "startup",
+    token_budget: 1200,
+    top_k: 5,
+    session_block: "session:loom",
+    session_id: "s1",
+  };
+  for (const options of [{}, { recallAhead: false }]) {
+    const body = startPackBody(scope, payload, { runId: "cc-s1", env: {}, ...options });
+    assert.equal(JSON.stringify(body), JSON.stringify(searched));
+  }
+  const ahead = startPackBody(scope, payload, { runId: "cc-s1", env: {}, recallAhead: true });
+  assert.equal("query" in ahead, false);
+  assert.deepEqual(ahead.only_sections, PRIMER_SECTIONS);
+  for (const section of RECALL_SECTIONS) assert.equal(ahead.only_sections.includes(section), false, section);
+  for (const section of ["working_memory", "memory_stack", "profile", "runs"]) {
+    assert.equal(ahead.only_sections.includes(section), true, section);
+  }
+  // Nothing else of the request differs.
+  const { query: _query, ...rest } = searched;
+  const { only_sections: _sections, ...same } = ahead;
+  assert.deepEqual(same, rest);
+  // The runs shortlist is one of the sections asked for.
+  const runs = startPackBody(scope, payload, { env: { LOOM_CONTEXT_RUNS: "on" }, recallAhead: true });
+  assert.equal(runs.include_runs, true);
+  assert.equal(runs.only_sections.includes("runs"), true);
+});
+
+test("the prompt recall follows the primer in a plugin's wiring with the recall on, and in no other", () => {
+  const plugin = { CLAUDE_PLUGIN_ROOT: "/p" };
+  for (const mode of [undefined, "first", "on"]) {
+    const env = mode ? { LOOM_PROMPT_RECALL: mode } : {};
+    assert.equal(recallFollows({ ...plugin, ...env }, "claude-code"), true, String(mode));
+    assert.equal(recallFollows(env, "codex"), true, String(mode));
+  }
+  assert.equal(recallFollows({ ...plugin, CLAUDE_PLUGIN_OPTION_MODE: "memory" }, "claude-code"), true);
+  for (const off of [
+    { LOOM_PROMPT_RECALL: "off" },
+    { CLAUDE_PLUGIN_OPTION_PROMPT_RECALL: "false" },
+    { LOOM_PROMPT_CONTEXT: "off" },
+    { CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT: "false" },
+    // The recall is the memory plane's.
+    { LOOM_MODE: "code" },
+  ]) {
+    assert.equal(recallFollows({ ...plugin, ...off }, "claude-code"), false, JSON.stringify(off));
+    assert.equal(recallFollows(off, "codex"), false, JSON.stringify(off));
+  }
+  // A hand-wired client (hooks/hooks.generic.json) wires no recall, whatever it names itself.
+  assert.equal(recallFollows({}, "claude-code"), false);
+  assert.equal(recallFollows({ LOOM_CLIENT: "my-agent" }), false);
+  assert.equal(recallFollows({ CLAUDE_PLUGIN_ROOT: "/p", LOOM_CLIENT: "my-agent" }), false);
 });
 
 const CODE = '# Loom code index: acme/app @ main; pass namespace "code-app" on loom_code_* calls.';
@@ -1239,4 +1303,47 @@ test("a new session outside any checkout keeps a bookmark that names a branch", 
     loom.packs.map((body) => body.session_block),
     [key],
   );
+});
+
+test("a plugin's new session asks the pack for no search; a continued one, the recall off and a hand-wired client keep it", async (t) => {
+  const { home, dir } = checkout(t);
+  const loom = await fakeLoom({ pack: () => ({ rendered: "" }) });
+  t.after(loom.close);
+  const MEMORY = { ...PLUGIN, CLAUDE_PLUGIN_OPTION_MODE: "memory" };
+  const start = async (opts) => {
+    const sent = loom.packs.length;
+    const out = await startSession(loom.url, dir, home, opts);
+    return { out, bodies: loom.packs.slice(sent) };
+  };
+  for (const opts of [
+    { env: MEMORY, source: "startup" },
+    { env: MEMORY, source: "clear" },
+    { env: { ...MEMORY, LOOM_PROMPT_RECALL: "on" }, source: "startup" },
+    { client: "codex", env: { LOOM_MODE: "memory" }, source: "startup" },
+  ]) {
+    const { out, bodies } = await start(opts);
+    assert.equal(bodies.length, 1, JSON.stringify(opts));
+    assert.equal("query" in bodies[0], false, JSON.stringify(opts));
+    assert.deepEqual(bodies[0].only_sections, PRIMER_SECTIONS, JSON.stringify(opts));
+    // An answer that rendered nothing leaves no heading with nothing under it.
+    assert.doesNotMatch(out, /memory primer — project/);
+  }
+  assert.match(
+    (await start({ env: MEMORY, source: "startup" })).out,
+    new RegExp(`^# Loom memory primer: ${TAG_OWN}\n$`),
+  );
+  for (const opts of [
+    // Under `first` a continued session may have had its recall.
+    { env: MEMORY, source: "resume" },
+    { env: MEMORY, source: "compact" },
+    { env: MEMORY },
+    { env: { ...MEMORY, LOOM_PROMPT_RECALL: "off" }, source: "startup" },
+    { env: { ...MEMORY, LOOM_PROMPT_CONTEXT: "off" }, source: "startup" },
+    { env: { LOOM_MODE: "memory" }, source: "startup" },
+  ]) {
+    const { bodies } = await start(opts);
+    assert.equal(bodies.length, 1, JSON.stringify(opts));
+    assert.match(bodies[0].query, /^Resume work on /, JSON.stringify(opts));
+    assert.equal(bodies[0].only_sections, undefined, JSON.stringify(opts));
+  }
 });
