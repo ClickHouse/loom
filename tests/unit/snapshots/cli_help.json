@@ -348,7 +348,7 @@
  ],
  "loom claim-release": [
   "usage: loom claim-release [-h] --org ORG --namespace NAMESPACE [--yes]",
-  "options: -h, --help show this help message and exit --org ORG --namespace NAMESPACE --yes, -y Skip the interactive confirmation prompt."
+  "options: -h, --help show this help message and exit --org ORG Org that owns the claim --namespace NAMESPACE Namespace of the claim to release --yes, -y Skip the interactive confirmation prompt."
  ],
  "loom mint-token": [
   "usage: loom mint-token [-h] --subject SUBJECT --org ORG [--namespaces NAMESPACES [NAMESPACES ...]] [--roles {viewer,writer,admin} [{viewer,writer,admin} ...]] [--platform-admin] [--namespace-role NS=ROLE] [--ttl-days TTL_DAYS] [--save [PATH]] [--read-scope {namespace,own_user,own_session}] [--read-user-id USER_ID] [--traffic-class {production,interactive,bench}] [--consumer NAME] [--service-account] [--user-token] [--json]",
@@ -541,15 +541,15 @@
  ],
  "loom rechunk": [
   "usage: loom rechunk [-h] --org ORG --namespace NAMESPACE [--source-uri SOURCE_URI] [--apply | --dry-run]",
-  "options: -h, --help show this help message and exit --org ORG --namespace NAMESPACE --source-uri SOURCE_URI Only this document --apply re-chunk and re-embed the documents (default: dry run) --dry-run report what --apply would write, write nothing (the default)"
+  "options: -h, --help show this help message and exit --org ORG Org that owns the namespace --namespace NAMESPACE Namespace whose knowledge documents are re-chunked --source-uri SOURCE_URI Only this document --apply re-chunk and re-embed the documents (default: dry run) --dry-run report what --apply would write, write nothing (the default)"
  ],
  "loom export-actions": [
   "usage: loom export-actions [-h] [--format {json,cedar}] [-o OUTPUT]",
-  "options: -h, --help show this help message and exit --format {json,cedar} -o, --output OUTPUT file path, or - for stdout"
+  "options: -h, --help show this help message and exit --format {json,cedar} json: MCP tools/list manifest with loom extras; cedar: Cedar schema -o, --output OUTPUT file path, or - for stdout"
  ],
  "loom lexical-stats-rebuild": [
   "usage: loom lexical-stats-rebuild [-h] --org ORG --namespace NAMESPACE [--no-knowledge] [--no-memory]",
-  "options: -h, --help show this help message and exit --org ORG --namespace NAMESPACE --no-knowledge --no-memory"
+  "options: -h, --help show this help message and exit --org ORG Org that owns the namespace --namespace NAMESPACE Namespace whose lexical stats are recomputed --no-knowledge Skip knowledge chunks --no-memory Skip memory excerpts"
  ],
  "loom version": [
   "usage: loom version [-h]",
