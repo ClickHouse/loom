@@ -421,3 +421,36 @@ def test_a_trashed_linear_issue_and_its_comments_stop_serving_their_text():
     ]
     rows = run(setup, "SELECT title, body, number FROM github_issues FINAL")
     assert rows == [{"title": "", "body": "\n", "number": 7}]
+
+
+def test_a_rewritten_comment_is_not_read_again_for_rewriting():
+    team = "6f1d3c1e-2b9a-4c47-9a2e-0d6f2f1b8a11"
+    identity = app.identity("team", "process:tracker-linear-feed") | {"repository": "acme/ENG"}
+    copied = linear_domain.comment_row(
+        dict(
+            id="3a2b1c0d-1111-4222-8333-444455556666",
+            body="Linear reply",
+            user={"displayName": "Ada"},
+            createdAt="2025-01-02T00:00:06.000Z",
+            updatedAt="2025-01-02T00:00:06.000Z",
+            issue={"number": 7, "team": {"id": team}},
+        ),
+        team,
+    )
+    base = [*_record()[:-1], _insert_recorded("feed_comments", copied | identity)]
+
+    class Reads:
+        def __init__(self, setup):
+            self.setup = setup
+
+        async def query_all(self, sql, params=None, **kwargs):
+            return _read(self.setup, sql, params)
+
+    found, more = asyncio.run(store.item_comments(Reads(base), "team", "acme/ENG", [7]))
+    assert [row["comment_id"] for row in found] == [copied["comment_id"]] and not more
+    blank = copied | {"body": "", "author": ""} | {"version": "2100-01-01 00:00:00.000"}
+    rewritten = [*base, _insert_recorded("feed_comments", blank | identity)]
+    assert asyncio.run(store.item_comments(Reads(rewritten), "team", "acme/ENG", [7])) == (
+        [],
+        False,
+    )

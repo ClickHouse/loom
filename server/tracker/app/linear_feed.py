@@ -33,6 +33,6 @@ async def fetch(
     issues = [domain.item_row(row["repository"], node) for node in batch.items]
     # A trashed issue's stored comments lose their text with it, whether or not a comment
     # scan sees them again.
-    trashed = zip(issues, batch.items, strict=True)
-    retracted = [{"number": issue["number"]} for issue, node in trashed if node.get("trashed")]
+    pairs = zip(issues, batch.items, strict=True)
+    retracted = [{"number": issue["number"]} for issue, node in pairs if node.get("trashed")]
     return len(batch.items), {"feed_issues": issues, feed.RETRACTED: retracted}, cursor

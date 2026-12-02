@@ -43,6 +43,7 @@ def env(monkeypatch):
         leases=[],
         stored_comments=[],
         asked_comments=[],
+        comments_left=False,
     )
 
     async def put(ch, row):
@@ -88,8 +89,10 @@ def env(monkeypatch):
     monkeypatch.setattr(app.store, "put_items", records)
 
     async def item_comments(ch, org, repo, numbers):
-        state.asked_comments.append(list(numbers))
-        return [c for c in state.stored_comments if c["item_number"] in numbers]
+        if numbers:
+            state.asked_comments.append(list(numbers))
+        found = [c for c in state.stored_comments if c["item_number"] in numbers]
+        return found, state.comments_left
 
     monkeypatch.setattr(app.store, "item_comments", item_comments)
     monkeypatch.setattr(linear_feed.client, "team", AsyncMock(return_value=TEAM_DATA))
@@ -355,19 +358,16 @@ async def test_a_linear_team_takes_the_records_one_writer_lease(env):
 
 
 @pytest.mark.asyncio
-async def test_a_refused_comment_rewrite_writes_nothing(env, monkeypatch):
-    from server.tracker.domain.github_feed import FeedCapacityError
-
+async def test_a_large_rewrite_keeps_the_cursor_until_it_is_done(env, monkeypatch):
     await configure()
     issues = [dict(number=3, title="gone", trashed=True, createdAt=stamp(0), updatedAt=stamp(8))]
-    monkeypatch.setattr(linear_feed.client, "pages", AsyncMock(return_value=Batch(issues, True)))
-
-    async def refused(*_a):
-        raise FeedCapacityError("trashed items hold too many comments")
-
-    monkeypatch.setattr(app.store, "item_comments", refused)
-    writes = len(env.writes)
-    with pytest.raises(FeedCapacityError):
-        await sync()
-    # Nothing was published and visibility was not renewed: it lapses on its own.
-    assert not env.records and len(env.writes) == writes
+    pages = AsyncMock(side_effect=[Batch(issues, True), Batch([], True)])
+    monkeypatch.setattr(linear_feed.client, "pages", pages)
+    env.stored_comments = [
+        dict(comment_id=11, item_number=3, review=0, created_at=NOW, updated_at=NOW)
+    ]
+    env.comments_left = True
+    await sync()
+    # A part was rewritten; the items cursor stays, so the next turn repeats the scan.
+    assert any(rows and rows[0]["body"] == "" for _, rows, _, _ in env.records)
+    assert "items" not in json.loads(env.row["cursors"])

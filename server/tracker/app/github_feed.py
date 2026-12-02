@@ -351,14 +351,13 @@ async def _publish(
             if _restricts(current, proof):
                 await _invalidate(ch, current, uncertain, spec.purpose)
             return False
-        # The retracted items' stored comments are read before anything is written, so a
-        # refused rewrite leaves visibility as it was.
+        # A retracted item's stored comments are rewritten without text in bounded parts:
+        # with more left, the cursor stays and the next turn repeats the scan, which skips
+        # the comments already rewritten.
         retracted = [int(item["number"]) for item in records.get(domain.RETRACTED, [])]
-        stored = (
-            await store.item_comments(ch, row["org"], row["repository"], retracted)
-            if retracted
-            else []
-        )
+        stored, more = await store.item_comments(ch, row["org"], row["repository"], retracted)
+        if more:
+            cursor = None
         # Reset before the first public write so an interrupted replay resumes.
         if current["is_private"] and not proof.private:
             current["cursors"] = "{}"

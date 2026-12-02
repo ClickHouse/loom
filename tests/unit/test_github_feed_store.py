@@ -9,7 +9,6 @@ from unittest.mock import AsyncMock
 import pytest
 
 from server.tracker.app import github_feed as app
-from server.tracker.domain.github_feed import FeedCapacityError
 from server.tracker.store import github_feed as store
 from tests.unit.ch_fake import RecordingCH
 
@@ -225,10 +224,10 @@ async def test_provider_marker_writes_only_its_columns():
 
 
 @pytest.mark.asyncio
-async def test_retracted_items_read_their_stored_comments_and_refuse_past_the_bound():
+async def test_retracted_items_read_their_stored_comments_in_bounded_parts():
     stored = [{"comment_id": 1, "item_number": 7, "review": 0}]
     ch = RecordingCH().on("FROM feed_comments FINAL", stored)
-    assert await store.item_comments(ch, "team", "acme/ENG", [7]) == stored
+    assert await store.item_comments(ch, "team", "acme/ENG", [7]) == (stored, False)
     (call,) = ch.statements("feed_comments")
     assert call.params == {
         "org": "team",
@@ -238,7 +237,9 @@ async def test_retracted_items_read_their_stored_comments_and_refuse_past_the_bo
     }
     assert "AND (body != '' OR author != '')" in call.sql
     assert call.sql.endswith("SETTINGS select_sequential_consistency = 1")
-    assert await store.item_comments(RecordingCH(), "team", "acme/ENG", []) == []
+    assert await store.item_comments(RecordingCH(), "team", "acme/ENG", []) == ([], False)
     many = [{"comment_id": n} for n in range(store.MAX_RETRACTED_COMMENTS + 1)]
-    with pytest.raises(FeedCapacityError, match="lower --max-pages"):
-        await store.item_comments(RecordingCH().on("FROM feed_comments", many), "t", "a/B", [1])
+    part, more = await store.item_comments(
+        RecordingCH().on("FROM feed_comments", many), "t", "a/B", [1]
+    )
+    assert len(part) == store.MAX_RETRACTED_COMMENTS and more

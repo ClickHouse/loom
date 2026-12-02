@@ -67,7 +67,8 @@ async def _query(api_key: str, query: str, variables: dict[str, Any]) -> dict[st
             )
     except linear.LinearError as exc:
         # The class is a fixed label (RateLimited, CredentialRefused, ...); the error's
-        # text can carry response content.
+        # text can carry response content, and the exception-text gate keeps every part
+        # of the caught error out of the message.
         raise FeedProviderError(f"Linear feed {type(exc).__name__}") from None
     except TimeoutError:
         raise FeedProviderError("Linear feed TimeoutError") from None
