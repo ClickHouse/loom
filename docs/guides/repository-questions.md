@@ -60,8 +60,7 @@ caps that skip synthesis while retrieval still answers.
 A grounded answer returns `answer`. Its `citations` contain indexed file ranges, so an
 answer based only on pull-request or issue history can have no file citations. Use
 `code.search` to retrieve the underlying history record rather than treating an empty
-`citations` list as an abstention. An unanswerable question can return `abstain` and
-`abstain_reason`. Without `no_cache: true`, a matching cached synthesized answer can
+`citations` list as an abstention. Without `no_cache: true`, a matching cached synthesized answer can
 still be returned. The [code operation
 reference](../reference/operations/code.md#codeask) gives the full contract.
 
@@ -103,8 +102,7 @@ If the host cannot confirm that every reader may see those authorized sources, r
 privately with separate authorization or abstain. See
 [audience-scoped retrieval](audience-scoped-retrieval.md) for the host-side pattern.
 
-The answer concerns the indexed branch, not an uncommitted local checkout. Check
-[freshness](../features/code-index/freshness.md), [language and compiler-tier support](../features/code-index/overview.md#language-support),
+Check [language and compiler-tier support](../features/code-index/overview.md#language-support)
 and returned truncation or lower-bound metadata. An empty caller list does not prove
 there are no runtime callers, and an impact test mapping does not mean a test ran.
 Use the [SDK intent table](code-tools.md#choose-evidence-by-intent) to expose bounded

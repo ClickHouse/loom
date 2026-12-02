@@ -5215,8 +5215,8 @@ settings:
   # traffic_class_registry_ttl_seconds: 300
 
   # Daily LLM spend cap per namespace, USD: the workers and request steps that check it
-  # skip their model work once the rolling 24 h cost reaches it. Overridden per
-  # namespace by loom.namespaces.daily_cost_cap_usd; 0.0 disables on both tiers.
+  # skip or refuse their model work once the rolling 24 h cost reaches it. Overridden
+  # per namespace by loom.namespaces.daily_cost_cap_usd; 0.0 disables on both tiers.
   # [restart]
   # default_daily_cost_cap_usd: 1.0
 
