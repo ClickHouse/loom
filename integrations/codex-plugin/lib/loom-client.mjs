@@ -361,8 +361,12 @@ const AGENT_LAST_S = 30;
 const AGENT_RETRY_S = 30;
 
 function usable(saved, env, now, minLeft) {
+  // The exchange runs as a child, which reads the server from LOOM_BASE_URL
+  // normalized: a trailing slash names the same server.
   const ours =
-    saved.client_id === env.LOOM_CLIENT_ID && saved.server === resolveServerUrl() && saved.proof === proofHash(env);
+    saved.client_id === env.LOOM_CLIENT_ID &&
+    normalizeUrl(saved.server) === normalizeUrl(resolveServerUrl()) &&
+    saved.proof === proofHash(env);
   return ours && Number(saved.exp) - now > minLeft && Boolean(saved.token);
 }
 

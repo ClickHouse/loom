@@ -89,6 +89,12 @@ test("a token saved for another server or trust is never sent here", () => {
   assert.equal(agentToken({ env, renew: () => {} }), "");
 });
 
+test("a trailing slash on the saved server names the same server", () => {
+  const env = agentEnv();
+  save(env, { server: `${SERVER}/`, client_id: "fleet", token: "t1", exp: now() + 3000 });
+  assert.equal(agentToken({ env, renew: assert.fail }), "t1");
+});
+
 test("a saved token serves only the proof it was exchanged for", () => {
   const env = agentEnv();
   save(env, { server: SERVER, client_id: "fleet", token: "of-a1", exp: now() + 3000 });

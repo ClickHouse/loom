@@ -1,12 +1,13 @@
 """`loom init --agent NAME` — an agent signs itself up.
 
-One command, no human, no operator: POST `/v1/auth/agent-signup` on a
-server that has `LOOM_SELF_SIGNUP=open`, write the returned token where the
-hooks, the SDK and every `loom` subcommand look for one (`~/.loom/token`,
-0600) and the server URL + namespace + org where the CLI, Codex's and
-hand-wired hooks look (`~/.loom/config.json`, 0600), then print the two facts the operator of
-the bot needs: how the bot connects, and the claim code a person enters once
-at the claim page, with a password of their own, to take ownership of the namespace.
+One command, no human, no operator: POST `/v1/auth/agent-signup` on a server
+that has `LOOM_SELF_SIGNUP=open`, write the returned token where the hooks,
+the SDK and every `loom` subcommand look for one (`~/.loom/token`, 0600) and
+the server URL + namespace + org where the CLI and the plugin hooks look
+(`~/.loom/config.json`, 0600; Claude Code's plugin takes its server from its
+endpoint), then print the two facts the operator of the bot needs: how the bot
+connects, and the claim code a person enters once at the claim page, with a
+password of their own, to take ownership of the namespace.
 
 Every HTTP call goes through `_post_json` so the unit tests swap it
 (`tests/unit/test_agent_signup.py`).
