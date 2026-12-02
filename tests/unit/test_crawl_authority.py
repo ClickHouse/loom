@@ -281,7 +281,9 @@ async def test_non_provider_wait_is_checked_before_result_delivery(crawl_world: 
         return "private-model-result"
 
     with pytest.raises(PermissionError):
-        await authority.run(person, model_wait)
+        access = await authority.drive(person)
+        await model_wait(access)
+        await access.check()
     assert entered and not crawl_world.native_requests
 
 

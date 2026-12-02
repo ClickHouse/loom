@@ -1039,7 +1039,7 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_KNOWLEDGE_CRAWL_DIRECTORY_MAX_PAGES` | `int` | `256` |  | Directory membership pages across the entire expansion, including nested groups. |
 | `LOOM_KNOWLEDGE_CRAWL_MAX_GROUPS` | `int` | `2000` |  | Groups across one complete crawl expansion; the total-person ceiling stays fixed. |
 | `LOOM_KNOWLEDGE_CRAWL_MAX_FILES` | `int` | `10000` |  | Distinct files across every person's complete listing; a larger union publishes nothing. |
-| `LOOM_KNOWLEDGE_CRAWL_REGISTRY_SCAN_LIMIT` | `int` | `4096` |  | Crawl registry rows one reseal or restore reads: the orgs, each org's raw source versions, the source names a reseal pages through in all, and each name's approvals. A larger set refuses instead of doing partial work. |
+| `LOOM_KNOWLEDGE_CRAWL_REGISTRY_SCAN_LIMIT` | `int` | `4096` |  | Crawl registry rows a reseal or restore reads per org and in all; a larger set refuses instead of doing partial work. |
 | `LOOM_KNOWLEDGE_CRAWL_REGISTRY_PAGE_SIZE` | `int` | `256` |  | Crawl sources per root-secret reseal page. |
 | `LOOM_KNOWLEDGE_CONNECTED_OAUTH_TIMEOUT_S` | `float` | `30.0` |  | Seconds one connected-account OAuth request may take, including its response. The caller's remaining deadline can shorten this bound. |
 | `LOOM_KNOWLEDGE_CONNECTED_OAUTH_RESPONSE_MAX_BYTES` | `int` | `65536` |  | Bytes read from a connected-account token or identity response; larger metadata replies are refused before parsing. |

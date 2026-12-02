@@ -8,11 +8,10 @@ import json
 import math
 import secrets
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import TypeVar
 
 from server.auth import scim, source_registration
 from server.clients import gdrive
@@ -29,7 +28,6 @@ from server.knowledge.store import sources as store
 from server.settings import settings
 
 _now = time.monotonic
-_T = TypeVar("_T")
 _CURRENT: ContextVar[Checkout | None] = ContextVar("crawl_checkout", default=None)
 
 
@@ -354,13 +352,6 @@ class Authority:
             return CheckedAccess(
                 token._value, kind="gdrive", deadline=token.deadline, validate=validate
             )
-
-    async def run(self, person: Person, callback: Callable[[CheckedAccess], Awaitable[_T]]) -> _T:
-        async with asyncio.timeout_at(self.deadline):
-            access = await self.drive(person)
-            result = await callback(access)
-            await access.check()
-            return result
 
     @asynccontextmanager
     async def publication_guard(self, *, fresh: bool = False) -> AsyncIterator[None]:

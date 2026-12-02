@@ -575,3 +575,34 @@ async def test_a_listing_s_own_permission_list_serves_later_readers(
     # The first reader's read gave nothing; the sharer's listing carried the list, so the
     # viewer after it needs no read.
     assert reads == ["a"] and viewer[0]["permissions"] == shared
+
+
+async def test_a_pass_that_runs_out_while_listing_is_bounded_not_failed(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _register(world)
+    real = source_sync_crawl.items.list_items
+
+    async def ran_out(*args: Any, **kwargs: Any) -> Any:
+        listing = await real(*args, **kwargs)
+        listing.ran_out = True
+        return listing
+
+    monkeypatch.setattr(source_sync_crawl.items, "list_items", ran_out)
+    result, _ = await _work(world)
+    assert result.status == "ok" and sync.TurnMark.PASS_BOUND in result.marks
+    assert not world.listings and not world.document_writes
+
+
+async def test_a_drive_rate_limit_while_listing_reads_as_rate_limited(world: _World) -> None:
+    await _register(world)
+    original = world.handle
+
+    async def provider(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "www.googleapis.com" and request.url.path == "/drive/v3/files":
+            return httpx.Response(429, json={"error": {"status": "RESOURCE_EXHAUSTED"}})
+        return await original(request)
+
+    world.handle = provider
+    result, _ = await _work(world)
+    assert result.status == "rate_limited" and not world.listings

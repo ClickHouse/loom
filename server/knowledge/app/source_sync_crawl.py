@@ -64,11 +64,16 @@ async def observe(
             limit=maximum_files,
         )
         await token.check()
+        if listing.ran_out:
+            raise TimeoutError("crawl union exceeds the pass budget")
+        if result is not None:
+            sync._note_listing(result, listing)
         visibility = result if result is not None else sync.TurnResult()
-        if (
-            not await sync._items_visible(token, source.items, visibility, run.budget.exhausted)
-            or not visibility.complete
-        ):
+        if not await sync._items_visible(token, source.items, visibility, run.budget.exhausted):
+            if sync.TurnMark.PASS_BOUND in visibility.marks:
+                raise TimeoutError("crawl union exceeds the pass budget")
+            raise VendorError("crawl selected items unavailable")
+        if not visibility.complete:
             raise VendorError("crawl selected items unavailable")
         if observations is not None:
             observations[person.id] = listing
@@ -165,7 +170,11 @@ async def turn(
         # next pass lists again.
         result.mark(sync.TurnMark.PASS_BOUND)
         return result
-    except (VendorError, ValueError):
+    except VendorError as e:
+        # A rate limit or refused credential reads as the folder turn reports it.
+        sync.vendor_failure(result, e)
+        return result
+    except ValueError:
         result.fail("failed", "crawl observation incomplete")
         return result
     async with authority.using(expansion.people):

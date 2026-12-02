@@ -85,7 +85,12 @@ def _people() -> tuple[Person, Person]:
 
 
 def _file(**changes: Any) -> dict[str, Any]:
-    return {"id": "file", "version": "1", "mimeType": "text/plain", **changes}
+    return {
+        "id": "file",
+        "modifiedTime": "2025-01-02T00:00:00.000Z",
+        "mimeType": "text/plain",
+        **changes,
+    }
 
 
 def test_one_person_absence_cannot_retire_another_persons_file() -> None:
@@ -134,12 +139,13 @@ def test_an_edit_during_the_union_keeps_only_the_newest_revision_and_its_access(
 ) -> None:
     one, two = _people()
     union = Union(Expansion("customer", (one, two), ()), 100)
-    older, newer = (one, _shared(one)), (two, _shared(two, version="2"))
+    edited = "2025-01-02T00:00:05.000Z"
+    older, newer = (one, _shared(one)), (two, _shared(two, modifiedTime=edited))
     for person, listed in (newer, older) if newer_first else (older, newer):
         union.add(person, [listed], whole=True)
     (file,) = union.complete()
     # The older observation's ACL never rides with the newer revision's text.
-    assert (file.metadata["version"], file.presenters) == ("2", (two.id,))
+    assert (file.metadata["modifiedTime"], file.presenters) == (edited, (two.id,))
     assert file.access.emails == (two.email,)
 
 

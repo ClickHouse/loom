@@ -3093,9 +3093,8 @@ settings:
   # nothing. [restart]
   # knowledge_crawl_max_files: 10000
 
-  # Crawl registry rows one reseal or restore reads: the orgs, each org's raw source
-  # versions, the source names a reseal pages through in all, and each name's approvals.
-  # A larger set refuses instead of doing partial work. [restart]
+  # Crawl registry rows a reseal or restore reads per org and in all; a larger set
+  # refuses instead of doing partial work. [restart]
   # knowledge_crawl_registry_scan_limit: 4096
 
   # Crawl sources per root-secret reseal page. [restart]

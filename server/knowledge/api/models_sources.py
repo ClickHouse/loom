@@ -201,9 +201,14 @@ class KnowledgeSourceCrawlOptions(BaseModel):
 class KnowledgeSourceCrawlProof(BaseModel):
     """The read-only delegation proof, without person addresses or credentials."""
 
+    # Each configured subject as a keyed hash of `kind:address`, so the proof names no
+    # address.
     subject_hashes: list[str]
+    # The read-only scopes the delegation granted.
     read_scopes: list[str]
+    # The write scopes the store refused the delegation.
     write_denials: list[str]
+    # The eligible people the selection expanded to.
     members: int
 
 

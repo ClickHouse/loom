@@ -148,14 +148,13 @@ class File:
         return "File(<redacted>)"
 
 
-_REVISION_FIELDS = ("version", "modifiedTime", "md5Checksum", "mimeType", "webViewLink", "name")
+# The listed fields two observations of one revision must agree on.
+_REVISION_FIELDS = ("modifiedTime", "mimeType", "webViewLink", "name")
 
 
-def _revision(metadata: dict[str, Any]) -> tuple[str, int]:
-    """A file's revision order: Drive's modified time, then its version counter."""
-    version = metadata.get("version")
-    counter = int(version) if isinstance(version, str) and version.isdigit() else -1
-    return str(metadata.get("modifiedTime") or ""), counter
+def _revision(metadata: dict[str, Any]) -> str:
+    """A file's revision order: Drive's modified time, which the listing reads."""
+    return str(metadata.get("modifiedTime") or "")
 
 
 @dataclass(repr=False)
