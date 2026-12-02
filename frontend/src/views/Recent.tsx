@@ -1031,13 +1031,9 @@ function MemoryList() {
                   >
                     <MemoryCard
                       embedded
-                      // A ranked preview from another namespace is judged by its own status: the
-                      // key set is this namespace's.
-                      hasConflict={
-                        e.namespace && e.namespace !== identity.namespace
-                          ? e.status === "conflicted"
-                          : conflictKeys.has(e.memory_key)
-                      }
+                      // A ranked preview is judged by its own status, as the Conflicted filter
+                      // judges it: the key set also holds another writer's conflict on the key.
+                      hasConflict={searchActive ? e.status === "conflicted" : conflictKeys.has(e.memory_key)}
                       identity={identity}
                       entry={e}
                       value={e.value !== undefined ? e.value : bulkValues.get(rowId)}

@@ -224,7 +224,7 @@ describe("Recent search with one key written by two sessions", () => {
   });
 
   it("marks only the opened row active when two namespaces hold the same key, agent, user and session", async () => {
-    const home = written("one", { value: "home note" });
+    const home = written("one", { value: "home note", status: "conflicted" });
     const away = written("one", { value: "bob note", version: 2, version_text: "2" });
     vi.mocked(listMemories).mockImplementation(async (id, _limit, opts) => ({
       entries: opts?.contains ? [] : [(id as { namespace: string }).namespace === "bob" ? away : home],
@@ -236,8 +236,7 @@ describe("Recent search with one key written by two sessions", () => {
       results: [ranked("one"), ranked("one", { namespace: "bob", version: 2, version_text: "2" })],
       embedding_model: "fake",
     } as never);
-    // The page's namespace holds a conflict under the key; bob's row of that key has none.
-    vi.mocked(conflictKeys).mockResolvedValue(["deploy_note"]);
+    // The page namespace's row is conflicted; bob's row of that key is not.
     useStore.setState({ myNamespaces: [row("alice", "admin"), row("bob", "writer")] });
     await search();
 
@@ -248,6 +247,18 @@ describe("Recent search with one key written by two sessions", () => {
     await userEvent.click(rows[1]!);
     expect(useStore.getState().inspectedScope).toEqual({ namespace: "bob", exact: true });
     expect(document.querySelectorAll("[data-active]")).toHaveLength(1);
+  });
+
+  it("judges a ranked preview by its own status when another writer in the namespace holds the conflict", async () => {
+    // Two writers hold the key in the page's namespace: session two's row is conflicted,
+    // session one's is not, and only session one is ranked.
+    feed(written("one"), written("two", { status: "conflicted" }));
+    vi.mocked(searchMemory).mockResolvedValue({ results: [ranked("one")], embedding_model: "fake" } as never);
+    vi.mocked(conflictKeys).mockResolvedValue(["deploy_note"]);
+    await search();
+
+    await screen.findByText("note of session one");
+    expect(screen.queryByText("Conflicted")).toBeNull();
   });
 
   it("builds a foreign hit's bulk identity in its own namespace, and holds it to that namespace's role", async () => {
