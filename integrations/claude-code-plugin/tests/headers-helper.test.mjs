@@ -31,12 +31,16 @@ function sandbox() {
   return { tmp: mk("loom-headers-tmp-"), home: mk("loom-headers-home-"), cwd: mk("loom-headers-cwd-") };
 }
 
-function run(env, box = sandbox()) {
+// A helper that waits for a session context can take Node's start, three
+// process queries of up to 1 s each (WMI on Windows) and the 1.5 s context wait.
+const CONTEXT_WAIT_TIMEOUT_MS = 15000;
+
+function run(env, box = sandbox(), { timeout = 5000 } = {}) {
   const out = execFileSync(process.execPath, [HELPER], {
     encoding: "utf8",
     env: hostEnv({ PATH: process.env.PATH, HOME: box.home, TMPDIR: box.tmp, LOOM_MCP_HOOK_WAIT_MS: "0", ...env }),
     cwd: box.cwd,
-    timeout: 5000,
+    timeout,
   });
   return { ...box, out, parsed: withoutCallHeaders(JSON.parse(out)) };
 }
@@ -214,6 +218,7 @@ test("without a session context the helper names no scope, not even code_repo's"
       CLAUDE_CODE_MCP_SERVER_URL: endpoint,
     },
     box,
+    { timeout: CONTEXT_WAIT_TIMEOUT_MS },
   );
   assert.equal(parsed["X-Loom-Code-Scope"], undefined);
   assert.equal(parsed.Authorization, "Bearer env.tok");
@@ -248,7 +253,9 @@ test("loadingHeader defers tools for the code-enabled plugin endpoint without a 
     assert.deepEqual(at(url), {});
   }
   assert.deepEqual(loadingHeader({}), {});
-  assert.deepEqual(run({ LOOM_API_KEY: "env.tok", CLAUDE_CODE_MCP_SERVER_URL: plugin }, sandbox()).parsed, {
+  // The loading header alone: no wait for a session context.
+  const env = { LOOM_API_KEY: "env.tok", CLAUDE_CODE_MCP_SERVER_URL: plugin, LOOM_MCP_CODE_SCOPE: "off" };
+  assert.deepEqual(run(env, sandbox()).parsed, {
     Authorization: "Bearer env.tok",
     ...onDemand,
   });
