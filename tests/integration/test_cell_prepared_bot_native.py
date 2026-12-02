@@ -22,10 +22,8 @@ from uuid import UUID, uuid4
 import httpx
 import pytest
 
-from server import boot
 from server.cli.cell_attach_beats import widened_window_s
-from server.core import cell, pg, provider_process
-from server.core import ch as ch_core
+from server.core import provider_process
 from server.insights.store import provider_participants
 from server.observability import audit
 from server.settings import settings
@@ -76,50 +74,6 @@ def _observe_births(monkeypatch, prefix):
 
     monkeypatch.setattr(subprocess, "Popen", observe)
     return births
-
-
-async def _initialize(env):
-    """The ordinary paired authority initializer, before either bot or target web boot."""
-    previous = cell.deployment_id()
-    with pytest.MonkeyPatch.context() as patch:
-        for key, value in {
-            "cell": "",
-            "cell_router_token": "",
-            "storage_authority": "postgres",
-            "pg_durability": "synchronous",
-            "pg_dsn": env["LOOM_PG_DSN"],
-            "ch_database": env["LOOM_CH_DATABASE"],
-            "ch_telemetry_database": env["LOOM_CH_TELEMETRY_DATABASE"],
-            "ch_reader_user": "",
-            "ch_cluster": "",
-            "document_s3_bucket": "",
-            "boot_migrate": True,
-        }.items():
-            patch.setattr(settings, key, value)
-        # require_storage_authority reassigns it; restore this process's value.
-        patch.setattr(boot, "SKIPPED_PG_MIGRATIONS", boot.SKIPPED_PG_MIGRATIONS)
-        ch = ch_core.CHClient()
-        patch.setattr(ch_core, "_ch", ch)
-        try:
-            await pg.close_pool()
-            pg.expect_deployment(None)
-            await ch.connect()
-            await boot.require_storage_authority(ch)
-            return cell.deployment_id()
-        finally:
-            first = sys.exception()
-            for close in (pg.close_pool, ch.disconnect):
-                try:
-                    await close()
-                except BaseException as error:  # noqa: BLE001 — both owned clients must close, preserving the first failure.
-                    if first is None:
-                        first = error
-                    else:
-                        first.add_note(f"authority cleanup also failed: {type(error).__name__}")
-            pg.expect_deployment(None)
-            cell.set_deployment_id(previous)
-            if first is not None:
-                raise first
 
 
 def _cleanup(errors, action, *args, **kwargs):
@@ -500,7 +454,9 @@ def _fresh_node(case, name, public_port):
     }
     bootstrap_env = {**env, "LOOM_CELL": "", "LOOM_CELL_ROUTER_TOKEN": ""}
     child(["server.core.schema.migrate"], bootstrap_env)
-    node["deployment_id"] = asyncio.run(_initialize(bootstrap_env))
+    # The ordinary paired authority initializer, before either bot or target web boot.
+    authority = child(["tests.integration._prepared_authority"], bootstrap_env)
+    node["deployment_id"] = authority.stdout.strip().splitlines()[-1]
     for purpose in ("automation", "recovery"):
         bot_name = purpose + "-" + uuid4().hex[:12]
         key_file = case.home / (bot_name + ".pem")
