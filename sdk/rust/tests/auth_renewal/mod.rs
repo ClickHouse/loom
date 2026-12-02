@@ -55,6 +55,192 @@ fn expiring_soon() -> u64 {
 }
 
 #[tokio::test]
+async fn blocked_publication_claim_does_not_spend_refresh_tokens() {
+    blocked_publication_cases(false).await;
+}
+
+#[cfg(feature = "blocking")]
+#[tokio::test]
+async fn blocking_blocked_publication_claim_does_not_spend_refresh_tokens() {
+    blocked_publication_cases(true).await;
+}
+
+async fn blocked_publication_cases(blocking: bool) {
+    for expires in [0, expiring_soon()] {
+        for marker in [None, Some("abandoned writer")] {
+            let server = Server::respond_with(|url| vec![discovery(url), tokens(), ok(), ok()]);
+            let (dir, login) = credentials(&server, expires);
+            let before = std::fs::read(dir.path().join("credentials")).unwrap();
+            let claim = dir.path().join(".credentials.lock.d.breaking");
+            std::fs::create_dir(&claim).unwrap();
+            if let Some(marker) = marker {
+                std::fs::write(claim.join("owner"), marker).unwrap();
+            }
+            assert!(!dir.path().join(".credentials.lock.d").exists());
+            #[cfg(feature = "blocking")]
+            let error = if blocking {
+                let login = login.clone();
+                std::thread::spawn(move || {
+                    clickhouse_loom::blocking::Client::builder("org", "ns", "bot")
+                        .credential_provider(login)
+                        .build()
+                        .unwrap()
+                        .get("blocked")
+                        .unwrap_err()
+                })
+                .join()
+                .unwrap()
+            } else {
+                client(&server, login.clone())
+                    .get("blocked")
+                    .await
+                    .unwrap_err()
+            };
+            #[cfg(not(feature = "blocking"))]
+            let error = {
+                assert!(!blocking);
+                client(&server, login.clone())
+                    .get("blocked")
+                    .await
+                    .unwrap_err()
+            };
+            assert!(matches!(error, Error::Configuration(_)));
+            assert_eq!(
+                std::fs::read(dir.path().join("credentials")).unwrap(),
+                before
+            );
+            assert!(claim.exists());
+            assert_eq!(
+                std::fs::read_to_string(claim.join("owner")).ok().as_deref(),
+                marker
+            );
+            assert!(
+                tokio::time::timeout(Duration::from_millis(100), server.request())
+                    .await
+                    .is_err(),
+                "blocked publication must prevent credential HTTP requests"
+            );
+            // The operator clears both directories after the failed holder stops.
+            std::fs::remove_dir_all(&claim).unwrap();
+            let lock = dir.path().join(".credentials.lock.d");
+            if lock.exists() {
+                std::fs::remove_dir_all(lock).unwrap();
+            }
+            client(&server, login).get("after-removal").await.unwrap();
+            assert_eq!(
+                saved(&dir)["profiles"]["test"]["refresh_token"],
+                "refresh-new"
+            );
+            assert!(server.request().await.line.contains("/.well-known"));
+            let exchange = server.request().await;
+            assert!(exchange.line.contains("/oauth/token"));
+            assert!(String::from_utf8(exchange.raw)
+                .unwrap()
+                .contains("refresh_token=refresh-old"));
+            assert_eq!(
+                server.request().await.headers["authorization"],
+                "Bearer new"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn publication_claim_is_held_during_refresh_and_save() {
+    let server = Server::respond_with(|url| vec![discovery(url), "pair".into(), tokens(), ok()]);
+    let (dir, login) = credentials(&server, 0);
+    let caller = client(&server, login);
+    let job = tokio::spawn(async move { caller.get("key").await });
+    server.request().await;
+    assert!(server.request().await.line.contains("/oauth/token"));
+    let claim = dir.path().join(".credentials.lock.d.breaking");
+    assert!(
+        claim.exists(),
+        "publication must be reserved before the exchange"
+    );
+    let marker: Value =
+        serde_json::from_slice(&std::fs::read(claim.join("owner")).unwrap()).unwrap();
+    assert_eq!(marker["kind"], "write");
+    assert_eq!(
+        saved(&dir)["profiles"]["test"]["refresh_token"],
+        "refresh-old"
+    );
+    let peer = Client::builder("org", "ns", "bot")
+        .base_url(&server.url)
+        .api_key("peer")
+        .build()
+        .unwrap();
+    peer.call::<Value>("ops.health", &json!({}), Default::default())
+        .await
+        .unwrap();
+    job.await.unwrap().unwrap();
+    assert_eq!(
+        saved(&dir)["profiles"]["test"]["refresh_token"],
+        "refresh-new"
+    );
+    assert!(!claim.exists());
+    assert!(!dir.path().join(".credentials.lock.d").exists());
+}
+
+#[tokio::test]
+async fn changed_lock_owner_during_refresh_cannot_publish_tokens() {
+    let server = Server::respond_with(|url| vec![discovery(url), "pair".into(), tokens(), ok()]);
+    let (dir, login) = credentials(&server, 0);
+    let before = std::fs::read(dir.path().join("credentials")).unwrap();
+    let caller = client(&server, login);
+    let job = tokio::spawn(async move { caller.get("key").await });
+    server.request().await;
+    assert!(server.request().await.line.contains("/oauth/token"));
+    let owner = dir.path().join(".credentials.lock.d/owner");
+    std::fs::write(&owner, "successor").unwrap();
+    let peer = Client::builder("org", "ns", "bot")
+        .base_url(&server.url)
+        .api_key("peer")
+        .build()
+        .unwrap();
+    peer.call::<Value>("ops.health", &json!({}), Default::default())
+        .await
+        .unwrap();
+    assert!(matches!(
+        job.await.unwrap().unwrap_err(),
+        Error::Configuration(_)
+    ));
+    assert_eq!(
+        std::fs::read(dir.path().join("credentials")).unwrap(),
+        before
+    );
+    assert_eq!(std::fs::read_to_string(owner).unwrap(), "successor");
+}
+
+#[tokio::test]
+async fn unencodable_route_does_not_refresh_a_stored_profile() {
+    let server = Server::respond_with(|url| vec![discovery(url), tokens(), ok(), ok()]);
+    let (dir, login) = credentials(&server, 0);
+    let before = std::fs::read(dir.path().join("credentials")).unwrap();
+    let caller = client(&server, login);
+    let unencodable = std::collections::HashMap::from([((1, 2), "value")]);
+    let error = caller
+        .request(clickhouse_loom::RouteRequest::post("/data").json(&unencodable))
+        .await
+        .unwrap_err();
+    assert!(matches!(error, Error::Input(_)));
+    assert_eq!(
+        std::fs::read(dir.path().join("credentials")).unwrap(),
+        before
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), server.request())
+            .await
+            .is_err()
+    );
+    caller.get("valid").await.unwrap();
+    assert_eq!(
+        saved(&dir)["profiles"]["test"]["refresh_token"],
+        "refresh-new"
+    );
+}
+
+#[tokio::test]
 async fn early_refresh_temporary_failure_uses_live_access_then_rotates() {
     for failure in [
         response(429, "{}", "Loom-Sessions: 1\r\n"),
@@ -692,7 +878,7 @@ async fn process_child() {
 }
 
 #[tokio::test]
-async fn killed_refresh_process_keeps_old_pair_for_the_next_attempt() {
+async fn killed_refresh_process_keeps_pair_and_blocks_another_exchange() {
     let server = Server::respond_with(|url| {
         vec![
             discovery(url),
@@ -719,27 +905,27 @@ async fn killed_refresh_process_keeps_old_pair_for_the_next_attempt() {
         "refresh-old"
     );
     assert_eq!(saved(&dir)["profiles"]["test"]["access_token"], "old");
-    // Advance the dead holder's silence without waiting for two heartbeats.
-    let silent = if cfg!(unix) { 21 } else { 61 };
-    #[allow(deprecated)]
-    filetime::set_file_mtime(
-        dir.path().join(".credentials.lock.d"),
-        filetime::FileTime::from_system_time(
-            std::time::SystemTime::now() - Duration::from_secs(silent),
-        ),
-    )
-    .unwrap();
+    let claim = dir.path().join(".credentials.lock.d.breaking");
+    assert!(
+        claim.exists(),
+        "a killed refresh leaves its publication reservation"
+    );
+    let before = std::fs::read(dir.path().join("credentials")).unwrap();
+    // Simulate removal of the dead process's main lock, leaving its claim.
+    std::fs::remove_dir_all(dir.path().join(".credentials.lock.d")).unwrap();
     let login = StoredLogin::from_file(dir.path().join("credentials"), "test").unwrap();
     let error = client(&server, login).get("next").await.unwrap_err();
-    assert_eq!(error.category(), ErrorCategory::Auth);
-    assert!(!error.retryable());
-    assert!(saved(&dir)["profiles"].get("test").is_none());
-    assert!(server.request().await.line.contains("/.well-known"));
-    let exchange = server.request().await;
-    assert!(exchange.line.contains("/oauth/token"));
-    assert!(String::from_utf8(exchange.raw)
-        .unwrap()
-        .contains("refresh_token=refresh-old"));
+    assert!(matches!(error, Error::Configuration(_)));
+    assert_eq!(
+        std::fs::read(dir.path().join("credentials")).unwrap(),
+        before
+    );
+    assert!(claim.exists());
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), server.request())
+            .await
+            .is_err()
+    );
 }
 
 #[tokio::test]

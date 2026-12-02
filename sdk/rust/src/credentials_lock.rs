@@ -133,13 +133,17 @@ impl CredentialLock {
         let claim = self.path.with_file_name(".credentials.lock.d.breaking");
         let deadline = Instant::now() + Duration::from_secs(2);
         let claim = WriteClaim::acquire(claim, "write", deadline)?;
-        if owner(&self.path) != self.owner {
+        self.validate_write(&claim)?;
+        Ok(claim)
+    }
+    pub(crate) fn validate_write(&self, claim: &WriteClaim) -> Result<(), Error> {
+        if owner(&self.path) != self.owner || owner(&claim.path) != claim.owner {
             return Err(Error::Configuration(
                 "credentials lock ownership was lost; run `loom login` again".into(),
             ));
         }
         touch(&self.path).map_err(|_| failure())?;
-        Ok(claim)
+        Ok(())
     }
     pub(crate) fn acquire(parent: &Path, deadline: Instant) -> Result<Self, Error> {
         let mut directories = fs::DirBuilder::new();
@@ -410,6 +414,7 @@ mod tests {
         fs::remove_dir_all(&path).unwrap();
         private_dir(&path).unwrap();
         fs::write(path.join("owner"), "successor").unwrap();
+        assert!(lock.validate_write(&claim).is_err());
         drop(claim);
         assert_eq!(owner(&path), "successor");
         fs::remove_dir_all(&path).unwrap();
@@ -424,6 +429,7 @@ mod tests {
         let path = dir.path().join(".credentials.lock.d.breaking");
         fs::remove_dir_all(&path).unwrap();
         private_dir(&path).unwrap();
+        assert!(lock.validate_write(&claim).is_err());
         drop(claim);
         assert!(path.exists(), "cleanup must not delete a successor claim");
         fs::remove_dir(&path).unwrap();

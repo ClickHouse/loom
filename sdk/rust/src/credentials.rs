@@ -1,4 +1,7 @@
-use crate::{credentials_lock::CredentialLock, CredentialFuture, CredentialProvider, Error};
+use crate::{
+    credentials_lock::{CredentialLock, WriteClaim},
+    CredentialFuture, CredentialProvider, Error,
+};
 use reqwest::{blocking::Client, redirect::Policy, Url};
 use serde_json::Value;
 use std::{
@@ -127,6 +130,8 @@ impl StoredLogin {
             .filter(|s| !s.is_empty())
             .ok_or_else(login_required)?
             .to_owned();
+        // A rotating refresh token must not be spent without a publication reservation.
+        let claim = lock.claim_write()?;
         let http = Client::builder()
             .redirect(Policy::none())
             .retry(reqwest::retry::never())
@@ -208,7 +213,7 @@ impl StoredLogin {
             if let Some(profiles) = data["profiles"].as_object_mut() {
                 profiles.remove(&self.profile);
             }
-            write(&self.path, &data, &lock)?;
+            write(&self.path, &data, &lock, &claim)?;
             return Err(login_required());
         }
         if status.as_u16() != 200 {
@@ -236,7 +241,7 @@ impl StoredLogin {
         stored["expires_at"] = serde_json::json!(now() + expires as f64);
         stored["marked"] = serde_json::json!(marked || stored["marked"].as_bool() == Some(true));
         data["profiles"][&self.profile] = stored;
-        write(&self.path, &data, &lock)?;
+        write(&self.path, &data, &lock, &claim)?;
         Ok(access.to_owned())
     }
 
@@ -302,8 +307,12 @@ fn entry<'a>(data: &'a Value, profile: &str) -> Result<&'a Value, Error> {
         .filter(|e| e.is_object())
         .ok_or_else(login_required)
 }
-fn write(path: &Path, data: &Value, lock: &CredentialLock) -> Result<(), Error> {
-    let _claim = lock.claim_write()?;
+fn write(
+    path: &Path,
+    data: &Value,
+    lock: &CredentialLock,
+    claim: &WriteClaim,
+) -> Result<(), Error> {
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -312,6 +321,7 @@ fn write(path: &Path, data: &Value, lock: &CredentialLock) -> Result<(), Error> 
     serde_json::to_writer(&mut tmp, data).map_err(|_| save_failed())?;
     tmp.flush().map_err(|_| save_failed())?;
     tmp.as_file().sync_all().map_err(|_| save_failed())?;
+    lock.validate_write(claim)?;
     tmp.persist(path).map_err(|_| save_failed())?;
     Ok(())
 }

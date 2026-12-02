@@ -183,13 +183,6 @@ impl Client {
         let mut replacement = None;
         let mut last_metadata = None;
         loop {
-            let token = match replacement.take() {
-                Some(token) => token,
-                None => self.auth.token().await.map_err(|error| CallFailure {
-                    error,
-                    metadata: last_metadata.take(),
-                })?,
-            };
             let builder = self.http.request(method.clone(), url.clone());
             let builder = match &body {
                 Body::Empty => builder,
@@ -205,6 +198,13 @@ impl Client {
                         Error::Input(format!("cannot encode request body: {reason}")).into(),
                     );
                 }
+            };
+            let token = match replacement.take() {
+                Some(token) => token,
+                None => self.auth.token().await.map_err(|error| CallFailure {
+                    error,
+                    metadata: last_metadata.take(),
+                })?,
             };
             let request = self.identified(builder, &request_id, options.timeout, &token);
             attempts += 1;
