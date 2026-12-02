@@ -1344,3 +1344,22 @@ async def blob_paths_at(
             raise GitError(f"git cat-file answered {len(lines)} lines for {len(wanted)} paths")
         return set()
     return {path for path, kind in zip(wanted, lines, strict=True) if kind == "blob"}
+
+
+async def blob_ids(git_dir: str, pairs: list[tuple[str, str]]) -> list[str]:
+    """The blob id of each `(revision, path)`, in order, with no blob reads: "" where the
+    revision holds no blob at the path or the mirror lacks the revision. One `cat-file
+    --batch-check`; a reply short of the request raises GitError."""
+    if not pairs:
+        return []
+    if any("\n" in path or "\r" in path for _, path in pairs):
+        raise GitError("a path with a line break cannot be asked of cat-file")
+    payload = "".join(f"{_rev(rev)}:{path}\n" for rev, path in pairs).encode()
+    out = await _git(
+        git_dir, "cat-file", "--batch-check=%(objecttype) %(objectname)", stdin=payload
+    )
+    lines = out.splitlines()
+    if len(lines) != len(pairs):
+        raise GitError(f"git cat-file answered {len(lines)} lines for {len(pairs)} paths")
+    # a missing object reads `<revision>:<path> missing`, never `blob <id>`
+    return [line[5:] if line.startswith("blob ") else "" for line in lines]

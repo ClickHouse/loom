@@ -347,6 +347,56 @@ async def _mark_stale(
         await repo.set_states(org, ns, rows)
 
 
+async def retire_published_marks(
+    repo: Any, org: str, ns: str, tier: str, watermark: str
+) -> set[str]:
+    """Empty `tier`'s marks whose file an apply has published since the mark, and return
+    their paths. The previous build writes no marks, so its refresh of a marked file leaves
+    the mark counting; for an entry whose tier this build's worker runs, this is how such a
+    mark ends when the file never changes again. `code_scip_apply` never calls it, so a
+    namespace fed by uploads alone keeps the mark until this build applies the file. A file is
+    published when it holds a compiler-tier row written after the mark and the tier's
+    `watermark` holds another blob of it than the mark's commit. The Python, TypeScript and
+    C++ tiers move the watermark only after a whole apply of the window from the one before,
+    and the previous build fails a run on a document it cannot read, so that watermark is a
+    completed apply of the file's current content. A tier that owes a retry
+    (`<watermark>_retry`: a Go module that did not build, whose files the watermark passed)
+    keeps its marks, as does a read that fails; a Go module that could not be fetched is
+    passed without a retry. A mirror that lacks the watermark's commit keeps every mark, one
+    that lacks a mark's commit that mark."""
+    try:
+        published = await _published(repo, org, ns, tier, watermark)
+    except Exception:  # noqa: BLE001 — a failed read can only keep a mark
+        return set()
+    if published:
+        check_held()
+        await repo.set_states(
+            org, ns, {f"{SCIP_STALE_PREFIX}{tier}:{p}": "" for p in sorted(published)}
+        )
+    return published
+
+
+async def _published(repo: Any, org: str, ns: str, tier: str, watermark: str) -> set[str]:
+    """The marked paths `retire_published_marks` empties."""
+    written = await repo.scip_marks_rewritten(org, ns, tier)
+    target = str(await repo.get_state(org, ns, watermark) or "") if written else ""
+    if not target or await repo.get_state(org, ns, f"{watermark}_retry"):
+        return set()
+    from server.code.app.index import gitrepo
+    from server.code.domain.index.repos import repo_for_namespace
+
+    cfg = repo_for_namespace(org, ns)
+    if cfg is None or not cfg.git_dir or not await gitrepo.has_commit(cfg.git_dir, target):
+        return set()
+    paths = sorted(p for p, at in written.items() if at != target)
+    blobs = await gitrepo.blob_ids(
+        cfg.git_dir, [(written[p], p) for p in paths] + [(target, p) for p in paths]
+    )
+    marked, now = blobs[: len(paths)], blobs[len(paths) :]
+    # no blob at the mark's commit: a commit the mirror lacks, which proves nothing
+    return {p for p, was, is_ in zip(paths, marked, now, strict=True) if was and was != is_}
+
+
 async def _apply_files(
     repo: Any, org: str, ns: str, commit: str, files: list[ScipFile], stats: ScipApplyStats
 ) -> None:
