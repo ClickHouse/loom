@@ -402,9 +402,10 @@ def compact_descriptor(descriptor: dict[str, Any]) -> dict[str, Any]:
 #            per deployment with LOOM_MCP_SCHEMA_PROFILE=full.
 # compact  — first paragraph + argument tree only.
 # plugin   — the compact shapes for a coding-agent plugin whose hooks carry the
-#            routing: every tool of the toolset stays listed with or without the
-#            repository header, and a toolset with a `coding` part gets startup
-#            instructions of one paragraph.
+#            routing: the listing is the same with or without the repository
+#            header, and a toolset with a `coding` part lists its roster without
+#            the tools the hooks run (`mcp_tools.plugin_listing`), declares no
+#            resources and gets startup instructions of one paragraph.
 #            Only a URL names it (`?schema_profile=plugin`); a server that does
 #            not know the value answers with its default profile.
 #            A plugin installed for one plane adds `?mode=memory` or `?mode=code`

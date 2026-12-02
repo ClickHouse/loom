@@ -18,8 +18,9 @@ under [data handling](#data-handling).
 The plugin also mounts the MCP tools: `.mcp.json` points at
 `${user_config.server_url}/mcp?toolset=coding&schema_profile=plugin&mode=${user_config.mode}` (the
 `server_url` and `mode` plugin options; `server_url` defaults to
-`$LOOM_BASE_URL`, else `http://localhost:7777`; the `plugin` profile lists every
-tool of the toolset in the compact shapes and sends one paragraph of startup
+`$LOOM_BASE_URL`, else `http://localhost:7777`; the `plugin` profile lists the
+toolset in the compact shapes without the tools the hooks run, declares no
+resources and sends one paragraph of startup
 instructions, since the hooks carry the
 rest of the routing; a server that does not know
 the profile answers with its default listing), and its `headersHelper`
@@ -27,12 +28,18 @@ the profile answers with its default listing), and its `headersHelper`
 `~/.loom/config.json`, then `~/.loom/token`
 ([where the token is read](#where-the-token-is-read)). The helper also sends `X-Loom-Code-Scope: org/namespace` — the repository this checkout resolved to (the shunt's cache, else one bounded lookup) — and the server applies it to every `loom_code_*` call that names no namespace, so the model cannot land on the deployment's default repository by forgetting the primer's scope line. `LOOM_MCP_CODE_SCOPE=off` disables it. The helper also sends `X-Loom-Tool-Loading: on-demand`: nothing asks every session for a Loom call (the instruction block names the search for code the agent's own search misses and for a task that names no file or symbol), so the server loads no tool schema up front and the session finds the tools through tool search. An entry in memory mode, which loads none up front, sends no such header.
 
-`coding` is the coding-agent toolset: 23 tools (save /
-revise / read / delete, the working-memory scratchpad, `context.pack`, the
-eight code tools, the ranged read and the pre-edit context, the duplicate
-check, bisect candidates, PR check and blast
-radius, `loom_search`, `loom_activate`, `loom_op`), about 6k
+`coding` is the coding-agent toolset, and the plugin's entry lists 19 of its
+23 tools (save / revise / read / delete, the
+eight code tools, the ranged read and the pre-edit context, bisect candidates, PR check and blast
+radius, `loom_search`, `loom_op`), about 5k
 tokens per `tools/list` in the plugin's compact shapes, of which a session in an indexed checkout loads one schema up front (`loom_code_edit_context`) and any other session none; every other op runs through `loom_op {op, arguments}`. The
+entry leaves out the four tools whose work a hook does for the session:
+`loom_activate` (SessionStart delivers the primer), `loom_context_pack`
+(SessionStart and the prompt hook load the pack), `loom_working_memory_set`
+(Stop and PreCompact write the note) and `loom_tracker_duplicate_check` (the
+issue-search redirect asks the tracker record). Each op still runs through
+`loom_op`, for example `{"op": "working_memory.set", "arguments": {…}}`, and
+the entry declares no MCP resources. The
 `mode` plugin setting narrows the listing to one plane ([modes](#modes)). A session that wants another roster, such as the tracker plane, mounts a second MCP entry on it (`?toolset=tracker`). See
 [MCP clients](https://loom.clickhouse.com/docs/features/integrations/mcp-clients/).
 
@@ -43,11 +50,11 @@ tokens per `tools/list` in the plugin's compact shapes, of which a session in an
 The `mode` option installs one of Loom's planes alone, so a session pays only for
 the plane it uses: `claude plugin install loom@loom --config mode=code`.
 
-| Mode             | The hooks                                                                             | The MCP entry lists                          |
-| ---------------- | ------------------------------------------------------------------------------------- | -------------------------------------------- |
-| `both` (default) | capture the session, recall memory and answer from the code index                     | 23 tools: every tool of the `coding` toolset |
-| `memory`         | capture the session and recall memory; no request reaches the code index              | 10 tools: the listing without its code tools |
-| `code`           | answer from the code index; nothing of the session is captured, recalled or extracted | 13 tools: the code tools alone               |
+| Mode             | The hooks                                                                             | The MCP entry lists                                       |
+| ---------------- | ------------------------------------------------------------------------------------- | --------------------------------------------------------- |
+| `both` (default) | capture the session, recall memory and answer from the code index                     | 19 tools: the `coding` toolset without what the hooks run |
+| `memory`         | capture the session and recall memory; no request reaches the code index              | 6 tools: the listing without its code tools               |
+| `code`           | answer from the code index; nothing of the session is captured, recalled or extracted | 13 tools: the code tools alone                            |
 
 - **`code`** is for a session that wants the index and no memory. The hooks
   record no tool call, chat turn, brief or note and hand the server no session
@@ -647,7 +654,7 @@ from the index and the deny names its `as of` commit; the only opt-out is
 `local_first` / `LOOM_CODE_LOCAL_FIRST=on`, which stands the shunt down entirely. Everything fails open: no token, unreachable server,
 unknown repo → the tool call proceeds untouched. Cached decisions take ~60 ms.
 
-**"Is this already reported?" goes to the tracker record**. Left alone, a model asked whether a crash is already filed runs several `gh issue list --search` calls (often empty — GitHub search wants the exact phrase) and never calls a tracker op, although `tracker.duplicate_check` has the calibrated answer in about a second. A `gh issue list --search` / `gh search issues` inside an indexed checkout is answered first by one bounded `tracker.duplicate_check` (`LOOM_TRACKER_SHUNT_TIMEOUT_MS`, 3 s) addressed to the checkout's code namespace — the server binds it to the tracker namespace the caller may read — and denied once per query with the verdict and up to five closest items; the same command passes on the next try, so a deliberate GitHub search costs one retry. The SessionStart primer names `loom_tracker_duplicate_check` for the question, so the first choice is the calibrated call with title, body and frames. The check reads every tracker record the caller may read, and the deny names the record on every item (`[tracker-acme] #64905 …`).
+**"Is this already reported?" goes to the tracker record**. Left alone, a model asked whether a crash is already filed runs several `gh issue list --search` calls (often empty — GitHub search wants the exact phrase) and never calls a tracker op, although `tracker.duplicate_check` has the calibrated answer in about a second. A `gh issue list --search` / `gh search issues` inside an indexed checkout is answered first by one bounded `tracker.duplicate_check` (`LOOM_TRACKER_SHUNT_TIMEOUT_MS`, 3 s) addressed to the checkout's code namespace — the server binds it to the tracker namespace the caller may read — and denied once per query with the verdict and up to five closest items; the same command passes on the next try, so a deliberate GitHub search costs one retry. The denial names the calibrated call with title, body and frames for a draft report; the plugin's entry does not list that tool, so the call is `loom_op` with `{"op": "tracker.duplicate_check", "arguments": {…}}`. The check reads every tracker record the caller may read, and the deny names the record on every item (`[tracker-acme] #64905 …`).
 
 **The read window and its budget** (`LOOM_SHUNT_READ_CAP`,
 default off). A ranged `Read` passes the whole-file rule by definition, so an

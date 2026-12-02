@@ -360,7 +360,7 @@ async def _loom_primer_text(
     if code_only_listing(toolset, schema_profile):
         rules = _coding_instructions(toolset, defaults, schema_profile=schema_profile)
     else:
-        rules = _loom_rules(toolset, defaults)
+        rules = _loom_rules(toolset, defaults, schema_profile)
     return rules + await _profile_section(auth, defaults)
 
 
@@ -403,9 +403,12 @@ def _linked_history_guidance(task_pack: str | None) -> str:
     )
 
 
-def _loom_rules(toolset: str | None, defaults: dict[str, Any] | None) -> str:
+def _loom_rules(
+    toolset: str | None, defaults: dict[str, Any] | None, schema_profile: str | None = None
+) -> str:
     """The Loom-first rules with the caller's default workspace baked in, naming
-    the tools the connection's ``toolset`` listing carries."""
+    the tools the connection's listing carries (``toolset``, and ``schema_profile``,
+    the URL's own value, for a plugin connection's shorter one)."""
     tool = _tool_refs(toolset)
     collections = knowledge_search_reads_collections()
     if not _bound_coding_connection(toolset):
@@ -457,9 +460,9 @@ def _loom_rules(toolset: str | None, defaults: dict[str, Any] | None) -> str:
     )
     # the defaults clause is the caller's data, so it goes in unrendered
     return keep_first_marks(
-        name_ops_for_toolset(head, toolset)
+        name_ops_for_toolset(head, toolset, schema_profile)
         + _defaults_clause(defaults)
-        + name_ops_for_toolset(tail, toolset)
+        + name_ops_for_toolset(tail, toolset, schema_profile)
     )
 
 

@@ -102,7 +102,7 @@ def _name_ops_in_fields(schema: Any, listed: Set[str], *, writes: bool) -> Any:
 
 # The hand-written tools of every listing but `assistant` and the listing of
 # code tools alone (which leaves them callable by name); the builder below makes
-# one descriptor for each.
+# one descriptor for each. A plugin connection lists no `loom_activate` (`_listing`).
 SYNTHETIC_TOOL_NAMES = frozenset(
     {LOOM_OP_TOOL_NAME, _LOOM_SEARCH_TOOL_NAME, _LOOM_ACTIVATE_TOOL_NAME}
 )
@@ -115,7 +115,7 @@ def _synthetic_tool_descriptors(
     names and ``writes`` its `routes_writes`."""
     from server.transport.mcp_schemas import collapse_nullable
 
-    out = _synthetic_tool_descriptors_core()
+    out = [d for d in _synthetic_tool_descriptors_core() if d["name"] in listed]
     for d in out:
         # The schema-shape rule (inert defaults go) applies to the hand-written
         # synthetic schemas as it does to the registry's.
@@ -412,7 +412,8 @@ def listed_tool_names(toolset: str | None, schema_profile: str | None = None) ->
     from server.settings import settings
 
     resolved = resolve_toolset(toolset, settings.mcp_toolset)
-    return _listing(resolved, plane=listing_plane(resolved, schema_profile))[1]
+    plugin = plugin_listing(resolved, schema_profile)
+    return _listing(resolved, plane=listing_plane(resolved, schema_profile), plugin=plugin)[1]
 
 
 def name_ops_for_toolset(text: str, toolset: str | None, schema_profile: str | None = None) -> str:
@@ -465,24 +466,28 @@ def _tool_names(ops: list[Operation], resolved: str) -> set[str]:
     return names if is_assistant(resolved) else names | SYNTHETIC_TOOL_NAMES
 
 
-def _listing(resolved: str, *, plane: str) -> tuple[list[Operation], set[str]]:
+def _listing(resolved: str, *, plane: str, plugin: bool) -> tuple[list[Operation], set[str]]:
     """The registry ops a `tools/list` on a resolved toolset describes, and every
     tool name it shows. ``plane`` is the connection's `listing_plane`: `code` lists
-    the code tools alone, `memory` every tool but those."""
-    ops = listed_ops(resolved)
+    the code tools alone, `memory` every tool but those. ``plugin`` is its
+    `plugin_listing`: the `coding` roster without the ops the plugin's hooks run,
+    and no `loom_activate`, whose primer the session-start hook delivers."""
+    ops = listed_ops(resolved, plugin=plugin)
     if plane == "code":
         ops = [op for op in ops if op.name.startswith("code.")]
         return ops, {op.mcp_tool_name for op in ops}
     if plane == "memory":
         ops = [op for op in ops if not op.name.startswith("code.")]
-    return ops, _tool_names(ops, resolved)
+    names = _tool_names(ops, resolved)
+    return ops, names - {_LOOM_ACTIVATE_TOOL_NAME} if plugin else names
 
 
-def listed_ops(toolset: str | None) -> list[Operation]:
+def listed_ops(toolset: str | None, *, plugin: bool = False) -> list[Operation]:
     """The registry ops a `tools/list` on ``toolset`` (the per-request
     ``?toolset=`` value, resolved against the deployment's) lists, in registry
     order. The listing and the primer both read it, so the primer never names
-    a tool the connection does not list."""
+    a tool the connection does not list. ``plugin`` is a coding-agent plugin's
+    connection (`plugin_listing`), whose `coding` roster is the shorter one."""
     from server.operations.toolsets import listed_under_all
     from server.settings import settings
 
@@ -498,7 +503,7 @@ def listed_ops(toolset: str | None) -> list[Operation]:
     if is_assistant(toolset):
         return assistant_ops()
     code_tools = bool(settings.mcp_code_tools)
-    core_ops = curated_roster(toolset, code_tools=code_tools) or frozenset()
+    core_ops = curated_roster(toolset, code_tools=code_tools, plugin=plugin) or frozenset()
     # The code tools are the coding tier's point: listed there regardless of
     # the deployment flag. Everywhere else the flag phase-gates them (they
     # stay HTTP/SDK-only until the eval gate passes and the deployment flips
@@ -626,6 +631,20 @@ def code_only_listing(toolset: str | None, schema_profile: str | None) -> bool:
     return listing_plane(toolset, schema_profile) == "code"
 
 
+def plugin_listing(toolset: str | None, schema_profile: str | None) -> bool:
+    """Whether this is a coding-agent plugin's connection: its URL names the plugin
+    profile, in any mode, on a toolset with a `coding` part. Its hooks hand the
+    session the primer and the context pack and write its working-memory note, so
+    the listing leaves out the tools that do the same and the connection declares
+    no resource. ``schema_profile`` is the URL's own value. Every tool stays
+    callable by name and through `loom_op`."""
+    from server.settings import settings
+
+    return str(schema_profile or "").lower() in PLUGIN_SCHEMA_PROFILES and (
+        "coding" in toolset_parts(resolve_toolset(toolset, settings.mcp_toolset))
+    )
+
+
 def lists_follow_code_scope(toolset: str | None, schema_profile: str | None) -> bool:
     """Whether this connection's lists depend on the repository header: a `coding`
     connection whose URL asks for the compact profile lists the code tools alone
@@ -669,7 +688,7 @@ async def _tools_descriptor(
     descriptors: list[dict[str, Any]] = []
     plane = listing_plane(toolset, schema_profile)
     code_only = plane == "code"
-    ops, listed = _listing(toolset, plane=plane)
+    ops, listed = _listing(toolset, plane=plane, plugin=plugin_listing(toolset, schema_profile))
     writes = routes_writes(toolset)
     for op in ops:
         custom = _curated_description(toolset, op.name)
