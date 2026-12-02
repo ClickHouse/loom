@@ -671,10 +671,10 @@ in.
   the mode (**What a prompt gets**, above).
   Injects only unseen records, only when memory is not abstaining and
   retrieval_confidence ≥ `LOOM_PROMPT_RECALL_MIN_CONF` (0.5), within
-  `LOOM_PROMPT_RECALL_MAX_CHARS` (1200). The text is one header line,
+  `LOOM_PROMPT_RECALL_MAX_CHARS` (1600). The text is one header line,
   `Loom recall for this prompt:`, and one recalled-data block: its two
-  tags, one line of note, and the records, each plane's under its tag only
-  when two or more planes answer. Records are added whole, in the
+  tags, one line of note, and the records, each plane's under its tag;
+  memories that answer alone are under none. Records are added whole, in the
   pack's order, while the text stays within the cap: one that does not fit
   is left out, and a record the pack cut after a whole one is left out with
   it. A record is cut only when it is the one record there is to give: a
@@ -1377,7 +1377,7 @@ Switches read on/true/1/yes and off/false/0/no. Defaults in parentheses.
 | `LOOM_SESSION_BRIEF` (on), `LOOM_SESSION_BRIEF_PRIMER` (off), `LOOM_SESSION_BRIEF_KEY`, `LOOM_SESSION_BRIEF_TIMEOUT_MS` (90000)               | session-brief, session-start  | briefs, the primer line, a fixed key, the flusher's bound                                       |
 | `LOOM_PROMPT_CONTEXT` (on)                                                                                                                    | prompt-pack, prompt-recall    | off: the plugin adds nothing to a prompt, neither code pointers nor recall                      |
 | `LOOM_PROMPT_RECALL` (first)                                                                                                                  | prompt-recall                 | first, on or off; a value that names none is off; off leaves the memory search to the primer    |
-| `LOOM_PROMPT_RECALL_MIN_CONF` (0.5), `LOOM_PROMPT_RECALL_TOP_K` (3), `LOOM_PROMPT_RECALL_BUDGET` (600), `LOOM_PROMPT_RECALL_MAX_CHARS` (1200) | prompt-recall                 | the confidence bar, hits per plane, pack budget, injected cap                                   |
+| `LOOM_PROMPT_RECALL_MIN_CONF` (0.5), `LOOM_PROMPT_RECALL_TOP_K` (3), `LOOM_PROMPT_RECALL_BUDGET` (600), `LOOM_PROMPT_RECALL_MAX_CHARS` (1600) | prompt-recall                 | the confidence bar, hits per plane, pack budget, injected cap                                   |
 | `LOOM_PROMPT_PACK` (auto), `LOOM_PROMPT_PACK_MIN_CONF` (unset: low-risk), `LOOM_PROMPT_PACK_TOP_K` (3)                                        | prompt-pack                   | per-prompt code pointers (`auto`, `on`, `off`); their confidence gate and count                 |
 | `LOOM_PROMPT_PACK_TIMEOUT_MS` (2500)                                                                                                          | prompt-pack                   | what a prompt waits for the pointers at most: their repository lookup and their answer together |
 | `LOOM_PROMPT_PACK_PICK` (off), `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS` (6000)                                                                      | prompt-pack                   | the listwise pick for a bug report, sent only on `high`; the bound of such a prompt             |

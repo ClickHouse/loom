@@ -19,6 +19,7 @@ from server.memory.api.models_context import ContextPackInput, ContextPackOutput
 from server.memory.api.models_search import MemorySearchOutput, _MemorySearchHit
 from server.memory.app.context_pack import handle_context_pack
 from server.memory.app.provenance import writer_actor
+from server.memory.domain.context_layout import DATA_NOTE
 from tests.unit.checked_pack_fakes import install_pack_target
 from tests.unit.principals import acting_as, principal
 
@@ -303,8 +304,14 @@ def test_only_the_readers_own_row_names_no_writer() -> None:
         )
         inp = ContextPackInput(org="o", namespace="ns", agent="a")
         assert _hit_author(actors, inp, hit) == " by=unknown"
+        # a decision line names every writer, the reader too
+        own = {("ns", "k"): [_writer(mine, "alice", "s-a")]}
+        assert _hit_author(own, inp, hit) == f" by={mine}"
+        assert _hit_author(own, inp, hit, label=_writer_label) == ""
     # a request with no principal has no row of its own
     assert _writer_label(["human:alice@example.com"]) == " by=human:alice@example.com"
+    # the pack's first line tells the reader the rule
+    assert DATA_NOTE.endswith("a memory with no by= is your own write.")
 
 
 @pytest.mark.parametrize("private_rows", [1, 2])

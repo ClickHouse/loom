@@ -81,9 +81,13 @@ test("renderRecall tags blocks by plane, skips the primer sections, remembers ci
 test("renderRecall re-shows a block only when it carries an unseen citation", () => {
   const seen = ["memory:ns/m1", "procedure:ns/p1"];
   const out = renderRecall(PACK, seen, { cap: 3 });
-  // One plane: its lines alone, under no plane tag.
-  assert.deepEqual(recalled(out.text), ["- [ns/d1] pick a store → decided: ClickHouse"]);
-  assert.doesNotMatch(out.text, /governance\.decisions|recall\.memories|skill\.procedures/);
+  // A decision's line does not name its plane, so decisions that answer alone keep their tag.
+  assert.deepEqual(recalled(out.text), [
+    "<governance.decisions>",
+    "- [ns/d1] pick a store → decided: ClickHouse",
+    "</governance.decisions>",
+  ]);
+  assert.doesNotMatch(out.text, /recall\.memories|skill\.procedures/);
 });
 
 test("renderRecall keeps whole records under the cap and caps the seen list", () => {
@@ -100,8 +104,8 @@ test("renderRecall keeps whole records under the cap and caps the seen list", ()
   assert.equal(capped.seen.at(-1), "procedure:ns/p1");
 });
 
-/** The lines of a recall from one plane: what follows the header, the open tag and the
- *  note, up to the close tag. */
+/** The lines of a recall's block: what follows the header, the open tag and the note, up
+ *  to the close tag. */
 const recalled = (text) => text.split("\n").slice(3, -1);
 
 const HELD = "1".repeat(40);
@@ -377,7 +381,7 @@ test("a block's only record that the server cut is recalled as a cut record", ()
   const first = renderRecall(decision, []);
   assert.ok(
     first.text.includes(
-      `- [ns/d1 by=alice] 2026-01-02 ${steps.slice(0, 9).join(" ")}${CUT_MARK("decision:ns/d1")}\n</loom-recalled-data`,
+      `- [ns/d1 by=alice] 2026-01-02 ${steps.slice(0, 9).join(" ")}${CUT_MARK("decision:ns/d1")}\n</governance.decisions>`,
     ),
     first.text,
   );
@@ -513,19 +517,24 @@ test("a one-record recall is its header, its block's tags and note, and the reco
   assert.deepEqual(seen, [cite]);
 });
 
-test("the default cap holds one whole record of a capture's size, and not a second", () => {
-  const cites = ["memory:linked-records-notes/relation_alias_storage_and_lookup_in_query", "memory:ns/second"];
-  const whole = renderRecall(memories([[cites[0], own(800)]]), []).text;
-  assert.ok(whole.includes(own(800)) && whole.length <= DEFAULT_MAX_CHARS);
-  const two = renderRecall(
+test("the default cap holds a capture's record whole as a server that labels every line writes it", () => {
+  // The same record from a server that prints a fresh link's state, the writer and the
+  // key a second time: a sentence and a line of 918 characters.
+  const cite = "memory:linked-records-notes/relation_alias_storage_and_lookup_in_query";
+  const sentence = "code_state and rev describe the repository as indexed, not your checkout.";
+  const labels = "source=fact by=human:robert@example.com code_state=fresh rev=ba5eba5eba5e written=2026-04-01";
+  const line = `- [${cite} ${labels}] "${"r".repeat(628)}" (#relation_alias_storage_and_lookup_in_query)`;
+  const { text, seen } = renderRecall(
     memories([
-      [cites[0], own(540)],
-      [cites[1], `- [memory:ns/second] "${"s".repeat(538)}"`],
+      ["", sentence],
+      [cite, line],
     ]),
     [],
   );
-  assert.deepEqual(recalled(two.text), [own(540)]);
-  assert.deepEqual(two.seen, [cites[0]], "the record left out is still new at the next prompt");
+  assert.deepEqual(recalled(text), [sentence, line]);
+  assert.equal(`${sentence}\n${line}`.length, 918);
+  assert.ok(text.length <= DEFAULT_MAX_CHARS);
+  assert.deepEqual(seen, [cite]);
 });
 
 test("recallBody threads the session id and the run hook's run id into the pack", () => {

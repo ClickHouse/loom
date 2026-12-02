@@ -463,6 +463,31 @@ def _ceiling_hides(hits: list[dict[str, Any]], rows: list[str], whole_chars: int
     return False
 
 
+def _block_text(
+    path: str,
+    lines: list[str],
+    left_out: int,
+    whole_left: list[dict[str, Any]],
+    said: set[str],
+    footer: str,
+    home: str,
+) -> str:
+    """The block of the rows printed (`lines`): its header, what was compared when a row
+    shows a code state (`said`), the rows and the closing lines. The header counts the
+    rows printed and those a closing line counts. A row of the caller's from elsewhere
+    that is left out is on no such line, so it is not counted, and a block that would
+    count no row is ''."""
+    counted = len(lines) + left_out + len(whole_left)
+    if not counted:
+        return ""
+    head = [_header(path, counted)]
+    if compared := code_change.compared(said):
+        head.append(compared)
+    more = [_more_line(path, left_out)] if left_out else []
+    named = [_whole_left_out_line(whole_left, home)] if whole_left else []
+    return "\n".join([*head, *lines, *more, *named, *([footer] if footer else [])])
+
+
 def render_block(
     path: str,
     hits: list[dict[str, Any]],
@@ -487,7 +512,8 @@ def render_block(
     on one capped line that names its namespace, in the room the rows before them left
     under `token_budget`: none of them costs a row before it its line, and one left out
     is on no "… more" line, whose call would not list it. The header counts the rows
-    printed and those a closing line counts, so never a row the block leads to nowhere.
+    printed and those a closing line counts, so never a row the block leads to nowhere;
+    when that is no row (only rows from elsewhere, none of which fits) the text is ''.
     When a printed row shows a code state (`_shown_state`: any but `fresh`), what was
     compared (`code_change.compared`) follows the header; the row that first needs it,
     or needs more of it, pays for it from its own budget or ceiling."""
@@ -554,15 +580,8 @@ def render_block(
             used += cost
         else:
             whole_used += cost
-    # A row of the caller's from elsewhere that is left out is on no line below, so
-    # the header does not count it.
-    head = [_header(path, len(lines) + left_out + len(whole_left))]
-    if compared := code_change.compared(said):
-        head.append(compared)
-    more = [_more_line(path, left_out)] if left_out else []
-    named = [_whole_left_out_line(whole_left, home)] if whole_left else []
-    text = "\n".join([*head, *lines, *more, *named, *([footer] if footer else [])])
-    # Truncated when a row is left out: one from elsewhere is counted on no line above.
+    text = _block_text(path, lines, left_out, whole_left, said, footer, home)
+    # Truncated when a row is left out: one from elsewhere is counted on no line of the text.
     return text, (len(text) + CHARS_PER_TOKEN - 1) // CHARS_PER_TOKEN, len(lines) < n
 
 

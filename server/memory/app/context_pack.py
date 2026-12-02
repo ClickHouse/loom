@@ -504,8 +504,15 @@ def _writer_label(actors: Any) -> str:
     return "" if mine and names == {mine} else author_label(names)
 
 
-def _hit_author(actors: _KeyWriters, input: ContextPackInput, h: Any) -> str:
-    """` by=` for the row a hit came from, '' for a row the caller wrote (`_writer_label`).
+def _hit_author(
+    actors: _KeyWriters,
+    input: ContextPackInput,
+    h: Any,
+    *,
+    label: Callable[[Any], str] = author_label,
+) -> str:
+    """` by=` for the row a hit came from, as `label` writes it: `author_label` for a
+    decision line, which names every writer, and `_writer_label` for a memory line.
     Rows under the hit's key are narrowed by the identity the hit carries (user, session,
     agent, where the leg read them); when the rows left were written by more than one
     actor the label says `unknown`, never a writer whose row this may not be."""
@@ -531,7 +538,7 @@ def _hit_author(actors: _KeyWriters, input: ContextPackInput, h: Any) -> str:
         if value:
             rows = [r for r in rows if r[col] == value]
     names = {r["actor"] for r in rows}
-    return _writer_label(names if len(names) == 1 else [])
+    return label(names if len(names) == 1 else [])
 
 
 async def _hit_actors(input: ContextPackInput, hits: list[Any]) -> _KeyWriters:
@@ -810,7 +817,7 @@ async def _pack_memories(st: _PackState) -> None:
                     ),
                     # the row state rides `status`; `memory_type` is never "conflicted"
                     conflict=getattr(h, "status", "") == "conflicted",
-                    author=_hit_author(actors, input, h),
+                    author=_hit_author(actors, input, h, label=_writer_label),
                     derived_from=tuple(getattr(h, "derived_from", None) or ()),
                     code_state=_code_label(h),
                     code_rev=str(getattr(h, "code_rev", "") or ""),

@@ -20,7 +20,7 @@
 //   LOOM_PROMPT_RECALL_MIN_CONF=0.5    skip below this retrieval_confidence
 //   LOOM_PROMPT_RECALL_TOP_K=3         hits per plane
 //   LOOM_PROMPT_RECALL_BUDGET=600      context.pack token_budget
-//   LOOM_PROMPT_RECALL_MAX_CHARS=1200  injected text cap; a record that does not fit is left
+//   LOOM_PROMPT_RECALL_MAX_CHARS=1600  injected text cap; a record that does not fit is left
 //                                      out, and the first is cut to the cap, at a sentence,
 //                                      when none fits
 

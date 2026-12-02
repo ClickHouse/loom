@@ -142,6 +142,34 @@ def test_record_fetch_failure_falls_back_to_the_excerpt(monkeypatch: pytest.Monk
     assert "memories" not in out.sections  # the only hit was a decision
 
 
+def test_a_decision_line_names_its_writer_also_when_the_reader_wrote_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only a memory line leaves the reader's own `by=` out: the reader's own decision
+    names them, beside their own fact that names no writer."""
+    from server.memory.app.provenance import writer_actor
+    from tests.unit.principals import acting_as, principal
+
+    _dead_other_sections(monkeypatch)
+    monkeypatch.setattr(
+        "server.memory.app.search.handle_memory_search", _search_stub([_FACT, _DECISION])
+    )
+    me = principal("writer", namespaces=("ns",), subject="alice@example.com", service_account=False)
+    with acting_as(me):
+        mine = writer_actor()
+
+        async def _actors(org: str, keys: Any, **kw: Any) -> Any:
+            row = {"agent": "a", "user_id": "-", "session_id": "-", "actor": mine}
+            return {("ns", key): [row] for key in ("m1", "d1")}
+
+        monkeypatch.setattr("server.memory.store.actors_by_key", _actors)
+        out = asyncio.run(
+            handle_context_pack(ContextPackInput(org="o", namespace="ns", agent="a", query="q"))
+        )
+    assert out.sections["decisions"] == "- [ns/d1 by=human:alice@example.com] we chose clickhouse"
+    assert out.sections["memories"] == "- [memory:ns/m1] deploys are Tue/Thu"
+
+
 def test_include_decisions_false_keeps_them_in_memories(monkeypatch: pytest.MonkeyPatch) -> None:
     _dead_other_sections(monkeypatch)
     monkeypatch.setattr(

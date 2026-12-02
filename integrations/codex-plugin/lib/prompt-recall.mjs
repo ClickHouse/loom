@@ -29,9 +29,9 @@
 //
 // Active retrieval as a hook: the model gets what memory knows about the
 // prompt without having to ask, as one data block under a short header, with
-// one line of guard and a plane tag only where two planes answer. Pull (the
-// agent calling memory.search itself) stays the correctness lever; this is
-// the cost lever.
+// one line of guard and no plane tag around memories that answer alone. Pull
+// (the agent calling memory.search itself) stays the correctness lever; this
+// is the cost lever.
 
 import { createHmac, randomBytes } from "node:crypto";
 import fs from "node:fs";
@@ -44,9 +44,8 @@ import { gitBeside } from "./session-memory.mjs";
 import { readPrivateFile, removeFile, writePrivateFile } from "./tmp-state.mjs";
 export const RECALL_SECTIONS = ["memories", "decisions", "procedures"];
 export const SEEN_CAP = 60;
-// Room for one whole record of the size a session capture writes (about 800
-// characters under its citation), in its block.
-export const DEFAULT_MAX_CHARS = 1200;
+// Room for one whole record of the size a session capture writes, in its block.
+export const DEFAULT_MAX_CHARS = 1600;
 // The line the recall opens with. The server knows a transcript that quotes a
 // recall back by it (server/memory/domain/loom_output.py), so it stays as written.
 const RECALL_HEADER = "Loom recall for this prompt:";
@@ -460,13 +459,14 @@ function leadFor(lead, lines) {
   });
 }
 
-/** The planes' records as the block holds them. One plane is its lines alone: each
- *  line's citation names the plane. Two or more are each inside their plane's tag. */
+/** The planes' records as the block holds them, each plane's inside its tag. Memories
+ *  that answer alone are their lines alone: a memory's citation names its plane
+ *  (`memory:`), which a decision's and a procedure's does not. */
 const partText = (parts) =>
   parts
     .map((p) => {
       const lines = [...leadFor(p.lead, p.lines), ...p.lines].join("\n");
-      return parts.length > 1 ? `<${p.tag}>\n${lines}\n</${p.tag}>` : lines;
+      return parts.length > 1 || !p.memories ? `<${p.tag}>\n${lines}\n</${p.tag}>` : lines;
     })
     .join("\n");
 
@@ -493,7 +493,7 @@ function cutRecord(text, max, key) {
 /**
  * Render the recall records the session has not seen, in pack order, inside the
  * recalled-data block under one header line: at most `cap` planes, each under
- * its plane label when there are two or more (partText), and whole
+ * its plane label unless memories answer alone (partText), and whole
  * records, each added while the text stays within `maxChars` (a record that
  * does not fit is left out, never cut between the others). A block's only
  * record that the server cut is added as a cut record (cutRecord). When no
@@ -544,12 +544,12 @@ export function renderRecall(
         return pointer && pointer.length < item.text.length ? { ...record, text: pointer, cut: false } : record;
       })
       .filter(Boolean);
-    const part = { tag: b.label || b.section, lead, lines: [] };
+    const part = { tag: b.label || b.section, memories, lead, lines: [] };
     for (const record of [...records.filter((r) => !r.later), ...records.filter((r) => r.later)]) {
       const own = record.cite ? [record.cite] : cites;
       // The key a cut record is read whole by: its citation, else its label's.
       const key = record.cite || record.text.slice(3).split(/[\s\]]/, 1)[0];
-      first ??= { tag: part.tag, lead, text: record.text, cites: own, key };
+      first ??= { ...part, text: record.text, cites: own, key };
       const line = record.cut ? cutRecord(record.text, Infinity, key) : record.text;
       if (!line || partText([...parts, { ...part, lines: [...part.lines, line] }]).length > room) continue;
       part.lines.push(line);
@@ -559,10 +559,10 @@ export function renderRecall(
     if (parts.length >= cap) break;
   }
   if (!parts.length && first) {
-    const { tag, lead, text, cites, key } = first;
-    const line = cutRecord(text, text.length - (partText([{ tag, lead, lines: [text] }]).length - room), key);
+    const { text, cites, key, ...part } = first;
+    const line = cutRecord(text, text.length - (partText([{ ...part, lines: [text] }]).length - room), key);
     if (line) {
-      parts.push({ tag, lead, lines: [line] });
+      parts.push({ ...part, lines: [line] });
       shown(cites);
     }
   }

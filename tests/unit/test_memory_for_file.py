@@ -1018,6 +1018,8 @@ def test_the_header_counts_no_row_the_block_leads_to_nowhere() -> None:
     lines = text.splitlines()
     assert lines[0] == "Loom: 6 memories anchored to src/a.cpp — read before editing:"
     assert lines[-1] == '- … 2 more; memory.for_file(path="src/a.cpp") lists them.'
+    # rows from elsewhere of which none fits leave no header over nothing
+    assert mff.render_block("src/a.cpp", rows[:1], 50, home="session", now=_NOW) == ("", 0, True)
 
 
 def test_the_sentence_is_inside_the_budget_and_goes_with_the_row_it_is_about() -> None:
