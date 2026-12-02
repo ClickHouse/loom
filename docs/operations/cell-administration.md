@@ -32,7 +32,9 @@ placements. Its local tenancy mode must be enforced, and its local first row and
 accepted fingerprints must match the registration, with distinct published main and probe
 origins and a serving first cell. Incomplete preparation refuses; provisioning changes
 nothing but the control generation, the public pair and their audit rows. The fleet
-administration command still requires every cell serving and enforced.
+administration command still requires every cell serving and enforced. The cell's own
+administration read keeps answering 503 until it serves, so the recorded pair is read only
+through the directory.
 
 Create a private credential manifest with these fields:
 

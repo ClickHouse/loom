@@ -109,10 +109,19 @@ def test_prepared_wrong_target_never_writes(prepared_store, fault, refusal):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "kind", ["prepared", "serving", "wrong-local", "wrong-next", "proof-fails"]
+    "kind",
+    [
+        "prepared",
+        "serving",
+        "wrong-local",
+        "wrong-next",
+        "wrong-mode",
+        "no-local-first",
+        "proof-fails",
+    ],
 )
 async def test_native_prepared_pair_preserves_local_claim_and_both_key_proofs(monkeypatch, kind):
-    row = prepared(placed_orgs=0)  # as the router's registration answer carries it
+    row = prepared(placed_orgs=0)  # as the router's operator cell read carries it
     row["mutation_generation"] = str(row["mutation_generation"])
     if kind == "serving":
         row["state"] = "serving"
@@ -121,6 +130,8 @@ async def test_native_prepared_pair_preserves_local_claim_and_both_key_proofs(mo
     class Conn:
         async def fetchrow(self, sql):
             if "cell_first" in sql:
+                if kind == "no-local-first":
+                    return None
                 return {"is_first": False, "cell": "foreign" if kind == "wrong-local" else "eu-1"}
             assert "cell_self" in sql
             next_fp = {"foreign": True} if kind == "wrong-next" else row["next_fp"]
@@ -128,7 +139,7 @@ async def test_native_prepared_pair_preserves_local_claim_and_both_key_proofs(mo
 
         async def fetchval(self, sql):
             assert "tenancy_mode" in sql
-            return "enforced"
+            return "recording" if kind == "wrong-mode" else "enforced"
 
     class Owner:
         conn = Conn()
@@ -185,7 +196,7 @@ async def test_native_prepared_pair_preserves_local_claim_and_both_key_proofs(mo
         ca_file=None,
     )
     work = cell_automation.provision(Owner(), httpx.URL("https://router.example"), args)
-    if kind in {"wrong-local", "wrong-next"}:
+    if kind in {"wrong-local", "wrong-next", "wrong-mode", "no-local-first"}:
         with pytest.raises(cell_control.Refused):
             await work
         assert events == ["read"]

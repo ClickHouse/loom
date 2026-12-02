@@ -411,7 +411,7 @@ async def set_administration(
             raise OperatorRefused(reason)
         if found.row.state == "attaching":
             first = await conn.fetchrow(
-                "SELECT cell, state, mode FROM loom_router.cells WHERE is_first LIMIT 1"
+                "SELECT state, mode FROM loom_router.cells WHERE is_first LIMIT 1"
             )
             if first is None or first["state"] != "serving" or first["mode"] != "enforced":
                 raise OperatorRefused("the first cell must be serving and enforced")

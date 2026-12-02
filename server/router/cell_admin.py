@@ -137,9 +137,8 @@ def provisioning_refusal(row: Any) -> str:
                 return "prepared cell addresses are incomplete"
         if normalise_host(host) != host or row["upstream_url"] == row["probe_url"]:
             return "prepared cell addresses are incomplete"
-        if not fingerprints.readable(row["current_fp"]):
-            return "prepared cell fingerprint is unreadable"
-        return fingerprints.registration_pair_refusal(row, row["current_fp"], row["next_fp"])
+        # The rule the later pair passed at registration.
+        return fingerprints.later_pair_refusal(row)
     except (KeyError, TypeError, InvalidAdministration):
         return "prepared cell registration is incomplete"
 
