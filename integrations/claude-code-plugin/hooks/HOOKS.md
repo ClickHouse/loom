@@ -259,7 +259,7 @@ install option (Codex, a hand-wired client) sets the variable.
 | Option           | Variable              | Default | What it does                                                                                                                                                                                                                                                                                                                                |
 | ---------------- | --------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `prompt_pack`    | `LOOM_PROMPT_PACK`    | `auto`  | `auto`: `loom-prompt-pack` searches the code index with the prompt and adds up to three pointers where the server the session talks to holds the checkout's own repository, and sends no prompt text where it does not. `on`: it searches whatever index the repository lookup matched to the checkout. `off`: never. Needs the code plane. |
-| `prompt_recall`  | `LOOM_PROMPT_RECALL`  | `first` | `first`: `loom-prompt-recall` asks memory once, on the first qualifying prompt. `on`: on every qualifying prompt. `off`: never. Needs the memory plane.                                                                                                                                                                                     |
+| `prompt_recall`  | `LOOM_PROMPT_RECALL`  | `first` | `first`: `loom-prompt-recall` asks memory once, on the first qualifying prompt. `on`: on every qualifying prompt. `off`: never, and the SessionStart primer of a new session searches memory for the project instead of listing its pinned and newest rows. Needs the memory plane.                                                         |
 | `prompt_context` | `LOOM_PROMPT_CONTEXT` | on      | Off: neither lookup runs, whatever the two rows above say. The plugin adds nothing to a prompt and sends its text to no lookup.                                                                                                                                                                                                             |
 
 `prompt_pack` and `prompt_recall` are free text at install. `true`, `yes`
@@ -367,7 +367,20 @@ in.
   whose shell carries none of them.
 - **loom-session-start, primer.** One `context.pack` (mode startup, the
   project's working-memory block first, the recent-runs shortlist only with
-  `LOOM_CONTEXT_RUNS=true`). When a new or cleared conversation (`source`
+  `LOOM_CONTEXT_RUNS=true`). A new or cleared conversation whose prompts get
+  the recall sends no `query`, so the server runs no memory search and no
+  procedure match before a prompt exists: its `memories` section lists the
+  namespace's pinned rows and then its newest, five at most (`top_k`), and
+  the recall searches with the prompt as its query. Any other row reaches
+  that session only when a prompt's recall finds it; a session whose recall
+  abstains gets none. The prompts get the recall where the mode runs the
+  memory plane, `prompt_recall` is `first` or `on`, `prompt_context` is on,
+  and the hooks are the Claude Code or the Codex plugin's. Any other session
+  sends a fixed query that names the project and gets the memories, decisions
+  and procedures a search for it finds: a resume, a compaction and a start
+  that names no source (under `first` its recall may be spent), the recall
+  off, and a hand-wired client, whose `hooks.generic.json` wires no recall.
+  When a new or cleared conversation (`source`
   `startup` or `clear`) is served a working-memory note that names another
   branch than `git symbolic-ref HEAD` does under `refs/heads/`, the hook asks
   the pack again without the note (`session_block: "-"`); the first answer
@@ -1251,7 +1264,7 @@ Switches read on/true/1/yes and off/false/0/no. Defaults in parentheses.
 | `LOOM_SETUP_LINE` (on)                                                                                                                        | session-start                 | the setup line                                                                                  |
 | `LOOM_SESSION_BRIEF` (on), `LOOM_SESSION_BRIEF_PRIMER` (off), `LOOM_SESSION_BRIEF_KEY`, `LOOM_SESSION_BRIEF_TIMEOUT_MS` (90000)               | session-brief, session-start  | briefs, the primer line, a fixed key, the flusher's bound                                       |
 | `LOOM_PROMPT_CONTEXT` (on)                                                                                                                    | prompt-pack, prompt-recall    | off: the plugin adds nothing to a prompt, neither code pointers nor recall                      |
-| `LOOM_PROMPT_RECALL` (first)                                                                                                                  | prompt-recall                 | first, on or off; a value that names none is off                                                |
+| `LOOM_PROMPT_RECALL` (first)                                                                                                                  | prompt-recall                 | first, on or off; a value that names none is off; off leaves the memory search to the primer    |
 | `LOOM_PROMPT_RECALL_MIN_CONF` (0.5), `LOOM_PROMPT_RECALL_TOP_K` (3), `LOOM_PROMPT_RECALL_BUDGET` (600), `LOOM_PROMPT_RECALL_MAX_CHARS` (1600) | prompt-recall                 | the confidence bar, hits per plane, pack budget, injected cap                                   |
 | `LOOM_PROMPT_PACK` (auto), `LOOM_PROMPT_PACK_MIN_CONF` (unset: low-risk), `LOOM_PROMPT_PACK_TOP_K` (3)                                        | prompt-pack                   | per-prompt code pointers (`auto`, `on`, `off`); their confidence gate and count                 |
 | `LOOM_PROMPT_PACK_TIMEOUT_MS` (2500)                                                                                                          | prompt-pack                   | what a prompt waits for the pointers at most: their repository lookup and their answer together |

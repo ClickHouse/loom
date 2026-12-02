@@ -628,6 +628,38 @@ def test_the_names_the_link_pass_holds_back_are_the_definitions_after_fixed_in()
     assert fix_record.waiting_files(["code"], _CAUSE) == frozenset()
 
 
+def test_a_record_is_read_up_to_its_test_commands() -> None:
+    closed = fix_record._closed(_CAUSE, fix_record.Activity((_FILE,), (_RUN,)))
+    assert closed.endswith(f" Tests passed after the change: `{_RUN}`.")
+    assert fix_record.through_clause(closed) == _CAUSE
+    assert fix_record.through_clause(_CAUSE) == _CAUSE
+    assert fix_record.through_clause(_WRONG) == ""
+    # a cause may hold the phrase, and the words of the ending before its clause
+    again = f"A regression of the bug fixed in `b`. Tests passed after the change: none. {_CAUSE}"
+    assert fix_record.through_clause(again + " Tests passed after the change: `x`.") == again
+    assert not fix_record.opens_fixed(_CAUSE) and not fix_record.opens_fixed(_WRONG)
+    assert fix_record.opens_fixed("  fixed in `parse_header` in http/parse.py.")
+
+
+def test_a_name_spelled_two_ways_is_held_back_under_one_of_them() -> None:
+    tags = ["fix-record"]
+    assert not fix_record.respelled(tags, _CAUSE)  # `parse_header`, in cause and clause
+    fixed = " Fixed in `Parser.parse_header` in http/parse.py."
+    for cause in (
+        "`parse_header` in http/parse.py returns None.",
+        "The call of parse_header in http/request.py crashes.",
+        "`http.Parser.parse_header` returns None.",
+        "`Parser::parse_header` returns None.",
+    ):
+        assert fix_record.respelled(tags, cause + fixed), cause
+        assert not fix_record.respelled(["code"], cause + fixed)
+    # a word of the clause's own prose is another spelling too
+    assert fix_record.respelled(tags, "It crashed." + fixed[:-1] + ", so parse_header is safe.")
+    # another definition that ends in the same letters is not the name
+    assert not fix_record.respelled(tags, "`reparse_header` returns None." + fixed)
+    assert not fix_record.respelled(tags, "`Parser.parse` returns None." + fixed)
+
+
 def test_one_record_per_session_and_it_is_the_last() -> None:
     first = _record(
         "`parse_header` in http/parse.py returned None. Fixed in `parse_header` in http/parse.py."
