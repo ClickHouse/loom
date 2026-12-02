@@ -1014,7 +1014,7 @@ def test_list_and_inspect_hide_details_of_a_worker_marked_shared_source(fake):
     assert not inspected.documents
 
 
-def test_a_callers_connected_worker_row_is_not_owned_and_reads_no_state(fake, monkeypatch):
+def test_a_callers_connected_worker_row_is_not_owned_and_shows_no_sync(fake, monkeypatch):
     from server.knowledge.app import connected_accounts
 
     asyncio.run(app.handle_knowledge_source_add(_add()))
