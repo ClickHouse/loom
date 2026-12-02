@@ -116,8 +116,9 @@ def test_the_gate_catches_each_implicit_target(tmp_path: Path) -> None:
 
 
 def test_cell_stores_requests_the_router_guard_before_the_clickhouse_pair():
-    """Pytest sets up same-scope fixtures in the order a fixture requests them, so the
-    module-scoped router guard must come before the module-scoped ClickHouse pair."""
+    """For a test that requests only `cell_stores`, pytest sets up its module-scoped
+    fixtures in the order `cell_stores` requests them, so the router guard must come
+    before the ClickHouse pair."""
     from tests.integration import test_cell_attach as attach
 
     requested = list(inspect.signature(attach.cell_stores).parameters)
