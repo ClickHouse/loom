@@ -1,6 +1,7 @@
 import asyncio
 import hashlib
 import unittest
+from typing import Literal
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -21,10 +22,18 @@ from loom_source_worker.read_service import (
     Document,
     ReadFailure,
     ReadLimits,
+    ReadResult,
     ReadService,
 )
 from starlette.responses import JSONResponse
 from starlette.types import Message, Receive, Scope, Send
+
+
+async def _admitted(
+    service: ReadService, token: str, operation: Literal["live", "check_access"]
+) -> ReadResult:
+    async with service.admitted_read(token, operation) as (result, _):
+        return result
 
 
 class _Backend:
@@ -100,27 +109,27 @@ class TestReadService(unittest.IsolatedAsyncioTestCase):
         service = self._service()
         live = self._live()
         proof = ReadGrant(request_id=uuid4(), operation="check_access", binding=self.binding)
-        result = await service.execute(self._token(live), "live")
-        checked = await service.execute(self._token(proof), "check_access")
+        result = await _admitted(service, self._token(live), "live")
+        checked = await _admitted(service, self._token(proof), "check_access")
         self.assertEqual(result.request_id, live.request_id)
         self.assertEqual(result.document, Document(self.binding.resource_id, "Title", "actualité"))
         self.assertIsNone(checked.document)
         self.assertEqual(checked.content_sha256, hashlib.sha256("actualité".encode()).hexdigest())
         with self.assertRaisesRegex(ReadFailure, "^denied$"):
-            await service.execute(self._token(proof), "live")
+            await _admitted(service, self._token(proof), "live")
         self.assertEqual(self.backend.calls, [self.binding.resource_id] * 2)
 
     async def test_other_account_cannot_reuse_a_team_connection(self) -> None:
         bob = self.binding.model_copy(update={"requester": "bob"})
         grant = ReadGrant(request_id=uuid4(), operation="live", binding=bob)
         with self.assertRaisesRegex(ReadFailure, "^denied$"):
-            await self._service().execute(self._token(grant), "live")
+            await _admitted(self._service(), self._token(grant), "live")
         self.assertEqual(self.backend.calls, [])
 
     async def test_revocation_before_response_refuses_data(self) -> None:
         self.backend.release.clear()
         service = self._service()
-        read = asyncio.create_task(service.execute(self._token(self._live()), "live"))
+        read = asyncio.create_task(_admitted(service, self._token(self._live()), "live"))
         await self.backend.started.wait()
         self.backend.binding = self.backend.binding.model_copy(update={"generation": 2})
         self.backend.release.set()
@@ -131,11 +140,11 @@ class TestReadService(unittest.IsolatedAsyncioTestCase):
         self.backend.payload = "é" * 65
         service = self._service()
         with self.assertRaisesRegex(ReadFailure, "^unsupported$"):
-            await service.execute(self._token(self._live()), "live")
+            await _admitted(service, self._token(self._live()), "live")
 
         self.backend.release.clear()
         self.backend.started.clear()
-        read = asyncio.create_task(service.execute(self._token(self._live()), "live"))
+        read = asyncio.create_task(_admitted(service, self._token(self._live()), "live"))
         try:
             await self.backend.started.wait()
             self.backend.binding = self.backend.binding.model_copy(update={"generation": 2})
@@ -149,24 +158,24 @@ class TestReadService(unittest.IsolatedAsyncioTestCase):
         service = self._service()
         self.backend.return_identity = "urn:another-document"
         with self.assertRaisesRegex(ReadFailure, "^denied$"):
-            await service.execute(self._token(self._live()), "live")
+            await _admitted(service, self._token(self._live()), "live")
         self.backend.return_identity = None
         self.backend.payload = "é" * 65
         with self.assertRaisesRegex(ReadFailure, "^unsupported$"):
-            await service.execute(self._token(self._live()), "live")
+            await _admitted(service, self._token(self._live()), "live")
 
     async def test_saturation_and_cancellation_release_the_live_slot(self) -> None:
         self.backend.release.clear()
         service = self._service()
-        read = asyncio.create_task(service.execute(self._token(self._live()), "live"))
+        read = asyncio.create_task(_admitted(service, self._token(self._live()), "live"))
         await self.backend.started.wait()
         with self.assertRaisesRegex(ReadFailure, "^overloaded$"):
-            await service.execute(self._token(self._live()), "live")
+            await _admitted(service, self._token(self._live()), "live")
         read.cancel()
         with self.assertRaises(asyncio.CancelledError):
             await read
         self.backend.release.set()
-        self.assertIsNotNone((await service.execute(self._token(self._live()), "live")).document)
+        self.assertIsNotNone((await _admitted(service, self._token(self._live()), "live")).document)
 
     async def test_http_render_must_finish_before_the_effective_deadline(self) -> None:
         for budget, read_seconds in (("read", 1), ("grant", 15)):
@@ -311,9 +320,9 @@ class TestReadService(unittest.IsolatedAsyncioTestCase):
             await response
         self.assertTrue(cancelled.is_set())
         self.assertEqual(frames, ["http.response.start"])
-        self.assertIsNotNone((await service.execute(self._token(self._live()), "live")).document)
+        self.assertIsNotNone((await _admitted(service, self._token(self._live()), "live")).document)
 
     async def test_stalled_upstream_has_a_distinct_timeout(self) -> None:
         self.backend.release.clear()
         with self.assertRaisesRegex(ReadFailure, "^timeout$"):
-            await self._service(timeout=0.03).execute(self._token(self._live()), "live")
+            await _admitted(self._service(timeout=0.03), self._token(self._live()), "live")

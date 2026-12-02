@@ -118,10 +118,6 @@ class ReadService:
             if not self._by_org[org]:
                 del self._by_org[org]
 
-    async def execute(self, token: str, operation: Literal["live", "check_access"]) -> ReadResult:
-        async with self.admitted_read(token, operation) as (result, _):
-            return result
-
     @asynccontextmanager
     async def admitted_read(
         self, token: str, operation: Literal["live", "check_access"]

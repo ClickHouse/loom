@@ -450,19 +450,13 @@ def validate_mcp_tool_mapping(
     _bounded_data(mapping.fixed_arguments, 16_384, policy, config_strings=True)
     if mapping.argument_name in mapping.fixed_arguments:
         raise MCPSourceError("config")
-    for path in (
-        mapping.items_path,
-        mapping.id_path,
-        mapping.title_path,
-        mapping.text_path,
-        mapping.uri_path,
-        mapping.revision_path,
-    ):
-        if path is not None:
-            if not isinstance(path, tuple) or len(path) > 8:
-                raise MCPSourceError("config")
-            for part in path:
-                _string(part, 128)
+    optional = (mapping.title_path, mapping.uri_path, mapping.revision_path)
+    required = (mapping.items_path, mapping.id_path, mapping.text_path)
+    for path in (*required, *(path for path in optional if path is not None)):
+        if not isinstance(path, tuple) or len(path) > 8:
+            raise MCPSourceError("config")
+        for part in path:
+            _string(part, 128)
 
 
 def _json_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:

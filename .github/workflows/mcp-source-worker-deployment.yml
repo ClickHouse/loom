@@ -9,6 +9,10 @@ on:
       - NOTICE
   workflow_dispatch:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
@@ -32,6 +36,17 @@ jobs:
           sparse-checkout-cone-mode: false
       - name: Qualify the exact checkout with synthetic credentials
         run: python3 -IBu source_worker/qualification/compose_smoke.py
+      - name: Build the worker image for the scan
+        run: docker build -f source_worker/Dockerfile -t loom-source-worker:smoke .
+      # Only a dispatched run fails on a fixed critical CVE; a pull request reports it.
+      - name: Scan the worker image with the release's scan settings
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        continue-on-error: ${{ github.event_name != 'schedule' && github.event_name != 'workflow_dispatch' }}
+        with:
+          image-ref: loom-source-worker:smoke
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
 
   kubernetes:
     name: Standalone worker chart lint and schema

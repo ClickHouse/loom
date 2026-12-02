@@ -15,7 +15,7 @@ from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID, uuid4
 
 import certifi
@@ -37,7 +37,7 @@ from loom_source_worker.mcp_client import (
     MCPToolMapping,
 )
 from loom_source_worker.protocol import ConnectionBinding, ReadBinding, ReadGrant, issue_read_grant
-from loom_source_worker.read_service import ReadFailure, ReadLimits, ReadService
+from loom_source_worker.read_service import ReadFailure, ReadLimits, ReadResult, ReadService
 from mcp import types
 from mcp.server import Server
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
@@ -45,6 +45,14 @@ from pydantic import AnyUrl, SecretStr
 from starlette.requests import Request
 from starlette.responses import Response
 from starlette.types import Message, Receive, Scope, Send
+
+
+async def _admitted(
+    service: ReadService, token: str, operation: Literal["live", "check_access"]
+) -> ReadResult:
+    async with service.admitted_read(token, operation) as (result, _):
+        return result
+
 
 pytestmark = [
     pytest.mark.asyncio,
@@ -401,12 +409,12 @@ async def test_signed_exact_reads_over_tls(
             wrong_owner = bindings[0].model_copy(update={"requester": "bob"})
             token, _ = sign(wrong_owner)
             with pytest.raises(ReadFailure, match="^denied$"):
-                await service.execute(token, "live")
+                await _admitted(service, token, "live")
             assert not fixture.requests
 
             for binding in bindings:
                 token, request_id = sign(binding)
-                result = await service.execute(token, "live")
+                result = await _admitted(service, token, "live")
                 assert result.request_id == request_id
                 assert result.document is not None
                 assert result.document.resource_id == binding.resource_id

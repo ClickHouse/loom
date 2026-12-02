@@ -24,9 +24,20 @@ class ApprovedProfile:
     link_origins: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
-        if self.config.approved_resource_ids or not self.organizations:
-            raise ValueError("profile must scope the tenant without selecting resources")
-        if any(_link_origin(value) != value for value in self.link_origins):
+        if self.config.approved_resource_ids:
+            raise ValueError("profile cannot select resources")
+        organizations, origins = self.organizations, self.link_origins
+        if (
+            not 1 <= len(organizations) <= 256
+            or len(set(organizations)) != len(organizations)
+            or not all(visible_ascii(org, 255) for org in organizations)
+        ):
+            raise ValueError("invalid approved organizations")
+        if (
+            len(origins) > 32
+            or len(set(origins)) != len(origins)
+            or not all(https_origin(origin) for origin in origins)
+        ):
             raise ValueError("invalid approved link origin")
 
     @property
@@ -35,6 +46,27 @@ class ApprovedProfile:
             asdict(self), allow_nan=False, ensure_ascii=False, sort_keys=True, separators=(",", ":")
         ).encode()
         return hashlib.sha256(payload).hexdigest()
+
+
+def visible_ascii(value: str, maximum: int) -> bool:
+    return 0 < len(value) <= maximum and all(33 <= ord(char) <= 126 for char in value)
+
+
+def https_origin(value: str) -> bool:
+    """Whether value is written exactly as an `https://host[:port]` origin."""
+    if not visible_ascii(value, 2048) or any(char in value for char in "%\\?#@"):
+        return False
+    try:
+        url = httpx.URL(value)
+    except httpx.InvalidURL:
+        return False
+    return (
+        url.scheme == "https"
+        and bool(url.host)
+        and (url.port is None or 1 <= url.port <= 65_535)
+        and url.raw_path == b"/"
+        and str(url).removesuffix("/") == value
+    )
 
 
 def _link_origin(value: str) -> str | None:

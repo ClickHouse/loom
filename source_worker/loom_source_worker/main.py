@@ -28,7 +28,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from starlette.applications import Starlette
 
 from .credential_store import VaultCredentialStore
-from .direct_backend import ApprovedProfile, DirectBackend
+from .direct_backend import ApprovedProfile, DirectBackend, https_origin, visible_ascii
 from .http_service import create_app
 from .mcp_client import (
     MCPBearer,
@@ -91,23 +91,6 @@ def _known_fields(value: Any, model: Any) -> None:
         raise ValueError("unknown configuration field")
 
 
-def _visible_ascii(value: str, maximum: int) -> bool:
-    return 0 < len(value) <= maximum and all(33 <= ord(char) <= 126 for char in value)
-
-
-def _https_origin(value: str) -> bool:
-    if not _visible_ascii(value, 2048) or any(char in value for char in "%\\?#@"):
-        return False
-    url = httpx.URL(value)
-    return (
-        url.scheme == "https"
-        and bool(url.host)
-        and (url.port is None or 1 <= url.port <= 65_535)
-        and url.raw_path == b"/"
-        and str(url).removesuffix("/") == value
-    )
-
-
 def profile_digests(raw: bytes) -> list[str]:
     """The digest of each profile in a worker configuration, in order, as the
     installed worker version computes it; raises StartupError for an invalid one."""
@@ -143,28 +126,19 @@ def _parse_settings(raw: bytes) -> _Settings:
         settings = _Settings.model_validate_json(json.dumps(document, allow_nan=False))
         if (
             settings.worker_id.int == 0
-            or not _visible_ascii(settings.issuer, 255)
-            or not _https_origin(settings.vault.origin)
+            or not visible_ascii(settings.issuer, 255)
+            or not https_origin(settings.vault.origin)
         ):
             raise ValueError("invalid worker identity or Vault origin")
         digests = set()
         for profile in settings.profiles:
-            if (
-                not 1 <= len(profile.organizations) <= 256
-                or len(set(profile.organizations)) != len(profile.organizations)
-                or not all(_visible_ascii(org, 255) for org in profile.organizations)
-                or len(profile.link_origins) > 32
-                or len(set(profile.link_origins)) != len(profile.link_origins)
-                or not all(_https_origin(origin) for origin in profile.link_origins)
-            ):
-                raise ValueError("invalid profile scope")
             if (
                 settings.read_limits.concurrent * profile.config.limits.max_wire_bytes
                 > _MAX_ADMITTED_WIRE_BYTES
             ):
                 raise ValueError("worker wire budget exceeded")
             audience = profile.config.bearer_audience
-            if audience is not None and not _visible_ascii(audience, 2048):
+            if audience is not None and not visible_ascii(audience, 2048):
                 raise ValueError("invalid profile audience")
             credential = MCPBearer("profile-validation", audience) if audience is not None else None
             MCPSourceClient(profile.config, credential, validate_access=_deny_validation_read)
@@ -218,7 +192,7 @@ def _read_verifier(path: Path) -> Ed25519PublicKey:
 def _read_vault_token(path: Path) -> SecretStr:
     try:
         token = _read_file(path, _TOKEN_BYTES + 1, secret=True).removesuffix(b"\n").decode("ascii")
-        if not _visible_ascii(token, _TOKEN_BYTES):
+        if not visible_ascii(token, _TOKEN_BYTES):
             raise ValueError("invalid token format")
         return SecretStr(token)
     except (OSError, ValueError):

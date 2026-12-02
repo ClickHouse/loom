@@ -407,6 +407,47 @@ def test_mapping_refuses_text_results_and_non_object_schemas() -> None:
 
 
 @pytest.mark.parametrize(
+    "schema",
+    [
+        {"type": "object", "$schema": "https://json-schema.org/draft/2020-12/schema"},
+        {"type": "object", "properties": {"id": {"type": "string", "format": "uri"}}},
+        {"type": "object", "properties": {"id": {"type": "string", "pattern": "^a"}}},
+        {"type": "object", "properties": {"id": {"type": "string", "deprecated": True}}},
+    ],
+)
+def test_mapping_refuses_unlisted_schema_keywords(schema: dict[str, Any]) -> None:
+    mapping = MCPToolMapping("read", {"type": "object"}, schema, "id")
+    with pytest.raises(MCPSourceError, match="^MCP source schema$"):
+        validate_mcp_tool_mapping(mapping)
+
+
+@pytest.mark.parametrize(
+    "schema",
+    [
+        {
+            "type": "object",
+            "properties": {"uri": {"anyOf": [{"type": "string"}, {"type": "null"}]}},
+        },
+        {"type": "object", "properties": {"uri": {"type": ["string", "null"]}}},
+        {
+            "type": "object",
+            "$defs": {"text": {"type": "string", "maxLength": 100}},
+            "properties": {"text": {"$ref": "#/$defs/text", "description": "body"}},
+        },
+    ],
+)
+def test_mapping_accepts_listed_schema_keywords(schema: dict[str, Any]) -> None:
+    validate_mcp_tool_mapping(MCPToolMapping("read", {"type": "object"}, schema, "id"))
+
+
+@pytest.mark.parametrize("field", ["items_path", "id_path", "text_path"])
+def test_client_refuses_a_missing_required_path(field: str) -> None:
+    mapping = replace(_mapped_source()[1], **{field: None})
+    with pytest.raises(MCPSourceError, match="^MCP source config$"):
+        _client(_Source(), read=mapping)
+
+
+@pytest.mark.parametrize(
     ("policy", "value"),
     [
         (MCPDataPolicy(max_nodes=13), list(range(12))),

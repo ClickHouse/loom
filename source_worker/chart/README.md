@@ -73,9 +73,11 @@ upstream service. A client still needs mTLS and a signed grant for each read.
   `network.dns.pods` peers. Use fully qualified endpoint names. Include resolver
   Pod peers where the CNI evaluates DNS traffic after Service translation.
 - `network.httpsPods` and `network.httpsCidrs` allow explicit destinations and
-  one TCP port per peer for Vault and approved MCP endpoints. For Pods use the
-  target port the CNI sees. Use the smallest external CIDRs and keep them in sync
-  with endpoint DNS. These rules match IPs and ports, not TLS names or HTTP
+  one TCP port per peer. Use `network.httpsPods` for in-cluster peers such as
+  Vault, with the target port the CNI sees. The worker refuses an MCP endpoint
+  unless every address it resolves to is globally routable, so allow MCP
+  endpoints through `network.httpsCidrs`. Use the smallest CIDRs and keep them
+  in sync with endpoint DNS. These rules match IPs and ports, not TLS names or HTTP
   paths. The worker's approved profile and certificate checks are separate.
 
 All other Pod ingress and egress is isolated by the policy, subject to cluster

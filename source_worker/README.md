@@ -65,8 +65,10 @@ result. The worker rechecks its connection during the read and before reply.
 
 ## Resource profile and credential example
 
-The names and IDs below are synthetic. Use the service's approved HTTPS
-endpoint and the audience for which its token was issued. The stored audience
+The names and IDs below are synthetic. Use the service's approved HTTPS endpoint
+and the audience for which its token was issued. Every address the endpoint
+resolves to must be globally routable; the worker refuses an endpoint with any
+other address, such as a private, loopback or multicast one. The stored audience
 must exactly match `bearer_audience`, including any path. The configured
 audience and endpoint must have the same HTTPS origin. For an anonymous profile,
 omit `bearer_audience` and use an `anonymous` record without a token, audience
@@ -140,10 +142,24 @@ A profile with `read` calls one approved tool instead. Replace the profile's
 - `argument_name`: the argument that carries the selected resource ID.
 - `input_schema` and `output_schema`: JSON Schemas whose top-level type is
   `object`. The tool's `inputSchema` and `outputSchema` in `tools/list` must
-  equal them exactly, or the read is refused. A schema may use only `type`,
-  the object, array, string and number bounds, `enum`, `const`, a nullable
-  `anyOf`, a `$ref` into `#/$defs` and the annotation keywords; any other
-  keyword, such as `$schema`, `format` or `pattern`, is refused.
+  equal them exactly, or the read is refused. A schema node may use only these
+  keywords; any other keyword, such as `$schema`, `format`, `pattern` or
+  `deprecated`, is refused:
+  - `type`: one type, or a list of one type and `"null"`.
+  - The keywords for that type: `properties`, `required`,
+    `additionalProperties` (a boolean or a schema), `minProperties` and
+    `maxProperties` for `object`; `items`, `minItems` and `maxItems` for
+    `array`; `minLength` and `maxLength` for `string`; `minimum`, `maximum`,
+    `exclusiveMinimum` and `exclusiveMaximum` for `integer` and `number`.
+  - `enum` with at most 32 values, and `const`.
+  - The annotations `title`, `description`, `default` and `examples`.
+  - `anyOf` with exactly two branches, one of them exactly `{"type": "null"}`,
+    and no `type` beside it.
+  - `$ref` to `#/$defs/<name>`, with only annotations beside it. A reference
+    cycle is refused.
+  - `$defs`, only at the root, where it may sit beside any of the above.
+
+  `properties` and `$defs` each hold at most 64 entries.
 
 The optional fields are:
 

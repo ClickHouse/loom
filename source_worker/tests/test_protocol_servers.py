@@ -8,7 +8,7 @@ import json
 import time
 from collections.abc import AsyncIterator, Callable
 from dataclasses import asdict, replace
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID, uuid4
 
 import dns.asyncresolver
@@ -24,13 +24,21 @@ from loom_source_worker.http_service import create_app
 from loom_source_worker.main import _parse_settings
 from loom_source_worker.mcp_client import MCPLimits, MCPSourceConfig, MCPToolMapping
 from loom_source_worker.protocol import ConnectionBinding, ReadBinding, ReadGrant, issue_read_grant
-from loom_source_worker.read_service import ReadFailure, ReadLimits, ReadService
+from loom_source_worker.read_service import ReadFailure, ReadLimits, ReadResult, ReadService
 from mcp import types
 from mcp.server import Server
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from pydantic import AnyUrl, SecretStr
 from starlette.requests import Request
 from starlette.types import Message, Receive, Scope, Send
+
+
+async def _admitted(
+    service: ReadService, token: str, operation: Literal["live", "check_access"]
+) -> ReadResult:
+    async with service.admitted_read(token, operation) as (result, _):
+        return result
+
 
 _ENDPOINT = "https://source.example.test/mcp"
 _DOC = "urn:fixture:doc"
@@ -253,19 +261,19 @@ async def test_read_and_proof_with_two_accounts(mode: str, monkeypatch: pytest.M
         return issue_read_grant(request, issuer="loom", key=key, lifetime_seconds=10)
 
     async with manager.run():
-        result = await service.execute(grant(binding, "live"), "live")
+        result = await _admitted(service, grant(binding, "live"), "live")
         assert result.document is not None
         assert result.document.text == f"{mode} fixture body"
         assert accounts.reads <= 32
         with pytest.raises(ReadFailure, match="^denied$"):
-            await service.execute(grant(bob, "check_access"), "check_access")
+            await _admitted(service, grant(bob, "check_access"), "check_access")
         allowed.add(b"Bearer synthetic-bob")
-        proof = await service.execute(grant(bob, "check_access"), "check_access")
+        proof = await _admitted(service, grant(bob, "check_access"), "check_access")
         assert proof.document is None
         assert proof.content_sha256 == result.content_sha256
         revoke = bob.connection_id
         with pytest.raises(ReadFailure, match="^denied$"):
-            await service.execute(grant(bob, "live"), "live")
+            await _admitted(service, grant(bob, "live"), "live")
 
 
 @pytest.mark.asyncio
