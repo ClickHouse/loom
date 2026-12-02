@@ -480,19 +480,22 @@ async def test_a_credential_check_past_its_deadline_skips_the_closing_delete(
     pin: list[str],
 ) -> None:
     source = _Source()
-    checks = 0
+    failed = False
 
     async def validate_access() -> None:
-        nonlocal checks
-        checks += 1
-        if source.read_started.is_set() or checks > 3:
-            raise MCPSourceError("timeout")  # as the credential store past its bound
+        # As the credential store past its bound, once the read is under way; the close
+        # that follows checks cleanly, so only the recorded timeout can stop the DELETE.
+        nonlocal failed
+        if source.read_started.is_set() and not failed:
+            failed = True
+            raise MCPSourceError("timeout")
 
-    with pytest.raises(MCPSourceError, match="^MCP source timeout$"):
-        async with MCPSourceClient(
-            MCPSourceConfig(_ENDPOINT), None, validate_access=validate_access, _transport=source
-        ) as client:
+    async with MCPSourceClient(
+        MCPSourceConfig(_ENDPOINT), None, validate_access=validate_access, _transport=source
+    ) as client:
+        with pytest.raises(MCPSourceError, match="^MCP source timeout$"):
             await client.read(_DOCUMENT)
+    assert source.read_started.is_set()
     assert "DELETE" not in [method for _, method in source.calls]
 
 
