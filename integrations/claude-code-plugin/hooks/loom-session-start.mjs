@@ -5,8 +5,9 @@
 // The block is `context.pack` (a curated, sectioned primer: the working-memory
 // note, profile, the session's memory stack, recent runs, and the memories,
 // decisions and procedures a search for the project finds; a new conversation
-// whose prompt recall is ahead gets no search: `recallFollows` in
-// lib/session-start.mjs), plus the checkout's
+// whose prompt recall is ahead gets the pinned and newest memories instead,
+// listed with no search: `recallFollows` in lib/session-start.mjs), plus the
+// checkout's
 // line (its code namespace and memory tag), the task inbox line, the recording
 // line for a wiring whose MCP entry may list the conversation tools, and
 // first-session notices. Each part is one plane's (`planeEnabled`): the code
@@ -200,8 +201,9 @@ async function main() {
  *  another branch than the project's bookmark names is not that note's
  *  session: the pack is asked again without it, and the first answer stands
  *  when the second fails. Such a conversation has had no prompt, so where the
- *  prompt recall follows (`recallFollows`) the pack runs no search; a
- *  continued one keeps it, since under `first` its recall may be spent. */
+ *  prompt recall follows (`recallFollows`) the pack runs no search and lists
+ *  the pinned and newest memories; a continued one keeps the search, since
+ *  under `first` its recall may be spent. */
 async function startPack(scope, payload, { tokenBudget, token, serverUrl }) {
   const recallAhead = opensConversation(payload) && recallFollows();
   const runId = sessionRunId(payload.session_id) || "";

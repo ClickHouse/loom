@@ -90,30 +90,31 @@ def test_startup_pack_zero_query_recall(monkeypatch: pytest.MonkeyPatch) -> None
     assert "Pinned" in out.sections["memories"]  # pin surfaced, recency-merged
 
 
-# What the plugins' session-start hook asks for where the prompt recall follows
-# (`PRIMER_SECTIONS` in the plugin's lib/session-start.mjs).
-_PRIMER = [
-    "working_memory",
-    "profile",
-    "namespace_health",
-    "namespace_guide",
-    "mentor",
-    "memory_stack",
-    "knowledge",
-    "conversations",
-    "runs",
-]
-
-
-def test_startup_pack_without_query_or_memories_reads_the_stack_alone(
+def test_startup_pack_without_query_serves_a_pinned_row_to_a_new_session(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """No query and no memories, decisions or procedures section: the pack runs no
-    search, no pins-and-recency recall and no procedure match, and the memory stack still
-    serves the pinned rows filed under the request's session."""
+    """What a coding plugin's new session asks for where its prompt recall follows: no
+    query. The pack runs no search and no procedure match, and a pinned row is served
+    ahead of newer ones, whatever the session's first prompt will ask."""
     from server.memory import store as memory_repo
     from server.memory.api.models_context import ContextPackInput
     from server.memory.app.context_pack import handle_context_pack
+
+    async def _list(ident: Any, *, pinned_only: bool = False, **kw: Any) -> list[Any]:
+        if pinned_only:
+            return [_row("conventions/format", "Run make format before committing.")]
+        return [_row(f"notes/{n}", f"Newer note {n}.") for n in range(10)]
+
+    monkeypatch.setattr(memory_repo, "list_by_namespace", _list)
+
+    class _DeadCH:
+        def __getattr__(self, _n: str) -> Any:
+            async def _boom(*a: Any, **k: Any) -> Any:
+                raise RuntimeError("no CH in unit test")
+
+            return _boom
+
+    monkeypatch.setattr("server.core.ch._ch", _DeadCH())
 
     reached: list[str] = []
 
@@ -125,41 +126,9 @@ def test_startup_pack_without_query_or_memories_reads_the_stack_alone(
         return _call
 
     monkeypatch.setattr("server.memory.app.search.handle_memory_search", _unreached("search"))
-    monkeypatch.setattr(memory_repo, "list_by_namespace", _unreached("startup recall"))
     monkeypatch.setattr(
         "server.memory.app.procedure.handle_procedure_match", _unreached("procedure match")
     )
-
-    pinned_reads: list[dict[str, Any]] = []
-
-    class _StackCH:
-        """Answers the stack's pinned and recent-recall statements; every other read
-        fails soft."""
-
-        async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
-            if "AND recall_count > 0" in sql:
-                return []
-            if "AND pinned = 1" not in sql:
-                raise RuntimeError("no CH in unit test")
-            pinned_reads.append(dict(params or {}))
-            return [
-                {
-                    "memory_key": "deploys",
-                    "memory_type": "semantic",
-                    "value": "Deploys go out on Tuesdays.",
-                    "recall_count": 0,
-                    "last_recalled_at": None,
-                    "actor": "user:a",
-                }
-            ]
-
-        def __getattr__(self, _n: str) -> Any:
-            async def _boom(*a: Any, **k: Any) -> Any:
-                raise RuntimeError("no CH in unit test")
-
-            return _boom
-
-    monkeypatch.setattr("server.core.ch._ch", _StackCH())
 
     out = asyncio.run(
         handle_context_pack(
@@ -172,16 +141,17 @@ def test_startup_pack_without_query_or_memories_reads_the_stack_alone(
                 mode="startup",
                 top_k=5,
                 token_budget=1200,
-                only_sections=_PRIMER,
+                session_block="session:loom",
             )
         )
     )
 
     assert reached == []
-    assert not {"memories", "decisions", "procedures"} & set(out.sections)
-    assert "Deploys go out on Tuesdays." in out.sections["memory_stack"]
-    assert out.section_meta["memory_stack"]["stack_layers"] == ["pinned"]
-    assert [read["sid"] for read in pinned_reads] == ["s1"]
+    assert not {"decisions", "procedures"} & set(out.sections)
+    assert out.section_meta["memories"]["recall_mode"] == "startup_pins_recency"
+    pinned = out.rendered.index("Run make format before committing.")
+    assert pinned < out.rendered.index("Newer note")
+    assert out.section_meta["memories"]["source_count"] == 5
 
 
 @pytest.mark.parametrize(

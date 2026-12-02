@@ -259,7 +259,7 @@ install option (Codex, a hand-wired client) sets the variable.
 | Option           | Variable              | Default | What it does                                                                                                                                                                                                                                                                                                                                |
 | ---------------- | --------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `prompt_pack`    | `LOOM_PROMPT_PACK`    | `auto`  | `auto`: `loom-prompt-pack` searches the code index with the prompt and adds up to three pointers where the server the session talks to holds the checkout's own repository, and sends no prompt text where it does not. `on`: it searches whatever index the repository lookup matched to the checkout. `off`: never. Needs the code plane. |
-| `prompt_recall`  | `LOOM_PROMPT_RECALL`  | `first` | `first`: `loom-prompt-recall` asks memory once, on the first qualifying prompt. `on`: on every qualifying prompt. `off`: never, and the SessionStart primer searches memory for the project instead. Needs the memory plane.                                                                                                                |
+| `prompt_recall`  | `LOOM_PROMPT_RECALL`  | `first` | `first`: `loom-prompt-recall` asks memory once, on the first qualifying prompt. `on`: on every qualifying prompt. `off`: never, and the SessionStart primer of a new session searches memory for the project instead of listing its pinned and newest rows. Needs the memory plane.                                                         |
 | `prompt_context` | `LOOM_PROMPT_CONTEXT` | on      | Off: neither lookup runs, whatever the two rows above say. The plugin adds nothing to a prompt and sends its text to no lookup.                                                                                                                                                                                                             |
 
 `prompt_pack` and `prompt_recall` are free text at install. `true`, `yes`
@@ -368,17 +368,19 @@ in.
 - **loom-session-start, primer.** One `context.pack` (mode startup, the
   project's working-memory block first, the recent-runs shortlist only with
   `LOOM_CONTEXT_RUNS=true`). A new or cleared conversation whose prompts get
-  the recall sends no `query` and asks for every section but `memories`,
-  `decisions` and `procedures` (`only_sections`), so the server runs no
-  memory search and no procedure match before a prompt exists: the recall
-  searches with the prompt as its query. The prompts get the recall where
-  the mode runs the memory plane, `prompt_recall` is `first` or `on`,
-  `prompt_context` is on, and the hooks are the Claude Code or the Codex
-  plugin's. Any other session sends a fixed query that names the project and
-  gets those three sections too: a resume, a compaction and a start that
-  names no source (under `first` its recall may be spent), the recall off,
-  and a hand-wired client, whose `hooks.generic.json` wires no recall. When
-  a new or cleared conversation (`source`
+  the recall sends no `query`, so the server runs no memory search and no
+  procedure match before a prompt exists: its `memories` section lists the
+  namespace's pinned rows and then its newest, five at most (`top_k`), and
+  the recall searches with the prompt as its query. Any other row reaches
+  that session only when a prompt's recall finds it; a session whose recall
+  abstains gets none. The prompts get the recall where the mode runs the
+  memory plane, `prompt_recall` is `first` or `on`, `prompt_context` is on,
+  and the hooks are the Claude Code or the Codex plugin's. Any other session
+  sends a fixed query that names the project and gets the memories, decisions
+  and procedures a search for it finds: a resume, a compaction and a start
+  that names no source (under `first` its recall may be spent), the recall
+  off, and a hand-wired client, whose `hooks.generic.json` wires no recall.
+  When a new or cleared conversation (`source`
   `startup` or `clear`) is served a working-memory note that names another
   branch than `git symbolic-ref HEAD` does under `refs/heads/`, the hook asks
   the pack again without the note (`session_block: "-"`); the first answer

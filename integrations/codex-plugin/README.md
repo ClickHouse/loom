@@ -9,13 +9,15 @@ lifecycle hooks instead of Claude Code's.
 What you get once it is installed:
 
 - **A memory primer at session start** — `context.pack`, budgeted (~1,200
-  tokens): your profile, the session's memory stack, the working-memory note
-  of the last session (left out of a new session on another branch than the
-  note names), and the code map when the repository is loom-indexed. A new
-  session runs no memory search here: the prompt recall searches with its
-  first qualifying prompt. A resumed or compacted session, and any session
-  with `LOOM_PROMPT_RECALL=off` or `LOOM_PROMPT_CONTEXT=off`, also gets the
-  decisions and conventions a search for the repository finds. Off with
+  tokens): your profile, the namespace's pinned and newest memories, the
+  working-memory note of the last session (left out of a new session on
+  another branch than the note names), and the code map when the repository
+  is loom-indexed. A new session runs no memory search here: the prompt
+  recall searches with its first qualifying prompt, and a row that is neither
+  pinned nor among the newest reaches the session only when that recall finds
+  it. A resumed or compacted session, and any session with
+  `LOOM_PROMPT_RECALL=off` or `LOOM_PROMPT_CONTEXT=off`, gets the decisions
+  and conventions a search for the repository finds instead. Off with
   `LOOM_INJECT_CONTEXT=false`.
 - **Ambient capture** — every tool call, every edit, every failed command
   becomes an episodic observation; the session's turns go to the

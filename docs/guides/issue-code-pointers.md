@@ -228,8 +228,9 @@ does is unchanged: the agent keeps Loom's tools, and the session is still captur
 - **An install only the pipeline uses** can set the option once:
   `claude plugin install loom@loom --config prompt_context=false`.
 - **The session primer is separate.** At the start of a session the plugin adds a
-  primer: the project's working-memory note, the profile and, with the prompt context
-  off, the memories a search for the project finds. None of it answers the prompt.
+  primer: the project's working-memory note, the profile and a few memories (with the
+  prompt context off, the ones a search for the project finds). None of it answers the
+  prompt.
   `LOOM_INJECT_CONTEXT=false` turns it off.
 - **The repository's instruction block stays as it is.** Its text follows the install's
   `prompt_pack` option and whether the checkout's own repository is indexed

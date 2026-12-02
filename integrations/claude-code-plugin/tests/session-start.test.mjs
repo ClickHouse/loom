@@ -21,7 +21,6 @@ import {
   notIndexedLine,
   opensConversation,
   ownsMcpEntry,
-  PRIMER_SECTIONS,
   recallFollows,
   renderPrimer,
   repoTagLine,
@@ -30,7 +29,7 @@ import {
   startPackBody,
   wantsRuns,
 } from "../lib/session-start.mjs";
-import { RECALL_SECTIONS, recalledDataBlock } from "../lib/prompt-recall.mjs";
+import { recalledDataBlock } from "../lib/prompt-recall.mjs";
 import {
   dropClaim,
   HEADER_NOTE_MS,
@@ -272,7 +271,9 @@ test("the pack asked again without the bookmark differs in that field alone", ()
 
 // The prompt recall searches with the prompt as its query: a session it is
 // still ahead of is not searched for at its start, with a query no prompt wrote.
-test("the pack of a session whose prompt recall is ahead sends no query and asks for the sections no query selects", () => {
+// With no query a startup pack lists the pinned and newest memories, so the
+// request keeps every section.
+test("the pack of a session whose prompt recall is ahead sends no query and restricts no section", () => {
   const payload = { session_id: "s1", cwd: "/repo" };
   const searched = {
     org: "o",
@@ -291,20 +292,9 @@ test("the pack of a session whose prompt recall is ahead sends no query and asks
     assert.equal(JSON.stringify(body), JSON.stringify(searched));
   }
   const ahead = startPackBody(scope, payload, { runId: "cc-s1", env: {}, recallAhead: true });
-  assert.equal("query" in ahead, false);
-  assert.deepEqual(ahead.only_sections, PRIMER_SECTIONS);
-  for (const section of RECALL_SECTIONS) assert.equal(ahead.only_sections.includes(section), false, section);
-  for (const section of ["working_memory", "memory_stack", "profile", "runs"]) {
-    assert.equal(ahead.only_sections.includes(section), true, section);
-  }
   // Nothing else of the request differs.
   const { query: _query, ...rest } = searched;
-  const { only_sections: _sections, ...same } = ahead;
-  assert.deepEqual(same, rest);
-  // The runs shortlist is one of the sections asked for.
-  const runs = startPackBody(scope, payload, { env: { LOOM_CONTEXT_RUNS: "on" }, recallAhead: true });
-  assert.equal(runs.include_runs, true);
-  assert.equal(runs.only_sections.includes("runs"), true);
+  assert.deepEqual(ahead, rest);
 });
 
 test("the prompt recall follows the primer in a plugin's wiring with the recall on, and in no other", () => {
@@ -1305,9 +1295,11 @@ test("a new session outside any checkout keeps a bookmark that names a branch", 
   );
 });
 
-test("a plugin's new session asks the pack for no search; a continued one, the recall off and a hand-wired client keep it", async (t) => {
+test("a plugin's new session asks the pack for no search and prints the memories it lists; a continued one, the recall off and a hand-wired client keep the search", async (t) => {
   const { home, dir } = checkout(t);
-  const loom = await fakeLoom({ pack: () => ({ rendered: "" }) });
+  // What the server lists for a pack with no query: the pinned and newest rows.
+  const LISTED = "<memories>\n- [conventions/format source=fact] Run make format before committing.\n</memories>";
+  const loom = await fakeLoom({ pack: (body) => ({ rendered: "query" in body ? "" : LISTED }) });
   t.after(loom.close);
   const MEMORY = { ...PLUGIN, CLAUDE_PLUGIN_OPTION_MODE: "memory" };
   const start = async (opts) => {
@@ -1324,14 +1316,10 @@ test("a plugin's new session asks the pack for no search; a continued one, the r
     const { out, bodies } = await start(opts);
     assert.equal(bodies.length, 1, JSON.stringify(opts));
     assert.equal("query" in bodies[0], false, JSON.stringify(opts));
-    assert.deepEqual(bodies[0].only_sections, PRIMER_SECTIONS, JSON.stringify(opts));
-    // An answer that rendered nothing leaves no heading with nothing under it.
-    assert.doesNotMatch(out, /memory primer — project/);
+    assert.equal(bodies[0].only_sections, undefined, JSON.stringify(opts));
+    // A standing row reaches the session before any prompt, whatever the prompt asks.
+    assert.match(out, /Run make format before committing\./, JSON.stringify(opts));
   }
-  assert.match(
-    (await start({ env: MEMORY, source: "startup" })).out,
-    new RegExp(`^# Loom memory primer: ${TAG_OWN}\n$`),
-  );
   for (const opts of [
     // Under `first` a continued session may have had its recall.
     { env: MEMORY, source: "resume" },
