@@ -73,7 +73,8 @@ type Verb = "check" | "sync" | "rotate" | "retire" | "push" | "edit";
 
 function SourceRow({ s, items, onOpen }: { s: KnowledgeSource; items: RowMenuItem[]; onOpen: () => void }) {
   const badge = syncBadge(s.sync, s.credential_mode);
-  // The server shows a connected source's sync state only to its verified owner.
+  // The server shows a connected source's sync state only to its verified owner, and a
+  // crawl source's only to a current operator.
   const privateSync = detailsHidden(s);
   const counts = syncCounts(s.sync);
   const reasons = unconvertedDetail(s.sync.unconverted_reasons);
@@ -277,9 +278,10 @@ function ScopedSourcesList({
     // its owner edits its items or manages its connection.
     if (connected && !(connectedManageable && owned))
       return manageable ? disable(closed ? [check, retire] : [check, sync, retire]) : [];
-    // Apart from a connected source, the server serves only a shared source its namespace
-    // reads: check, sync, rotate, edit and push refuse any other (a mode or access a later
-    // build wrote included), and only Retire remains.
+    // Apart from a connected source, the dashboard acts only on a shared source its
+    // namespace reads. A crawl source's ops need an org admin and options the dashboard
+    // does not edit, and a mode or access a later build wrote is not served, so only Retire
+    // remains.
     const served = s.credential_mode === "shared" && s.access === "namespace";
     if (!connected) {
       if (!manageable) return [];
