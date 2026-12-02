@@ -2,7 +2,7 @@
 wherever its checkout was left: it brings the checkout to git_head (from the
 bare clone when readable, else the checkout's origin), stays quiet when the
 watermark is already there, leaves alone a checkout another tier's worker
-moves, builds one index for the whole pass (the builds never see the writer
+moves, builds one index for the whole pass (the builds run as repository jobs and never see the writer
 token), and fails the whole pass when a module's producer fails. The
 server-side reads are a stub `python` that answers the identity line; git,
 scip-java and mvn run as stubs too."""
@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -18,6 +19,7 @@ import pytest
 _SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "scip_harness" / "run_jvm_delta.sh"
 
 _FAKE_PYTHON = """#!/usr/bin/env bash
+if [[ "$1" == *jvm_build.py ]]; then exec "__REAL_PYTHON__" "$@"; fi
 if [[ "$1" == "-" ]]; then
   cat >/dev/null
   if [[ -n "${FAKE_IDENT_EXIT:-}" ]]; then echo "identity failed" >&2; exit "$FAKE_IDENT_EXIT"; fi
@@ -31,6 +33,7 @@ while [[ $# -gt 0 ]]; do
   shift
 done
 """
+_FAKE_PYTHON = _FAKE_PYTHON.replace("__REAL_PYTHON__", sys.executable)
 
 _FAKE_SCIP_JAVA = """#!/usr/bin/env bash
 echo "scip-java $*" >>"$(dirname "$0")/../calls"
@@ -1058,3 +1061,58 @@ def test_the_build_commands_see_only_an_allowlisted_environment(tmp_path: Path) 
     )
     assert done.returncode == 0, done.stderr
     assert "CREDENTIAL LEAK" not in calls.read_text()
+
+
+def test_a_deleted_parent_pom_does_not_retire_a_surviving_child_module(tmp_path: Path) -> None:
+    """The parent pom is deleted, but the child module still has its own pom
+    and its Java source is live. Expanding the deleted parent must not copy the
+    child's source into the deletion list — those rows belong to a module that
+    is still configured and must be rebuilt instead."""
+    work = tmp_path / "parent-work"
+    work.mkdir()
+    _git(work, "init", "-q", "-b", "main")
+    (work / "child").mkdir()
+    (work / "child" / "pom.xml").write_text(_POM.replace("__ARTIFACT__", "child"))
+    (work / "child" / "A.java").write_text("class A {}\n")
+    (work / "pom.xml").write_text(_POM.replace("__ARTIFACT__", "parent"))
+    (work / "Root.java").write_text("class Root {}\n")
+    _git(work, "add", "-A")
+    _git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+    base = _git(work, "rev-parse", "HEAD")
+    _git(work, "rm", "-q", "pom.xml")
+    _git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "parent pom gone")
+    head = _git(work, "rev-parse", "HEAD")
+    bare = tmp_path / "parent.git"
+    subprocess.run(["git", "clone", "-q", "--bare", str(work), str(bare)], check=True)
+    checkout = tmp_path / "parent-checkout"
+    subprocess.run(["git", "clone", "-q", str(bare), str(checkout)], check=True)
+    _git(checkout, "fetch", "-q", "origin")
+    _git(checkout, "checkout", "-q", "--force", head)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for fname, body in (
+        ("python", _FAKE_PYTHON),
+        ("scip-java", _FAKE_SCIP_JAVA),
+        ("mvn", _FAKE_MVN),
+    ):
+        (bin_dir / fname).write_text(body)
+        (bin_dir / fname).chmod(0o755)
+    calls = tmp_path / "calls"
+    done = subprocess.run(
+        ["bash", str(_SCRIPT), str(checkout), base, head],
+        env={
+            **os.environ,
+            "CALLS": str(calls),
+            "PYTHON": str(bin_dir / "python"),
+            "SCIP_JAVA": str(bin_dir / "scip-java"),
+            "MAVEN": str(bin_dir / "mvn"),
+            "DELTA_OUT": str(tmp_path / "delta.json"),
+        },
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 0, done.stderr
+    text = calls.read_text()
+    assert "deleted child/A.java" not in text  # the live child is not tombstoned
+    assert "changed child/A.java" in text  # it is rebuilt instead
+    assert "scip-java index" in text

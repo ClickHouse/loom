@@ -201,9 +201,12 @@ if [[ -n "$BASE" ]]; then
     done < <(grep -E '(^|/)pom\.xml$' "$WORK/changed.txt") >>"$WORK/changed.txt"
     sort -u "$WORK/changed.txt" -o "$WORK/changed.txt"
   fi
-  # A DELETED pom leaves its sources with no compiler configuration: retire
-  # their rows rather than advancing the watermark over stale edges.
+  # A DELETED pom leaves sources without compiler configuration — but a
+  # nested module that still has its own pom is live. Retire only sources
+  # that no surviving pom claims; rebuild the rest so their rows stay exact.
   if grep -qE '(^|/)pom\.xml$' "$WORK/deleted.txt"; then
+    git_paths -C "$CHECKOUT" ls-files -- 'pom.xml' '**/pom.xml' \
+      | while IFS= read -r m; do dirname -- "$m"; done | sort -u >"$WORK/live_poms.txt"
     while IFS= read -r pom; do
       dir=$(dirname -- "$pom")
       if [[ "$dir" == "." ]]; then
@@ -211,7 +214,22 @@ if [[ -n "$BASE" ]]; then
       else
         git_paths -C "$CHECKOUT" ls-files -- "$dir/*.java" "$dir/*.scala"
       fi
-    done < <(grep -E '(^|/)pom\.xml$' "$WORK/deleted.txt") >>"$WORK/deleted.txt"
+    done < <(grep -E '(^|/)pom\.xml$' "$WORK/deleted.txt") \
+      | while IFS= read -r src; do
+        live=0
+        while IFS= read -r mod; do
+          if [[ "$mod" != "." && "$src" == "$mod/"* ]]; then
+            live=1
+            break
+          fi
+        done <"$WORK/live_poms.txt"
+        if ((live)); then
+          printf '%s\n' "$src" >>"$WORK/changed.txt" # still configured: rebuild
+        else
+          printf '%s\n' "$src" >>"$WORK/deleted.txt" # no pom left: retire
+        fi
+      done
+    sort -u "$WORK/changed.txt" -o "$WORK/changed.txt"
     sort -u "$WORK/deleted.txt" -o "$WORK/deleted.txt"
   fi
   CHANGED_ARGS=(--changed-files "$WORK/changed.txt" --deleted-files "$WORK/deleted.txt")
@@ -250,8 +268,9 @@ fi
 jvm_files=$(git_paths -C "$CHECKOUT" ls-files -- '*.java' '*.scala' | wc -l)
 ROOT_BUILD_OK=1
 if ((jvm_files > 0)); then
-  if ! (cd "$CHECKOUT" && "${BUILD_ENV[@]}" "$MAVEN" -B -ntp install -DskipTests \
-    >"$WORK/mvn.log" 2>&1); then
+  if ! "${BUILD_ENV[@]}" "$PYTHON" "$HARNESS_DIR/jvm_build.py" \
+    --cwd "$CHECKOUT" --work "$WORK" --timeout "${JVM_BUILD_TIMEOUT:-7200}" -- \
+    "$MAVEN" -B -ntp install -DskipTests >"$WORK/mvn.log" 2>&1; then
     echo "skip jvm: mvn failed: $(tail -1 "$WORK/mvn.log")" >&2
     ROOT_BUILD_OK=0
   fi
@@ -307,9 +326,10 @@ build_module() {
   # never sees the writer token. Exiting 0 without an index is a Scala-only
   # module's norm; a module with Java sources and no index is a failure.
   if ((n_java > 0)); then
-    if (cd "$CHECKOUT/$dir" && "${BUILD_ENV[@]}" "$SCIP_JAVA" index --build-tool=Maven \
-      --output "$work/mod.scip" >"$work/scip-java.log" 2>&1) \
-      && [[ -e "$work/mod.scip" ]]; then
+    if "${BUILD_ENV[@]}" "$PYTHON" "$HARNESS_DIR/jvm_build.py" \
+      --cwd "$CHECKOUT/$dir" --work "$work" --timeout "${JVM_BUILD_TIMEOUT:-7200}" -- \
+      "$SCIP_JAVA" index --build-tool=Maven --output "$work/mod.scip" \
+      >"$work/scip-java.log" 2>&1 && [[ -e "$work/mod.scip" ]]; then
       if ! "$PYTHON" "$HARNESS_DIR/semanticdb_to_scip.py" \
         --sourceroot "$CHECKOUT" --out "$INDEX" --merge-from "$work/mod.scip" \
         --prefix "$prefix" >"$work/merge.log" 2>&1; then
