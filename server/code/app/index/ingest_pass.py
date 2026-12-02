@@ -563,11 +563,12 @@ async def _owe_dependents(repo: Any, cfg: Any, owed: dict[str, Any], paths: list
     new = [p for p in paths if p not in owed]
     if not new:
         return
-    from server.code.app.index.dependents import write_owed
+    from server.code.app.index.dependents import owe
     from server.code.app.index.reconcile import symbol_keys
 
-    owed.update(await symbol_keys(repo, cfg.org, cfg.namespace, new))
-    await write_owed(repo, cfg.org, cfg.namespace, owed)
+    keys = await symbol_keys(repo, cfg.org, cfg.namespace, new)
+    owed.update(keys)
+    await owe(repo, cfg.org, cfg.namespace, keys)
 
 
 async def _backfill_missing(

@@ -55,6 +55,8 @@ from server.code.domain.extract.treesitter import file_symbol_id
 from server.code.store.index import CodeRepo, build_row
 
 if TYPE_CHECKING:
+    from collections.abc import Callable, Mapping
+
     from server.code.app.index.denylist import Denylist
 
 logger = logging.getLogger("loom.code_index.dependents")
@@ -226,8 +228,27 @@ async def write_pending(
     await repo.set_state(org, ns, PENDING_KEY, str(len(paths)), detail=json.dumps(detail))
 
 
-async def write_owed(repo: Any, org: str, ns: str, owed: dict[str, Any]) -> None:
-    """Replace the reconcile's record (`OWED_FIELD`) in the queue's row, the queue kept."""
+async def owe(repo: Any, org: str, ns: str, owed: Mapping[str, Any]) -> None:
+    """Add `owed` to the reconcile's record (`OWED_FIELD`) in the queue's row, the queue
+    kept. A path the row already owes keeps the record it has, which is older (a
+    reconcile left it behind, or another one is running past a stale lease)."""
+    await _rewrite_owed(repo, org, ns, lambda record: {**owed, **record})
+
+
+async def settle_owed(repo: Any, org: str, ns: str, resolved: Mapping[str, Any]) -> None:
+    """Drop from the record the paths whose dependents step has run over `resolved`. A
+    path the row owes under another record stays for the reconcile that wrote it."""
+    await _rewrite_owed(
+        repo,
+        org,
+        ns,
+        lambda record: {p: keys for p, keys in record.items() if resolved.get(p) != keys},
+    )
+
+
+async def _rewrite_owed(
+    repo: Any, org: str, ns: str, change: Callable[[dict[str, Any]], dict[str, Any]]
+) -> None:
     paths, detail = await read_pending(repo, org, ns)
     await write_pending(
         repo,
@@ -236,7 +257,7 @@ async def write_owed(repo: Any, org: str, ns: str, owed: dict[str, Any]) -> None
         paths,
         head=str(detail.get("head") or ""),
         dropped_total=int(detail.get("dropped_total") or 0),
-        owed=owed,
+        owed=change(dict(detail.get(OWED_FIELD) or {})),
     )
 
 

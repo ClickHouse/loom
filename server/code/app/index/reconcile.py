@@ -340,11 +340,12 @@ async def resolve_owed_dependents(
     """The dependents step over the files a reconcile changed, from `owed`: each
     path's `symbol_keys` as the reconcile recorded them (`dependents.OWED_FIELD`) before
     writing the path. The delta is what the rows say changed since, so the record, not
-    memory, carries the work: it is cleared once the step has run, and a reconcile that
-    died after its writes, or whose step failed, leaves it for the next one."""
+    memory, carries the work: its paths are cleared once the step has run, and a
+    reconcile that died after its writes, or whose step failed, leaves them for the next
+    one."""
     if not owed:
         return None
-    from server.code.app.index.dependents import write_owed
+    from server.code.app.index.dependents import settle_owed
 
     now = await symbol_keys(repo, cfg.org, cfg.namespace, list(owed))
     try:
@@ -359,7 +360,7 @@ async def resolve_owed_dependents(
         )
     except Exception:  # noqa: BLE001 — recorded in result.errors; the record stays
         return None
-    await write_owed(repo, cfg.org, cfg.namespace, {})
+    await settle_owed(repo, cfg.org, cfg.namespace, owed)
     return deps
 
 

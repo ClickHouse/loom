@@ -1124,6 +1124,45 @@ async def test_a_dependents_step_that_fails_before_it_runs_is_recorded_and_keeps
 
 
 @pytest.mark.asyncio
+async def test_two_reconciles_past_a_stale_lease_keep_each_others_record(monkeypatch) -> None:
+    """Two reconciles of one namespace overlap only past a stale lease. The one that
+    records second keeps the first one's paths, and the one that clears drops only
+    the paths it resolved."""
+    from server.code.app.index import ingest_pass as w
+    from server.code.app.index import pass_budget as ingest_budget
+    from server.code.app.index.reconcile import resolve_owed_dependents
+
+    monkeypatch.setattr(settings, "code_ingest_dependents_enabled", True)
+    monkeypatch.setattr(settings, "code_closure_repair_enabled", True)
+    repo = _Repo()
+    repo.symbols = {
+        "src/a.cpp": [{"name": "fa", "symbol_id": "idA"}],
+        "src/b.cpp": [{"name": "fb", "symbol_id": "idB"}],
+    }
+    cfg = repo_config(org="o", namespace="n", git_dir="/git", embed_reuse_from="")
+    owed_a: dict[str, Any] = {}
+    owed_b: dict[str, Any] = {}
+    await w._owe_dependents(repo, cfg, owed_a, ["src/a.cpp"])
+    await w._owe_dependents(repo, cfg, owed_b, ["src/b.cpp"])
+    assert set(_owed(repo)) == {"src/a.cpp", "src/b.cpp"}, "the second keeps the first's paths"
+
+    async def fake_run(*a: Any, **k: Any) -> Any:
+        return None, None
+
+    class _Emb:
+        model_name = "m"
+
+    with (
+        patch("server.code.app.index.dependents.run_for_commit", new=fake_run),
+        patch("server.embedding.embedder.get_embedder", new=lambda: _Emb()),
+    ):
+        await resolve_owed_dependents(
+            repo, cfg, SHA, owed_a, result=ingest_budget.CodeIngestResult()
+        )
+    assert _owed(repo) == {"src/b.cpp": [["fb", "idB"]]}, "the first clears only its own"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("stale", "missing", "share", "drain_budget", "heal_budget"),
     [
