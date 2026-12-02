@@ -23,7 +23,8 @@ tenancy mode, fingerprint and the keys beside it, `cell_row`), the values the `l
 commands (prepare, attach, update) compare across a cell's live processes
 (docs/architecture/cells.md); the leader sweeps its old keys as it sweeps the instances'.
 A workers child, which writes no instance row, runs only that cell heartbeat in its own
-loop (`start_cell_heartbeat`).
+loop (`start_cell_heartbeat`); the commands pick heartbeats by instance row, so none reads
+the child's yet.
 """
 
 from __future__ import annotations

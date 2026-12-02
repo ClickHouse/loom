@@ -174,28 +174,37 @@ class _FalseFailure(RuntimeError):
         return False
 
 
-_FIRST = RuntimeError("first cell write failed")
-_CANCELLED = asyncio.CancelledError("first cell write cancelled")
-_FALSE = _FalseFailure("first cell write false-valued failure")
-_LEAVE = asyncio.CancelledError("leave cancelled")
-_CLOSE = RuntimeError("pool close failed")
+# Fresh exceptions per case, so one case's notes and traceback never reach another.
+_ERRORS = {
+    "first": lambda: RuntimeError("first cell write failed"),
+    "cancelled": lambda: asyncio.CancelledError("first cell write cancelled"),
+    "false": lambda: _FalseFailure("first cell write false-valued failure"),
+    "leave": lambda: asyncio.CancelledError("leave cancelled"),
+    "close": lambda: RuntimeError("pool close failed"),
+}
+_CLOSE_NOTE = "workers child storage close cleanup also failed: RuntimeError"
+_LEAVE_NOTE = "workers child deployment leave cleanup also failed: CancelledError"
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("original", "leave_error", "close_error", "expected"),
+    ("original_name", "leave_name", "close_name", "expected_name", "notes"),
     [
-        pytest.param(_FIRST, None, _CLOSE, _FIRST, id="error-close"),
-        pytest.param(_CANCELLED, None, _CLOSE, _CANCELLED, id="cancel-close"),
-        pytest.param(_FALSE, None, _CLOSE, _FALSE, id="false-close"),
-        pytest.param(_FIRST, _LEAVE, None, _FIRST, id="error-leave-cancel"),
-        pytest.param(None, None, _CLOSE, _CLOSE, id="healthy-close"),
-        pytest.param(None, _LEAVE, _CLOSE, _LEAVE, id="healthy-both"),
+        pytest.param("first", None, "close", "first", [_CLOSE_NOTE], id="error-close"),
+        pytest.param("cancelled", None, "close", "cancelled", [_CLOSE_NOTE], id="cancel-close"),
+        pytest.param("false", None, "close", "false", [_CLOSE_NOTE], id="false-close"),
+        pytest.param("first", "leave", None, "first", [_LEAVE_NOTE], id="error-leave-cancel"),
+        pytest.param(None, None, "close", "close", [], id="healthy-close"),
+        pytest.param(None, "leave", "close", "leave", [_CLOSE_NOTE], id="healthy-both"),
     ],
 )
 async def test_worker_cleanup_preserves_first_failure_and_attempts_both_closings(
-    worker_boot, original, leave_error, close_error, expected
+    worker_boot, original_name, leave_name, close_name, expected_name, notes
 ):
+    made = {name: _ERRORS[name]() for name in (original_name, leave_name, close_name) if name}
+    original = made.get(original_name)
+    leave_error, close_error = made.get(leave_name), made.get(close_name)
+    expected = made[expected_name]
     value = worker_boot
     healthy = original is None
     value.fail[0] = not healthy
@@ -211,6 +220,7 @@ async def test_worker_cleanup_preserves_first_failure_and_attempts_both_closings
         assert "retire" in value.events and "close" in value.events
         assert value.events.index("retire") < value.events.index("close")
         assert caught.value is expected
+        assert getattr(caught.value, "__notes__", []) == notes
         assert all(task.done() for task in value.tasks + value.producers)
         assert value.gate.producers_stopped is healthy
         if not healthy:
