@@ -710,6 +710,19 @@ with `purge=true`, stale vector caches, runner state, and the supersession rows
   refused because an erasure removed the document it was built from deletes the chunk
   rows it inserted (lightweight `DELETE FROM loom.chunks` by source and version,
   `chunks.delete_versions`), so its text and author do not outlive the erasure.
+- **Crawl approval resealing** conditionally updates only the matching old
+  `approval_enc` for an exact org, namespace and source id, under the source lease. It
+  rewrites raw versions and checks for old-ciphertext residue before the previous root
+  is retired.
+- **Crawl restore invalidation** clears `active`, `approval_enc` and `crawl_generation`
+  on every raw crawl version of an org after an offline restore, then checks for
+  residue, so no restored version reactivates delegated source authority.
+- **Source registry publishers** bound every INSERT under the source lease by its
+  claim's receiver deadline. An unanswered send retains its Keeper key until expiry; the
+  receiver's latest possible completion precedes that expiry. Nested claims retain the
+  earliest deadline and every unanswered send, so a later holder cannot rewrite raw
+  history while an older send may still append to it. An insufficient claim window
+  refuses before publishing.
 - **Remaining `ALTER … UPDATE/DELETE` call sites** are listed in
   `tests/unit/test_clickhouse_mutation_inventory.py`, which fails on a new one until it is
   classified there.

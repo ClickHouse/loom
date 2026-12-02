@@ -43,11 +43,17 @@ CASES = [
         "```py\n" + ("E" + " " * 200 + "a" * 200 + "\n") * 500,
         id="code-search-unraised",
     ),
-    # a string of escaped quotes that never closes, and a path that never gets to its colon
+    # a string of escaped quotes that never closes, one continued over CRLF line ends,
+    # and a path that never gets to its colon
     pytest.param(
         lambda s: spelled_names(s, 32),
         "```py\n" + '"' + '\\"' * 20000 + "\\",
         id="code-search-escapes",
+    ),
+    pytest.param(
+        lambda s: spelled_names(s, 32),
+        "```py\n" + '"' + "\\\r\n" * 20000 + "\\",
+        id="code-search-continued",
     ),
     pytest.param(lambda s: spelled_names(s, 32), "```py\n" + "a/" * 20000, id="code-search-path"),
     pytest.param(extract_anchors, "Ab" + "0" * 25 + "_", id="tracker-anchors"),
