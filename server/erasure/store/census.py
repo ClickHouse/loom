@@ -845,11 +845,14 @@ async def connected_source_residue(
     *,
     ch: _CHClient | None = None,
 ) -> int:
-    """Canonical-owner deletion includes historical bindings, without matching user_id."""
+    """Canonical-owner deletion includes historical bindings, without matching user_id.
+    The owner's worker rows are counted too: this build cannot delete them, so their
+    presence refuses completion instead of certifying the owner erased."""
     row = await (ch or _default_client()).query_one(
         "SELECT count() AS n FROM loom.knowledge_sources "
         "WHERE org = {org:String} AND namespace = {ns:String} "
-        f"AND owner_subject = {{owner:String}} AND {NATIVE_ACCOUNT_BINDING}",
+        f"AND owner_subject = {{owner:String}} "
+        f"AND (({NATIVE_ACCOUNT_BINDING}) OR {WORKER_HISTORY})",
         params={"org": org, "ns": namespace, "owner": subject, "kind": kind},
     )
     if row is None or "n" not in row:

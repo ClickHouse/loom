@@ -12,6 +12,7 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -998,6 +999,38 @@ def test_list_and_inspect_hide_details_of_a_worker_marked_shared_source(fake):
         assert not entry.items and not entry.config
         assert entry.sync == app.KnowledgeSourceSync()
     assert not inspected.documents
+
+
+def test_a_callers_connected_worker_row_is_not_owned_and_reads_no_state(fake, monkeypatch):
+    from server.knowledge.app import connected_accounts
+
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    name = "design-decks"
+    key = (ORG, NS, name)
+    fake.rows[key] = dataclasses.replace(
+        fake.rows[key],
+        credential_mode="connected",
+        owner_subject="synthetic-owner",
+        worker_history=domain.WorkerSourceHistory("mcp", "gdrive", "{}", "[]"),
+    )
+    monkeypatch.setattr(app.request_work, "mark_mirrored", lambda: True)
+    monkeypatch.setattr(
+        connected_accounts, "own_subject", AsyncMock(return_value=(ORG, "synthetic-owner"))
+    )
+    read_states = AsyncMock(return_value={})
+    monkeypatch.setattr(fake, "read_states", read_states)
+
+    inspected = asyncio.run(
+        app.handle_knowledge_source_inspect(
+            KnowledgeSourceInspectInput(org=ORG, namespace=NS, name=name)
+        )
+    )
+    assert inspected.owned_by_caller is False and not inspected.owner_subject
+    read_states.assert_not_awaited()
+    listing = asyncio.run(
+        app.handle_knowledge_source_list(KnowledgeSourceListInput(org=ORG, namespace=NS))
+    )
+    assert listing.sources[0].owned_by_caller is False
 
 
 @pytest.mark.parametrize("after_lease", [False, True])

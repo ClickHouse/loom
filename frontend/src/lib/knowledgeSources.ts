@@ -32,7 +32,7 @@ export interface KnowledgeSource {
   name: string;
   kind: string;
   /** "shared" or "connected"; a later build may write another, which this one serves
-   *  no action for but Retire. */
+   *  no action for but Retire, and none at all for a worker source. */
   credential_mode: string;
   owner_subject?: string;
   owned_by_caller?: boolean;
@@ -620,6 +620,11 @@ export function actorScope(s: Pick<AppState, "identity" | "whoami">): string {
 
 /** Whether the server withheld a connected source's private details from this caller: it
  *  then answers no items, and a connected source always holds at least one. */
+/** A row a source worker owns: the server serves no action on it. */
+export function isWorkerSource(s: Pick<KnowledgeSource, "kind" | "credential_mode">): boolean {
+  return s.kind === "mcp" || s.credential_mode === "worker";
+}
+
 export function detailsHidden(s: Pick<KnowledgeSource, "credential_mode" | "items">): boolean {
   return s.credential_mode === "connected" && !s.items?.length;
 }

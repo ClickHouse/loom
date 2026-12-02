@@ -1253,13 +1253,14 @@ statements and census keys against these, and its tests pin each one:
   mean an end-user principal and never guesses a sign-in subject from an id or email.
   Source retirement remains queued until the existing mirror retirement worker finishes;
   account cleanup alone does not certify that every source copy or crawl entry is erased.
-  Native account cleanup and its census match native connected rows only, never a row
-  carrying a worker marker (`source_kind`, legacy `kind` = `mcp` or `credential_mode` =
-  `worker`): such a row belongs to a worker connection, not to the native account. This
-  build creates no worker rows and only writes existing ones inactive; the build that
-  creates them adds their account cleanup and census, and clears a worker row's
-  credentials whenever it writes the row inactive, since namespace retirement rewrites
-  active rows only.
+  Native account cleanup deletes native connected rows only, never a row carrying a
+  worker marker (`source_kind`, legacy `kind` = `mcp` or `credential_mode` = `worker`):
+  such a row belongs to a worker connection, not to the native account. Its census also
+  counts the owner's worker rows, so owner erasure refuses rather than certifies while
+  one exists, as deployment restore does. This build creates no worker rows and only
+  writes existing ones inactive; the build that creates them adds their account cleanup,
+  and clears a worker row's credentials whenever it writes the row inactive, since
+  namespace retirement rewrites active rows only.
 - `erasure.request` refuses an `acl-` scope for every caller but a platform admin with
   auth on, and `erasure.export` refuses one for every caller (an export would read the
   mirror's chunks with no permission check); with auth off both refuse it for everyone.
