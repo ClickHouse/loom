@@ -232,7 +232,11 @@ _SETTING = {"name": "memory_ask_recency_weight", "value": "0.25", "clear": False
     ],
 )
 async def test_an_invalid_argument_refuses_before_the_started_audit(
-    action: str, arguments: dict[str, Any], secret: bool, monkeypatch: pytest.MonkeyPatch
+    action: str,
+    arguments: dict[str, Any],
+    secret: bool,
+    monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
 ) -> None:
     from unittest.mock import AsyncMock
 
@@ -255,10 +259,10 @@ async def test_an_invalid_argument_refuses_before_the_started_audit(
     )
     monkeypatch.setattr(routes, "verify_automation", AsyncMock(return_value=verified))
     monkeypatch.setattr(routes.actions, "is_secret_field", lambda name: secret)
-    # The global scope's regexes already use its whole RE2 program budget.
-    monkeypatch.setattr(
-        blacklist, "scope_program", AsyncMock(return_value=blacklist.REGEX_PROGRAM_PER_SCOPE)
-    )
+    # Only in the budget case do the global scope's regexes already use its whole budget.
+    full = request.node.callspec.id == "regex-past-budget"
+    held = blacklist.REGEX_PROGRAM_PER_SCOPE if full else 0
+    monkeypatch.setattr(blacklist, "scope_program", AsyncMock(return_value=held))
     business = AsyncMock(side_effect=AssertionError("business reached"))
     audit = AsyncMock(side_effect=AssertionError("audit reached"))
     owner = routes.security_actions if hasattr(routes.security_actions, action) else routes.actions
@@ -294,7 +298,8 @@ async def test_a_global_regex_within_the_program_budget_passes_the_argument_chec
     from server.insights.app import cell_admin_actions as actions
     from server.memory.app import blacklist
 
-    monkeypatch.setattr(blacklist, "scope_program", AsyncMock(return_value=0))
+    held = AsyncMock(return_value=0)
+    monkeypatch.setattr(blacklist, "scope_program", held)
     models = importlib.import_module("server.insights.api.models_cell_admin")
     body = models.CellBlacklistGlobalAddInput.model_validate(
         {
@@ -306,6 +311,7 @@ async def test_a_global_regex_within_the_program_budget_passes_the_argument_chec
         }
     )
     await actions.check_arguments(body)
+    held.assert_awaited_once_with("global", "*", "*")
 
 
 def test_a_newer_defaulted_argument_keeps_the_digest_of_a_body_that_omits_it() -> None:

@@ -57,8 +57,9 @@ def _selected(name: str) -> bool:
 
 
 async def check_arguments(input: CellActionInput) -> None:
-    """Refuse an argument no stored state can make valid, or a key to retire the cell
-    does not hold or cannot spare, before the started audit."""
+    """Refuse, before the started audit, an argument no stored state can make valid, a key
+    to retire the cell does not hold or cannot spare, or a global regex past the scope's
+    RE2 program budget."""
     from server.operations.registry import OPERATIONS_BY_NAME
 
     try:
