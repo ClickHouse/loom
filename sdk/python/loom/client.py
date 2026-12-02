@@ -2753,6 +2753,14 @@ class OpsOps:
         """`ops.health`."""
         return cast("_ops.OpsHealthOutput", await self._agent.call("ops.health", body, **options))
 
+    async def incidents(
+        self, body: _ops.OpsIncidentsBody | None = None, /, **options: Any
+    ) -> _ops.OpsIncidentsOutput:
+        """`ops.incidents`."""
+        return cast(
+            "_ops.OpsIncidentsOutput", await self._agent.call("ops.incidents", body, **options)
+        )
+
     async def projection_failures_list(
         self, body: _ops.OpsProjectionFailuresListBody | None = None, /, **options: Any
     ) -> _ops.OpsProjectionFailuresListOutput:

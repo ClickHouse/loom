@@ -101,3 +101,27 @@ async def memory_op_counts(
             params=params,
         )
     )
+
+
+async def request_errors_by_class(
+    org: str, minutes: int, *, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """The org's requests and server-side failures per SLO class over the last
+    `minutes`, from the SLI rollup (`slo_class != ''` leaves out its resume marks). The
+    rollup trails the ledger by one to two minutes."""
+    ch = ch or _default_client()
+    return list(
+        await ch.query_all(
+            """
+            SELECT slo_class, sum(requests) AS requests, sum(server_errors) AS server_errors
+            FROM loom_telemetry.sli_minute
+            WHERE slo_class != ''
+              AND minute >= toStartOfMinute(now() - toIntervalMinute({minutes:UInt32}))
+              AND org = {org:String}
+            GROUP BY slo_class
+            ORDER BY slo_class
+            LIMIT 16
+            """,
+            params={"org": org, "minutes": int(minutes)},
+        )
+    )

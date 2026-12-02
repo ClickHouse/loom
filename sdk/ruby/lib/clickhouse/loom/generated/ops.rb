@@ -8,7 +8,7 @@ module ClickHouse
     # Every served operation: its spec in OPS, and one method per op on the class
     # of its group (`client.memory.set(...)` is `memory.set`).
     module Generated
-      OP_COUNT = 379
+      OP_COUNT = 380
 
       # The declared spec of every served op, by name; the HTTP path is /v1/<name>.
       OPS = {
@@ -303,6 +303,7 @@ module ClickHouse
         "observe.record" => OpSpec.new("observe.record", "observe", "record", true, false, "writer", "stable", %w[org namespace agent user_id session_id run_id tool_name tool_input tool_output file_paths error tags observation_date action_type metadata observed_at].freeze, %w[org namespace agent tool_name].freeze),
         "ops.capabilities" => OpSpec.new("ops.capabilities", "ops", "capabilities", true, true, "viewer", "stable", %w[org consumer].freeze, [].freeze),
         "ops.health" => OpSpec.new("ops.health", "ops", "health", true, false, "org_admin", "stable", %w[org namespace].freeze, %w[org].freeze),
+        "ops.incidents" => OpSpec.new("ops.incidents", "ops", "incidents", true, true, "viewer", "experimental", %w[org].freeze, [].freeze),
         "ops.projection_failures.list" => OpSpec.new("ops.projection_failures.list", "ops", "projection_failures_list", true, false, "org_admin", "experimental", %w[org namespace projection status limit].freeze, %w[org].freeze),
         "ops.projection_failures.resolve" => OpSpec.new("ops.projection_failures.resolve", "ops", "projection_failures_resolve", true, false, "org_admin", "experimental", %w[org failure_ids].freeze, %w[org failure_ids].freeze),
         "ops.projection_failures.retry" => OpSpec.new("ops.projection_failures.retry", "ops", "projection_failures_retry", true, false, "org_admin", "experimental", %w[org namespace projection limit].freeze, %w[org].freeze),
@@ -2372,6 +2373,12 @@ module ClickHouse
         # Required: org.
         def health(body = nil, request_options: nil, **fields)
           call_op("ops.health", body, fields, request_options)
+        end
+
+        # `ops.incidents` (viewer, read-only, experimental).
+        # Whether Loom is degraded now: failing readiness checks, providers and workers, and
+        def incidents(body = nil, request_options: nil, **fields)
+          call_op("ops.incidents", body, fields, request_options)
         end
 
         # `ops.projection_failures.list` (org_admin, writes, Idempotency-Key, experimental).

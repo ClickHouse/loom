@@ -177,6 +177,8 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "observe.crystallize",
             "observe.record",
             "ops.capabilities",
+            # The dashboard's Health view reads /v1/health, which carries the same signals.
+            "ops.incidents",
         ),
         CLIENT_CALL,
     ),

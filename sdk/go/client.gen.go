@@ -2399,6 +2399,15 @@ type OpsHealthInput = wire.OpsHealthInput
 // OpsHealthOutput is the response from ops.health.
 type OpsHealthOutput = wire.OpsHealthOutput
 
+// OpsIncident is a model used by Loom operations.
+type OpsIncident = wire.OpsIncident
+
+// OpsIncidentsInput is the request to ops.incidents.
+type OpsIncidentsInput = wire.OpsIncidentsInput
+
+// OpsIncidentsOutput is the response from ops.incidents.
+type OpsIncidentsOutput = wire.OpsIncidentsOutput
+
 // OpsProjectionFailuresListInput is the request to ops.projection_failures.list.
 type OpsProjectionFailuresListInput = wire.OpsProjectionFailuresListInput
 
@@ -7532,6 +7541,16 @@ func (s OpsService) Health(ctx context.Context, opts ...Option[OpsHealthInput]) 
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[OpsHealthOutput](s.client, ctx, "ops.health", in)
+}
+
+// Incidents calls ops.incidents.
+// Use WithInput to supply additional request fields.
+func (s OpsService) Incidents(ctx context.Context, opts ...Option[OpsIncidentsInput]) (*OpsIncidentsOutput, error) {
+	in := applyOptions(opts)
+	if in.Org == nil && s.client.identity.Org != "" {
+		in.Org = Ptr(s.client.identity.Org)
+	}
+	return callOperation[OpsIncidentsOutput](s.client, ctx, "ops.incidents", in)
 }
 
 // ProjectionFailuresList calls ops.projection_failures.list.

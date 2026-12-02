@@ -3642,6 +3642,23 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::OpsHealthOutput>, crate::CallFailure> {
         self.call("ops.health", &request, options)
     }
+    /// Call `ops.incidents`.
+    pub fn ops_incidents(
+        &self,
+        request: crate::OpsIncidentsInput,
+    ) -> Result<crate::OpsIncidentsOutput, crate::Error> {
+        self.ops_incidents_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `ops.incidents` with per-request options and metadata.
+    pub fn ops_incidents_with_options(
+        &self,
+        request: crate::OpsIncidentsInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::OpsIncidentsOutput>, crate::CallFailure> {
+        self.call("ops.incidents", &request, options)
+    }
     /// Call `ops.projection_failures.list`.
     pub fn ops_projection_failures_list(
         &self,

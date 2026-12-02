@@ -461,7 +461,9 @@ paging and abstain fields. Score components, explanations, retrieval plans and
 costs, hashes and empty fields are dropped. **Why:** some clients hand
 `structuredContent` to the model as well as the text block, and the full
 diagnostic shape costs several thousand tokens for a short answer.
-`explain: true` on the call returns the full shape. HTTP, the SDKs and the
+`explain: true` on the call returns the full shape. A result served from a fallback or
+a partial read keeps `degraded` at the top ([degraded answers](./http-api.md#degraded-answers)).
+HTTP, the SDKs and the
 `assistant` toolset always get the full result (on `assistant`, a `memory.search` without
 its per-hit score breakdown).
 

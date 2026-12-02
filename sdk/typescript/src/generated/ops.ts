@@ -8909,6 +8909,24 @@ export interface OpsHealthOutput {
   overall: "ok" | "warn" | "fail";
 }
 
+export interface OpsIncidentsInput {
+  org?: string;
+}
+
+export interface OpsIncident {
+  kind: "readiness" | "provider" | "worker" | "requests";
+  subject: string;
+  severity: "warn" | "error";
+  detail: string;
+  age_s?: number | null;
+}
+
+export interface OpsIncidentsOutput {
+  status: "ok" | "degraded";
+  incidents?: OpsIncident[];
+  window_minutes: number;
+}
+
 export interface OpsProjectionFailuresListInput {
   org: string;
   namespace?: string | null;
@@ -11060,6 +11078,7 @@ export type OpName =
   | "observe.record"
   | "ops.capabilities"
   | "ops.health"
+  | "ops.incidents"
   | "ops.projection_failures.list"
   | "ops.projection_failures.resolve"
   | "ops.projection_failures.retry"
@@ -11442,6 +11461,7 @@ export interface OpMap {
   "observe.record": { input: ObserveRecordInput; output: ObserveRecordOutput };
   "ops.capabilities": { input: OpsCapabilitiesInput; output: OpsCapabilitiesOutput };
   "ops.health": { input: OpsHealthInput; output: OpsHealthOutput };
+  "ops.incidents": { input: OpsIncidentsInput; output: OpsIncidentsOutput };
   "ops.projection_failures.list": { input: OpsProjectionFailuresListInput; output: OpsProjectionFailuresListOutput };
   "ops.projection_failures.resolve": { input: OpsProjectionFailuresResolveInput; output: OpsProjectionFailuresResolveOutput };
   "ops.projection_failures.retry": { input: OpsProjectionFailuresRetryInput; output: OpsProjectionFailuresRetryOutput };
@@ -11824,6 +11844,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "observe.record", group: "observe", method: "record", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: false },
   { name: "ops.capabilities", group: "ops", method: "capabilities", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 100, audit: false, readOnly: true },
   { name: "ops.health", group: "ops", method: "health", idempotent: true, role: "org_admin", maturity: "stable", budgetP99Ms: 500, audit: false, readOnly: false },
+  { name: "ops.incidents", group: "ops", method: "incidents", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 250, audit: false, readOnly: true },
   { name: "ops.projection_failures.list", group: "ops", method: "projectionFailuresList", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false },
   { name: "ops.projection_failures.resolve", group: "ops", method: "projectionFailuresResolve", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 500, audit: true, readOnly: false },
   { name: "ops.projection_failures.retry", group: "ops", method: "projectionFailuresRetry", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false },
@@ -11918,4 +11939,4 @@ export const OP_BY_NAME: Readonly<Record<OpName, OpSpec>> = Object.fromEntries(
   OPS.map((o) => [o.name, o]),
 ) as Readonly<Record<OpName, OpSpec>>;
 
-export const GENERATED_OP_COUNT = 379;
+export const GENERATED_OP_COUNT = 380;

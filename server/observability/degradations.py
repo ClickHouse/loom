@@ -7,12 +7,14 @@ a warning the caller never sees. To an autonomous agent the degraded answer
 is indistinguishable from the normal one.
 
 This module makes the fallback visible on the response. A provider that
-falls back calls `note(provider, effect, reason)`; the handler reads
-`current()` into the output's `degraded` list. The transport binds a fresh
-list per op next to the cost accumulator, so notes never leak across
-requests. Bounded, never raises, and a note also feeds `provider_health`
-(unless it passes `health=False`: a fallback that is no provider's) so the
-/v1/health flag agrees with the responses.
+falls back, or a handler that serves a partial read, calls
+`note(provider, effect, reason)`; both transports put the request's notes on
+every op response as `degraded` (`on_response`), so a handler only notes. The
+transport binds a fresh list per op next to the cost accumulator, so notes
+never leak across requests. Bounded, never raises, and a note also feeds
+`provider_health` (unless it passes `health=False`: a fallback that is no
+provider's, or a store read whose failure the provider's own client already
+counted) so the /v1/health flag agrees with the responses.
 
     degraded: ["classify: caller_type_kept (HTTPStatusError)",
                "rerank: input_order_kept (ReadTimeout)"]
@@ -22,6 +24,7 @@ from __future__ import annotations
 
 import contextvars
 import logging
+from typing import Any
 
 from server.core.errors import caller_text
 
@@ -85,4 +88,21 @@ def current() -> list[str]:
     return list(lst) if lst else []
 
 
-__all__ = ["begin", "current", "note"]
+def on_response(body: Any) -> Any:
+    """`body` (a dumped op result) with `degraded`: the op's own notes first (an output
+    that declares the field), then this request's, each once. A response nothing
+    degraded carries no `degraded` key, so a client tests for the key. A non-dict
+    result, or one whose `degraded` is not a list, is returned as it is."""
+    if not isinstance(body, dict):
+        return body
+    own = body.get("degraded", [])
+    if not isinstance(own, list):
+        return body
+    notes = [str(n) for n in own]
+    notes += [n for n in current() if n not in notes]
+    if notes:
+        return {**body, "degraded": notes}
+    return {k: v for k, v in body.items() if k != "degraded"} if "degraded" in body else body
+
+
+__all__ = ["begin", "current", "note", "on_response"]

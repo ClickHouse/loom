@@ -33,6 +33,7 @@ from server.code.domain.index.test_conventions import (
 from server.code.domain.symbol_body import retained_source_window
 from server.code.store.index import CodeRepo
 from server.embedding.embedder import served_model_label
+from server.observability import degradations
 from server.settings import settings
 
 if TYPE_CHECKING:
@@ -111,6 +112,7 @@ async def bounded[T](coro: Awaitable[T], fallback: T, seconds: float | None = No
         )
     except Exception as e:  # noqa: BLE001 — enrichment degrades, never fails
         logger.debug("code enrich degraded: %s", e)
+        degradations.note("code_index", "enrichment_skipped", e, health=False)
         return fallback
 
 

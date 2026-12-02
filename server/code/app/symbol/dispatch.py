@@ -10,6 +10,7 @@ from typing import Any
 from server.code.app.candidates import overrides_of
 from server.code.app.ttl_cache import TtlCache
 from server.code.store.index import CodeRepo
+from server.observability import degradations
 
 
 async def _widen_dispatch(
@@ -186,7 +187,8 @@ async def _dispatch_seeds(
                 edge_kinds=["overrides"],
                 limit=10,
             )
-        except Exception:  # noqa: BLE001
+        except Exception as err:  # noqa: BLE001 — the walk goes on without the exact edges
+            degradations.note("code_index", "override_edges_unread", err, health=False)
             ov = []
         exact = False
         for e in ov:
@@ -239,7 +241,8 @@ async def _dispatch_seeds(
                     if b and b not in bases:
                         bases.append(b)
                         frontier.append(str(e["to_symbol_id"]))
-        except Exception:  # noqa: BLE001 — hierarchy is best-effort
+        except Exception as err:  # noqa: BLE001 — hierarchy is best-effort
+            degradations.note("code_index", "inherited_dispatch_dropped", err, health=False)
             bases = []
         for b in bases:
             for r in await repo.symbols_by_name(org, ns, f"{b}::{method}", limit=3):

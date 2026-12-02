@@ -358,7 +358,9 @@ def render_group(group: str, ops: list[Operation]) -> str:
         "its namespace and agent; see "
         "[identities and namespaces](../../concepts/identities-and-namespaces.md). The "
         "[operations index](../operations.md) explains role, kind and the MCP `all` "
-        "listing. Unknown input fields are served and named in `ignored_args`.\n",
+        "listing. Unknown input fields are served and named in `ignored_args`, and a "
+        "response served from a fallback or a partial read names it in `degraded` "
+        "([degraded answers](../http-api.md#degraded-answers)).\n",
         "<!-- prettier-ignore-start -->\n",
     ]
     for op in ops:

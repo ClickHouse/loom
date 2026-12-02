@@ -70,7 +70,7 @@ def test_generated_response_retains_http_argument_feedback() -> None:
 
     generated = build_source()
     output = generated.split("type MemoryGetOutput struct {", 1)[1].split("\n}", 1)[0]
-    for key in ("ignored_args", "did_you_mean"):
+    for key in ("ignored_args", "did_you_mean", "degraded"):
         assert f'json:"{key},omitempty"' in output
     row = generated.split("type MemoryBulkGetOutput struct {", 1)[1].split("\n}", 1)[0]
     nested = re.search(r'map\[string\](\w+) `json:"results', row)

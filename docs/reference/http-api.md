@@ -297,6 +297,24 @@ Operations and fields can change between releases. Nothing keeps a registry of r
 fields: `ignored_args` is how a client finds out that the server no longer reads something it
 sends, and the catalogue below is how it checks what the server serves before relying on it.
 
+## Degraded answers
+
+A response served from a fallback or a partial read names it in `degraded`, a list of
+`provider: effect (kind)` entries such as `rerank: input_order_kept (ReadTimeout)` or
+`code_index: calls_tests_dropped (DatabaseError)` (`server/observability/degradations.py`).
+The transport adds the request's entries to every op's response, over HTTP and MCP, and
+leaves the key out when nothing degraded: an answer without `degraded` was served in full.
+The HTTP status stays 200. An entry names the error's kind; its text is in the server log.
+
+- An op whose output declares `degraded` (`memory.set`, `memory.search`,
+  `memory.set_from_messages`) lists its own entries first; the request's other entries
+  follow, each once. A request records at most 8.
+- Over MCP the trimmed result keeps `degraded` at the top and drops the copies inside its
+  sections; `loom_search` also ends its text with a `Degraded:` line.
+- Whether Loom is degraded now, rather than one answer, is
+  [`ops.incidents`](./operations/ops.md#opsincidents)
+  ([incidents](../operations/monitoring.md#opsincidents)).
+
 ## Discovering what a deployment serves
 
 Read the catalogue once at start-up rather than probing routes and reading

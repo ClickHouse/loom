@@ -17,6 +17,7 @@ from server.code.app.symbol.coverage import _scip_coverage
 from server.code.domain.index.epistemic import classify
 from server.code.store.index import CodeRepo
 from server.code.store.index import prefer_scip_edges as _prefer_scip_edges
+from server.observability import degradations
 
 logger = logging.getLogger(__name__)
 
@@ -129,6 +130,7 @@ async def _soft(coro: Any, default: Any) -> Any:
         return await coro
     except Exception as e:  # noqa: BLE001 — additive block, the definitions still ship
         logger.debug("code neighbour/enrichment read skipped: %s", e)
+        degradations.note("code_index", "neighbour_block_dropped", e, health=False)
         return default
 
 

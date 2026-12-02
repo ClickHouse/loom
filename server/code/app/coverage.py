@@ -50,6 +50,7 @@ from server.code.domain.index import test_conventions as tcv
 from server.code.domain.index.test_gate import static_test_files
 from server.code.store.index import CodeRepo
 from server.core.errors import ValidationError
+from server.observability import degradations
 from server.settings import settings
 
 logger = logging.getLogger(__name__)
@@ -167,7 +168,8 @@ async def positive_control(repo: CodeRepo, org: str, ns: str) -> tuple[bool, str
         return cached[0], probe
     try:
         files, _total = await _grep_tests(repo, org, ns, cc.grep_pattern("symbol", probe), limit=3)
-    except Exception:  # noqa: BLE001 — a failed control is a failed control
+    except Exception as e:  # noqa: BLE001 — a failed control is a failed control
+        degradations.note("code_index", "coverage_control_unread", e, health=False)
         return False, probe
     _control_cache[(org, ns)] = (bool(files), probe, now)
     return bool(files), probe
@@ -548,6 +550,7 @@ async def search_terms(
         )
     except Exception as e:  # noqa: BLE001 — the SQL names are an extra term, never the claim
         logger.info("coverage_claim: sql names read failed: %s", e)
+        degradations.note("code_index", "sql_name_terms_dropped", e, health=False)
         return terms
     for n in names:
         terms[n] = cc.EXACT_SCOPED
@@ -718,6 +721,7 @@ async def _leg(coro: Any, what: str) -> list[dict[str, Any]]:
         return list(await coro)
     except Exception as e:  # noqa: BLE001 — extra evidence, never the claim's failure
         logger.info("coverage_claim: %s leg failed: %s", what, e)
+        degradations.note("code_index", f"{what}_tests_dropped", e, health=False)
         return []
 
 

@@ -19,6 +19,7 @@ import re
 from collections.abc import Callable
 from typing import Any
 
+from server.observability.degradations import on_response
 from server.transport.assistant_call import assistant_call
 
 # Ranking and accounting detail the model never acts on. `explanation` is
@@ -56,6 +57,8 @@ DIAGNOSTIC_KEYS: frozenset[str] = frozenset(
         "triples_matched",
         "set_expansion_phrases",
         "top_k_ceiling",
+        # An output's or a section's own copy: the transport puts the request's
+        # notes back at the top (`mcp_op_result`).
         "degraded",
         "pending_extraction",
         "derived_aggregate",
@@ -271,7 +274,9 @@ def mcp_op_result(
             candidates = {"loom_code_read", "loom_code_edit_context"}
             followups = frozenset(candidates.intersection(listed_tool_names(toolset)))
         out = lean_code(op_name, out, arguments, followups=followups)
-    out = _with_ignored_args(op_name, out, arguments)
+    # The request's fallbacks at the top, after the lean pass dropped the copies an
+    # output or its sections carry (`DIAGNOSTIC_KEYS`).
+    out = on_response(_with_ignored_args(op_name, out, arguments))
     if hint is not None and isinstance(out, dict):
         if hint[1] not in str(out.get("rendered") or ""):
             # A key, never a prose prefix: content[0].text stays parseable JSON.

@@ -59,6 +59,7 @@ from server.code.app.symbol.uses import _mention_leg, _symbol_uses
 from server.code.store.index import CodeRepo
 from server.core.errors import ValidationError
 from server.identity.app.request_scope import request_narrowed
+from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
 
 if TYPE_CHECKING:
@@ -101,8 +102,9 @@ async def _symbol_neighbours(
         entries, _capped, tokens = await _attach_enclosing_neighbours(
             repo, org, ns, anchors, rows, input.neighbour_k
         )
-    except Exception:
+    except Exception as e:
         logger.warning("code.symbol: neighbours block failed for %r", input.name, exc_info=True)
+        degradations.note("code_index", "neighbours_dropped", e, health=False)
         return [], 0
     return entries, tokens
 
@@ -149,8 +151,9 @@ async def _dependency_presence(
                 row_of=code_presence._symbol_row,
                 op="code.symbol",
             )
-    except Exception:
+    except Exception as e:
         logger.info("code.symbol: dependency presence declined for %s/%s", org, ns, exc_info=True)
+        degradations.note("code_index", "dependency_presence_unread", e, health=False)
         return [], {}
     return rows, code_presence.summarize(rows)
 

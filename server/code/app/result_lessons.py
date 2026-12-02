@@ -32,6 +32,7 @@ from server.code.domain.anchor import local_name
 from server.core.ch import caller_shaped
 from server.identity.app import request_scope
 from server.memory.app import code_plane_reads, path_lessons
+from server.observability import degradations
 from server.settings import settings
 
 Handler = Callable[[Any], Awaitable[Any]]
@@ -154,6 +155,7 @@ async def lessons_for(
             )
         except Exception as e:  # noqa: BLE001 — lesson enrichment must not fail the code answer
             logger.debug("code lessons skipped: %s", e)
+            degradations.note("code_lessons", "lessons_dropped", e, health=False)
             return path_lessons.Lessons([])
 
 

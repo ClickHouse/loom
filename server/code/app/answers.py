@@ -53,6 +53,7 @@ from server.core.errors import error_kind
 from server.embedding.embedder import served_model_label
 from server.llm import customer
 from server.llm.traits import is_complete_stop
+from server.observability import degradations
 from server.observability.genai import staged
 from server.settings import settings
 from server.settings.budgets import llm_max_tokens
@@ -386,6 +387,7 @@ async def _expand_mechanism(
         return out
     except Exception as e:  # noqa: BLE001 — expansion must never sink an answer
         logger.debug("mechanism expansion skipped: %s", e)
+        degradations.note("code_index", "mechanism_expansion_skipped", e, health=False)
         return []
 
 
@@ -404,6 +406,8 @@ async def _propose_identifiers(llm: Any, question: str) -> list[str]:
         return [t for t in terms if t.replace("_", "").replace("::", "").isalnum()][:6]
     except Exception as e:  # noqa: BLE001 — expansion is best-effort
         logger.debug("identifier proposal skipped: %s", e)
+        # The model client counted its own failure in provider health.
+        degradations.note("llm", "identifier_expansion_skipped", e, health=False)
         return []
 
 
@@ -544,6 +548,7 @@ async def _inject_memory_context(question: str) -> MemoryContext:
             return MemoryContext()
     except Exception as e:  # noqa: BLE001 — fail closed
         logger.debug("code.ask memory enrichment authorization failed: %s", e)
+        degradations.note("memory", "ask_context_dropped", e, health=False)
         return MemoryContext()
     shown = 3  # memory lines, one per key
     try:
@@ -565,6 +570,7 @@ async def _inject_memory_context(question: str) -> MemoryContext:
         )
     except Exception as e:  # noqa: BLE001 — additive, never fatal
         logger.debug("code.ask memory enrichment failed: %s", e)
+        degradations.note("memory", "ask_context_dropped", e, health=False)
         return MemoryContext()
     if getattr(out, "abstain", False):
         return MemoryContext()

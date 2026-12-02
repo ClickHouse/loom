@@ -594,6 +594,40 @@ async def pass_summaries(prefix: str, days: int, *, ch: Any = None) -> list[dict
     return list(await client.query_all(PASS_SUMMARY_SQL, {"prefix": prefix, "days": int(days)}))
 
 
+# The workers whose freshest pass within the window, from whichever process ran it,
+# left a failure streak of at least {min_failures}: the class of its last error, never
+# its text or namespace, which can name an org.
+FAILING_STREAKS_SQL = f"""
+SELECT worker,
+       argMax(failures, finished) AS consecutive_failures,
+       argMax(error_class, finished) AS error_class,
+       max(finished) AS last_finished
+FROM (
+    SELECT worker, instance_label,
+           argMax(consecutive_failures, version) AS failures,
+           argMax(error_class, version) AS error_class,
+           argMax(pass_finished, version) AS finished
+    FROM {TABLE}
+    WHERE pass_started > now() - toIntervalHour({{hours:UInt32}})
+    GROUP BY worker, instance_label
+)
+GROUP BY worker
+HAVING consecutive_failures >= {{min_failures:UInt32}}
+ORDER BY worker
+LIMIT 50
+"""
+
+
+async def failing_streaks(min_failures: int, hours: int, *, ch: Any = None) -> list[dict[str, Any]]:
+    """`FAILING_STREAKS_SQL` rows. Raises what the read raises."""
+    client = ch if ch is not None else _client()
+    return list(
+        await client.query_all(
+            FAILING_STREAKS_SQL, {"min_failures": int(min_failures), "hours": int(hours)}
+        )
+    )
+
+
 # --------------------------------------------------------------------------- merge
 
 

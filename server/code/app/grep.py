@@ -63,6 +63,7 @@ from server.code.store.index import CodeRepo
 from server.core.caller_regex import compile_caller_regex
 from server.core.ch import caller_shaped, class_timeout_s
 from server.core.errors import ValidationError
+from server.observability import degradations
 from server.settings import settings
 
 logger = logging.getLogger(__name__)
@@ -982,6 +983,7 @@ async def _extra_related_source(
         return None, {"partial": True, "partial_reason": f"{stage} timed out"}
     except Exception as error:  # noqa: BLE001 — preserve exact evidence on optional read failure
         logger.debug("%s failed: %s", stage, type(error).__name__)
+        degradations.note("code_index", "related_source_dropped", error, health=False)
         return None, {"partial": True, "partial_reason": f"{stage} failed"}
     if batch and evidence is not None:
         bodies = await definitions_for(
@@ -1141,9 +1143,9 @@ async def _grep_neighbours(
         entries, capped, tokens = await _attach_enclosing_neighbours(
             repo, org, ns, anchors, rows, input.neighbour_k
         )
-    except Exception:
-        # A failed graph read leaves the grep hits intact.
+    except Exception as e:
         logger.warning("code.grep: neighbours block failed for %r", input.pattern, exc_info=True)
+        degradations.note("code_index", "neighbours_dropped", e, health=False)
         return [], False, 0, route
     return entries, capped, tokens, route + "+neighbours"
 

@@ -6042,6 +6042,26 @@
           "type": "string",
           "description": "OpenAI's API root, for the Responses API (<root>/responses) and embeddings: point it at an OpenAI-compatible inference gateway in front of OpenAI (its /v1 root)."
         },
+        "ops_incidents_error_share": {
+          "default": 0.1,
+          "exclusiveMinimum": 0,
+          "maximum": 1,
+          "type": "number",
+          "description": "Share (0-1) of the org's requests of one SLO class that failed on the server's side, over the window, at which ops.incidents lists a `requests` incident."
+        },
+        "ops_incidents_min_requests": {
+          "default": 20,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Requests of one SLO class in the window before ops.incidents judges its share."
+        },
+        "ops_incidents_window_minutes": {
+          "default": 15,
+          "maximum": 1440,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Minutes of history ops.incidents reads: a provider failure seen within them, and the caller's org's request failures over them."
+        },
         "ops_op_mix_min_writes": {
           "default": 500,
           "type": "integer",

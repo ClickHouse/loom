@@ -137,6 +137,27 @@ and flags only.
 | `op_mix`                 | the recent operation mix in `loom.agent_events`                       |
 | `procedure_plane`        | `loom.procedure_runs` and the procedure keys recorded on the ledger   |
 
+### ops.incidents
+
+`POST /v1/ops.incidents` (any `viewer`; over MCP through `loom_op`) answers whether Loom
+is degraded now, for a client that polls it rather than reading one answer's
+[`degraded`](../reference/http-api.md#degraded-answers). `status` is `degraded` when it
+lists an incident. Each incident is `{kind, subject, severity, detail, age_s}`, errors
+first, at most 20:
+
+| `kind`      | Listed when                                                                                                                                                                                          | Severity                       |
+| ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
+| `readiness` | a readiness check of this process fails                                                                                                                                                              | error when required, else warn |
+| `provider`  | a provider's last call failed within `LOOM_OPS_INCIDENTS_WINDOW_MINUTES` (15); a later success clears it                                                                                             | warn                           |
+| `worker`    | a worker's last 3 or more passes in `loom.worker_status` failed in a row                                                                                                                             | warn                           |
+| `requests`  | at least `LOOM_OPS_INCIDENTS_ERROR_SHARE` (0.1) of the caller's org's calls of one SLO class failed on the server over the window, counted once the class has `LOOM_OPS_INCIDENTS_MIN_REQUESTS` (20) | error                          |
+
+Request counts come from `loom_telemetry.sli_minute`, which trails the calls by about two
+minutes, and only for the token's own org: a token for every org reads none. The other
+kinds name a check, provider or worker and an error's kind, as `/v1/health` does. Each
+ClickHouse read is cut at `LOOM_READINESS_CHECK_TIMEOUT_S`; one that fails is named in the
+response's `degraded` and the other sources still answer.
+
 ### Smoke test
 
 After a deploy, write and read one memory end to end:

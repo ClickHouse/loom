@@ -43,6 +43,7 @@ from server.core.llm_free import reads_llm_free
 from server.identity.domain.read_scope import ReadFilters
 from server.llm import customer
 from server.memory.domain.rerank_names import BUILTIN_PICK
+from server.observability import degradations
 from server.settings import settings
 
 logger = logging.getLogger(__name__)
@@ -420,8 +421,9 @@ async def _annotate_served(res: Any, prefetch: Any, *, reserve: int) -> int:
             res.retrieval_work["risk_source"] = prefetch.source
             res.retrieval_work["risk_stale_units"] = prefetch.stale
         return spent
-    except Exception:
+    except Exception as e:
         logger.warning("code.search: risk annotation failed", exc_info=True)
+        degradations.note("code_index", "risk_unannotated", e, health=False)
         return 0
 
 
@@ -632,8 +634,9 @@ async def _serve_search_page(
                 tokens += await code_risk.annotate_units(
                     repo, org, ns, units, reserve_tokens=plan.reserve
                 )
-        except Exception:
+        except Exception as e:
             logger.warning("code.search page: risk annotation failed", exc_info=True)
+            degradations.note("code_index", "risk_unannotated", e, health=False)
 
     calib = dict(payload.get("calib") or {})
     route = f"{payload.get('route') or 'hybrid'}+page"

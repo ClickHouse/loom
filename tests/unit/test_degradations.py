@@ -181,3 +181,63 @@ def test_output_models_carry_degraded():
         .degraded[0]
         .startswith("classify")
     )
+
+
+def test_on_response_puts_the_requests_notes_after_the_ops_own_each_once():
+    D.begin()
+    assert D.on_response({"found": True}) == {"found": True}  # nothing degraded: no key
+    assert D.on_response({"found": True, "degraded": []}) == {"found": True}
+    D.note("rerank", "input_order_kept", "x", health=False)
+    D.note("code_index", "risk_unannotated", "y", health=False)
+    body = {"version": 1, "degraded": ["rerank: input_order_kept (x)"]}
+    assert D.on_response(body)["degraded"] == [
+        "rerank: input_order_kept (x)",
+        "code_index: risk_unannotated (y)",
+    ]
+    assert D.on_response(["a list"]) == ["a list"]  # a non-dict result passes as it is
+
+
+def test_every_op_response_carries_the_requests_notes_on_both_transports():
+    """An op whose output declares no `degraded` (memory.get) answers it on HTTP's body and
+    on MCP's lean result; the lean pass drops a section's own copy, not the top one."""
+    from server.memory.api.models_crud import MemoryGetOutput
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport.arg_check import response_body
+    from server.transport.lean_results import mcp_op_result
+
+    op = OPERATIONS_BY_NAME["memory.get"]
+    D.begin()
+    assert "degraded" not in response_body(op, {}, MemoryGetOutput(found=False))
+    assert "degraded" not in mcp_op_result("memory.get", {"found": False}, {}, None)
+
+    D.note("memory.webhook", "not_announced", "z", health=False)
+    assert response_body(op, {}, MemoryGetOutput(found=False))["degraded"] == [
+        "memory.webhook: not_announced (z)"
+    ]
+    nested = {"found": False, "section": {"degraded": ["inner"], "n": 1}}
+    lean = mcp_op_result("memory.get", nested, {}, None)
+    assert lean["degraded"] == ["memory.webhook: not_announced (z)"]
+    assert lean["section"] == {"n": 1}
+
+
+def test_loom_search_says_degraded_in_its_text_and_its_structured_result():
+    from types import SimpleNamespace
+
+    from server.memory.api.models_search import MemorySearchOutput
+    from server.transport.mcp_outcome import _search_answer
+
+    memory = MemorySearchOutput(results=[], embedding_model="m").model_dump()
+    payload = {"memory": memory, "knowledge": {}, "profile": {}, "conversations": {}}
+    result = SimpleNamespace(model_dump=lambda: payload)
+    call = SimpleNamespace(arguments={"query": "q"}, rl_ns="team", mcp_session_id="")
+    D.begin()
+    clean = _search_answer(call, result)  # type: ignore[arg-type]
+    assert "degraded" not in clean["structuredContent"]
+    assert "Degraded" not in clean["content"][0]["text"]
+
+    D.note("rerank", "input_order_kept", "ReadTimeout", health=False)
+    answer = _search_answer(call, result)  # type: ignore[arg-type]
+    assert answer["structuredContent"]["degraded"] == ["rerank: input_order_kept (ReadTimeout)"]
+    assert answer["content"][0]["text"].endswith(
+        "\nDegraded: rerank: input_order_kept (ReadTimeout)."
+    )
