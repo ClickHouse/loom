@@ -119,6 +119,20 @@ async def _refusal(restored: str, point: datetime, *, live: bool, ch: Any) -> st
     return ""
 
 
+async def _dry_run_private_sources(ch: Any) -> int:
+    """The connected-account and crawl dry run: 0, or 1 with its failure on one line."""
+    try:
+        await _restore_private_sources(ch, apply=False)
+    except Exception as e:  # noqa: BLE001 — a dry run reports its failure, not a traceback
+        from server.core.error_summary import error_summary
+
+        # A restore refusal is a fixed message that quotes no stored value.
+        why = str(e) if type(e) is RuntimeError else error_summary(e)
+        print(f"loom reconcile: connected-account or crawl check failed: {why}", file=sys.stderr)
+        return 1
+    return 0
+
+
 async def _restore_private_sources(ch: Any, *, apply: bool) -> None:
     from server.knowledge.app.connected_restore import restore_all
     from server.knowledge.app.crawl_restore import restore_all as restore_crawls
@@ -164,18 +178,7 @@ async def reconcile(
                 f"namespace {s['namespace']}, source_uri {s['source_uri']}"
             )
     if not apply:
-        try:
-            await _restore_private_sources(ch, apply=False)
-        except Exception as e:  # noqa: BLE001 — a dry run reports its failure, not a traceback
-            from server.core.error_summary import error_summary
-
-            # A restore refusal is a fixed message that quotes no stored value.
-            why = str(e) if type(e) is RuntimeError else error_summary(e)
-            print(
-                f"loom reconcile: connected-account or crawl check failed: {why}", file=sys.stderr
-            )
-            return 1
-        return 0
+        return await _dry_run_private_sources(ch)
     from server.code.app.index import repo_registry
 
     # A redaction checks the code registry (`require_registry_read`), which only a

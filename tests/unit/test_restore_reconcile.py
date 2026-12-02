@@ -291,27 +291,36 @@ def test_worker_source_history_refuses_before_anything_is_held(
     assert "source worker history" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("raised", ["refusal", "store"])
 def test_a_dry_run_reports_a_private_source_failure_without_a_traceback(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], raised: str
 ) -> None:
+    from server.knowledge.app import connected_restore
     from server.memory.app import restore_reconcile
 
     async def none(*a: Any) -> list[Any]:
         return []
 
-    async def refused(ch: Any, *, apply: bool) -> None:
+    async def failing(ch: Any, *, apply: bool) -> None:
         assert not apply
-        # The refusal connected restore raises itself when a worker ran recently.
-        raise RuntimeError("a worker reported a recent pass: stop every server and worker")
+        if raised == "refusal":
+            # Connected restore's own refusal when a worker ran recently.
+            raise RuntimeError(await connected_restore.offline_refusal(_CH(live=1)))
+        raise ValueError("a stored value: secret-marker")
 
     monkeypatch.setattr(replay, "completed_since", none)
     monkeypatch.setattr(replay, "still_open", none)
     monkeypatch.setattr(restore_reconcile, "redactions_lost_by", none)
     monkeypatch.setattr(knowledge_reconcile, "dataset_sources_lost", none)
-    monkeypatch.setattr(cli_restore, "_restore_private_sources", refused)
+    monkeypatch.setattr(cli_restore, "_restore_private_sources", failing)
     rc = asyncio.run(cli_restore.reconcile("clickhouse", _now(), apply=False, live=True, ch=_CH()))
+    err = capsys.readouterr().err
     assert rc == 1
-    assert "check failed: a worker reported a recent pass" in capsys.readouterr().err
+    if raised == "refusal":
+        assert "check failed: a worker reported a recent pass" in err
+    else:
+        # Any other error prints its type only: its message can quote a stored value.
+        assert "ValueError" in err and "secret-marker" not in err
 
 
 def test_the_ledger_row_is_written_before_the_clickhouse_checkpoint(
