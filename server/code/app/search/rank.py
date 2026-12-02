@@ -14,6 +14,7 @@ from server.code.app.search.priors import (
     _apply_kind_prior,
     _apply_outcome_boost,
     _catalogue_penalty,
+    _generated_penalty,
     _kind_prior_table,
     _prose_penalty,
     _user_tiebreak,
@@ -99,6 +100,7 @@ async def _rank_units(
             prior_cap=prior_cap,
             catalogue_penalty=_catalogue_penalty(work, prose=prose),
             prose_penalty=_prose_penalty(eligible=prose),
+            generated_penalty=_generated_penalty(eligible=prose),
         )
         fusion_signals = True
 

@@ -446,11 +446,14 @@ in.
   asks every session for a Loom call (the instruction block names the search
   for code the agent's own search misses and for a task that names no file or
   symbol, or, where loom-prompt-pack brings the index's pointers with the
-  prompt, for a task they miss), so the
-  server marks no tool schema to load up front and its startup instructions
+  prompt, for a task they miss, and the pre-edit read for two or more
+  definitions the agent can name), so the
+  server marks one tool schema to load up front, `loom_code_edit_context`,
+  on a connection that carries the checkout's scope and none on any other,
+  and its startup instructions
   say nothing about the code tools (in code mode there are none); every tool
-  stays listed for the client's tool search, and the first Loom call of a
-  session costs one tool-search request. The header needs a server that
+  stays listed for the client's tool search, and a call to any other Loom
+  tool costs one tool-search request first. The header needs a server that
   reads it: an older one keeps its own loading and its own startup
   instructions. An entry in memory mode sends none, and binds no checkout.
   The tag is one short instruction to save memory about the repository with
