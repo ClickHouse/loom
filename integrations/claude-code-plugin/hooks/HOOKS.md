@@ -60,8 +60,8 @@ is JSON on stdin.
   itself and side by side, the scripts whose answer the host waits for: a
   prompt's two lookups (`loom-prompt-pack`, `loom-prompt-recall`; **What a
   prompt gets**, below, says which are on), after a
-  tool call the file context, the mentor hint, the blast radius and the tests
-  line, each for the tools its row names, and at Stop the gates. It
+  tool call the file context, the mentor hint, the blast radius, the tests
+  line and the test report, each for the tools its row names, and at Stop the gates. It
   prints what they answered as one answer, each script's text unchanged on a
   line of its own, in the order of the events table: the code pointers, then
   the recall; a file's memory, then its test line; the reasons of the gates
@@ -69,7 +69,8 @@ is JSON on stdin.
   call's tool whose plane the install's mode runs (**Modes**, below), of a
   prompt's two lookups and the test gate at Stop only the ones the options
   turn on, after a shell command the test line only when the command may
-  have written a file (**loom-test-gate**, below), and
+  have written a file (**loom-test-gate**, below), the test report only
+  when it starts a test runner (**loom-test-report**, below), and
   none where there is none; the recording scripts are loaded in every mode,
   and each checks its plane itself. One that throws or does not load has no answer and the
   others keep theirs. So does one still running when the wait for its answer
@@ -131,7 +132,7 @@ receives on stdout.
 
 | Event                                                         | Script                | Reads                              | Output                                              | Side effects                                                                                                                                                                                                                                                                                                                                     | Off                                |
 | ------------------------------------------------------------- | --------------------- | ---------------------------------- | --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------- |
-| SessionStart                                                  | loom-session-start    | cwd, session_id, source            | primer text                                         | context.pack, code.repos/index_status/map, task.counts, namespace.get, session.brief_list, collection.list; GET /v1/health: its round trip is cached as the RTT bound, its `version` feeds the server version warning                                                                                                                            | `LOOM_INJECT_CONTEXT=false`        |
+| SessionStart                                                  | loom-session-start    | cwd, session_id, source            | primer text                                         | context.pack, code.repos/index_status/map, task.counts, namespace.get, session.brief_list, collection.list; GET /v1/health: its round trip is cached as the RTT bound, its `version` feeds the server version warning; in a checkout that configures pytest, one line in the file `CLAUDE_ENV_FILE` names and an empty result file               | `LOOM_INJECT_CONTEXT=false`        |
 | UserPromptSubmit                                              | loom-record           | the payload                        | JSON additionalContext                              | keeps the run's begin in the run state; starts one detached process, which runs the event's `detached` rows; runs the event's `in loom-record` rows itself and prints their context as one answer                                                                                                                                                | each script's own                  |
 | UserPromptSubmit, in loom-record                              | loom-prompt-pack      | prompt, cwd, session_id            | its context                                         | code.search, or code.symbol, code.callers or code.impact for a named definition; no request with the pointers off; under `auto` none of those unless the server holds the checkout's own repository, and one code.repos where no lookup has answered; for a test line one `git ls-files`, and the test is noted in the test gate's session state | `LOOM_PROMPT_PACK=off`             |
 | UserPromptSubmit, in loom-record                              | loom-prompt-recall    | prompt, cwd, session_id            | its context                                         | context.pack                                                                                                                                                                                                                                                                                                                                     | `LOOM_PROMPT_RECALL=off`           |
@@ -143,7 +144,8 @@ receives on stdout.
 | PostToolUse loom tools, in loom-record                        | loom-mentor-hint      | tool_name, tool_response           | JSON additionalContext                              | none                                                                                                                                                                                                                                                                                                                                             | `LOOM_MENTOR_HINTS=off`            |
 | PostToolUse Edit\|Write\|MultiEdit, in loom-record            | loom-blast-radius     | tool_input, cwd, transcript        | JSON additionalContext                              | code.impact; code.test_gate for a file's first edit (`LOOM_TEST_GATE=off` or `block` stops that one)                                                                                                                                                                                                                                             | `LOOM_BLAST_RADIUS=off`            |
 | PostToolUse Bash\|PowerShell, in loom-record                  | loom-test-gate        | tool_input, cwd, transcript        | JSON additionalContext                              | code.test_gate for each changed file the command names, once per file; not loaded for a command that only reads                                                                                                                                                                                                                                  | `LOOM_TEST_GATE=off` or `block`    |
-| PostToolUse, PostToolUseFailure, PreCompact, Stop, SessionEnd | loom-record           | the payload                        | the one answer of the event's `in loom-record` rows | starts one detached process for the event's `detached` rows, after a tool call only where loom-capture records something of the call, and runs the event's `in loom-record` rows itself; before a compaction, it runs all of them itself                                                                                                         | each script's own                  |
+| PostToolUse Bash, in loom-record                              | loom-test-report      | tool_input, tool_response, cwd     | JSON additionalContext                              | none: reads the result file a pytest run of the command wrote for the session, at most 2 MB; not loaded for a command that starts no test runner                                                                                                                                                                                                 | `LOOM_TEST_REPORT=off`             |
+| PostToolUse, PostToolUseFailure, PreCompact, Stop, SessionEnd | loom-record           | the payload                        | the one answer of the event's `in loom-record` rows | starts one detached process for the event's `detached` rows, after a tool call only where loom-capture records something of the call, and runs the event's `in loom-record` rows itself; before a compaction, it runs all of them itself; at SessionEnd it removes the session's test report                                                     | each script's own                  |
 | PostToolUse, PostToolUseFailure, detached                     | loom-capture          | tool_*, session_id, cwd            | none                                                | observe.record; code.outcome; the recalled-keys stash; started only for a call it records something of                                                                                                                                                                                                                                           | no token                           |
 | PreCompact, in loom-record                                    | loom-capture          | session_id                         | none                                                | observe.crystallize                                                                                                                                                                                                                                                                                                                              | no token                           |
 | PreCompact, in loom-record                                    | loom-working-memory   | transcript, cwd                    | none                                                | working_memory.set                                                                                                                                                                                                                                                                                                                               | `LOOM_WORKING_MEMORY=off`          |
@@ -200,8 +202,8 @@ record: the run and its usage counters.
   runs their plane and, for a prompt's two lookups and the test gate at
   Stop, the options turn them on. In code mode a shell command starts no
   process before it, unless it runs `gh`, and `loom-record` after it, which
-  runs the test line alone and only for a command that may have written a
-  file; no tool call is handed to a detached process unless the session
+  runs the test line, only for a command that may have written a file, and
+  the test report, only for one that starts a test runner; no tool call is handed to a detached process unless the session
   asked the index something (**loom-capture**, below); a Stop runs the test
   gate alone, where the install asks for it; a
   compaction has nothing to record.
@@ -243,6 +245,7 @@ record: the run and its usage counters.
 | loom-session-memory   | memory                                                                              |
 | loom-session-start    | memory (pack, tag, task, brief, collections and recording lines); code (scope, map) |
 | loom-test-gate        | code                                                                                |
+| loom-test-report      | ledger: reads the session's own test report in every mode and sends nothing         |
 | loom-usage            | ledger                                                                              |
 | loom-validate-gate    | memory                                                                              |
 | loom-working-memory   | memory                                                                              |
@@ -1051,6 +1054,65 @@ not hard. Run `pytest -n auto`.``). A prohibition in a sentence that
   for a session of an install that holds stops; LOOM_TEST_GATE_DEPTH sets
   hops (1-3).
 
+- **loom-test-report.** A session that pipes pytest into `tail` sees the
+  totals and not why a test failed, and runs the tests again to read it. So
+  the plugin has pytest write a result file on every run of the session
+  and adds a digest of it to the result of a test command whose output was
+  cut (lib/test-report.mjs). No request is sent and nothing is stored in
+  Loom.
+  - **The option.** At SessionStart, in a checkout that configures pytest
+    (`configuresPytest` in lib/test-gate.mjs: one of pytest's settings
+    files with its section, or a `conftest.py`, at the root or in `tests`
+    or `test`), the hook creates the session's result file, empty and
+    owner-only, in the temp folder (`loom-pytest-report-<hash>.xml`) and
+    adds one line to the file Claude Code names in `CLAUDE_ENV_FILE`. Claude
+    Code reads that file once and runs its text before each shell command
+    of the session. The line appends `--junitxml=<the file>` to
+    `PYTEST_ADDOPTS`, after the options the variable already holds, and
+    only where the command can write the file. It sets no other variable,
+    and no hook rewrites a command or runs a test. The line is written once
+    per session: the hook also runs at a resume and after a compaction, and
+    leaves a file that holds the line as it is.
+  - **Where no option is added.** On Windows; under a client that names no
+    `CLAUDE_ENV_FILE` (Codex, whose plugin does not wire the script);
+    where the checkout's `addopts` or the `PYTEST_ADDOPTS` the session
+    started with names a result file (`--junitxml`, `--junit-xml`) or turns
+    the pytest plugin that writes one off (`no:junitxml`); where the temp
+    folder's path would need quoting. A command the client runs in its
+    sandbox cannot write the temp folder, so the line adds nothing to it
+    and pytest runs as it would without the plugin.
+  - **The digest.** After a Bash command that starts a test runner (the
+    test gate's `startsRunner`), the hook reads the result file only when a
+    run wrote it since the session last saw it (its modification time or
+    size changed), so a command that ran no pytest prints nothing. It reads
+    at most 2 MB, and nothing of a larger file. It prints nothing where the
+    visible output already names a reason (one of pytest's `E` lines, or a
+    `FAILED` or `ERROR` summary line with its message), where no test
+    failed and where the file is not a whole result file. Otherwise it
+    prints, as additionalContext on that tool result, the totals, then at
+    most three groups of failures that share a message, the most frequent
+    first: the count, the message as one line cut at 200 characters, the
+    group's first test (`classname::name`) and, where one is a file of the
+    checkout and no installed package's, the last `path:line` of its
+    traceback. An error at collection is a group, named by the last of its
+    `E` lines. The digest is at most 700 characters, says how many groups
+    it leaves out, and is redacted (`redactSecrets`) before it is cut.
+  - **What it does not tell apart.** A command that runs pytest twice
+    reports the last run. A run whose command line names a result file of
+    its own keeps it and gets no digest. A pytest that a test starts
+    inherits the option and writes the file before the outer run does. A
+    run started by a command that reads as no test runner writes the file
+    unread, and the next test command's result carries its digest.
+  - **A pytest that refuses the option** (one started with
+    `-p no:junitxml`) prints `unrecognized arguments` with the session's
+    file: the hook removes the file, which is what the line checks for, so
+    no later command gets the option, and says so once. It sees that only
+    after a command that exits 0, as one piped into `tail` does.
+  - **The file's end.** The launcher removes the result file at
+    SessionEnd, by its path. One left by a session that did not end is
+    removed with the other state files a day after its last write.
+  - LOOM_TEST_REPORT=off, or the `test_report` option set to false, stops
+    both from the session's next start.
 - **loom-usage.** Reads the transcript's last MiB, dedupes assistant turns
   by message id (sidechains skipped) and posts their raw usage counters to
   cost.record_turns; the server prices them. Not wired for Codex, whose
@@ -1187,7 +1249,8 @@ reach the hooks as `CLAUDE_PLUGIN_OPTION_<KEY>`: `server_url` and `token`
 (read by `lib/loom-client.mjs`), `mode` (also on the MCP URL, so it outranks
 `LOOM_MODE`; **Modes**, above),
 `local_first`, `prompt_pack`, `prompt_pack_pick`, `prompt_recall`, `prompt_context`
-(**What a prompt gets**, above), `stop_test_gate` (**loom-test-gate**, above) and
+(**What a prompt gets**, above), `stop_test_gate` (**loom-test-gate**, above),
+`test_report` (**loom-test-report**, above) and
 `code_repo` (`CLAUDE_PLUGIN_OPTION_CODE_REPO`). Resolution order: the environment, then the option, then
 the file `LOOM_API_KEY_FILE` names (token only), then
 ~/.loom/config.json (`LOOM_CONFIG_FILE`), then ~/.loom/token

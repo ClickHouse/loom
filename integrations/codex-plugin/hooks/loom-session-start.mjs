@@ -77,6 +77,7 @@ import { applyPluginOptions, helperEnvHidden, installTokenNotice, saveInstall } 
 import { cacheIsFresh, countsBody, renderTaskLine, summarizeCounts } from "../lib/task-inbox.mjs";
 import { listBody, renderCollectionsLine } from "../lib/collections-line.mjs";
 import { briefPrimerEnabled, primerLine } from "../lib/session-brief.mjs";
+import { startReport } from "../lib/test-report.mjs";
 import { readJsonFile, sweepStaleStateFiles, tmpStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
 
 async function main() {
@@ -92,6 +93,10 @@ async function main() {
   const optionNotice = envHidden ? installTokenNotice(optionPlan) : "";
   saveInstall();
   sweepStaleStateFiles();
+  // Before the returns below: a session with no primer or no credential still
+  // gets pytest's result file (lib/test-report.mjs), which needs no server.
+  const payload = await readStdinJson();
+  startReport(payload);
   // Default ON; opt out with LOOM_INJECT_CONTEXT=false (see header).
   if (!envSwitch("LOOM_INJECT_CONTEXT", true)) {
     scheduleExit(0);
@@ -116,7 +121,6 @@ async function main() {
     }
   }
 
-  const payload = await readStdinJson();
   const scope = resolveScope(payload.cwd);
   const tokenBudget = Math.round(envNumber("LOOM_CONTEXT_TOKEN_BUDGET", 1200, { min: 100 }));
 

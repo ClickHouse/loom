@@ -1,0 +1,337 @@
+// The test report: why a pytest run failed, for a session that cut the run's
+// output. A session pipes pytest into `tail` and sees the totals without the
+// exception text, then spends a model request on running the same tests again
+// to read it. So the SessionStart hook has pytest write a result file on every
+// run of the session, through one option added to PYTEST_ADDOPTS in the
+// session's shell, and hooks/loom-test-report.mjs adds a digest of that file
+// to the result of the command that wrote it.
+//
+// Nothing is sent to the server and nothing is stored in Loom. The result
+// file is the session's own, owner-only, in the temp folder the hooks keep
+// their state in.
+
+import fs from "node:fs";
+import path from "node:path";
+
+import { envSwitch, gitToplevel, pathUnder } from "./loom-client.mjs";
+import { configuresPytest, pytestAddopts } from "./test-gate.mjs";
+import { readSessionState, removeFile, sessionStatePath, writePrivateFile, writeSessionState } from "./tmp-state.mjs";
+
+/** What marks the line the plugin wrote in the session's shell file. */
+const MARKER = "# loom test report";
+// A larger report is not read: a hook's read is bounded.
+const MAX_REPORT_BYTES = 2 * 1024 * 1024;
+const MAX_GROUPS = 3;
+const MAX_REASON = 200;
+const MAX_ID = 160;
+// How much of a failure's message is made into its one line.
+const MESSAGE_HEAD = 4000;
+// How much of a failure's text is read for its last frames, and how many of
+// them are looked up in the checkout.
+const TEXT_TAIL = 64 * 1024;
+const MAX_FRAMES = 24;
+
+/** Whether the session gets the test report: LOOM_TEST_REPORT, else the
+ *  `test_report` option, else on. */
+export function testReportOn(env = process.env) {
+  return envSwitch("LOOM_TEST_REPORT", envSwitch("CLAUDE_PLUGIN_OPTION_TEST_REPORT", true, env), env);
+}
+
+/** The result file pytest writes for the session. */
+export function reportPath(sessionId, opts = {}) {
+  return sessionStatePath("pytest-report", sessionId, { ...opts, ext: ".xml" });
+}
+
+/** The line for the session's shell that has every pytest run write `file`.
+ *  It adds the option to the ones the session has, and only where the command
+ *  can write the file: a sandboxed command cannot, and pytest ends in an
+ *  error on a result file it cannot write. */
+export function envLine(file) {
+  return `if [ -w "${file}" ]; then export PYTEST_ADDOPTS="\${PYTEST_ADDOPTS:+$PYTEST_ADDOPTS }--junitxml=${file}"; fi  ${MARKER}`;
+}
+
+/** Whether a session in the checkout at `root` gets the option that writes
+ *  `file`: the switch is on, the client names a file for the session's shell
+ *  (Claude Code's CLAUDE_ENV_FILE), which a POSIX shell reads, the checkout
+ *  configures pytest at its root or in its tests folder, neither its
+ *  `addopts` nor the session's PYTEST_ADDOPTS names a result file or turns
+ *  the plugin that writes one off, and the path needs no quoting. */
+export function wantsReport({ root, env = process.env, platform = process.platform, file }) {
+  if (!testReportOn(env) || platform === "win32" || !env.CLAUDE_ENV_FILE) return false;
+  if (!/^[A-Za-z0-9_./-]+$/.test(String(file || ""))) return false;
+  // A name in the folder pytest reads its settings for: the root's, and the tests folder's.
+  const folders = ["x", "tests/x", "test/x"];
+  if (!folders.some((p) => configuresPytest(root, p))) return false;
+  const options = [env.PYTEST_ADDOPTS || "", ...folders.map((p) => pytestAddopts(root, p))];
+  return !options.some((text) => /junit-?xml/.test(text));
+}
+
+/** Set the session of `payload` up for the report, where it gets one
+ *  (`wantsReport`): create the result file, owner-only, add the line to the
+ *  file the client names for the session's shell unless it holds it (the
+ *  hook also runs at a resume and after a compaction), and note the empty
+ *  file as the one the session has seen. True when the session is set up;
+ *  any failure leaves it without the report. */
+export function startReport(payload, { env = process.env, platform = process.platform } = {}) {
+  try {
+    const sessionId = payload?.session_id;
+    // Before the checkout is looked up: a client that names no file gets no git call.
+    if (!sessionId || !env.CLAUDE_ENV_FILE) return false;
+    const cwd = payload.cwd || process.cwd();
+    const file = reportPath(sessionId);
+    if (!wantsReport({ root: gitToplevel(cwd) || cwd, env, platform, file })) return false;
+    writePrivateFile(file, "");
+    let held = "";
+    try {
+      held = fs.readFileSync(env.CLAUDE_ENV_FILE, "utf8");
+    } catch {
+      /* the client has not created it: the line is its first */
+    }
+    if (!held.includes(MARKER)) {
+      fs.appendFileSync(env.CLAUDE_ENV_FILE, `${held && !held.endsWith("\n") ? "\n" : ""}${envLine(file)}\n`);
+    }
+    const st = fs.statSync(file);
+    return writeSessionState("test-report", sessionId, { mtimeMs: st.mtimeMs, size: st.size });
+  } catch {
+    return false;
+  }
+}
+
+/** The result file the session last saw, `{ mtimeMs, size }`; null for a
+ *  session that was not set up for the report, or whose report has ended. */
+export function seenReport(sessionId) {
+  const seen = readSessionState("test-report", sessionId);
+  return typeof seen.mtimeMs === "number" ? seen : null;
+}
+
+/** The session's report when a run wrote it since the session saw it as
+ *  `seen`: `{ xml }`, with "" for a report over the read bound, and the file
+ *  noted as seen. null when no run wrote it, or the file is not this user's
+ *  regular file. */
+export function newReport(sessionId, seen) {
+  let fd;
+  try {
+    const c = fs.constants;
+    fd = fs.openSync(reportPath(sessionId), c.O_RDONLY | (c.O_NOFOLLOW ?? 0) | (c.O_NONBLOCK ?? 0));
+    const st = fs.fstatSync(fd);
+    if (!st.isFile() || st.nlink !== 1) return null;
+    if (typeof process.getuid === "function" && st.uid !== process.getuid()) return null;
+    if (st.mtimeMs === seen.mtimeMs && st.size === seen.size) return null;
+    writeSessionState("test-report", sessionId, { mtimeMs: st.mtimeMs, size: st.size });
+    if (st.size > MAX_REPORT_BYTES) return { xml: "" };
+    const buf = Buffer.alloc(st.size);
+    return { xml: buf.toString("utf8", 0, fs.readSync(fd, buf, 0, buf.length, 0)) };
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+
+/** End the session's report: the line adds the option only where the result
+ *  file can be written, so with the file gone no later command gets it. */
+export function endReport(sessionId) {
+  if (!sessionId) return;
+  removeFile(reportPath(sessionId));
+  removeFile(sessionStatePath("test-report", sessionId));
+}
+
+/** True when the visible output of a test command names a failure's reason:
+ *  one of pytest's error lines, or a short-summary line with its message. */
+export function shownAlready(output) {
+  const text = String(output ?? "");
+  return /^E\s/m.test(text) || /^(?:FAILED|ERROR) \S+ - /m.test(text);
+}
+
+/** True when `output` is pytest refusing the option that writes `file`. */
+export function rejectsOption(output, file) {
+  return /unrecognized arguments:.*--junitxml=(\S+)/.exec(String(output ?? ""))?.[1] === file;
+}
+
+// --- the digest ---------------------------------------------------------------
+
+const ENTITIES = { quot: '"', apos: "'", lt: "<", gt: ">", amp: "&" };
+
+function decode(text) {
+  return text.replace(/&(#x[0-9a-f]+|#\d+|quot|apos|lt|gt|amp);/gi, (all, name) => {
+    if (name[0] !== "#") return ENTITIES[name.toLowerCase()];
+    const code = /^#x/i.test(name) ? parseInt(name.slice(2), 16) : parseInt(name.slice(1), 10);
+    return code <= 0x10ffff ? String.fromCodePoint(code) : all;
+  });
+}
+
+// The scan reads each character of the file once and stops at a tag that
+// does not end, so its time is in proportion to the file's size whatever the
+// file holds: a test can write the file, and a hook cannot be interrupted.
+
+/** The start tags named `name` in `xml`, in order: `{ attrs, end }`, the
+ *  text between the name and the closing `>` and the index after it. A quoted
+ *  value may hold `>`. Throws at a tag that does not end. */
+function* startTags(xml, name) {
+  const open = `<${name}`;
+  let pos = 0;
+  for (let at = xml.indexOf(open); at >= 0; at = xml.indexOf(open, pos)) {
+    const start = at + open.length;
+    pos = start;
+    // `<testsuites` is no `<testsuite`.
+    if (!/[\s/>]/.test(xml[start] || "")) continue;
+    let quote = "";
+    let end = start;
+    for (; end < xml.length; end++) {
+      const ch = xml[end];
+      if (quote) quote = ch === quote ? "" : quote;
+      else if (ch === '"' || ch === "'") quote = ch;
+      else if (ch === ">") break;
+    }
+    if (end >= xml.length) throw new Error("a tag does not end");
+    pos = end + 1;
+    yield { attrs: xml.slice(start, end), end: pos };
+  }
+}
+
+/** The attributes of a start tag, decoded, by name. */
+function attributes(attrs) {
+  const out = {};
+  for (const m of attrs.matchAll(/([\w:.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) out[m[1]] ??= decode(m[2] ?? m[3]);
+  return out;
+}
+
+/** The totals and the failed testcases of result file `xml`, in its order;
+ *  null for text that is no result file. Throws on one that ends early. */
+function scan(xml) {
+  if (!/<\/testsuites?>\s*$/.test(xml.slice(-64))) return null;
+  const totals = { tests: 0, failures: 0, errors: 0, skipped: 0 };
+  let suites = 0;
+  for (const { attrs } of startTags(xml, "testsuite")) {
+    const has = attributes(attrs);
+    for (const name of Object.keys(totals)) totals[name] += Number(has[name]) || 0;
+    suites += 1;
+  }
+  if (!suites) return null;
+  const failed = [];
+  let from = 0;
+  for (const test of startTags(xml, "testcase")) {
+    // A test's tag inside the last test's element is none of the file's.
+    if (test.end <= from || test.attrs.endsWith("/")) continue;
+    from = xml.indexOf("</testcase>", test.end);
+    if (from < 0) throw new Error("a testcase does not end");
+    // The element's own text: each of the two searches reads it once.
+    const body = xml.slice(test.end, from);
+    const found = ["failure", "error"]
+      .map((kind) => ({ kind, tag: startTags(body, kind).next().value }))
+      .filter(({ tag }) => tag)
+      .sort((a, b) => a.tag.end - b.tag.end)[0];
+    if (!found) continue;
+    const close = body.indexOf(`</${found.kind}>`, found.tag.end);
+    const has = attributes(test.attrs);
+    failed.push({
+      id: [has.classname, has.name].filter(Boolean).join("::"),
+      error: found.kind === "error",
+      message: attributes(found.tag.attrs).message || "",
+      text: found.tag.attrs.endsWith("/") || close < 0 ? "" : body.slice(found.tag.end, close),
+    });
+  }
+  return { totals, failed };
+}
+
+/** `text` as one line: its lines trimmed and joined by `; `, by a space after
+ *  one that ends in a colon. */
+function oneLine(text) {
+  return String(text)
+    .slice(0, MESSAGE_HEAD)
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .reduce((all, line) => (all ? `${all}${all.endsWith(":") ? " " : "; "}${line}` : line), "");
+}
+
+/** Why testcase `f` failed, as one line: its message, and for an error at
+ *  collection, whose message names no cause, the last of pytest's error lines
+ *  in its text, else the text's first line. */
+function reason(f) {
+  if (!f.error || f.message !== "collection failure")
+    return oneLine(f.message) || oneLine(decode(f.text).split("\n")[0]);
+  const lines = decode(f.text).split("\n");
+  const cause = lines.findLast((line) => /^E\s+\S/.test(line));
+  return `error at collection: ${oneLine(cause ? cause.replace(/^E\s+/, "") : lines[0])}`;
+}
+
+/** `path:line` of the last frame of failure text `text` whose file is one of
+ *  the checkout at `root` and no installed package's; "" when there is none.
+ *  pytest names a path from the folder it ran in. */
+function raisedIn(text, root, cwd) {
+  const frames = [...text.slice(-TEXT_TAIL).matchAll(/^([^\s:][^\n:]*):(\d+):(?: |$)/gm)].slice(-MAX_FRAMES).reverse();
+  for (const [, file, line] of frames) {
+    for (const base of new Set([cwd, root])) {
+      const rel = pathUnder(root, path.resolve(base, file));
+      if (!rel || /(?:^|\/)(?:site|dist)-packages\//.test(rel)) continue;
+      if (fs.statSync(path.join(root, rel), { throwIfNoEntry: false })?.isFile()) return `${rel}:${line}`;
+    }
+  }
+  return "";
+}
+
+const cut = (text, max) => (text.length <= max ? text : `${text.slice(0, max - 1)}…`);
+const more = (n) => `and ${n} more distinct failure${n === 1 ? "" : "s"}`;
+
+/** The totals line: what pytest's own summary counts, in its order. */
+function totalsLine({ tests, failures, errors, skipped }) {
+  const parts = [
+    [failures, "failed"],
+    [tests - failures - errors - skipped, "passed"],
+    [skipped, "skipped"],
+    [errors, errors === 1 ? "error" : "errors"],
+  ];
+  return parts
+    .filter(([n]) => n > 0)
+    .map(([n, word]) => `${n} ${word}`)
+    .join(", ");
+}
+
+/**
+ * What a session that cut a test run's output needs from result file `xml`
+ * (JUnit XML, as pytest writes it): the totals, then the failures grouped by
+ * reason, the most frequent first, each with its first test and, for a file
+ * of the checkout at `root`, where it was raised. At most `max` characters
+ * and three groups; the others are counted. `redact` is applied to what is
+ * shown before it is cut. "" for a run with no failure, for text that is no
+ * whole result file, and for anything that goes wrong.
+ */
+export function digest(xml, { root = "", cwd = root, max = 700, redact = (text) => text } = {}) {
+  try {
+    const run = scan(String(xml ?? ""));
+    if (!run?.failed.length) return "";
+    const groups = new Map();
+    for (const f of run.failed) {
+      const why = reason(f);
+      const group = groups.get(why) || { why, first: f, count: 0 };
+      group.count += 1;
+      groups.set(why, group);
+    }
+    const ordered = [...groups.values()].sort((a, b) => b.count - a.count);
+    const counted = run.failed.length > 1;
+    let text = `Loom test report: ${totalsLine(run.totals)} (this command's output was cut).`;
+    const places = new Set();
+    let shown = 0;
+    for (const group of ordered.slice(0, MAX_GROUPS)) {
+      const left = ordered.length - shown - 1;
+      const room = max - text.length - (left ? more(left).length + 1 : 0);
+      const place = root ? raisedIn(decode(group.first.text), root, cwd) : "";
+      const lines =
+        `\n- ${counted ? `${group.count}x ` : ""}${cut(redact(group.why), MAX_REASON)}` +
+        `\n  first: ${cut(redact(group.first.id), MAX_ID)}`;
+      if (lines.length > room) break;
+      text += lines;
+      // A place is named once, and only where it fits.
+      if (place && !places.has(place) && lines.length + place.length + 14 <= room) {
+        text += `\n  raised in ${place}`;
+        places.add(place);
+      }
+      shown += 1;
+    }
+    if (shown < ordered.length) text += `\n${more(ordered.length - shown)}`;
+    return text.slice(0, max);
+  } catch {
+    return "";
+  }
+}
