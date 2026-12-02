@@ -245,10 +245,18 @@ def test_what_a_python_block_holds_besides_its_code_is_no_pasted_python() -> Non
     assert block('print("# of rows", len(rows))') == ["len", "print"]
     assert block(r'print("a \" save() b", len(rows))') == ["len", "print"]
     # a string that never closes ends with its line, or with the block when it opens
-    # with three quotes; one continued over a line end goes on
+    # with three quotes; one continued over a line end goes on, with either line end
+    # and either quote
     assert block("print('save() failed\nlen(rows)") == ["len", "print"]
     assert block('"""save() failed\nlen(rows)') == []
-    assert block("print('a\\\nsave() b', len(rows))") == ["len", "print"]
+    continued = "print('a\\\nsave() b', len(rows))"
+    for line in (continued, continued.replace("'", '"')):
+        assert block(line) == ["len", "print"], line
+        pasted = f"```python\n{line}\n```".replace("\n", "\r\n")
+        assert _pasted_calls(pasted) == ["len", "print"], line
+    # a string the text was cut in after a backslash ends with the text
+    assert _pasted_calls("```python\nlog('save() failed \\") == ["log"]
+    assert _pasted_calls('```python\nlog("save() failed \\') == ["log"]
     # a call inside an f-string is in a string: it is read as one outside a block
     assert block("print(f'saved: {save(row)}')") == ["print"]
     # code has the shape of a line of output in these, and its call is read as one

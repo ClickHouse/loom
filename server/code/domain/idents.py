@@ -69,15 +69,17 @@ _PYTHON_FENCE_RE = re.compile(
 # anything else is read as code. Code has that shape too: an `else:`, `try:` or
 # `finally:` one-liner, a line of a dict literal (`key: load(path),`), an annotated
 # assignment and a dataclass field (`rows: list = load()`). A call in any of these is
-# read as one outside a block. A string always ends, at its quote or where its line or
-# the block does, so no opening quote is read twice. An escape takes exactly one
-# character, so each character of a string is matched one way only.
+# read as one outside a block. An escape takes the character after its backslash, and
+# a CRLF line end whole, so a string continued over a line end goes on whichever line
+# end the paste has. A string always ends: at its quote, where its line or the block
+# does, or at a backslash the text was cut after. That tail matches wherever the
+# escapes and the other characters stop, so no opening quote is read twice.
 _NOT_CODE_RE = re.compile(
     r"^[ \t]*(?:E[ \t]+)?[\w./-]+:[^\n]*"
     r'|""".*?(?:"""|\Z)'
     r"|'''.*?(?:'''|\Z)"
-    r'|"(?:\\.|[^"\\\n])*(?:"|\\?$)'
-    r"|'(?:\\.|[^'\\\n])*(?:'|\\?$)"
+    r'|"(?:\\(?:\r\n|.)|[^"\\\n])*(?:"|$|\\\Z)'
+    r"|'(?:\\(?:\r\n|.)|[^'\\\n])*(?:'|$|\\\Z)"
     r"|#[^\n]*",
     re.M | re.S,
 )
