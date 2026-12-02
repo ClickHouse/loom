@@ -699,23 +699,34 @@ async def slowest_refresh_s(*, ch: _CHClient) -> float | None:
     return float(row["s"]) if row and row["s"] else None
 
 
+# The start of the last day `loom.signing_keys.activate_at` (DateTime64) holds: a day's
+# slack for the host clock this check reads against the ClickHouse clock `rotate` adds to.
+_LATEST_ACTIVATION = datetime(2299, 12, 31, tzinfo=UTC)
+
+
 async def too_soon(activate_in_s: float, *, ch: _CHClient) -> str | None:
     """Why a key activating in `activate_in_s` could sign before every process
     loaded it, or None: it must wait twice the slowest refresh interval a serving
     process recorded, else twice this host's. The recorded intervals are
-    advisory: when they cannot be read, this host's interval stands in."""
+    advisory: when they cannot be read, this host's interval stands in. An activation
+    on or after `_LATEST_ACTIVATION` is refused too."""
     try:
         refresh_s, whose = await slowest_refresh_s(ch=ch), "the servers' slowest"
     except Exception:  # noqa: BLE001 — the table is advisory; this host's interval stands in
         refresh_s = None
     if refresh_s is None:
         refresh_s, whose = float(settings.jwt_keyring_refresh_seconds), "this host's"
-    if activate_in_s >= 2 * refresh_s:
-        return None
-    return (
-        f"--activate-in must be at least {2 * refresh_s:g} s (twice {whose} "
-        "LOOM_JWT_KEYRING_REFRESH_SECONDS)"
-    )
+    if math.isnan(activate_in_s) or activate_in_s < 2 * refresh_s:
+        return (
+            f"--activate-in must be at least {2 * refresh_s:g} s (twice {whose} "
+            "LOOM_JWT_KEYRING_REFRESH_SECONDS)"
+        )
+    if activate_in_s >= (_LATEST_ACTIVATION - datetime.now(UTC)).total_seconds():
+        return (
+            f"--activate-in reaches {_LATEST_ACTIVATION:%Y-%m-%d} or later, past what a key's "
+            "activation can hold"
+        )
+    return None
 
 
 def start_refresh_loop() -> asyncio.Task[None]:
@@ -842,7 +853,7 @@ async def _other_root(ch: _CHClient) -> tuple[_View | None, str | None]:
 
 async def rotate_refusal(activate_in_s: float, *, ch: _CHClient) -> str | None:
     """Why `rotate` would refuse, without any write: a keyring recorded under another
-    root secret, or an activation sooner than `too_soon` allows."""
+    root secret, or an activation outside what `too_soon` allows."""
     _, refusal = await _other_root(ch)
     return refusal or await too_soon(activate_in_s, ch=ch)
 

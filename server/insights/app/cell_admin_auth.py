@@ -18,7 +18,7 @@ from fastapi import HTTPException, Request
 
 from server.auth import keyring, machines, revocation
 from server.auth.jwt import AuthInfo
-from server.core import cell
+from server.core import cell, cell_router
 from server.core.cell_identity import IDENTITY_BYTES, is_text, is_thumbprint
 from server.core.ch import set_query_tag
 from server.core.strict_json import StrictJSONError, decode_json
@@ -26,6 +26,7 @@ from server.insights.api.models_cell_admin import CellTargetContext
 from server.insights.app.admin_routes import require_admin
 from server.operations.base import Role
 from server.settings import settings
+from server.settings.catalog import is_http_url
 
 # The time a token must have left when an action arrives: ACTION_TIMEOUT_S in
 # server/insights/app/cell_admin_routes.py, which imports this module, plus the round trip.
@@ -146,28 +147,24 @@ def _accepted(context: CellTargetContext) -> None:
         raise _refuse("cell_identity_changed")
 
 
-def _router_origin() -> str:
+def _router_base() -> str:
+    """The router's base URL as the cell's other router calls use it
+    (`server.core.cell_router.router_url`), with no credentials, query or fragment."""
     raw = settings.cell_router_url
     try:
         parsed = urlsplit(raw)
         valid = (
-            parsed.scheme == "https"
-            and parsed.hostname
+            is_http_url(raw)
             and parsed.port != 0
-            and parsed.username is None
-            and parsed.password is None
-            and not parsed.query
-            and not parsed.fragment
-            and parsed.path in ("", "/")
-            and raw == raw.strip()
+            and parsed.username is None  # a password comes with a username
             and "\\" not in raw
-            and not any(ord(char) < 33 or ord(char) == 127 for char in raw)
+            and " " not in raw  # httpx refuses the other control characters
         )
     except ValueError:
         valid = False
     if not valid or not settings.cell_router_token:
         raise _refuse("automation_unprovisioned", 409)
-    return f"https://{parsed.netloc}"
+    return cell_router.router_url()
 
 
 def _pair(value: Any) -> tuple[str, str]:
@@ -201,7 +198,7 @@ def _binding(payload: bytes, context: CellTargetContext) -> AutomationBinding:
 
 
 async def _authority(context: CellTargetContext, deadline: float) -> AutomationBinding:
-    origin = _router_origin()
+    base = _router_base()
     remaining = min(2.0, deadline - time.monotonic())
     if remaining <= 0:
         raise _refuse("security_unavailable", 503)
@@ -209,7 +206,7 @@ async def _authority(context: CellTargetContext, deadline: float) -> AutomationB
         "Authorization": f"Bearer {settings.cell_router_token}",
         "Accept-Encoding": "identity",
     }
-    url = f"{origin}/cells/v1/cells/{quote(settings.cell, safe='')}/administration"
+    url = f"{base}/cells/v1/cells/{quote(settings.cell, safe='')}/administration"
     async with asyncio.timeout(remaining):
         async with httpx.AsyncClient(
             verify=ssl.create_default_context(),

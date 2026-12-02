@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from server.cli._client import (
+    DEFAULT_BASE_URL,
     default_base_url,
     detail_line,
     jwt_claims,
@@ -34,7 +35,7 @@ def register_knowledge_source_cli(ksub: Any) -> None:
         "anything is stored (knowledge.source.add).",
     )
     _common(p_add)
-    p_add.add_argument("--name", required=True)
+    p_add.add_argument("--name", required=True, help="The source's name in the namespace")
     p_add.add_argument("--kind", required=True, help="gdrive, notion or linear")
     _items(p_add)
     _include(p_add)
@@ -51,7 +52,7 @@ def register_knowledge_source_cli(ksub: Any) -> None:
         "probed with the stored credential (knowledge.source.update).",
     )
     _common(p_update)
-    p_update.add_argument("--name", required=True)
+    p_update.add_argument("--name", required=True, help="The source's name in the namespace")
     _items(p_update)
     _include(p_update)
     _items(p_update, prefix="remove-", verb="remove")
@@ -63,7 +64,11 @@ def _common(p: argparse.ArgumentParser) -> None:
         "--namespace", required=True, help="The namespace the source's documents live in"
     )
     p.add_argument("--org", default="", help="Default: the token's org")
-    p.add_argument("--server-url", default=default_base_url())
+    p.add_argument(
+        "--server-url",
+        default=default_base_url(),
+        help=f"Server URL (default: $LOOM_BASE_URL, ~/.loom/config.json url, {DEFAULT_BASE_URL})",
+    )
     p.add_argument("--token", default=None, help="JWT (default: $LOOM_API_KEY, ~/.loom/token)")
 
 

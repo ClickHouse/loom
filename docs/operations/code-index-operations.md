@@ -99,7 +99,9 @@ when the deployment indexes more than one repository.
   run the commands above again once a colour deployment's previous colour has stopped.
 
 - **A GitHub token** (`LOOM_CODE_GITHUB_TOKEN`, or `github_token` per entry) for
-  merged-PR history and for private remotes.
+  merged-PR history and for private remotes. On a Forgejo host the entry's
+  `github_token` is that host's token, never `LOOM_CODE_GITHUB_TOKEN`
+  ([PR history from Forgejo](../features/code-index/history-and-prs.md#forgejo-hosts)).
 
 ## Configure the entry
 
@@ -121,7 +123,7 @@ LOOM_CODE_REPOS_JSON='[
 | Field                                | Meaning                                                                                                                       |
 | ------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------- |
 | `namespace`, `org`                   | where the index lives                                                                                                         |
-| `repo`                               | `owner/name` on GitHub                                                                                                        |
+| `repo`                               | `owner/name` on GitHub, `host/owner/name` on a Forgejo host                                                                   |
 | `git_dir`, `git_remote`              | the bare clone and its remote; entries that share a clone name the same remote                                                |
 | `git_branch`                         | the branch this namespace tracks                                                                                              |
 | `path_prefixes`                      | comma-separated prefixes to index; an entry without it indexes the whole tree minus the built-in denylist                     |
@@ -137,6 +139,7 @@ LOOM_CODE_REPOS_JSON='[
 | `scip_extra_producers`               | further compiler-tier producers over the same tree (a Python repository with a TypeScript frontend), each in its own checkout |
 | `git_extra_branches`                 | globs of other remote branches the shared mirror should carry                                                                 |
 | `github_token`                       | per-entry override of `LOOM_CODE_GITHUB_TOKEN`                                                                                |
+| `forge`                              | `forgejo` for a Forgejo host: its pull requests are read from the host's API                                                  |
 | `git_proxy_identity`                 | the user name its git presents to an operator's [git proxy](#git-through-a-forward-proxy); unset, the deployment's default    |
 
 Name a `git_remote` host in ASCII, as punycode for an internationalised name: a page
@@ -148,7 +151,10 @@ applies to every git a repository job runs, the compiler tier's dependency fetch
 submodule updates included, not only the entry's remote, so include the public roots
 when any of those reach a public host. Repository jobs read no system or global git
 config and inherit no `GIT_SSL_CAINFO` or `SSL_CERT_FILE`, so this setting is how a
-bundle reaches them. Loom does not check the path when it loads the setting: name an
+bundle reaches them. The Forgejo REST client behind a Forgejo entry's PR history
+verifies the host against the same bundle, in place of its default roots, whether the
+entry's `git_remote` is HTTPS or SSH, so the bundle vouches for that host too. Loom
+does not check the path when it loads the setting: name an
 absolute path to a file the job can see. The sandbox mounts `/etc/ssl`,
 `/etc/ca-certificates` and `/usr` read-only, so `/etc/ssl` is the place to put the
 bundle; a link works when its target is inside one of those trees too. A relative path,
@@ -376,7 +382,8 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   had already stopped, a cursor or watermark write, and the insert of
   `--dialect-folder-pass`.
 - `backfill-prs` loads merged-PR history from GitHub, resumable by cursor and bounded by
-  GitHub's rate limit (`LOOM_CODE_PR_BACKFILL_MONTHS`, default 12). `backfill-reviews`
+  GitHub's rate limit (`LOOM_CODE_PR_BACKFILL_MONTHS`, default 12), or from a Forgejo
+  host's API. `backfill-reviews`
   adds inline review comments, `backfill-assignees` requested reviewers, and
   `backfill-items` issues and PRs in any state.
 - **The worker does not start a first index for a configured entry.** An entry without a
@@ -630,7 +637,10 @@ memory the workers process has. The full index of such a tree takes about an hou
 - **C/C++ entry locks.** The `code_scip_full` and `code_scip_delta` workers never work
   on the same entry at once: each takes the entry's lock file in `LOOM_CODE_SCIP_LOCK_DIR`
   (`var/cron/locks`), `scip.<org>.<namespace>.lock` with both names percent-encoded
-  (`loom code scip-lock-path --org ORG --namespace NS` prints it). A full pass waits for
+  (`loom code scip-lock-path --org ORG --namespace NS` prints it). Entry lock files are
+  owner-only by default. To share newly created locks across user IDs, assign the lock
+  directory to `LOOM_CODE_REPOS_SHARED_GID`, give that group write and search permissions,
+  and set the directory's setgid bit. A full pass waits for
   a delta already on its entry; a delta skips an entry a full pass holds and names it
   under `skipped` ("entry lock held (full pass running)"). Different entries run side by
   side. These passes also take the entry's key in ClickHouse (`scip_entry:<org>/<namespace>`
@@ -1347,7 +1357,25 @@ that builds nothing leaves it, and the next run that builds without such a failu
 clears it, so it comes back when a module that still cannot fetch its dependency next
 changes. Under `entry-lock --tier go`, which sees only its command's exit and output, a
 clean exit with no such failure clears it. A module that fails for any other reason
-still fails the tier, and its record names the unreachable ones too.
+still fails the tier, and its record names the unreachable ones too. Every pass runs a
+module that fails the tier again, from the base of the window it failed in, until it
+builds, whether or not the branch has moved. The unreachable modules of that pass run
+again with it, so the pass that builds it records them `unavailable` instead of clearing
+the tier. A failing `module` record that no retry key names clears `scip_commit_go`
+(detail `module failure`), so the next passes run every module until one finishes. A
+delta refused from a retried module's base holds that module's run only: the window's
+modules still run and the watermark moves on. Each refused run is held at its target; a
+pass with several holds runs the rest. A held module is still owed, and the
+unreachable modules of its pass stay owed with it, running again on every pass until it
+builds. Every pass writes the record its own modules give, whatever record it finds: a
+module that failed to build in that pass makes it `module`, since its cause is only in
+that pass's output; else a held run makes it `file_refused`, whose fix names the cap to
+raise; else an unreachable module makes it `unavailable`; else it is ok. The record
+names the held and unreachable modules beside its kind's own, so a pass that builds the
+failed module beside a hold turns its record back to `file_refused`. A pass of one run
+that is held whole builds nothing and writes the hold's record the same way. A `module`
+record written beside a hold keeps the refusal's own line, so the next record's fix still
+names the cap.
 
 The record is read where each reader already looks:
 

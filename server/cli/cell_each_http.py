@@ -80,7 +80,7 @@ class RateLimited(Refused):
 
 class Unready(Refused):
     """The router's census names a cell that `loom cell automation` has not provisioned,
-    or one whose attach has not finished; the message names the cell and the next step."""
+    or one that is not serving and enforced; the message names the cell and the next step."""
 
 
 def _refuse() -> Refused:
@@ -304,8 +304,10 @@ async def _census(
         and is_cell_name(answer.get("cell"))
     ):
         raise Unready(
-            f"Cell {answer['cell']} is not serving and enforced yet; run this again once it "
-            "is (with --resume once an outcome file exists)"
+            f"Cell {answer['cell']} is not serving and enforced: finish the first cell's "
+            "attach, or remove a later cell, which stays attaching (`loom cell remove` with "
+            "that cell's settings), then run this again (with --resume once an outcome file "
+            "exists)"
         )
     if (
         status != 200

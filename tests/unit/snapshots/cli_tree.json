@@ -430,7 +430,7 @@
            "nargs": null,
            "type": "builtins:int",
            "required": false,
-           "help": null,
+           "help": "files each process ingests at once (default: 4)",
            "metavar": null
           },
           {
@@ -666,7 +666,7 @@
            "nargs": null,
            "type": "builtins:int",
            "required": false,
-           "help": null,
+           "help": "most distinct chunk commits checked (default: 1000); past it the stale count is a lower bound",
            "metavar": null
           },
           {
@@ -681,7 +681,7 @@
            "nargs": 0,
            "type": null,
            "required": false,
-           "help": null,
+           "help": "check the clone's current tip without fetching upstream",
            "metavar": null
           },
           {
@@ -1345,7 +1345,7 @@
            "nargs": null,
            "type": "builtins:int",
            "required": false,
-           "help": null,
+           "help": "read traffic from the last N days (default: 90)",
            "metavar": null
           },
           {
@@ -1454,7 +1454,7 @@
            "nargs": null,
            "type": "builtins:int",
            "required": false,
-           "help": null,
+           "help": "how many months back to fetch merged PRs (default: the code_pr_backfill_months setting)",
            "metavar": null
           },
           {
@@ -1469,7 +1469,7 @@
            "nargs": null,
            "type": "builtins:int",
            "required": false,
-           "help": null,
+           "help": "stop after this many PRs; checked between days, so the last day's PRs are all written and can take the total past it",
            "metavar": null
           }
          ]
@@ -1564,7 +1564,7 @@
            "nargs": null,
            "type": "builtins:int",
            "required": false,
-           "help": null,
+           "help": "repack PRs merged in the last N days (default: 60)",
            "metavar": null
           },
           {
@@ -1579,7 +1579,7 @@
            "nargs": null,
            "type": "builtins:int",
            "required": false,
-           "help": null,
+           "help": "most PRs to repack (default: 400)",
            "metavar": null
           },
           {
@@ -1594,7 +1594,7 @@
            "nargs": 0,
            "type": null,
            "required": false,
-           "help": null,
+           "help": "print each pack's symbol and token counts and write nothing",
            "metavar": null
           }
          ]
@@ -1691,7 +1691,7 @@
            "nargs": null,
            "type": "builtins:float",
            "required": false,
-           "help": null,
+           "help": "percent of files, ranked by PageRank, whose chunks are described (default: 20)",
            "metavar": null
           },
           {
@@ -1751,7 +1751,7 @@
            "nargs": null,
            "type": "builtins:int",
            "required": false,
-           "help": null,
+           "help": "limit on concurrent file reads and, separately, on concurrent chunk descriptions (default: 8)",
            "metavar": null
           }
          ]
@@ -2993,7 +2993,7 @@
            "nargs": null,
            "type": "builtins:int",
            "required": false,
-           "help": null,
+           "help": "fewest merged PRs a file pair must have changed together in (default: 4)",
            "metavar": null
           },
           {
@@ -3008,7 +3008,7 @@
            "nargs": null,
            "type": "builtins:float",
            "required": false,
-           "help": null,
+           "help": "lowest confidence a pair needs: PRs that changed both files / PRs that changed the source file (default: 0.5)",
            "metavar": null
           },
           {
@@ -3023,7 +3023,7 @@
            "nargs": null,
            "type": "builtins:int",
            "required": false,
-           "help": null,
+           "help": "most co-changing files listed per source file (default: 6)",
            "metavar": null
           },
           {
@@ -3068,7 +3068,7 @@
            "nargs": 0,
            "type": null,
            "required": false,
-           "help": null,
+           "help": "print the pairs as JSON instead of markdown",
            "metavar": null
           }
          ]
@@ -3323,7 +3323,7 @@
         },
         {
          "dest": "backfill-prs",
-         "help": "Merged-PR history from GitHub.",
+         "help": "Merged-PR history from GitHub or a Forgejo host.",
          "metavar": "backfill-prs"
         },
         {
@@ -3992,7 +3992,7 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": null,
+               "help": "Server URL (default: $LOOM_BASE_URL, ~/.loom/config.json url, http://localhost:7777)",
                "metavar": null
               },
               {
@@ -4108,7 +4108,7 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": null,
+               "help": "Server URL (default: $LOOM_BASE_URL, ~/.loom/config.json url, http://localhost:7777)",
                "metavar": null
               },
               {
@@ -4138,7 +4138,7 @@
                "nargs": null,
                "type": null,
                "required": true,
-               "help": null,
+               "help": "The source's name in the namespace",
                "metavar": null
               },
               {
@@ -4328,7 +4328,7 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": null,
+               "help": "Server URL (default: $LOOM_BASE_URL, ~/.loom/config.json url, http://localhost:7777)",
                "metavar": null
               },
               {
@@ -4358,7 +4358,7 @@
                "nargs": null,
                "type": null,
                "required": true,
-               "help": null,
+               "help": "The source's name in the namespace",
                "metavar": null
               },
               {
@@ -4650,7 +4650,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": null,
+       "help": "Server URL (default: $LOOM_BASE_URL, ~/.loom/config.json url, http://localhost:7777)",
        "metavar": null
       },
       {
@@ -4695,7 +4695,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Namespace to export, or to import into",
        "metavar": null
       },
       {
@@ -4770,7 +4770,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": null,
+       "help": "Read the namespace and list the files it would write; write nothing",
        "metavar": null
       },
       {
@@ -4905,7 +4905,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": null,
+       "help": "Server URL (default: $LOOM_BASE_URL, ~/.loom/config.json url, http://localhost:7777)",
        "metavar": null
       },
       {
@@ -4950,7 +4950,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Namespace to export, or to import into",
        "metavar": null
       },
       {
@@ -4980,7 +4980,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": null,
+       "help": "user_id of the imported rows (default: -)",
        "metavar": null
       },
       {
@@ -4995,7 +4995,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": null,
+       "help": "session_id of the imported rows (default: -)",
        "metavar": null
       },
       {
@@ -5040,7 +5040,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": null,
+       "help": "Lint the bundle and read the namespace, then list the rows it would write or prune; write nothing",
        "metavar": null
       },
       {
@@ -14769,6 +14769,7 @@
             "writer_password_env",
             "source",
             "repo",
+            "provider",
             "token_env",
             "read_only_token",
             "max_pages"
@@ -14865,7 +14866,25 @@
            "nargs": null,
            "type": null,
            "required": true,
-           "help": "A repository in the source's allowlist",
+           "help": "A repository in the source's allowlist: owner/name, or workspace/TEAM",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--provider"
+           ],
+           "dest": "provider",
+           "action": "_StoreAction",
+           "default": "github",
+           "const": null,
+           "choices": [
+            "github",
+            "linear"
+           ],
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "Where the repository's issues come from; sync reads it from the record",
            "metavar": null
           },
           {
@@ -14874,13 +14893,13 @@
            ],
            "dest": "token_env",
            "action": "_StoreAction",
-           "default": "LOOM_TRACKER_FEED_GITHUB_TOKEN",
+           "default": null,
            "const": null,
            "choices": null,
            "nargs": null,
            "type": null,
            "required": false,
-           "help": null,
+           "help": "Credential variable; default by provider: github: LOOM_TRACKER_FEED_GITHUB_TOKEN, linear: LOOM_TRACKER_FEED_LINEAR_API_KEY",
            "metavar": null
           },
           {
@@ -14895,7 +14914,7 @@
            "nargs": 0,
            "type": null,
            "required": false,
-           "help": "Attest the token has only read permissions",
+           "help": "Attest the token or API key has only read permissions",
            "metavar": null
           },
           {
@@ -15035,7 +15054,7 @@
            "nargs": null,
            "type": null,
            "required": true,
-           "help": "A repository in the source's allowlist",
+           "help": "A repository in the source's allowlist: owner/name, or workspace/TEAM",
            "metavar": null
           }
          ]
@@ -17467,7 +17486,7 @@
     },
     {
      "dest": "tracker-feed",
-     "help": "Maintain a team's GitHub tracker record",
+     "help": "Maintain a team's GitHub or Linear tracker record",
      "metavar": "tracker-feed"
     },
     {

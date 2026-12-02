@@ -70,7 +70,7 @@ BASELINE = {
     "server/code/workers/scip_apply.py": 1,
     "server/code/workers/summary.py": 3,
     "server/core/caller_regex.py": 1,
-    "server/core/ch.py": 2,
+    "server/core/ch.py": 1,
     "server/core/deployment_config.py": 1,
     "server/core/runtime_files.py": 1,
     "server/core/schema/migrate.py": 5,

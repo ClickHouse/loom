@@ -85,3 +85,56 @@ async def test_router_identity_refusal_says_whether_a_retry_may_pass(
         await authority._authority(context, time.monotonic() + 5)
     assert refused.value.status_code == answer
     assert refused.value.detail == {"code": code}
+
+
+@pytest.mark.parametrize(
+    ("url", "base"),
+    [
+        ("https://router.example", "https://router.example"),
+        ("http://router.internal:7780/", "http://router.internal:7780"),
+        ("https://router.example/base/", "https://router.example/base"),
+        ("ftp://router.example", None),
+        ("https://router.example/?a=1", None),
+        ("https://router.example/?", None),
+        ("https://router.example/#", None),
+        ("https://user@router.example", None),
+        ("https://:pw@router.example", None),
+        ("https://router.example:0", None),
+        ("https://router.example/a b", None),
+        ("https://router.example/\t", None),
+        ("https://router.example/\x7f", None),
+        ("https://router.example\\base", None),
+    ],
+)
+def test_router_base_is_the_one_the_cell_calls_its_router_with(monkeypatch, url, base):
+    monkeypatch.setattr(settings, "cell_router_url", url)
+    monkeypatch.setattr(settings, "cell_router_token", "private-cell-token")
+    if base is None:
+        with pytest.raises(HTTPException) as refused:
+            authority._router_base()
+        assert refused.value.detail == {"code": "automation_unprovisioned"}
+    else:
+        assert authority._router_base() == base
+
+
+async def test_router_authority_reads_under_the_routers_path_prefix(monkeypatch):
+    context = CellTargetContext(
+        version=1, expected_cell="alpha", expected_deployment_id="deployment", expected_bot="auto"
+    )
+    monkeypatch.setattr(settings, "cell", "alpha")
+    monkeypatch.setattr(settings, "cell_router_url", "https://router.example/base/")
+    monkeypatch.setattr(settings, "cell_router_token", "private-cell-token")
+    asked = []
+    original = httpx.AsyncClient
+
+    def client(**kwargs):
+        def reply(request):
+            asked.append(str(request.url))
+            return httpx.Response(404)
+
+        return original(**kwargs, transport=httpx.MockTransport(reply))
+
+    monkeypatch.setattr(httpx, "AsyncClient", client)
+    with pytest.raises(HTTPException):
+        await authority._authority(context, time.monotonic() + 5)
+    assert asked == ["https://router.example/base/cells/v1/cells/alpha/administration"]

@@ -16,6 +16,7 @@ from server.auth.grant_claims import NotClaimed
 from server.auth.jwt import AuthInfo
 from server.core.ch import set_query_tag
 from server.core.errors import GrantBusyError
+from server.core.logging_config import log_value
 from server.core.principals import org_of_end_user_revocation, revocation_refusal
 from server.identity.app import account_admin
 from server.insights.app.admin_routes import require_admin
@@ -211,7 +212,7 @@ async def bots_create(input: BotInput, info: Admin) -> dict[str, Any]:
     except Exception:  # it may be saved: its only key must not be lost
         if not private:
             raise
-        log.exception("bots.create %s may be half done", input.name)
+        log.exception("bots.create %s may be half done", log_value(input.name))
         answer["warning"] = (
             "the bot may be saved, its old tokens not yet revoked: send this again "
             "with replace, or use the key it carries"

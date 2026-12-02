@@ -29,7 +29,8 @@ class Unprovisioned(InvalidAdministration):
 
 
 class NotReady(InvalidAdministration):
-    """The cell is not serving and enforced yet: its attach has not finished."""
+    """The cell is not serving and enforced: a first cell mid-attach, or a later cell,
+    which stays attaching."""
 
     def __init__(self, cell: str) -> None:
         super().__init__("Cell is not ready for administration")

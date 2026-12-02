@@ -7,8 +7,11 @@ ClickHouse connection, server profile, or root signing secret.
 
 Every cell must be serving and enforced. A cell closed to placements remains a target. An
 attaching cell, unsupported server, changed deployment, missing key or incomplete automation
-registration refuses the run, and the command names a cell whose attach has not finished or
-that has no automation bot.
+registration refuses the run, and the command names a cell that is not serving or has no
+automation bot. A first cell serves once its attach finishes; a later cell stays `attaching`
+and blocks every run until `loom cell remove`, run with that cell's own settings, takes it
+out of the directory ([cell
+control](cell-control.md#clear-a-registered-unattached-cells-state)).
 
 ## Prepare credentials
 
@@ -59,8 +62,12 @@ the cell's exact public origin. Normal CA and hostname verification applies. For
 PKI, configure the cell server's operating-system CA trust for its router connection. The
 server uses the normal TLS trust store, including `SSL_CERT_FILE` when the operator supplies
 it, while ignoring ambient HTTP proxies. The manifest's `ca_file` controls the command's
-router and cell connections; it does not change the server's trust store. Neither side
-disables certificate or hostname verification.
+router and cell connections; it does not change the server's trust store. Over `https`
+neither side disables certificate or hostname verification. The server reads its
+administration pair from `LOOM_CELL_ROUTER_URL`, the base URL its other router calls use.
+With an `http` value the cell's router credential travels in clear text and the router's
+answer naming the automation bot is unauthenticated: use `http` only on a network path to
+the router you trust.
 
 ## Run a supported command
 

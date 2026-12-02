@@ -79,7 +79,7 @@ def cell_clickhouse_databases() -> Iterator[tuple[str, str]]:
     """Migrate one owned pair; no authority write can replace the suite server's row."""
     from server.core.schema import migrate
 
-    for name in ("LOOM_PG_DSN", "LOOM_ROUTER_PG_DSN", "LOOM_CH_HOST"):
+    for name in ("LOOM_PG_DSN", "LOOM_CH_HOST"):
         os.environ.get(name) or pytest.skip(f"{name} not set")
     suffix = uuid.uuid4().hex
     names = (f"loom_it_attach_{suffix}", f"loom_it_attacht_{suffix}")
@@ -137,15 +137,20 @@ def genuine_cell_processes() -> bool:
     return False
 
 
+@pytest.fixture(scope="module")
+def router_dsn() -> str:
+    """The router DSN; `cell_stores` requests it ahead of the ClickHouse pair so it skips first."""
+    return os.environ.get("LOOM_ROUTER_PG_DSN") or pytest.skip("LOOM_ROUTER_PG_DSN not set")
+
+
 @pytest.fixture
 async def cell_stores(
     monkeypatch: pytest.MonkeyPatch,
+    router_dsn: str,
     cell_clickhouse_databases: tuple[str, str],
     genuine_cell_processes: bool,
 ) -> AsyncIterator[dict[str, Any]]:
-    cell_dsn = os.environ.get("LOOM_PG_DSN") or pytest.skip("LOOM_PG_DSN not set")
-    router_dsn = os.environ.get("LOOM_ROUTER_PG_DSN") or pytest.skip("LOOM_ROUTER_PG_DSN not set")
-    os.environ.get("LOOM_CH_HOST") or pytest.skip("LOOM_CH_HOST not set")
+    cell_dsn = os.environ["LOOM_PG_DSN"]  # cell_clickhouse_databases skipped without it
     cell_db, own_cell = await create_database(cell_dsn)
     try:
         router_db, own_router = await create_database(router_dsn)
