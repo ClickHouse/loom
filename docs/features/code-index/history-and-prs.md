@@ -393,9 +393,12 @@ before it is read, failing closed.
 an optional `path_prefix`, and answers what the two indexes hold differently: the files
 added, removed and changed (judged by blob), then the definitions added, removed or changed
 on those paths, from the tree-sitter symbol rows. A definition counts as changed when its
-signature or the length of its line span differs; one that only moved down the file because
-lines were added above it is counted in `definitions_moved` and not listed. An edit inside a
-body that keeps the signature and the line count shows as a changed file and nothing more.
+signature, the length of its line span or its text differs (`reasons`: `signature`, `size`,
+`body`). The text is compared through the content hashes of the chunks tagged with the
+definition, so a one-line fix inside a body is a change. One that only moved down the file
+because lines were added above it is counted in `definitions_moved` and not listed. A
+definition no chunk is tagged with (one nested in another's chunk) is compared by signature
+and span only; the enclosing definition carries its edit.
 
 It compares the two **indexed heads, tip to tip**, and pins both `git_head` values in the
 answer (`head`, `base`). It does not walk history and states no merge-base divergence: a

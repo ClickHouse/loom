@@ -36,12 +36,14 @@ def sym(path: str, name: str, start: int, end: int, sig: str = "", kind: str = "
 
 
 class FakeRepo:
-    """Files as path -> (blob, content hash), symbols as path -> rows, per namespace."""
+    """Files as path -> (blob, content hash), symbols as path -> rows, and definition
+    fingerprints as (path, symbol_id) -> hash, per namespace."""
 
     def __init__(self, files: dict[str, dict[str, Any]], symbols: dict[str, dict[str, list]]):
         self.heads = dict(H)
         self.files = files
         self.symbols = symbols
+        self.fps: dict[str, dict[tuple[str, str], str]] = {}
         self.reads: list[str] = []
 
     async def get_state(self, org: str, ns: str, key: str) -> str:
@@ -62,6 +64,10 @@ class FakeRepo:
         assert tier == "treesitter"
         self.reads.append(f"symbols:{ns}")
         return {p: list(self.symbols.get(ns, {}).get(p, [])) for p in paths}
+
+    async def definition_fingerprints(self, org, ns, paths):
+        self.reads.append(f"fingerprints:{ns}")
+        return {k: v for k, v in self.fps.get(ns, {}).items() if k[0] in paths}
 
 
 def blob(tag: str) -> tuple[str, str]:
@@ -223,6 +229,21 @@ def test_a_definition_that_only_moved_is_counted_not_listed() -> None:
     assert moved == 1
 
 
+def test_a_body_edit_is_a_change_and_an_equal_text_that_moved_is_not() -> None:
+    base = {"f.py": [sym("f.py", "a", 1, 5), sym("f.py", "b", 7, 9), sym("f.py", "c", 11, 12)]}
+    head = {"f.py": [sym("f.py", "a", 1, 5), sym("f.py", "b", 9, 11), sym("f.py", "c", 13, 14)]}
+    ids = {n: f"f.py:{n}:" for n in "abc"}
+    base_fps = {("f.py", ids["a"]): "a0", ("f.py", ids["b"]): "b0", ("f.py", ids["c"]): "c0"}
+    # `a` keeps its span and signature with another line inside; `b` moved with its text;
+    # `c` moved and has no fingerprint on the head side, so only its span and signature count
+    head_fps = {("f.py", ids["a"]): "a1", ("f.py", ids["b"]): "b0"}
+    changes, moved = diff_definitions(head, base, head_fps, base_fps)
+    assert [(c.qualified_name, c.change, c.reasons) for c in changes] == [
+        ("a", "changed", ("body",))
+    ]
+    assert moved == 2
+
+
 def test_an_overload_added_above_another_does_not_change_both() -> None:
     old = sym("f.py", "run", 1, 3, "run(int)")
     head = {"f.py": [sym("f.py", "run", 1, 3, "run(str)"), sym("f.py", "run", 5, 7, "run(int)")]}
@@ -335,6 +356,30 @@ async def test_overlaps_name_the_other_branches_that_change_the_same_definitions
     ]
     assert overlap.definitions_total == 1
     assert out.overlaps_skipped == []
+
+
+@pytest.mark.asyncio
+async def test_a_body_edit_with_the_same_span_and_signature_is_listed_and_overlaps(
+    world,
+) -> None:
+    fake, _ = world
+    keep = ("lib.py", "lib.py:keep:")
+    # FEATURE and OTHER both patch a line inside `keep`; THIRD holds the trunk's text
+    fake.fps = {
+        TRUNK: {keep: "k0"},
+        FEATURE: {keep: "k1"},
+        OTHER: {keep: "k2"},
+        THIRD: {keep: "k0"},
+    }
+    out = await branch_diff.handle_code_branch_diff(call(overlaps=True))
+    by_name = {d.qualified_name: d for d in out.definitions}
+    assert by_name["keep"].change == "changed" and by_name["keep"].reasons == ["body"]
+    assert (by_name["keep"].start_line, by_name["keep"].end_line) == (3, 7)
+    assert out.definitions_moved == 0 and out.definitions_total == 7
+    [overlap] = out.overlaps
+    assert overlap.namespace == OTHER
+    assert [d["qualified_name"] for d in overlap.definitions] == ["keep", "grow"]
+    assert overlap.definitions_total == 2
 
 
 @pytest.mark.asyncio

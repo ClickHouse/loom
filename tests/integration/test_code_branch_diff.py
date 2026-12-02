@@ -38,7 +38,7 @@ def retype(a):
     return a
 """
 _LIB_FEATURE = """def keep():
-    return 1
+    return 11
 
 
 def grow():
@@ -56,7 +56,7 @@ def fresh():
     return 4
 """
 _LIB_OTHER = """def keep():
-    return 1
+    return 12
 
 
 def grow():
@@ -195,6 +195,7 @@ async def test_two_branches_of_one_repository_compared_tip_to_tip(
     assert out.files_changed == ["src/lib.py"]
     got = {(d.path, _name(d.qualified_name)): d for d in out.definitions}
     assert {k: d.change for k, d in got.items()} == {
+        ("src/lib.py", "keep"): "changed",
         ("src/lib.py", "grow"): "changed",
         ("src/lib.py", "retype"): "changed",
         ("src/lib.py", "gone"): "removed",
@@ -202,19 +203,21 @@ async def test_two_branches_of_one_repository_compared_tip_to_tip(
         ("src/new.py", "brand_new"): "added",
         ("src/old.py", "legacy"): "removed",
     }
-    assert got[("src/lib.py", "grow")].reasons == ["size"]
-    assert got[("src/lib.py", "retype")].reasons == ["signature"]
+    # `keep` keeps its span and signature; one line inside it differs
+    assert got[("src/lib.py", "keep")].reasons == ["body"]
+    assert got[("src/lib.py", "grow")].reasons == ["size", "body"]
+    assert got[("src/lib.py", "retype")].reasons == ["signature", "body"]
     assert got[("src/lib.py", "grow")].base_end_line < got[("src/lib.py", "grow")].end_line
-    # `keep` is unchanged and sits above every edit: not listed, not moved
-    assert ("src/lib.py", "keep") not in got
-    # the other branch changes `grow` and the files `feature` does not touch; it shares
-    # one definition with `feature`
+    assert out.definitions_moved == 0
+    # the other branch also patches `keep` in place and changes `grow`, plus a file
+    # `feature` does not touch; it shares those two definitions with `feature`
     [overlap] = out.overlaps
     assert overlap.namespace == ns["other"] and overlap.git_head == other_commit
     assert [(d["path"], _name(d["qualified_name"])) for d in overlap.definitions] == [
-        ("src/lib.py", "grow")
+        ("src/lib.py", "keep"),
+        ("src/lib.py", "grow"),
     ]
-    assert overlap.definitions[0]["change"] == overlap.definitions[0]["change_there"] == "changed"
+    assert all(d["change"] == d["change_there"] == "changed" for d in overlap.definitions)
 
     # the reverse direction swaps added and removed
     back = await handle_code_branch_diff(
@@ -235,7 +238,7 @@ async def test_two_branches_of_one_repository_compared_tip_to_tip(
     cut = await handle_code_branch_diff(
         CodeBranchDiffInput(org=ORG, namespace=ns["feature"], against=ns["main"], limit=2)
     )
-    assert cut.truncated and len(cut.definitions) == 2 and cut.definitions_total == 6
+    assert cut.truncated and len(cut.definitions) == 2 and cut.definitions_total == 7
 
     # fail closed: an unreadable `against` refuses the call, whichever side it is
     async def only(org: str, namespace: str, role: object, *, hides_answer: bool = True) -> bool:

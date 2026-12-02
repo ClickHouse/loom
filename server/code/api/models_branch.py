@@ -46,9 +46,10 @@ class BranchDiffDefinition(BaseModel):
     # added | removed | changed, seen from `namespace`: an added definition is one
     # `namespace` has and `against` lacks.
     change: str
-    # For a changed definition, what differs: `signature` and/or `size` (the line span's
-    # length). A definition that only moved down the file because lines were added above
-    # it is not changed; `definitions_moved` counts those.
+    # For a changed definition, what differs: `signature`, `size` (the line span's
+    # length) and `body` (its text, compared through the content hashes of the chunks
+    # tagged with it). A definition that only moved down the file because lines were
+    # added above it is not changed; `definitions_moved` counts those.
     reasons: list[str] = Field(default_factory=list)
     # The span and signature on `namespace`'s side (0 and '' for a removed definition).
     start_line: int = 0
@@ -99,8 +100,8 @@ class CodeBranchDiffOutput(BaseModel):
     files_removed_total: int = 0
     files_changed_total: int = 0
     # The definitions (tree-sitter tier) on the added, removed and changed paths that one
-    # side has and the other lacks or holds with another signature or span length, by
-    # path then name, cut at `limit`.
+    # side has and the other lacks or holds with another signature, span length or text,
+    # by path then name, cut at `limit`.
     definitions: list[BranchDiffDefinition] = Field(default_factory=list)
     definitions_total: int = 0
     # Definitions whose only difference is their start line.

@@ -6305,9 +6305,11 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # (≤400 lines, 5 s cap, cached 10 min) beside one rev-list and two
     # ledger reads, gathered; optional bounded tracker reads
     "code.blame_range": 6000,
-    # two keyed manifest reads (one row per file, ~40k on the largest index), then two
-    # symbol reads over the differing paths (≤ 2000, 100 per statement); `overlaps` adds
-    # one manifest and one symbol read per sibling namespace (≤ 16), gathered
+    # two keyed manifest reads (one row per file, ~40k on the largest index), then per
+    # side, gathered, the symbol rows of the differing paths (≤ 2000, rounds of 100) and
+    # their chunk fingerprints (one statement per 500 paths); `overlaps` repeats the
+    # manifest (≤ 4 statements), symbol and fingerprint reads per sibling namespace (≤ 16),
+    # gathered. A design target, not measured on a large index.
     "code.branch.diff": 3000,
     # Probes the live embedder over the whole corpus: slow by design.
     "code.calibrate": 30000,

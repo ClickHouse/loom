@@ -440,6 +440,38 @@ class FilesMixin(CodeRepoBase):
                 out[str(r["path"])] = (_hex(r.get("blob_sha")), _hex(r.get("content_hash")))
         return out
 
+    async def definition_fingerprints(
+        self, org: str, ns: str, paths: list[str]
+    ) -> dict[tuple[str, str], str]:
+        """(path, symbol_id) -> one hash over the content hashes of the live chunks the
+        chunker tagged with that definition, in line order. It differs when any line of
+        the definition's text differs and stays equal when the definition only moved,
+        since a chunk's hash covers its text and not its position. A definition no chunk
+        is tagged with is absent. One read per 500 paths, a range of the (org,
+        namespace, embedding_model, path) key."""
+        out: dict[tuple[str, str], str] = {}
+        for batch in _batched(sorted(set(paths)), 500):
+            rows = await self._ch.query_all(
+                """
+                SELECT path, sid, lower(hex(SHA256(arrayStringConcat(
+                    arrayMap(x -> x.2, arraySort(groupUniqArray((start_line, h)))), ','
+                )))) AS fp
+                FROM (
+                    SELECT path, arrayJoin(symbol_ids) AS sid, start_line,
+                           toString(content_hash) AS h
+                    FROM loom.code_chunks FINAL
+                    WHERE org = {org:String} AND namespace = {ns:String}
+                      AND path IN {paths:Array(String)} AND tombstoned_at IS NULL
+                      AND content_hash != ''
+                )
+                GROUP BY path, sid
+                """,
+                {"org": org, "ns": ns, "paths": batch},
+            )
+            for r in rows:
+                out[(str(r["path"]), str(r["sid"]))] = str(r["fp"])
+        return out
+
     async def file_rows_for_paths(
         self, org: str, ns: str, paths: list[str]
     ) -> dict[str, dict[str, Any]]:

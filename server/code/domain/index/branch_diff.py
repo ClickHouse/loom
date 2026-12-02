@@ -12,6 +12,9 @@ from typing import Any
 
 # path -> (git blob sha, content sha256); either may be '' on a row older than its column.
 Manifest = dict[str, tuple[str, str]]
+# (path, symbol_id) -> a hash of the definition's chunk texts in line order; a definition
+# no chunk is tagged with is absent.
+Fingerprints = dict[tuple[str, str], str]
 
 
 @dataclass(frozen=True)
@@ -91,12 +94,38 @@ def _pair_group(
     return pairs
 
 
+def _fingerprint(fps: Fingerprints | None, path: str, row: dict[str, Any]) -> str:
+    return (fps or {}).get((path, str(row.get("symbol_id") or "")), "")
+
+
+def _reasons(
+    path: str,
+    h: dict[str, Any],
+    b: dict[str, Any],
+    head_fps: Fingerprints | None,
+    base_fps: Fingerprints | None,
+) -> tuple[str, ...]:
+    """What differs between two paired definitions: `signature`, `size` (the span's
+    length) and `body` (the text, when both sides' chunks carry the definition)."""
+    hf, bf = _fingerprint(head_fps, path, h), _fingerprint(base_fps, path, b)
+    checks = (
+        ("signature", str(h.get("signature") or "") != str(b.get("signature") or "")),
+        ("size", _span_size(h) != _span_size(b)),
+        ("body", bool(hf) and bool(bf) and hf != bf),
+    )
+    return tuple(reason for reason, differs in checks if differs)
+
+
 def diff_definitions(
-    head: dict[str, list[dict[str, Any]]], base: dict[str, list[dict[str, Any]]]
+    head: dict[str, list[dict[str, Any]]],
+    base: dict[str, list[dict[str, Any]]],
+    head_fps: Fingerprints | None = None,
+    base_fps: Fingerprints | None = None,
 ) -> tuple[list[DefinitionChange], int]:
-    """The definitions one side has and the other lacks or holds with another signature or
-    span length, by path then line, and how many only moved (same signature and length,
-    another start line). `head` and `base` map a path to its live symbol rows."""
+    """The definitions one side has and the other lacks or holds with another signature,
+    span length or text, by path then line, and how many only moved (equal in all three,
+    another start line). `head` and `base` map a path to its live symbol rows; the
+    fingerprints, when given, compare each definition's text."""
     out: list[DefinitionChange] = []
     moved = 0
     for path in sorted({*head, *base}):
@@ -116,17 +145,7 @@ def diff_definitions(
                         )
                     )
                     continue
-                reasons = tuple(
-                    reason
-                    for reason, differs in (
-                        (
-                            "signature",
-                            str(h.get("signature") or "") != str(b.get("signature") or ""),
-                        ),
-                        ("size", _span_size(h) != _span_size(b)),
-                    )
-                    if differs
-                )
+                reasons = _reasons(path, h, b, head_fps, base_fps)
                 if reasons:
                     out.append(DefinitionChange(path, name, kind, "changed", reasons, h, b))
                 elif int(h.get("start_line") or 0) != int(b.get("start_line") or 0):

@@ -2,7 +2,8 @@
 
 `namespace` is compared against `against` tip to tip: the files from the two namespaces'
 `code_files` rows under the same path prefix, judged by blob; then, for the paths that
-differ, the definitions from the two namespaces' tree-sitter `code_symbols` rows. Each
+differ, the definitions from the two namespaces' tree-sitter `code_symbols` rows, their text
+compared through the content hashes of the `code_chunks` rows tagged with them. Each
 namespace is one branch's indexed head, so the answer says what the two indexes hold, not
 what a merge would do: it does not walk history and states no merge-base divergence. Both
 heads are pinned in the answer.
@@ -15,6 +16,7 @@ an unreadable one is skipped and disclosed, as in every fan-out Loom expands.
 from __future__ import annotations
 
 import asyncio
+from dataclasses import dataclass
 from typing import Any
 
 from server.code.api.models_branch import (
@@ -33,6 +35,7 @@ from server.code.app.spans import code_span, set_code_span_attributes, span_attr
 from server.code.domain.index.branch_diff import (
     DefinitionChange,
     FileDiff,
+    Fingerprints,
     Manifest,
     diff_definitions,
     diff_files,
@@ -87,17 +90,26 @@ async def handle_code_branch_diff(input: CodeBranchDiffInput) -> CodeBranchDiffO
     paths = files.paths
     read_paths = paths[:MAX_DEFINITION_PATHS]
     with code_span("branch_diff.definitions", route="branch_diff") as sp:
-        head_symbols, base_symbols = await asyncio.gather(
+        head_symbols, base_symbols, head_fps, base_fps = await asyncio.gather(
             repo.live_symbols_for_paths(org, ns, read_paths, _TIER),
             repo.live_symbols_for_paths(org, against, read_paths, _TIER),
+            repo.definition_fingerprints(org, ns, read_paths),
+            repo.definition_fingerprints(org, against, read_paths),
         )
-        changes, moved = diff_definitions(head_symbols, base_symbols)
+        changes, moved = diff_definitions(head_symbols, base_symbols, head_fps, base_fps)
         span_attrs(sp, paths=len(read_paths), definitions=len(changes))
     overlaps: list[BranchDiffOverlap] = []
     skipped: list[dict[str, str]] = []
     if input.overlaps:
         overlaps, skipped = await _overlaps(
-            repo, org, ns, against, changes, base_files, base_symbols, files, input.limit
+            repo,
+            org,
+            ns,
+            against,
+            changes,
+            _Base(base_files, base_symbols, base_fps),
+            files,
+            input.limit,
         )
     heads_after = await asyncio.gather(
         repo.get_state(org, ns, "git_head"), repo.get_state(org, against, "git_head")
@@ -182,14 +194,22 @@ def _definition(c: DefinitionChange) -> BranchDiffDefinition:
     )
 
 
+@dataclass(frozen=True)
+class _Base:
+    """`against`'s rows on the paths this diff names, which every sibling is compared to."""
+
+    files: Manifest
+    symbols: dict[str, list[dict[str, Any]]]
+    fingerprints: Fingerprints
+
+
 async def _overlaps(
     repo: CodeRepo,
     org: str,
     ns: str,
     against: str,
     here: list[DefinitionChange],
-    base_files: Manifest,
-    base_symbols: dict[str, list[dict[str, Any]]],
+    base: _Base,
     files: FileDiff,
     limit: int,
 ) -> tuple[list[BranchDiffOverlap], list[dict[str, str]]]:
@@ -210,10 +230,7 @@ async def _overlaps(
     if not here or not readable:
         return [], skipped
     results = await asyncio.gather(
-        *(
-            _overlap_with(repo, org, n, here, base_files, base_symbols, files.paths)
-            for n in readable
-        )
+        *(_overlap_with(repo, org, n, here, base, files.paths) for n in readable)
     )
     overlaps: list[BranchDiffOverlap] = []
     for n, found in zip(readable, results, strict=True):
@@ -247,8 +264,7 @@ async def _overlap_with(
     org: str,
     sibling: str,
     here: list[DefinitionChange],
-    base_files: Manifest,
-    base_symbols: dict[str, list[dict[str, Any]]],
+    base: _Base,
     paths: list[str],
 ) -> tuple[str, list[tuple[DefinitionChange, DefinitionChange]]] | None:
     """(the sibling's head, the definitions it shares with `here`), None without an index."""
@@ -260,11 +276,16 @@ async def _overlap_with(
     differing = [
         p
         for p in wanted
-        if (p in theirs) != (p in base_files)
-        or (p in theirs and not same_blob(theirs[p], base_files[p]))
+        if (p in theirs) != (p in base.files)
+        or (p in theirs and not same_blob(theirs[p], base.files[p]))
     ]
-    symbols = await repo.live_symbols_for_paths(org, sibling, differing, _TIER)
-    there, _moved = diff_definitions(symbols, {p: base_symbols.get(p, []) for p in differing})
+    symbols, fps = await asyncio.gather(
+        repo.live_symbols_for_paths(org, sibling, differing, _TIER),
+        repo.definition_fingerprints(org, sibling, differing),
+    )
+    there, _moved = diff_definitions(
+        symbols, {p: base.symbols.get(p, []) for p in differing}, fps, base.fingerprints
+    )
     return head, shared_changes(here, there)
 
 
