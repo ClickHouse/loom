@@ -38,7 +38,7 @@ from tests.integration._cell_each_fleet import (
     tls_pair,
 )
 from tests.integration._eventually import wait_until
-from tests.integration._pg_database import create_database
+from tests.integration._pg_database import create_database, drop_database
 from tests.integration._ports import free_port
 from tests.integration._resources import ch_client_from_env, ch_target, unique_org
 from tests.integration._spawn import ROOT, loom_server
@@ -190,23 +190,6 @@ def _drop_clickhouse(name):
         first = sys.exception()
         try:
             client.close()
-        except BaseException as error:  # Preserve a failed database deletion.
-            if first is None:
-                raise
-            first.add_note(f"cleanup client close also failed: {type(error).__name__}")
-
-
-async def _drop_postgres(dsn, name):
-    import asyncpg
-
-    client = await asyncpg.connect(dsn)
-    try:
-        # An unexpected backend refuses this ordinary DROP; it must never be terminated.
-        await client.execute(f'DROP DATABASE IF EXISTS "{name}"')
-    finally:
-        first = sys.exception()
-        try:
-            await client.close()
         except BaseException as error:  # Preserve a failed database deletion.
             if first is None:
                 raise
@@ -469,7 +452,7 @@ def _fresh_node(case, name, public_port):
         case.cleanup,
         "postgres",
         pg_name,
-        lambda n=pg_name: asyncio.run(_drop_postgres(case.admin_dsn, n)),
+        lambda n=pg_name: asyncio.run(drop_database(case.admin_dsn, n, force=False)),
     )
     database = "native_bots_" + uuid4().hex
     for db in (database, database + "_telemetry"):
@@ -655,6 +638,7 @@ def _prove_normal_cycle(case):
             own["current_fp"],
             own["next_fp"],
         )
+        # Normal provisioning proves both keys through OAuth, whoami and bots.list.
         _provision(
             {**later, "env": _operator(later, case.router, case.operator)},
             case.router,
@@ -664,7 +648,6 @@ def _prove_normal_cycle(case):
         assert asyncio.run(_local_prepared(later["env"]["LOOM_PG_DSN"])) == own
         directory = _directory_after_provision(case, later, registered, _operator_row(case))
         token_writes = _token_writes(later)
-        # Normal provisioning proves both keys through OAuth, whoami and bots.list.
         receipt = {
             "schema": "loom.native-prepared-bot-proof.v1",
             "token_writes": token_writes,
@@ -734,7 +717,7 @@ def test_normal_prepared_later_cell_proves_both_bootstrap_keys(
                 cleanup,
                 "postgres",
                 router_name,
-                lambda: asyncio.run(_drop_postgres(admin_dsn, router_name)),
+                lambda: asyncio.run(drop_database(admin_dsn, router_name, force=False)),
             )
             admin = ch_client_from_env(database="")
             resources.callback(_cleanup, cleanup_errors, admin.close)
