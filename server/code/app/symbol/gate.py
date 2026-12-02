@@ -50,6 +50,7 @@ async def handle_code_test_gate(input: CodeTestGateInput) -> CodeTestGateOutput:
     org, ns = resolve_code_identity(input.org, input.namespace)
     repo = CodeRepo()
     at = await at_commit.resolve(repo, org, ns, input.at, op="code.test_gate")
+    past = at is not None and at.past
 
     with code_span("test_gate.diff_parse") as sp:
         hunks, _, changes = _parse_unified_diff_full(input.diff) if input.diff else ({}, {}, {})
@@ -96,20 +97,24 @@ async def handle_code_test_gate(input: CodeTestGateInput) -> CodeTestGateOutput:
     with code_span("test_gate.tests", seeds=len(src_paths)) as sp:
         # at an older commit a coverage run counts only through `gate_inputs`, which keeps
         # the runs the commit contains: this read does not say which run wrote a row
-        past = at is not None and at.past
+        map_rows = 200
         test_map = (
-            await repo.test_map_for(org, ns, src_paths, limit=200, coverage=not past)
+            await repo.test_map_for(org, ns, src_paths, limit=map_rows, coverage=not past)
             if src_paths
             else []
         )
         span_attrs(sp, results=len(test_map))
     seen = at_commit.FilesAt()
+    map_cut = False
     if at is not None:
         with code_span("test_gate.at_commit") as sp:
+            read = len(test_map)
             links, test_map, seen = await at_commit.gate_inputs(
                 at, links, test_map, changed, op="code.test_gate"
             )
             span_attrs(sp, at_dropped=seen.dropped)
+        # the rows past a full read were never checked: the commit may hold their tests
+        map_cut = read == map_rows and len(test_map) < read
 
     gate = gate_of(links, changed, touched, test_map, limit=input.limit)
     # a test or unlinked row whose file differs between the commit and the head says so
@@ -123,7 +128,7 @@ async def handle_code_test_gate(input: CodeTestGateInput) -> CodeTestGateOutput:
         seed_paths=[*known_paths, *sorted(unindexed)],
         scip_paths=scip_paths,
         unindexed_paths=unindexed,
-        truncated=links.capped,
+        truncated=links.capped or map_cut,
     )
     # The graph is never proof that no test runs a definition: the answer is `measured`
     # only when a coverage run settled every touched definition and every changed line sat
@@ -183,7 +188,7 @@ async def handle_code_test_gate(input: CodeTestGateInput) -> CodeTestGateOutput:
         tests_unnamed=gate.tests_unnamed,
         untested_total=gate.untested_total,
         unlinked_total=gate.unlinked_total,
-        tests_capped=gate.tests_total > len(gate.tests),
+        tests_capped=gate.tests_total > len(gate.tests) or map_cut,
         untested_capped=gate.untested_total > len(gate.untested),
         unlinked_capped=gate.unlinked_total > len(gate.unlinked),
         by_hop_counts=by_hop_counts,

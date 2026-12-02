@@ -64,8 +64,9 @@ CAUSE_UNMAPPED = "unmapped_changes"
 CAUSE_NO_COVERAGE = "no_coverage"
 # code.test_gate only, with `at` older than the indexed head. The links and the touched
 # definitions are the head's: the links are kept for the test files the commit holds, so
-# a test or a call added to one of them after the commit still links, and the change's
-# hunks land on the head's definitions.
+# a test or a call added to one of them after the commit still links, as does a call added
+# after it to any file on the chain (only the test file's own change is flagged), and the
+# change's hunks land on the head's definitions.
 CAUSE_HEAD_LINKS = "head_links"
 CAUSES: tuple[str, ...] = (
     CAUSE_UNRESOLVED,

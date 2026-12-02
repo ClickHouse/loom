@@ -17,7 +17,7 @@ at the head carries the flag too.
 The commit must be one the indexed head contains, on the namespace's mirror; the indexed
 head's full sha needs no mirror. A namespace no entry indexes reads the scalar entry's
 mirror (`LOOM_CODE_*`) when it is in the scalar entry's org. One the mirror places
-outside the head, or an abbreviation that matches more than one object on it, is refused
+outside the head, or an abbreviation that matches more than one commit on it, is refused
 with a validation error. An entry's mirror still cloning, retrying a failed clone or not
 yet holding the indexed head answers `BackendUnavailableError`, a retry, when this host
 clones or fetches it: the read starts that clone or fetch. A mirror nothing fetches into
@@ -88,7 +88,7 @@ class FilesAt:
         return {"sha": at.sha, "head": at.head, "dropped": self.dropped}
 
 
-def _catching_up(op: str, why: str) -> BackendUnavailableError:
+def _retry(op: str, why: str) -> BackendUnavailableError:
     # half the wait before a failed clone or fetch is tried again: one under way, such as
     # the fetch of a missing head the refused read started, lands sooner
     wait = max(1, round(settings.code_bootstrap_mirror_retry_s / 2))
@@ -108,7 +108,7 @@ async def _mirror(cfg: Any, org: str, head: str, *, op: str) -> str:
     if cfg is not None:
         git_dir, gap = await mirrors.history_dir(cfg, op=op, head=head)
         if not git_dir:
-            raise _catching_up(op, gap) if mirrors.clones_here(cfg) else _refused(op, gap)
+            raise _retry(op, gap) if mirrors.clones_here(cfg) else _refused(op, gap)
         return git_dir
     if not history_enabled():
         raise _refused(op, mirrors.NO_GIT_HISTORY)
@@ -123,7 +123,7 @@ async def _mirror(cfg: Any, org: str, head: str, *, op: str) -> str:
 async def resolve(repo: Any, org: str, ns: str, at: str, *, op: str) -> AtCommit | None:
     """The commit `at` names, None for ''. The indexed head's full sha needs no mirror.
     A 422 when the namespace has no indexed head or no mirror, the mirror places the commit
-    outside the head or holds more than one object for the abbreviation, or it lacks the
+    outside the head or holds more than one commit for the abbreviation, or it lacks the
     head and this host fetches nothing into it; a 503 while an entry's mirror clones,
     retries a clone or fetches the head, and when a git call fails, as an ancestry walk
     that fails on two commits the mirror holds does."""
@@ -141,10 +141,10 @@ async def resolve(repo: Any, org: str, ns: str, at: str, *, op: str) -> AtCommit
         try:
             named, ambiguous = await gitrepo.commit_ids(git_dir, (at, head))
         except gitrepo.GitError as e:
-            raise _catching_up(op, "git did not answer") from e
+            raise _retry(op, "git did not answer") from e
         if head not in named:
             why = f"it does not hold the indexed head {head[:12]}"
-            raise _catching_up(op, f"{why} yet") if mirrors.fetches_here(cfg) else _refused(op, why)
+            raise _retry(op, f"{why} yet") if mirrors.fetches_here(cfg) else _refused(op, why)
         if at in ambiguous:
             raise ValidationError(f"{op}: at {at} is ambiguous on the mirror; give more characters")
         outside = ValidationError(f"{op}: at {at} is not a commit the indexed head contains")
@@ -153,7 +153,7 @@ async def resolve(repo: Any, org: str, ns: str, at: str, *, op: str) -> AtCommit
             raise outside
         placed = await commit_coverage.covered(git_dir, sha, head)
         if placed is None:  # the mirror holds both: the ancestry walk failed
-            raise _catching_up(op, "git did not answer")
+            raise _retry(op, "git did not answer")
         if not placed:
             raise outside
         return AtCommit(sha=sha, head=head, git_dir=git_dir)
@@ -172,7 +172,7 @@ async def files_at(
     try:
         ids = await gitrepo.blob_ids_at(at.git_dir, (at.sha, at.head), compared)
     except gitrepo.GitError as e:
-        raise _catching_up(op, f"git did not read the files at {at.sha[:12]}") from e
+        raise _retry(op, f"git did not read the files at {at.sha[:12]}") from e
     then, now = ids[at.sha], ids[at.head]
     absent = {p for p in wanted if p not in then}
     return FilesAt(absent, {p for p in compared - absent if then.get(p) != now.get(p)})
@@ -190,9 +190,9 @@ async def _runs_at(at: AtCommit, commits: Iterable[str], *, op: str) -> set[str]
     try:
         held = (await gitrepo.commit_ids(at.git_dir, unknown))[0] if unknown else {}
     except gitrepo.GitError as e:
-        raise _catching_up(op, "git did not answer") from e
+        raise _retry(op, "git did not answer") from e
     if held:
-        raise _catching_up(op, "git did not answer")
+        raise _retry(op, "git did not answer")
     return {c for c, ok in zip(wanted, placed, strict=True) if ok}
 
 

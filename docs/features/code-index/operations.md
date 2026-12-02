@@ -660,7 +660,9 @@ change's source files:
 - A test file the index rows name that the commit does not hold is left out, and
   `at.dropped` counts these files.
 - A test file the commit holds with other content than the head's stays and carries
-  `changed_since_at: true`. A test or a call added to it after the commit still links.
+  `changed_since_at: true`. A test or a call added to it after the commit still links. So
+  does a call added after the commit to any other file on the chain: only the test file's
+  own change is flagged.
 - The change in `files` and `diff` is the caller's own and is read as sent: its test files
   are never left out or counted. Its hunks land on the head's definitions, and a file in
   `files` alone touches every function the head holds in it. So when a changed source
@@ -674,23 +676,25 @@ change's source files:
 
 An answer at a commit older than the head is `lower_bound`, with `head_links` in `causes`
 when the change has a source file (a change of test files only reads nothing of the
-head), and `by_hop_counts` counts the nodes kept. `at` set to the head answers as the gate
-does without it.
+head), and `by_hop_counts` counts the nodes kept. When the test map's read hits its 200
+rows and `at` leaves some out, the rows past it were never checked: `tests_capped` is true
+and `truncated` is in `causes`. `at` set to the head answers as the gate does without it.
 
-`code.tests_for` takes the same `at`. It reads up to 500 matching tests at the head (with
-`closest`, its candidates: 400, or `limit` when larger) and every CMake list whose source
-globs cover an asked `builds` path, leaves out the files the commit does not hold and flags
-the changed ones before it applies `limit`. Its `at.dropped` counts the files left out of
-what it read. When it leaves out every test it read while more match, the empty page is
-`truncated` with no `verdict`: it says nothing about the tests it did not read. With
-`closest` it reads one candidate more than at the head to tell whether more share a facet,
-and scores the same candidates as the head; when more do, the answer is `truncated`.
+`code.tests_for` takes the same `at`. It reads up to 500 of the head's matching tests
+(with `closest`, its candidates: 400, or `limit` when larger) and every CMake list whose
+source globs cover an asked `builds` path, leaves out the files the commit does not hold
+and flags the changed ones before it applies `limit`. Its `at.dropped` counts the files
+left out of what it read. When it leaves out every test it read while more match, the
+empty page is `truncated` with no `verdict`: it says nothing about the tests it did not
+read. With `closest` it reads one candidate more than the head's read to tell whether more
+share a facet, and scores the same candidates as the head; when more do, the answer is
+`truncated`.
 
 The commit must be one the indexed head contains
 ([the bound](history-and-prs.md#history-stays-inside-the-indexed-head)), on the
 namespace's mirror; `at` equal to the indexed head's full sha reads no mirror. A namespace
 with no indexed head, a commit the mirror places outside the indexed head, or an
-abbreviation that matches more than one object on the mirror, is refused with a validation
+abbreviation that matches more than one commit on the mirror, is refused with a validation
 error. An entry's mirror that is still cloning, retrying a failed clone or has not fetched
 the indexed head yet answers 503 `BACKEND_UNAVAILABLE` with a retry hint when this host
 clones or fetches it (the entry names a remote this host may reach): the read starts that

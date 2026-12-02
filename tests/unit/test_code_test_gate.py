@@ -588,7 +588,7 @@ class _Repo:
             {k: v for k, v in r.items() if k != "method"}
             for r in self.map_rows
             if coverage or r["method"] != "coverage"
-        ]
+        ][:limit]
 
     async def coverage_files_for(self, org, ns, paths):
         return {p: f for p, f in self.coverage_files.items() if p in paths}

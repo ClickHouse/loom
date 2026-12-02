@@ -425,6 +425,8 @@ async def test_the_gate_at_the_merge_leaves_out_the_test_a_later_fix_added(
     assert [t["changed_since_at"] for t in out.touched_symbols] == [True]
     assert out.at == {"sha": mirror["old"], "head": mirror["head"], "dropped": 1}
     assert out.epistemic == "lower_bound" and "head_links" in out.causes
+    # the map read held every row: no row past it went unchecked
+    assert out.tests_capped is False and "truncated" not in out.causes
     # the walk's radius counts the nodes kept, not the test the commit lacks
     assert out.by_hop_counts == {1: 1} and now.by_hop_counts == {1: 1, 2: 1}
     # the trace row tells the read at the merge from the read at the head, by the commit
@@ -459,6 +461,22 @@ class _MeasuredRepo(_Repo):
 
     async def file_rows_for_paths(self, org, ns, paths):
         return {p: {"indexed_commit": self.head} for p in paths}
+
+
+async def test_a_full_test_map_read_the_commit_left_rows_out_of_is_capped(intel, mirror) -> None:
+    """250 map rows link the change and the read takes the strongest 200, of which the
+    commit holds 2. The 50 past the read were never checked, so `tests` is capped and the
+    answer `truncated`, though `limit` cut nothing."""
+    repo = _GateRepo(mirror["head"])
+    later = [f"tests/queries/0_stateless/9{i:04}_later.sql" for i in range(248)]
+    repo.map_rows = [
+        {"test_path": p, "src_path": SOURCE, "confidence": 0.8, "method": "include_graph"}
+        for p in [MAPPED, STEADY, *later]
+    ]
+    out = await _gate(intel, repo, diff=_DIFF, at=mirror["old"])
+    assert [t["test_path"] for t in out.tests if t["why"] == "test_map"] == [STEADY, MAPPED]
+    assert out.tests_total == len(out.tests) and out.tests_capped is True
+    assert "truncated" in out.causes and out.at["dropped"] == 199
 
 
 async def test_untested_is_empty_at_an_older_commit(intel, mirror) -> None:
@@ -696,6 +714,28 @@ class _WideRepo(_FacetRepo):
         return self.globs
 
 
+async def test_tests_for_closest_at_the_head_is_closest_without_at(monkeypatch, mirror) -> None:
+    from server.code.app import coverage as cc
+
+    asked = [("setting", "dialect")]
+    sets = [{"path": p, "facets": asked} for p in (GTEST, MAPPED, STEADY)]
+    repo = _WideRepo(mirror["head"], sets=sets)
+    facets._patch(monkeypatch, repo)
+
+    class _Now(facets._Input):
+        closest = True
+
+    class _In(_Now):
+        at = mirror["head"]
+
+    out = await cc.handle_code_tests_for(_In())
+    now = await cc.handle_code_tests_for(_Now())
+    run = {"at", "took_ms", "trace_run_id"}
+    assert out.model_dump(exclude=run) == now.model_dump(exclude=run) and now.tests
+    assert out.at == {"sha": mirror["head"], "head": mirror["head"], "dropped": 0}
+    assert repo.calls == [("sharing", 400), ("sharing", 400)]
+
+
 async def test_tests_for_closest_at_the_merge_scores_only_the_files_it_held(
     monkeypatch, mirror
 ) -> None:
@@ -808,11 +848,12 @@ async def test_tests_for_at_the_merge_leaves_out_a_later_glob_row(monkeypatch, m
     assert out.total == 2 and out.at["dropped"] == 1
 
 
-async def test_tests_for_counts_at_most_limit_glob_rows_at_the_head_and_at_an_older_commit(
+async def test_tests_for_undercounts_glob_rows_past_limit_at_the_head_and_at_an_older_commit(
     monkeypatch, mirror
 ) -> None:
-    """More glob rows than `limit`: both reads count `limit` of them, the older commit's
-    after it leaves out the list it does not hold."""
+    """More glob rows than `limit`: both reads count only `limit` of them, so `total`
+    undercounts and the page is not `truncated`, the head's behaviour; the older commit
+    counts after it leaves out the list it does not hold."""
     from server.code.app import coverage as cc
 
     globs = [_glob(GTEST), *(_glob(STEADY, ordinal=i) for i in range(1, 31))]

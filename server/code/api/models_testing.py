@@ -51,7 +51,7 @@ class CodeTestGateInput(_CodeIdentity):
     # reviewed PR: the head's links less the test files it does not hold and the coverage
     # runs it does not contain; '' = the indexed head. `files` and `diff` are read as sent,
     # the hunks against the head's definitions. A commit the mirror places outside the
-    # indexed head, an abbreviation that matches more than one object on the mirror, or
+    # indexed head, an abbreviation that matches more than one commit on the mirror, or
     # no mirror to read, is refused (422); an entry's mirror this host is still cloning or
     # fetching into, or a git call that fails, answers 503.
     at: str = Field(default="", max_length=40, pattern=r"^([0-9a-fA-F]{4,40})?$")
@@ -241,7 +241,8 @@ class CodeTestGateOutput(BaseModel):
     untested_total: int = 0
     # Rows of `unlinked` before `limit`.
     unlinked_total: int = 0
-    # True when `limit` cut `tests` short of `tests_total`.
+    # True when `limit` cut `tests` short of `tests_total`, or at an older `at` when the
+    # test map's read hit its 200 rows and `at` left some out (`truncated` too).
     tests_capped: bool = False
     # True when `limit` cut `untested` short of `untested_total`.
     untested_capped: bool = False
@@ -259,16 +260,18 @@ class CodeTestGateOutput(BaseModel):
     epistemic: str = "lower_bound"
     # What limits the answer, from code.callers' causes (unresolved_calls,
     # ambiguous_calls, treesitter_only_files, external_calls, truncated: a hop read or the
-    # read of the coverage rows hit its limit), which limit `tests` under either
+    # read of the coverage rows hit its limit, or `tests_capped` says the test map's did
+    # at an older `at`), which limit `tests` under either
     # `epistemic`, and three of its own that make it `lower_bound`: `unmapped_changes` (a
     # changed line sits in no definition the index holds: module-level code, text added
     # above a definition, a file with no definition or one the index does not hold) and
     # `no_coverage` (no verified coverage run measured a touched definition), and with
     # `at` older than the head and a changed source file `head_links` (the links and the
     # touched definitions are the head's: the links are kept for the test files the commit
-    # holds, so a test or a call added to one of them after it still links). Empty under
-    # `lower_bound` for a change of test files only: the gate lists the changed tests and
-    # does not look for the tests that use a changed test helper.
+    # holds, so a test or a call added to one of them after it still links, as does a call
+    # added after it to any file on the chain; only the test file's own change is
+    # flagged). Empty under `lower_bound` for a change of test files only: the gate lists
+    # the changed tests and does not look for the tests that use a changed test helper.
     causes: list[str] = Field(default_factory=list)
     # Distinct symbols reached per hop BEFORE any slicing: {1: n, 2: m}; with `at`, the
     # nodes kept at that commit. The true size of the radius when `truncated` says the
@@ -318,7 +321,7 @@ class CodeTestsForInput(_CodeIdentity):
     # A commit (4 to 40 hex chars) to answer as of, such as the merge commit of the
     # reviewed PR: the head's tests less the files it does not hold; '' = the indexed
     # head. A commit the mirror places outside the indexed head, an abbreviation that
-    # matches more than one object on the mirror, or no mirror to read, is refused (422);
+    # matches more than one commit on the mirror, or no mirror to read, is refused (422);
     # an entry's mirror this host is still cloning or fetching into, or a git call that
     # fails, answers 503.
     at: str = Field(default="", max_length=40, pattern=r"^([0-9a-fA-F]{4,40})?$")
