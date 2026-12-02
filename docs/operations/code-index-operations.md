@@ -1362,7 +1362,10 @@ module that failed to build in that pass makes it `module`, since its cause is o
 that pass's output; else a held run makes it `file_refused`, whose fix names the cap to
 raise; else an unreachable module makes it `unavailable`; else it is ok. The record
 names the held and unreachable modules beside its kind's own, so a pass that builds the
-failed module beside a hold turns its record back to `file_refused`.
+failed module beside a hold turns its record back to `file_refused`. A pass of one run
+that is held whole builds nothing and writes the hold's record the same way. A `module`
+record written beside a hold keeps the refusal's own line, so the next record's fix still
+names the cap.
 
 The record is read where each reader already looks:
 

@@ -1073,6 +1073,9 @@ async def test_a_pass_writes_the_record_its_own_modules_give_whatever_was_stored
     assert {m for m in ("lib", "svc") if m in record.error} == named
     if kind == "module":
         assert record.fix == tier_health.fix_for("module", "")
+        if svc_held and stored == "file_refused":
+            # the refusal's own line stays beside the module failure, for the pass after
+            assert _REFUSED in record.error
     elif kind == "dependency_unavailable":
         assert "LOOM_CODE_SCIP_GO_PRIVATE" in record.fix
     elif kind == "file_refused":
@@ -1082,3 +1085,43 @@ async def test_a_pass_writes_the_record_its_own_modules_give_whatever_was_stored
             assert record.fix == tier_health.fix_for("file_refused", _REFUSED)
     else:
         assert record.fix == ""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stored", ["none", "ok", "module", "unavailable", "file_refused"])
+@pytest.mark.parametrize("watermark", ["b", ""])
+async def test_a_pass_held_whole_writes_the_holds_record_whatever_was_stored(
+    monkeypatch, tmp_path: Path, stored: str, watermark: str
+) -> None:
+    from server.code.app.index.compiler_tier import _refusal_hold
+    from server.code.app.index.delta_file import delta_caps
+    from server.code.domain.index import tier_health
+
+    base = watermark * 40
+    state = {
+        "git_head": "c" * 40,
+        "scip_commit_go": base,
+        "scip_commit_go_retry": "",
+        "tier_health:go": _stored(stored),
+    }
+    # a `module` record no retry key names clears the watermark: the full run is held
+    held_base = "" if stored == "module" else base
+    hold = _refusal_hold(held_base, "c" * 40, delta_caps(), w._delta_shape(_Cfg()))
+    state["scip_commit_go_refused"] = json.dumps([hold])
+    harness = AsyncMock()
+    _host(monkeypatch, tmp_path)
+    monkeypatch.setattr(w, "git", AsyncMock())
+    monkeypatch.setattr(w, "_run_harness", harness)
+    p1, p2 = _patched(_stateful_repo(state), [_Cfg()])
+    for _ in range(2):  # the second pass finds the record it wrote and keeps it
+        with p1, p2:
+            res = await w.run_pass()
+        assert not res.errors, res.errors
+    harness.assert_not_called()
+    record = tier_health.parse("go", state["tier_health:go"])
+    assert record is not None
+    assert (record.state, record.kind) == ("failing", "file_refused"), record
+    assert "LOOM_CODE_SCIP_DELTA_MAX_NODES" in record.fix
+    if stored == "file_refused":
+        assert record.fix == tier_health.fix_for("file_refused", _REFUSED)
+    assert state["scip_commit_go"] == held_base

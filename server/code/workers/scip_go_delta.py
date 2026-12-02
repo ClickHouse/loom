@@ -33,7 +33,8 @@ writes the record its own modules give, whatever record it finds (`_record_pass`
 module that failed to build in it (kind `module`), else a held run (`file_refused`,
 whose fix names the cap to raise), else a module it could not fetch (`unavailable`),
 else ok. The record names the held and unreachable modules of the pass beside its
-kind's own.
+kind's own. A pass of one run held whole writes the hold's record the same way. A
+`module` record beside a hold keeps the refusal's own line.
 
 House rule: the SERVER never parses protobuf — scip-go and the
 conversion run in subprocesses; the worker consumes the JSON deltas.
@@ -273,8 +274,8 @@ def _failed_dir(line: str) -> str:
 
 async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResult) -> bool:
     """False when `run_tier` must keep the tier's record: the pass built nothing while a
-    module failure or an `unavailable` note stands, it just noted one, a refused delta
-    holds the tier (`refusal_held`), or a held run's record reads as it should. True
+    module failure or an `unavailable` note stands, it just noted one, or a held run's
+    record reads as it should (`_record_pass`; a pass held whole writes it too). True
     otherwise."""
     target = await compiler_target(repo, cfg)
     if not target:
@@ -296,7 +297,9 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResu
     if (not scip_commit or not retry) and await refusal_held(
         repo, cfg, WATERMARK, scip_commit, target, result, shape
     ):
-        return False
+        # Held whole: the pass writes the hold's record, as a held run does (`_record_pass`).
+        run = f"{scip_commit[:12]}..{target[:12]}" if scip_commit else "full run"
+        return await _record_pass(repo, cfg, [], [f"{run}: delta refused; {REFUSAL_HELD}"])
     checkout, bare, missing = await asyncio.to_thread(_resolve_paths, cfg)
     if missing:
         result.skipped.append(f"{cfg.namespace}: {missing}")
@@ -351,12 +354,13 @@ async def _record_pass(repo: CodeRepo, cfg: RepoConfig, failed: list[str], held:
     `unavailable`, not failed. Else ok. Each record names the held and unreachable
     modules too, the broken last, where the kept tail keeps them."""
     broken, unreachable = split_module_failures(failed)
+    # The refusal's own words name the cap it met: kept while the record carries them.
+    record = await _tier_record(repo, cfg) if held else None
+    cause = _refusal_cause(record)
     if broken:
-        raise TierDegraded("; ".join(unreachable + held + broken), kind="module")
+        text = "; ".join(unreachable + held + broken)
+        raise TierDegraded("\n".join([text, *cause]), kind="module")
     if held:
-        # The refusal's own words name the cap it met: kept while the record carries them.
-        record = await _tier_record(repo, cfg)
-        cause = _refusal_cause(record)
         error = TierDegraded(
             "\n".join(["; ".join(unreachable + held), *cause]), kind="file_refused"
         )
