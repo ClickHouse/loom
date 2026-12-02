@@ -156,7 +156,6 @@ async def test_namespace_retirement_clears_the_crawl_selection(
 async def test_a_listing_shows_crawl_options_only_to_an_operator_from_cached_grants(
     in_request: None, world: dict[str, list[Any]], monkeypatch: pytest.MonkeyPatch, operator: bool
 ) -> None:
-
     asked: list[bool] = []
 
     async def checked(_src: KnowledgeSource, *, fresh: bool = True) -> None:
@@ -200,7 +199,6 @@ async def test_a_listing_shows_crawl_options_only_to_an_operator_from_cached_gra
 async def test_a_provider_outage_answers_retryably_and_a_refusal_does_not(
     in_request: None, raised: str, retryable: bool
 ) -> None:
-
     errors: dict[str, Exception] = {
         "unreachable": _vendor.Unreachable("delegated read unavailable"),
         "rate-limited": _vendor.RateLimited("delegated read", status=429),
