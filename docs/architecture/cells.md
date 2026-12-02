@@ -319,12 +319,12 @@ An unscoped, verified platform admin requests this cell's placement evidence wit
 this process's recorded identity. Missing configuration, a failed router read, an older
 router without the capacity route, an invalid answer or a concurrent observation reports
 `status: unknown` with a fixed reason and no count or quota fields. Reads use this cell's
-router credential, the configured router timeout, an 8 KiB response-body bound and one
-observation per process without a waiter queue. Responses carry `Cache-Control: no-store`.
-Anonymous, invalid, revoked and namespace-scoped tokens receive no capacity block and
-trigger no capacity read. Default health and readiness probes are unchanged. This block
-reports placement limits; it contains no write rates, namespace row counts, footprint
-estimates or vector admission metrics.
+router credential, the configured router timeout, an 8 KiB response-body bound (a compressed
+reply reports `unknown`) and one observation per process without a waiter queue. Responses
+carry `Cache-Control: no-store`. Anonymous, invalid, revoked and namespace-scoped tokens
+receive no capacity block and trigger no capacity read. Default health and readiness probes
+are unchanged. This block reports placement limits; it contains no write rates, namespace
+row counts, footprint estimates or vector admission metrics.
 
 With the directory unreachable, rules 1 to 4 route from the router's cached cells; a
 lookup of an org it has not cached and a placement answer 503.

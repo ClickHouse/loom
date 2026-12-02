@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import gzip
 import json
 from typing import Any
 from unittest.mock import AsyncMock
@@ -176,6 +177,7 @@ def test_default_health_and_probes_do_not_read_capacity(app: FastAPI, router: _R
         "deep-json",
         "duplicate-key",
         "redirect",
+        "gzip",
     ],
 )
 def test_unavailable_or_untrusted_router_evidence_never_becomes_a_zero_count(
@@ -205,6 +207,15 @@ def test_unavailable_or_untrusted_router_evidence_never_becomes_a_zero_count(
             return httpx.Response(200, content=body)
 
         monkeypatch.setattr(router, "handle", raw)
+    elif failure == "gzip":
+
+        async def compressed(request: httpx.Request) -> httpx.Response:
+            router.calls.append(request)
+            assert request.headers["Accept-Encoding"] == "identity"
+            packed = gzip.compress(json.dumps(router.answer).encode())
+            return httpx.Response(200, content=packed, headers={"Content-Encoding": "gzip"})
+
+        monkeypatch.setattr(router, "handle", compressed)
     elif failure == "redirect":
 
         async def redirect(request: httpx.Request) -> httpx.Response:

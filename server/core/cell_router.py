@@ -36,6 +36,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING
 
 from server.core import cell
+from server.core.capped_body import read_capped
 from server.core.cell_identity import is_cell_name
 from server.core.strict_json import decode_json
 from server.settings import settings
@@ -260,15 +261,18 @@ async def placement_capacity() -> dict[str, object]:
             async with client.stream(
                 "GET",
                 f"{router_url()}/cells/v1/cells/{name}/capacity",
-                headers={"Authorization": f"Bearer {settings.cell_router_token}"},
+                headers={
+                    "Authorization": f"Bearer {settings.cell_router_token}",
+                    "Accept-Encoding": "identity",
+                },
             ) as response:
-                if response.status_code != 200:
+                # A compressed reply would be inflated before the byte bound sees it.
+                encoding = response.headers.get("content-encoding", "identity")
+                if response.status_code != 200 or encoding.lower() != "identity":
                     return unknown
-                body = bytearray()
-                async for piece in response.aiter_bytes():
-                    body.extend(piece)
-                    if len(body) > _CAPACITY_MAX_BYTES:
-                        return unknown  # the rest is never read
+                body = await read_capped(response, _CAPACITY_MAX_BYTES)
+            if body is None:
+                return unknown
             answer = _placement_evidence(decode_json(body.decode()), name, deployment_id)
             return (
                 {"status": "known", "source": "router", **answer} if answer is not None else unknown
