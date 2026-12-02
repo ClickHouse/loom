@@ -890,7 +890,7 @@ def _top_level_records(data: bytes):
             pos = skip(pos, wire, field, 0)
 
 
-def _document_path_bytes(payload: bytes | memoryview) -> bytes:
+def _document_path_bytes(payload: bytes) -> bytes:
     """A serialized Document's relative_path (field 1) as the raw bytes, read
     without parsing its occurrences. A singular field written more than once
     takes its last value, as the protobuf parser takes it."""
