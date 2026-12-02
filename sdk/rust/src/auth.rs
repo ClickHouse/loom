@@ -63,6 +63,11 @@ impl Auth {
         (state.0, decode_token_claims(Some(&state.1)))
     }
 
+    pub(crate) fn generation_for(&self, token: &str) -> Option<u64> {
+        let state = self.state.read().unwrap_or_else(|e| e.into_inner());
+        (state.1 == token).then_some(state.0)
+    }
+
     fn save(&self, token: String) -> Result<String, Error> {
         Self::header(&token)?;
         let token = token.trim().to_owned();

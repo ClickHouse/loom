@@ -763,6 +763,44 @@ async fn empty_api_key_uses_environment_credentials() {
 }
 
 #[tokio::test]
+async fn damaged_discovery_uses_legacy_first_line() {
+    discovery_regressions(false).await;
+}
+
+#[cfg(feature = "blocking")]
+#[tokio::test]
+async fn blocking_damaged_discovery_uses_legacy_first_line() {
+    discovery_regressions(true).await;
+}
+
+#[tokio::test]
+async fn legacy_token_uses_first_line() {
+    discovery_case("legacy_multiline", Some("fallback"), false).await;
+}
+
+#[cfg(feature = "blocking")]
+#[tokio::test]
+async fn blocking_legacy_token_uses_first_line() {
+    discovery_case("legacy_crlf", Some("fallback"), true).await;
+}
+
+async fn discovery_regressions(blocking: bool) {
+    for (case, expected) in [
+        ("corrupt", Some("fallback")),
+        ("missing_profiles", Some("fallback")),
+        ("invalid_profiles", Some("fallback")),
+        ("unreadable", Some("fallback")),
+        ("legacy_multiline", Some("fallback")),
+        ("legacy_crlf", Some("fallback")),
+        ("legacy_leading_blank", Some("fallback")),
+        ("legacy_blank", None),
+        ("explicit_corrupt", None),
+    ] {
+        discovery_case(case, expected, blocking).await;
+    }
+}
+
+#[tokio::test]
 async fn empty_api_key_uses_profile_or_legacy_credentials() {
     for (case, expected) in [
         ("empty", Some("old")),
@@ -803,6 +841,27 @@ async fn discovery_case(case: &str, expected: Option<&str>, blocking: bool) {
     }
     std::fs::write(dir.path().join(".loom/credentials"), data.to_string()).unwrap();
     std::fs::write(dir.path().join(".loom/token"), "fallback\n").unwrap();
+    let path = dir.path().join(".loom/credentials");
+    match case {
+        "corrupt" | "explicit_corrupt" => std::fs::write(&path, "{").unwrap(),
+        "missing_profiles" => std::fs::write(&path, "{}").unwrap(),
+        "invalid_profiles" => std::fs::write(&path, r#"{"profiles":[]}"#).unwrap(),
+        "unreadable" => {
+            std::fs::remove_file(&path).unwrap();
+            std::fs::create_dir(&path).unwrap();
+        }
+        case if case.starts_with("legacy_") => {
+            std::fs::remove_file(&path).unwrap();
+            let token = match case {
+                "legacy_multiline" => "fallback\nignored\n",
+                "legacy_crlf" => "fallback\r\nignored\r\n",
+                "legacy_leading_blank" => "\n \nfallback\nignored\n",
+                _ => " \r\n \n",
+            };
+            std::fs::write(path.with_file_name("token"), token).unwrap();
+        }
+        _ => {}
+    }
     if case == "empty_no_credentials" {
         std::fs::remove_file(dir.path().join(".loom/credentials")).unwrap();
         std::fs::remove_file(dir.path().join(".loom/token")).unwrap();
@@ -833,6 +892,9 @@ async fn discovery_case(case: &str, expected: Option<&str>, blocking: bool) {
         String::from_utf8_lossy(&result.stdout),
         String::from_utf8_lossy(&result.stderr)
     );
+    if case == "explicit_corrupt" {
+        return;
+    }
     let request = server.request().await;
     assert_eq!(
         request.headers.get("authorization").cloned(),
@@ -858,12 +920,18 @@ async fn discovery_child() {
             let builder = clickhouse_loom::blocking::Client::builder("org", "ns", "bot");
             let builder = if case == "explicit_environment" {
                 builder.api_key("explicit")
+            } else if case == "explicit_corrupt" {
+                builder.profile("test")
             } else if case == "empty_profile" {
                 builder.api_key("").profile("test")
             } else {
                 builder.api_key("")
             };
-            builder.build().unwrap().get("key").unwrap();
+            if case == "explicit_corrupt" {
+                assert!(builder.build().is_err());
+            } else {
+                builder.build().unwrap().get("key").unwrap();
+            }
         })
         .join()
         .unwrap();
@@ -872,12 +940,17 @@ async fn discovery_child() {
     let builder = Client::builder("org", "ns", "bot");
     let builder = match case.as_str() {
         "profile" => builder.profile("test"),
+        "explicit_corrupt" => builder.profile("test"),
         "empty_profile" => builder.api_key("").profile("test"),
         "explicit_environment" => builder.api_key("explicit"),
         case if case.starts_with("empty") => builder.api_key(""),
         _ => builder,
     };
-    builder.build().unwrap().get("key").await.unwrap();
+    if case == "explicit_corrupt" {
+        assert!(builder.build().is_err());
+    } else {
+        builder.build().unwrap().get("key").await.unwrap();
+    }
 }
 
 #[tokio::test]
@@ -965,6 +1038,243 @@ async fn permission_cache_and_claims_follow_changed_credentials() {
         second.headers["authorization"]
     );
     assert_eq!(client.token_claims().unwrap().roles, vec!["writer"]);
+}
+
+fn permission_token(role: &str, serial: usize) -> String {
+    use base64::Engine;
+    let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(
+        json!({"org":"org", "namespaces":["ns"], "roles":[role], "sub":serial.to_string()})
+            .to_string(),
+    );
+    format!("h.{payload}.s")
+}
+
+fn permission_response() -> String {
+    let ops: Vec<_> = [("memory.set", "writer"), ("memory.get", "viewer")]
+        .into_iter()
+        .map(|(name, role)| {
+            json!({
+                "name":name, "path":format!("/v1/{name}"), "mcp_tool":name,
+                "mcp_tier":"core", "required_role":role, "budget_p99_ms":1000,
+                "idempotent":true, "audit":true, "request_fields":[]
+            })
+        })
+        .collect();
+    response(
+        200,
+        json!({"build_commit":"build", "schema_version":"schema", "ops":ops}),
+        "",
+    )
+}
+
+struct PermissionProvider {
+    calls: Arc<std::sync::atomic::AtomicUsize>,
+    rotate: bool,
+    refreshed: AtomicBool,
+}
+
+impl clickhouse_loom::CredentialProvider for PermissionProvider {
+    fn token(&self) -> clickhouse_loom::CredentialFuture<'_> {
+        let serial = self.calls.fetch_add(1, Ordering::SeqCst);
+        let token = if self.refreshed.load(Ordering::SeqCst) {
+            permission_token("writer", 100)
+        } else {
+            permission_token("viewer", if self.rotate { serial } else { 0 })
+        };
+        Box::pin(async move { Ok(token) })
+    }
+
+    fn refresh<'a>(&'a self, _rejected: &'a str) -> clickhouse_loom::CredentialFuture<'a> {
+        Box::pin(async {
+            self.refreshed.store(true, Ordering::SeqCst);
+            Ok(permission_token("writer", 100))
+        })
+    }
+}
+
+fn permission_client(
+    server: &Server,
+    rotate: bool,
+) -> (Client, Arc<std::sync::atomic::AtomicUsize>) {
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let client = Client::builder("org", "ns", "bot")
+        .base_url(&server.url)
+        .credential_provider(PermissionProvider {
+            calls: calls.clone(),
+            rotate,
+            refreshed: AtomicBool::new(false),
+        })
+        .build()
+        .unwrap();
+    (client, calls)
+}
+
+#[tokio::test]
+async fn permissions_acquire_once_and_keep_the_request_claims() {
+    let server = Server::new(vec![permission_response(), permission_response()]);
+    let (client, calls) = permission_client(&server, true);
+    let caps = client.permissions(Duration::ZERO).await.unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(caps.role(Some("ns")), Some("viewer"));
+    assert_eq!(
+        server.request().await.headers["authorization"],
+        format!("Bearer {}", permission_token("viewer", 0))
+    );
+    assert_eq!(client.can_call("memory.set").await.unwrap(), Some(false));
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        server.request().await.headers["authorization"],
+        format!("Bearer {}", permission_token("viewer", 1))
+    );
+}
+
+#[tokio::test]
+async fn permissions_reuse_cache_for_an_unchanged_provider_token() {
+    let server = Server::new(vec![permission_response(), permission_response()]);
+    let (client, calls) = permission_client(&server, false);
+    assert_eq!(client.can_call("memory.set").await.unwrap(), Some(false));
+    assert_eq!(client.can_call("memory.get").await.unwrap(), Some(true));
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    server.request().await;
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), server.request())
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn permissions_use_the_token_that_succeeded_after_401() {
+    let server = Server::new(vec![
+        response(401, "{}", ""),
+        permission_response(),
+        permission_response(),
+    ]);
+    let (client, calls) = permission_client(&server, false);
+    let caps = client.permissions(Duration::ZERO).await.unwrap();
+    assert_eq!(caps.role(Some("ns")), Some("writer"));
+    assert_eq!(caps.can_call("memory.set", Some("ns")), Some(true));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        server.request().await.headers["authorization"],
+        format!("Bearer {}", permission_token("viewer", 0))
+    );
+    assert_eq!(
+        server.request().await.headers["authorization"],
+        format!("Bearer {}", permission_token("writer", 100))
+    );
+    assert_eq!(client.can_call("memory.set").await.unwrap(), Some(true));
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), server.request())
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn concurrent_token_change_keeps_claims_without_caching_an_old_response() {
+    struct Provider(Arc<std::sync::RwLock<String>>);
+    impl clickhouse_loom::CredentialProvider for Provider {
+        fn token(&self) -> clickhouse_loom::CredentialFuture<'_> {
+            let token = self.0.read().unwrap().clone();
+            Box::pin(async move { Ok(token) })
+        }
+    }
+    let server = Server::new(vec![
+        "pair".into(),
+        permission_response(),
+        permission_response(),
+        permission_response(),
+    ]);
+    let old = permission_token("viewer", 0);
+    let new = permission_token("writer", 1);
+    let token = Arc::new(std::sync::RwLock::new(old.clone()));
+    let client = Client::builder("org", "ns", "bot")
+        .base_url(&server.url)
+        .credential_provider(Provider(token.clone()))
+        .build()
+        .unwrap();
+    let first = client.clone();
+    let first = tokio::spawn(async move { first.permissions(Duration::from_secs(60)).await });
+    let sent = server.request().await;
+    *token.write().unwrap() = new.clone();
+    client
+        .call::<Value>("ops.health", &json!({}), Default::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        server.request().await.headers["authorization"],
+        format!("Bearer {new}")
+    );
+    let caps = first.await.unwrap().unwrap();
+    assert_eq!(caps.role(Some("ns")), Some("viewer"));
+    assert_eq!(sent.headers["authorization"], format!("Bearer {old}"));
+    assert_eq!(caps.can_call("memory.set", Some("ns")), Some(false));
+    assert_eq!(client.token_claims().unwrap().roles, ["writer"]);
+    assert_eq!(
+        client
+            .permissions(Duration::from_secs(60))
+            .await
+            .unwrap()
+            .role(Some("ns")),
+        Some("writer")
+    );
+    assert_eq!(
+        server.request().await.headers["authorization"],
+        format!("Bearer {new}")
+    );
+    assert_eq!(client.can_call("memory.set").await.unwrap(), Some(true));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), server.request())
+            .await
+            .is_err()
+    );
+}
+
+#[cfg(feature = "blocking")]
+#[test]
+fn blocking_permissions_bind_refresh_claims_and_reuse_cache() {
+    let server = Server::new(vec![
+        response(401, "{}", ""),
+        permission_response(),
+        permission_response(),
+    ]);
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let client = clickhouse_loom::blocking::Client::builder("org", "ns", "bot")
+        .base_url(&server.url)
+        .credential_provider(PermissionProvider {
+            calls: calls.clone(),
+            rotate: false,
+            refreshed: AtomicBool::new(false),
+        })
+        .build()
+        .unwrap();
+    assert_eq!(client.can_call("memory.set").unwrap(), Some(true));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        client
+            .permissions(Duration::from_secs(60))
+            .unwrap()
+            .role(Some("ns")),
+        Some("writer")
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        assert_eq!(
+            server.request().await.headers["authorization"],
+            format!("Bearer {}", permission_token("viewer", 0))
+        );
+        assert_eq!(
+            server.request().await.headers["authorization"],
+            format!("Bearer {}", permission_token("writer", 100))
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), server.request())
+                .await
+                .is_err()
+        );
+    });
 }
 
 #[cfg(feature = "blocking")]

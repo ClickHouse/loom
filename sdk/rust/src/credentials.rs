@@ -53,7 +53,10 @@ impl StoredLogin {
             .ok()
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| "default".into());
-        let data = read(&path)?;
+        let data = match read(&path) {
+            Ok(data) => data,
+            Err(_) => return Ok(None),
+        };
         let Some(entry) = data["profiles"].get(name.trim()) else {
             return Ok(None);
         };

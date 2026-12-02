@@ -169,20 +169,34 @@ impl Client {
     /// A snapshot at most `max_age` old is reused; a zero age fetches again. A
     /// failed fetch is an error and is not cached.
     pub async fn permissions(&self, max_age: Duration) -> Result<Capabilities, Error> {
-        self.auth.token().await?;
+        let token = self.auth.token().await?;
+        self.permissions_with_token(max_age, token).await
+    }
+
+    async fn permissions_with_token(
+        &self,
+        max_age: Duration,
+        token: String,
+    ) -> Result<Capabilities, Error> {
         let mut cache = self.capabilities.lock().await;
-        let (generation, claims) = self.auth.snapshot();
+        let generation = self.auth.generation_for(&token);
         if let Some((_, caps)) = cache.as_ref().filter(|(version, caps)| {
-            *version == generation && !max_age.is_zero() && caps.age() <= max_age
+            Some(*version) == generation && !max_age.is_zero() && caps.age() <= max_age
         }) {
             return Ok(caps.clone());
         }
-        let output = self
-            .capabilities(crate::OpsCapabilitiesInput::new())
-            .await?;
-        let stable = self.auth.snapshot().0 == generation;
-        let caps = Capabilities::new(output, if stable { claims } else { None });
-        if stable {
+        let (output, token) = self
+            .call_with_token(
+                "ops.capabilities",
+                &crate::OpsCapabilitiesInput::new(),
+                CallOptions::default(),
+                Some(token),
+            )
+            .await
+            .map_err(|failure| failure.error)?;
+        let caps = Capabilities::new(output.data, crate::token::decode_token_claims(Some(&token)));
+        // A concurrent request can replace credentials while this fetch is pending.
+        if let Some(generation) = self.auth.generation_for(&token) {
             *cache = Some((generation, caps.clone()));
         }
         Ok(caps)
@@ -197,15 +211,15 @@ impl Client {
             .as_str()
             .unwrap_or_default()
             .trim();
-        self.auth.token().await?;
-        let claims = self.token_claims();
+        let token = self.auth.token().await?;
+        let claims = crate::token::decode_token_claims(Some(&token));
         if claims.as_ref().and_then(|c| c.org.as_deref()) != Some(org)
             || crate::token::role_on(claims.as_ref(), Some(namespace)).is_none()
             || !supports_namespace_hint(op)
         {
             return Ok(None);
         }
-        let caps = self.permissions(CAPS_MAX_AGE).await?;
+        let caps = self.permissions_with_token(CAPS_MAX_AGE, token).await?;
         let Some(token_org) = caps
             .claims
             .as_ref()
@@ -358,6 +372,18 @@ impl Client {
         request: &impl Serialize,
         options: CallOptions,
     ) -> Result<CallResult<T>, CallFailure> {
+        self.call_with_token(op, request, options, None)
+            .await
+            .map(|(result, _)| result)
+    }
+
+    async fn call_with_token<T: DeserializeOwned>(
+        &self,
+        op: &str,
+        request: &impl Serialize,
+        options: CallOptions,
+        token: Option<String>,
+    ) -> Result<(CallResult<T>, String), CallFailure> {
         if !valid_operation(op) {
             return Err(Error::Input("operation must be a dotted identifier".into()).into());
         }
@@ -458,7 +484,10 @@ impl Client {
         let mut slept = Duration::ZERO;
         let mut paced = Duration::ZERO;
         let mut refreshed = false;
-        let mut token = self.auth.token().await?;
+        let mut token = match token {
+            Some(token) => token,
+            None => self.auth.token().await?,
+        };
         let mut ambiguity = None;
         loop {
             attempt += 1;
@@ -530,7 +559,7 @@ impl Client {
                             log::error!(target: "clickhouse_loom", "{op} invalid_response status={} attempts={sent} rid={request_id}", status.as_u16());
                         }
                         return match result {
-                            Ok(data) => Ok(CallResult { data, metadata }),
+                            Ok(data) => Ok((CallResult { data, metadata }, token)),
                             Err(error) => Err(CallFailure {
                                 error,
                                 metadata: Some(Box::new(metadata)),
@@ -830,7 +859,8 @@ impl ClientBuilder {
             if provider.is_none() {
                 token = crate::credentials::default_path()
                     .ok()
-                    .and_then(|path| std::fs::read_to_string(path.with_file_name("token")).ok());
+                    .and_then(|path| std::fs::read_to_string(path.with_file_name("token")).ok())
+                    .map(|text| text.trim().lines().next().unwrap_or("").trim().to_owned());
             }
         }
         let auth = crate::auth::Auth::new(token.unwrap_or_default(), provider)?;
