@@ -28,8 +28,8 @@ The worker uses `LOOM_CODE_GITHUB_TOKEN` or the entry's `github_token`, else Git
 anonymous rate limit. A release-branch namespace holds the PRs merged into that branch,
 so "what changed on 2.4" reads the 2.4 namespace. Each pass syncs what changed since
 its cursor, then, with a token, walks back through `LOOM_CODE_PR_BACKFILL_MONTHS` (12)
-of merged PRs from where the last walk stopped: about 200 PRs a pass, ending the walk at
-a rate limit so the syncs keep most of the token's budget. `loom code backfill-prs` loads
+of merged PRs from where the last walk stopped: `LOOM_CODE_PR_BACKFILL_PRS_PER_PASS` (200)
+PRs a pass, ending the walk at a rate limit so the syncs keep most of the token's budget. `loom code backfill-prs` loads
 the same window in one run
 ([code index operations](../../operations/code-index-operations.md#first-index)).
 

@@ -1482,6 +1482,9 @@ class CodeSettings(BaseModel):
     # each pass, with a token) and `loom code backfill-prs` loads in one run;
     # matches the churn window in code/app/risk.py.
     code_pr_backfill_months: int = 12
+    # Merged PRs the code_pr_history worker walks per pass, across every entry (a PR
+    # costs about three GitHub requests); 0 leaves the window to `loom code backfill-prs`.
+    code_pr_backfill_prs_per_pass: int = Field(default=200, ge=0)
     # --- embedding recovery ---------------------------------------------------
     # Embedding recovery for code_chunks/code_summaries stubs (dim=0).
     code_embed_recovery_enabled: bool = False

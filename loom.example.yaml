@@ -1759,6 +1759,11 @@ settings:
   # window in code/app/risk.py. [restart]
   # code_pr_backfill_months: 12
 
+  # Merged PRs the code_pr_history worker walks per pass, across every entry (a PR costs
+  # about three GitHub requests); 0 leaves the window to `loom code backfill-prs`.
+  # [restart]
+  # code_pr_backfill_prs_per_pass: 200
+
   # --- embedding recovery ---
 
   # Embedding recovery for code_chunks/code_summaries stubs (dim=0). [restart]

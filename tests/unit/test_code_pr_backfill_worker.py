@@ -13,6 +13,7 @@ import pytest
 from server.clients.github import MergedPR, RateLimited
 from server.code.workers import pr_backfill
 from server.code.workers import pr_history as w
+from server.settings import settings
 from tests.unit.code_fixtures import repo_config
 
 NOW = datetime(2026, 12, 2, 12, 0, 0)
@@ -65,7 +66,7 @@ async def _pass(repos: list[Any], repo: Any, window: Any) -> w.CodePrHistoryResu
         patch.object(w, "_sync_repo", _synced),
         patch.object(w, "_sync_items", _noop),
         patch.object(w, "_fill_pr_heads", _noop),
-        patch.object(w, "_BACKFILL_PRS_PER_PASS", 5),
+        patch.object(settings, "code_pr_backfill_prs_per_pass", 5),
     ):
         return await w.run_pass()
 

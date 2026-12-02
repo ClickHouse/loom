@@ -1574,6 +1574,12 @@
           "type": "integer",
           "description": "Months of merged PRs the code_pr_history worker walks back through (a share each pass, with a token) and `loom code backfill-prs` loads in one run; matches the churn window in code/app/risk.py."
         },
+        "code_pr_backfill_prs_per_pass": {
+          "default": 200,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Merged PRs the code_pr_history worker walks per pass, across every entry (a PR costs about three GitHub requests); 0 leaves the window to `loom code backfill-prs`."
+        },
         "code_pr_check_closed_days": {
           "default": 180,
           "type": "integer",

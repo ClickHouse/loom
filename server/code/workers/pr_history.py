@@ -105,23 +105,18 @@ async def _run(result: CodePrHistoryResult) -> None:
     await _backfill_windows(walkable, repo, budget, result)
 
 
-# ponytail: a fixed share of the token's hourly budget (a PR costs about three requests);
-# read X-RateLimit-Remaining instead if the walk starts to starve other GitHub readers.
-_BACKFILL_PRS_PER_PASS = 200
-
-
 async def _backfill_windows(
     repos: list[Any], repo: Any, budget: Any, result: CodePrHistoryResult
 ) -> None:
     """A bounded step of each entry's walk back through `code_pr_backfill_months`, once
     every entry's sync has answered: the sync reads only what changed since its cursor, so
     without the walk a new repository's ledger starts on the day of its first pass. At
-    most `_BACKFILL_PRS_PER_PASS` PRs a pass, and a rate limit ends the phase, so the
-    syncs keep the larger part of the token's budget."""
+    most `code_pr_backfill_prs_per_pass` PRs a pass, and a rate limit ends the phase, so
+    the syncs keep the larger part of the token's budget."""
     from server.clients.github import RateLimited
 
     for cfg in repos:
-        left = _BACKFILL_PRS_PER_PASS - result.prs_backfilled
+        left = settings.code_pr_backfill_prs_per_pass - result.prs_backfilled
         if left <= 0 or budget.exhausted():
             return
         step_fn = await _window_step(cfg, repo)
