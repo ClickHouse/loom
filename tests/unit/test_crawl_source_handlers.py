@@ -1,7 +1,7 @@
 """Crawl source handlers: remove and sync_now ask the operator check, a removed or retired
 crawl row keeps no selection, approval or registrant, a listing shows crawl options only
 to an operator, a provider outage answers retryably, an update proves the operator before
-it compares items, and a malformed add is a bad config."""
+it compares items, and a malformed add, or an operator's malformed update, is a bad config."""
 
 from __future__ import annotations
 
@@ -18,6 +18,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceCrawlOptions,
     KnowledgeSourceRemoveInput,
     KnowledgeSourceSyncNowInput,
+    KnowledgeSourceUpdateInput,
 )
 from server.knowledge.app import crawl_sources, source_push, sources
 from server.knowledge.domain.sources import KnowledgeSource
@@ -221,8 +222,6 @@ async def test_a_provider_outage_answers_retryably_and_a_refusal_does_not(
 async def test_a_non_operator_learns_nothing_of_the_items_from_an_update(
     in_request: None, monkeypatch: pytest.MonkeyPatch, item: str
 ) -> None:
-    from server.knowledge.api.models_sources import KnowledgeSourceUpdateInput
-
     async def refused(*_a: Any) -> None:
         raise crawl_sources.unavailable()
 
@@ -275,8 +274,6 @@ async def test_a_malformed_crawl_add_is_a_bad_config_and_a_missing_key_is_refuse
 async def test_malformed_update_options_are_judged_only_for_an_operator(
     in_request: None, monkeypatch: pytest.MonkeyPatch, operator: bool
 ) -> None:
-    from server.knowledge.api.models_sources import KnowledgeSourceUpdateInput
-
     async def draft(*_a: Any) -> None:
         if not operator:
             raise crawl_sources.unavailable()

@@ -3686,7 +3686,7 @@
           "exclusiveMinimum": 0,
           "maximum": 25.0,
           "type": "number",
-          "description": "Seconds a document source's probe (add, update, check, rotate) or tracker short-id lookup may take in all; past it add, update and rotate answer SOURCE_UNREACHABLE and check answers reachable: false."
+          "description": "Seconds a document source's probe (add, update, check, rotate) or tracker short-id lookup may take in all; past it add, update and rotate answer SOURCE_UNREACHABLE and check answers reachable: false, and every op on a crawl source answers BACKEND_UNAVAILABLE."
         },
         "knowledge_source_push_cleanup_timeout_s": {
           "default": 5.0,
