@@ -11,11 +11,11 @@
 // which call reads several definitions at once, which tools answer for a
 // definition's callers and tests, where the index's answer to a prompt is
 // when the prompt hook brings one, that results need checking).
-import { existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 
-import { planeEnabled, pluginMode, promptPointersSetting } from "./loom-client.mjs";
+import { planeEnabled, pluginMode, promptPointersSetting, realPath } from "./loom-client.mjs";
 import { cachedUnindexed } from "./repo-scope.mjs";
 import { readJsonFile, tmpStatePath, writeJsonFile } from "./tmp-state.mjs";
 
@@ -159,15 +159,6 @@ function agentsFile(root) {
   return files.find(holdsBlock) || files[0];
 }
 
-/** `file` with its symbolic links resolved, as given where there is none. */
-function real(file) {
-  try {
-    return realpathSync(file);
-  } catch {
-    return file;
-  }
-}
-
 /** Whether a line of `file` imports `target`: `@` and the path, from the
  *  file's folder, from the home folder (`~/`) or whole. A line inside a
  *  fenced code block is none: Claude Code evaluates no import there. */
@@ -182,7 +173,9 @@ function imports(file, target) {
       if (mark && !fence) fence = mark;
       else if (mark?.startsWith(fence)) fence = "";
       const to = !mark && !fence && /^@(\S+)$/.exec(text)?.[1];
-      return Boolean(to) && real(resolve(dirname(file), to.replace(/^~(?=\/)/, homedir()))) === real(resolve(target));
+      return (
+        Boolean(to) && realPath(resolve(dirname(file), to.replace(/^~(?=\/)/, homedir()))) === realPath(resolve(target))
+      );
     });
 }
 
@@ -204,8 +197,8 @@ function agentsUnreadFor(root, agents) {
     dir = dirname(dir);
     files.push(...names.map((name) => join(dir, name)));
   }
-  const user = real(join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"), "CLAUDE.md"));
-  const own = files.filter((file) => hasText(file) && real(file) !== user);
+  const user = realPath(join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"), "CLAUDE.md"));
+  const own = files.filter((file) => hasText(file) && realPath(file) !== user);
   return own.some((file) => imports(file, agents)) ? undefined : own[0];
 }
 
