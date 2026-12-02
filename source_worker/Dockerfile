@@ -18,7 +18,7 @@ RUN uv sync --locked --no-editable --no-cache
 FROM python:3.12-slim@sha256:a6e34c598f2467ed0e9a8d349809fcd8b5c603269512df273a0bb1784edc11b1
 COPY LICENSE NOTICE /usr/share/doc/loom-source-worker/
 COPY --from=builder /opt/venv /opt/venv
-ENV PATH=/opt/venv/bin:$PATH PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+ENV PATH=/opt/venv/bin:$PATH
 # uid/gid 10001 owns no file in the image.
 USER 10001:10001
 ENTRYPOINT ["python", "-IBu", "-m", "loom_source_worker.main"]

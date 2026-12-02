@@ -1040,11 +1040,6 @@ class MCPSourceClient:
         ):
             self._tool_epoch += 1
 
-    async def _run(self, action: Callable[[ClientSession], Awaitable[_T]]) -> _T:
-        result = await self._execute(action)
-        self._read_completed = True
-        return result
-
     async def _request(self, action: Callable[[ClientSession], Awaitable[_T]]) -> _T:
         # The SDK RPC can keep waiting after its HTTP task has refused the request.
         assert self._session is not None and self._transport is not None
@@ -1224,4 +1219,6 @@ class MCPSourceClient:
                 resource_id=identity, uri=identity, title=identity, text=text, mime_type=mime_type
             )
 
-        return await self._run(action)
+        result = await self._execute(action)
+        self._read_completed = True
+        return result
