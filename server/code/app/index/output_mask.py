@@ -120,6 +120,21 @@ class Unmasked:
     def __reduce_ex__(self, protocol: object) -> NoReturn:
         raise TypeError("a job's unmasked output is never copied, pickled or kept")
 
+    def __reduce__(self) -> NoReturn:
+        raise TypeError("a job's unmasked output is never copied, pickled or kept")
+
+    def __getstate__(self) -> NoReturn:
+        raise TypeError("a job's unmasked output is never copied, pickled or kept")
+
+    def __setstate__(self, state: object) -> NoReturn:
+        raise TypeError("a job's unmasked output is never copied, pickled or kept")
+
+    def __copy__(self) -> NoReturn:
+        raise TypeError("a job's unmasked output is never copied, pickled or kept")
+
+    def __deepcopy__(self, memo: object) -> NoReturn:
+        raise TypeError("a job's unmasked output is never copied, pickled or kept")
+
     def masked(self) -> bytes:
         """The whole output, masked: what `JobResult.stdout` holds."""
         return _apply(self.__printed, self.__spans, self.__mask)

@@ -561,6 +561,16 @@ def test_the_output_as_printed_gives_out_only_a_kind_or_masked_text() -> None:
     for take in (copy.copy, copy.deepcopy, pickle.dumps, dataclasses.asdict):
         with pytest.raises(TypeError):
             take(done if take is dataclasses.asdict else printed)
+    for route in (
+        lambda: printed.__getstate__(),
+        lambda: printed.__reduce__(),
+        lambda: printed.__reduce_ex__(2),
+        lambda: printed.__copy__(),
+        lambda: printed.__deepcopy__({}),
+        lambda: printed.__setstate__(None),
+    ):
+        with pytest.raises(TypeError):
+            route()
     assert printed.kind("harness exit 1: ", chars=2000) == "module"
     assert printed.module_failures() == ([_masked(_MODULE_LINE, "go")], [])
     assert done.stdout == _masked(line.decode(), "go").encode()
