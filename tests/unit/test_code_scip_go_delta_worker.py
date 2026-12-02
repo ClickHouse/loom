@@ -757,7 +757,7 @@ async def test_a_refused_retry_holds_its_own_run_not_the_window(
             )
         return "".join(f"done {m}\n" for m in modules)
 
-    async def fake_apply(repo, org, ns, delta):
+    async def fake_apply(repo, org, ns, delta, **_):
         from server.code.app.index.scip_delta import ScipApplyStats
 
         return ScipApplyStats(files=0)
@@ -813,7 +813,7 @@ async def test_two_refused_retries_are_both_held_and_the_window_runs(
             )
         return "".join(f"done {m}\n" for m in modules)
 
-    async def fake_apply(repo, org, ns, delta):
+    async def fake_apply(repo, org, ns, delta, **_):
         from server.code.app.index.scip_delta import ScipApplyStats
 
         return ScipApplyStats(files=0)
@@ -885,7 +885,7 @@ async def test_a_held_retry_keeps_the_tier_failing_whatever_its_window_does(
             log += _WINDOW_LOGS[window] if m == "lib" else "done svc\n"
         return log
 
-    async def fake_apply(repo, org, ns, delta):
+    async def fake_apply(repo, org, ns, delta, **_):
         from server.code.app.index.scip_delta import ScipApplyStats
 
         return ScipApplyStats(files=0)
@@ -1050,7 +1050,7 @@ async def test_a_pass_writes_the_record_its_own_modules_give_whatever_was_stored
             log += line
         return log
 
-    async def fake_apply(repo, org, ns, delta):
+    async def fake_apply(repo, org, ns, delta, **_):
         from server.code.app.index.scip_delta import ScipApplyStats
 
         return ScipApplyStats(files=0)
@@ -1166,7 +1166,7 @@ async def test_the_refusals_cap_line_survives_a_module_failing_then_building_bes
                 )
         return log[0] if "lib" in modules else "done svc\n"
 
-    async def fake_apply(repo, org, ns, delta):
+    async def fake_apply(repo, org, ns, delta, **_):
         from server.code.app.index.scip_delta import ScipApplyStats
 
         return ScipApplyStats(files=0)
