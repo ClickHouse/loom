@@ -187,6 +187,40 @@ async def test_an_owner_deletion_removes_the_subject_s_rows_in_every_namespace(
 
 
 @pytest.mark.asyncio
+async def test_an_owner_deletion_under_a_cutoff_keeps_rows_written_after_it(
+    stores: Connection,
+) -> None:
+    """`before` compares each table's own write time: the rows aged past the cutoff go,
+    the ones written since stay."""
+    import time
+
+    from server.knowledge.store import pg_mcp_worker_enrollment as accounts
+
+    org = unique_org("worker-pg-erase-cutoff")
+    try:
+        await _seed(org, "team", ("owner",))
+        await _seed(org, "elsewhere", ("owner",))
+        async with asyncio.timeout(10), stores.transaction():
+            await stores.execute(
+                "UPDATE loom.mcp_worker_enrollment_challenges SET issued_at = issued_at - 3600,"
+                " expires_at = expires_at - 3600 WHERE org = $1 AND namespace = 'team'",
+                org,
+            )
+            for table in ("loom.mcp_worker_accounts", "loom.mcp_worker_source_readers"):
+                await stores.execute(
+                    f"UPDATE {table} SET updated_at = updated_at - interval '1 hour'"
+                    " WHERE org = $1 AND namespace = 'team'",
+                    org,
+                )
+        removed = await accounts.erase_subject(org, "owner", before=int(time.time()) - 60)
+        assert removed == sum(_PER_SUBJECT.values())
+        assert await _rows(stores, org, "team", "owner") == _expected(0, 1)
+        assert await _rows(stores, org, "elsewhere", "owner") == _expected(1, 1)
+    finally:
+        await _cleanup(stores, org)
+
+
+@pytest.mark.asyncio
 async def test_a_namespace_erasure_removes_every_worker_row_in_the_namespace(
     stores: Connection,
 ) -> None:

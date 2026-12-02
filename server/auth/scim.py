@@ -414,12 +414,15 @@ async def _revoke_tokens(row: dict[str, Any], *, previous_subjects: Sequence[str
     # reactivation's or an operator's cutoff stays live.
     from server.auth.account_lifecycle import stop_connections
 
-    await stop_connections(
-        sorted(set(row["subjects"]) | set(previous_subjects)),
-        erase_owner=bool(row["deleted"]),
-        respect_cutoff=True,
-    )
-    await service_accounts.revoke_created_by(row["subjects"], revoked_by=_BY)
+    try:
+        await stop_connections(
+            sorted(set(row["subjects"]) | set(previous_subjects)),
+            erase_owner=bool(row["deleted"]),
+            respect_cutoff=True,
+        )
+    finally:
+        # Service accounts are revoked even when the connection stop or a held erasure fails.
+        await service_accounts.revoke_created_by(row["subjects"], revoked_by=_BY)
 
 
 async def _repair_failed_connections(row: dict[str, Any], *, erase_owner: bool) -> None:

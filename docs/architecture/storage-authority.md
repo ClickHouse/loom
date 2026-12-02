@@ -1250,10 +1250,10 @@ An erasure's `pg_knowledge.delete` step, after `pg_memory.delete`, runs on a con
 of its own in one transaction:
 
 1. It takes each namespace's document lock (`pg.KNOWLEDGE_LOCK_KEY`) alone, which every
-   commit holds shared, so no commit lands in a locked namespace between its read and its
-   delete. A user's scope locks every namespace holding the user's heads, deliveries or
-   dataset catalog rows (an approval adding a first Postgres row elsewhere is found by
-   the residue census), reading again until no namespace more holds one. The user's
+   commit holds shared, so no commit lands in a locked namespace between its read and
+   its delete. A user's scope locks every namespace holding the user's heads, deliveries
+   or dataset catalog rows (an approval adding a first Postgres row elsewhere is found
+   by the residue census), reading again until no namespace more holds one. The user's
    namespaces that hold only ClickHouse rows are read for evidence without a lock: a
    commit there during the step makes a head carrying the user's id, which the residue
    census finds, so the saga fails and runs again. Until the transaction ends, a

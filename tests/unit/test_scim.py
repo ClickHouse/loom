@@ -3232,3 +3232,22 @@ async def test_a_large_batch_reads_in_bounded_statements(monkeypatch: pytest.Mon
 async def test_no_addresses_read_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(scim, "get_client", lambda: pytest.fail("no read for no addresses"))
     assert await scim.any_deactivated([]) is False
+
+
+async def test_a_failed_worker_row_erasure_still_revokes_service_accounts(monkeypatch):
+    from server.auth import account_lifecycle
+    from server.auth import scim as scim_module
+
+    revoked: list[list[str]] = []
+
+    async def fail(*_args, **_kw):
+        raise RuntimeError("source_worker_owner_bound")
+
+    async def revoke_created_by(subjects, *, revoked_by):
+        revoked.append(list(subjects))
+
+    monkeypatch.setattr(account_lifecycle, "stop_connections", fail)
+    monkeypatch.setattr(scim_module.service_accounts, "revoke_created_by", revoke_created_by)
+    with pytest.raises(RuntimeError, match="source_worker_owner_bound"):
+        await scim_module._revoke_tokens({"subjects": ["person"], "deleted": 1})
+    assert revoked == [["person"]]
