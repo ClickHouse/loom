@@ -164,7 +164,7 @@ async def test_handlers_file_take_and_add_evidence_under_the_claim(
     assert (taken.version, asked.state, asked.version) == (2, "needs_evidence", 3)
     assert await writer() == ("-", "asserted")
     # A run the report cites must exist in the namespace.
-    await handle_run_begin(RunBeginInput(**body, run_id="r9"))
+    await handle_run_begin(RunBeginInput(**body, run_id="r9", goal="Find the refund policy."))
     added = await reports_app.handle_knowledge_reports_evidence(
         KnowledgeReportsEvidenceInput(**upd, evidence=["run:r9"])
     )
