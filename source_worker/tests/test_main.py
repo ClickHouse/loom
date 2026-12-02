@@ -156,6 +156,18 @@ def test_mapped_read_profile_is_validated_at_startup(config):
         with pytest.raises(StartupError, match="^invalid worker configuration$"):
             _parse_settings(json.dumps(config).encode())
         del source[name]
+    source["read"]["text_path"] = None
+    with pytest.raises(StartupError, match="^invalid worker configuration$"):
+        _parse_settings(json.dumps(config).encode())
+
+
+def test_readme_mapped_read_profile_loads(config):
+    readme = (Path(__file__).parents[1] / "README.md").read_text()
+    marker = "to read through a `read_document` tool:\n\n```json\n"
+    block = readme[readme.index(marker) + len(marker) :].split("```", 1)[0]
+    config["profiles"][0]["config"] = json.loads(block)
+    settings = _parse_settings(json.dumps(config).encode())
+    assert settings.profiles[0].config.read.name == "read_document"
 
 
 @pytest.mark.parametrize("result_format", ["structured", "json_text", "text"])

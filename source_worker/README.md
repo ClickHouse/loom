@@ -140,7 +140,10 @@ A profile with `read` calls one approved tool instead. Replace the profile's
 - `argument_name`: the argument that carries the selected resource ID.
 - `input_schema` and `output_schema`: JSON Schemas whose top-level type is
   `object`. The tool's `inputSchema` and `outputSchema` in `tools/list` must
-  equal them exactly, or the read is refused.
+  equal them exactly, or the read is refused. A schema may use only `type`,
+  the object, array, string and number bounds, `enum`, `const`, a nullable
+  `anyOf`, a `$ref` into `#/$defs` and the annotation keywords; any other
+  keyword, such as `$schema`, `format` or `pattern`, is refused.
 
 The optional fields are:
 
@@ -150,7 +153,7 @@ The optional fields are:
 - `items_path`: the path to the document object in the result, default `[]`.
 - `id_path`, `title_path`, `text_path`, `uri_path`: paths within that object,
   defaulting to `["id"]`, `["title"]`, `["text"]` and `["uri"]`. A `null`
-  title or URI path uses the ID.
+  title or URI path uses the ID; the text path cannot be `null`.
 - `revision_path`: the path to a revision string, default `null`.
 - `require_output_schema`: default `true`; set `false` only for a tool that
   advertises no `outputSchema`.

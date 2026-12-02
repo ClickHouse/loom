@@ -8,12 +8,11 @@ from __future__ import annotations
 
 import asyncio
 import copy
-import hashlib
 import json
 import math
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AsyncExitStack, ExitStack
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Any, Literal, TypeVar, get_args
 from urllib.parse import urlsplit
@@ -194,7 +193,7 @@ class MCPToolMapping:
     items_path: tuple[str, ...] = ()
     id_path: tuple[str, ...] = ("id",)
     title_path: tuple[str, ...] | None = ("title",)
-    text_path: tuple[str, ...] | None = ("text",)
+    text_path: tuple[str, ...] = ("text",)
     uri_path: tuple[str, ...] | None = ("uri",)
     revision_path: tuple[str, ...] | None = None
     result_format: Literal["structured", "json_text"] = "structured"
@@ -821,10 +820,6 @@ class MCPSourceClient:
 
     def __repr__(self) -> str:
         return "MCPSourceClient(<redacted>)"
-
-    @property
-    def config_sha256(self) -> str:
-        return hashlib.sha256(_json(asdict(self._config), 131_072)).hexdigest()
 
     def _check_state(self, *, require_session: bool = False) -> None:
         owner = self._owner_task
