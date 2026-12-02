@@ -14,7 +14,12 @@ import pytest
 from server.code.api.models_branch import CodeBranchDiffInput
 from server.code.app import branch_diff
 from server.code.domain.index import repos as repos_mod
-from server.code.domain.index.branch_diff import diff_definitions, diff_files, same_blob
+from server.code.domain.index.branch_diff import (
+    diff_definitions,
+    diff_files,
+    same_blob,
+    shared_changes,
+)
 from server.code.domain.index.repos import RepoConfig
 from server.core.errors import AuthInsufficientError, PreconditionFailedError, ValidationError
 
@@ -264,6 +269,37 @@ def test_an_overload_added_above_another_does_not_change_both() -> None:
     changes, moved = diff_definitions(head, {"f.py": [old]})
     assert [(c.change, c.head["signature"]) for c in changes] == [("added", "run(str)")]
     assert moved == 1
+
+
+def _overloads(*rows: dict) -> dict[str, list[dict]]:
+    return {"f.py": list(rows)}
+
+
+def test_an_added_overload_does_not_share_a_change_with_another_overload() -> None:
+    base = _overloads(sym("f.py", "f", 1, 3, "def f(a)"), sym("f.py", "f", 5, 7, "def f(b)"))
+    # here adds f(a, b); the sibling grows f(a)
+    here, _ = diff_definitions(
+        _overloads(*base["f.py"], sym("f.py", "f", 9, 11, "def f(a, b)")), base
+    )
+    there, _ = diff_definitions(
+        _overloads(sym("f.py", "f", 1, 5, "def f(a)"), sym("f.py", "f", 7, 9, "def f(b)")), base
+    )
+    assert [c.change for c in here] == ["added"] and [c.change for c in there] == ["changed"]
+    assert shared_changes(here, there) == []
+
+
+def test_each_changed_overload_pairs_with_the_same_overload_there() -> None:
+    base = _overloads(sym("f.py", "f", 1, 3, "def f(a)"), sym("f.py", "f", 5, 7, "def f(b)"))
+    # here grows both overloads; the sibling grows only f(b)
+    here, _ = diff_definitions(
+        _overloads(sym("f.py", "f", 1, 4, "def f(a)"), sym("f.py", "f", 6, 9, "def f(b)")), base
+    )
+    there, _ = diff_definitions(
+        _overloads(sym("f.py", "f", 1, 3, "def f(a)"), sym("f.py", "f", 5, 12, "def f(b)")), base
+    )
+    shared = shared_changes(here, there)
+    assert [(h.base or {}).get("signature") for h, _ in shared] == ["def f(b)"]
+    assert [(t.head or {}).get("end_line") for _, t in shared] == [12]
 
 
 # ---- the handler --------------------------------------------------------------

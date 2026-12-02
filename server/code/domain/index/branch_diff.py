@@ -161,9 +161,30 @@ def diff_definitions(
     return out, moved
 
 
+def _overlap_key(c: DefinitionChange) -> tuple[str, ...]:
+    """One definition across two diffs against the same base. A changed or removed
+    definition is its base row, which both diffs paired from the same rows; an added one
+    is its signature. Distinct overloads of one name therefore never match."""
+    if c.base is not None:
+        row, side = c.base, "base"
+    else:
+        row, side = c.head or {}, "added"
+    return (
+        c.path,
+        c.qualified_name,
+        c.kind,
+        side,
+        str(row.get("signature") or ""),
+        str(row.get("symbol_id") or "") if side == "base" else "",
+        str(row.get("start_line") or 0) if side == "base" else "",
+    )
+
+
 def shared_changes(
     here: list[DefinitionChange], there: list[DefinitionChange]
 ) -> list[tuple[DefinitionChange, DefinitionChange]]:
-    """The definitions both lists change, matched by path, name and kind, in `here`'s order."""
-    by_key = {(c.path, c.qualified_name, c.kind): c for c in there}
-    return [(c, by_key[k]) for c in here if (k := (c.path, c.qualified_name, c.kind)) in by_key]
+    """The definitions both lists change, in `here`'s order. Both lists diff against the
+    same base, so a changed or removed definition matches the one paired with the same
+    base row, and an added one matches an addition with the same signature."""
+    by_key = {_overlap_key(c): c for c in there}
+    return [(c, by_key[k]) for c in here if (k := _overlap_key(c)) in by_key]
