@@ -212,6 +212,20 @@ async def test_a_grant_that_never_arrives_fails_the_private_request(
     assert not server.docs and not server.grants
 
 
+async def test_a_shared_grant_that_never_arrives_fails_without_a_crash(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    example = load_example(monkeypatch)
+    monkeypatch.setattr(example, "GRANT_WAIT_S", 0)
+    # More listings than one run makes: the support grant never reaches the process.
+    server = Server(lagging="support", stale_listings=frozenset(range(100)))
+    server.install(monkeypatch)
+    assert await example.main(sign=str) == 1
+    out = capsys.readouterr().out
+    assert "the shared conversation holds no citation to open" in out
+    assert not server.docs and not server.grants
+
+
 async def test_a_shared_request_names_only_the_destinations_collection(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
