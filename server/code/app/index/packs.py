@@ -320,7 +320,7 @@ async def _envelope_line(
         if remaining:
             covered |= await repo.scip_covered_paths(org, ns, remaining)
         # a file marked stale may hold a caller no edge shows
-        marked = await repo.scip_stale_marks(org, ns)
+        marked = await repo.scip_stale_sample(org, ns, limit=1)
         env = envelope(
             unresolved=unresolved,
             ambiguous=ambiguous,

@@ -524,7 +524,7 @@ def _edge(frm: str, to: str, fq: str, path: str, kind: str = "calls") -> dict[st
 
 
 class _Repo:
-    async def scip_stale_marks(self, org, ns, tier=None):
+    async def scip_stale_sample(self, org, ns, tier=None, *, limit=3):
         return set(getattr(self, "marks", set()))
 
     def __init__(self) -> None:

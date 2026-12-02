@@ -31,6 +31,7 @@ from server.code.app.spans import (
 )
 from server.code.app.symbol.coverage import (
     _CTOR_NOTE,
+    MARKS_UNREAD,
     _ctor_edges_absent,
     _declined_outgoing_safe,
     _declined_safe,
@@ -490,10 +491,14 @@ def _declined_note(unresolved_n: int, ambiguous_n: int) -> str:
 
 
 def _stale_note(stale_paths: set[str]) -> str:
-    if not stale_paths:
-        return ""
-    return (
-        f"{len(stale_paths)} file(s) changed since the compiler tier last ran or skipped "
-        f"by it ({', '.join(sorted(stale_paths)[:3])}): edges from them may be stale, and "
-        "calls in them missing"
-    )
+    files = stale_paths - {MARKS_UNREAD}
+    parts = []
+    if files:
+        parts.append(
+            "file(s) changed since the compiler tier last ran or skipped "
+            f"by it ({', '.join(sorted(files)[:3])}{', ...' if len(files) > 3 else ''}): "
+            "edges from them may be stale, and calls in them missing"
+        )
+    if MARKS_UNREAD in stale_paths:
+        parts.append("the stale marks could not be read")
+    return "; ".join(parts)
