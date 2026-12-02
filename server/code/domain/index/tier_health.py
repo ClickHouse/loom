@@ -16,8 +16,9 @@ from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 
 from server.code.domain.index.compiler_tiers import TIERS as COMPILER_TIER_SPECS
-from server.code.domain.index.state import IndexState
+from server.code.domain.index.state import GIT_PROXY_REFUSAL, GIT_PROXY_REFUSED, IndexState
 from server.core.datetimes import parse_iso_dt, to_naive_utc
+from server.settings import settings
 
 STATE_PREFIX = "tier_health:"
 # The compiler tiers by producer; `clang_full` is the weekly C++ full re-index, kept apart
@@ -97,10 +98,13 @@ def from_state(state: IndexState) -> dict[str, TierHealth]:
     return out
 
 
-def failed(prev: TierHealth | None, tier: str, error: str, now: datetime) -> TierHealth:
-    """The record after a failed pass: the run of failures goes on from `prev`."""
+def failed(
+    prev: TierHealth | None, tier: str, error: str, now: datetime, *, kind: str = ""
+) -> TierHealth:
+    """The record after a failed pass: the run of failures goes on from `prev`. Its
+    kind is `kind` when given (the tier knows it from what it ran), else `error`'s."""
     text = redact(error)
-    kind = classify(text)
+    kind = kind or classify(text)
     kept = text[-ERROR_CHARS:]
     at = _iso(now)
     ongoing = prev if prev is not None and prev.failing else None
@@ -204,8 +208,31 @@ def redact(text: str) -> str:
 # ssh's refusal, which names the methods it offered: (publickey), (password,...)
 _SSH_REFUSED = re.compile(r"permission denied \([a-z-]+(?:,[a-z-]+)*\)", re.IGNORECASE)
 
+# What a refusal that holds a run says of it (`refusal_held`): the words a held run's
+# record is fixed by when it does not carry the refusal's own words.
+REFUSAL_HELD = "held until its inputs change"
+# A refused file's own line in a record (`error_text` of a `FileRefused`).
+_REFUSAL_LINE = re.compile(r"^FileRefused: ", re.MULTILINE)
+
 # The Go harness's line for a module it skipped because it would not build.
 _MODULE_FAILED = re.compile(r"go mod download failed|scip-go failed", re.IGNORECASE)
+
+# git's words for a CONNECT a proxy answered with a refusal, in either phrasing of its
+# HTTP library. The sandbox proxy refuses a host or port with 403 and a method with 405;
+# its 502 (the vetted address did not answer) and 503 (tunnel cap) are network. An
+# operator's git proxy also answers 407 to credentials it does not take.
+_CONNECT_REFUSED = re.compile(
+    r"received http code 40[357] from proxy|connect tunnel failed, response 40[357]\b",
+    re.IGNORECASE,
+)
+
+
+def refused_connect_status(text: str) -> str:
+    """The status a proxy refused git's CONNECT with, as git's output names it ('403',
+    '405' or '407'); '' when the output names no such refusal."""
+    found = _CONNECT_REFUSED.search(text or "")
+    return "".join(ch for ch in found.group(0) if ch.isdigit()) if found else ""
+
 
 # First match wins: a missing credential also makes the submodule pin look missing
 # ("did not contain <sha>"), so the credential test comes before the pin test.
@@ -217,7 +244,7 @@ _KINDS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("submodule_url", re.compile(r"transport 'file' not allowed", re.IGNORECASE)),
     # a file the server refused to read (`untrusted_files`): over its cap, a link, not a
     # regular file, or changed while read
-    ("file_refused", re.compile(r"^FileRefused: ", re.MULTILINE)),
+    ("file_refused", _REFUSAL_LINE),
     # A full disk also cuts a transfer short ("the remote end hung up"): before network.
     ("disk", re.compile(r"no space left on device|disk quota exceeded", re.IGNORECASE)),
     # the C/C++ harness's CMake configure failed: CMake's own last lines come before
@@ -242,9 +269,11 @@ _KINDS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "egress",
         re.compile(
-            # the sandbox proxy refuses a host or port with 403 and a method with 405;
-            # its 502 (the vetted address did not answer) and 503 (tunnel cap) are network
-            r"received http code 40[35] from proxy|connect tunnel failed, response 40[35]\b",
+            # a proxy's refusal in git's words, the fixed sentence a clone and the add's
+            # ls-remote show for one by the operator's git proxy, and Loom's own refusal
+            # of a job that cannot go through that proxy
+            rf"{_CONNECT_REFUSED.pattern}|{re.escape(GIT_PROXY_REFUSED)}"
+            rf"|{re.escape(GIT_PROXY_REFUSAL)}",
             re.IGNORECASE,
         ),
     ),
@@ -376,6 +405,18 @@ def fix_for(kind: str, text: str, *, name_where: bool = True) -> str:
             f"A pinned commit is gone upstream{at}: the submodule's history was rewritten. "
             "Point the pin at a commit that exists, or mirror the submodule."
         )
+    if kind == "egress" and GIT_PROXY_REFUSAL in text:
+        return (
+            "Loom refused the job rather than connect without the operator's git proxy "
+            "(LOOM_CODE_GIT_PROXY_URL): the error names what the proxy setup lacks."
+        )
+    if kind == "egress" and (settings.code_git_proxy_url or GIT_PROXY_REFUSED in text):
+        return (
+            f"The operator's git proxy (LOOM_CODE_GIT_PROXY_URL) refused the connection{at}. "
+            "A 407 means it did not take the identity (the entry's git_proxy_identity, else "
+            "LOOM_CODE_GIT_PROXY_IDENTITY) or the token in LOOM_CODE_GIT_PROXY_TOKEN_FILE; "
+            "any other answer is the proxy's own rule for that identity and repository."
+        )
     if kind == "egress":
         return (
             f"The sandbox's egress proxy refused the host{at}: it connects only to public "
@@ -430,6 +471,15 @@ def fix_for(kind: str, text: str, *, name_where: bool = True) -> str:
             "A file the tier reads changed while it was read: something was still writing "
             "it. The tier retries next pass; nothing in the repository needs to change."
         )
+    if kind == "file_refused" and REFUSAL_HELD in text and not _REFUSAL_LINE.search(text):
+        return (
+            "The compiler tier refused a delta and holds its run until its inputs change; "
+            "this record does not keep which cap it exceeded. Raise "
+            "LOOM_CODE_SCIP_DELTA_FILE_MAX_MB with "
+            "LOOM_CODE_SCIP_DELTA_MAX_NODES, or LOOM_CODE_SCIP_DELTA_ROUND_MAX_NODES, "
+            "within the memory the sizing in code-index-operations.md gives: a raised cap "
+            "releases the hold."
+        )
     if kind == "file_refused" and not _OVER_CAP.search(text):
         return (
             "The tier refused a file it reads because it is a link or not a regular file "
@@ -446,8 +496,8 @@ def fix_for(kind: str, text: str, *, name_where: bool = True) -> str:
     if kind == "module":
         return (
             "A Go module did not build: the error names it and why. The rest of the "
-            "repository is indexed; the record clears on the next run that builds the "
-            "modules it changes."
+            "repository is indexed; every pass runs the module again, and the record "
+            "clears once it builds."
         )
     if kind == "cmake":
         return (

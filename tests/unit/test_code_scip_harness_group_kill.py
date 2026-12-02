@@ -20,6 +20,7 @@ from server.code.workers import scip_go_delta as code_scip_go_delta
 from server.code.workers import scip_py_delta as code_scip_py_delta
 from server.code.workers import scip_ts_delta as code_scip_ts_delta
 from tests.unit.code_fixtures import repo_config
+from tests.unit.git_repo import git
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups")
 
@@ -36,10 +37,11 @@ def _alive(pid: int) -> bool:
 
 class _Repo:
     async def get_state(self, org: str, ns: str, key: str) -> str:
-        return {"git_head": "b" * 40, "scip_commit": "a" * 40}[key]
+        return {"git_head": "b" * 40, "scip_commit": "a" * 40}.get(key, "")
 
 
 def _cpp(tmp: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[], Awaitable[Any]]:
+    git(tmp, "init", "-q")
     clang = tmp / "scip-clang"
     clang.write_text("")
     monkeypatch.setattr(code_scip_delta.settings, "code_scip_clang_path", str(clang))
@@ -67,7 +69,7 @@ def _py(tmp: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[], Awaitable[An
 
 def _ts(tmp: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[], Awaitable[Any]]:
     monkeypatch.setattr(code_scip_ts_delta, "_harness_env", lambda *a: {})
-    return lambda: code_scip_ts_delta._run_harness(tmp, "a", "b", tmp / "d.json")
+    return lambda: code_scip_ts_delta._run_harness(tmp, "a", "b", tmp / "d.json", (), paths=True)
 
 
 _HARNESSES = {"cpp": _cpp, "go": _go, "py": _py, "ts": _ts}
@@ -94,7 +96,8 @@ async def test_cancelling_the_pass_kills_the_harness_and_its_children(
     monkeypatch.setattr(asyncio, "create_subprocess_exec", _harness)
     task = asyncio.create_task(call())
     async with asyncio.timeout(10):
-        while not (pidfile.exists() and pidfile.read_text().strip()):  # noqa: ASYNC110 — another process writes it
+        # The shell can write its PID before subprocess creation returns.
+        while not (procs and pidfile.exists() and pidfile.read_text().strip()):  # noqa: ASYNC110 — another process writes it
             await asyncio.sleep(0.02)
     grandchild = int(pidfile.read_text())
     task.cancel()

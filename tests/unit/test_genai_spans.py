@@ -8,6 +8,7 @@ The contract these spans rely on in Langfuse: a span carrying
 
 from __future__ import annotations
 
+import asyncio
 import re
 from pathlib import Path
 from typing import Any
@@ -25,6 +26,34 @@ class _FakeSpan:
 
     def set_attribute(self, k: str, v: Any) -> None:
         self.attrs[k] = v
+
+
+def test_unpriced_embedding_cost_and_missing_usage_are_not_zero() -> None:
+    span = _FakeSpan()
+    genai._Embedding(span, "bedrock:profile").record_usage(
+        billed_tokens=0,
+        called_provider=True,
+        usage_known=False,
+    )
+    assert "gen_ai.usage.input_tokens" not in span.attrs
+    assert "gen_ai.usage.cost" not in span.attrs
+    assert span.attrs["loom.embed.cost_unknown"] is True
+    assert span.attrs["loom.embed.usage_unknown"] is True
+
+
+def test_unpriced_embedding_cache_hit_has_zero_spend_without_guessed_saving() -> None:
+    span = _FakeSpan()
+    genai._Embedding(span, "bedrock:profile").record_usage(
+        billed_tokens=0,
+        cached_tokens=12,
+        cache_hits=1,
+        called_provider=False,
+        usage_known=False,
+    )
+    assert span.attrs["gen_ai.usage.input_tokens"] == 0
+    assert span.attrs["gen_ai.usage.cost"] == 0.0
+    assert "loom.embed.cost_saved_usd" not in span.attrs
+    assert span.attrs["loom.embed.cost_saved_unknown"] is True
 
 
 def test_stage_label_is_bounded() -> None:
@@ -82,7 +111,11 @@ def test_usage_and_cost_land_on_the_span(monkeypatch: pytest.MonkeyPatch) -> Non
     [
         (
             "server.llm.openai",
-            {"choices": [{"message": {"content": "ok"}}], "usage": {"prompt_tokens": 3}},
+            {
+                "status": "completed",
+                "output": [{"type": "message", "content": [{"type": "output_text", "text": "ok"}]}],
+                "usage": {"input_tokens": 3},
+            },
         ),
         (
             "server.llm.anthropic",
@@ -390,6 +423,41 @@ def _recording_tracer(monkeypatch: pytest.MonkeyPatch) -> Any:
     provider.add_span_processor(SimpleSpanProcessor(exporter))
     monkeypatch.setattr(_trace, "get_tracer", lambda name, *a, **k: provider.get_tracer(name))
     return exporter
+
+
+def test_generation_records_labels_without_prompt_capture(monkeypatch: pytest.MonkeyPatch) -> None:
+    exporter = _recording_tracer(monkeypatch)
+    with (
+        genai.generation_attrs(assistant_run_id="answer", assistant_turn="1"),
+        genai.generation_span(provider="openai", model="gpt-4o-mini"),
+    ):
+        pass
+    (span,) = exporter.get_finished_spans()
+    assert span.attributes["loom.assistant_run_id"] == "answer"
+    assert span.attributes["loom.assistant_turn"] == "1"
+    assert "langfuse.observation.input" not in span.attributes
+
+
+@pytest.mark.asyncio
+async def test_detached_generation_can_close_on_another_task(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from opentelemetry import trace
+
+    exporter = _recording_tracer(monkeypatch)
+    with trace.get_tracer("test").start_as_current_span("request") as parent:
+        span = genai.generation_span(provider="openai", model="gpt-4o-mini", attach=False)
+        span.__enter__()
+
+        async def close() -> None:
+            span.__exit__(None, None, None)
+
+        try:
+            assert trace.get_current_span() is parent
+        finally:
+            await asyncio.create_task(close())
+    generation, request = exporter.get_finished_spans()
+    assert generation.parent == request.context
 
 
 @pytest.mark.parametrize("which", ["generation", "embedding"])

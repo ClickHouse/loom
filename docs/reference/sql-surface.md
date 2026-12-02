@@ -46,6 +46,9 @@ listed with its value until the expiry sweep acts on it, as `memory.list` lists 
 | `sensitivity`, `source_class`, `actor`                             | the label, the provenance class, the token subject that wrote it                                   |
 | `created_at`, `updated_at`, `expires_at`, `valid_at`, `invalid_at` | when it was written and last changed, when it expires, when the fact became and stopped being true |
 
+For a report that selects counts by agent and provenance, see
+[Count active memories by agent and source](../use-cases/self-hosted-clickhouse.md#count-active-memories-by-agent-and-source).
+
 ### `sql_v1_memory_history`
 
 One row per version of every memory, the version of a deletion included (`status =
@@ -120,7 +123,8 @@ turn as `conversation.get` does, above. None of them shows:
 - any row of a mirror (a namespace named `acl-` and 24 hex digits), whatever the grant:
   each of its documents is shown only to a reader its store's permission list admits
   ([document sources](../architecture/document-sources.md#the-mirror)), which a view
-  cannot check;
+  cannot check; and any row of a namespace named `crs-` and 24 hex digits, which is
+  reserved for code stores;
 - tables outside the five views: tokens, grants, secrets, the audit log, documents,
   embeddings and request arguments;
 - the `system` tables that show other users' statements, such as `system.query_log`,

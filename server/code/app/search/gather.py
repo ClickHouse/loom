@@ -6,6 +6,7 @@ from __future__ import annotations
 from typing import Any
 
 from server.code.app import history as code_history
+from server.code.app.search.definitions import _definition_leg
 from server.code.app.search.history import _history_leg, _history_route_units
 from server.code.app.search.hyde import _hyde_config
 from server.code.app.search.lexical import _lexical_leg
@@ -26,6 +27,7 @@ async def _gather_legs(
     st: _SearchState,
     *,
     query: str,
+    report: str,
     embedder: Any,
     vec_embedder: Any,
     shortlist_n: int,
@@ -37,8 +39,10 @@ async def _gather_legs(
     llm_legs: str | None,
 ) -> None:
     """Route 2's evidence: plan the query, configure every leg, and run
-    them beside each other; the legs' rows land on `st`. Under a request
-    budget the legs get what it has left less the post-leg reserve."""
+    them beside each other; the legs' rows land on `st`. `query` is the text the
+    search reads and `report` the request's text as sent, which the definition leg
+    reads. Under a request budget the legs get what it has left less the post-leg
+    reserve."""
     work, scope, constrained, shape, model = st.work, st.scope, st.constrained, st.shape, st.model
     # extra_terms extend the LEXICAL leg only (code.ask query expansion: proposed
     # identifiers bridge natural-language -> codebase vocabulary; the vector leg keeps
@@ -118,6 +122,7 @@ async def _gather_legs(
         st.fuzzy_hit,
         (st.card_rows, st.concept_rows),
         st.hyde_rows,
+        st.definition_rows,
     ) = await _run_legs_releasing(
         _query_vec,
         {
@@ -183,6 +188,22 @@ async def _gather_legs(
             "symbol_vote": (_fuzzy_symbol_vote(repo, org, ns, query, work), False),
             "card": (card_legs, ([], [])),
             "hyde": (hyde_leg, []),
+            # exact name matches, as the lexical leg's are: off in a vector-only run
+            "definition": (
+                _definition_leg(
+                    repo,
+                    org,
+                    ns,
+                    model,
+                    query=query,
+                    report=report,
+                    run=run_lexical,
+                    work=work,
+                    path_prefix=path_prefix,
+                    scope=scope if constrained else None,
+                ),
+                [],
+            ),
         },
         result=st.result,
         work=work,

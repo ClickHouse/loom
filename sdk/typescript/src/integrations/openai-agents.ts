@@ -18,9 +18,19 @@
 
 import { type AgentInputItem, type FunctionTool, type Session, tool } from "@openai/agents";
 import type { Agent, Scope } from "../agent.js";
+import { Capabilities } from "../capabilities.js";
 import { LoomError } from "../errors.js";
+import {
+  boundProtection,
+  requireAutomaticAllowed,
+  requireAutomaticLocallyAllowed,
+  responseRoots,
+  SessionCapture,
+  type SessionProtection,
+} from "../session-protection.js";
 import { trimSlashes } from "../slashes.js";
 import { AgentTools, type AgentToolsOptions } from "../tools.js";
+import type { CallOptions } from "../transport.js";
 import { hasIdentityWhitespace } from "../whitespace.js";
 
 /** The JSON-schema parameters a non-strict `tool()` takes (the type is not exported). */
@@ -78,12 +88,14 @@ export class LoomSession implements Session {
   private readonly prefix: string;
   private readonly userId?: string;
   private loomSession?: Promise<string>;
+  private producers: readonly SessionProtection[];
 
   constructor(
     private readonly agent: Agent,
     private readonly sessionId: string,
     opts: LoomSessionOptions = {},
   ) {
+    this.producers = responseRoots(agent.client.transport.sessionProtection);
     if (!sessionId) throw new Error("sessionId names the session");
     const user = opts.userId;
     if (user !== undefined && (["", "-"].includes(user) || hasIdentityWhitespace(user))) {
@@ -96,7 +108,31 @@ export class LoomSession implements Session {
   }
 
   async getSessionId(): Promise<string> {
+    this.rememberProducers();
     return this.sessionId;
+  }
+
+  private rememberProducers(): void {
+    this.producers = Object.freeze([
+      ...new Set([...this.producers, ...responseRoots(this.agent.client.transport.sessionProtection)]),
+    ]);
+  }
+
+  private control(automatic: boolean): CallOptions | undefined {
+    this.rememberProducers();
+    if (!this.producers.length) return undefined;
+    const control = new SessionCapture(this.producers);
+    return automatic ? { capture: control } : { observe: control };
+  }
+
+  private async requireAllowed(): Promise<void> {
+    this.rememberProducers();
+    await boundProtection(
+      requireAutomaticAllowed(this.producers, true),
+      this.producers,
+      this.agent.client.transport.timeoutMs,
+    );
+    requireAutomaticLocallyAllowed(this.producers, true);
   }
 
   private scope(): Promise<Scope> {
@@ -112,7 +148,8 @@ export class LoomSession implements Session {
    * order can differ from writer keys, so even a limited read scans every page
    * before selecting the key-ordered suffix.
    */
-  private async latest(limit?: number): Promise<ItemRow[]> {
+  private async latest(limit?: number, automatic = true): Promise<ItemRow[]> {
+    this.rememberProducers();
     if (limit !== undefined && limit <= 0) return [];
     const scope = await this.scope();
     const rows: ItemRow[] = [];
@@ -129,6 +166,7 @@ export class LoomSession implements Session {
           fields: ["memory_key", "value", "value_truncated"],
         },
         scope,
+        this.control(automatic),
       );
       const entries = page.entries as ItemRow[];
       // The server may cap a viewer's page or filter stale projected rows.
@@ -147,9 +185,14 @@ export class LoomSession implements Session {
   }
 
   /** A row's item: the listed value, or the whole one by key when the list cut it (or sent none). */
-  private async value(row: ItemRow): Promise<AgentInputItem> {
+  private async value(row: ItemRow, automatic = true): Promise<AgentInputItem> {
     if (row.value_truncated || row.value === undefined || row.value === null) {
-      const full = await this.agent.call("memory.get", { memory_key: row.memory_key }, await this.scope());
+      const full = await this.agent.call(
+        "memory.get",
+        { memory_key: row.memory_key },
+        await this.scope(),
+        this.control(automatic),
+      );
       const value = (full as { value?: unknown }).value;
       if (value === undefined || value === null) {
         throw new LoomError("Session item is unavailable; retry reading history");
@@ -160,6 +203,7 @@ export class LoomSession implements Session {
   }
 
   async getItems(limit?: number): Promise<AgentInputItem[]> {
+    this.rememberProducers();
     const rows = await this.latest(limit);
     const out: AgentInputItem[] = [];
     for (const row of rows) out.push(await this.value(row));
@@ -167,35 +211,49 @@ export class LoomSession implements Session {
   }
 
   async addItems(items: AgentInputItem[]): Promise<void> {
-    const scope = await this.scope();
-    for (const entry of items) {
+    this.rememberProducers();
+    if (!items.length) return;
+    if (items.length > 1000) throw new LoomError("LoomSession appends at most 1000 items at once");
+    // Encode the whole call before discovery or mutation; a bad later item writes nothing.
+    const entries = items.map((entry) => {
+      const value = JSON.stringify(
+        mapToolBytes(entry, (data) => (data instanceof Uint8Array ? Array.from(data) : data)),
+      );
+      if (value === undefined) throw new LoomError("Session item cannot be serialized");
       const clock = BigInt(Date.now()) * 1_000_000n;
       lastStamp = clock > lastStamp ? clock : lastStamp + 1n;
-      // One memory.set per item: a batch folds a value identical to a live row.
-      await this.agent.call(
-        "memory.set",
-        {
-          memory_key: `${this.prefix}${lastStamp.toString().padStart(20, "0")}-${randomHex()}`,
-          value: JSON.stringify(mapToolBytes(entry, (data) => (data instanceof Uint8Array ? Array.from(data) : data))),
-          memory_type: "episodic",
-        },
-        scope,
-      );
+      return {
+        memory_key: `${this.prefix}${lastStamp.toString().padStart(20, "0")}-${randomHex()}`,
+        value,
+      };
+    });
+    await this.requireAllowed();
+    const scope = await this.scope();
+    const served = await this.agent.call("ops.capabilities", {}, scope, this.control(true));
+    const caps = new Capabilities(served.ops ?? [], served.build_commit ?? "", served.schema_version ?? "", undefined);
+    await this.requireAllowed();
+    if (!caps.has("memory.append_batch")) {
+      throw new LoomError("LoomSession needs a server serving memory.append_batch with the Postgres memory authority");
     }
+    // Keep one payload and the transport's idempotency key across retries; never fall back to point writes.
+    await this.agent.call("memory.append_batch", { entries }, scope, this.control(true));
+    await this.requireAllowed();
   }
 
   async popItem(): Promise<AgentInputItem | undefined> {
-    const [last] = await this.latest(1);
+    this.rememberProducers();
+    const [last] = await this.latest(1, false);
     if (!last) return undefined;
-    const popped = await this.value(last);
-    await this.agent.call("memory.delete", { memory_key: last.memory_key }, await this.scope());
+    const popped = await this.value(last, false);
+    await this.agent.call("memory.delete", { memory_key: last.memory_key }, await this.scope(), this.control(false));
     return popped;
   }
 
   async clearSession(): Promise<void> {
+    this.rememberProducers();
     const scope = await this.scope();
-    for (const row of await this.latest()) {
-      await this.agent.call("memory.delete", { memory_key: row.memory_key }, scope);
+    for (const row of await this.latest(undefined, false)) {
+      await this.agent.call("memory.delete", { memory_key: row.memory_key }, scope, this.control(false));
     }
   }
 }

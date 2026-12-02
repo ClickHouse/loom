@@ -3,6 +3,7 @@ import type { Identity, MyNamespaceEntry, WhoAmI } from "../api";
 import { hasToken, isAuthDisabled, isProxyMode } from "../api";
 import { sameIdentity } from "./boot";
 import { NAMESPACE_NAME, isCollectionName } from "./namespace";
+import { HANDOFF_QUERY_KEYS, readSessionHandoff, type SessionHandoffRef } from "./sessionHandoff";
 import { patchEntry, readPlace, rememberPlace, type InspectedOwner, type Place } from "./place";
 
 export type View =
@@ -19,6 +20,7 @@ export type View =
   | "code"
   | "tasks"
   | "setup"
+  | "connected-accounts"
   | "admin:review_queue"
   | "admin:health"
   | "admin:guardrails"
@@ -43,6 +45,7 @@ export const ALL_VIEWS: View[] = [
   "code",
   "tasks",
   "setup",
+  "connected-accounts",
   "admin:review_queue",
   "admin:health",
   "admin:guardrails",
@@ -63,6 +66,7 @@ const CANONICAL_PATH: Partial<Record<View, string>> = {
   sharing: "flow",
   browse: "spaces",
   setup: "settings",
+  "connected-accounts": "settings/connected-accounts",
 };
 
 /** View → URL path segment, e.g. "admin:health" → "admin/health". */
@@ -79,6 +83,9 @@ export function viewHref(v: View): string {
   return `/${viewToPath(v)}`;
 }
 
+export const DEFAULT_SETTINGS_TAB = "tokens";
+export const HELP_HOME_PAGE = "index.md";
+
 /** Query-string keys a view owns. Graph links a walk with `?seed=`, the
  *  Repositories view a repo with `?repo=`; nobody else reads either, so a
  *  navigation carries a key only into the view that owns it — otherwise
@@ -93,12 +100,13 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   tasks: ["inbox", "task"],
   // Settings carries its open tab (`?tab=memory|system`).
   setup: ["tab"],
+  "connected-accounts": ["kind"],
   // The object open on a page rides its URL, so a deep link, a reload and Back reopen it:
   // the memory in the drawer, the document in the preview, the thread in the replay.
   memories: ["memory"],
   // The Library also carries the place it shows (`?collection=`, or `?place=all`).
   knowledge: ["doc", "collection", "place"],
-  sessions: ["thread"],
+  sessions: ["thread", ...HANDOFF_QUERY_KEYS],
   // The Help view's page of the docs (`?page=features/knowledge.md`); its section is the
   // URL's anchor.
   help: ["page"],
@@ -186,6 +194,8 @@ export function navigationHref(v: View, query?: Record<string, string>): string 
       if (value != null) kept.set(key, value);
     }
   }
+  if (v === "setup" && kept.get("tab") === DEFAULT_SETTINGS_TAB) kept.delete("tab");
+  if (v === "help" && kept.get("page") === HELP_HOME_PAGE) kept.delete("page");
   const qs = withNamespace(kept);
   return qs ? `${want}?${qs}` : want;
 }
@@ -252,7 +262,7 @@ function linkedAgent(key: string): string {
 }
 
 // The URL keys that name an object of one namespace: a switch drops them.
-const SWITCH_CLEARS = ["memory", "thread", "doc", "task"];
+const SWITCH_CLEARS = ["memory", "thread", "doc", "task", ...HANDOFF_QUERY_KEYS];
 // A collection is the org's, not a namespace's: an entry made in another namespace keeps it,
 // and only the person's own switch of namespace leaves it.
 const PICK_CLEARS = [...SWITCH_CLEARS, "collection"];
@@ -302,6 +312,12 @@ function stampFor(namespace: string | null): Record<string, unknown> {
   };
 }
 
+function linkedSessionHandoff(v: View) {
+  return v === "sessions" && typeof window !== "undefined"
+    ? readSessionHandoff(new URLSearchParams(window.location.search), pageNamespace())
+    : null;
+}
+
 /** What the URL opens on view `v`: the memory, document or thread its query names. */
 function openedByUrl(v: View): Partial<AppState> {
   const memory = v === "memories" ? urlParam("memory") : null;
@@ -334,16 +350,18 @@ export function pathnameView(): View | null {
  *  sign-in link brought that it refused is "refused"; a first visit carries null. */
 export type GateReason = "expired" | "ended" | "refused" | null;
 
-/** One namespace's admin badge answer: its open conflicts, whether Loom retired a memory
- *  on its own lately, whether it is over its LLM cap, and the agents new in the last 24 h. */
+/** One namespace's admin badge answer: its open conflicts and pending proposals (null or
+ *  absent when that count is unknown), whether Loom retired a memory on its own lately,
+ *  whether it is over its LLM cap, and the agents new in the last 24 h. */
 export interface AdminBadges {
   conflicts: number | null;
+  proposals?: number | null;
   autoResolved: boolean;
   overCap: boolean;
   newAgents: number;
 }
 
-interface AppState {
+export interface AppState {
   authed: boolean;
   whoami: WhoAmI | null;
   identity: Identity | null;
@@ -387,6 +405,7 @@ interface AppState {
   pendingDocSourceUri: string | null;
   /** A thread to open on Conversations. */
   pendingConversationThread: { threadId: string } | null;
+  sessionHandoff: SessionHandoffRef | "invalid" | null;
   // Header-search profile-section target; App.tsx opens ProfileSectionDialog.
   inspectedProfileLabel: string | null;
   // Profile section to open directly in edit mode after navigation.
@@ -422,6 +441,8 @@ interface AppState {
   /** The sidebar's latest badge answer for the current namespace, which it writes; the
    *  phone's More sheet reads it too. */
   adminBadges: AdminBadges | null;
+  /** Review queue decisions made in this tab; the sidebar reads its badges again on each. */
+  reviewDecisions: number;
   inspect: (memoryKey: string | null, opts?: { agent?: string; userId?: string; sessionId?: string }) => void;
   toggleSidebar: () => void;
   sidebarCollapsed: boolean;
@@ -486,6 +507,7 @@ export const useStore = create<AppState>((set, get) => ({
   memoryTagFilter: null,
   pendingDocSourceUri: null,
   pendingConversationThread: null,
+  sessionHandoff: null,
   inspectedProfileLabel: null,
   pendingEditProfileLabel: null,
   recallRunFilter: null,
@@ -512,6 +534,7 @@ export const useStore = create<AppState>((set, get) => ({
         linkOpened: null,
         inspectedMemoryKey: null,
         pendingConversationThread: null,
+        sessionHandoff: null,
         pendingDocSourceUri: null,
         recallRunFilter: null,
       });
@@ -537,6 +560,7 @@ export const useStore = create<AppState>((set, get) => ({
       view,
       inspectedMemoryKey: null,
       navSeq: s.navSeq + 1,
+      sessionHandoff: linkedSessionHandoff(view),
       navNote: opts.note ?? null,
       arriveFocus: opts.arriveFocus ?? null,
     }));
@@ -548,6 +572,7 @@ export const useStore = create<AppState>((set, get) => ({
     const here = !get().deniedNamespace && entryHere(get().identity?.namespace ?? null);
     set({
       view,
+      sessionHandoff: here ? linkedSessionHandoff(view) : null,
       ...(here ? openedByUrl(view) : { inspectedMemoryKey: null, inspectedAgent: "", inspectedOwner: null }),
     });
   },
@@ -560,6 +585,7 @@ export const useStore = create<AppState>((set, get) => ({
     set({
       view,
       ...opened,
+      sessionHandoff: here ? linkedSessionHandoff(view) : null,
       inspectedMemoryKey: inspected ?? opened.inspectedMemoryKey ?? null,
       inspectedAgent: inspected ? (place?.inspectedAgent ?? "") : (opened.inspectedAgent ?? ""),
       inspectedOwner: inspected ? (place?.inspectedOwner ?? null) : null,
@@ -569,6 +595,7 @@ export const useStore = create<AppState>((set, get) => ({
   namespacePickerOpen: false,
   openNamespacePicker: (namespacePickerOpen) => set({ namespacePickerOpen }),
   adminBadges: null,
+  reviewDecisions: 0,
   inspect: (inspectedMemoryKey, opts) => {
     const { identity, deniedNamespace } = get();
     // A memory opens in the namespace the page reads (the palette searches that one): a

@@ -7,8 +7,10 @@ namespace ceiling. Admission refuses paid synthesis when either is reached, and 
 routing uses the larger spend fraction. `memory.ask`, including its whole-document
 route, `code.ask`, `knowledge.synthesize` and `code.search` query expansion supply the
 logical user recorded in the ledger. Namespace-wide workers keep their namespace accounting;
-a token subject is never substituted for an unattributed user. These soft controls do
-not reserve spend or establish a billing identity.
+a token subject is never substituted for an unattributed user. The extraction queue
+is the exception: a replay's row carries the user the deferred request named, so its
+spend counts toward that user's cap and can refuse that user's paid synthesis. These
+soft controls do not reserve spend or establish a billing identity.
 
 `cost.budget_status` shares the policy and spend read with the guards. User mode requires
 a namespace and reports the user's cap and verdict, plus `namespace_over_cap`. Exact
@@ -22,7 +24,8 @@ existing read scopes. The [cost guide](../features/observability/cost-and-usage.
 describes configuration and warning timing.
 
 An optional `budget_alert_inbox` must name an existing inbox owned by the budget's
-namespace in the same org. Registration validates it and delivery rechecks ownership.
+namespace in the same org. `namespace.register` (`collection.budget_set` for a
+collection) validates it, and delivery rechecks ownership.
 Point checks and status polls schedule bounded background warnings through the existing
 task event stream, with at most 32 pending deliveries per process. Deliveries for one
 org run serially within the process so a namespace and user warning do not compete
@@ -88,8 +91,9 @@ rollback. Rollback requires a maintenance interval:
    also deletes unrelated data.
 4. Keep user caps and warnings disabled while older builds serve. After every serving
    process supports migration 107 again, restore the saved global default and reapply
-   the namespace user caps and alert inboxes with `namespace.register`. Read the
-   namespace policies and check the effective caps before resuming warning production.
+   the namespace user caps and alert inboxes with `namespace.register`, or
+   `collection.budget_set` for a collection. Read the namespace policies and check the
+   effective caps before resuming warning production.
 
 This limits activation during mixed-version operation and trades availability for
 privacy during rollback. Older task readers do not filter private warnings, and older

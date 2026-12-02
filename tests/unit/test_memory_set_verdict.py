@@ -25,6 +25,7 @@ from server.memory.app import stack as _stack_mod
 from server.memory.app import write as write_mod
 from server.memory.domain.conflicts import ConflictPeer, ConflictResult
 from server.memory.store import MemoryRow
+from server.memory.store.rows import identity_key
 from server.observability.event_args import project_result
 
 _NOW = datetime(2026, 9, 14, 12, 0, 0)
@@ -34,16 +35,21 @@ _PEER_ID = "33333333-3333-3333-3333-333333333333"
 class _CH:
     def __init__(self) -> None:
         self.inserts: list[tuple[str, list[dict[str, Any]]]] = []
+        self.heads = {}
 
     async def insert(self, table: str, rows: list[dict[str, Any]], **_: Any) -> None:
         """The graph-write marks a scheduled projection flushes are not the write under test."""
         if table not in ("loom.namespace_write_marks", "loom.graph_projections"):
             self.inserts.append((table, rows))
+        if table == "loom.memory":
+            self.heads.update({identity_key(row): dict(row) for row in rows})
 
     async def query_one(self, *_: Any, **__: Any) -> dict[str, Any] | None:
         return None
 
-    async def query_all(self, *_: Any, **__: Any) -> list[dict[str, Any]]:
+    async def query_all(self, sql: str, params: Any = None, **__: Any) -> list[dict[str, Any]]:
+        if "FROM loom.memory FINAL" in sql and "keys" in (params or {}):
+            return [self.heads[key] for key in params["keys"] if key in self.heads]
         return []
 
     async def execute(self, *_: Any, **__: Any) -> None:
@@ -56,6 +62,9 @@ class _Embedder:
 
     async def embed(self, _text: str) -> list[float]:
         return [0.1, 0.2, 0.3, 0.4]
+
+    async def embed_many(self, texts: list[str]) -> list[list[float]]:
+        return [await self.embed(text) for text in texts]
 
 
 class _Calls:
@@ -150,6 +159,7 @@ def _wire(
         return "hash"
 
     monkeypatch.setattr("server.observability.audit.emit", _audit)
+    monkeypatch.setattr("server.observability.audit.emit_strict", _audit)
 
     async def _usage(**kw: Any) -> None:
         calls.usage.append(kw)
@@ -273,6 +283,31 @@ async def test_a_conflict_write_carries_verdict_peers_and_the_update_hint(monkey
         out.next.startswith("verdict=conflict")
         and "memory.update(memory_key='deploy_day'" in out.next
     )
+
+
+@pytest.mark.asyncio
+async def test_a_refused_substitution_answers_conflict_with_only_the_peers_left_live(
+    monkeypatch,
+) -> None:
+    # Two refined peers: one retires, the other outranks the new row and is left live.
+    kept_id = "44444444-4444-4444-4444-444444444444"
+    retired = _peer(similarity=0.97)
+    kept = _peer(memory_id=kept_id, memory_key="deploy_day_ops", similarity=0.9)
+    _wire(
+        monkeypatch,
+        ConflictResult(verdict="refines", peers=[retired, kept], refined_peers=[retired, kept]),
+    )
+
+    async def _refuse_one(*, refused: list[str], **_: Any) -> int:
+        refused.append(kept_id)
+        return 1
+
+    monkeypatch.setattr(cf, "apply_refines", _refuse_one)
+    out = await write_mod.handle_memory_set(_input())
+    assert out.conflict_verdict == "conflict"
+    assert [p.memory_id for p in out.peers] == [kept_id]
+    assert "memory.update(memory_key='deploy_day_ops'" in out.next
+    assert "'deploy_day'" not in out.next, "the retired row is not offered for an update"
 
 
 @pytest.mark.asyncio

@@ -289,6 +289,14 @@ class CodeOps:
             await self._agent.call("code.coverage_claim", body, **options),
         )
 
+    async def edit_context(
+        self, body: _ops.CodeEditContextBody | None = None, /, **options: Any
+    ) -> _ops.CodeSymbolOutput:
+        """`code.edit_context`."""
+        return cast(
+            "_ops.CodeSymbolOutput", await self._agent.call("code.edit_context", body, **options)
+        )
+
     async def enclosing(
         self, body: _ops.CodeEnclosingBody | None = None, /, **options: Any
     ) -> _ops.CodeEnclosingOutput:
@@ -394,6 +402,12 @@ class CodeOps:
         return cast(
             "_ops.CodePrCheckOutput", await self._agent.call("code.pr_check", body, **options)
         )
+
+    async def read(
+        self, body: _ops.CodeReadBody | None = None, /, **options: Any
+    ) -> _ops.CodeReadOutput:
+        """`code.read`."""
+        return cast("_ops.CodeReadOutput", await self._agent.call("code.read", body, **options))
 
     async def recent_commits(
         self, body: _ops.CodeRecentCommitsBody | None = None, /, **options: Any
@@ -588,6 +602,15 @@ class CollectionOps:
     def __init__(self, agent: Agent) -> None:
         self._agent = agent
 
+    async def budget_set(
+        self, body: _ops.CollectionBudgetSetBody | None = None, /, **options: Any
+    ) -> _ops.CollectionBudgetSetOutput:
+        """`collection.budget_set`."""
+        return cast(
+            "_ops.CollectionBudgetSetOutput",
+            await self._agent.call("collection.budget_set", body, **options),
+        )
+
     async def create(
         self, body: _ops.CollectionCreateBody | None = None, /, **options: Any
     ) -> _ops.CollectionCreateOutput:
@@ -674,6 +697,33 @@ class ConflictsOps:
         return cast(
             "_ops.ConflictsResolveOutput",
             await self._agent.call("conflicts.resolve", body, **options),
+        )
+
+
+class ConnectionOps:
+    """The `connection.*` operations."""
+
+    # SyncAgent proxies a nested client's coroutines as blocking calls.
+    _loom_nested_client = True
+
+    def __init__(self, agent: Agent) -> None:
+        self._agent = agent
+
+    async def disconnect(
+        self, body: _ops.ConnectionDisconnectBody | None = None, /, **options: Any
+    ) -> _ops.ConnectionDisconnectOutput:
+        """`connection.disconnect`."""
+        return cast(
+            "_ops.ConnectionDisconnectOutput",
+            await self._agent.call("connection.disconnect", body, **options),
+        )
+
+    async def list(
+        self, body: _ops.ConnectionListBody | None = None, /, **options: Any
+    ) -> _ops.ConnectionListOutput:
+        """`connection.list`."""
+        return cast(
+            "_ops.ConnectionListOutput", await self._agent.call("connection.list", body, **options)
         )
 
 
@@ -1690,6 +1740,15 @@ class MemoryOps:
         return cast(
             "_ops.MemoryAggregateOutput",
             await self._agent.call("memory.aggregate", body, **options),
+        )
+
+    async def append_batch(
+        self, body: _ops.MemoryAppendBatchBody | None = None, /, **options: Any
+    ) -> _ops.MemoryBulkSetOutput:
+        """`memory.append_batch`."""
+        return cast(
+            "_ops.MemoryBulkSetOutput",
+            await self._agent.call("memory.append_batch", body, **options),
         )
 
     async def apply(
@@ -3527,6 +3586,7 @@ class OpsClient:
         self.code = CodeOps(agent)
         self.collection = CollectionOps(agent)
         self.conflicts = ConflictsOps(agent)
+        self.connection = ConnectionOps(agent)
         self.consolidations = ConsolidationsOps(agent)
         self.context = ContextOps(agent)
         self.conversation = ConversationOps(agent)

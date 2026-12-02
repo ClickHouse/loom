@@ -19,26 +19,32 @@ from server.code.app.common import (
 )
 from server.code.app.spans import set_code_span_attributes
 from server.code.store.index import CodeRepo
+from server.core.errors import error_kind
 from server.core.llm_free import refuse_synthesis
+from server.embedding.embedder import served_model_label
+from server.llm import customer
 from server.settings import settings
 
 logger = logging.getLogger(__name__)
 
 
 def _ask_search_kwargs(
-    input: CodeAskInput, abstain_threshold: float, noise_floor: float
+    input: CodeAskInput, abstain_threshold: float, noise_floor: float, confident_similarity: float
 ) -> dict[str, Any]:
     """Retrieval settings code.ask grounds its synthesis on. The token
     budget is the caller's when given, else the deployment default — the
     judged bench sweeps it to place the tokens-vs-quality knee."""
     return {
         "top_k": 10,
-        "token_budget": input.token_budget or settings.code_ask_token_budget,
+        "token_budget": (
+            input.token_budget if input.token_budget is not None else settings.code_ask_token_budget
+        ),
         # The same rerank resolution as code.search ("" = the deployment default, "none" = off):
         # ask synthesizes FROM these excerpts.
         "rerank_endpoint": input.rerank,
         "abstain_threshold": abstain_threshold,
         "noise_floor": noise_floor,
+        "confident_similarity": confident_similarity,
     }
 
 
@@ -52,19 +58,24 @@ async def handle_code_ask(input: CodeAskInput) -> CodeAskOutput:
 
     from server.embedding.embedder import get_embedder
 
-    embedder = get_embedder()
+    try:
+        embedder = get_embedder()
+    except customer.HOLDS:
+        raise
+    except Exception as exc:  # noqa: BLE001 — lexical evidence remains useful without a provider
+        logger.warning("code.ask embedding provider unavailable: %s", error_kind(exc))
+        embedder = None
 
     llm = None
     if input.synthesize:
         from server.llm.client import get_llm_client, get_llm_client_for_model
         from server.observability.budget import namespace_over_cap
-        from server.settings import settings
 
         if not await namespace_over_cap(org, ns, user_id=input.user_id or ""):
             override = settings.code_ask_llm_model
             llm = get_llm_client_for_model(override) if override else get_llm_client()
 
-    abstain_threshold, noise_floor = await resolve_code_thresholds(org, ns)
+    abstain_threshold, noise_floor, confident_similarity = await resolve_code_thresholds(org, ns)
     from server.code.app.answers import ask
 
     # The index head keys the negative cache; the block is the 30 s per-namespace one the
@@ -77,7 +88,9 @@ async def handle_code_ask(input: CodeAskInput) -> CodeAskOutput:
         question=input.question,
         embedder=embedder,
         llm=llm,
-        search_kwargs=_ask_search_kwargs(input, abstain_threshold, noise_floor),
+        search_kwargs=_ask_search_kwargs(
+            input, abstain_threshold, noise_floor, confident_similarity
+        ),
         allow_synthesis=input.synthesize,
         no_cache=input.no_cache,
         index_head=str(as_of.get("commit") or ""),
@@ -129,7 +142,9 @@ async def handle_code_ask(input: CodeAskInput) -> CodeAskOutput:
         tokens_returned=res.tokens_returned,
         abstain=res.abstain,
         retrieval_risk=ask_risk,
-        embedding_model=embedder.model_name,
+        embedding_model=str(
+            getattr(embedder, "model_name", "") or served_model_label(settings.embedding_model)
+        ),
         started_monotonic=started,
         trace_run_id=trace_run_id,
         consumer=input.consumer,
@@ -152,6 +167,10 @@ async def handle_code_ask(input: CodeAskInput) -> CodeAskOutput:
     )
     return CodeAskOutput(
         answer=res.answer,
+        partial=res.partial,
+        partial_reason=res.partial_reason,
+        note=res.note,
+        coverage=res.coverage,  # type: ignore[arg-type]
         citations=res.citations,
         as_of=as_of,
         source=res.source,  # type: ignore[arg-type]

@@ -302,11 +302,6 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
 
     # Provisioned and probed in the background: the lease can wait for minutes.
     track(_analysis.start_probe_loop())
-    from server.assistant.app import service as _assistant
-
-    assistant_loop = _assistant.start_setup_loop()
-    if assistant_loop is not None:
-        track(assistant_loop)
     track(boot.start_tracker_sources_refresher(ch))
     from server.code.app.index import repo_registry as _repo_registry
 
@@ -318,7 +313,6 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         retirement.get_gate().track(mirror_loop)
     boot.publish_frontend_assets(ch)
     boot.mark_process_start(ch)
-    await boot.probe_sandbox()
     # The tracker registry, the runtime overrides and this build's bundle
     # load before the first request (bounded; readiness stays false until the
     # first two do).
@@ -557,9 +551,11 @@ from server.identity.app import agent_claim as _agent_claim  # noqa: E402
 from server.identity.app import claim_release as _claim_release  # noqa: E402
 from server.identity.app import password_link as _password_link  # noqa: E402
 from server.identity.app import scim_groups as _scim_groups  # noqa: E402
+from server.knowledge.app import connection_routes as _connected_accounts  # noqa: E402
 
 _self_signup.attach(app)
 _login.attach(app)
+_connected_accounts.attach(app)
 _claim_release.attach(app)
 # Sign-in (device grant, SSO) wherever auth is on; MCP connect only with LOOM_OAUTH_ENABLED.
 _oauth.attach(app)

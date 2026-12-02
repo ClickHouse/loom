@@ -17,11 +17,14 @@ import logging
 import os
 import re
 import signal
+import struct
 import tempfile
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TypedDict
 
+from server.code.app.index.git_proxy import GitProxyRefused, NetworkGit
 from server.settings import settings
 
 logger = logging.getLogger("loom.code_index.git")
@@ -35,6 +38,10 @@ class GitError(RuntimeError):
 
 class ArgumentsTooLong(GitError):
     """A git command whose arguments are past the system's limit (E2BIG)."""
+
+
+class PathsTooLong(ArgumentsTooLong):
+    """One whose paths alone are past it, whatever else it is given."""
 
 
 class GrepTimedOut(GitError):
@@ -122,6 +129,10 @@ def auth_env(token: str = "", remote: str = "https://github.com/") -> dict[str, 
     add_git_config(env, "protocol.ssh.allow", "always")
     if is_local_remote(remote):
         add_git_config(env, "protocol.file.allow", "always")
+    if settings.code_git_ca_file:
+        # The system config this replaces is where a host trusts a private authority;
+        # the proxy's bundle, appended later, wins (git keeps a key's last value).
+        add_git_config(env, "http.sslCAInfo", settings.code_git_ca_file)
     if not token or not remote.startswith(("https://", "http://")):
         return env
     parts = remote.split("/")
@@ -150,14 +161,21 @@ class RemoteAccess(TypedDict, total=False):
     readonly: list[Path]
     network: bool
     allow_remote_port: int | None
+    network_git: NetworkGit
 
 
-def remote_access(remote: str) -> RemoteAccess:
-    """`sandbox.run_job` arguments for a job talking to `remote`: a local mirror is
-    mounted read-only, any other remote is reached through the egress proxy."""
+def remote_access(remote: str, proxy_identity: str = "") -> RemoteAccess:
+    """`sandbox.run_job` arguments for a git job talking to `remote`: a local mirror is
+    mounted read-only, any other remote is reached through the egress proxy, or, with
+    LOOM_CODE_GIT_PROXY_URL, through that proxy as `proxy_identity` (the entry's
+    `git_proxy_identity`; '' is the deployment's default)."""
     if is_local_remote(remote):
         return {"readonly": [Path(remote.removeprefix("file://")).absolute()]}
-    return {"network": True, "allow_remote_port": remote_port(remote)}
+    return {
+        "network": True,
+        "allow_remote_port": remote_port(remote),
+        "network_git": NetworkGit(remote, proxy_identity),
+    }
 
 
 # A local fetch, ls-remote or clone starts upload-pack in the source repository with
@@ -237,12 +255,14 @@ async def _git(
     token: str = "",
     stdin: bytes | None = None,
     index_file: str = "",
+    proxy_identity: str = "",
 ) -> str:
     """A git command on the bare clone. With `remote` it talks to that remote, so it
     runs as a repository job (sandbox.run_job): the network only through the egress
     proxy, the clone the one writable path, `token` for the remote's owner
-    (`auth_env`). A local command reads and writes `index_file` as its index when
-    given. `timeout_s` defaults to `code_git_timeout_s`."""
+    (`auth_env`), `proxy_identity` for an operator's git proxy (`remote_access`). A
+    local command reads and writes `index_file` as its index when given. `timeout_s`
+    defaults to `code_git_timeout_s`."""
     if timeout_s is None:
         timeout_s = settings.code_git_timeout_s
     extra = upload_pack_args(remote)
@@ -251,7 +271,7 @@ async def _git(
     returncode: int | None
     if remote:
         returncode, out, err = await _network_git(
-            argv, label, git_dir, remote, token, stdin, timeout_s
+            argv, label, git_dir, remote, token, stdin, timeout_s, proxy_identity
         )
     else:
         env = auth_env()
@@ -285,21 +305,29 @@ async def _network_git(
     token: str,
     stdin: bytes | None,
     timeout_s: float,
+    proxy_identity: str,
 ) -> tuple[int, bytes, bytes]:
     from server.code.app.index.sandbox import run_job
 
+    env = auth_env(token, remote)
+    # A fetch of fewer than `fetch.unpackLimit` objects (100 by default) is stored as
+    # loose objects, and a checkout shares only the mirror's packs.
+    add_git_config(env, "fetch.unpackLimit", "1")
     try:
         done = await run_job(
             argv,
-            env=auth_env(token, remote),
+            env=env,
             timeout_s=timeout_s,
             writable=[Path(git_dir)],
             stdin=stdin,
             keep_stdout=True,
-            **remote_access(remote),
+            **remote_access(remote, proxy_identity),
         )
     except TimeoutError:
         raise GitError(f"git {label} timed out after {timeout_s}s") from None
+    except GitProxyRefused as e:
+        # The fixed reason, as any failed fetch: the tier's health records it.
+        raise GitError(e.reason) from None
     return done.returncode, done.stdout, done.stderr
 
 
@@ -369,7 +397,7 @@ async def run_bounded(
 async def grep_paths(
     git_dir: str,
     rev: str,
-    literal: str,
+    literal: str | Sequence[str],
     pathspecs: tuple[str, ...],
     *,
     limit: int = 50,
@@ -377,10 +405,13 @@ async def grep_paths(
     literal_paths: bool = False,
     word: bool = False,
 ) -> list[str]:
-    """Paths at `rev` whose content contains `literal` (fixed string, case sensitive; as
-    a whole word with `word`), under `pathspecs` (file paths taken as written with
-    `literal_paths`, else pathspecs with their magic) — `git grep -l -F`. Exit 1 with
-    nothing on stderr is git's "no match", not an error."""
+    """Paths at `rev` whose content contains `literal`, or one of several (fixed strings,
+    case sensitive; as a whole word with `word`), under `pathspecs` (file paths taken as
+    written with `literal_paths`, else pathspecs with their magic) — `git grep -l -F`.
+    Exit 1 with nothing on stderr is git's "no match", not an error."""
+    literals = [literal] if isinstance(literal, str) else list(literal)
+    # several are lines of source, which may hold a literal: an error names their count
+    shown = literal[:40] if isinstance(literal, str) else f"{len(literals)} literals"
     try:
         proc = await asyncio.create_subprocess_exec(
             "git",
@@ -393,8 +424,7 @@ async def grep_paths(
             "-z",
             "-F",
             *(["-w"] if word else []),
-            "-e",
-            literal,
+            *(arg for one in literals for arg in ("-e", one)),
             _rev(rev),
             "--",
             *pathspecs,
@@ -404,13 +434,16 @@ async def grep_paths(
         )
     except OSError as e:  # an argument list past the system's limit, or no git to run
         if e.errno == errno.E2BIG:
-            raise ArgumentsTooLong(f"git grep {literal[:40]}: {len(pathspecs)} paths") from None
+            # an argument counts its bytes, its NUL and its pointer
+            alone = sum(len(os.fsencode(p)) + 1 + struct.calcsize("P") for p in pathspecs)
+            kind = PathsTooLong if alone > os.sysconf("SC_ARG_MAX") else ArgumentsTooLong
+            raise kind(f"git grep {shown}: {len(pathspecs)} paths") from None
         logger.warning("git grep did not start: %s", e)  # the cause, for the operator
-        raise GitError(f"git grep {literal[:40]} did not start") from None
+        raise GitError(f"git grep {shown} did not start") from None
     try:
         out, err = await communicate_or_kill(proc, timeout_s=timeout_s)
     except TimeoutError:
-        raise GrepTimedOut(f"git grep {literal[:40]} timed out") from None
+        raise GrepTimedOut(f"git grep {shown} timed out") from None
     if proc.returncode == 1 and not err.strip():
         return []
     if proc.returncode != 0:
@@ -501,9 +534,12 @@ async def branches_containing(git_dir: str, sha: str, *, timeout_s: float = 20.0
     return [ln.strip() for ln in out.splitlines() if ln.strip()]
 
 
-async def fetch(git_dir: str, remote: str, branch: str, *, token: str = "") -> None:
+async def fetch(
+    git_dir: str, remote: str, branch: str, *, token: str = "", proxy_identity: str = ""
+) -> None:
     """Fetch one branch into the bare clone. `token` (the entry's github_token)
-    authenticates a private remote through the environment, never the URL."""
+    authenticates a private remote through the environment, never the URL;
+    `proxy_identity` (its git_proxy_identity) names it to an operator's git proxy."""
     await _git(
         git_dir,
         "fetch",
@@ -513,10 +549,13 @@ async def fetch(git_dir: str, remote: str, branch: str, *, token: str = "") -> N
         timeout_s=settings.code_git_fetch_timeout_s,
         remote=remote,
         token=token,
+        proxy_identity=proxy_identity,
     )
 
 
-async def fetch_many(git_dir: str, remote: str, branches: list[str], *, token: str = "") -> None:
+async def fetch_many(
+    git_dir: str, remote: str, branches: list[str], *, token: str = "", proxy_identity: str = ""
+) -> None:
     """Fetch several configured branches of one mirror in ONE negotiation, rather than
     each configured entry running its own `fetch` of its own branch every pass. Same
     refspecs and `--prune` as `fetch`, one per branch."""
@@ -532,6 +571,7 @@ async def fetch_many(git_dir: str, remote: str, branches: list[str], *, token: s
         timeout_s=settings.code_git_fetch_timeout_s,
         remote=remote,
         token=token,
+        proxy_identity=proxy_identity,
     )
 
 
@@ -569,7 +609,9 @@ def parse_ls_remote_heads(text: str) -> dict[str, str]:
     return tips
 
 
-async def remote_branches(git_dir: str, remote: str, *, token: str = "") -> dict[str, str]:
+async def remote_branches(
+    git_dir: str, remote: str, *, token: str = "", proxy_identity: str = ""
+) -> dict[str, str]:
     """Every branch the remote advertises with its tip (one `ls-remote
     --heads`; ~1 MB for a repository with 16k heads, 0.3 s)."""
     out = await _git(
@@ -580,6 +622,7 @@ async def remote_branches(git_dir: str, remote: str, *, token: str = "") -> dict
         timeout_s=settings.code_git_timeout_s,
         remote=remote,
         token=token,
+        proxy_identity=proxy_identity,
     )
     return parse_ls_remote_heads(out)
 
@@ -607,7 +650,9 @@ def branches_to_fetch(
     return [b for b in names if b != skip and local.get(b) != remote[b]]
 
 
-async def fetch_branches(git_dir: str, remote: str, branches: list[str], *, token: str = "") -> int:
+async def fetch_branches(
+    git_dir: str, remote: str, branches: list[str], *, token: str = "", proxy_identity: str = ""
+) -> int:
     """Fetch `branches` into the bare clone under their own names, in one
     `git fetch --stdin` (thousands of refspecs never touch argv), WITHOUT
     `--prune`: a staging branch the bot deletes keeps its merge commit
@@ -624,6 +669,7 @@ async def fetch_branches(git_dir: str, remote: str, branches: list[str], *, toke
         timeout_s=settings.code_git_fetch_timeout_s,
         remote=remote,
         token=token,
+        proxy_identity=proxy_identity,
         stdin=refspecs,
     )
     return len(names)
@@ -632,7 +678,9 @@ async def fetch_branches(git_dir: str, remote: str, branches: list[str], *, toke
 MERGE_REF_PREFIX = "refs/loom/merges/"
 
 
-async def fetch_shas(git_dir: str, remote: str, shas: list[str], *, token: str = "") -> int:
+async def fetch_shas(
+    git_dir: str, remote: str, shas: list[str], *, token: str = "", proxy_identity: str = ""
+) -> int:
     """Fetch commits by sha and pin each under `refs/loom/merges/<sha>`. The backport
     bot's cherry-pick step merges into a staging branch it then rebases, so the merge
     commit the ledger recorded is reachable from no branch upstream; GitHub still serves
@@ -650,6 +698,7 @@ async def fetch_shas(git_dir: str, remote: str, shas: list[str], *, token: str =
         timeout_s=settings.code_git_fetch_timeout_s,
         remote=remote,
         token=token,
+        proxy_identity=proxy_identity,
         stdin=refspecs,
     )
     return len(wanted)
@@ -687,7 +736,9 @@ def parse_ls_remote_pull_heads(text: str) -> dict[int, str]:
     return tips
 
 
-async def remote_pull_heads(git_dir: str, remote: str, *, token: str = "") -> dict[int, str]:
+async def remote_pull_heads(
+    git_dir: str, remote: str, *, token: str = "", proxy_identity: str = ""
+) -> dict[int, str]:
     """Every PR head upstream: PR number → tip sha. One `ls-remote` (5.5 MB / 87,904
     refs in ~1 s on ClickHouse/ClickHouse)."""
     out = await _git(
@@ -698,6 +749,7 @@ async def remote_pull_heads(git_dir: str, remote: str, *, token: str = "") -> di
         timeout_s=60.0,
         remote=remote,
         token=token,
+        proxy_identity=proxy_identity,
     )
     return parse_ls_remote_pull_heads(out)
 
@@ -733,7 +785,7 @@ def pull_heads_to_fetch(
 
 
 async def fetch_pull_heads(
-    git_dir: str, remote: str, numbers: list[int], *, token: str = ""
+    git_dir: str, remote: str, numbers: list[int], *, token: str = "", proxy_identity: str = ""
 ) -> int:
     """Fetch `refs/pull/N/head` for each PR number into the clone under the
     same ref, one `git fetch --stdin`, no `--prune`. Returns the number of
@@ -750,18 +802,21 @@ async def fetch_pull_heads(
         timeout_s=settings.code_git_fetch_timeout_s,
         remote=remote,
         token=token,
+        proxy_identity=proxy_identity,
         stdin=refspecs,
     )
     return len(wanted)
 
 
-async def pull_head_sha(git_dir: str, pr_number: int) -> str:
-    """The clone's `refs/pull/N/head` tip, '' when the mirror lacks it."""
+async def ref_tips(git_dir: str, *refs: str) -> dict[str, str]:
+    """Full ref name -> tip sha of the clone's `refs` (`refs/heads/<branch>`,
+    `refs/pull/N/head`), read by one git process; a ref the mirror lacks is absent."""
     try:
-        out = await _git(git_dir, "rev-parse", "--verify", "-q", pull_head_ref(pr_number))
-        return out.strip()
+        out = await _git(git_dir, "for-each-ref", "--format=%(refname) %(objectname)", *refs)
     except GitError:
-        return ""
+        return {}
+    tips = dict(ln.split() for ln in out.splitlines() if len(ln.split()) == 2)
+    return {ref: tips[ref] for ref in refs if ref in tips}
 
 
 async def merge_base(git_dir: str, a: str, b: str) -> str:
@@ -1013,6 +1068,21 @@ async def commit_time(git_dir: str, sha: str) -> int:
     return int((await _git(git_dir, "log", "-1", "--format=%ct", _rev(sha))).strip())
 
 
+async def first_parent_times(git_dir: str, sha: str, limit: int) -> list[tuple[str, int]]:
+    """(sha, committer unix seconds) of `sha` and its first-parent ancestors, newest
+    first, at most `limit`."""
+    out = await run(
+        git_dir,
+        "log",
+        "--first-parent",
+        f"--max-count={int(limit)}",
+        "--format=%H %ct",
+        _object_id(sha),
+        "--",
+    )
+    return [(h, int(t)) for h, t in (line.split() for line in out.splitlines() if line.strip())]
+
+
 async def commit_meta_many(git_dir: str, shas: list[str]) -> dict[str, tuple[str, int]]:
     """sha → (subject, committer unix seconds) for every sha the clone holds, in one
     `git log --no-walk` rather than two subprocesses per row (870 ms for a page of
@@ -1068,6 +1138,16 @@ class BlobTooLarge(Exception):
         self.head = head
 
 
+async def show_local_commit_file(
+    git_dir: str, commit: str, path: str, max_bytes: int
+) -> bytes | None:
+    """Read a bounded local blob and establish that its revision is a commit."""
+    if len(commit) not in (40, 64) or not _OBJECT_ID.fullmatch(commit) or max_bytes <= 0:
+        return None
+    env = auth_env() | {"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""}
+    return await _capped_blob(git_dir, f"{commit}^{{commit}}", path, max_bytes, env=env)
+
+
 async def show_file(git_dir: str, sha: str, path: str, max_bytes: int = 0) -> bytes | None:
     """File contents at a commit; None when the path is no file there (absent, a
     directory, a submodule) or `sha` is not a revision. With `max_bytes`, a larger
@@ -1096,7 +1176,7 @@ async def show_file(git_dir: str, sha: str, path: str, max_bytes: int = 0) -> by
     return out
 
 
-async def _rev_parse(git_dir: str, spec: str) -> str | None:
+async def _rev_parse(git_dir: str, spec: str, env: dict[str, str]) -> str | None:
     """The object `spec` names, or None when there is none; a timeout is an error."""
     proc = await asyncio.create_subprocess_exec(
         "git",
@@ -1108,7 +1188,7 @@ async def _rev_parse(git_dir: str, spec: str) -> str | None:
         spec,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.DEVNULL,
-        env=auth_env(),
+        env=env,
     )
     try:
         out, _err = await communicate_or_kill(proc, timeout_s=settings.code_git_timeout_s)
@@ -1117,12 +1197,15 @@ async def _rev_parse(git_dir: str, spec: str) -> str | None:
     return out.decode("utf-8", "replace").strip() if proc.returncode == 0 else None
 
 
-async def _capped_blob(git_dir: str, sha: str, path: str, max_bytes: int) -> bytes | None:
+async def _capped_blob(
+    git_dir: str, sha: str, path: str, max_bytes: int, *, env: dict[str, str] | None = None
+) -> bytes | None:
     """`show_file` under a cap: one `git cat-file --batch` names the object's type and
     size before its bytes, and the read stops at the cap's verdict."""
+    env = auth_env() if env is None else env
     spec = f"{sha}:{path}"
     if "\n" in spec or spec.endswith("\r"):  # --batch reads lines, a CR before LF dropped
-        oid = await _rev_parse(git_dir, spec)
+        oid = await _rev_parse(git_dir, spec, env)
         if oid is None:
             return None
         spec = oid
@@ -1136,7 +1219,7 @@ async def _capped_blob(git_dir: str, sha: str, path: str, max_bytes: int) -> byt
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.DEVNULL,
-        env=auth_env(),
+        env=env,
     )
     assert proc.stdin is not None and proc.stdout is not None
     whole = False  # every byte git writes was read: it exits on its own
@@ -1241,3 +1324,17 @@ async def ls_tree(git_dir: str, sha: str, prefixes: tuple[str, ...] = ()) -> lis
     if prefixes:
         paths = [p for p in paths if p.startswith(prefixes)]
     return paths
+
+
+async def blob_paths_at(git_dir: str, sha: str, paths: set[str]) -> set[str]:
+    """Exact blob paths present at a pinned revision, with no blob reads."""
+    wanted = sorted(path for path in paths if "\n" not in path and "\r" not in path)
+    if not wanted:
+        return set()
+    revision = _rev(sha)
+    payload = "".join(f"{revision}:{path}\n" for path in wanted).encode()
+    out = await _git(git_dir, "cat-file", "--batch-check=%(objecttype)", stdin=payload)
+    lines = out.splitlines()
+    if len(lines) != len(wanted):
+        return set()
+    return {path for path, kind in zip(wanted, lines, strict=True) if kind == "blob"}

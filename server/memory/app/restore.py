@@ -7,7 +7,7 @@ import asyncio
 import functools
 import logging
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from contextlib import AbstractAsyncContextManager
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
@@ -17,17 +17,24 @@ from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
 from server.core.error_summary import error_summary
 from server.core.errors import BackendUnavailableError, LoomServerError
+from server.core.hashing import served_content_sha256
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_crud import (
     MemoryRestoreInput,
     MemoryRestoreOutput,
 )
-from server.memory.app import webhooks
+from server.memory.app import blacklist_guard, webhooks
 from server.memory.app.provenance import writer_actor
 from server.memory.domain.excerpt import build_excerpt
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.store import key_write_lock, pg_memory
-from server.memory.store.rows import identity_key, next_version, version_over, version_time
+from server.memory.store.rows import (
+    build_memory_version_row,
+    identity_key,
+    next_version,
+    version_over,
+    version_time,
+)
 from server.observability.budget_shape import note_budget_shape
 
 if TYPE_CHECKING:
@@ -89,6 +96,7 @@ async def _insert_restore(
     mirror: Callable[[], Awaitable[None]],
     landed: Callable[[], Awaitable[None]] | None = None,
     on_commit: Callable[[], None] | None = None,
+    policy: Mapping[tuple[str, str], int] | None = None,
 ) -> None:
     """Write the restore's row over the head it was built from (`existing`), then its
     search document (`mirror`), under Postgres within the commit's lease; `landed` runs
@@ -98,6 +106,8 @@ async def _insert_restore(
     have landed, so the key is read again."""
     import server.memory.store as memory_repo
 
+    if policy is None:
+        policy = await blacklist_guard.enforce_rows([row])
     key = str(row["memory_key"])
     owes_document = pg_memory.embedded(row)
     mirrored = functools.partial(_mirror_landed, what, key, mirror)
@@ -109,6 +119,7 @@ async def _insert_restore(
             then=mirrored,
             landed=landed,
             documented=[owes_document],
+            policy=policy,
             on_commit=on_commit,
         )
     except _DocumentFailed as failed:  # it carries its cause's summary
@@ -214,6 +225,7 @@ async def _restore_superseded(input: MemoryRestoreInput, ch: Any) -> MemoryResto
             # A retry of an Undo whose restore landed after its 503: finish that one.
             version, status = int(existing.version), str(existing.status)
             if not pg.enabled():  # under Postgres the commit owes an embedded row's document
+                await blacklist_guard.enforce_rows([build_memory_version_row(existing)])
                 await _mirror_landed(
                     "the Undo",
                     input.memory_key,
@@ -298,6 +310,7 @@ async def _restore_live(
             and existing.sensitivity != "high"
             and existing.redacted_at is None
         ):
+            await blacklist_guard.enforce_rows([build_memory_version_row(existing)])
             await _restore_embedding_mirror(
                 ch, input, existing, row["memory_type"], version=existing.version
             )
@@ -360,6 +373,7 @@ async def _write_restore(
         superseded_by="",
         invalid_at=None,
     )
+    policy = await blacklist_guard.enforce_rows([restore_row])
     # The conflict resolver honours the Undo by this record, so it is written first,
     # under the lock, and its failure fails the Undo: no restore it would not see. A
     # record whose restore then fails names a version no row holds.
@@ -386,7 +400,9 @@ async def _write_restore(
             operation="memory.restore",
         ) from e
     mirror = functools.partial(_unsupersede, input, status, ch=ch)
-    await _insert_restore(input, restore_row, existing, ch=ch, what="the Undo", mirror=mirror)
+    await _insert_restore(
+        input, restore_row, existing, ch=ch, what="the Undo", mirror=mirror, policy=policy
+    )
     return new_version, status
 
 
@@ -458,7 +474,7 @@ async def _reopen_facts(
     )
 
 
-def _served_now(row: MemoryRow) -> bool:
+def served_now(row: MemoryRow) -> bool:
     """Whether reads serve `row` now: not deleted, a served status, not ended."""
     if row.tombstoned_at is not None or row.status not in SERVED_STATUSES:
         return False
@@ -485,7 +501,7 @@ async def _status_before_retirement(row: MemoryRow, *, ch: Any) -> str:
             strong=True,
         )
         # Reads only stand the original in for it while it is served and not ended.
-        return "duplicate" if original is not None and _served_now(original) else "active"
+        return "duplicate" if original is not None and served_now(original) else "active"
     if was != "conflicted":
         return "active"
     # A peer deleted or resolved while this row was retired leaves nothing to review.
@@ -604,7 +620,7 @@ async def _restore_embedding_mirror(
             entities=list(existing.entities or []),
             # Carried forward so restore doesn't zero them under FINAL.
             files=list(getattr(existing, "files", None) or []),
-            content_sha256=str(getattr(existing, "content_sha256", "") or ""),
+            content_sha256=served_content_sha256(existing.value),
             concepts=list(getattr(existing, "concepts", None) or []),
             status=str(existing.status or "active"),
             temporal_anchor=existing.temporal_anchor,
@@ -622,20 +638,19 @@ async def _restore_embedding_mirror(
             mentioned_at=existing.mentioned_at,
             source_resource_id=existing.source_resource_id or "",
         )
-        await ch.insert(
-            "loom.memory_embeddings",
-            [restore_emb_row],
-            settings={"async_insert": 0, "wait_for_async_insert": 1},
-        )
+        from server.memory.store import insert_embedding_rows
+
+        await insert_embedding_rows([restore_emb_row], ch=ch)
 
 
 async def handle_memory_restore(input: MemoryRestoreInput) -> MemoryRestoreOutput:
-    """Undo a delete, or an automatic retirement.
+    """Reverse an automatic tombstone or supersession when consent permits it.
 
-    A delete within the 14-day grace window: copy the tombstoned row forward with a
-    higher version and tombstoned_at=NULL so RMT collapses the pair live, on both
-    loom.memory and loom.memory_embeddings. A tombstone past the 14-day TTL returns
-    expired=True.
+    Within the 14-day grace window, a restorable tombstone is copied forward with
+    a higher version and tombstoned_at=NULL on memory and its search mirror.
+    An older tombstone answers expired=True. Explicit deletion or clearing leaves
+    permanent refusal, so its content cannot be republished.
+
 
     A retired (`superseded`) row is served again by `_restore_superseded`, whose two
     preconditions hold it to the retirement on screen: `if_superseded_by` (still
@@ -724,18 +739,20 @@ async def handle_memory_restore(input: MemoryRestoreInput) -> MemoryRestoreOutpu
         # The key is high again: a plain write still embedding lands below the fence.
         fence = [(identity_key(existing), new_version)] if existing.sensitivity == "high" else []
         async with fenced_once_committed(lambda: fence, op="memory.restore", ch=ch) as answer:
-            await _insert_restore(
-                input,
-                restore_row,
-                existing,
-                ch=ch,
-                what="the restore",
-                mirror=mirror,
-                landed=_announce,
-                on_commit=answer.mark_committed,
-            )
-        if fence and not pg.enabled():
-            await fence_high(fence, ch=ch)
+            try:
+                await _insert_restore(
+                    input,
+                    restore_row,
+                    existing,
+                    ch=ch,
+                    what="the restore",
+                    mirror=mirror,
+                    landed=_announce,
+                    on_commit=answer.mark_committed,
+                )
+            finally:
+                if fence and not pg.enabled() and answer.committed:
+                    await fence_high(fence, ch=ch)
 
     # A fact the row states may have closed while it was deleted.
     await _reopen_facts(input, existing, new_version, ch=ch)

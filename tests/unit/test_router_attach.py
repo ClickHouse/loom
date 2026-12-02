@@ -23,6 +23,7 @@ from starlette.testclient import TestClient
 from server.cli import cell as cell_cli
 from server.cli import cell_control
 from server.core import cell
+from server.core.cell_identity import IDENTITY_BYTES
 from server.router import app as router_app
 from server.router import directory
 from server.router.limits import ATTACH_BATCH, ATTACH_BEGIN_MAX_BYTES, MAX_BODY_BYTES
@@ -569,6 +570,16 @@ def test_a_malformed_begin_answers_400_and_reads_nothing(
     assert r.status_code == 400 and store.statements == 0
 
 
+def test_begin_bounds_the_deployment_id_as_registration_does(
+    client: TestClient, store: _Store
+) -> None:
+    r = _call(client, "POST", "attach/begin", _begin(deployment_id="d" * (IDENTITY_BYTES + 1)))
+    assert r.status_code == 400 and store.statements == 0
+    assert r.json()["error"] == (
+        f"deployment_id is text of 1 to {IDENTITY_BYTES} UTF-8 bytes, with no control character"
+    )
+
+
 def test_a_deeply_nested_fingerprint_is_judged_not_a_server_error(
     client: TestClient, store: _Store
 ) -> None:
@@ -917,6 +928,7 @@ def test_a_later_cell_registers_only_once_the_first_is_serving() -> None:
         bucket="",
         bucket_prefix="",
         probe_url="http://eu-2.internal:7790",
+        upstream_url="http://eu-2.internal:7777",
         is_first=False,
         tenancy_rows=0,
         state_rows=0,
@@ -970,7 +982,7 @@ def test_each_attach_calls_bound_counts_the_statements_it_sends(store: _Store) -
 def test_a_live_placement_reads_the_winner_again_under_the_row_lock(store: _Store) -> None:
     """A batch holds the cell's row lock, not the org's: an org it placed between the live
     placement's first read and its row lock is answered placed, never judged on the quota,
-    counted or audited twice."""
+    counted twice. Its call still writes the durability audit."""
     store.cells["eu-1"].update(state="serving", placements_max=0)
     reads = 0
     real = _Conn.fetchrow
@@ -985,9 +997,10 @@ def test_a_live_placement_reads_the_winner_again_under_the_row_lock(store: _Stor
 
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(_Conn, "fetchrow", _fetchrow)
-        winner = asyncio.run(directory.place("acme", "eu-1", lambda _row: ""))
+        winner = asyncio.run(directory.place("acme", "eu-1", lambda _row: "", actor="cell:eu-1"))
     assert winner == ("eu-1", "dep-1") and reads == 2
-    assert store.cells["eu-1"]["placed"] == 0 and store.audit == []
+    assert store.cells["eu-1"]["placed"] == 0
+    assert store.audit == [("cell:eu-1", "place", {"org": "acme", "cell": "eu-1"})]
 
 
 def test_a_live_insert_that_loses_to_the_primary_key_counts_nothing(store: _Store) -> None:
@@ -1001,8 +1014,12 @@ def test_a_live_insert_that_loses_to_the_primary_key_counts_nothing(store: _Stor
 
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(_Conn, "fetchval", _fetchval)
-        assert asyncio.run(directory.place("acme", "eu-1", lambda _row: "")) == ("eu-1", "dep-1")
-    assert store.cells["eu-1"]["placed"] == 0 and store.audit == []
+        assert asyncio.run(directory.place("acme", "eu-1", lambda _row: "", actor="cell:eu-1")) == (
+            "eu-1",
+            "dep-1",
+        )
+    assert store.cells["eu-1"]["placed"] == 0
+    assert store.audit == [("cell:eu-1", "place", {"org": "acme", "cell": "eu-1"})]
 
 
 # The attach lock and the troubleshooting page.
@@ -1012,14 +1029,14 @@ def test_the_attach_lock_is_a_positive_bigint_the_troubleshooting_page_prints() 
     from server.core.schema import pg_migrate
 
     key = cell.ATTACH_LOCK_KEY
-    assert 0 < key < 2**63 and key not in (pg_migrate._LOCK_KEY, directory._LOCK_KEY)
+    assert 0 < key < 2**63 and key not in (pg_migrate.LOCK_KEY, directory._LOCK_KEY)
     page = (
         Path(cell.__file__).resolve().parents[2] / "docs/operations/troubleshooting.md"
     ).read_text()
     section = page[page.index("### A process with LOOM_CELL unset is gated") :]
     state_step = section.index(f"SELECT pg_advisory_xact_lock({key});")
     assert "-- the attach lock: held by a running attach, prepare or update" in section
-    assert state_step < section.index(f"SELECT pg_advisory_xact_lock({pg_migrate._LOCK_KEY})")
+    assert state_step < section.index(f"SELECT pg_advisory_xact_lock({pg_migrate.LOCK_KEY})")
     # The holder query splits the key into its two halves.
     assert f"classid = ({key} >> 32)::oid" in section
     assert f"objid = ({key} & 4294967295)::oid" in section
@@ -1082,8 +1099,8 @@ def cli_router(monkeypatch: pytest.MonkeyPatch) -> _Router:
         response = fake.get(target) if method == "GET" else fake.delete(target)
         if response.status_code != 200:
             if response.status_code == 404 and response.json().get("code") != "NO_SUCH_CELL":
-                raise cell_control._refused("a router replica is not upgraded")
-            raise cell_control._refused(response.json()["error"])
+                raise cell_control.refused("a router replica is not upgraded")
+            raise cell_control.refused(response.json()["error"])
         return response.json()
 
     monkeypatch.setattr(cell_control, "request", request)
@@ -1101,7 +1118,7 @@ def _stores(monkeypatch: pytest.MonkeyPatch, refusal: Any) -> list[str]:
         if isinstance(refusal, Exception):
             raise refusal
         if refusal:
-            raise cell_control._refused(refusal)
+            raise cell_control.refused(refusal)
 
     async def state(_conn: Any) -> tuple[str, str]:
         return "open", ""
@@ -1230,9 +1247,9 @@ def test_the_first_cell_check_needs_an_open_postgres_of_the_rows_deployment(
 ) -> None:
     async def paired(_conn: Any, row: dict[str, Any]) -> None:
         if not recorded:
-            raise cell_control._refused("records no deployment id")
+            raise cell_control.refused("records no deployment id")
         if recorded != row["deployment_id"]:
-            raise cell_control._refused(f"records deployment id {recorded!r}")
+            raise cell_control.refused(f"records deployment id {recorded!r}")
 
     async def read(_conn: Any) -> tuple[str, str]:
         return state, ""
@@ -1451,3 +1468,28 @@ def test_native_compact_batch_with_control_envelope_fits_public_handler(client, 
     assert response.status_code == 200, response.text
     assert response.json()["placed"] == len(batch)
     assert set(store.placements) == set(batch)
+
+
+@pytest.mark.parametrize("position", ["current_fp", "next_fp"])
+def test_begin_refuses_operator_envelope_overflow_before_probe_or_writes(
+    client: TestClient, store: _Store, listener: _Listener, position: str
+) -> None:
+    deployment = str(UUID(int=1))
+    store.cells["eu-1"]["deployment_id"] = deployment
+    current = cell.as_value({**FIELDS, "deployment_id": deployment})
+    grown = cell.as_value({**FIELDS, "deployment_id": deployment, "oidc_client_id": ""})
+    live = {"org": "", "cell": "eu-1", "fingerprint": grown}
+    available = MAX_BODY_BYTES - len(json.dumps(live)) - 6 * cell.ORG_MAX_BYTES
+    grown["fields"]["oidc_client_id"] = "x" * available
+    body = (
+        _begin(deployment_id=deployment, current_fp=current, **{position: grown})
+        if position == "next_fp"
+        else _begin(deployment_id=deployment, current_fp=grown)
+    )
+    response = _call(client, "POST", "attach/begin", body)
+    assert response.status_code == 409
+    assert position in response.json()["error"]
+    assert "oidc_client_id" in response.json()["error"]
+    assert store.statements == directory.ATTACH_READ_STATEMENTS
+    assert listener.asked == [] and store.audit == []
+    assert store.cells["eu-1"]["attach_started_at"] is None

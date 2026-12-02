@@ -349,7 +349,8 @@ NARROW_SAFE_OPS: dict[str, str] = {
     "code.coverage.unwatch": _CODE_INDEX,
     "code.coverage.watch": _CODE_INDEX,
     "code.coverage_claim": _CODE_INDEX,
-    "code.enclosing": _CODE_INDEX,
+    "code.edit_context": _CODE_LESSONS,
+    "code.enclosing": _CODE_LESSONS,
     "code.examples": _CODE_INDEX,
     "code.files": _CODE_INDEX,
     "code.first_build": _CODE_INDEX,
@@ -363,6 +364,7 @@ NARROW_SAFE_OPS: dict[str, str] = {
     "code.outline": _CODE_LESSONS,
     "code.path_guards": _CODE_INDEX,
     "code.pr_check": _CODE_INDEX,
+    "code.read": _CODE_INDEX,
     "code.recent_commits": _CODE_INDEX,
     "code.refresh": _CODE_INDEX,
     "code.reindex": _CODE_INDEX,
@@ -455,6 +457,7 @@ NARROW_SAFE_OPS: dict[str, str] = {
     "another user's reads as not found",
     "memory.set": "a write",
     "memory.pin": "a write",
+    "memory.append_batch": "a write: fresh episodic keys in the pinned scope",
     "memory.bulk_set": "a write",
     "memory.import": (
         "a write: the items land as the pinned user and a key's state is read inside the "

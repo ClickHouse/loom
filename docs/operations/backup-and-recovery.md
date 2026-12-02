@@ -150,6 +150,32 @@ fewer rows there is a warning once a merge has run, and a failure otherwise. It 
 The dump is per table, not a snapshot across tables. Use it to move data between
 clusters, not for disaster recovery.
 
+## Connected-account authority after a restore
+
+Stop every server and worker before restoring a deployment. Under the Postgres authority,
+`loom reconcile --apply` clears restored connection authority before publishing held
+documents, for either restored store; a cleanup failure leaves publication held. Its
+live override does not skip the connected-account offline check.
+
+For a ClickHouse-only deployment, restore the configured stores and run:
+
+```bash
+python dev/restore_connected_accounts.py
+python dev/restore_connected_accounts.py --apply
+```
+
+Use the deployment's normal configuration. This maintenance entry accepts no arbitrary
+host or database remapping: a generic loader's scratch restore must not clear another
+deployment's accounts. Dry run validates the bounded history inventory without changing
+it. Apply fences historical connection keys, queues owned source ids, clears credentials
+and verifies deletion of historical account and source rows. Failure refuses completion;
+keep the deployment stopped and rerun after resolving the cause. Owners establish their
+connections again. Remote revocation is bounded and best effort after all local cleanup.
+
+This step does not certify erasure of every mirror document, chunk, head or original.
+The [mirror restore procedure](../architecture/document-sources.md#rolling-upgrades)
+remains required before serving mirrored content.
+
 ## Verifying the audit log after a restore
 
 `python dev/verify_audit_chain.py [--org X] [--ts-since YYYY-MM-DD] [--json]` recomputes
@@ -170,7 +196,7 @@ Repairs tab, where a namespace admin downloads a snapshot, restores one and roll
 
 | Operation            | Role                                                   | Does                                                                                                                                                                                                                                                                                                                                                                      |
 | -------------------- | ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `memory.restore`     | `WRITER`                                               | brings one tombstoned key back                                                                                                                                                                                                                                                                                                                                            |
+| `memory.restore`     | `WRITER`                                               | reverses one automatic tombstone when no refusal exists                                                                                                                                                                                                                                                                                                                   |
 | `namespace.snapshot` | `ADMIN`                                                | freezes a namespace's memories, types, grants and an audit tail (`include_audit_tail_n`, default 1000) as a JSON payload; `include_embeddings=false` (the default) lets the target re-embed under its own model                                                                                                                                                           |
 | `namespace.restore`  | `VIEWER` on a fresh target, `ADMIN` on an existing one | writes a snapshot payload into `target_namespace` (optionally `rebind_agent`); idempotent by `snapshot_id`. Rows keep `version`, `content_sha256` and the attestation columns, so `verified_by` stays; a payload value its column cannot hold (a memory id that is not a UUID) is refused with 422. A collection is refused: its snapshot restores into a plain namespace |
 | `namespace.rollback` | `ADMIN`                                                | returns every memory head (or `memory_keys`) to the version it had at `as_of`: reinstates the older version as the new head, tombstones keys created after it. Dry run by default (`dry_run=false` applies); at most `max_keys` per call (`truncated` says when to call again)                                                                                            |
@@ -216,29 +242,40 @@ which runs again what the restored store lost of the other's record.
 Before a ClickHouse restore with `LOOM_PG_PAYLOAD_CLEAR_ENABLED` on, stop the payload
 clearing and choose the backup as
 [the Postgres journal and a ClickHouse restore](#the-postgres-journal-and-a-clickhouse-restore)
-says. Once a clearing pass has run, run step 3's `loom reconcile` with a build that
-carries `010_revision_delivered_at.sql`, and start the deployment on that build in step 4
+says. Once a clearing pass has run, run step 4's `loom reconcile` with a build that carries
+`010_revision_delivered_at.sql`, and start the deployment on that build in step 5
 (rolling-upgrade [rule 43](../architecture/rolling-upgrades.md#the-rules)); then:
 
 1. Stop every server and worker of the deployment.
 2. Restore the store from its backup, and note the backup's time from the backup's own
    metadata (for ClickHouse, the start of `BACKUP`; for Postgres, the recovery target).
-3. Run `loom reconcile --restored clickhouse --point <time>` (or `--restored postgres`),
+3. For a cell, run `loom migrate` with the cell's configuration and `loom router migrate`
+   with the router's, close the cell to new orgs with
+   `loom cell limit --cell <cell> --closed` if it is open, then run
+   `loom cell restore --cell <cell>` with its configuration and the router operator
+   credential, keeping every process stopped. It repairs cell metadata and pending cell
+   Postgres schema before reconciliation
+   ([cell restore](../architecture/cells.md#restoring-a-cell)).
+4. Run `loom reconcile --restored clickhouse --point <time>` (or `--restored postgres`),
    which prints what it would run again; then the same with `--apply`.
-4. Start the deployment.
-5. After a ClickHouse restore, run each `loom rechunk` the reconcile printed, and
-   upload and ingest again each source it names under "to ingest again": a knowledge
-   document's chunks and a dataset's rows live in ClickHouse alone.
+5. Start the deployment. For a cell step 3 closed, reopen it with
+   `loom cell limit --cell <cell> --open` with the router operator credential, after attach
+   for a cell that is still attaching
+   ([when to reopen](../architecture/cells.md#restoring-a-cell)).
+6. After a ClickHouse restore, run each `loom rechunk` the reconcile printed, and upload and
+   ingest again each source it names under "to ingest again": a knowledge document's chunks
+   and a dataset's rows live in ClickHouse alone.
 
 A [cell](../architecture/cells.md)'s Postgres carries org triggers that refuse a row for an
 org the cell holds no tenancy row for, and a `loom.tenancy` guard that refuses a tenancy
 row, from a session that does not mark itself. A logical restore into a cell is such a
 session: with every process of the cell stopped, run it as one command with the marker,
-`PGOPTIONS='-c loom.tenancy_checked=on' pg_restore ...`, then start one pod with
-`LOOM_BOOT_MIGRATE` on before the others. A data-only `pg_restore --disable-triggers` into
-an existing schema ends by enabling every trigger as an origin trigger, which leaves
-`loom.cell_first`'s two triggers off under `session_replication_role = replica`; that pod's
-boot sets them back to `ALWAYS`, and `loom doctor` names them until it does.
+`PGOPTIONS='-c loom.tenancy_checked=on' pg_restore ...`, then run `loom cell restore` while
+it stays stopped. That command applies pending Postgres schema and verifies the triggers
+before reconciliation and startup. A data-only `pg_restore --disable-triggers` into an
+existing schema ends by enabling every trigger as an origin trigger, which leaves
+`loom.cell_first`'s two triggers off under `session_replication_role = replica`;
+`loom cell restore` sets them back to `ALWAYS`, and `loom doctor` names them until it does.
 
 On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
 
@@ -249,13 +286,35 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
    `helm upgrade ... --set replicaCount=0 --set workers.replicaCount=0 --set autoscaling.enabled=false`
    (and the new `clickhouse.host` or `postgres.host`), so no pod starts. The point is the
    start time the service lists for the backup, or the Postgres recovery target.
-3. The Job below runs the release's image. Once a clearing pass has run and the release
-   is on a build without `010_revision_delivered_at.sql`, first
+3. The Job below runs the release's image. Once a clearing pass has run and the release is
+   on a build without `010_revision_delivered_at.sql`, first
    `helm upgrade ... --set image.tag=<a build that carries it>` (or `image.digest`, which
-   wins when set) with step 2's new host and its three `--set` overrides, so no pod
-   starts, and keep that image in step 4. Run the reconcile in a Job made from the web
-   pod's own spec, so it has the release's environment, Secret and Postgres CA, its own
-   component label (the NetworkPolicy selects it, the Service does not), and no probes:
+   wins when set) with step 2's new host and its three `--set` overrides, so no pod starts,
+   and keep that image in step 4. Run the reconcile in a Job made from the web pod's own
+   spec, so it has the release's environment, Secret and Postgres CA, its own component
+   label (the NetworkPolicy selects it, the Service does not), and no probes. For a cell,
+   first run `loom router migrate` where the router runs, with its configuration, and
+   `loom migrate` in the same kind of Job. Then run `loom cell limit --cell <cell> --closed`
+   if the cell is open, and `loom cell restore`, each in the same kind of Job with the
+   router operator credential (`LOOM_ROUTER_OPERATOR_TOKEN`) added from a Secret, while
+   every process stays stopped:
+
+   ```bash
+   kubectl get deploy/loom -o json | jq '{apiVersion: "batch/v1", kind: "Job",
+     metadata: {name: "loom-cell-restore"}, spec: {backoffLimit: 0, template: {
+     metadata: {labels: (.spec.selector.matchLabels
+       | .["app.kubernetes.io/component"] = "reconcile")},
+     spec: (.spec.template.spec | .restartPolicy = "Never" | .containers |= [.[0]
+       | del(.livenessProbe, .readinessProbe, .startupProbe)
+       | .env += [{name: "LOOM_ROUTER_OPERATOR_TOKEN", valueFrom: {secretKeyRef:
+           {name: "<operator-secret>", key: "<key>"}}}]
+       | .command = ["loom", "cell", "restore", "--cell", "<cell>"]])}}}' \
+     | kubectl apply -f -
+   kubectl logs -f --pod-running-timeout=10m job/loom-cell-restore
+   kubectl wait --for=condition=complete --timeout=10s job/loom-cell-restore
+   ```
+
+   Follow and rerun it as the reconcile Job's notes below describe. Then run the reconcile:
 
    ```bash
    kubectl get deploy/loom -o json | jq '{apiVersion: "batch/v1", kind: "Job",
@@ -277,12 +336,13 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
    output, delete the Job, and run it again. After a clean dry run, run it with
    `"--apply"` appended.
 
-4. Start it again: `helm upgrade` with the release's values file, carrying step 2's new
-   host and step 3's `image.tag` or `image.digest` if step 3 set one, and without step
-   2's three `--set` overrides, and resume the analytics export. Run
-   each `loom rechunk` the reconcile printed with
-   `kubectl exec deploy/loom -- loom rechunk ...`, and upload and ingest again each
-   source it names under "to ingest again".
+4. Start it again: `helm upgrade` with the release's values file, carrying step 2's new host
+   and step 3's `image.tag` or `image.digest` if step 3 set one, and without step 2's three
+   `--set` overrides, and resume the analytics export. Run each `loom rechunk` the reconcile
+   printed with `kubectl exec deploy/loom -- loom rechunk ...`, and upload and ingest again
+   each source it names under "to ingest again". For a cell step 3 closed, reopen it with
+   `loom cell limit --cell <cell> --open`, after attach for a cell that is still attaching
+   ([when to reopen](../architecture/cells.md#restoring-a-cell)).
 
 `loom reconcile --apply`:
 
@@ -356,17 +416,17 @@ again whole before the deployment starts; deliveries it held are listed as parke
 
 ## What is and is not recoverable
 
-| Situation                                                  | Recoverable?   | How                                                                                                                                                                                      |
-| ---------------------------------------------------------- | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A memory tombstoned by `memory.delete` or `memory.clear`   | yes            | `memory.restore`, or `namespace.rollback` to before the delete                                                                                                                           |
-| A memory overwritten by a later version                    | yes            | `memory.history` shows the versions; `namespace.rollback` reinstates one                                                                                                                 |
-| An erasure with `purge: true`, or a purged bench namespace | no             | purge hard-deletes; there is no restore window. Only a backup taken before it                                                                                                            |
-| An erasure that tombstoned (no `purge`)                    | treat as final | the saga's census verified the scope is gone from every read path; bringing it back would undo a deletion request, so restore from a backup only when the erasure itself was the mistake |
-| A newer build's schema, after rolling back the image       | not needed     | migrations are additive; the previous build reads the newer schema ([upgrades](./upgrades.md#rollback))                                                                                  |
-| An earlier schema                                          | from a backup  | there are no down-migrations; restore a backup taken before the upgrade                                                                                                                  |
-| A single-node ClickHouse OSS server's disk                 | from a backup  | no replication and no point-in-time recovery: the node is durable only to its own disk                                                                                                   |
-| Code index tables                                          | rebuildable    | `loom code backfill` re-derives them from the git mirror ([code index operations](./code-index-operations.md#first-index))                                                               |
-| Rows removed by an opt-in retention TTL                    | no             | TTL deletes are final; only a backup taken before them                                                                                                                                   |
+| Situation                                                  | Recoverable?   | How                                                                                                                        |
+| ---------------------------------------------------------- | -------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| A memory tombstoned by `memory.delete` or `memory.clear`   | no             | refusal blocks restoration and reimport                                                                                    |
+| A memory overwritten by a later version                    | yes            | `memory.history` shows the versions; `namespace.rollback` reinstates one                                                   |
+| An erasure with `purge: true`, or a purged bench namespace | no             | purge removes stored content; permanent refusal also blocks logical restoration                                            |
+| An erasure that tombstoned (no `purge`)                    | treat as final | the saga's census verified the scope is gone from every read path; permanent refusal remains in force during restoration   |
+| A newer build's schema, after rolling back the image       | not needed     | migrations are additive; the previous build reads the newer schema ([upgrades](./upgrades.md#rollback))                    |
+| An earlier schema                                          | from a backup  | there are no down-migrations; restore a backup taken before the upgrade                                                    |
+| A single-node ClickHouse OSS server's disk                 | from a backup  | no replication and no point-in-time recovery: the node is durable only to its own disk                                     |
+| Code index tables                                          | rebuildable    | `loom code backfill` re-derives them from the git mirror ([code index operations](./code-index-operations.md#first-index)) |
+| Rows removed by an opt-in retention TTL                    | no             | TTL deletes are final; only a backup taken before them                                                                     |
 
 On a single self-managed OSS node, schedule `BACKUP DATABASE` (or `clickhouse-backup`)
 to storage off the host. ClickHouse Cloud replicates and backs up the service itself, so
@@ -428,18 +488,17 @@ ClickHouse may still hold versions the backup lacks:
    last horizon. With the default horizon that allows the newest backup or the one
    before, if they started on schedule. An older backup may lack a version whose payload
    is already cleared, and that version's content is then lost.
-5. Turn the switch back on when the deployment starts again at step 4 of
+5. Turn the switch back on when the deployment starts again at step 5 of
    [restoring one store](#restoring-one-store), and not before: by then
-   `loom reconcile --apply` has owed a delivery again for every revision committed after
-   the point, and a revision keeps its payload while it owes a delivery. First check
-   `LOOM_CH_BACKUP_INTERVAL_MINUTES` and `LOOM_PG_PAYLOAD_RESTORE_HORIZON_MINUTES`
-   against the backup schedule: the restore brought back their overrides from the
-   backup's time, so re-apply any changed since. A version ClickHouse still lacks after
-   the restore keeps its payload, and each pass that reaches it counts it in
-   `missing_in_clickhouse`, which can stay above zero. When step 4 of
-   [restoring one store](#restoring-one-store) starts a build that carries
-   `010_revision_delivered_at.sql` on a deployment that served one without it,
-   the switch stays off until one clearing horizon after that build serves alone
+   `loom reconcile --apply` has owed a delivery again for every revision committed after the
+   point, and a revision keeps its payload while it owes a delivery. First check
+   `LOOM_CH_BACKUP_INTERVAL_MINUTES` and `LOOM_PG_PAYLOAD_RESTORE_HORIZON_MINUTES` against
+   the backup schedule: the restore brought back their overrides from the backup's time, so
+   re-apply any changed since. A version ClickHouse still lacks after the restore keeps its
+   payload, and each pass that reaches it counts it in `missing_in_clickhouse`, which can
+   stay above zero. When step 5 of [restoring one store](#restoring-one-store) starts a
+   build that carries `010_revision_delivered_at.sql` on a deployment that served one
+   without it, the switch stays off until one clearing horizon after that build serves alone
    ([rule 43](../architecture/rolling-upgrades.md#the-rules)).
 
 On the [zero-downtime pair](./deployment.md#zero-downtime-pair):

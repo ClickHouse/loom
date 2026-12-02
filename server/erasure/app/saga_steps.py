@@ -13,20 +13,24 @@ from datetime import UTC, datetime
 from typing import Any
 
 from server.auth.grant_claims import account_change, collections_change, group_change
+from server.code.app.index import erasing
 from server.code.app.index.retire import code_tables_keyed_by_namespace, refresh_code_views
 from server.core import grant_cache
 from server.core.ch import sequential_reads
+from server.core.datetimes import as_aware_utc
 from server.core.errors import caller_text
 from server.core.naming import is_mirror_name
 from server.core.principals import personal_name
 from server.core.repo_base import _CHClient
 from server.erasure.store import census as erasure_census
+from server.erasure.store import ledger
+from server.erasure.store import refusals as refusal_steps
 from server.erasure.store import steps_graph as graph_steps
 from server.erasure.store import steps_ledgers as ledger_steps
 from server.erasure.store import steps_memory as memory_steps
 from server.erasure.store import steps_pg as pg_steps
 from server.erasure.store import steps_principals as principal_steps
-from server.erasure.store.mutations import namespaces_of, purge_scope
+from server.erasure.store.mutations import current_saga, namespaces_of, purge_scope
 from server.knowledge.app import mirrors as knowledge_mirrors
 from server.knowledge.app.sources import retire_sources_of
 from server.memory.app.code_links import queue_lease
@@ -86,9 +90,18 @@ async def _step_verify_residue(
     return 0
 
 
+async def _recorded_at() -> datetime:
+    """When the running saga's erasure was recorded (now outside a saga)."""
+    erasure_id, _ = current_saga()
+    row = await ledger.fetch_request_status(erasure_id) if erasure_id else None
+    return as_aware_utc(row["requested_at"] if row else None) or datetime.now(UTC)
+
+
 async def _step_purge_code_index_by_ns(org: str, namespace: _NS) -> int:
     """A code namespace's repository index — every
-    loom.code_* table keyed by (org, namespace) — leaves with the namespace."""
+    loom.code_* table keyed by (org, namespace) — leaves with the namespace, once no
+    work begun before the erasure was recorded may still write it."""
+    await erasing.refuse_while_in_use(org, namespaces_of(namespace), _recorded_at)
     return await memory_steps.purge_code_index_by_namespace(
         org,
         namespace,
@@ -183,8 +196,11 @@ async def _step_remove_from_groups_by_user(org: str, user_id: str) -> int:
 
 async def _step_retire_personal_collection_by_user(org: str, user_id: str) -> int:
     """Under its directory row's claim, which `namespace.delete` holds too."""
+    from server.auth.authz import identity_write
+
     async with account_change(org, personal_name(org, "user:" + user_id)):
-        return await principal_steps.retire_personal_collection_by_user(org, user_id)
+        with identity_write():
+            return await principal_steps.retire_personal_collection_by_user(org, user_id)
 
 
 async def _step_retire_knowledge_sources_by_ns(org: str, namespace: _NS) -> int:
@@ -231,12 +247,15 @@ async def _step_forget_mirrors_by_ns(org: str, namespace: _NS) -> int:
 async def _step_forget_collection_owner_by_user(org: str, user_id: str) -> int:
     """Under each directory row's claim, then the tree's, so neither a
     `namespace.delete` nor a move that lands meanwhile writes back what it read."""
+    from server.auth.authz import identity_write
+
     async with AsyncExitStack() as held:
         for namespace in await principal_steps.collections_created_by(org, user_id):
             await held.enter_async_context(account_change(org, namespace))
         await held.enter_async_context(collections_change(org))
-        # No watermark: the cached tree holds parents, not owners.
-        return await principal_steps.forget_collection_owner_by_user(org, user_id)
+        # The tree cache holds parents; the person memo also reads these owners.
+        with identity_write():
+            return await principal_steps.forget_collection_owner_by_user(org, user_id)
 
 
 async def _step_tombstone_documents_by_user(org: str, user_id: str) -> int:
@@ -321,6 +340,7 @@ def authority_steps[StepT: tuple[str, Any]](steps: tuple[StepT, ...]) -> list[St
 # The step names are stored in the ledger's `steps_completed`: renaming one
 # makes a resumed saga run it again.
 USER_STEPS: tuple[UserStep, ...] = (
+    ("memory.refusals", refusal_steps.capture_user),
     # First: the authority's copy, then the wait for its publishers, so every
     # ClickHouse copy the steps below look for has landed.
     ("pg_memory.delete", pg_steps.delete_pg_memory_by_user),
@@ -380,6 +400,7 @@ USER_STEPS: tuple[UserStep, ...] = (
 # The loom-side steps of a namespace erasure over (org, namespace or list), in
 # saga order. Names as for USER_STEPS.
 NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
+    ("memory.refusals", refusal_steps.capture_namespace),
     ("knowledge_sources.retire", _step_retire_knowledge_sources_by_ns),
     ("knowledge_source_push.delete", ledger_steps.delete_source_push_by_namespace),
     ("pg_memory.delete", pg_steps.delete_pg_memory_by_namespace),

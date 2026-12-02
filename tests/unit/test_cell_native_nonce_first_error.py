@@ -14,6 +14,7 @@ from server.cli import cell_attach, cell_control, cell_prepare
 from server.core import leases, object_store, pg
 from server.settings import settings
 from tests.unit import test_cell_native_http_first_error as native_http
+from tests.unit.clock_fake import ManualClock
 from tests.unit.test_cell_attach import FakeConn
 from tests.unit.test_cell_control import snapshot
 
@@ -69,8 +70,8 @@ def nonce_edges(monkeypatch, exchange):
     monkeypatch.setattr(object_store, "root_prefix", lambda: "")
     monkeypatch.setattr(object_store, "read", read_object)
     monkeypatch.setattr(object_store, "delete", bucket)
-    monkeypatch.setattr(cell_prepare, "_new_nonces", lambda: nonces.copy())
-    monkeypatch.setattr(cell_prepare, "_write_nonces", write)
+    monkeypatch.setattr(cell_prepare, "new_nonces", lambda: nonces.copy())
+    monkeypatch.setattr(cell_prepare, "write_nonces", write)
     monkeypatch.setattr(settings, "cell", "first")
     monkeypatch.setattr(settings, "document_s3_bucket", "bucket-test")
     state.ch = SimpleNamespace(execute=clickhouse)
@@ -79,6 +80,10 @@ def nonce_edges(monkeypatch, exchange):
 
 @pytest.fixture
 def native_call(monkeypatch, nonce_edges, exchange):
+    # Scheduling cannot consume the fake session's close budget.
+    phase_clock = ManualClock()
+    monkeypatch.setattr(cell_control, "time", phase_clock)
+    monkeypatch.setattr(pg, "time", phase_clock)
     state = nonce_edges
     row = {**snapshot(), "is_first": False, "state": "attaching", "mode": "enforced"}
     exchange.answer = row.copy()
@@ -100,6 +105,7 @@ def native_call(monkeypatch, nonce_edges, exchange):
         host="first.example.test",
         credential_sha256="hash",
         probe_url="",
+        upstream_url=None,
         ch_allow_user=[],
         ch_allow_user_directory=[],
         ch_allow_object=[],
@@ -140,7 +146,7 @@ def native_call(monkeypatch, nonce_edges, exchange):
 @pytest.fixture(autouse=True)
 def selected_normalization(monkeypatch, nonce_edges):
     original_prepare = cell_prepare.Refused
-    original_control = cell_control._refused
+    original_control = cell_control.refused
 
     class PrepareRefused(original_prepare):
         def __init__(self, message):
@@ -153,7 +159,7 @@ def selected_normalization(monkeypatch, nonce_edges):
         return selected
 
     monkeypatch.setattr(cell_prepare, "Refused", PrepareRefused)
-    monkeypatch.setattr(cell_control, "_refused", control_refused)
+    monkeypatch.setattr(cell_control, "refused", control_refused)
 
 
 def assert_first(state, exchange, caller, first_kind, owned, outcome):

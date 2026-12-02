@@ -46,6 +46,29 @@ A leg that fails returns `{"error": ...}` under its own key; the other sections 
 | `bodies`  | `excerpt` (default, 200 characters; a decision or constraint row as stored), `full`, `unit`, `none`.                                                                        |
 | `page`    | A `memory.next_page` handle from an earlier response.                                                                                                                       |
 | `explain` | A `why:` note per memory hit; nothing withheld.                                                                                                                             |
+| `live`    | Default false. Add ephemeral hits from the asker's connected sources on an untagged first-page search.                                                                      |
+
+### Live connected sources
+
+`live=true` searches the asker's own connected registrations with the provider's
+native search: Drive full-text, Notion titles and Linear documents in registered
+projects. It requires the existing session-protection contract and mirrored-source
+configuration. Another person's registration or a shared ingestion credential is
+never used for this leg.
+
+The optional `live` section contains at most ten hits marked `live=true`, with
+their provider, identifier, title and URL. Results are returned to the caller and
+never ingested or stored. It has one five-second budget across at most three
+registrations; queries over 1,000 characters, tags and later pages do not run it.
+Timeout or unavailability leaves the indexed sections unchanged. An attempted
+private read still marks the whole response for protected-client handling.
+
+Coverage is bounded: Drive folders contribute direct children, and explicit file
+items do not widen to an account search. Notion checks each page's registered
+ancestry. Linear checks each document's current registered project membership.
+Native search failure or incomplete coverage is not proof of absence.
+See [live-source search](../architecture/live-source-search.md) for corpus,
+publication and content boundaries.
 
 ### Which namespaces it reads
 
@@ -184,6 +207,7 @@ plugins' session primer and per-prompt recall call it.
 | `include_decisions`                                                            | on          | Decision-typed hits get their own `<decisions>` section.                                                                                                                                                                                                                                 |
 | `only_sections`                                                                | all         | Restrict the pack, e.g. `memories`, `decisions`, `procedures` for a per-prompt call.                                                                                                                                                                                                     |
 | `read_scope`                                                                   | `namespace` | `own_user` or `own_session`, capped by the token's claim.                                                                                                                                                                                                                                |
+| `deadline_ms`                                                                  | `0`         | The caller's wait in ms, up to 60,000; 0 is no deadline. A section still running after three quarters of it is left out (`partial`, `partial_reason`).                                                                                                                                   |
 
 Section order: `working_memory`, `profile`, `namespace_health`, `namespace_guide`, `mentor`, `memory_stack`,
 `memories`, `procedures`, `decisions`, `knowledge`, `conversations`, `runs`. The query-independent sections lead, so
@@ -198,7 +222,18 @@ guide change.
   width, but runs none of the recipe's LLM steps (HyDE, graph triples, the retry judge, an LLM count intent or verb
   synonyms, a `builtin:openai` reranker). A caller that wants those steps calls `memory.search` with the recipe.
 - `tokens_estimate` and `fill_ratio` report budget pressure.
+- `session_id` names the session that reads. The working-memory and stack sections read the rows filed under it. The
+  memories, decisions and procedures sections read every session's rows, so a new session is served what earlier ones
+  wrote; `read_scope: own_session` keeps them to the request's session.
 - A section that fails is empty; the pack still answers.
+- With `deadline_ms`, the sections have three quarters of it, counted from the request's arrival at the server, so
+  the token check and the request's admission come out of their share. A section still running then is left out,
+  and the answer holds the sections that finished, with `partial: true` and a `partial_reason` such as
+  `deadline 3000 ms: procedures not finished`. The caller has the answer inside its deadline when the round trip and
+  the pack's assembly fit in the remaining quarter; nothing bounds those two. A `decisions` section is written from
+  the memories section's hits and is left out with it. The checks a `knowledge` or `memory_stack` section runs after
+  the sections are not cut. The coding plugins' per-prompt recall sends its request bound as the deadline; without
+  one the pack waits for every section.
 - `mentor` and `namespace_health` render only when they have something to say
   (`LOOM_MENTOR_TTL_SECONDS=0` / `LOOM_NAMESPACE_HEALTH_TTL_SECONDS=0` turn them off), and
   `namespace_guide` only when the namespace has a

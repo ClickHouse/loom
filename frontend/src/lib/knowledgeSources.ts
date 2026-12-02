@@ -1,8 +1,11 @@
 /**
- * The document sources a namespace's admins register for Loom to pull its documents from
+ * The document sources registered in a namespace for Loom to pull its documents from
  * (`knowledge.source.*`), as the repository card and the Library show them: the wire
  * shapes, the last sync in plain words, and the add form. Pure: no I/O, no React.
  */
+
+import { PROVIDER_LABELS } from "./connections";
+import type { AppState } from "./state";
 
 /** A source's sync state: a request waiting for the worker, and what its last turn did. */
 export interface KnowledgeSourceSync {
@@ -10,7 +13,7 @@ export interface KnowledgeSourceSync {
   requested_at: string;
   /** When the worker last finished a turn on the source; "" = never. */
   last_synced_at: string;
-  /** ok · failed · rate_limited · credential_invalid; "" = never run. */
+  /** ok · failed · rate_limited · credential_invalid · provider_removed; "" = never run. */
   status: string;
   documents_seen: number;
   changed: number;
@@ -28,6 +31,13 @@ export interface KnowledgeSourceSync {
 export interface KnowledgeSource {
   name: string;
   kind: string;
+  /** "shared", "connected" or "crawl"; a later build may write another, which this one
+   *  serves no action for but Retire. */
+  credential_mode: string;
+  owner_subject?: string;
+  owned_by_caller?: boolean;
+  /** "namespace" or "mirrored"; a later build may write another. */
+  access: string;
   /** The ids and filters the source reads, in the form that names ids per kind; {} when
    *  an item has no place in it. Never a credential. */
   config: Record<string, unknown>;
@@ -60,6 +70,8 @@ export interface KnowledgeSourceList {
   enabled: boolean;
   /** False where add would refuse the namespace; absent from an older server. */
   accepts_sources?: boolean;
+  /** False where the operator turned add and rotate off; absent from an older server. */
+  self_service?: boolean;
 }
 
 export interface KnowledgeSourceProbe {
@@ -67,6 +79,8 @@ export interface KnowledgeSourceProbe {
   /** More than `documents` match: the count is a lower bound. */
   more: boolean;
   sample: string[];
+  checked?: number;
+  sampled?: boolean;
 }
 
 export interface KnowledgeSourceAddResult {
@@ -104,16 +118,41 @@ export interface KnowledgeSourceSyncNowResult {
 
 export const SYNC_OFF = "Sync is off on this deployment: sources are stored and checked, but nothing pulls from them.";
 
-/** What each kind reads, in the words the card uses. */
-const KIND_LABEL: Record<string, string> = {
-  gdrive: "shared folder",
-  linear: "project documents",
-  notion: "pages",
-  recording: "meeting transcripts",
-};
+/** Each kind by the store it reads, as the add form names it; a recording keeps its generic
+ *  label, since stored ones may predate the Zoom-only provider. */
+const KIND_LABEL: Record<string, string> = { ...PROVIDER_LABELS, recording: "meeting transcripts" };
 
 export function kindLabel(kind: string): string {
   return KIND_LABEL[kind] ?? kind;
+}
+
+/** A source item's type and filter fields, in the words the forms and lists use. */
+export const ITEM_LABELS: Record<string, string> = {
+  folder: "Folder",
+  file: "File",
+  shared_drive: "Shared drive",
+  filter: "Files matching",
+  page: "Page",
+  database: "Database",
+  project: "Project",
+  name_contains: "name contains",
+  modified_after: "changed after",
+  in: "in folder",
+};
+
+export function sourceConfigText(value: unknown): string {
+  if (Array.isArray(value)) return value.join(", ");
+  return typeof value === "string" ? value : JSON.stringify(value);
+}
+
+/** A stored item as a label, retaining its id and filter values. */
+export function sourceItemText(item: Record<string, unknown>): string {
+  const { type, recursive, ...rest } = item;
+  const label = (key: string) => ITEM_LABELS[key] ?? key;
+  const fields = Object.entries(rest).map(([key, value]) =>
+    key === "id" ? sourceConfigText(value) : `${label(key)}: ${sourceConfigText(value)}`,
+  );
+  return [label(String(type)), ...fields, ...(recursive ? ["(with subfolders)"] : [])].join(" ");
 }
 
 /** The credential field's label for a kind, in the add and rotate forms. */
@@ -144,7 +183,7 @@ const CUT_SHORT = ["pass bound reached", "listing:"];
 /** The last sync as one badge. A turn that ended `ok` with an `error` left a note: cut
  *  short (the pass bound, an incomplete listing) it reads "Incomplete"; any other note (an
  *  item or a file it could not read) reads "Synced with a note". The next pass goes on. */
-export function syncBadge(sync: KnowledgeSourceSync): SyncBadge {
+export function syncBadge(sync: KnowledgeSourceSync, credentialMode?: string): SyncBadge {
   switch (sync.status) {
     case "":
       return { text: "Never synced", tone: "muted", tip: "Loom has not synced this source yet." };
@@ -158,13 +197,24 @@ export function syncBadge(sync: KnowledgeSourceSync): SyncBadge {
         };
       }
       return { text: "Synced with a note", tone: "warn", tip: `The last sync noted: ${sync.error}.` };
+    case "provider_removed":
+      return {
+        text: "Meet sync retired",
+        tone: "warn",
+        tip: "Add a Google Drive source for Meet transcripts and notes. Existing documents stay unless you ask to delete them.",
+      };
     case "rate_limited":
       return { text: "Rate limited", tone: "warn", tip: "The source limited the last sync; the next one retries." };
     case "credential_invalid":
       return {
         text: "Credential refused",
         tone: "danger",
-        tip: "The stored credential no longer works: rotate it.",
+        tip:
+          credentialMode === "connected"
+            ? "Your account connection stopped working. Reconnecting replaces it and retires the sources that use it, this one included, with their imported copies: add them again afterwards."
+            : credentialMode === "crawl"
+              ? "The delegated access was refused. Check the source and its delegation; a key that no longer works is replaced with knowledge.source.rotate."
+              : "The stored credential no longer works: rotate it.",
       };
     case "failed":
       return {
@@ -218,7 +268,7 @@ type SourceKind = (typeof SOURCE_KINDS)[number];
 export const KIND_FORM: Record<SourceKind, { about: string; reads: string; noCredential: string }> = {
   gdrive: {
     about:
-      "A shared folder of documents, presentations, PDFs, .pptx decks and .docx documents. Share it read-only with a service account and paste the account's key; Loom checks the key and the folders before anything is stored.",
+      "A shared folder of documents, presentations, PDFs, .pptx decks and .docx documents, including Meet notes and transcripts saved as documents. Share it read-only with a service account and paste the account's key; Loom checks the key and the folders before anything is stored.",
     reads: "The key reads the folders",
     noCredential: "Paste the service account's key.",
   },
@@ -236,17 +286,17 @@ export const KIND_FORM: Record<SourceKind, { about: string; reads: string; noCre
   },
   recording: {
     about:
-      "The transcripts of a meeting store's recordings. Paste a credential that grants read-only scopes only; Loom checks it and every id before anything is stored.",
+      "Zoom cloud recording transcripts. Paste a server-to-server app's JSON credential (account_id, client_id, client_secret) with read-only scopes; Loom checks it and every meeting id before anything is stored. For Meet notes and transcripts, choose Google Drive.",
     reads: "The credential reads the meetings",
     noCredential: "Paste the read-only credential.",
   },
 };
 
-/** The kind choice, in the card's words for each kind: "Shared folder", "Pages". */
-export const KIND_OPTIONS = SOURCE_KINDS.map((k) => {
-  const label = kindLabel(k);
-  return { value: k, label: label.charAt(0).toUpperCase() + label.slice(1) };
-});
+/** Add choices name the active stores; stored recordings keep their generic kind label. */
+export const KIND_OPTIONS = SOURCE_KINDS.map((k) => ({
+  value: k,
+  label: k === "recording" ? "Zoom transcripts" : PROVIDER_LABELS[k],
+}));
 
 /** The file kinds a shared folder's `include` takes, with the words the form shows. */
 export const INCLUDE_OPTIONS = [
@@ -261,22 +311,14 @@ export const INCLUDE_OPTIONS = [
  *  `include` (GDRIVE_DEFAULT_INCLUDE), which leaves .docx out. */
 export const DEFAULT_INCLUDE = ["docs", "slides", "pdf", "pptx"] as const;
 
-/** A meeting store's providers, with the credential each takes. */
-export const RECORDING_PROVIDERS = [
-  { value: "meet", label: "meet", hint: "An authorized_user JSON file with the meetings.space.readonly scope only" },
-  {
-    value: "zoom",
-    label: "zoom",
-    hint: "A server-to-server app's JSON (account_id, client_id, client_secret) with read-only scopes",
-  },
-] as const;
-type RecordingProvider = (typeof RECORDING_PROVIDERS)[number]["value"];
-
 /** Each kind's id fields live side by side, so switching the kind keeps them; only the
  *  chosen kind's are sent, and the credential is cleared. */
 export interface SourceForm {
   name: string;
   kind: SourceKind;
+  credentialMode: "shared" | "connected";
+  inputMode: "ids" | "links";
+  links: string;
   /** gdrive: folder ids or folder links, one per line or comma-separated. */
   folders: string;
   include: string[];
@@ -285,8 +327,7 @@ export interface SourceForm {
   /** notion: page ids and database ids, or their links. */
   pages: string;
   databases: string;
-  /** recording: the provider, and its space ids (meet) or meeting ids (zoom). */
-  provider: RecordingProvider;
+  /** recording: Zoom meeting ids. */
   meetings: string;
   /** Held in the dialog only: sent with add, never shown back. */
   credential: string;
@@ -303,12 +344,14 @@ export function emptySourceForm(): SourceForm {
   return {
     name: "",
     kind: "gdrive",
+    credentialMode: "shared",
+    inputMode: "ids",
+    links: "",
     folders: "",
     include: [...DEFAULT_INCLUDE],
     projects: "",
     pages: "",
     databases: "",
-    provider: "meet",
     meetings: "",
     credential: "",
   };
@@ -320,12 +363,11 @@ const NAME_RE = /^[a-z][a-z0-9_-]{1,31}$/;
 const FOLDER_ID_RE = /^[A-Za-z0-9_-]{10,128}$/;
 const PROJECT_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const PAGE_ID_RE = /^[0-9a-f]{32}$/;
-const MEETING_ID_RE: Record<RecordingProvider, RegExp> = {
-  meet: /^[A-Za-z0-9_-]{1,128}$/,
-  zoom: /^[0-9]{9,12}$/,
-};
+const MEETING_ID_RE = /^[0-9]{9,12}$/;
 // Each kind takes 1 to 20 ids; a page store's pages and databases count together.
 const MAX_IDS = 20;
+/** A gdrive source's item cap: the server's `MAX_ITEMS` (server/knowledge/domain/sources.py). */
+export const MAX_GDRIVE_ITEMS = 300;
 
 // What separates the ids typed into a field: any space, comma or line break; a meeting
 // id is shown with spaces inside it, so its field splits on commas and lines only.
@@ -393,11 +435,9 @@ export function databaseIds(text: string): string[] {
   return pieces(text, ANY_SPACE, (p) => pageStoreId(p, false));
 }
 
-/** Meeting space ids (a `spaces/` prefix dropped), or meeting ids with the spaces they
- *  are shown with dropped (`812 3456 7890`). Any other piece is kept as typed, so the
- *  form can name it. */
-export function meetingIds(text: string, provider: RecordingProvider): string[] {
-  if (provider === "meet") return pieces(text, ANY_SPACE, (p) => p.replace(/^spaces\//, ""));
+/** Zoom meeting ids with the spaces they are shown with dropped (`812 3456 7890`).
+ *  Any other piece is kept as typed, so the form can name it. */
+export function meetingIds(text: string): string[] {
   return pieces(text, LINES, (p) => {
     const digits = p.replace(/\s+/g, "");
     return /^[0-9]{1,12}$/.test(digits) ? digits : p.trim();
@@ -413,7 +453,7 @@ function zoomProblems(ids: string[]): string[] {
   const problems =
     joined.length > 0 && rest.length === 0
       ? []
-      : idProblems(rest, MEETING_ID_RE.zoom, "meeting id", "a meeting id (9-12 digits)");
+      : idProblems(rest, MEETING_ID_RE, "meeting id", "a meeting id (9-12 digits)");
   if (joined.length > 0) problems.push(`Put one meeting id per line, or comma-separated: ${joined.join("; ")}.`);
   return problems;
 }
@@ -431,7 +471,32 @@ function idProblems(ids: string[], re: RegExp, what: string, notOne: string): st
   return problems;
 }
 
+function isHttpsLink(link: string): boolean {
+  try {
+    const url = new URL(link);
+    return url.protocol === "https:" && url.hostname !== "";
+  } catch {
+    return false;
+  }
+}
+
+/** Pasted content links, as the add form and the item editor both check them: no more
+ *  links than the kind's item cap, and each a complete https address. */
+export function sourceLinkProblems(kind: string, links: string[]): string[] {
+  const max = kind === "gdrive" ? MAX_GDRIVE_ITEMS : MAX_IDS;
+  const problems = links.length > max ? [`Use at most ${max} links.`] : [];
+  if (links.some((link) => !isHttpsLink(link))) problems.push("Use complete https links, one per line.");
+  return problems;
+}
+
 function configProblems(f: SourceForm): string[] {
+  if (f.inputMode === "links" && f.kind !== "recording") {
+    const links = sourceLinks(f.links);
+    const problems = links.length ? [] : ["Paste at least one content link."];
+    problems.push(...sourceLinkProblems(f.kind, links));
+    if (f.kind === "gdrive" && !f.include.length) problems.push("Pick at least one file kind.");
+    return problems;
+  }
   switch (f.kind) {
     case "gdrive": {
       const problems = idProblems(folderIds(f.folders), FOLDER_ID_RE, "folder", "a folder id");
@@ -455,9 +520,7 @@ function configProblems(f: SourceForm): string[] {
       return problems;
     }
     case "recording":
-      return f.provider === "meet"
-        ? idProblems(meetingIds(f.meetings, "meet"), MEETING_ID_RE.meet, "space id", "a space id")
-        : zoomProblems(meetingIds(f.meetings, "zoom"));
+      return zoomProblems(meetingIds(f.meetings));
   }
 }
 
@@ -467,7 +530,7 @@ export function sourceFormProblems(f: SourceForm): string[] {
   if (!NAME_RE.test(normalisedName(f.name)))
     problems.push("Name: 2-32 lower-case letters, digits, - or _, starting with a letter.");
   problems.push(...configProblems(f));
-  if (!f.credential.trim()) problems.push(KIND_FORM[f.kind].noCredential);
+  if (f.credentialMode === "shared" && !f.credential.trim()) problems.push(KIND_FORM[f.kind].noCredential);
   return problems;
 }
 
@@ -481,13 +544,18 @@ function sourceConfig(f: SourceForm): Record<string, unknown> {
     case "notion":
       return { page_ids: pageIds(f.pages), database_ids: databaseIds(f.databases) };
     case "recording":
-      return { provider: f.provider, ids: meetingIds(f.meetings, f.provider) };
+      return { provider: "zoom", ids: meetingIds(f.meetings) };
   }
 }
 
 /** Whether anything but the kind was typed, so the problems list can wait. */
 export function sourceFormTouched(f: SourceForm): boolean {
-  return [f.name, f.folders, f.projects, f.pages, f.databases, f.meetings, f.credential].some((v) => v !== "");
+  return [f.name, f.links, f.folders, f.projects, f.pages, f.databases, f.meetings, f.credential].some((v) => v !== "");
+}
+
+/** Preserve each selected address; the server resolves and checks its provider and type. */
+export function sourceLinks(text: string): string[] {
+  return [...new Set(text.split(/\s+/).filter(Boolean))];
 }
 
 export function sourceAddBody(org: string, namespace: string, f: SourceForm, dryRun: boolean) {
@@ -496,8 +564,12 @@ export function sourceAddBody(org: string, namespace: string, f: SourceForm, dry
     namespace,
     name: normalisedName(f.name),
     kind: f.kind,
-    config: sourceConfig(f),
-    credential: f.credential.trim(),
+    ...(f.inputMode === "links" && f.kind !== "recording"
+      ? { links: sourceLinks(f.links), ...(f.kind === "gdrive" ? { include: [...f.include] } : {}) }
+      : { config: sourceConfig(f) }),
+    ...(f.credentialMode === "connected"
+      ? { credential_mode: "connected" as const }
+      : { credential: f.credential.trim() }),
     dry_run: dryRun,
   };
 }
@@ -508,9 +580,20 @@ export function sourceFormFingerprint(f: SourceForm): string {
   return JSON.stringify(sourceAddBody("", "", f, true));
 }
 
-/** The toast after Retire: whether the documents stay, how many go, and that the
- *  retirement waits for the sync worker when it is off. */
-export function retiredMessage(name: string, deleteDocuments: boolean, pending: number, enabled: boolean): string {
+/** Mirrored counts are withheld; only namespace access can report a document count. */
+export function retiredMessage(
+  name: string,
+  deleteDocuments: boolean,
+  pending: number,
+  enabled: boolean,
+  access: KnowledgeSource["access"],
+): string {
+  if (access === "mirrored")
+    return enabled
+      ? `Retired ${name}; its mirrored copies are queued for retirement over the next sync passes`
+      : `Retired ${name}; its mirrored copies are queued for retirement once sync is on for this deployment`;
+  if (access !== "namespace")
+    return `Retired ${name}; its stored access mode decides whether imported copies are retired`;
   if (!deleteDocuments) return `Retired ${name}; its documents stay`;
   if (pending === 0) return `Retired ${name}; it has no documents left to retire`;
   const docs = pending === 1 ? "1 document is" : `${pending} documents are`;
@@ -522,4 +605,23 @@ export function retiredMessage(name: string, deleteDocuments: boolean, pending: 
 /** "40 documents" / "1000+ documents". */
 export function probeCount(p: KnowledgeSourceProbe): string {
   return `${p.documents}${p.more ? "+" : ""} ${p.documents === 1 && !p.more ? "document" : "documents"}`;
+}
+
+/** The signed-in caller as one comparable string: a source view or dialog keyed by it
+ *  resets, and a reply that lands under another caller is dropped. An ended session is
+ *  the same caller, so open dialogs keep their input until the caller signs in again. */
+export function actorScope(s: Pick<AppState, "identity" | "whoami">): string {
+  return JSON.stringify([
+    s.identity?.org,
+    s.whoami?.org,
+    s.whoami?.subject,
+    s.whoami?.roles,
+    s.whoami?.is_service_account,
+  ]);
+}
+
+/** Whether the server withheld a source's private details from this caller: every source
+ *  but a shared one holds at least one item, so one answered with none had them withheld. */
+export function detailsHidden(s: Pick<KnowledgeSource, "credential_mode" | "items">): boolean {
+  return s.credential_mode !== "shared" && !s.items?.length;
 }

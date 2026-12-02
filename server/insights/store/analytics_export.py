@@ -15,7 +15,7 @@ from datetime import date
 
 from server.core.ch import CHClient
 from server.core.event_source import ALL_EVENTS
-from server.core.naming import not_mirror_sql
+from server.core.naming import not_reserved_sql
 
 # One row per (org, namespace, agent, operation, kind, transport, traffic
 # class) of UTC day {day:Date}. `kind` is 'request', 'worker' (a worker pass),
@@ -81,7 +81,7 @@ FROM (
     FROM {ALL_EVENTS} AS raw
     WHERE raw.ts >= toDateTime64({{day:Date}}, 3, 'UTC')
       AND raw.ts < toDateTime64({{day:Date}} + 1, 3, 'UTC')
-      AND {not_mirror_sql("raw.namespace")}
+      AND {not_reserved_sql("raw.namespace")}
 )
 GROUP BY {USAGE_KEY}
 """
@@ -108,11 +108,11 @@ SELECT
     now64(3, 'UTC') AS snapshot_at
 FROM (SELECT org, namespace, true AS registered, kind, visibility, active, created_at
       FROM loom.namespaces FINAL
-      WHERE {not_mirror_sql()}) AS n
+      WHERE {not_reserved_sql()}) AS n
 FULL OUTER JOIN (SELECT org, namespace, count() AS live_memories,
                         max(created_at) AS last_memory_at
                  FROM loom.memory FINAL
-                 WHERE tombstoned_at IS NULL AND {not_mirror_sql()}
+                 WHERE tombstoned_at IS NULL AND {not_reserved_sql()}
                  GROUP BY org, namespace) AS m
   USING (org, namespace)
 """

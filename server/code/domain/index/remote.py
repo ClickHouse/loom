@@ -10,8 +10,10 @@ from urllib.parse import unquote, urlsplit, urlunsplit
 
 _SLUG_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _SCP_RE = re.compile(r"^(?P<user>[A-Za-z0-9_.-]+)@(?P<host>[A-Za-z0-9.-]+):(?P<path>[^\s]+)$")
+# The one host a fork lookup asks (`code.repos`), as `repo_key` spells it.
+PUBLIC_HOST = "github.com"
 _KNOWN_HOSTS = {
-    "github.com": "github",
+    PUBLIC_HOST: "github",
     "gitlab.com": "gitlab",
     "bitbucket.org": "bitbucket",
 }
@@ -157,11 +159,63 @@ def repo_key(repo: str, git_remote: str) -> str:
     return f"{host}/{path}" if host else path
 
 
+def stated_repo_key(value: str) -> str:
+    """`repo_key` of a value that names its host: a URL, a `user@host:path` remote or
+    `host/owner/name` (a dotted first segment). '' for a bare `owner/name`: `repo_key`
+    reads that as GitHub's, which the caller did not say."""
+    raw = (value or "").strip()
+    if _remote_parts(raw) is None:
+        first, _, rest = raw.partition("/")
+        if "." not in first or not rest:
+            return ""
+    return repo_key(raw, "")
+
+
 def provider_for(remote: str) -> str:
     try:
         return parse_remote(remote).provider
     except ValueError:
         return "git"
+
+
+def _forgejo_repo_url(remote: str) -> tuple[str, str, str]:
+    """(`https://<host>[:port]`, owner, name) of a Forgejo remote, HTTPS or SSH: the
+    host serves its API and web pages over HTTPS, on the port of an HTTPS remote.
+    ValueError for a remote that names no `<owner>/<name>`."""
+    spec = parse_remote(remote)
+    owner, _, name = spec.repo.removeprefix(f"{spec.host}/").partition("/")
+    if not owner or not name or "/" in name:
+        raise ValueError("a Forgejo remote names <owner>/<repository>")
+    port = urlsplit(spec.url).port if spec.url.startswith("https:") else None
+    return f"https://{spec.host}{f':{port}' if port else ''}", owner, name
+
+
+def forgejo_api_repo(remote: str) -> str:
+    """`https://<host>[:port]/api/v1/repos/<owner>/<name>` for a Forgejo remote, HTTPS or
+    SSH: the API is served over HTTPS on the remote's host. ValueError for a remote that
+    names no `<owner>/<name>`."""
+    origin, owner, name = _forgejo_repo_url(remote)
+    return f"{origin}/api/v1/repos/{owner}/{name}"
+
+
+def pr_web_url(repo: str, number: int, *, git_remote: str = "", forge: str = "") -> str:
+    """The web page of pull request `number`: for a Forgejo entry (`forge`), Forgejo's
+    `/pulls/N` on the host and port of its `git_remote`, the API's own; otherwise from
+    `repo` as configured, GitHub's `/pull/N` for `owner/name` and `/pulls/N` for
+    `host/owner/name`. '' without a repository or number."""
+    if not number:
+        return ""
+    if forge == "forgejo" and git_remote:
+        try:
+            origin, owner, name = _forgejo_repo_url(git_remote)
+        except ValueError:
+            return ""
+        return f"{origin}/{owner}/{name}/pulls/{number}"
+    if not repo:
+        return ""
+    if "." in repo.split("/", 1)[0]:
+        return f"https://{repo}/pulls/{number}"
+    return f"https://github.com/{repo}/pull/{number}"
 
 
 def repo_tag(remote: str) -> str:

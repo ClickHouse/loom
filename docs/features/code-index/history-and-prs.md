@@ -1,9 +1,16 @@
+---
+title: PR history and regression candidates in ClickHouse Loom
+description: Inspect merged PRs, review comments and regression candidates in ClickHouse Loom. History collection is opt-in, and candidate rankings do not prove causation.
+seo:
+  title: PR history and regression candidates
+---
+
 # History, PRs and releases
 
-These ops need merged-PR history; the `code_pr_history` worker is off by default
-(`LOOM_CODE_PR_HISTORY_ENABLED`).
+ClickHouse Loom's PR-history operations need merged-PR history. The `code_pr_history`
+worker is off by default (`LOOM_CODE_PR_HISTORY_ENABLED`).
 
-The PR plane answers "how did the code get here". It lives in the same code namespace
+Loom's PR plane answers "how did the code get here". It lives in the same code namespace
 as the index, so a history answer joins a merged PR's files against today's symbols,
 callers and tests in one read, with no GitHub call at question time. A team's issue and
 incident records join in through a linked [tracker](../tracker/overview.md).
@@ -22,6 +29,109 @@ anonymous rate limit. A release-branch namespace holds the PRs merged into that 
 so "what changed on 2.4" reads the 2.4 namespace. `loom code backfill-prs` loads
 `LOOM_CODE_PR_BACKFILL_MONTHS` (12) of history for a new repository
 ([code index operations](../../operations/code-index-operations.md#first-index)).
+
+### History stays inside the indexed head
+
+The worker fills `loom.code_pr_history` from the forge up to now, and the mirror follows
+its branch, whatever commit the index is at. A namespace that indexes an older commit (a
+release branch, a pinned deployment, a bisect checkout) holds changes its code does not
+have, such as a later fix and the test it added.
+
+A namespace therefore answers about a change only when its indexed head contains it. A
+change outside the head answers as one Loom has no record of: the same empty answer, with
+nothing that says the change exists. Two checks decide, one per source.
+
+- **The ledger.** The ingest pass, and `loom code backfill` for the commit it indexed,
+  find the newest ledger change among the head's first-parent commits and publish its
+  merge time as the `history_until` state row; a change merged after that time is not
+  read. The bound is the forge's recorded merge time, not the head's committer time: a
+  forge records a merge a second or more after the merge commit is made, and tens of
+  minutes after it under a merge queue. The head's committer time is used only when the
+  ledger names none of the head's last 200 first-parent commits.
+- **The mirror.** A commit a caller names, or one the mirror's history names for a PR,
+  counts when it is the indexed head or an ancestor of it. The mirror answers with
+  `git merge-base --is-ancestor`, remembered per commit and head.
+
+The issue and PR mirror (`code_gh_items`) follows the forge as the ledger does. A PR it
+records as merged after `history_until` is not read by its number: `code.history`
+(`numbers`), `code.verify_citations` (a `#N` citation) and the number lookups of memory
+grounding answer as for a number nobody recorded. An issue is not a change and an
+unmerged PR is outside every head, so both are read whole. One read takes the whole
+mirror: the `as_of` gate of memory grounding
+(`LOOM_MEMORY_ASK_PR_TEMPORAL_GATE`) asks when a number was opened, which is the
+forge's fact at any head, so a memory citing a PR opened after the anchor is dropped
+whether or not the index holds its merge.
+
+| Reads                                                                                                                                                                                                                                                                                                     | Bound                                                                                                                                        |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| the history leg and history section of `code.search`, `code.history`, `code.symbol_history`, `code.impact`, `code.context_pack`, co-change, churn, the test map's co-change rows, review comments on a path                                                                                               | the indexed head                                                                                                                             |
+| a merged PR by number or merge commit: `code.review_brief`, `code.history` (`numbers`), `code.conventions` (`pr_number`), `code.backport_gap`, `code.first_build`, `code.context_pack` and `code.context_packs` (`pr_number`), `code.verify_citations` (`pr_number`), `code.bisect_candidates` (`fix_pr`) | the indexed head                                                                                                                             |
+| a commit: `code.verify_citations` (`at_commit`), `code.bisect_candidates` (`bad_sha`), `code.first_build` (`sha`)                                                                                                                                                                                         | the indexed head                                                                                                                             |
+| a window: `code.blame_range`, the scan of `code.bisect_candidates`, `code.backport_gaps`                                                                                                                                                                                                                  | the indexed head, for the window's ends and for the changes inside it                                                                        |
+| `code.index_status` with `commit`, `code.coverage.watch`                                                                                                                                                                                                                                                  | `ready` turns true when the index reaches the commit; until then the commit reads as one the mirror does not hold                            |
+| `code.pr_check`                                                                                                                                                                                                                                                                                           | none: a later duplicate is a duplicate                                                                                                       |
+| an unmerged change in the mirror: `open: true` on `code.review_brief`, the post-image of `pr_number` on `code.symbol`, `code.callers`, `code.callees` and `code.impact`, `head_sha` on `code.conventions`                                                                                                 | read against the indexed head while the change is unmerged or merged inside it; one merged after it reads as a head the mirror lacks (below) |
+| a change the caller sends: `pr_files` and `pr_diff` on those reads, `files` and `diff` on `code.conventions`                                                                                                                                                                                              | none: it is the caller's own, read as sent against the indexed head                                                                          |
+
+The mirror keeps a PR's `refs/pull/N/head` after the merge, so a read of an unmerged
+change by `pr_number` first asks whether the PR was merged after the indexed head. It
+was when its head is on the namespace's branch outside the indexed head, or when the
+ledger or the issue and PR mirror records its merge after `history_until` (a squash or a
+rebase leaves the head off the branch). Such a PR answers as one whose head the mirror
+lacks (`head_not_in_mirror`), on `code.review_brief` with `open: true` and on the
+post-image of `code.symbol`, `code.callers`, `code.callees` and `code.impact`.
+`code.conventions` places a `head_sha` the same way, with the `pr_number` sent beside
+it: a commit on the branch outside the indexed head, or the head of a PR recorded as
+merged after it, is read as a commit the mirror lacks. A post-image the caller sends
+(`pr_files`, `pr_diff`) is the caller's own and is read as sent; its brief takes a title
+and an author from the issue and PR mirror only for a PR that mirror does not record as
+merged after `history_until`.
+
+A read of the state or the records that fails places nothing, so the head is not read,
+and the server logs the failure as a warning. A read by `pr_number` then answers
+`head_not_in_mirror`. `code.conventions` answers with its diff-dependent rules `unknown`
+and the note `head_sha not placed`, and does not read the ledger's merge commit in the
+head's stead.
+
+Each such read places its head again, ahead of any cached post-image. One git process
+reads the PR head and the branch tip, and the mirror answers an ancestry question once
+per pair of commits, so a head, a branch tip and an indexed head that stand still cost
+that one process. The indexed head and the merge records are read every time, since
+either changes while the mirror stands still.
+
+`code.blame_range` and `code.first_build` also answer across the branches of one
+repository. For them a commit counts when the indexed head of the addressed namespace
+contains it, or the indexed head of another namespace of the same repository that the
+caller may read: a release-branch commit asked of the trunk, which that branch's own
+namespace would answer too. `code.first_build` does not ask the tracker for the builds
+of a change the ledger or the mirror holds outside those heads. The default start of a
+`code.blame_range` window, the oldest release cut, counts only inside the addressed
+namespace's own head.
+
+A namespace at its branch tip reads the whole ledger and every commit of its branch:
+each is inside the head. The `history_until` row is resolved again on every ingest pass,
+so a change the ledger learns after the index reached its commit is inside the bound one
+pass later. The `code_graph_stats` pass resolves it too, before it mines the test map's
+co-change rows, and retires the rows the ledger inside the head no longer yields. A pass
+reads 20,000 co-change pairs at most, the most co-changed first; a ledger that yields
+that many is read in part, so the pass adds the pairs it read and retires nothing. A
+namespace neither a pass nor a backfill has published for reads the whole ledger, and
+one with nothing indexed has no head to stay inside. `pr_leg_before` on `code.search`
+pins the history leg to an earlier instant on top of the bound.
+
+## Forgejo hosts
+
+An entry in `LOOM_CODE_REPOS_JSON` with `"forge": "forgejo"` and an HTTPS or SSH
+`git_remote` reads its merged PRs from that host's REST API (`https://<host>[:port]/api/v1`)
+into `loom.code_pr_history`; the Repositories page does not set `forge`. The entry's
+`github_token` is then the host's access token (scope `read:repository`; a public
+repository reads without one), never `LOOM_CODE_GITHUB_TOKEN`, which is not sent to a
+Forgejo host. The entry's `repo` is `host/owner/name`; its PR links are built from
+`git_remote`, port included. `backfill-prs` sorts by close time (`sort=recentclose`), which needs
+Forgejo 12 or later. Review comments, the issue mirror and open-PR heads stay GitHub-only. The API has no target-branch filter and
+no merged-date search, so the branch is matched on each PR's `base.ref` and
+`backfill-prs` walks closed PRs newest close first back to
+`LOOM_CODE_PR_BACKFILL_MONTHS`, resuming after the close time it stopped at.
 
 ## Which op answers which question
 
@@ -53,7 +163,11 @@ each blamed commit mapped to its PR. On a release-branch namespace it also reads
 trunk namespace's ledger, only when the caller may read the trunk; otherwise the
 trunk's rows are left out and `legs.ledger.skipped` names it. A release version
 resolves to its branch namespace's indexed head when the caller may read that
-namespace, else through the mirror's branch or `-new` tag.
+namespace, else through the mirror's branch or `-new` tag. A window end read from the
+mirror (a sha, a tag, a branch) resolves only
+[inside an indexed head](#history-stays-inside-the-indexed-head), the first of a
+version's refs that is; one outside answers `window_unresolved`, as a ref the mirror
+does not have.
 
 - `stage: "introduced"` (default) demotes backports, reverts and whitespace- or
   rename-only touches, and promotes a PR that names the enclosing function, drew a
@@ -78,10 +192,12 @@ a decision recorded or changed after the merge shows up on the next read. It rea
 first `LOOM_CODE_REVIEW_BRIEF_RATIONALE_PATHS` (10) changed files, source files first, of
 those the brief stores, and keeps at most `LOOM_CODE_REVIEW_BRIEF_RATIONALE_ROWS` (8)
 rows, those with something to check first. It serves whole rows, `check` rows first and
-then constraints, up to `LOOM_CODE_REVIEW_BRIEF_RATIONALE_TOKENS` (250) tokens, and always
-the first row; the tier's budget may still trim the section like any other. Each row
+then constraints. `LOOM_CODE_REVIEW_BRIEF_RATIONALE_TOKENS` defaults to `0` (unlimited);
+a positive setting or request token budget trims whole rows to fit. Each row
 carries the pre-edit block's line for it with its value cut at the line length (source,
-`(pinned)` and the code-change note kept), `pinned`, `code_state` and a `verdict`. Each
+`(pinned)` and the code-change note kept), `pinned`, `code_state` and a `verdict`. When
+a served row has a code state the section's `note` says what it was compared with: the
+repository as Loom indexed it, not the caller's checkout. Each
 changed file read is one `memory.for_file` read: four ClickHouse reads (files match, code
 links, their memories, the linked rows; a file with many links slices the last), each
 keeping up to 50 rows with up to `LOOM_MEMORY_FOR_FILE_WHOLE_TOKENS` × 48 bytes of value.
@@ -312,6 +428,22 @@ tracker-only parts as missing.
 
 - **No history, no answer.** With `LOOM_CODE_PR_HISTORY_ENABLED` off and no
   `backfill-prs`, the history tables are empty and the ops answer with nothing to rank.
+- **History stops at the indexed head.** A change merged after the newest one the
+  indexed commit contains is left out of ranking and linking, and reads as unknown by
+  its number or its merge commit ([the bound](#history-stays-inside-the-indexed-head)).
+  These follow the forge or the branch and are not bounded: an issue and an unmerged
+  PR in the issue and PR mirror (kind, title, state and dates, with no files), the
+  tracker's records other than the builds `code.first_build` reads, and the lag and
+  `clone_head` of `code.index_status`, which say how far the branch is ahead of the
+  index. An open PR that branched from a commit after the indexed head is read against
+  the index like any other, so a definition its base has and the index lacks reads as
+  one the PR adds. A PR merged by squash or rebase after the head that neither the
+  ledger nor the issue and PR mirror holds reads as an open one while its
+  `refs/pull/N/head` is on the mirror. A review brief stored while the head held its merge is
+  served by a host without the mirror when the ledger has no row for its PR. A test-map
+  row mined from a later change stays until the next `code_graph_stats` pass
+  (`LOOM_CODE_GRAPH_STATS_INTERVAL_SECONDS`, a week) retires it, and is not retired in
+  a namespace whose history inside the head yields 20,000 co-change pairs or more.
 - **Anonymous GitHub access** covers public repositories at the public rate limit; review
   comments and the issue mirror need a token.
 - **Open PRs are not indexed code.** `code.pr_check` sees an open PR's title and files,

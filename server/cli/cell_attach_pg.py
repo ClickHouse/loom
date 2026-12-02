@@ -18,9 +18,9 @@ from dataclasses import dataclass
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
-from server.cli.cell_ch import Refusal, Refused
 from server.core import cell, cell_triggers, pg
 from server.core.cell import ATTACH_LOCK_KEY
+from server.core.cell_ch import Refusal, Refused
 
 if TYPE_CHECKING:
     from server.cli.cell_control import Owner
@@ -130,7 +130,7 @@ async def supervise[T](conn: Any, work: Coroutine[Any, Any, T], *, end: float) -
             pass
         if not task.done():
             task.cancel()
-        task.add_done_callback(pg._retrieve_task)
+        task.add_done_callback(pg.retrieve_task)
         try:
             await asyncio.wait({task}, timeout=max(0.0, end - time.monotonic()))
         except BaseException:  # noqa: BLE001 — repeated cancellation preserves the first failure.
@@ -230,7 +230,7 @@ async def take_lock(conn: Any, what: str) -> None:
             [
                 Refusal(
                     "attach lock",
-                    f"held by {holder}: an attach or a prepare is running; {what} "
+                    f"held by {holder}: another cell operation is running; {what} "
                     "runs one at a time",
                 )
             ]
@@ -579,13 +579,13 @@ async def _ensure_one(owner: Owner, table: str, most_ms: int, wait: Wait) -> cel
     wait (at most `most_ms`), each bounded by what `wait` has left when it starts, with the
     try floor. One client deadline covers the lock, DDL and cleanup, including COMMIT or
     rollback. A busy migration lock answers `busy` naming that lock's holder."""
-    from server.core.schema.pg_migrate import _LOCK_KEY
+    from server.core.schema.pg_migrate import LOCK_KEY
 
     bound_s = (
         wait.bound_ms(_MIGRATION_LOCK_MS) + wait.bound_ms(most_ms)
     ) / 1000 + _TRIGGER_TRY_MARGIN_S
     return await owner.call(
-        lambda: _trigger_try(owner.conn, table, most_ms, wait, _LOCK_KEY), total_s=bound_s
+        lambda: _trigger_try(owner.conn, table, most_ms, wait, LOCK_KEY), total_s=bound_s
     )
 
 

@@ -8,6 +8,9 @@ from typing import Any
 import httpx
 import pytest
 
+from server.core.cell_identity import IDENTITY_BYTES
+from server.memory.app.blacklist_guard import REGEX_PROGRAM_PER_SCOPE
+
 ACTION_PATHS = [
     "capabilities",
     "settings_list",
@@ -100,7 +103,7 @@ async def test_verified_platform_role_does_not_replace_the_positive_bot_guard(
 ) -> None:
     from fastapi import FastAPI
 
-    from server.insights.app.admin_routes import require_admin
+    from server.insights.app import cell_admin_auth
     from server.settings import settings
     from tests.unit.principals import principal
 
@@ -116,12 +119,12 @@ async def test_verified_platform_role_does_not_replace_the_positive_bot_guard(
     }
     auth = principal("platform_admin", **options)
 
-    async def verified_admin() -> Any:
+    async def verified_admin(request: Any) -> Any:
         return auth
 
+    monkeypatch.setattr(cell_admin_auth, "require_admin", verified_admin)
     app = FastAPI()
     app.include_router(routes.cell_admin_router)
-    app.dependency_overrides[require_admin] = verified_admin
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="https://cell.example.com"
     ) as client:
@@ -142,7 +145,10 @@ def test_global_subject_input_cannot_be_widened_or_restore_access(extra: str) ->
         )
 
 
-@pytest.mark.parametrize("subject", ["", "acme/user:member", "sa:bad\x00key", "s" * 513])
+@pytest.mark.parametrize(
+    "subject",
+    ["", "acme/user:member", "sa:bad\x00key", "s" * 513, " user:abc", "everyone ", "sa:x "],
+)
 def test_global_subject_input_rejects_ambiguous_or_oversized_subjects(subject: str) -> None:
     from pydantic import ValidationError
 
@@ -165,3 +171,215 @@ def test_nested_nonfinite_setting_input_refuses_before_business_coercion(bad: fl
                 "clear": False,
             }
         )
+
+
+_SETTING = {"name": "memory_ask_recency_weight", "value": "0.25", "clear": False, "expected": None}
+
+
+@pytest.mark.parametrize(
+    ("action", "arguments", "secret", "held"),
+    [
+        ("settings_set", {**_SETTING, "name": "no_such_setting"}, False, 0),
+        ("settings_set", {**_SETTING, "name": "web_workers", "value": 2}, False, 0),
+        ("settings_set", _SETTING, True, 0),
+        ("settings_set", {**_SETTING, "value": "not-a-number"}, False, 0),
+        ("settings_history", {"name": "no_such_setting", "limit": 50}, False, 0),
+        (
+            "ratelimit_namespace_set",
+            {"namespace": "work", "op_class": "no_such_class", "capacity": 1.0, "rate": 1.0},
+            False,
+            0,
+        ),
+        ("budget_set", {"op": "no.such_op", "budget_ms": 10}, False, 0),
+        *[
+            ("subject_revoke", {"subject": subject, "reason": ""}, False, 0)
+            for subject in ("everyone", "user:alice", "group:x", "acme/group:x", "acme/USER:bob")
+        ],
+        (
+            "blacklist_global_add",
+            {
+                "pattern_id": "6f1c2b9e-4a3d-4f8e-9b7a-2c5d8e1f0a3b",
+                "pattern": "(?<=a)b",
+                "pattern_type": "regex",
+                "reason": "",
+            },
+            False,
+            0,
+        ),
+        (
+            "blacklist_global_add",
+            {
+                "pattern_id": "6f1c2b9e-4a3d-4f8e-9b7a-2c5d8e1f0a3b",
+                "pattern": "a+b",
+                "pattern_type": "regex",
+                "reason": "",
+            },
+            False,
+            REGEX_PROGRAM_PER_SCOPE,
+        ),
+    ],
+    ids=[
+        "unknown-setting",
+        "startup-setting",
+        "secret-setting",
+        "invalid-value",
+        "unknown-history-setting",
+        "unknown-rate-class",
+        "unknown-operation",
+        "bare-everyone",
+        "bare-user",
+        "bare-group",
+        "org-group",
+        "uppercase-end-user",
+        "invalid-regex",
+        "regex-past-budget",
+    ],
+)
+async def test_an_invalid_argument_refuses_before_the_started_audit(
+    action: str,
+    arguments: dict[str, Any],
+    secret: bool,
+    held: int,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from fastapi import FastAPI
+
+    from server.cli import cell_each_http
+    from server.core.hashing import sha256_value
+    from server.insights.app import cell_admin_routes as routes
+    from server.insights.app.cell_admin_auth import (
+        AutomationBinding,
+        VerifiedCellAdmin,
+        require_cell_admin,
+    )
+    from server.memory.app import blacklist
+    from tests.unit.principals import principal
+
+    auth = principal("platform_admin", namespaces=(), subject="sa:automation-alpha")
+    verified = VerifiedCellAdmin(
+        auth, AutomationBinding("alpha", "deploy-alpha", "automation-alpha", "A" * 43)
+    )
+    monkeypatch.setattr(routes, "verify_automation", AsyncMock(return_value=verified))
+    monkeypatch.setattr(routes.actions, "is_secret_field", lambda name: secret)
+    # The RE2 instructions the global scope's regexes already hold.
+    monkeypatch.setattr(blacklist, "scope_program", AsyncMock(return_value=held))
+    business = AsyncMock(side_effect=AssertionError("business reached"))
+    audit = AsyncMock(side_effect=AssertionError("audit reached"))
+    owner = routes.security_actions if hasattr(routes.security_actions, action) else routes.actions
+    monkeypatch.setattr(owner, action, business)
+    monkeypatch.setattr(routes.audit, "emit_strict", audit)
+    context = {
+        **_context(),
+        "command_digest": sha256_value({"action": action, "arguments": arguments}),
+    }
+    app = FastAPI()
+    app.include_router(routes.cell_admin_router)
+    app.dependency_overrides[require_cell_admin] = lambda: auth
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="https://cell.example"
+    ) as client:
+        response = await client.post(
+            "/v1/admin/cell." + action, json={"context": context, **arguments}
+        )
+    answer = response.json()
+    assert response.status_code == 422
+    assert answer["status"] == "refused" and answer["phase"] == "before_business"
+    assert answer["code"] == "invalid_arguments"
+    assert answer["code"] in cell_each_http._REFUSAL_CODES
+    business.assert_not_awaited()
+    audit.assert_not_awaited()
+
+
+async def test_a_global_regex_within_the_program_budget_passes_the_argument_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from server.insights.app import cell_admin_actions as actions
+    from server.memory.app import blacklist
+
+    held = AsyncMock(return_value=0)
+    monkeypatch.setattr(blacklist, "scope_program", held)
+    models = importlib.import_module("server.insights.api.models_cell_admin")
+    body = models.CellBlacklistGlobalAddInput.model_validate(
+        {
+            "context": _context(),
+            "pattern_id": "6f1c2b9e-4a3d-4f8e-9b7a-2c5d8e1f0a3b",
+            "pattern": "a+b",
+            "pattern_type": "regex",
+            "reason": "",
+        }
+    )
+    await actions.check_arguments(body)
+    held.assert_awaited_once_with("global", "*", "*")
+
+
+def test_a_newer_defaulted_argument_keeps_the_digest_of_a_body_that_omits_it() -> None:
+    from server.core.hashing import sha256_value
+    from server.insights.app import cell_admin_routes as routes
+
+    models = importlib.import_module("server.insights.api.models_cell_admin")
+
+    class NewerListInput(models.CellBlacklistGlobalListInput):
+        include_retired: bool = False
+
+    arguments = {"limit": 50}
+    context = {
+        **_context(),
+        "command_digest": sha256_value({"action": "blacklist_global_list", "arguments": arguments}),
+    }
+    body = NewerListInput.model_validate({"context": context, **arguments})
+    routes._intent(body, "blacklist_global_list")
+
+
+def test_the_largest_action_context_fits_its_refusal_and_completed_answer() -> None:
+    import json
+
+    from fastapi import HTTPException
+
+    from server.insights.api.models_cell_admin import CellActionContext
+    from server.insights.app import cell_admin_routes as routes
+
+    context = CellActionContext(
+        version=1,
+        expected_cell="c" * 32,  # the longest name `cell_identity.NAME` matches
+        # IDENTITY_BYTES of UTF-8 each, which the response keeps unescaped.
+        expected_deployment_id="\U0001f600" * (IDENTITY_BYTES // 4),
+        expected_bot="\U0001f600" * (IDENTITY_BYTES // 4),
+        run_id="a046002d-c888-4b54-852b-167f1cb8a443",
+        attempt=2**31 - 1,
+        command_digest="0" * 64,
+    )
+    refusal = routes._refusal(
+        context, "blacklist_global_add", HTTPException(422, detail={"code": "invalid_arguments"})
+    )
+    assert refusal.status_code == 422
+    assert json.loads(bytes(refusal.body))["code"] == "invalid_arguments"
+    metadata = {
+        "version": 1,
+        "status": "completed",
+        "context": context.model_dump(),
+        "action": "blacklist_global_add",
+        "started_audit": "0" * 64,
+        "completed_audit": "0" * 64,
+    }
+    assert len(routes._encode(metadata, 2048)) <= 2048
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("expected_bot", "b" * (IDENTITY_BYTES + 1)),
+        ("expected_deployment_id", "d" * (IDENTITY_BYTES + 1)),
+        ("expected_cell", "Alpha"),
+    ],
+)
+def test_a_context_past_the_cell_bounds_is_refused(field: str, value: str) -> None:
+    from pydantic import ValidationError
+
+    from server.insights.api.models_cell_admin import CellActionContext
+
+    with pytest.raises(ValidationError):
+        CellActionContext.model_validate({**_context(), field: value})

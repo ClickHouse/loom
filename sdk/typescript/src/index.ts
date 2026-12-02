@@ -72,12 +72,21 @@ export type { KeySource, MachineLoginOptions, TokenProvider } from "./machine.js
 export { MachineLogin, machineLogin } from "./machine.js";
 export type { CursorPage } from "./pagination.js";
 export { collect, paginate } from "./pagination.js";
+export type { PointerReply, PointerRequest, PointerUnit } from "./pointers.js";
+export { blockFor as pointerBlockFor, searchRequest as pointerRequest } from "./pointers.js";
 export type { RetryOverride, RetryPolicy, RetryTimeouts } from "./retry.js";
 export { backoffDelayMs, DEFAULT_RETRY_POLICY, resolveRetryPolicy } from "./retry.js";
 export { DEFAULT_RETRY_AFTER_S, MAX_RETRY_AFTER_S, parseRetryAfter, retryAfterFrom } from "./retry-after.js";
 export { runtimeIdent } from "./runtime.js";
 export type { FetchOptions, OffloadOptions, Resumed, ResumeOptions, SessionOptions, Turn } from "./session.js";
 export { Session } from "./session.js";
+export type { SessionProtectionStore } from "./session-protection.js";
+export {
+  AutomaticCaptureSuppressed,
+  SessionCapture,
+  SessionProtection,
+  SessionProtectionUnavailable,
+} from "./session-protection.js";
 export type { TokenClaims } from "./token.js";
 export { decodeTokenClaims, ROLE_RANK, roleOn, roleSatisfies } from "./token.js";
 export type {

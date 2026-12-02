@@ -21,10 +21,38 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import pytest
+from clickhouse_connect.driver.common import ShowClickHouseErrors
+from clickhouse_connect.driver.exceptions import DatabaseError
 from clickhouse_connect.driver.external import ExternalData
 
 Rows = list[dict[str, Any]]
 Answer = Rows | Callable[[str, dict[str, Any]], Rows]
+
+
+SERVER_URL = "http://db.invalid:8123"
+
+
+def server_error(
+    message: str,
+    code: int = 395,
+    *,
+    body_code: int | None = None,
+    with_header: bool = True,
+    detail: ShowClickHouseErrors = True,
+    retried: bool = False,
+) -> DatabaseError:
+    """A ClickHouse server error as the HTTP driver raises it: `message` after the
+    server's `Code: <n>. DB::Exception: `, the code also in the exception-code header
+    unless `with_header` is false. `detail` is the driver's `show_clickhouse_errors`."""
+    # The driver's private builder, imported here so that a driver release moving it
+    # breaks only the tests that build a server error.
+    from clickhouse_connect.driver._backend.httpcommon import build_http_error
+
+    body = f"Code: {code if body_code is None else body_code}. DB::Exception: {message}"
+    header = str(code) if with_header else None
+    return build_http_error(
+        500, header, body, show_clickhouse_errors=detail, url=SERVER_URL, retried=retried
+    )
 
 
 @dataclass(frozen=True)
@@ -88,7 +116,14 @@ class RecordingCH:
             raise AssertionError(f"unrouted {kind}: {head!r}; routes: {known}")
         return []
 
-    async def query_all(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> Rows:
+    async def query_all(
+        self,
+        sql: str,
+        params: dict[str, Any] | None = None,
+        *,
+        settings: dict[str, Any] | None = None,
+        **_: Any,
+    ) -> Rows:
         return self._read("query_all", sql, params)
 
     async def query_one(

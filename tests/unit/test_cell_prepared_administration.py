@@ -1,11 +1,9 @@
-"""A complete prepared later cell may prove its public bot pair before attach."""
+"""A later cell that stays `attaching` may prove and record its public bot pair."""
 
 from __future__ import annotations
 
 import argparse
-import contextlib
 import copy
-import json
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
@@ -17,48 +15,27 @@ from starlette.testclient import TestClient
 
 from server.cli import cell_automation, cell_bot_proof, cell_control
 from server.router import app as router_app
-from server.router import cell_admin, directory
-from tests.unit.test_cell_automation import pair, post
-from tests.unit.test_router_attach import CURRENT, OPERATOR, _cell_row, _Conn, _Store
+from tests.unit.test_cell_automation import BreakGlassConn, operator_store, pair, post
+from tests.unit.test_router_attach import CURRENT, _cell_row, _Store
 
 
 def prepared(**changes: Any) -> dict[str, Any]:
-    return _cell_row(
-        is_first=False, mode="enforced", current_fp=copy.deepcopy(CURRENT), placed_orgs=0, **changes
-    )
+    return _cell_row(is_first=False, mode="enforced", current_fp=copy.deepcopy(CURRENT), **changes)
 
 
 @pytest.fixture
 def prepared_store(monkeypatch):
-    import hashlib
-
-    from server.settings import settings
-
-    monkeypatch.setattr(
-        settings, "router_operator_sha256", hashlib.sha256(OPERATOR.encode()).hexdigest()
-    )
-    state = _Store(prepared(), _cell_row(cell="first", state="serving", mode="enforced"))
-
-    class Conn(_Conn):
+    class Conn(BreakGlassConn):
         async def fetchrow(self, sql, *args):
             if "WHERE is_first" in sql:
                 self._count()
                 return next((row for row in self.s.cells.values() if row["is_first"] is True), None)
             return await super().fetchrow(sql, *args)
 
-        async def execute(self, sql, *args):
-            if "SET break_glass = $2" in sql:
-                self._count()
-                self.s.cells[args[0]]["break_glass"] = copy.deepcopy(args[1])
-                return "UPDATE 1"
-            return await super().execute(sql, *args)
-
-    @contextlib.asynccontextmanager
-    async def connection(**_options):
-        yield Conn(state)
-
-    monkeypatch.setattr(directory, "_connection", connection)
-    return state
+    # The serving first cell comes first, so the first-cell read finds it even when a fault
+    # marks the target first too.
+    state = _Store(_cell_row(cell="first", state="serving", mode="enforced"), prepared())
+    return operator_store(monkeypatch, state, Conn)
 
 
 def test_prepared_later_pair_uses_existing_fenced_metadata_write(prepared_store):
@@ -74,21 +51,28 @@ def test_prepared_later_pair_uses_existing_fenced_metadata_write(prepared_store)
     assert prepared_store.statements <= 10
 
 
+_LATER = "automation provisioning requires a serving or prepared later cell"
+_FIRST = "the first cell must be serving and enforced"
+
+
 @pytest.mark.parametrize(
-    "fault",
+    ("fault", "refusal"),
     [
-        "first",
-        "begun",
-        "upstream",
-        "probe",
-        "fingerprint",
-        "recording",
-        "no-first",
-        "first-attaching",
-        "generation",
+        ("first", _LATER),
+        ("begun", _LATER),
+        ("placed", _LATER),
+        ("upstream", "prepared cell addresses are incomplete"),
+        ("long-upstream", "prepared cell addresses are incomplete"),
+        ("probe", "prepared cell addresses are incomplete"),
+        ("fingerprint", "current_fp's deployment_id differ"),
+        ("next-fp", "next_fp's deployment_id differ"),
+        ("recording", "automation provisioning requires enforced mode"),
+        ("no-first", _FIRST),
+        ("first-attaching", _FIRST),
+        ("generation", "cell control generation changed"),
     ],
 )
-def test_prepared_wrong_target_never_writes(prepared_store, fault):
+def test_prepared_wrong_target_never_writes(prepared_store, fault, refusal):
     row = prepared_store.cells["eu-1"]
     if fault == "first":
         row["is_first"] = True
@@ -96,10 +80,17 @@ def test_prepared_wrong_target_never_writes(prepared_store, fault):
         row["attach_started_at"] = "begun"
     elif fault == "upstream":
         row["upstream_url"] = ""
+    elif fault == "long-upstream":
+        row["upstream_url"] = "https://" + "a" * 2050
     elif fault == "probe":
         row["probe_url"] = row["upstream_url"]
     elif fault == "fingerprint":
         row["current_fp"]["fields"]["deployment_id"] = "foreign"
+    elif fault == "next-fp":
+        row["next_fp"] = copy.deepcopy(CURRENT)
+        row["next_fp"]["fields"]["deployment_id"] = "foreign"
+    elif fault == "placed":
+        row["placed"] = 1
     elif fault == "recording":
         row["mode"] = "recording"
     elif fault == "no-first":
@@ -114,14 +105,27 @@ def test_prepared_wrong_target_never_writes(prepared_store, fault):
         pair(),
         **({"generation": UUID(int=99)} if fault == "generation" else {}),
     )
-    assert answer.status_code in {400, 409}
+    assert answer.status_code == 409
+    assert answer.json()["error"].startswith(refusal)
     assert prepared_store.cells == before and prepared_store.audit == []
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("kind", ["prepared", "serving", "wrong-local", "proof-fails"])
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "prepared",
+        "serving",
+        "wrong-local",
+        "wrong-next",
+        "recording-mode",
+        "no-mode",
+        "no-local-first",
+        "proof-fails",
+    ],
+)
 async def test_native_prepared_pair_preserves_local_claim_and_both_key_proofs(monkeypatch, kind):
-    row = prepared()
+    row = prepared(placed_orgs=0)  # as the router's operator cell read carries it
     row["mutation_generation"] = str(row["mutation_generation"])
     if kind == "serving":
         row["state"] = "serving"
@@ -130,18 +134,24 @@ async def test_native_prepared_pair_preserves_local_claim_and_both_key_proofs(mo
     class Conn:
         async def fetchrow(self, sql):
             if "cell_first" in sql:
+                if kind == "no-local-first":
+                    return None
                 return {"is_first": False, "cell": "foreign" if kind == "wrong-local" else "eu-1"}
             assert "cell_self" in sql
-            return {"current_fp": row["current_fp"], "next_fp": row["next_fp"]}
+            next_fp = {"foreign": True} if kind == "wrong-next" else row["next_fp"]
+            return {"current_fp": row["current_fp"], "next_fp": next_fp}
 
         async def fetchval(self, sql):
             assert "tenancy_mode" in sql
-            return "enforced"
+            return {"recording-mode": "recording", "no-mode": None}.get(kind, "enforced")
 
     class Owner:
         conn = Conn()
 
         async def call(self, work, *, total_s):
+            return await work()
+
+        async def transaction(self, work):
             return await work()
 
     async def request(_url, _name, _transport, path, body=None, **_kwargs):
@@ -162,11 +172,14 @@ async def test_native_prepared_pair_preserves_local_claim_and_both_key_proofs(mo
             }
         return row
 
-    async def prove(**kwargs):
+    def read_inputs(cell, deployment_id, host, automation, recovery, ca_file):
+        assert (cell, deployment_id, host) == ("eu-1", "dep-1", "loom.example")
+        assert automation.name == "automation" and recovery.name == "recovery"
+        return "inputs"
+
+    async def prove(inputs):
         events.append("proof")
-        assert kwargs["origin"] == "https://loom.example"
-        assert kwargs["deployment_id"] == "dep-1"
-        assert kwargs["automation"].name == "automation" and kwargs["recovery"].name == "recovery"
+        assert inputs == "inputs"
         if kind == "proof-fails":
             raise ValueError("proof refused")
         return pair()
@@ -175,6 +188,7 @@ async def test_native_prepared_pair_preserves_local_claim_and_both_key_proofs(mo
     monkeypatch.setattr(cell_control, "paired", AsyncMock())
     monkeypatch.setattr(cell_control, "check_lock", AsyncMock())
     monkeypatch.setattr(cell_bot_proof, "prove_pair", prove)
+    monkeypatch.setattr(cell_bot_proof, "read_inputs", read_inputs)
     args = argparse.Namespace(
         cell="eu-1",
         automation_bot="automation",
@@ -186,7 +200,7 @@ async def test_native_prepared_pair_preserves_local_claim_and_both_key_proofs(mo
         ca_file=None,
     )
     work = cell_automation.provision(Owner(), httpx.URL("https://router.example"), args)
-    if kind == "wrong-local":
+    if kind in {"wrong-local", "wrong-next", "no-mode", "no-local-first"}:
         with pytest.raises(cell_control.Refused):
             await work
         assert events == ["read"]
@@ -197,21 +211,3 @@ async def test_native_prepared_pair_preserves_local_claim_and_both_key_proofs(mo
     else:
         assert (await work)["automation"]["name"] == "automation"
         assert events == ["read", "/claim", "proof", "/administration"]
-
-
-def test_prepared_target_is_explicit_and_does_not_open_each_census():
-    from server.cli import cell_each_http
-
-    row = prepared()
-    row.update(
-        administration=json.dumps(pair()),
-        current_digest="a" * 64,
-        next_digest=None,
-    )
-    with pytest.raises(cell_admin.InvalidAdministration):
-        cell_admin.census([row])
-    target = cell_admin.target(row, prepared=True)
-    assert target["state"] == "attaching" and target["mode"] == "enforced"
-    assert target["origin"] == "https://loom.example"
-    with pytest.raises(ValueError):
-        cell_each_http._target(target)

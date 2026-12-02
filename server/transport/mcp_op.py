@@ -14,7 +14,7 @@ tool runs through: the dispatch-level namespace check, `_call_tool`'s identity
 defaults, code scope, `check_authorized`, `ignored_args`, lean results and the
 ledger. `loom_op {op: "help", query}` (or an unknown op) answers a compact
 catalog: op names, required and optional args and one line of
-purpose. Ops hidden from MCP (`_MCP_HIDDEN_OPS`) stay hidden: they are not in
+purpose. Ops hidden from MCP (`is_hidden`) stay hidden: they are not in
 the catalog and the rewritten call meets the same "not available" refusal a
 direct call does. A connection whose resolved toolset is `readonly` routes
 read ops only.
@@ -31,9 +31,10 @@ import re
 from collections.abc import Set
 from typing import Any
 
+from server.observability import invocation
 from server.operations.base import Operation
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
-from server.operations.toolsets import _MCP_HIDDEN_OPS, resolve_toolset
+from server.operations.toolsets import hidden_from_mcp, resolve_toolset
 from server.transport.mcp_config import _ok
 from server.transport.mcp_ledger import emit_token_refusal
 
@@ -83,6 +84,15 @@ def routes_writes(toolset: str | None) -> bool:
     return resolve_toolset(toolset, settings.mcp_toolset) != "readonly"
 
 
+def is_hidden(name: str) -> bool:
+    """Whether this deployment keeps the op named ``name`` off MCP, neither listed nor
+    callable: a hidden op, less the compiler-tier upload ops where
+    `mcp_code_upload_tools` serves them."""
+    from server.settings import settings
+
+    return hidden_from_mcp(name, code_upload_tools=settings.mcp_code_upload_tools)
+
+
 def reachable(op: Operation, toolset: str | None) -> bool:
     """Whether `loom_op` on this connection routes ``op``: never a hidden op."""
     return _routed(op, routes_writes(toolset))
@@ -90,7 +100,7 @@ def reachable(op: Operation, toolset: str | None) -> bool:
 
 def _routed(op: Operation, writes: bool) -> bool:
     """`reachable` for a connection whose `routes_writes` is already known."""
-    return op.name not in _MCP_HIDDEN_OPS and (op.read_only or writes)
+    return not is_hidden(op.name) and (op.read_only or writes)
 
 
 # Tool name → op: how a `tools/call` resolves its op, and how prose naming a
@@ -178,17 +188,16 @@ def loom_op_description(listed: Set[str], *, writes: bool) -> str:
         op = OPERATIONS_BY_NAME[name]
         if op.mcp_tool_name not in listed and _routed(op, writes):
             shown.append(f"{what} ({name})")
-    such_as = f" It reaches, for example, {' and '.join(shown)}." if shown else ""
+    such_as = f" Also: {'; '.join(shown)}." if shown else ""
     kind = "op" if writes else "read op"  # a read-only connection routes reads only
     # compact keeps about the first 280 chars, so the help call, the example call and
     # what this connection routes come first.
     return (
-        f"Run a Loom {kind} this list does not show as a tool, by its dotted name: "
-        '{"op": "help", "query": "<words>"} lists matching ops, then call one as '
+        f"Run a Loom {kind} by its dotted name: "
+        '{"op": "help", "query": "<words>"} finds ops and arguments; then '
         '{"op": "memory.related", "arguments": {"memory_key": "deploy_day"}}.\n'
-        f'A description\'s "(via loom_op)" means this tool.{such_as} '
-        "Prefer a listed tool when one fits. Identity and namespace are filled in "
-        "as for a listed tool."
+        f'"(via loom_op)" routes here.{such_as} '
+        "Prefer a fitting listed tool; identity and namespace default as usual."
     )
 
 
@@ -210,7 +219,7 @@ DESCRIPTOR: dict[str, Any] = {
     # The target op's own output: one object whatever the op (strict clients
     # validate structuredContent against a declared schema).
     "outputSchema": {"type": "object"},
-    "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False},
+    "annotations": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False},
 }
 
 
@@ -244,6 +253,7 @@ def catalog(
 # "no op reachable" plus look-alikes and guess: a help call, a grep of the
 # source, a wrong argument name.
 _INSTEAD: dict[str, str] = {
+    "memory.append_batch": "a native session client appends its history; nothing to call",
     "memory.bulk_set": "call memory.set once per fact; a batch saves no round trip here",
     "memory.bulk_get": "call memory.get per key, or memory.list with a key prefix",
     "memory.keys": "call memory.list, which pages the namespace",
@@ -293,20 +303,23 @@ _READ_ONLY_CONNECTION = (
 )
 
 
-def hidden_refusal(name: str, toolset: str | None) -> dict[str, Any] | None:
+def hidden_refusal(
+    name: str, toolset: str | None, schema_profile: str | None = None
+) -> dict[str, Any] | None:
     """The refusal for an op that exists but is kept off MCP: that it is not on
-    MCP, and what to do instead, naming ops as the ``toolset`` listing does.
-    None when `name` is not a hidden op."""
+    MCP, and what to do instead, naming ops as the connection's listing does
+    (its ``?toolset=`` and ``?schema_profile=``). None when `name` is not a
+    hidden op."""
     from server.transport.mcp_tools import name_ops_for_toolset
 
     op = OPERATIONS_BY_NAME.get(name)
-    if op is None or name not in _MCP_HIDDEN_OPS:
+    if op is None or not is_hidden(name):
         return None
     if name in _WRITE_ALTERNATIVE and not routes_writes(toolset):
         instead = _READ_ONLY_CONNECTION
     else:
         default = _NEEDS_THE_USER if "dashboard" in op.reach else _NEEDS_AN_OPERATOR
-        instead = name_ops_for_toolset(_INSTEAD.get(name, default), toolset)
+        instead = name_ops_for_toolset(_INSTEAD.get(name, default), toolset, schema_profile)
     return {
         "error": f"{name} exists but is not callable on this MCP connection",
         "code": "OP_NOT_ON_MCP",
@@ -332,10 +345,13 @@ def _result(req_id: Any, body: dict[str, Any], *, error: bool = False) -> dict[s
     )
 
 
-def route(req: Any, *, toolset: str | None, auth: Any) -> tuple[Any, dict[str, Any] | None]:
+def route(
+    req: Any, *, toolset: str | None, auth: Any, schema_profile: str | None = None
+) -> tuple[Any, dict[str, Any] | None]:
     """`(req, None)` unchanged unless it is a `loom_op` call; the rewritten
     `tools/call` for a real op; or `(req, response)` for help / unknown ops.
-    `auth` is the verified token (None in open mode) a refusal is ledgered as."""
+    `auth` is the verified token (None in open mode) a refusal is ledgered as.
+    ``toolset`` and ``schema_profile`` are the URL's selectors."""
     if not isinstance(req, dict) or req.get("method") != "tools/call":
         return req, None
     params = req.get("params")
@@ -350,12 +366,13 @@ def route(req: Any, *, toolset: str | None, auth: Any) -> tuple[Any, dict[str, A
         return req, None  # `_call_tool` refuses `loom_op` on the assistant toolset
     name = str(args.get("op") or "").strip()
     if name.lower() in _HELP:
+        invocation.name_call("loom_op.help")
         return req, _result(req.get("id"), catalog(str(args.get("query") or ""), toolset=toolset))
     # a hidden op is not here, so its name gets hidden_refusal
-    by_name = {op.name: op for op in ALL_OPERATIONS if op.name not in _MCP_HIDDEN_OPS}
+    by_name = {op.name: op for op in ALL_OPERATIONS if not is_hidden(op.name)}
     op = by_name.get(name) or by_name.get(name.replace("_", ".", 1))
     writes = routes_writes(toolset)
-    if op is None and (hidden := hidden_refusal(name, toolset)) is not None:
+    if op is None and (hidden := hidden_refusal(name, toolset, schema_profile)) is not None:
         emit_token_refusal(name, auth, error_code="OP_NOT_ON_MCP")
         return req, _result(req.get("id"), hidden, error=True)
     if op is None or not _routed(op, writes):

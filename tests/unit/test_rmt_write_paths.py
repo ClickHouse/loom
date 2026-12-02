@@ -32,6 +32,7 @@ OWNERS = {"code", "memory", "platform"}
 WRITE_PATHS: dict[str, tuple[str, str]] = {
     "provider_configuration": ("builder", "test_provider_configuration.py"),
     "collections": ("builder", "test_sharing.py"),
+    "connected_accounts": ("builder", "test_connected_account_contracts.py"),
     "principal_groups": ("builder", "test_sharing.py"),
     "sso_links": ("builder", "test_sso_links.py"),
     "scim_users": ("builder", "test_scim.py"),
@@ -42,10 +43,7 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
     "query_history_sources": ("builder", "test_repository_column_sets_match_schema.py"),
     "knowledge_mirrors": ("builder", "test_knowledge_mirrors.py"),
     "knowledge_source_listings": ("builder", "test_knowledge_mirrors.py"),
-    "knowledge_group_members": (
-        "insert_once",
-        "read-side schema only; no production writer inserts or rewrites membership evidence",
-    ),
+    "knowledge_group_members": ("builder", "test_crawl_storage_contracts.py"),
     "machine_identities": ("builder", "test_machines.py"),
     "org_model_calls": ("builder", "test_model_calls_switch.py"),
     "extraction_policies": ("builder", "test_extraction_policy.py"),
@@ -74,7 +72,7 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
     ),
     "assistant_service": (
         "insert_once",
-        "one row (id 0) the boot writes under the assistant.service lease, each step "
+        "retained provisioning metadata (id 0); root-key rotation preserves it by "
         "re-inserting it whole at the next version",
     ),
     "sql_access": ("builder", "test_sql_surface.py"),

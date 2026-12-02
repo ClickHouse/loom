@@ -7,6 +7,7 @@ import hashlib
 import ipaddress
 import json
 import os
+import re
 import secrets
 import ssl
 import subprocess
@@ -84,7 +85,24 @@ def child(command: list[str], env: dict[str, str]) -> subprocess.CompletedProces
         capture_output=True,
         timeout=240,
     )
-    assert result.returncode == 0, f"Private fixture command {command[:1]} failed"
+    if result.returncode:
+        # Allow only migration names, error classes and numeric codes into CI output.
+        # The streams may hold connection credentials, beyond generic log redaction.
+        migrations = {path.name for path in (ROOT / "schemas" / "migrations").glob("*.sql")}
+        stages = re.findall(r"(?m)^\s*[→✓✗] (\d{3}_[a-z0-9_]{1,160}\.sql)", result.stdout)
+        kinds = re.findall(
+            r"\b(DatabaseError|OperationalError|PreflightError|ValidationError|"
+            r"ConnectionError|TimeoutError|KeeperRequired)\b",
+            result.stderr,
+        )
+        codes = re.findall(r"\bCode: (\d{1,5})\b", result.stderr)
+        detail = {
+            "exit": result.returncode,
+            "migration": [name for name in stages if name in migrations][-1:],
+            "error_kinds": sorted(set(kinds)),
+            "clickhouse_codes": sorted(set(codes))[:8],
+        }
+        raise AssertionError(f"Private fixture command {command[:1]} failed: {detail}")
     return result
 
 
@@ -137,7 +155,7 @@ def _cell_env(name: str, dsn: str, database: str, router: str, ca: Path) -> dict
         "LOOM_CODE_ORG": "",
         "LOOM_TRACKER_ORG": "",
         "LOOM_DOCUMENT_S3_BUCKET": "",
-        "LOOM_DOCUMENT_S3_PREFIX": "",
+        "LOOM_DOCUMENT_S3_PREFIX": "originals",
         "LOOM_BACKGROUND_WORKERS": "off",
         "LOOM_EMBEDDING_MODEL": "fake-ngram-1024",
         "LOOM_LLM_PROVIDER": "fake",
@@ -212,8 +230,8 @@ def _provision(node: dict[str, Any], router: str, operator: str, ca: Path) -> No
         command += [
             f"--{purpose}-bot",
             bot["name"],
-            f"--{purpose}-thumbprint",
-            bot["thumbprint"],
+            # Base64url thumbprints can start with an option prefix.
+            f"--{purpose}-thumbprint={bot['thumbprint']}",
             f"--{purpose}-key",
             str(bot["key_file"]),
         ]
@@ -352,7 +370,7 @@ async def access(f: dict[str, Any], node: dict[str, Any]) -> str:
     import time
 
     async with httpx.AsyncClient(
-        verify=wire._tls({"ca_file": f["certificate"][0]}), trust_env=False
+        verify=wire.tls_context({"ca_file": f["certificate"][0]}), trust_env=False
     ) as client:
         token, _end = await wire._token(
             client, target(node), node["automation"]["key_file"], time.monotonic() + 30

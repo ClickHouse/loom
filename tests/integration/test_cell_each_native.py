@@ -80,12 +80,14 @@ def test_real_provisioning_short_tokens_and_each_write_readback(cells):
         asyncio.run(access(cells, node))
         pair = asyncio.run(
             cell_bot_proof.prove_pair(
-                cell=node["cell"],
-                deployment_id=node["deployment_id"],
-                origin=node["origin"],
-                automation=bot_key(node["automation"]),
-                recovery=bot_key(node["recovery"]),
-                ca_file=cells["certificate"][0],
+                cell_bot_proof.read_inputs(
+                    node["cell"],
+                    node["deployment_id"],
+                    node["origin"].removeprefix("https://"),  # the router row's host
+                    bot_key(node["automation"]),
+                    bot_key(node["recovery"]),
+                    cells["certificate"][0],
+                ),
             )
         )
         assert pair == [
@@ -121,7 +123,7 @@ def test_wrong_key_and_mismatched_deployment_refuse_without_effect(cells):
 
     async def refused():
         async with httpx.AsyncClient(
-            verify=wire._tls({"ca_file": cells["certificate"][0]}), trust_env=False
+            verify=wire.tls_context({"ca_file": cells["certificate"][0]}), trust_env=False
         ) as client:
             # This is a real invalid signature for alpha's registered client, not
             # a local thumbprint mismatch that never contacts the token endpoint.
@@ -151,7 +153,11 @@ def test_wrong_key_and_mismatched_deployment_refuse_without_effect(cells):
                 json={"context": context},
             )
             assert answer.status_code == 403
-            assert answer.json()["detail"] == {"code": "cell_identity_changed"}
+            assert answer.json()["detail"] == {
+                "code": "cell_identity_changed",
+                "category": "auth",
+                "retryable": False,
+            }
 
     asyncio.run(refused())
     assert _row(cells, alpha) == before
@@ -238,7 +244,7 @@ def test_router_tls_refusal_precedes_business(cells, fault):
             "command_digest": command.digest,
         }
         async with httpx.AsyncClient(
-            verify=wire._tls({"ca_file": cells["certificate"][0]}), trust_env=False
+            verify=wire.tls_context({"ca_file": cells["certificate"][0]}), trust_env=False
         ) as client:
             answer = await client.post(
                 node["origin"] + "/v1/admin/cell.settings_set",

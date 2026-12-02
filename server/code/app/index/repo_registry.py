@@ -122,6 +122,7 @@ def row_to_config(r: dict[str, Any]) -> RepoConfig:
         git_branch=str(r.get("git_branch") or "master"),
         path_prefixes=tuple(str(p) for p in (r.get("path_prefixes") or ()) if str(p)),
         github_token=decrypt_token(str(r.get("github_token_enc") or "")),
+        git_proxy_identity=str(r.get("git_proxy_identity") or ""),
         org_readable=False,
         scip_checkout_dir=checkout_dir_for(namespace),
         exclude=tuple(str(p) for p in (r.get("exclude") or ()) if str(p)),
@@ -199,11 +200,19 @@ async def start_refresher(ch: Any | None = None) -> asyncio.Task[None]:
     """Every process loads the registry before it serves and re-reads it every
     ``code_repos_refresh_seconds``, so an added repository or a new restriction
     reaches every replica within that time, whichever ops it serves. The same timer
-    re-reads the failing code-index tiers the health problem reports."""
-    from server.code.app.index import tier_health
+    re-reads what the health problems report of the entries: the failing code-index
+    tiers, how many entries nothing indexes, and the repositories whose memory links
+    trail their index. It also probes the sandbox once a repository job can be owed, so
+    a replica that started with no repository reports on the sandbox after the first one
+    is added through another."""
+    from server.code.app.index import ingest_trigger, sandbox, tier_health
+    from server.memory.app import code_link_lag
 
     await refresh_db_repos(force=True, ch=ch)
     await tier_health.refresh_failing(ch)
+    await ingest_trigger.refresh(ch)
+    await code_link_lag.refresh(ch)
+    await sandbox.probe_where_owed()
 
     async def _loop() -> None:
         from server.core.ch import set_query_tag
@@ -213,6 +222,9 @@ async def start_refresher(ch: Any | None = None) -> asyncio.Task[None]:
             await asyncio.sleep(max(1.0, float(settings.code_repos_refresh_seconds)))
             await refresh_db_repos(force=True, ch=ch)  # never raises
             await tier_health.refresh_failing(ch)  # never raises
+            await ingest_trigger.refresh(ch)  # never raises
+            await code_link_lag.refresh(ch)  # never raises
+            await sandbox.probe_where_owed()  # never raises: the probe catches its own
 
     return asyncio.create_task(_loop(), name="loom-code-repos-refresh")
 
@@ -244,6 +256,7 @@ async def insert_entry(
     git_remote: str = "",
     exclude_generated: bool = True,
     scip_producer: str = "",
+    git_proxy_identity: str = "",
     ch: Any | None = None,
 ) -> None:
     from datetime import UTC, datetime
@@ -266,6 +279,7 @@ async def insert_entry(
             "classification": classification,
             "join_policy": join_policy,
             "github_token_enc": encrypt_token(github_token),
+            "git_proxy_identity": git_proxy_identity,
             "created_by": created_by,
             "active": True,
             "created_at": now,
@@ -396,10 +410,13 @@ async def _ls_remote(
     *refs: str,
     timeout_s: float,
     git_remote: str = "",
+    proxy_identity: str = "",
 ) -> str:
     """`git ls-remote <flag> <remote> <refs>` against the repository's remote: its
     stdout, or ValueError with a sentence a person can act on. Authenticates through the
-    environment (the token never reaches argv); the child never outlives the call."""
+    environment (the token never reaches argv); the child never outlives the call.
+    `proxy_identity` names the repository to an operator's git proxy: no row holds it yet."""
+    from server.code.app.index.git_proxy import GitProxyRefused, refused_by_proxy
     from server.code.app.index.gitrepo import auth_env, remote_access
     from server.code.app.index.sandbox import run_job
 
@@ -411,13 +428,20 @@ async def _ls_remote(
             env=auth_env(token, remote),
             timeout_s=timeout_s,
             keep_stdout=True,
-            **remote_access(remote),
+            **remote_access(remote, proxy_identity),
         )
     except TimeoutError:
         raise ValueError(f"{provider} remote did not answer in time; try again") from None
+    except GitProxyRefused as e:
+        raise ValueError(e.reason) from None
     out, err = done.stdout, done.stderr
     if done.returncode != 0:
-        text = err.decode(errors="replace").lower()
+        said = err.decode(errors="replace")
+        # An add's first contact with the remote: the operator's git proxy is named when
+        # it is what refused.
+        if refused := refused_by_proxy(said):
+            raise ValueError(f"git ls-remote failed for {repo}: {refused}")
+        text = said.lower()
         if "not found" in text or "authentication" in text or "could not read" in text:
             raise ValueError(
                 f"{provider} remote refused {repo}: the repository does not exist, "
@@ -429,7 +453,12 @@ async def _ls_remote(
 
 
 async def remote_branches(
-    repo: str, token: str, *, git_remote: str = "", timeout_s: float = 25.0
+    repo: str,
+    token: str,
+    *,
+    git_remote: str = "",
+    proxy_identity: str = "",
+    timeout_s: float = 25.0,
 ) -> dict[str, Any]:
     """Every branch of the remote with its head sha, and the default branch (chosen at
     add time). Raises ValueError with a sentence a person can act on; the token never
@@ -442,6 +471,7 @@ async def remote_branches(
         "refs/heads/*",
         timeout_s=timeout_s,
         git_remote=git_remote,
+        proxy_identity=proxy_identity,
     )
     parsed = parse_ls_remote(out)
     if not parsed["branches"]:
@@ -455,6 +485,7 @@ async def remote_has_branch(
     token: str,
     *,
     git_remote: str = "",
+    proxy_identity: str = "",
     timeout_s: float = 25.0,
 ) -> str:
     """Return the branch's remote sha, or raise ValueError with a sentence a person can
@@ -466,6 +497,7 @@ async def remote_has_branch(
         f"refs/heads/{branch}",
         timeout_s=timeout_s,
         git_remote=git_remote,
+        proxy_identity=proxy_identity,
     )
     line = out.strip().splitlines()
     if not line:

@@ -52,6 +52,7 @@ class Grant(TypedDict):
     exp: int
     family: str
     upstream_refresh: str
+    verified_email: NotRequired[str]
     # A refresh token's place in its session's rotations (0 for the first).
     generation: NotRequired[int]
     # A code's: when its identity was resolved, the cutoff for revocations.
@@ -74,6 +75,7 @@ class Device(TypedDict):
     exp: int
     family: str
     upstream_refresh: str
+    verified_email: NotRequired[str]
     user_code: str
     status: DeviceStatus
     address: str
@@ -166,18 +168,33 @@ def _record(g: Grant | Device, fields: tuple[str, ...], spent: bool) -> dict[str
     """A grant as kept in Keeper: its IdP token sealed, and a nonce so no two
     versions are equal (claims.swap relies on it)."""
     record: dict[str, Any] = {f: g[f] for f in fields}  # type: ignore[literal-required]
+    record["verified_email"] = g.get("verified_email", "")
     record["upstream_refresh"] = seal(UPSTREAM_PURPOSE, g["upstream_refresh"])
     return record | {"spent": spent, "nonce": claims.nonce()}
 
 
 def _code(r: dict[str, Any]) -> Grant:
     g = {f: r[f] for f in _CODE_FIELDS}
-    return cast(Grant, g | {"upstream_refresh": unseal(UPSTREAM_PURPOSE, r["upstream_refresh"])})
+    return cast(
+        Grant,
+        g
+        | {
+            "verified_email": r.get("verified_email", ""),
+            "upstream_refresh": unseal(UPSTREAM_PURPOSE, r["upstream_refresh"]),
+        },
+    )
 
 
 def _device(r: dict[str, Any]) -> Device:
     d = {f: r[f] for f in _DEVICE_FIELDS}
-    return cast(Device, d | {"upstream_refresh": unseal(UPSTREAM_PURPOSE, r["upstream_refresh"])})
+    return cast(
+        Device,
+        d
+        | {
+            "verified_email": r.get("verified_email", ""),
+            "upstream_refresh": unseal(UPSTREAM_PURPOSE, r["upstream_refresh"]),
+        },
+    )
 
 
 # Not `refresh`, the type a build without sign-in sessions keeps its refresh
@@ -197,50 +214,18 @@ def _refresh_row(rid: str, g: Grant, version: int) -> dict[str, Any]:
         "expires_at": int(g["exp"]),
         "family": g["family"],
         "generation": g.get("generation", 0),
+        "verified_email": g.get("verified_email", ""),
         "upstream_refresh": seal(UPSTREAM_PURPOSE, g["upstream_refresh"]),
         "version": version,
     }
 
 
-async def session_families(
-    subject: str,
-    *,
-    deadline: float | None = None,
-    ch: Any = None,
-) -> dict[str, int]:
+async def session_families(subject: str) -> dict[str, int]:
     """The sign-in sessions of `subject`, in any org, that hold a refresh token
     not yet expired, ended ones included: each family, and when its newest
     refresh token was written (unix seconds), which a refresh is judged by."""
     from server.core.ch import get_client
 
-    if deadline is not None:
-        from server.core.ch_bounded import BoundedReadError, read_rows
-
-        rows = await read_rows(
-            f"SELECT family, toUnixTimestamp(max(created_at)) AS at FROM {_T} FINAL "
-            "WHERE record_type = {t:String} AND subject = {s:String} AND family != '' "
-            "AND expires_at > toUInt32(now()) GROUP BY family LIMIT 1025 FORMAT JSONEachRow",
-            {"t": _REFRESH_TYPE, "s": subject},
-            ch=ch or get_client(),
-            deadline=deadline,
-            row_bytes=512,
-            total_bytes=256 * 1024,
-            max_rows=1024,
-            tag="cell.each.subject_sessions",
-        )
-        found: dict[str, int] = {}
-        for row in rows:
-            if (
-                set(row) != {"family", "at"}
-                or type(row["family"]) is not str
-                or not row["family"]
-                or row["family"] in found
-                or type(row["at"]) is not int
-                or not 0 <= row["at"] <= 2**32 - 1
-            ):
-                raise BoundedReadError("Malformed session-family view")
-            found[row["family"]] = row["at"]
-        return found
     rows = await get_client().query_all(
         f"SELECT family, toUnixTimestamp(max(created_at)) AS at FROM {_T} FINAL "
         "WHERE record_type = {t:String} AND subject = {s:String} AND family != '' "
@@ -386,7 +371,7 @@ class ClickHouseStore:
         with own_write_reads():  # handed out a moment ago, maybe through another replica
             row = await self._ch().query_one(
                 f"""SELECT client_id, subject, org, namespaces, roles, expires_at, family,
-                           generation, upstream_refresh
+                           generation, upstream_refresh, verified_email
                     FROM {_T} FINAL
                     WHERE record_type = {{t:String}} AND id = {{id:String}} LIMIT 1""",
                 params={"t": _REFRESH_TYPE, "id": rid},
@@ -404,6 +389,7 @@ class ClickHouseStore:
             "exp": int(row["expires_at"]),
             "family": row["family"],
             "generation": int(row["generation"]),
+            "verified_email": row.get("verified_email", ""),
             "upstream_refresh": unseal(UPSTREAM_PURPOSE, row["upstream_refresh"]),
         }
 

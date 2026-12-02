@@ -6,8 +6,8 @@ it only under `include_proposed`. `memory.proposals` answers "which facts are
 on trial and how are they doing": each row carries the graded runs that
 relied on it (from `run.grade`), the self-reported usage counters, and what
 the namespace owner's policy thresholds say (`ready`). `memory.proposal_decide`
-is the decision — a person's or an agent's; loom takes it on its own only
-under an owner-set `proposal_policy.mode = "auto"`.
+requires an administrator; acceptance requires an authenticated human independent
+of the proposer. An automatic policy may reject, but cannot accept.
 """
 
 from __future__ import annotations
@@ -31,11 +31,15 @@ class MemoryProposalsInput(BaseModel):
     only: Literal["", "ready"] = ""
     # At most this many proposals returned, newest first.
     limit: int = Field(default=50, ge=1, le=500)
+    # Answer `total`, the exact number of pending proposals that match prefix and tags,
+    # and the namespace's `policy`, with no proposal or graded count read; default off.
+    count_only: bool = False
 
 
 class MemoryProposal(BaseModel):
     memory_key: str
     memory_id: str
+    content_sha256: str = ""
     agent: str = ""
     memory_type: str = ""
     # The first 400 characters of the value; "" for a high row, read by key (memory.get).
@@ -60,7 +64,8 @@ class MemoryProposal(BaseModel):
 class MemoryProposalsOutput(BaseModel):
     # The proposals in scope, newest first, with graded counts and `ready`.
     proposals: list[MemoryProposal] = Field(default_factory=list)
-    # Proposals in scope before `only` and `limit`.
+    # Proposals in scope before `only` and `limit`, up to the scan cap; exact with
+    # `count_only`.
     total: int = 0
     # The namespace's proposal policy: `mode` (manual / auto) and thresholds.
     policy: ProposalPolicy = Field(default_factory=ProposalPolicy)
@@ -75,6 +80,8 @@ class MemoryProposalDecideInput(BaseModel):
     # `accept` makes each proposal live (`active`, or `conflicted` when contradicted
     # on trial); `reject` sets it `rejected`.
     decision: Literal["accept", "reject"]
+    # Acceptance binds the content the reviewer saw, one canonical hash per key.
+    approved_sha256: dict[str, str] = Field(default_factory=dict, max_length=500)
     # Why; stored as the rejection reason on `reject` ("proposal rejected" when empty).
     reason: str = Field(default="", max_length=512)
 

@@ -125,7 +125,7 @@ async def _served(input: MemorySearchTraceInput, hits: list[Any]) -> list[Any]:
     return [h for h, s in zip(hits, stale, strict=True) if not s]
 
 
-async def _reader_actors(org: str, me: str) -> list[str]:
+async def reader_actors(org: str, me: str) -> list[str]:
     """Every actor spelling of the caller's principal: `me`, plus the same kind over each
     spelling the directory ties to the subject (login handle and verified email,
     auth.aliases — the rule grants fold by), so one person reads one history."""
@@ -169,7 +169,7 @@ async def handle_memory_search_trace_log(input: SearchTraceLogInput) -> SearchTr
     from server.operations.base import Role
 
     if not await row_in_scope(input.org, input.namespace, Role.ADMIN):
-        actors = await _reader_actors(input.org, writer_actor())
+        actors = await reader_actors(input.org, writer_actor())
         if not actors:
             return SearchTraceLogOutput(rows=[])
         where.append("actor IN {actors:Array(String)}")

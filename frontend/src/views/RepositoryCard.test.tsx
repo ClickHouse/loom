@@ -32,12 +32,15 @@ vi.mock("../api/knowledgeSources", async (importOriginal) => {
   return { ...actual, listKnowledgeSources: vi.fn(async () => ({ sources: SOURCES, enabled: false })) };
 });
 
-// One synced document source, for the Sources facet (hoisted: the module mock reads it).
+// One synced shared-credential source (hoisted: the module mock reads it).
 const SOURCES = vi.hoisted(() => [
   {
     name: "design-docs",
     kind: "gdrive",
+    credential_mode: "shared",
+    access: "namespace",
     config: { folder_ids: ["1AbCdEfGhIjKlMnOp"], include: ["docs"] },
+    items: [{ type: "folder", id: "1AbCdEfGhIjKlMnOp" }],
     created_by: "maintainer@example.com",
     created_at: "2026-10-01T00:00:00Z",
     sync: {
@@ -181,6 +184,34 @@ async function openBranchMenu(user: ReturnType<typeof userEvent.setup>, branchNa
 }
 
 describe("branchHealth: one vocabulary for an index's health", () => {
+  it.each(["queued", "cloning", "indexing", "embedding"] as const)(
+    "shows a readable first index in progress before a completed head exists (%s)",
+    (stage) => {
+      const building = branch({ readable: true, git_head: "", indexed_at: "", stage });
+      expect(branchHealth(building)).toMatchObject({ text: "Indexing", state: "info" });
+    },
+  );
+
+  it.each(["not_member", "token_scope"] as const)("requires access for a redacted branch (%s)", (reason) => {
+    const redacted = branch({
+      readable: false,
+      unreadable_reason: reason,
+      classification: "restricted",
+      join_policy: "approval",
+      git_head: "",
+      clone_head: "",
+      indexed_at: "",
+      counts: {},
+    });
+    expect(branchHealth(redacted)).toMatchObject({ text: "Access required", state: "neutral" });
+    expect(branchHealth({ ...redacted, stage: "error" }).text).toBe("Access required");
+    expect(branchHealth({ ...redacted, stage: "indexing" }).text).toBe("Access required");
+    expect(branchHealth({ ...redacted, git_head: "abc123", fast_tier_lag: 42 }).text).toBe("Access required");
+    expect(worstHealth([redacted, branch()])?.text).toBe("Up to date");
+    expect(worstHealth([branch(), redacted])?.text).toBe("Up to date");
+    expect(branchHealth({ ...redacted, readable: true }).text).toBe("Not indexed");
+  });
+
   it("names every state with its badge colour", () => {
     expect(branchHealth(branch())).toMatchObject({ text: "Up to date", state: "success" });
     expect(branchHealth(branch({ fast_tier_lag: 412 }))).toMatchObject({
@@ -201,6 +232,7 @@ describe("branchHealth: one vocabulary for an index's health", () => {
     });
     // An old index whose remote has not moved is up to date.
     expect(branchHealth(branch({ indexed_at: hoursAgo(30) })).text).toBe("Up to date");
+    expect(branchHealth(branch({ fetch_overdue: true })).text).toBe("Mirror fetch overdue");
     expect(branchHealth(branch({ git_head: "", indexed_at: "", stage: "indexing" }))).toMatchObject({
       text: "Indexing",
       state: "info",
@@ -230,6 +262,30 @@ describe("branchHealth: one vocabulary for an index's health", () => {
 });
 
 describe("RepositoryCard: the row", () => {
+  it.each([false, true])("shows access instead of indexing health for a redacted row (opened: %s)", (open) => {
+    mount(
+      [
+        branch({
+          readable: false,
+          unreadable_reason: "not_member",
+          classification: "restricted",
+          join_policy: "approval",
+          git_head: "",
+          clone_head: "",
+          indexed_at: "",
+          counts: {},
+        }),
+      ],
+      [],
+      null,
+      { open },
+    );
+    expect(screen.getAllByText("Access required").length).toBeGreaterThan(0);
+    expect(screen.getByText("Restricted")).toBeInTheDocument();
+    expect(screen.queryByText("Not indexed")).not.toBeInTheDocument();
+    expect(screen.queryByText("Up to date")).not.toBeInTheDocument();
+  });
+
   it("folded: name and health on line 1, the muted summary on line 2, the split button; the body only once opened — and passes axe", async () => {
     const user = userEvent.setup();
     const { container } = mount(
@@ -900,12 +956,12 @@ describe("RepositoryCard — sources", () => {
       within(menu)
         .getAllByRole("menuitem")
         .map((m) => m.textContent),
-    ).toEqual(["Check", "Sync now", "Push notifications", "Rotate credential", "Retire"]);
+    ).toEqual(["Check", "Edit items", "Sync now", "Push notifications", "Rotate credential", "Retire"]);
   });
 });
 
 // Both facets offer their verbs on the rule the server gates the ops on (`canCallOn`):
-// Add a document and Remove need writer, every source verb needs admin.
+// Writers add documents and their own connected sources; shared-source actions need admin.
 describe("RepositoryCard — who gets the Docs and Sources verbs", () => {
   afterEach(() => {
     useStore.setState({ whoami: null });
@@ -939,7 +995,7 @@ describe("RepositoryCard — who gets the Docs and Sources verbs", () => {
     return out;
   }
   const none = { addDocument: false, addSource: false, sourceMenu: false };
-  const writer = { addDocument: true, addSource: false, sourceMenu: false };
+  const writer = { addDocument: true, addSource: true, sourceMenu: false };
   const all = { addDocument: true, addSource: true, sourceMenu: true };
 
   it("auth off and an admin claim get every verb without a grant", async () => {
@@ -972,6 +1028,18 @@ describe("RepositoryCard — who gets the Docs and Sources verbs", () => {
     expect(await verbs({ my_role: "" }, token(["VIEWER"]))).toEqual(none);
     expect(await verbs({ my_role: "" }, null)).toEqual(none);
   });
+
+  it.each([{ is_service_account: true }, { org: "another-org" }])(
+    "does not offer connected-source Add to an ineligible principal (%j)",
+    async (over) => {
+      const principal = { ...token(["WRITER"]), ...over };
+      expect(await verbs({ my_role: "writer" }, principal)).toEqual({
+        addDocument: true,
+        addSource: false,
+        sourceMenu: false,
+      });
+    },
+  );
 
   it("a restricted namespace needs the grant and a token naming it, never a claim alone", async () => {
     const restricted = { classification: "restricted" as const };
@@ -1041,6 +1109,11 @@ describe("RepositoryCard: a failing tier", () => {
     expect(list).toHaveTextContent("Fix: No credential with access (github.com/o/private)");
     expect(within(list).queryByText("Mirror fetch")).toBeNull();
     expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it("requires access before interpreting a failing tier or an active index", () => {
+    const redacted = branch({ readable: false, tier_health: [failing], stage: "indexing", fast_tier_lag: 413 });
+    expect(branchHealth(redacted)).toMatchObject({ text: "Access required", state: "neutral" });
   });
 
   it("a branch whose tiers are ok shows no failure list", () => {

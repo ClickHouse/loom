@@ -103,7 +103,14 @@ def canonical_links(text: str, current: str) -> str:
     return t.in_prose(text, fix)
 
 
-def candidate_problems(path: str, text: str, *, current: bool = True) -> list[str]:
+def candidate_problems(
+    path: str,
+    text: str,
+    *,
+    current: bool | None = True,
+    inventory: frozenset[str] | None = None,
+) -> list[str]:
+    """Check the source at use time; `current=None` accepts stale present pages."""
     path = publication_path(path)
     owned = owner(path, text)
     if owned is None:
@@ -112,8 +119,15 @@ def candidate_problems(path: str, text: str, *, current: bool = True) -> list[st
     stamp = t.STAMP.match(text)
     assert stamp
     model = t.os.environ.get("LOOM_I18N_MODEL", t.DEFAULT_MODEL)
-    if current and (source not in t.sources() or stamp[2] != t.blob(source) or stamp[3] != model):
-        return [f"{path}: pending output is stale"]
+    if current is not False:
+        if inventory is None:
+            inventory = frozenset(t.sources())
+        if source in inventory and not regular(source):
+            return [f"{path}: pending output is stale"]
+        fresh = source in inventory and stamp[2] == t.blob(source) and stamp[3] == model
+        if current is True and not fresh:
+            return [f"{path}: pending output is stale"]
+        current = fresh
     expected_header = t.header(source, lang, stamp[3], stamp[2])
     if not text.startswith(expected_header):
         return [f"{path}: stamp or banner differs"]
@@ -124,9 +138,7 @@ def candidate_problems(path: str, text: str, *, current: bool = True) -> list[st
     body = strip_language_line(text[len(expected_header) :])
     english = canonical_links(english, source)
     body = canonical_links(body, path)
-    problems = t.differences(english, body, source_path=source)
-    if t.chunks.table_shape(english) != t.chunks.table_shape(body):
-        problems.append("table row/cell layout differs after request assembly")
+    problems = t.page_differences(english, body, source_path=source)
     return [f"{path}: {problem}" for problem in problems]
 
 
@@ -168,6 +180,40 @@ def english_live(
     else:
         body = cached[1]
     return not anchor or f'<a id="{unquote(anchor)}"></a>' in body
+
+
+def pending_link_fallbacks(path: str, text: str, proposed: dict[str, str]) -> str:
+    """Keep selected imports usable when a native dependency is not published."""
+    owned = owner(path, text)
+    if not owned or owned[0] == "README.md":
+        return text
+    start = body_start(path, text)
+    body = text[start:]
+    prefix = f"{t.OUT_DIR}/{owned[1].code}/"
+    inventory = frozenset(t.sources())
+    english_bodies: dict[str, tuple[str, str]] = {}
+    edits = []
+    for a, b, link, image in t.link_targets(body):
+        if image or re.match(r"[a-z]+:|#|/", link):
+            continue
+        relative, _, anchor = link.partition("#")
+        target = posixpath.normpath(posixpath.join(posixpath.dirname(path), unquote(relative)))
+        file = t.ROOT / target
+        if (
+            not target.startswith(prefix)
+            or target in proposed
+            or file.exists()
+            or any(p.is_symlink() for p in (file, *file.parents))
+        ):
+            continue
+        source = target.removeprefix(prefix)
+        if source_path(source) and english_live(source, anchor, inventory, _bodies=english_bodies):
+            fallback = f"{t.REPO_URL}/blob/main/{quote(source)}{'#' + anchor if anchor else ''}"
+            edits.append((a, b, fallback))
+    repaired = t.replace_spans(body, edits)
+    if canonical_links(repaired, path) != canonical_links(body, path):
+        raise t.TranslationDiffers(f"{path}: pending link repair changes source destinations")
+    return text[:start] + repaired
 
 
 def link_failures(extra: dict[str, str] | None = None) -> list[tuple[str, str, str]]:
@@ -272,7 +318,6 @@ def require_owned_outputs() -> None:
 def present_problems() -> list[str]:
     problems = []
     inventory = frozenset(t.sources())
-    model = t.os.environ.get("LOOM_I18N_MODEL", t.DEFAULT_MODEL)
     for path in all_files():
         if path == refresh.PATH:
             try:
@@ -284,11 +329,7 @@ def present_problems() -> list[str]:
             problems.append(f"{path}: not a regular generated Markdown page")
             continue
         text = (t.ROOT / path).read_text()
-        stamp = t.STAMP.match(text)
-        current = bool(
-            stamp and stamp[1] in inventory and stamp[2] == t.blob(stamp[1]) and stamp[3] == model
-        )
-        problems += candidate_problems(path, text, current=current)
+        problems += candidate_problems(path, text, current=None, inventory=inventory)
     problems += link_problems()
     problems += t.untranslated_pages()
     problems += [
@@ -642,6 +683,9 @@ def import_pending(ref: str, codes: list[str] | None = None) -> int:
         else:
             proposed[path] = text
     for path, text in proposed.items():
+        # Refresh proofs bind exact text across the job's entire locale selection.
+        if not job or path.split("/", 2)[1] not in job["languages"]:
+            text = pending_link_fallbacks(path, text, proposed)
         stage(path, text)
     activate_ready(codes)
     print(f"reused={len(proposed)} preserved_deferred={preserved}")

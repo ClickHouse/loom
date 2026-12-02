@@ -166,6 +166,14 @@ def test_the_journal_files() -> None:
         "108_knowledge_mirror_latch.sql",
         "109_knowledge_source_push.sql",
         "110_private_event_storage.sql",
+        "111_connected_accounts.sql",
+        "112_code_repo_git_proxy_identity.sql",
+        "113_oauth_verified_email.sql",
+        "114_memory_proposal_review.sql",
+        "115_memory_refusals.sql",
+        "117_code_term_df_unchanged_refresh.sql",
+        "118_store_names_reserved.sql",
+        "119_workspace_crawl.sql",
     ]
 
 

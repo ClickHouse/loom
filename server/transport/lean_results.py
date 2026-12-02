@@ -133,6 +133,14 @@ def _explained(arguments: dict[str, Any] | None) -> bool:
     return assistant_call() or bool(arguments and arguments.get("explain"))
 
 
+def search_reply_is_places(arguments: dict[str, Any] | None) -> bool:
+    """Whether a `code.search` call is answered with places: it asked for neither the
+    full output nor source."""
+    from server.transport.code_lean import search_as_places
+
+    return not _explained(arguments) and search_as_places(arguments)
+
+
 # What an MCP client reads of a context.pack. The op's
 # output carries the same text three times — `rendered`, `sections{}` and
 # `blocks[].rendered` — plus per-section accounting (`section_meta`, the
@@ -230,7 +238,12 @@ def _with_ignored_args(op_name: str, out: Any, arguments: dict[str, Any] | None)
 
 
 def mcp_op_result(
-    op_name: str, result: Any, arguments: dict[str, Any] | None, hint: tuple[str, str] | None
+    op_name: str,
+    result: Any,
+    arguments: dict[str, Any] | None,
+    hint: tuple[str, str] | None,
+    *,
+    toolset: str | None = None,
 ) -> Any:
     """The structured result an MCP `tools/call` returns for a registry op:
     the lean shape, a context.pack cut to its bundle, and
@@ -245,8 +258,15 @@ def mcp_op_result(
         out = lean_dupcheck(out)
     if op_name.startswith("code.") and not _explained(arguments):
         from server.transport.code_lean import lean_code
+        from server.transport.mcp_tools import listed_tool_names
 
-        out = lean_code(op_name, out)
+        followups: frozenset[str] = frozenset()
+        if op_name == "code.grep" and (arguments or {}).get("include_body") is False:
+            # Both are code tools, which the listing of code tools alone keeps:
+            # the toolset decides, whatever the URL's profile.
+            candidates = {"loom_code_read", "loom_code_edit_context"}
+            followups = frozenset(candidates.intersection(listed_tool_names(toolset)))
+        out = lean_code(op_name, out, arguments, followups=followups)
     out = _with_ignored_args(op_name, out, arguments)
     if hint is not None and isinstance(out, dict):
         if hint[1] not in str(out.get("rendered") or ""):
@@ -381,7 +401,8 @@ def lean_search_result(
     """`lean_result` for `loom_search`: the structured memory hits drop
     `similarity` (rank_score carries the order), `status` (always active on a
     served row), `source_class`, `version` (a write receipt, not a read),
-    `created_at` when the row carries a `valid_at` or `temporal_anchor`, and
+    `created_at` when the row carries a `valid_at` or `temporal_anchor` and no
+    `code_state` (the day a memory that names code was written), and
     `namespace` when it is the caller's home namespace; the memory section
     drops its zero counters. `explain=true` adds a `why` per hit to that shape
     when `why` is given."""
@@ -403,7 +424,7 @@ def lean_search_result(
             continue
         for k in SEARCH_HIT_DROP:
             h.pop(k, None)
-        if h.get("valid_at") or h.get("temporal_anchor"):
+        if (h.get("valid_at") or h.get("temporal_anchor")) and not h.get("code_state"):
             h.pop("created_at", None)
         if home_ns and str(h.get("namespace") or "") == home_ns:
             h.pop("namespace", None)

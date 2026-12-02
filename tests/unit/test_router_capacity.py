@@ -59,7 +59,13 @@ class _Directory:
         self.reads.append((sql, name))
         if self.row_down:
             raise OSError("private directory address")
-        return {**dataclasses.asdict(self.row), "observed_at": OBSERVED} if self.row else None
+        if self.row is None:
+            return None
+        # The columns `Capacity` holds; the statement itself runs in
+        # tests/integration/test_router_directory_pg.py.
+        selected = {f.name for f in dataclasses.fields(directory.Capacity)}
+        row = {**dataclasses.asdict(self.row), "observed_at": OBSERVED}
+        return {key: value for key, value in row.items() if key in selected}
 
 
 @pytest.fixture
@@ -104,19 +110,24 @@ def test_own_current_or_next_credential_reads_only_public_capacity(
     assert name == "eu-1" and "WHERE cell = $1" in statement
     assert "loom_router.placements" not in statement
     assert "UPDATE " not in statement and "FOR UPDATE" not in statement
+    assert "current_fp" not in statement and "next_fp" not in statement
 
 
-@pytest.mark.parametrize("token", ["", "other-cell", "operator-secret"])
+OPERATOR = "lco_" + "0" * 128
+
+
+@pytest.mark.parametrize("token", ["", "other-cell", OPERATOR])
 def test_missing_other_cell_or_operator_credential_cannot_read_capacity(
-    fake: _Directory, token: str
+    fake: _Directory, token: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(settings, "router_operator_sha256", _sha(OPERATOR))
     response = _read(_client(), token)
     assert response.status_code == 401
     assert response.headers["Cache-Control"] == "no-store"
     assert fake.reads == []
 
 
-@pytest.mark.parametrize("change", ["revoked", "missing", "wrong-cell"])
+@pytest.mark.parametrize("change", ["revoked", "missing"])
 def test_fresh_row_recheck_refuses_after_cached_authentication(
     fake: _Directory, change: str
 ) -> None:
@@ -125,8 +136,6 @@ def test_fresh_row_recheck_refuses_after_cached_authentication(
     assert fake.row is not None
     if change == "missing":
         fake.row = None
-    elif change == "wrong-cell":
-        fake.row = dataclasses.replace(fake.row, cell="us-1")
     else:
         fake.row = dataclasses.replace(
             fake.row, credential_sha256=_sha("replacement"), credential_next_sha256=None
@@ -191,11 +200,14 @@ async def test_only_one_capacity_observation_runs_without_a_waiter_queue(
     fetchrow = fake.fetchrow
 
     async def held(sql: str, name: str) -> dict[str, Any] | None:
-        entered.set()
-        await release.wait()
+        if name == "eu-1":
+            entered.set()
+            await release.wait()
         return await fetchrow(sql, name)
 
     monkeypatch.setattr(fake, "fetchrow", held)
+    # Two reads' budget: the refused one in between spends none.
+    monkeypatch.setattr(settings, "router_lookups_per_minute", 2)
     transport = httpx.ASGITransport(
         app=router_app.build_app(router_app.Router(clock=ManualClock()))
     )
@@ -207,15 +219,22 @@ async def test_only_one_capacity_observation_runs_without_a_waiter_queue(
             done, _ = await asyncio.wait(
                 {first, waiting}, timeout=2, return_when=asyncio.FIRST_COMPLETED
             )
-            if first in done:
-                assert first.result().status_code == 200
-            assert waiting in done
+            assert first not in done and waiting in done
             second = await asyncio.wait_for(
                 client.get("/cells/v1/cells/eu-1/capacity", headers=headers), timeout=2
             )
             assert second.status_code == 429
             assert second.headers["Cache-Control"] == "no-store"
             assert len(fake.reads) == 0
+            other = await asyncio.wait_for(
+                client.get(
+                    "/cells/v1/cells/us-1/capacity",
+                    headers={"Authorization": "Bearer other-cell"},
+                ),
+                timeout=2,
+            )
+            # Another cell is not refused as in progress (the fake row is eu-1's, so 401).
+            assert other.status_code == 401
             if cancel_first:
                 first.cancel()
                 with pytest.raises(asyncio.CancelledError):
@@ -227,13 +246,35 @@ async def test_only_one_capacity_observation_runs_without_a_waiter_queue(
             assert (
                 await client.get("/cells/v1/cells/eu-1/capacity", headers=headers)
             ).status_code == 200
+            # us-1's read, then eu-1's last one (and the first, unless it was cancelled).
             if cancel_first:
-                assert len(fake.reads) == 1
-            else:
                 assert len(fake.reads) == 2
+            else:
+                assert len(fake.reads) == 3
         finally:
             release.set()
             for task in (first, waiting):
                 if not task.done():
                     task.cancel()
             await asyncio.gather(first, waiting, return_exceptions=True)
+
+
+def test_capacity_and_administration_reads_spend_one_per_cell_budget(
+    fake: _Directory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    token = "lcr_" + "a" * 128  # the administration read takes only an `lcr_` credential
+
+    async def credentials() -> dict[str, tuple[str, ...]]:
+        return {"eu-1": (_sha(token),)}
+
+    monkeypatch.setattr(directory, "credentials", credentials)
+    assert fake.row is not None
+    fake.row = dataclasses.replace(fake.row, credential_sha256=_sha(token))
+    monkeypatch.setattr(settings, "router_lookups_per_minute", 1)
+    client = _client()
+    assert _read(client, token).status_code == 200
+    administration = client.get(
+        "/cells/v1/cells/eu-1/administration", headers={"Authorization": f"Bearer {token}"}
+    )
+    assert administration.status_code == 429
+    assert int(administration.headers["Retry-After"]) > 0

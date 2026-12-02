@@ -9,8 +9,8 @@ import httpx
 import pytest
 from fastapi import FastAPI
 
+from server.insights.app import cell_admin_auth
 from server.insights.app import cell_admin_routes as routes
-from server.insights.app.admin_routes import require_admin
 from server.settings import settings
 from tests.unit.principals import principal
 
@@ -34,7 +34,7 @@ async def test_authenticated_raw_json_is_strict_before_security_reads(monkeypatc
     async def authenticated():
         return auth
 
-    app.dependency_overrides[require_admin] = authenticated
+    monkeypatch.setattr(cell_admin_auth, "require_admin", lambda request: authenticated())
     raw = '{"context":' + json.dumps(context) + extra + "}"
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="https://cell.example"
@@ -46,3 +46,25 @@ async def test_authenticated_raw_json_is_strict_before_security_reads(monkeypatc
         )
     assert response.status_code == (400 if extra else 200)
     assert verified.await_count == int(not extra)
+
+
+@pytest.mark.asyncio
+async def test_bot_identity_has_its_own_route(monkeypatch):
+    auth = principal("platform_admin", subject="sa:automation", namespaces=(), token_id="token")
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    identity = AsyncMock(return_value={"version": 1, "name": "automation"})
+    monkeypatch.setattr(routes, "registered_bot_identity", identity)
+    app = FastAPI()
+    app.include_router(routes.cell_admin_router)
+
+    async def authenticated():
+        return auth
+
+    monkeypatch.setattr(cell_admin_auth, "require_admin", lambda request: authenticated())
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="https://cell.example"
+    ) as client:
+        response = await client.post("/v1/admin/cell.bot_identity", json={})
+    assert response.status_code == 200
+    assert response.json() == {"version": 1, "name": "automation"}
+    identity.assert_awaited_once_with(auth)

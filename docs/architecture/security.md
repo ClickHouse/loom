@@ -6,6 +6,13 @@ gate and the handlers authorize; nothing downstream reads a raw credential. To r
 vulnerability, and for the deployment hardening checklist, see
 [SECURITY.md](../../SECURITY.md).
 
+HTTP and MCP pass the authorized target to the handler. An omitted optional
+namespace takes that target; a read-only operation also takes its omitted
+optional organization, including a code read authorized by its verified token.
+Writes keep their validated organization for stable idempotency hashes across
+builds. Explicit identities and required fields remain unchanged; a code read
+never takes the caller's memory namespace.
+
 ## Threat model
 
 | Threat                                                                | Boundary                                                                                                                                                                                                                                                                                                                                                                                                 | Enforced by                                                                                                                       |
@@ -269,13 +276,17 @@ authenticated call, from `gates.authorize` in both transports:
    creator holds that role somewhere in the org, and on a namespace needs its own claim to reach
    the role and the creator's live grant to reach it too (`_check_delegated`; restricted
    namespaces also take the restricted gate). Nothing below applies to it.
-3. A restricted namespace goes to the restricted gate only.
-4. A viewer read of an org-readable code namespace (`LOOM_CODE_ORG_READABLE` or the
+3. A restricted namespace goes to the restricted gate, including its repository read
+   exception below.
+4. An authenticated platform administrator using its own unscoped authority reads every
+   configured or registered repository, including closed and restricted entries. Deployment
+   tenancy still applies. This authority does not admit writes or any other namespace kind.
+5. A viewer read of an org-readable code namespace (`LOOM_CODE_ORG_READABLE` or the
    entry's `org_readable`) passes for any principal of that org.
-5. A scoped token's `ns_roles` decide for the namespaces they name, in the token's org
+6. A scoped token's `ns_roles` decide for the namespaces they name, in the token's org
    only. Grants are not consulted for them, except viewer reads of a code namespace.
-6. A token acts in its own org only (or `*`, or as platform admin).
-7. A flat token's roles apply to every namespace its claims cover. Otherwise a live grant
+7. A token acts in its own org only (or `*`, or as platform admin).
+8. A flat token's roles apply to every namespace its claims cover. Otherwise a live grant
    in `loom.namespace_grants` decides: unrevoked and `active` (`grant_sql.LIVE_GRANT`); a
    `pending` join request grants nothing. A service account with no grant reads its
    creator's. A grant raises a flat token's role, never lowers it. A failed read of
@@ -286,6 +297,31 @@ authenticated call, from `gates.authorize` in both transports:
 
 The `all_mine` fan-out and the org-wide rollups use the same predicate, so they never
 exceed the gate.
+
+`code.repo.add` names no namespace, so no grant is read for it (a grant is per
+namespace, and step 8 has none to read) and the token's own role decides. It asks for
+`writer`: the op makes a namespace, its caller's admin grant there and an indexing job
+that clones, stores and embeds a repository and can run its build code. A sign-in
+(password, OIDC, the device grant) and a sign-up (self-signup, agent sign-up) mint
+`writer`, or `platform_admin` for a name in `LOOM_PLATFORM_ADMINS`, so any member adds
+a repository. A token whose own role is `viewer` does not, and neither does a token
+scoped to namespaces (step 1). The ops on an existing index (`code.repo.add_branch`,
+`code.repo.set_access`, `code.repo.set_source`, `code.repo.remove`) ask for `admin` of
+its namespace. The server cannot tell a coding agent that runs on a member's token from
+the member, so the role keeps an agent from adding a repository only where the agent
+holds a read-only token; `LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY` leaves adding to
+platform admins
+([repositories](../features/code-index/repositories.md#self-service-repositories)).
+
+The tracker source writes name no namespace either (`tracker.source.add`,
+`tracker.source.set_mapping`, `tracker.source.rotate`, `tracker.source.remove`) and ask
+for `writer` the same way: `add` stores a credential and makes the source's namespaces
+and its caller's admin grant on them, and the other three change what every namespace of
+the source reads. A token whose own role is `viewer` is refused at the gate, whatever
+grants its subject holds, and so is a token scoped to namespaces (step 1). Their
+handlers decide the rest while `LOOM_TRACKER_SELF_SERVICE_ENABLED` is on: `add` takes
+any such principal of the org, and the other three take an admin of every namespace of
+the source.
 
 ### Row-scoped operations
 
@@ -326,8 +362,8 @@ foreign row and a missing row look the same.
 ### Restricted namespaces
 
 A namespace classified `restricted` (in `loom.namespaces` or its repository entry; either
-restricts) turns off every widening rule (`_check_restricted` in `server/auth/authz.py`).
-A call passes only when all of these hold:
+restricts) uses `_check_restricted` in `server/auth/authz.py`. Except for the repository
+read authority below, a call passes only when all of these hold:
 
 - the token's org is the namespace's (`*` does not count);
 - the token names the namespace literally;
@@ -335,7 +371,34 @@ A call passes only when all of these hold:
 - a live direct grant for the token's own subject reaches it (a service account does not
   inherit its creator's grant).
 
-No org-readable rule, `visibility=public`, `org_admin` or `platform_admin` bypasses it. A
+An authenticated `platform_admin` using its own unscoped authority reads every repository
+that `NamespaceDirectory.code_entry` recognizes in the current configuration or registry
+snapshot. This includes restricted, approval and closed repositories across the orgs the
+deployment holds. `authz.is_own_platform_admin` excludes scoped tokens, delegated tokens
+and impersonated subjects, even when their flat roles contain `platform_admin`. Namespace
+`admin` and `org_admin` confer no such authority. A name beginning with `code-` confers
+nothing without a repository entry.
+
+Repository indexes are deployment reference data, so platform administrators need a read
+authority independent of repository membership. Requiring a separate claim and direct
+grant for each repository would make this authority depend on token refreshes and grant
+provisioning. The exception is limited to viewer reads: writes, refreshes, registration,
+grant management and every non-repository namespace keep their existing checks. Collection
+and mirror boundaries run before repository admission; a repository read does not expose
+its document mirrors or internal data.
+
+The member-write fallback checks the ordinary read rules without the platform read
+exception. A live viewer grant alone cannot widen a token's restricted write scope.
+
+Classification must remain available, `restricted_serve=false` refuses restricted reads
+even for platform administrators, and tenancy and token verification still run first.
+Revoked or unverifiable credentials gain no authority. HTTP, MCP, row-scoped checks and
+repository listings share this decision through `check_authorized`. The listing returns
+actual heads and counts only after that gate admits the read. Restricted-access audit
+behavior also applies to platform administrators. No schema or stored-grant migration is
+needed. Auth-off behavior is unchanged.
+
+No org-readable rule, `visibility=public` or `org_admin` bypasses the restricted gate. A
 refusal is the generic "cannot access". If the classification cannot be read, access is
 denied.
 
@@ -408,8 +471,12 @@ leaves its namespace out is refused, never run on the install's. The one listed 
 `memory.delete`, acts on the key it names, in the install's namespace, under any agent of
 the same user, as it does for a named agent. A call with a token is filled with nothing,
 nor is any call in another mode, so tenant isolation and failing closed are unchanged
-wherever a token decides who the caller is. In `trust-network`, passwords are argon2id and
-there is no email verification or password reset. In `gateway`, Loom never sees a
+wherever a token decides who the caller is. Caller identity and token-management routes
+use the deliberate dev identity only when no credential is supplied. A malformed bearer
+or another authorization scheme is refused; auth off does not turn it into `you`.
+MCP's `open` mode retains its separate [authentication rules](../reference/mcp.md#authentication).
+In `trust-network`, passwords are argon2id and there is no email verification or password
+reset. In `gateway`, Loom never sees a
 password.
 
 **Agent claims.** An agent account is unclaimed while its password is its claim code
@@ -499,11 +566,12 @@ caller's own org (itself, and the handle and email of each active account of it 
 is verified), is not acted for (403), nor is a bot that is revoked outright or disabled, nor
 any of its agents (a disable leaves their grants). Of the `sa:` subjects, only an active bot
 and its agents are acted for: any other is a token's own subject, whose direct grants belong
-to the token and must end with it, and a token ends in ways its grants do not record (an
-expiry, a revoke by `jti`, a cutoff on its maker or on itself), so a trusted caller acting
-for one would keep reaching what a dead token held. A token minted under a subject without
-`sa:` cannot be told from a person's, and is acted for until its subject is revoked
-outright. A request that names no org, from a caller whose token is for every org, has no
+to the token and must end with it, and a token ends in ways its directory row does not record
+(an expiry, a revoke by `jti`, a cutoff on its maker or on itself). A trusted caller acting
+for one would keep reaching what a dead token held. An actual personal bearer still needs
+its current row, creator and every lineage subject to pass the complete provisioning check
+in an enforced cell with SCIM on. A token minted under a subject without `sa:` cannot be
+told from a person's, and is acted for until its subject is revoked outright. A request that names no org, from a caller whose token is for every org, has no
 org to read spellings in, so only the subject as sent is checked. An unverified email is not
 held: revoking a stranger's account that typed someone's email does not refuse acting for
 that email. Sign-up refuses a trusted caller's own subject as a name (the sign-up rule under
@@ -574,6 +642,16 @@ for the same reason. A SCIM user's id is a UUIDv5 of its email, so it is a pseud
 secret: anyone who knows an address can compute its id. Keying it with the root secret would
 change every id when that secret rotates, and the provider would find none of its users.
 
+An enforced cell with SCIM on requires active provisioning; absence refuses a person. [Cell provisioning](cells.md#scim-and-sign-in-across-cells)
+defines the closed exemptions, verified account ownership, complete ancestry and resource
+bounds. `server/auth/jwt.py` (`authenticate_token`) adds that asynchronous decision after
+synchronous cryptographic verification. Bearer authentication, `whoami`, health's admin
+details, caller identity, dev service-account routes, the SCIM Groups JWT fallback, MCP
+POST/session DELETE and tenancy middleware use that boundary, directly or through the
+common bearer helper. Health remains public but omits denied or unavailable admin details.
+`verify_token` remains synchronous; OAuth revoke uses it only to end an existing credential,
+so provisioning refusal or outage cannot prevent logout or grant read/write authority.
+
 Loom stays the authorization server for every client (the dashboard, `loom login`, MCP
 clients); the provider only authenticates the person. The OAuth server:
 
@@ -605,8 +683,8 @@ and lasts what they asked for (blank 90 days, 0 never). A session a third-party 
 holds is not one: what it mints ends with its access token at the latest, and at once when
 the session is revoked (the session is one of its `parents`), so disconnecting the client
 ends its reach. Any other parent bounds its children by its own expiry. Under OIDC each
-refresh first spends the provider's refresh token, so a user deactivated there loses their
-sessions within the hour. Their machine tokens are not re-checked at the provider:
+refresh checks local provisioning before spending the provider's refresh token, so a user
+deactivated there loses their sessions within the hour. Their machine tokens are not re-checked at the provider:
 offboarding, or a session found stolen, revokes them (by subject, or each from the owner's
 service-account list). A revocation of a token that never expires lasts as long as the table
 can hold a row (2105). A provider that issues no refresh token gets no Loom refresh token. A
@@ -639,6 +717,17 @@ table's key limit is the backstop: past it new sign-ins answer 503 and `/v1/heal
 `oauth_signin_state_full`. When Keeper fails mid-change, the change is undone before the
 client is told to retry, so its retry is not taken for a replay. A refresh token without a
 family is refused, so its owner signs in again.
+
+The OIDC-verified email is carried explicitly through resolved sign-in, consent, codes,
+device approval and refresh grants. `verified_email` is optional session metadata in the
+Keeper record and `loom.oauth_state` (`String DEFAULT ''`). A build without the field can
+read the record and drop it on rewrite; the receiving build treats omission as empty and
+checks the actual subject and accounts, never a guessed email or a verification exemption.
+The held compare-and-set value remains the exact raw value read. A local provisioning
+outage uses the existing refresh put-back path, preserving the same token, family and
+current sealed upstream credential. Account activity and roles are still rechecked, so
+stored email metadata cannot revive a released account. These auth rows hold no memory
+content; their expiry and erasure classification do not change.
 
 **The IdP round trip is bound to its browser.** What the callback needs (the nonce, the
 PKCE verifier, where to send the result) travels sealed in an HttpOnly cookie of the
@@ -831,7 +920,11 @@ provisioned. The personal-namespace auto-claim passes over a name in use to its 
 name, a workload trust's exchange refuses an agent name in use, and a first write's
 auto-registration names no owner on a name in use (rows a read or a run leaves aside,
 `namespace_autoregister.READ_TRACES`, which a fresh `namespace.register` still counts), so
-only an admin of the name completes the registration, a writer that is one included. Every
+only an admin of the name completes the registration, a writer that is one included. The
+exchange sets aside the rows a request writes about itself under the name it names
+(`namespace_census.REQUEST_TRACES`: a latency reading, an exposure, a search trace), so a
+lookup of an agent's name before its first exchange does not take the name from the
+agent; a run's ledger row counts there. Every
 other path that registers a name as new and makes its caller admin (`namespace.register`,
 `namespace.restore` into a fresh target, `collection.create`, a self-service code
 repository or tracker source, which checks again under the account's claim after its
@@ -1470,6 +1563,17 @@ bound parameter, on Loom's server and on any warehouse server that joins with it
 bucket's write role is bound to the export's own Kubernetes ServiceAccount, not to the web
 pods, and the upload never replaces an object.
 
+[Adoption telemetry](../features/observability/telemetry.md#self-hosted-adoption)
+is enabled by default and reads 12-hour windows from the ordinary request ledger.
+It sends deployment-wide counts and a reporting UUID derived from the storage
+authority's deployment ID to the Loom HTTPS collector. Reports include eligible
+namespace contact domains, which can come from self-reported addresses. The public
+directory uses aggregate activity for those domains from snapshots sent every five
+minutes and from completed daily reports.
+Set `LOOM_ADOPTION_TELEMETRY_ENABLED=false` to stop all adoption reporting. The
+collector is outside Loom's erasure boundary. Verified company attribution uses
+a separate warehouse enrollment record.
+
 ## The SQL surface
 
 The [SQL surface](../reference/sql-surface.md) lets an org's own SQL user read a
@@ -1579,6 +1683,14 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
   `sha256:<digest>/<length>`, not text (`server/observability/event_args.py`).
 - **Errors.** A 500 carries only the request id, never exception text.
 - **Repository.** `make lint` runs `scripts/gates/check_no_secrets.py` over tracked files.
+- **TypeScript SDK credentials.** When a token provider sets an `origin` (`MachineLogin`
+  always does), `Transport.providerBearer` (`sdk/typescript/src/transport.ts`) refuses its
+  token for a request to another origin, before reading the token. The constructor drops an
+  `Authorization` header of any letter case from `TransportOptions.headers`. `redactHeaders`
+  (`sdk/typescript/src/logging.ts`) prepares every logged header value. `toJSON` shows the
+  credential only as `apiKeyHint`, and the key lives in a private field that `inspect` does
+  not show. These hold for `post` in the
+  [transport property tests](../development/testing.md#sdk-transport-properties).
 
 ## Invariants
 

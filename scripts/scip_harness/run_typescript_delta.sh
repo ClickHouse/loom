@@ -10,11 +10,13 @@
 #   DELTA_OUT     DELTA_OUT=/path/delta.json run_typescript_delta.sh <checkout> <base|--full> <head>
 #                 the in-server worker's mode: index, convert, write the JSON
 #                 delta; no upload, no watermark read. Exits 0 with no file
-#                 when no TypeScript file changed in the window.
+#                 when no TypeScript file changed and no shared config or
+#                 lockfile selected members to reindex.
 #
-# scip-typescript has no per-file mode — it indexes the workspace (langfuse:
-# 4,603 files in ~4 min, a 384 MB index) — so both modes run the full index and
-# let the converter's --changed-files bound the DELTA to the window's files.
+# scip-typescript has no per-file mode, so a named or discovered project is
+# indexed as a whole. A delta still bounds the converted output with
+# --changed-files, and only the projects that contain those files are indexed
+# unless a shared config or lockfile changed.
 #
 # Env: LOOM_API_KEY (writer; upload mode), SCIP_TYPESCRIPT (bin; `npm i -g
 #      @sourcegraph/scip-typescript@0.4.0`, node 22 or 24), PYTHON (venv python),
@@ -44,7 +46,16 @@ if [[ -n "${SCIP_TS_PROJECTS:-}" ]]; then
   read -r -a PROJECTS <<<"$SCIP_TS_PROJECTS"
   WORKSPACES=""   # every target below has a tsconfig; inference would write one into the tree
   SCIP_TS_PATHS=0 # the dist-export rewrite is for an unbuilt workspace, not named projects
+elif discovered=$("$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" discover "$CHECKOUT") && [[ -n "$discovered" ]]; then
+  # umbrella root tsconfig: index member projects instead of loading the root.
+  # One path per line (a member directory may contain a space).
+  mapfile -t PROJECTS <<<"$discovered"
+  WORKSPACES=""
+  SCIP_TS_PATHS=0
 fi
+# Ownership uses the full discovered set even when a delta indexes a subset,
+# so a root-level tsconfig cannot keep documents a more specific member owns.
+ALL_PROJECTS=("${PROJECTS[@]}")
 
 if [[ -z "${WORKSPACES+x}" ]]; then
   if [[ -f "$CHECKOUT/pnpm-workspace.yaml" ]]; then
@@ -104,6 +115,11 @@ index_workspace() {
   fi
   for proj in "${PROJECTS[@]}"; do
     proj=${proj%/}
+    # An umbrella reference may name a tsconfig file (e.g. tsconfig.build.json).
+    if [[ -f "$proj" ]]; then
+      targets+=("$proj")
+      continue
+    fi
     [[ -d "$proj" ]] || {
       echo ">> project $proj is not in the tree — skipped" >&2
       continue
@@ -127,27 +143,100 @@ JSONEOF
   done
   local ws=()
   [[ -n "$WORKSPACES" ]] && ws=("$WORKSPACES")
-  NODE_OPTIONS="--max-old-space-size=$NODE_HEAP_MB" \
-    "$SCIP_TYPESCRIPT" index "${ws[@]}" "${targets[@]}" --output "$WORK/index.scip" >&2
+  # One indexer process per member: scip-typescript walks every target in a
+  # single process and shares its source-file cache across them, so passing
+  # the whole umbrella as arguments keeps the same heap growth the root
+  # pass already hits. Isolated runs drop that cache between members.
+  local parts=() target part i=0
+  if [[ ${#targets[@]} -eq 0 ]]; then
+    # No member list: a regular root tsconfig (or a pnpm/yarn workspace)
+    # is indexed by invoking scip-typescript on the checkout with only the
+    # workspace flags. A member list whose members were all skipped, or a
+    # delta that selected none (only TypeScript files no member owns changed), still
+    # writes an empty index: the root pass is what the list exists to avoid.
+    if [[ ${#ALL_PROJECTS[@]} -eq 0 ]]; then
+      NODE_OPTIONS="--max-old-space-size=$NODE_HEAP_MB" \
+        "$SCIP_TYPESCRIPT" index "${ws[@]}" --output "$WORK/index.scip" >&2
+    else
+      : >"$WORK/index.scip"
+    fi
+    return
+  fi
+  for target in "${targets[@]}"; do
+    part="$WORK/index.part.$i.scip"
+    NODE_OPTIONS="--max-old-space-size=$NODE_HEAP_MB" \
+      "$SCIP_TYPESCRIPT" index "${ws[@]}" "$target" --output "$part" >&2
+    parts+=("$part")
+    i=$((i + 1))
+  done
+  # Always merge so a single member that followed project references
+  # also drops documents it does not own.
+  local merge_args=() t
+  for t in "${targets[@]}"; do
+    merge_args+=(--project "$t")
+  done
+  for t in "${ALL_PROJECTS[@]}"; do
+    merge_args+=(--known-project "$t")
+  done
+  "$PYTHON" "$HARNESS_DIR/scip_merge_indexes.py" --output "$WORK/index.scip" \
+    "${merge_args[@]}" "${parts[@]}"
 }
 
 cd "$CHECKOUT"
 CONVERT_ARGS=(--index "$WORK/index.scip" --commit "$HEAD_SHA")
+CONFIG_ONLY_REBUILD=0
 if [[ "$BASE" != "--full" ]]; then
   require_base "$BASE"
   window_files "$WORK" "$BASE" "$HEAD_SHA" "${TS_GLOBS[@]}"
-  if [[ ! -s "$WORK/changed.txt" && ! -s "$WORK/deleted.txt" ]]; then
+  if [[ ${#PROJECTS[@]} -gt 0 ]]; then
+    # The convert window is TypeScript-only; the project filter also needs
+    # shared configs and lockfiles so a mixed window falls back to every member.
+    mkdir -p "$WORK/project-window"
+    window_files "$WORK/project-window" "$BASE" "$HEAD_SHA"
+    filter_args=()
+    [[ -s "$WORK/project-window/changed.txt" ]] && filter_args+=(--changed-file-list "$WORK/project-window/changed.txt")
+    [[ -s "$WORK/project-window/deleted.txt" ]] && filter_args+=(--deleted-file-list "$WORK/project-window/deleted.txt")
+    filtered=$("$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" filter "${filter_args[@]}" -- "${PROJECTS[@]}")
+    if [[ -n "$filtered" ]]; then
+      mapfile -t PROJECTS <<<"$filtered"
+    else
+      # An empty filter is a real empty selection (e.g. an unowned
+      # package.json or TypeScript file). Do not keep the full member set.
+      PROJECTS=()
+    fi
+    # A package manifest, lockfile, or tsconfig in a selected member (or a
+    # shared root config) can change resolution. Convert the full selected
+    # indexes; keep TypeScript deletions so removed files still drop out
+    # of the compiler rows. An unowned config does not rebuild anyone.
+    if [[ ${#PROJECTS[@]} -gt 0 ]] \
+      && "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" has-config "${filter_args[@]}"; then
+      CONFIG_ONLY_REBUILD=1
+    fi
+  fi
+  if [[ ! -s "$WORK/changed.txt" && ! -s "$WORK/deleted.txt" && "$CONFIG_ONLY_REBUILD" != "1" ]]; then
     echo ">> no TypeScript changes in $BASE..$HEAD_SHA"
     if [[ -n "${DELTA_OUT:-}" ]]; then exit 0; fi # the worker advances the watermark itself
     echo ">> advancing watermark via empty delta"
   fi
-  CONVERT_ARGS+=(--base "$BASE" --changed-files "$WORK/changed.txt" --deleted-files "$WORK/deleted.txt")
+  if [[ "$CONFIG_ONLY_REBUILD" == "1" ]]; then
+    if [[ -s "$WORK/changed.txt" || -s "$WORK/deleted.txt" ]]; then
+      echo ">> mixed window with a config change — converting full member indexes"
+    else
+      echo ">> config-only window — reindexing selected members"
+    fi
+    CONVERT_ARGS+=(--base "$BASE")
+    if [[ -s "$WORK/deleted.txt" ]]; then
+      CONVERT_ARGS+=(--deleted-files "$WORK/deleted.txt")
+    fi
+  else
+    CONVERT_ARGS+=(--base "$BASE" --changed-files "$WORK/changed.txt" --deleted-files "$WORK/deleted.txt")
+  fi
 else
   echo ">> no scip_commit_ts watermark — full TypeScript backfill"
   CONVERT_ARGS+=(--full)
 fi
 
-if [[ "$BASE" != "--full" && ! -s "$WORK/changed.txt" ]]; then
+if [[ "$BASE" != "--full" && ! -s "$WORK/changed.txt" && "$CONFIG_ONLY_REBUILD" != "1" ]]; then
   # nothing to read from an index: a zero-byte file is an empty Index, and
   # the delta carries only the window's deletions
   : >"$WORK/index.scip"
