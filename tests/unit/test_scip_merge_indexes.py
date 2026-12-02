@@ -455,6 +455,65 @@ _REFUSED_TAILS = {
     "wire type 7": bytes([0x4F]),
     "unknown record with a long length": bytes([0x4A, 0x05, 0x01]),
 }
+
+
+def _varint(n: int) -> bytes:
+    out = bytearray()
+    while True:
+        low, n = n & 0x7F, n >> 7
+        out.append(low | (0x80 if n else 0))
+        if not n:
+            return bytes(out)
+
+
+def _tag(field: int, wire: int) -> bytes:
+    return _varint(field << 3 | wire)
+
+
+_MAX_FIELD = (1 << 29) - 1
+
+# More bytes the protobuf parser refuses: field numbers outside 1..2**29 - 1 (also in
+# group tags), tags and lengths longer than five bytes or beyond 32 bits, huge lengths.
+_REFUSED_TAILS.update(
+    {
+        "field number 2**29": _tag(_MAX_FIELD + 1, 2) + b"\x00",
+        "field number 2**29 on a varint": _tag(_MAX_FIELD + 1, 0) + b"\x01",
+        "field number 2**32": _tag(1 << 32, 2) + b"\x00",
+        "group with field number 2**29": _tag(_MAX_FIELD + 1, 3) + _tag(_MAX_FIELD + 1, 4),
+        "group holding field number 2**29": (
+            _tag(9, 3) + _tag(_MAX_FIELD + 1, 0) + b"\x01" + _tag(9, 4)
+        ),
+        "tag of six bytes": b"\xc8\x80\x80\x80\x80\x00\x01",
+        "tag of ten bytes": b"\xc8" + b"\x80" * 8 + b"\x00\x01",
+        "tag of five bytes beyond 32 bits": b"\xc8\xff\xff\xff\x1f\x01",
+        "length of six bytes": _tag(9, 2) + b"\x80" * 5 + b"\x00",
+        "length of ten bytes": _tag(9, 2) + b"\x80" * 9 + b"\x00",
+        "length of five bytes beyond 32 bits": _tag(9, 2) + b"\x80\x80\x80\x80\x10",
+        "length 2**63": _tag(9, 2) + _varint(1 << 63),
+        "length 2**64 - 1": _tag(9, 2) + _varint((1 << 64) - 1),
+        "group tag of six bytes inside a group": (
+            _tag(9, 3) + b"\xc8\x80\x80\x80\x80\x00\x01" + _tag(9, 4)
+        ),
+    }
+)
+
+# Bytes the parser accepts and skips: the reserved range 19000..19999, the largest
+# field number, and redundant trailing zero bytes within five bytes.
+_ACCEPTED_TAILS = {
+    "largest field number": _tag(_MAX_FIELD, 2) + b"\x00",
+    "largest field number on a varint": _tag(_MAX_FIELD, 0) + b"\x01",
+    "group with the largest field number": _tag(_MAX_FIELD, 3) + _tag(_MAX_FIELD, 4),
+    "reserved field 19000": _tag(19000, 2) + b"\x00",
+    "reserved field 19999 on a varint": _tag(19999, 0) + b"\x01",
+    "group holding a reserved field": _tag(9, 3) + _tag(19500, 0) + b"\x01" + _tag(9, 4),
+    "tag with one redundant zero byte": b"\xc8\x00\x01",
+    "tag padded to five bytes": b"\xc8\x80\x80\x80\x00\x01",
+    "end group tag padded": _tag(9, 3) + b"\xcc\x00",
+    "length padded to five bytes": _tag(9, 2) + b"\x81\x80\x80\x80\x00" + b"x",
+    "length with one redundant zero byte": _tag(9, 2) + b"\x81\x00" + b"x",
+}
+
+
 _REFUSED = pytest.mark.parametrize("how", list(_REFUSED_TAILS))
 
 
@@ -491,6 +550,24 @@ def test_merge_accepts_a_part_with_a_balanced_unknown_group(tmp_path: Path) -> N
     part.write_bytes(
         _index_with_docs(["packages/app/src/a.ts"], ["a"]) + bytes([0x4B, 0x53, 0x54, 0x4C])
     )
+    _scip_pb2().Index.FromString(part.read_bytes())
+    out = tmp_path / "merged.scip"
+    _MOD.merge_indexes([part], out)
+    merged = _scip_pb2().Index.FromString(out.read_bytes())
+    assert [d.relative_path for d in merged.documents] == ["packages/app/src/a.ts"]
+
+
+@pytest.mark.parametrize("how", list(_ACCEPTED_TAILS))
+def test_the_reader_accepts_what_the_protobuf_parser_accepts(how: str) -> None:
+    raw = _index_with_docs(["packages/app/src/a.ts"], ["a"]) + _ACCEPTED_TAILS[how]
+    _scip_pb2().Index.FromString(raw)  # the case is one the parser accepts
+    assert [f for f, _ in _MOD._top_level_records(raw)][:2] == [1, 2]
+
+
+@pytest.mark.parametrize("how", list(_ACCEPTED_TAILS))
+def test_merge_keeps_a_part_the_protobuf_parser_accepts(tmp_path: Path, how: str) -> None:
+    part = tmp_path / "part.scip"
+    part.write_bytes(_index_with_docs(["packages/app/src/a.ts"], ["a"]) + _ACCEPTED_TAILS[how])
     _scip_pb2().Index.FromString(part.read_bytes())
     out = tmp_path / "merged.scip"
     _MOD.merge_indexes([part], out)

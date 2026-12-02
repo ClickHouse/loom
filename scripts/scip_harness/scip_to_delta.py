@@ -808,12 +808,17 @@ def _top_level_records(data: bytes):
 
     Every other field is skipped the way the protobuf parser skips it, and
     anything the parser refuses is refused here with a ValueError: a record,
-    fixed-width value, varint or tag that runs past the end, a varint longer
-    than ten bytes, field number 0, an unbalanced group, and wire types 6 and 7.
+    fixed-width value, varint or tag that runs past the end, a value varint
+    longer than ten bytes, a tag or length varint longer than five bytes or
+    beyond 32 bits, a field number outside 1..2**29 - 1, an unbalanced group,
+    and wire types 6 and 7. Field numbers in the reserved range 19000..19999
+    and redundant trailing zero bytes inside the five-byte limit are accepted,
+    as the parser accepts them.
     """
     end, max_depth = len(data), 100  # the parser's own group nesting limit
+    max_field = (1 << 29) - 1
 
-    def varint(p: int) -> tuple[int, int]:
+    def varint(p: int, max_bytes: int = 10) -> tuple[int, int]:
         shift = result = 0
         start = p
         while True:
@@ -825,8 +830,22 @@ def _top_level_records(data: bytes):
             if not b & 0x80:
                 return result, p
             shift += 7
-            if shift >= 70:
-                raise ValueError(f"varint at {start} is longer than 10 bytes")
+            if shift >= 7 * max_bytes:
+                raise ValueError(f"varint at {start} is longer than {max_bytes} bytes")
+
+    def word32(p: int) -> tuple[int, int]:
+        """A tag or a length: the parser reads it as a 32-bit varint."""
+        value, after = varint(p, 5)
+        if value >> 32:
+            raise ValueError(f"varint at {p} does not fit in 32 bits")
+        return value, after
+
+    def tag_at(p: int) -> tuple[int, int, int]:
+        tag, after = word32(p)
+        field = tag >> 3
+        if not 1 <= field <= max_field:
+            raise ValueError(f"field number {field} at {p} is outside 1..{max_field}")
+        return field, tag & 7, after
 
     def span(p: int, size: int) -> int:
         if p + size > end:
@@ -842,7 +861,7 @@ def _top_level_records(data: bytes):
         if wire == 5:
             return span(p, 4)
         if wire == 2:
-            length, p = varint(p)
+            length, p = word32(p)
             return span(p, length)
         if wire == 3:
             if depth >= max_depth:
@@ -850,10 +869,7 @@ def _top_level_records(data: bytes):
             while True:
                 if p >= end:
                     raise ValueError(f"group {field} at {p} is not closed before the end")
-                tag, p = varint(p)
-                inner, inner_wire = tag >> 3, tag & 7
-                if inner == 0:
-                    raise ValueError(f"field number 0 at {p}")
+                inner, inner_wire, p = tag_at(p)
                 if inner_wire == 4:
                     if inner != field:
                         raise ValueError(f"group {field} is closed by group {inner} at {p}")
@@ -863,12 +879,9 @@ def _top_level_records(data: bytes):
 
     pos = 0
     while pos < end:
-        tag, pos = varint(pos)
-        field, wire = tag >> 3, tag & 7
-        if field == 0:
-            raise ValueError(f"field number 0 at {pos}")
+        field, wire, pos = tag_at(pos)
         if wire == 2:  # length-delimited
-            length, pos = varint(pos)
+            length, pos = word32(pos)
             stop = span(pos, length)
             payload = data[pos:stop]
             pos = stop
