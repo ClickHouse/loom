@@ -87,8 +87,10 @@ and the audience for which its token was issued. Every address the endpoint
 resolves to must be globally routable; the worker refuses an endpoint with any
 other address, such as a private, loopback or multicast one. The stored audience
 must exactly match `bearer_audience`, including any path. The configured
-audience and endpoint must have the same HTTPS origin, and the audience is ASCII:
-write an internationalized host in its `xn--` form. For an anonymous profile,
+audience and endpoint must have the same HTTPS origin, and the audience follows
+the endpoint's spelling rules: ASCII, with an internationalized host in its `xn--`
+form, and no query, fragment, `%`, `\`, whitespace, `.` or `..` segment or port 0.
+For an anonymous profile,
 omit `bearer_audience` and use an `anonymous` record without a token, audience
 or expiration.
 

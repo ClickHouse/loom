@@ -314,12 +314,19 @@ def test_bearer_token_must_be_bounded_visible_ascii(token: str) -> None:
     ],
 )
 def test_a_bearer_and_its_audience_come_together_and_are_visible_ascii(
-    audience: str | None, with_bearer: bool
+    audience: object, with_bearer: bool
 ) -> None:
     config = MCPSourceConfig(_ENDPOINT, audience)
-    bearer = MCPBearer("token", audience or _AUDIENCE) if with_bearer else None
+    expected = _AUDIENCE if audience is None else audience
+    bearer = MCPBearer("token", expected) if with_bearer else None
     with pytest.raises(MCPSourceError, match="^MCP source config$"):
         MCPSourceClient(config, bearer, validate_access=_authorized)
+
+
+def test_a_read_mapping_of_another_type_is_a_config_error() -> None:
+    config = MCPSourceConfig(_ENDPOINT, read={"name": "fetch"})
+    with pytest.raises(MCPSourceError, match="^MCP source config$"):
+        MCPSourceClient(config, None, validate_access=_authorized)
 
 
 @pytest.mark.asyncio

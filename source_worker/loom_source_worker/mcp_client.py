@@ -771,7 +771,11 @@ _T = TypeVar("_T")
 
 def validate_source_config(config: MCPSourceConfig) -> None:
     """Refuse a profile whose endpoint, limits, bearer audience or tool mapping is invalid."""
-    if type(config.limits) is not MCPLimits or type(config.data_policy) is not MCPDataPolicy:
+    if (
+        type(config.limits) is not MCPLimits
+        or type(config.data_policy) is not MCPDataPolicy
+        or (config.read is not None and type(config.read) is not MCPToolMapping)
+    ):
         raise MCPSourceError("config")
     origin = _origin(config.endpoint)
     audience = config.bearer_audience
