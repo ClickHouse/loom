@@ -336,6 +336,7 @@ def test_an_unreadable_servers_refresh_falls_back_to_this_hosts(
     [
         (1e10, "later than 2299-12-31"),
         (1e20, "later than 2299-12-31"),
+        (float("inf"), "later than 2299-12-31"),
         (float("nan"), "must be at least 60 s"),
         (float("-inf"), "must be at least 60 s"),
         (-1e20, "must be at least 60 s"),

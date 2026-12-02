@@ -95,6 +95,8 @@ async def test_router_identity_refusal_says_whether_a_retry_may_pass(
         ("https://router.example/base/", "https://router.example/base"),
         ("ftp://router.example", None),
         ("https://router.example/?a=1", None),
+        ("https://router.example/?", None),
+        ("https://router.example/#", None),
         ("https://user@router.example", None),
     ],
 )

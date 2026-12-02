@@ -715,14 +715,14 @@ async def too_soon(activate_in_s: float, *, ch: _CHClient) -> str | None:
         refresh_s = None
     if refresh_s is None:
         refresh_s, whose = float(settings.jwt_keyring_refresh_seconds), "this host's"
-    if math.isfinite(activate_in_s) and activate_in_s >= 2 * refresh_s:
-        if activate_in_s > (_LATEST_ACTIVATION - datetime.now(UTC)).total_seconds():
-            return "--activate-in is later than 2299-12-31, the latest activation a key can hold"
-        return None
-    return (
-        f"--activate-in must be at least {2 * refresh_s:g} s (twice {whose} "
-        "LOOM_JWT_KEYRING_REFRESH_SECONDS)"
-    )
+    if math.isnan(activate_in_s) or activate_in_s < 2 * refresh_s:
+        return (
+            f"--activate-in must be at least {2 * refresh_s:g} s (twice {whose} "
+            "LOOM_JWT_KEYRING_REFRESH_SECONDS)"
+        )
+    if activate_in_s > (_LATEST_ACTIVATION - datetime.now(UTC)).total_seconds():
+        return "--activate-in is later than 2299-12-31, the latest activation a key can hold"
+    return None
 
 
 def start_refresh_loop() -> asyncio.Task[None]:

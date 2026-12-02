@@ -26,6 +26,7 @@ from server.insights.api.models_cell_admin import CellTargetContext
 from server.insights.app.admin_routes import require_admin
 from server.operations.base import Role
 from server.settings import settings
+from server.settings.catalog import is_http_url
 
 # The time a token must have left when an action arrives: ACTION_TIMEOUT_S in
 # server/insights/app/cell_admin_routes.py, which imports this module, plus the round trip.
@@ -153,13 +154,10 @@ def _router_base() -> str:
     try:
         parsed = urlsplit(raw)
         valid = (
-            parsed.scheme in ("http", "https")
-            and parsed.hostname
+            is_http_url(raw)
             and parsed.port != 0
             and parsed.username is None
             and parsed.password is None
-            and not parsed.query
-            and not parsed.fragment
             and raw == raw.strip()
             and "\\" not in raw
             and not any(ord(char) < 33 or ord(char) == 127 for char in raw)
