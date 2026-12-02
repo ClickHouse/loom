@@ -286,6 +286,28 @@ async def test_an_invalid_argument_refuses_before_the_started_audit(
     audit.assert_not_awaited()
 
 
+async def test_a_global_regex_within_the_program_budget_passes_the_argument_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from server.insights.app import cell_admin_actions as actions
+    from server.memory.app import blacklist
+
+    monkeypatch.setattr(blacklist, "scope_program", AsyncMock(return_value=0))
+    models = importlib.import_module("server.insights.api.models_cell_admin")
+    body = models.CellBlacklistGlobalAddInput.model_validate(
+        {
+            "context": _context(),
+            "pattern_id": "6f1c2b9e-4a3d-4f8e-9b7a-2c5d8e1f0a3b",
+            "pattern": "a+b",
+            "pattern_type": "regex",
+            "reason": "",
+        }
+    )
+    await actions.check_arguments(body)
+
+
 def test_a_newer_defaulted_argument_keeps_the_digest_of_a_body_that_omits_it() -> None:
     from server.core.hashing import sha256_value
     from server.insights.app import cell_admin_routes as routes

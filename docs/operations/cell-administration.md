@@ -97,10 +97,10 @@ A cell refuses before its started audit, with no business work, when the bot or 
 be verified or an argument is invalid: an unknown, secret or startup-only setting, a value
 the setting refuses, an unknown rate-limit class or operation, a subject no token carries, a
 regex that does not compile or would take the cell's global regexes past their RE2
-instruction budget, or a signing-key retire or rotation that `loom signing-key`
-would refuse on that cell (such as a key it does not hold, retiring its last signer, or
-rotating sooner than its refresh allows). Any failure after the started audit, a deadline or
-ceiling included, answers as unsettled. A subject revocation that is recorded but does not
+instruction budget, or a signing-key retire or rotation that `loom signing-key` would refuse
+on that cell (such as a key it does not hold, retiring its last signer, or rotating sooner
+than its refresh allows). Any failure after the started audit, a deadline or ceiling
+included, answers as unsettled. A subject revocation that is recorded but does not
 finish is unsettled too; running `loom revoke-token` again on that cell finishes it.
 
 The command runs one cell at a time and stops at the first cell that does not complete,
