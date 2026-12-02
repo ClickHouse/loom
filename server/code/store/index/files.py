@@ -444,10 +444,13 @@ class FilesMixin(CodeRepoBase):
         self, org: str, ns: str, paths: list[str]
     ) -> dict[tuple[str, str], str]:
         """(path, symbol_id) -> one hash over the content hashes of the live chunks the
-        chunker tagged with that definition, in line order. It differs when any line of
-        the definition's text differs and stays equal when the definition only moved,
-        since a chunk's hash covers its text and not its position. A definition no chunk
-        is tagged with is absent. One read per 500 paths, a range of the (org,
+        chunker owns that definition with, in line order: the chunks whose first tag it
+        is. It differs when any line of the definition's text differs and stays equal
+        when the definition only moved, since a chunk's hash covers its text and not its
+        position. A container's skeleton chunk lists the body-less declarations inside it
+        after its own id, so a declaration is not read from it and has no fingerprint,
+        and an edit to one declaration leaves its siblings' hashes alone. A definition
+        no chunk owns is absent. One read per 500 paths, a range of the (org,
         namespace, embedding_model, path) key."""
         out: dict[tuple[str, str], str] = {}
         for batch in _batched(sorted(set(paths)), 500):
@@ -457,12 +460,12 @@ class FilesMixin(CodeRepoBase):
                     arrayMap(x -> x.2, arraySort(groupUniqArray((start_line, h)))), ','
                 )))) AS fp
                 FROM (
-                    SELECT path, arrayJoin(symbol_ids) AS sid, start_line,
+                    SELECT path, symbol_ids[1] AS sid, start_line,
                            toString(content_hash) AS h
                     FROM loom.code_chunks FINAL
                     WHERE org = {org:String} AND namespace = {ns:String}
                       AND path IN {paths:Array(String)} AND tombstoned_at IS NULL
-                      AND content_hash != ''
+                      AND content_hash != '' AND notEmpty(symbol_ids)
                 )
                 GROUP BY path, sid
                 """,

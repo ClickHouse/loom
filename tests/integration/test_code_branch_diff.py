@@ -78,6 +78,15 @@ _SAME = "def same():\n    return 0\n"
 _NEW = "def brand_new():\n    return 5\n"
 _ELSEWHERE = "def elsewhere():\n    return 6\n"
 
+_STORE = """export interface Store {
+  get(key: string): string;
+  put(key: string): void;
+  size(): number;
+}
+"""
+_STORE_PUT = _STORE.replace("put(key: string)", "put(key: string, value: string)")
+_STORE_SIZE = _STORE.replace("size()", "size(unit: string)")
+
 
 def _git(root: Path, *args: str) -> str:
     return subprocess.run(
@@ -252,3 +261,65 @@ async def test_two_branches_of_one_repository_compared_tip_to_tip(
         await handle_code_branch_diff(
             CodeBranchDiffInput(org=ORG, namespace=ns["feature"], against=ns["main"])
         )
+
+
+async def test_editing_one_method_of_an_interface_marks_only_that_method(
+    ch_client, tmp_path, monkeypatch
+) -> None:
+    """An interface's methods share the container's skeleton chunk. A definition's
+    fingerprint comes from the chunk it owns, so a sibling's edit leaves the others
+    unflagged and out of the overlaps."""
+    from server.auth import authz
+    from server.code.api.models_branch import CodeBranchDiffInput
+    from server.code.app.branch_diff import handle_code_branch_diff
+    from server.code.domain.index import repos as repos_mod
+    from server.code.domain.index.repos import RepoConfig
+    from server.core.ch import get_client
+
+    await get_client().connect()
+    root = tmp_path / "shapes"
+    root.mkdir()
+    _git(root, "init", "-q", "-b", "main")
+    _git(root, "config", "user.email", "it@example.com")
+    _git(root, "config", "user.name", "it")
+    commits = {"main": _commit(root, {"src/store.ts": _STORE})}
+    _git(root, "checkout", "-q", "-b", "feature")
+    commits["feature"] = _commit(root, {"src/store.ts": _STORE_PUT})
+    _git(root, "checkout", "-q", "main")
+    _git(root, "checkout", "-q", "-b", "other")
+    commits["other"] = _commit(root, {"src/store.ts": _STORE_SIZE})
+
+    tag = os.urandom(3).hex()
+    ns = {b: f"code-bd-ts-{b[:4]}-{tag}" for b in commits}
+    entries = [
+        RepoConfig(
+            org=ORG,
+            namespace=ns[b],
+            repo="acme/shapes",
+            git_dir=str(root / ".git"),
+            git_remote="https://github.com/acme/shapes.git",
+            git_branch=b,
+            path_prefixes=("",),
+            github_token="",
+        )
+        for b in ns
+    ]
+    monkeypatch.setattr(repos_mod, "configured_repos", lambda: entries)
+    for cfg in entries:
+        assert await _backfill(monkeypatch, cfg, commits[cfg.git_branch]) == 0
+
+    async def readable(
+        org: str, namespace: str, role: object, *, hides_answer: bool = True
+    ) -> bool:
+        return True
+
+    monkeypatch.setattr(authz, "row_in_scope", readable)
+    out = await handle_code_branch_diff(
+        CodeBranchDiffInput(org=ORG, namespace=ns["feature"], against=ns["main"], overlaps=True)
+    )
+    methods = {"get", "put", "size"}
+    changed = {_name(d.qualified_name) for d in out.definitions} & methods
+    assert changed == {"put"}
+    # `other` edits `size`: the two branches share the interface, not a method
+    shared = {_name(d["qualified_name"]) for o in out.overlaps for d in o.definitions}
+    assert shared & methods == set()
