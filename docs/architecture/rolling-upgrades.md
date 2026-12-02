@@ -1036,7 +1036,7 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     `tests/unit/test_crawl_fleet_migration.py` checks N's side, and the mixed-version
     gate does not check this rule.
 
-69. **A TypeScript delta's held edges** (`ScipFile.held_edges`, written by
+70. **A TypeScript delta's held edges** (`ScipFile.held_edges`, written by
     `scripts/scip_harness/scip_to_delta.py`): a delta that indexed one member lists a
     reference to a term the index holds no definition of apart from the file's `edges`,
     and N's `code_scip_apply` moves it into `edges` when the stored compiler-tier row of
