@@ -443,9 +443,11 @@ class FilesMixin(CodeRepoBase):
     async def definition_fingerprints(
         self, org: str, ns: str, paths: list[str]
     ) -> dict[tuple[str, str], str]:
-        """(path, symbol_id) -> one hash over the content hashes of the live chunks the
-        chunker owns that definition with, in line order: the chunks whose first tag it
-        is. It differs when any line of the definition's text differs and stays equal
+        """(path, symbol_id) -> one hash over the content hashes of the live chunks that
+        carry that definition's text, in line order: a function or container chunk is the
+        definition's by its first tag, and a packed chunk (kind `other`, the SQL statement
+        records) is every tagged statement's, since its text cannot say which statement
+        changed. It differs when any line of the definition's text differs and stays equal
         when the definition only moved, since a chunk's hash covers its text and not its
         position. A container's skeleton chunk lists the body-less declarations inside it
         after its own id, so a declaration is not read from it and has no fingerprint,
@@ -460,8 +462,9 @@ class FilesMixin(CodeRepoBase):
                     arrayMap(x -> x.2, arraySort(groupUniqArray((start_line, h)))), ','
                 )))) AS fp
                 FROM (
-                    SELECT path, symbol_ids[1] AS sid, start_line,
-                           toString(content_hash) AS h
+                    SELECT path,
+                           arrayJoin(if(kind = 'other', symbol_ids, [symbol_ids[1]])) AS sid,
+                           start_line, toString(content_hash) AS h
                     FROM loom.code_chunks FINAL
                     WHERE org = {org:String} AND namespace = {ns:String}
                       AND path IN {paths:Array(String)} AND tombstoned_at IS NULL

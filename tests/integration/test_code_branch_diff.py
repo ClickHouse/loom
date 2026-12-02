@@ -134,6 +134,45 @@ async def _backfill(monkeypatch: Any, cfg: Any, commit: str) -> int:
     return await code_backfill._backfill(args)
 
 
+async def _index_branches(
+    monkeypatch: Any, root: Path, repo: str, commits: dict[str, str]
+) -> dict[str, str]:
+    """One namespace per branch of the repository at `root`, each indexed at its commit."""
+    from server.code.domain.index import repos as repos_mod
+    from server.code.domain.index.repos import RepoConfig
+
+    tag = os.urandom(3).hex()
+    ns = {b: f"code-bd-{repo}-{b[:4]}-{tag}" for b in commits}
+    entries = [
+        RepoConfig(
+            org=ORG,
+            namespace=ns[b],
+            repo=f"acme/{repo}",
+            git_dir=str(root / ".git"),
+            git_remote=f"https://github.com/acme/{repo}.git",
+            git_branch=b,
+            path_prefixes=("",),
+            github_token="",
+        )
+        for b in ns
+    ]
+    monkeypatch.setattr(repos_mod, "configured_repos", lambda: entries)
+    for cfg in entries:
+        assert await _backfill(monkeypatch, cfg, commits[cfg.git_branch]) == 0
+    return ns
+
+
+def _all_readable(monkeypatch: Any) -> None:
+    from server.auth import authz
+
+    async def readable(
+        org: str, namespace: str, role: object, *, hides_answer: bool = True
+    ) -> bool:
+        return True
+
+    monkeypatch.setattr(authz, "row_in_scope", readable)
+
+
 def _name(qualified: str) -> str:
     return re.split(r"[.:#/]+", qualified)[-1]
 
@@ -269,11 +308,8 @@ async def test_editing_one_method_of_an_interface_marks_only_that_method(
     """An interface's methods share the container's skeleton chunk. A definition's
     fingerprint comes from the chunk it owns, so a sibling's edit leaves the others
     unflagged and out of the overlaps."""
-    from server.auth import authz
     from server.code.api.models_branch import CodeBranchDiffInput
     from server.code.app.branch_diff import handle_code_branch_diff
-    from server.code.domain.index import repos as repos_mod
-    from server.code.domain.index.repos import RepoConfig
     from server.core.ch import get_client
 
     await get_client().connect()
@@ -289,31 +325,8 @@ async def test_editing_one_method_of_an_interface_marks_only_that_method(
     _git(root, "checkout", "-q", "-b", "other")
     commits["other"] = _commit(root, {"src/store.ts": _STORE_SIZE})
 
-    tag = os.urandom(3).hex()
-    ns = {b: f"code-bd-ts-{b[:4]}-{tag}" for b in commits}
-    entries = [
-        RepoConfig(
-            org=ORG,
-            namespace=ns[b],
-            repo="acme/shapes",
-            git_dir=str(root / ".git"),
-            git_remote="https://github.com/acme/shapes.git",
-            git_branch=b,
-            path_prefixes=("",),
-            github_token="",
-        )
-        for b in ns
-    ]
-    monkeypatch.setattr(repos_mod, "configured_repos", lambda: entries)
-    for cfg in entries:
-        assert await _backfill(monkeypatch, cfg, commits[cfg.git_branch]) == 0
-
-    async def readable(
-        org: str, namespace: str, role: object, *, hides_answer: bool = True
-    ) -> bool:
-        return True
-
-    monkeypatch.setattr(authz, "row_in_scope", readable)
+    ns = await _index_branches(monkeypatch, root, "shapes", commits)
+    _all_readable(monkeypatch)
     out = await handle_code_branch_diff(
         CodeBranchDiffInput(org=ORG, namespace=ns["feature"], against=ns["main"], overlaps=True)
     )
@@ -323,3 +336,51 @@ async def test_editing_one_method_of_an_interface_marks_only_that_method(
     # `other` edits `size`: the two branches share the interface, not a method
     shared = {_name(d["qualified_name"]) for o in out.overlaps for d in o.definitions}
     assert shared & methods == set()
+
+
+_SQL_TEST = "tests/queries/0_stateless/00001_statements.sql"
+
+
+def _sql_test(second: int) -> str:
+    """Five statements. The first three are small and pack into one chunk; the fourth
+    is large enough to start the next, which takes the fifth."""
+    return (
+        "-- Tags: no-parallel\n\n"
+        "SELECT count() FROM numbers(10) WHERE number = 1;\n"
+        f"SELECT count() FROM numbers(10) WHERE number = {second};\n"
+        "SELECT count() FROM numbers(10) WHERE number = 3;\n"
+        f"SELECT '{'x' * 1900}';\n"
+        "SELECT count() FROM numbers(10) WHERE number = 5;\n"
+    )
+
+
+async def test_editing_one_sql_statement_flags_the_statements_of_its_chunk_only(
+    ch_client, tmp_path, monkeypatch
+) -> None:
+    """With statement records on, a chunk packs consecutive statements and is tagged with
+    all of them. Its text cannot say which one changed, so every statement of that chunk
+    is listed, the edited one among them, and the statements of other chunks are not."""
+    from server.code.api.models_branch import CodeBranchDiffInput
+    from server.code.app.branch_diff import handle_code_branch_diff
+    from server.core.ch import get_client
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "code_sql_statement_records", True)
+    await get_client().connect()
+    root = tmp_path / "sqltests"
+    root.mkdir()
+    _git(root, "init", "-q", "-b", "main")
+    _git(root, "config", "user.email", "it@example.com")
+    _git(root, "config", "user.name", "it")
+    commits = {"main": _commit(root, {_SQL_TEST: _sql_test(2)})}
+    _git(root, "checkout", "-q", "-b", "feature")
+    commits["feature"] = _commit(root, {_SQL_TEST: _sql_test(20)})
+
+    ns = await _index_branches(monkeypatch, root, "sqltests", commits)
+    _all_readable(monkeypatch)
+    out = await handle_code_branch_diff(
+        CodeBranchDiffInput(org=ORG, namespace=ns["feature"], against=ns["main"])
+    )
+    flagged = {_name(d.qualified_name) for d in out.definitions}
+    assert "stmt_0002" in flagged
+    assert flagged <= {"stmt_0001", "stmt_0002", "stmt_0003"}

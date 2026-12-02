@@ -12,8 +12,8 @@ from typing import Any
 
 # path -> (git blob sha, content sha256); either may be '' on a row older than its column.
 Manifest = dict[str, tuple[str, str]]
-# (path, symbol_id) -> a hash of the definition's chunk texts in line order; a definition
-# no chunk is tagged with is absent.
+# (path, symbol_id) -> a hash of the texts of the chunks that carry the definition, in line
+# order; a definition no chunk carries is absent.
 Fingerprints = dict[tuple[str, str], str]
 
 
