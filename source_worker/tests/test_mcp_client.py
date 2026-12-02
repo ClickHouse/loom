@@ -500,7 +500,7 @@ def test_mapping_refuses_text_results_and_non_object_schemas() -> None:
         replace(mapping, output_schema={"type": "string"}),
     ):
         with pytest.raises(MCPSourceError, match="^MCP source config$"):
-            validate_mcp_tool_mapping(refused)
+            validate_mcp_tool_mapping(refused, policy=MCPDataPolicy())
 
 
 @pytest.mark.parametrize(
@@ -515,7 +515,7 @@ def test_mapping_refuses_text_results_and_non_object_schemas() -> None:
 def test_mapping_refuses_unlisted_schema_keywords(schema: dict[str, Any]) -> None:
     mapping = MCPToolMapping("read", {"type": "object"}, schema, "id")
     with pytest.raises(MCPSourceError, match="^MCP source schema$"):
-        validate_mcp_tool_mapping(mapping)
+        validate_mcp_tool_mapping(mapping, policy=MCPDataPolicy())
 
 
 @pytest.mark.parametrize(
@@ -534,7 +534,9 @@ def test_mapping_refuses_unlisted_schema_keywords(schema: dict[str, Any]) -> Non
     ],
 )
 def test_mapping_accepts_listed_schema_keywords(schema: dict[str, Any]) -> None:
-    validate_mcp_tool_mapping(MCPToolMapping("read", {"type": "object"}, schema, "id"))
+    validate_mcp_tool_mapping(
+        MCPToolMapping("read", {"type": "object"}, schema, "id"), policy=MCPDataPolicy()
+    )
 
 
 @pytest.mark.parametrize("field", ["items_path", "id_path", "text_path"])

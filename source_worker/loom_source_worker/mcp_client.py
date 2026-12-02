@@ -428,15 +428,8 @@ def _validate(schema: dict[str, Any], value: Any, maximum: int, policy: MCPDataP
         raise MCPSourceError("schema")
 
 
-_DEFAULT_DATA_POLICY = MCPDataPolicy()
-
-
-def validate_mcp_tool_mapping(
-    mapping: MCPToolMapping, *, policy: MCPDataPolicy = _DEFAULT_DATA_POLICY
-) -> None:
+def validate_mcp_tool_mapping(mapping: MCPToolMapping, *, policy: MCPDataPolicy) -> None:
     """Validate an operator contract without opening a session or granting authority."""
-    if type(policy) is not MCPDataPolicy:
-        raise MCPSourceError("config")
     _string(mapping.name, 128)
     _string(mapping.argument_name, 128)
     _schema(mapping.input_schema, policy)
@@ -537,12 +530,10 @@ def _resource_value(
     return "\n".join(texts), _string(mime_type, 128)
 
 
-def _check_tool_schema(tool: types.Tool, mapping: MCPToolMapping, policy: MCPDataPolicy) -> None:
-    _schema(tool.inputSchema, policy)
+def _check_tool_schema(tool: types.Tool, mapping: MCPToolMapping) -> None:
+    # The operator's schemas were validated at startup; the advertised ones must equal them.
     if _json(tool.inputSchema, 16_384) != _json(mapping.input_schema, 16_384):
         raise MCPSourceError("schema")
-    if tool.outputSchema is not None:
-        _schema(tool.outputSchema, policy)
     expected = mapping.output_schema if mapping.require_output_schema else None
     if _json(tool.outputSchema, 16_384) != _json(expected, 16_384):
         raise MCPSourceError("schema")
@@ -1069,7 +1060,7 @@ class MCPSourceClient:
                     raise MCPSourceError("schema")
                 seen.add(tool.name)
                 if tool.name == read.name:
-                    _check_tool_schema(tool, read, policy)
+                    _check_tool_schema(tool, read)
                     found = True
             if len(seen) > limits.max_results:
                 raise MCPSourceError("limit")
