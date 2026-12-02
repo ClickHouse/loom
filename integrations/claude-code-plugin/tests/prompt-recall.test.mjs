@@ -107,6 +107,8 @@ test("renderRecall keeps whole records under the cap and caps the seen list", ()
 /** The lines of a recall's block: what follows the header, the open tag and the note, up
  *  to the close tag. */
 const recalled = (text) => text.split("\n").slice(3, -1);
+// What the memories open with when one of them shows its text and names no writer.
+const OWN = "A memory shown with no by= is your own write.";
 
 const HELD = "1".repeat(40);
 const ELSEWHERE = "2".repeat(40);
@@ -202,7 +204,7 @@ test("a record linked to a file of the checkout is one line at the prompt: its k
   // A record no longer than the line that would stand for it is added whole.
   const brief = "- [memory:ns/fix] `load_rows` drops the last row.";
   const short = linked([["memory:ns/fix", brief]], PLACES, "why does the nightly import lose a row?");
-  assert.deepEqual(recalled(renderRecall(short.pack, [], { defer: short.defer }).text), [brief]);
+  assert.deepEqual(recalled(renderRecall(short.pack, [], { defer: short.defer }).text), [OWN, brief]);
 });
 
 test("a prompt that names a record's file or definition gets the record", () => {
@@ -291,10 +293,10 @@ test("a fix record the checkout already holds stays the one line that names its 
   const { pack, defer } = linked([["memory:ns/fix", LINKED]], PLACES, "why does the nightly import lose a row?");
   pack.section_meta.memories.session_changes = { "memory:ns/fix": { commit, fixed: "Fixed in src/pkg/loader.py." } };
   const { text } = renderRecall(pack, [], { defer, holds: () => true });
-  assert.match(
-    recalled(text)[0],
-    /fixed_in=aaaaaaaaaaaa, which this checkout holds\] Fixed in src\/pkg\/loader\.py\.$/,
-  );
+  assert.deepEqual(recalled(text), [
+    OWN,
+    "- [memory:ns/fix fixed_in=aaaaaaaaaaaa, which this checkout holds] Fixed in src/pkg/loader.py.",
+  ]);
   // A cause the checkout's commit removed is left out, with no line to its file.
   pack.section_meta.memories.session_changes["memory:ns/fix"] = { commit };
   assert.deepEqual(renderRecall(pack, [], { defer, holds: () => true }), { text: "", seen: [] });
@@ -312,8 +314,9 @@ test("the records beside one left to the file hook are recalled under the header
   );
   const { text, seen } = renderRecall(pack, [], { defer });
   assert.match(text, /^Loom recall for this prompt:\n<loom-recalled-data id="[0-9a-f]{16}">\n/);
-  // In the pack's order, and with no sentence on a label the line does not carry.
-  assert.deepEqual(recalled(text), [POINTER, "- [memory:ns/rule] Changelog entries only for user-visible changes."]);
+  // In the pack's order, with no sentence on a label the line does not carry; the rule
+  // names no writer, so the lines open with what that means.
+  assert.deepEqual(recalled(text), [OWN, POINTER, rule]);
   assert.deepEqual(seen, ["memory:ns/fix", "memory:ns/rule"]);
 });
 
@@ -501,20 +504,68 @@ test("a record the pack cut after a whole one is left out, and a label's sentenc
 const OWN_LABEL = "- [memory:linked-records-notes/relation_alias_storage_and_lookup_in_query] ";
 const own = (chars) => `${OWN_LABEL}"${"r".repeat(chars - 2)}"`;
 
-test("a one-record recall is its header, its block's tags and note, and the record's line", () => {
+test("a one-record recall is its header, its block's tags and note, and the record's line under what its missing writer means", () => {
   const cite = "memory:linked-records-notes/relation_alias_storage_and_lookup_in_query";
   const { text, seen } = renderRecall(memories([[cite, own(630)]]), []);
   const lines = text.split("\n");
-  assert.equal(lines.length, 5);
+  assert.equal(lines.length, 6);
   assert.equal(lines[0], "Loom recall for this prompt:");
   assert.match(lines[1], /^<loom-recalled-data id="[0-9a-f]{16}">$/);
   assert.equal(lines[2], NOTE);
-  assert.equal(lines[3], own(630));
-  assert.match(lines[4], /^<\/loom-recalled-data id="[0-9a-f]{16}">$/);
-  // 295 characters around the record's line: the header 28, the tags 85, the note 178, four line ends.
+  assert.equal(lines[3], OWN);
+  assert.equal(lines[4], own(630));
+  assert.match(lines[5], /^<\/loom-recalled-data id="[0-9a-f]{16}">$/);
+  // 341 characters around the record's line: the header 28, the tags 85, the note 178, the
+  // sentence 45, five line ends.
   assert.equal(NOTE.length, 178);
-  assert.equal(text.length, 295 + 75 + 630);
+  assert.equal(OWN.length, 45);
+  assert.equal(text.length, 341 + 75 + 630);
   assert.deepEqual(seen, [cite]);
+});
+
+test("a recall says what a memory with no writer is only where it shows one", () => {
+  const mine = "- [memory:ns/mine] Changelog entries only for user-visible changes.";
+  const theirs = "- [memory:ns/theirs by=human:mallory@example.com] Deploys are Tue/Thu.";
+  const unknown = "- [memory:ns/shared by=unknown] The loader reads rows in batches of 512.";
+  // Another person's write and a row with no single writer name one: nothing is said.
+  const labelled = memories([
+    ["memory:ns/theirs", theirs],
+    ["memory:ns/shared", unknown],
+  ]);
+  assert.deepEqual(recalled(renderRecall(labelled, []).text), [theirs, unknown]);
+  // The reader's own write beside them: the sentence, once, ahead of the lines.
+  const mixed = memories([
+    ["memory:ns/theirs", theirs],
+    ["memory:ns/mine", mine],
+  ]);
+  assert.deepEqual(recalled(renderRecall(mixed, []).text), [OWN, theirs, mine]);
+  // Only what was not seen is shown: with the reader's own line seen, nothing is said.
+  assert.deepEqual(recalled(renderRecall(mixed, ["memory:ns/mine"]).text), [theirs]);
+  // A line that stands for a record left to a file read shows no text: it is no such memory.
+  const left = linked([["memory:ns/fix", LINKED]], PLACES, "why does the nightly import lose a row?");
+  assert.deepEqual(recalled(renderRecall(left.pack, [], { defer: left.defer }).text), [POINTER]);
+  // With another plane the sentence is inside the memories' tag; a decision always names its writer.
+  const decisions = {
+    section: "decisions",
+    label: "governance.decisions",
+    rendered: "- [ns/d1 by=human:alice@example.com] pick a store → decided: ClickHouse",
+    citations: ["decision:ns/d1"],
+  };
+  const planes = { ...memories([["memory:ns/mine", mine]]) };
+  planes.blocks = [...planes.blocks, decisions];
+  assert.deepEqual(recalled(renderRecall(planes, []).text), [
+    "<recall.memories>",
+    OWN,
+    mine,
+    "</recall.memories>",
+    "<governance.decisions>",
+    decisions.rendered,
+    "</governance.decisions>",
+  ]);
+  // The room for the records counts the sentence: the text stays within the cap.
+  const full = memories([["memory:ns/mine", `- [memory:ns/mine] ${"The loader reads rows. ".repeat(100)}`]]);
+  const cut = renderRecall(full, [], { maxChars: 600 }).text;
+  assert.ok(cut.length <= 600 && recalled(cut)[0] === OWN && cut.includes("[cut here"), cut);
 });
 
 test("the default cap holds a capture's record whole as a server that labels every line writes it", () => {

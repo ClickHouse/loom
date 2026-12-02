@@ -29,7 +29,8 @@
 //
 // Active retrieval as a hook: the model gets what memory knows about the
 // prompt without having to ask, as one data block under a short header, with
-// one line of guard and no plane tag around memories that answer alone. Pull
+// one line of guard, no plane tag around memories that answer alone, and one
+// sentence on what a memory with no `by=` is where one is shown. Pull
 // (the agent calling memory.search itself) stays the correctness lever; this
 // is the cost lever.
 
@@ -459,13 +460,25 @@ function leadFor(lead, lines) {
   });
 }
 
+// What a memory's line with no writer means. The server names the writer of every
+// memory but the reader's own (`by=`) and says so on the first line of a whole pack,
+// which a recall, built from the pack's blocks, does not carry: the memories open
+// with it when one of them shows its text with no `by=`.
+const OWN_WRITE = "A memory shown with no by= is your own write.";
+
+/** Whether `line`, a record's line, names no writer among its labels. The server
+ *  escapes `=` and brackets in a key and a name, so the record's own text cannot
+ *  write the label. */
+const namesNoWriter = (line) => /^- \[(?![^\]]* by=)[^\]]*\]/.test(line);
+
 /** The planes' records as the block holds them, each plane's inside its tag. Memories
  *  that answer alone are their lines alone: a memory's citation names its plane
- *  (`memory:`), which a decision's and a procedure's does not. */
+ *  (`memory:`), which a decision's and a procedure's does not. A part that shows the
+ *  reader's own write (`own`) opens with what its missing label means (OWN_WRITE). */
 const partText = (parts) =>
   parts
     .map((p) => {
-      const lines = [...leadFor(p.lead, p.lines), ...p.lines].join("\n");
+      const lines = [...(p.own ? [OWN_WRITE] : []), ...leadFor(p.lead, p.lines), ...p.lines].join("\n");
       return parts.length > 1 || !p.memories ? `<${p.tag}>\n${lines}\n</${p.tag}>` : lines;
     })
     .join("\n");
@@ -493,7 +506,8 @@ function cutRecord(text, max, key) {
 /**
  * Render the recall records the session has not seen, in pack order, inside the
  * recalled-data block under one header line: at most `cap` planes, each under
- * its plane label unless memories answer alone (partText), and whole
+ * its plane label unless memories answer alone, the memories under what a
+ * line with no writer means when one shows the reader's own write (partText), and whole
  * records, each added while the text stays within `maxChars` (a record that
  * does not fit is left out, never cut between the others). A block's only
  * record that the server cut is added as a cut record (cutRecord). When no
@@ -541,18 +555,24 @@ export function renderRecall(
         const file = memories && item.cite && record?.text === item.text ? defer(item.cite) : "";
         const pointer = file ? filePointer(item.cite, file) : "";
         // A record no longer than the line that stands for it is added whole.
-        return pointer && pointer.length < item.text.length ? { ...record, text: pointer, cut: false } : record;
+        return pointer && pointer.length < item.text.length
+          ? { ...record, text: pointer, cut: false, pointer: true }
+          : record;
       })
       .filter(Boolean);
-    const part = { tag: b.label || b.section, memories, lead, lines: [] };
+    const part = { tag: b.label || b.section, memories, lead, lines: [], own: false };
     for (const record of [...records.filter((r) => !r.later), ...records.filter((r) => r.later)]) {
       const own = record.cite ? [record.cite] : cites;
       // The key a cut record is read whole by: its citation, else its label's.
       const key = record.cite || record.text.slice(3).split(/[\s\]]/, 1)[0];
-      first ??= { ...part, text: record.text, cites: own, key };
+      // The reader's own write: a memory that shows its text and names no writer.
+      const mine = memories && !record.pointer && namesNoWriter(record.text);
+      first ??= { ...part, own: mine, text: record.text, cites: own, key };
       const line = record.cut ? cutRecord(record.text, Infinity, key) : record.text;
-      if (!line || partText([...parts, { ...part, lines: [...part.lines, line] }]).length > room) continue;
+      const grown = { ...part, own: part.own || mine, lines: [...part.lines, line] };
+      if (!line || partText([...parts, grown]).length > room) continue;
       part.lines.push(line);
+      part.own = grown.own;
       shown(own);
     }
     if (part.lines.length) parts.push(part);

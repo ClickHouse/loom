@@ -310,8 +310,74 @@ def test_only_the_readers_own_row_names_no_writer() -> None:
         assert _hit_author(own, inp, hit, label=_writer_label) == ""
     # a request with no principal has no row of its own
     assert _writer_label(["human:alice@example.com"]) == " by=human:alice@example.com"
-    # the pack's first line tells the reader the rule
-    assert DATA_NOTE.endswith("a memory with no by= is your own write.")
+
+
+def _unlabelled(body: str) -> list[str]:
+    """The item lines of a section's `body` whose label names no writer."""
+    items = [line for line in body.split("\n") if line.startswith("- ")]
+    return [line for line in items if " by=" not in _label(line)]
+
+
+def test_the_rule_for_a_line_with_no_writer_is_given_for_the_memories_section_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The pack's first line says a line with no `by=` is the reader's own write of the
+    `memories` section only. A profile or knowledge entry of the memory stack names no
+    writer whoever wrote it, and in `memories` only the reader's own row names none."""
+    from server.memory.api.models_lifecycle import MemoryStackOutput, _StackEntry
+
+    mallory = "human:mallory@example.com"
+    _dead_sections(monkeypatch, "handle_memory_stack")
+
+    async def _stack(inp: Any) -> MemoryStackOutput:
+        entries = [
+            _StackEntry(section="profile", memory_key="profile.render", value="terse", tokens=1),
+            _StackEntry(
+                section="pinned", memory_key="team/pin", value="p", tokens=1, actor=mallory
+            ),
+            _StackEntry(section="knowledge", memory_key="doc://handbook", value="a page", tokens=1),
+        ]
+        return MemoryStackOutput(
+            entries=entries, tokens_used=3, tokens_budget=900, truncated=False, section_counts={}
+        )
+
+    async def _list(ident: Any, *, pinned_only: bool = False, **kw: Any) -> list[Any]:
+        def row(key: str, actor: str) -> Any:
+            return NS(
+                agent="a",
+                user_id="-",
+                session_id="-",
+                memory_key=key,
+                value=f"text of {key}",
+                confidence=1.0,
+                valid_at=None,
+                created_at=datetime(2026, 9, 1),
+                status="active",
+                actor=actor,
+                tags=[],
+                source_trace="",
+            )
+
+        return [] if pinned_only else [row("my/note", writer_actor()), row("team/rule", mallory)]
+
+    install_pack_target(monkeypatch, "server.memory.app.stack.handle_memory_stack", _stack)
+    monkeypatch.setattr("server.memory.store.list_by_namespace", _list)
+    with acting_as(ME):
+        out = _pack(mode="startup", only_sections=["memory_stack", "memories"])
+
+    first, stack, memories = out.rendered.split("\n\n")
+    assert first == DATA_NOTE
+    assert first.endswith("a line of the memories section with no by= is your own write.")
+    assert stack.startswith("<memory_stack>\n") and memories.startswith("<memories>\n")
+    # other people's stack entries with no writer are outside the section the rule names
+    assert _unlabelled(stack) == [
+        "- [profile/profile.render] terse",
+        "- [knowledge/doc://handbook] a page",
+    ]
+    assert f"- [pinned/team/pin by={mallory}] p" in stack
+    # and in that section the one line with no writer is the reader's own row
+    assert _unlabelled(memories) == ["- [memory:ns/my/note date=2026-09-01] text of my/note"]
+    assert f"[memory:ns/team/rule by={mallory}" in memories
 
 
 @pytest.mark.parametrize("private_rows", [1, 2])

@@ -674,7 +674,9 @@ in.
   `LOOM_PROMPT_RECALL_MAX_CHARS` (1600). The text is one header line,
   `Loom recall for this prompt:`, and one recalled-data block: its two
   tags, one line of note, and the records, each plane's under its tag;
-  memories that answer alone are under none. Records are added whole, in the
+  memories that answer alone are under none, and memories that show the
+  reader's own write (a line with its text and no `by=`) open with
+  `A memory shown with no by= is your own write.` Records are added whole, in the
   pack's order, while the text stays within the cap: one that does not fit
   is left out, and a record the pack cut after a whole one is left out with
   it. A record is cut only when it is the one record there is to give: a

@@ -228,8 +228,9 @@ guide change.
 - A line of the `memories` section is `- [<citation> <labels>] <text>`, or `- [<citation>] <text>` with no label: it
   carries a label only where the label tells the reader something to act on. `source=` is printed for a hit that is not a plain fact (a transcript chunk,
   a summary). `by=<actor>` names the writer of a memory another principal wrote, and `by=unknown` a memory with no
-  single recorded writer; a line with no `by=` is the caller's own write, which the pack's first line says. A line of
-  the `decisions` section names its writer whoever wrote it. `code_state=`, `rev=` and the day are
+  single recorded writer; a line with no `by=` is the caller's own write, which the pack's first line says of this
+  section alone. A line of the `decisions` section names its writer whoever wrote it, and a profile or knowledge
+  entry of `memory_stack`, a `knowledge` passage and a `conversations` line name none. `code_state=`, `rev=` and the day are
   printed for a link that is not `fresh` ([memories linked to code](../concepts/memory.md#memories-linked-to-code)).
   The key is on the line once, in the citation; a key the label escapes also follows the text as `(#<key>)`.
 - A section that fails is empty; the pack still answers.

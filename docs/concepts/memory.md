@@ -715,7 +715,9 @@ The links are read where the code is:
   `(code moved: …)` ahead of the text. A `memory.for_file` line and a `context.pack`
   memory line show no state, commit or day for a `fresh` link, which asks nothing of the
   reader: on those two reads a line with no state is of a memory whose code is as it was
-  written against, or of one that names no code.
+  written against, or of one that names no code. A row of a review brief's `rationale`
+  carries the `memory.for_file` line, so its `line` shows no state for a `fresh` link
+  either; its `code_state` field holds the state of every row.
 - `memory.get` returns the links as `code` (each with its lines, any `suggestion`, and
   `was_path` and `was_symbol` when the code moved); `memory.search` hits
   read from a memory's own row carry its worst link as `code_state` and, when that is
@@ -757,7 +759,8 @@ The links are read where the code is:
   `memory.for_file` line. A block takes the sentence's room from the budget of the row
   that prints with it, so a row left out takes its part of the sentence with it. A
   `memory.for_file` block and a `context.pack` memory block whose lines show no state
-  print no sentence.
+  print no sentence. A review brief's `note` explains the `code_state` field of its
+  rows, so a section whose rows are all `fresh` keeps it.
 - A link compares a memory with the repository as indexed. What a coding session wrote
   of code as it was before a change the session then made (the cause of a bug it fixed,
   its fix record) is marked for a second comparison, which only the caller can make: a
