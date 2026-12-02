@@ -490,10 +490,12 @@ async def stop_subjects(
     respect_cutoff: bool = False,
 ) -> None:
     """Revocation callers pass every spelling they covered, including repeat/error tails.
-    `erase_owner` also deletes the source worker accounts, enrollment challenges and
-    reader links of every owner the spellings reach (`_erase_worker_owners`), after the
-    accounts are stopped and their provider revocations have run."""
+    `erase_owner` implies `respect_cutoff`, and also deletes, by the cutoff rule, the
+    source worker accounts, enrollment challenges and reader links of every owner the
+    spellings reach (`_erase_worker_owners`), after the accounts are stopped and their
+    provider revocations have run."""
     set_query_tag("knowledge.connected_accounts.stop_subjects")
+    respect_cutoff = respect_cutoff or erase_owner
     ended = []
     async with asyncio.timeout(settings.knowledge_connected_stop_timeout_s):
         found = await store.owned(subjects, org=org)

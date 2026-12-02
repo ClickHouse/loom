@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 from types import SimpleNamespace
@@ -139,12 +140,15 @@ async def test_owner_deletion_erases_the_subjects_source_worker_rows(
         return 1
 
     monkeypatch.setattr(store, "owned", owned)
+    monkeypatch.setattr(store, "owner_identities", owner_identities)
     monkeypatch.setattr(worker_accounts, "owners", owners)
     monkeypatch.setattr(worker_accounts, "owner_identities", owner_identities)
     monkeypatch.setattr(accounts.aliases, "verified_spellings", verified_spellings)
     monkeypatch.setattr(accounts.revocation, "cutoffs", outright)
     monkeypatch.setattr(worker_accounts, "erase_subject", erase_subject)
-    await accounts.stop_subjects(["person", "person@example.com"], erase_owner=erase_owner)
+    await accounts.stop_subjects(
+        ["person", "person@example.com"], erase_owner=erase_owner, respect_cutoff=True
+    )
     if erase_owner:
         assert looked == [(["person", "person@example.com"], None)]
         assert erased == [("other", "person"), ("team", "person")]
@@ -155,8 +159,6 @@ async def test_owner_deletion_erases_the_subjects_source_worker_rows(
 async def test_a_failed_worker_erasure_still_stops_and_revokes_every_account(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from contextlib import asynccontextmanager
-
     from server.knowledge.store import pg_mcp_worker_enrollment as worker_accounts
 
     account = ConnectedAccount(org="team", subject="person", kind="gdrive", connection_id="c")
@@ -169,7 +171,7 @@ async def test_a_failed_worker_erasure_still_stops_and_revokes_every_account(
         return account
 
     @asynccontextmanager
-    async def account_lease(*args: object):
+    async def account_lease(*args: object) -> AsyncIterator[None]:
         yield
 
     async def stop_locked(current: ConnectedAccount) -> ConnectedAccount:
@@ -189,6 +191,7 @@ async def test_a_failed_worker_erasure_still_stops_and_revokes_every_account(
         raise RuntimeError("postgres unavailable")
 
     monkeypatch.setattr(store, "owned", owned)
+    monkeypatch.setattr(store, "owner_identities", no_owners)
     monkeypatch.setattr(store, "get", get)
     monkeypatch.setattr(accounts, "account_lease", account_lease)
     monkeypatch.setattr(accounts, "_stop_locked", stop_locked)
@@ -208,7 +211,7 @@ async def test_a_failed_worker_erasure_still_stops_and_revokes_every_account(
     monkeypatch.setattr(accounts.revocation, "cutoffs", outright)
     monkeypatch.setattr(worker_accounts, "erase_subject", erase_subject)
     with pytest.raises(RuntimeError, match="postgres unavailable"):
-        await accounts.stop_subjects(["person"], erase_owner=True)
+        await accounts.stop_subjects(["person"], erase_owner=True, respect_cutoff=True)
     assert done == ["stopped", "erased", "revoked"]
 
 

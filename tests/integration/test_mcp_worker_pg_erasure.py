@@ -170,9 +170,9 @@ async def test_a_user_erasure_by_a_subject_s_string_deletes_no_worker_row(
 async def test_an_owner_deletion_removes_the_subject_s_rows_in_every_namespace(
     stores: Connection, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Through the canonical-owner lifecycle SCIM deletion calls, with the subject
-    revoked outright as a deletion leaves it; the collections' approvals and another
-    subject's rows stay."""
+    """Through the lifecycle call SCIM deletion makes, with an outright revocation
+    stubbed for the subject as a deletion leaves it; the collections' approvals and
+    another subject's rows stay."""
     from server.auth import revocation
     from server.knowledge.app import connected_accounts
 
