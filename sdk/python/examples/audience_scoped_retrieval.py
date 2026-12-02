@@ -40,7 +40,8 @@ TOP_K = 10
 # `knowledge.search` takes `namespace` and at most 100 `namespaces`; a wider scope is
 # searched in batches of this size.
 SEARCH_COLLECTIONS = 101
-# Another server process applies a grant or a revoke within about one ACL poll.
+# Another server process applies a grant or a revoke within about one ACL poll (1 s);
+# 10 s also covers the grant cache's TTL, which applies it while a watermark is missing.
 ACL_WAIT_S = 10
 SEARCH_POLL_S = 0.5
 
@@ -384,8 +385,7 @@ async def ask_after_a_revoke(host: Host, person: str, lead: str, support: str) -
     shared = host.conversation(person, "channel:support")
 
     # 5. The lead takes the person's grant away: the shared reply has nothing to draw
-    # on, and the citation it held no longer opens. Another server process applies a
-    # revoke within about one ACL poll, so the check waits for it.
+    # on, and the citation it held no longer opens.
     cited = next(iter(shared.passages), None)
     if cited is None:
         return ["the shared conversation holds no citation to open"]
@@ -423,8 +423,8 @@ async def search_until(
     talk: Conversation,
     done: Callable[[list[dict[str, str]]], bool],
 ) -> list[dict[str, str]]:
-    """Search until `done` holds for the passages, or ACL_WAIT_S passes. A process may lag
-    behind a grant or a revoke for about one ACL poll; the caller checks the last result."""
+    """Search until `done` holds for the passages, or ACL_WAIT_S passes; the caller
+    checks the last result."""
     deadline = time.monotonic() + ACL_WAIT_S
     while True:
         found = list(await host.call_tool(talk, "search", {"query": QUESTION}))
