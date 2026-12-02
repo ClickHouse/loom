@@ -665,3 +665,15 @@ def test_doctor_placement_keeps_unavailable_missing_and_unlimited_apart(
     monkeypatch.setattr(cell_cli, "_read_row", lambda _router, _name: answer)
     name, got, text = doctor_capacity._placement()
     assert (name, got) == ("capacity_placement", grade) and detail in text
+
+
+def test_doctor_placement_shows_the_operator_routers_refusal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.cli import cell as cell_cli
+    from server.cli import doctor_capacity
+
+    monkeypatch.setattr(settings, "cell", "eu-1")
+    refusal = "the operator credential goes only to an https router"
+    monkeypatch.setattr(cell_cli, "operator_router", lambda _args: refusal)
+    assert doctor_capacity._placement() == ("capacity_placement", "WARN", f"unavailable: {refusal}")

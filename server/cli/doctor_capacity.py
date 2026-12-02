@@ -25,8 +25,8 @@ def _placement() -> tuple[str, str, str]:
     if not is_cell_name(settings.cell):
         return "capacity_placement", WARN, "unavailable: no configured cell"
     router = cell_cli.operator_router(argparse.Namespace(router=None))
-    if isinstance(router, str):
-        return "capacity_placement", WARN, "unavailable: operator router is not configured"
+    if isinstance(router, str):  # the operator router's own refusal, which says why
+        return "capacity_placement", WARN, f"unavailable: {router}"
     try:
         row = cell_cli._read_row(router, settings.cell)
     except Exception:  # noqa: BLE001 — an unread directory is a warning, never a pass

@@ -23,7 +23,7 @@ _reading = False
 def model() -> dict[str, object]:
     """Historical decimal-byte baselines, never a current disk measurement."""
     return {
-        "source": "historical small-data storage observation (docs/benchmarks/results.md)",
+        "source": "historical storage observation (docs/benchmarks/results.md#memory-at-scale)",
         "unit": "bytes_per_key",
         "clickhouse": 13_600,
         "postgres": 6_800,
