@@ -422,11 +422,21 @@ async def _build(
             unreachable_lines.extend(shown_unreachable)
             # A dependency this host cannot fetch is noted; it is retried only beside a
             # module that failed (below).
-            broken_dirs, unreachable_dirs = log.module_dirs()
-            still_failing.update((m, base) for m in broken_dirs)
-            unfetched.update((m, base) for m in unreachable_dirs)
             # One delta per module the harness ran over (a full run: every go.mod it lists)
             expected = modules or await _module_dirs(checkout)
+            # The retry map keys the next pass's builds: only a module this run selected
+            # enters it, whatever the output names.
+            selected = {d or "." for d in expected}
+            broken_dirs, unreachable_dirs = log.module_dirs()
+            still_failing.update((m, base) for m in broken_dirs if m in selected)
+            unfetched.update((m, base) for m in unreachable_dirs if m in selected)
+            if foreign := len({*broken_dirs, *unreachable_dirs} - selected):
+                logger.warning(
+                    "code_scip_go_delta: %s: %d module names in the harness output are not "
+                    "modules of this run; not retried",
+                    cfg.namespace,
+                    foreign,
+                )
             paths = await asyncio.to_thread(_deltas, out_dir, len(expected))
             for path in paths:
                 delta = await open_tier_delta(repo, cfg, WATERMARK, base, target, path, shape)

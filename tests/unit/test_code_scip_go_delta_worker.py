@@ -1274,3 +1274,39 @@ async def test_a_module_that_cannot_be_fetched_stays_a_note_when_a_value_overlap
     record = tier_health.parse("go", state["tier_health:go"])
     assert record.state == "unavailable"  # the kind is read as printed, not from the mask
     assert not state.get("scip_commit_go_retry")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["../x", "/etc/cron.d", "other"])
+async def test_the_retry_map_admits_only_the_modules_this_run_selected(
+    monkeypatch, tmp_path: Path, name: str
+) -> None:
+    from server.code.domain.index import tier_health
+
+    state = {"git_head": "b" * 40, "scip_commit_go": "a" * 40}
+    calls: list[tuple[str, str, list[str]]] = []
+    # the output also names a module that was not selected, as a broken one and as one
+    # whose dependency cannot be fetched
+    extra = f"skip {name}: scip-go failed: x\n{_PRIVATE.replace('svc', name)}\n"
+    logs = {"lib": "skip lib: scip-go failed: x\n", "svc": f"{_PRIVATE}\n"}
+
+    async def fake_harness(co, base, head, out_dir, modules, cfg):
+        calls.append((base, head, modules))
+        return Unmasked(("".join(logs[m] for m in modules) + extra).encode())
+
+    _host(monkeypatch, tmp_path)
+    monkeypatch.setattr(w, "git", AsyncMock())
+    monkeypatch.setattr(w, "_run_harness", fake_harness)
+    monkeypatch.setattr(w, "_module_dirs", AsyncMock(return_value=["lib", "svc"]))
+    monkeypatch.setattr(w, "_changed_paths", AsyncMock(return_value=["lib/a.go", "svc/a.go"]))
+    p1, p2 = _patched(_stateful_repo(state), [_Cfg()])
+    with p1, p2:
+        await w.run_pass()
+    # only the selected modules are owed, from the base they ran at
+    assert json.loads(state["scip_commit_go_retry"]) == {"lib": "a" * 40, "svc": "a" * 40}
+    assert name not in state["scip_commit_go_retry"]
+    # the lines are still reported
+    assert tier_health.parse("go", state["tier_health:go"]).failing
+    with p1, p2:
+        await w.run_pass()  # no new commit: the next pass builds what the map names
+    assert [modules for _, _, modules in calls] == [["lib", "svc"], ["lib", "svc"]]
