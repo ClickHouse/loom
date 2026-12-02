@@ -1161,6 +1161,8 @@ class MCPSourceClient:
             text, mime_type = _resource_value(
                 result, identity, self._config.limits, self._config.data_policy
             )
-            return MCPEvidence(identity, identity, identity, text, mime_type)
+            return MCPEvidence(
+                resource_id=identity, uri=identity, title=identity, text=text, mime_type=mime_type
+            )
 
         return await self._run(action)
