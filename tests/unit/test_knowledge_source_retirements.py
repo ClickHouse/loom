@@ -165,7 +165,7 @@ def test_remove_refuses_a_worker_row_before_authorization(
         ValidationError, match="worker source, which this build does not manage"
     ) as refused:
         asyncio.run(remove)
-    assert refused.value.to_detail()["code"] == "SOURCE_NOT_SERVED"
+    assert refused.value.to_detail()["code"] == "SOURCE_WORKER_OWNED"
     assert fake.rows == before
 
 

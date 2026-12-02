@@ -1056,7 +1056,7 @@ def test_native_sync_refuses_a_worker_marker_without_writing(fake, monkeypatch, 
     monkeypatch.setattr(connected_sources.request_work, "mark_mirrored", lambda: True)
     before = dict(fake.states)
     body = KnowledgeSourceSyncNowInput(org=ORG, namespace=NS, name=name, full=True)
-    assert _code(app.handle_knowledge_source_sync_now(body)) == "SOURCE_NOT_SERVED"
+    assert _code(app.handle_knowledge_source_sync_now(body)) == "SOURCE_WORKER_OWNED"
     assert fake.states == before
 
 
@@ -1077,7 +1077,7 @@ def test_update_refuses_a_worker_marker_without_writing(fake, monkeypatch, after
     before = dict(fake.rows)
     with pytest.raises(ValidationError, match="which this build does not manage") as refused:
         asyncio.run(app.handle_knowledge_source_update(_update(include=["pdf"])))
-    assert refused.value.to_detail()["code"] == "SOURCE_NOT_SERVED"
+    assert refused.value.to_detail()["code"] == "SOURCE_WORKER_OWNED"
     assert fake.rows == before
 
 
@@ -1102,7 +1102,7 @@ def test_rotate_refuses_a_worker_source(fake, monkeypatch, after_lease):
     )
     with pytest.raises(ValidationError, match="which this build does not manage") as refused:
         asyncio.run(app.handle_knowledge_source_rotate(body))
-    assert refused.value.to_detail()["code"] == "SOURCE_NOT_SERVED"
+    assert refused.value.to_detail()["code"] == "SOURCE_WORKER_OWNED"
     assert fake.rows == before
     assert (len(fake.probes) > len(probes)) is after_lease
 
@@ -1121,7 +1121,7 @@ def test_check_refuses_a_worker_source_before_authorization(fake, monkeypatch):
     body = KnowledgeSourceCheckInput(org=ORG, namespace=NS, name="design-decks")
     with pytest.raises(ValidationError, match="which this build does not manage") as refused:
         asyncio.run(app.handle_knowledge_source_check(body))
-    assert refused.value.to_detail()["code"] == "SOURCE_NOT_SERVED"
+    assert refused.value.to_detail()["code"] == "SOURCE_WORKER_OWNED"
 
 
 def test_the_call_ledger_keeps_no_credential() -> None:

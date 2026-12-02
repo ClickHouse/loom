@@ -390,8 +390,9 @@ def _require_served(src: KnowledgeSource) -> None:
 def _require_native(src: KnowledgeSource) -> None:
     if domain.is_worker_source(src):
         raise ValidationError(
-            f"source {src.name!r} is a worker source, which this build does not manage",
-            code="SOURCE_NOT_SERVED",
+            f"source {src.name!r} is a worker source, which this build does not manage; "
+            "retrying does not change that",
+            code="SOURCE_WORKER_OWNED",
         )
 
 

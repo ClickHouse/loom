@@ -932,6 +932,10 @@ Raised in `server/knowledge/app/writes.py`.
 
 Raised in `server/knowledge/app/sources.py`, `server/tracker/app/sources.py`.
 
+#### `SOURCE_WORKER_OWNED`
+
+Raised in `server/knowledge/app/sources.py`.
+
 #### `SUBSTRING_NOT_FOUND`
 
 Raised in `server/memory/app/profile.py`, `server/memory/app/working_memory.py`.

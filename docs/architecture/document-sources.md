@@ -43,7 +43,7 @@ took. A worker source registration goes inactive with its stored bytes and no qu
 cleanup, since this build has no worker cleanup: copies a later build wrote for it in a
 mirror namespace outlive its namespace's erasure on this build, until a build with
 worker cleanup removes them. `knowledge.source.check`, `remove`, `update`, `rotate`
-and `sync_now` refuse a worker source with `SOURCE_NOT_SERVED`, which does not clear
+and `sync_now` refuse a worker source with `SOURCE_WORKER_OWNED`, which does not clear
 on retry.
 
 A source's sync state is keyed by its namespace and name, as today, and a mirrored
@@ -1240,16 +1240,16 @@ CLI has no interactive connection flow. Connect routes are excluded from HTTP
 tracing before request attributes or headers can be captured.
 
 Account restore cleanup discovers raw account and connected-source history, including
-replaced registrations and source-only orphan owners. It stops every proven random Keeper
-key under its exact owner lease, queues every historical source id, clears only matching
-current registrations, and physically deletes account and source history with raw residue
-verification. Ordinary disconnect still refuses another live generation. The cleanup runs
-before publication in `loom reconcile` for either restored store. For a ClickHouse-only
-deployment, stop every serving process, restore its configured stores, then run
-`python dev/restore_connected_accounts.py` and repeat with `--apply`. The script accepts
-only the configured deployment and preserves its authority and cell checks; it does not
-attach cleanup to the generic loader's arbitrary database or scratch target. Recent
-background-worker activity refuses cleanup, and so does any source row carrying a
+replaced registrations and source-only orphan owners. It stops every proven random
+Keeper key under its exact owner lease, queues every historical source id, clears only
+matching current registrations, and physically deletes account and source history with
+raw residue verification. Ordinary disconnect still refuses another live generation.
+The cleanup runs before publication in `loom reconcile` for either restored store. For a
+ClickHouse-only deployment, stop every serving process, restore its configured stores,
+then run `python dev/restore_connected_accounts.py` and repeat with `--apply`. The script
+accepts only the configured deployment and preserves its authority and cell checks;
+it does not attach cleanup to the generic loader's arbitrary database or scratch target.
+Recent background-worker activity refuses cleanup, and so does any source row carrying a
 source-worker marker, since this build cannot account for worker history. Local
 completion precedes bounded best-effort provider revocation outside leases, and
 revocation failure cannot restore credentials. Complete the separate mirror-content

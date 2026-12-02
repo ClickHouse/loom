@@ -423,7 +423,7 @@ async def _revoke_tokens(row: dict[str, Any], *, previous_subjects: Sequence[str
             respect_cutoff=True,
         )
     finally:
-        # An erasure held back for worker history still revokes the user's service accounts.
+        # Service accounts are revoked even when the connection stop or a held erasure fails.
         await service_accounts.revoke_created_by(row["subjects"], revoked_by=_BY)
 
 

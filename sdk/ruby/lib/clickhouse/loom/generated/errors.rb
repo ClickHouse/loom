@@ -900,6 +900,11 @@ module ClickHouse
       CODE = "SOURCE_UNREACHABLE"
     end
 
+    # `SOURCE_WORKER_OWNED`: Server code
+    class SourceWorkerOwned < Error
+      CODE = "SOURCE_WORKER_OWNED"
+    end
+
     # `SUBSTRING_NOT_FOUND`: Server code
     class SubstringNotFound < Error
       CODE = "SUBSTRING_NOT_FOUND"
@@ -980,7 +985,7 @@ module ClickHouse
       CODE = "WRONG_CELL"
     end
 
-    # The Error subclass for each server code (195 codes); a code not
+    # The Error subclass for each server code (196 codes); a code not
     # listed raises Error itself.
     ERROR_CLASSES = {
       "ACTIVITY_UNAVAILABLE" => ActivityUnavailable,
@@ -1162,6 +1167,7 @@ module ClickHouse
       "SOURCE_REPLACED" => SourceReplaced,
       "SOURCE_TAGS_LOCKED" => SourceTagsLocked,
       "SOURCE_UNREACHABLE" => SourceUnreachable,
+      "SOURCE_WORKER_OWNED" => SourceWorkerOwned,
       "SUBSTRING_NOT_FOUND" => SubstringNotFound,
       "TASK_NOT_BLOCKABLE" => TaskNotBlockable,
       "TASK_NOT_DEFERRABLE" => TaskNotDeferrable,
