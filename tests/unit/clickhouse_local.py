@@ -22,11 +22,11 @@ ROOT = Path(__file__).resolve().parents[2]
 CLICKHOUSE = shutil.which("clickhouse")
 
 
-def ddl(table: str) -> str:
-    """The `CREATE TABLE` for `loom.<table>` as schema.sql has it."""
+def ddl(table: str, database: str = "loom") -> str:
+    """The `CREATE TABLE` for `<database>.<table>` as schema.sql has it."""
     schema = (ROOT / "schemas" / "schema.sql").read_text()
-    body = schema.split(f"CREATE TABLE IF NOT EXISTS loom.{table}\n", 1)[1]
-    return f"CREATE TABLE loom.{table}\n" + body.split(";", 1)[0]
+    body = schema.split(f"CREATE TABLE IF NOT EXISTS {database}.{table}\n", 1)[1]
+    return f"CREATE TABLE {database}.{table}\n" + body.split(";", 1)[0]
 
 
 def view(name: str) -> str:

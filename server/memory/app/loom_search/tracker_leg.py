@@ -13,6 +13,8 @@ import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from server.observability import degradations
+
 if TYPE_CHECKING:
     from server.tracker.app.dupcheck import DuplicateCheckPlan
 
@@ -202,6 +204,7 @@ async def prepare_tracker_search(
             namespaces = await readable_tracker_namespaces(org, "", [], cap)
             return TrackerSearchPlan(org, tuple(namespaces), deadline, cap) if namespaces else None
     except Exception as e:  # noqa: BLE001 — fail open: the memory legs answer
+        degradations.note("loom_search", "tracker_dropped", e, health=False)
         logger.info("loom_search tracker discovery skipped on %s: %s", org, type(e).__name__)
         return None
 
@@ -223,6 +226,7 @@ async def tracker_leg(
                 return None
             return lean_tracker_section(out, defect_report_shape(query) or {})
     except Exception as e:  # noqa: BLE001 — fail open: the memory legs answer
+        degradations.note("loom_search", "tracker_dropped", e, health=False)
         logger.info("loom_search tracker leg skipped on %s: %s", plan.org, type(e).__name__)
         return None
 

@@ -18,6 +18,7 @@ from typing import Any
 from server.core.background import create_deferred_task
 from server.core.llm_free import reads_llm_free
 from server.llm import customer
+from server.observability import degradations
 from server.settings import settings
 from server.settings.budgets import llm_max_tokens
 from server.tracker.domain import bisect as bi
@@ -37,6 +38,7 @@ async def _embed(text: str) -> list[float]:
     except customer.HOLDS:
         raise  # the org's model calls are held: the request answers that
     except Exception as e:  # noqa: BLE001 — no vector leg, the others still rank
+        degradations.note("embedder", "fusion_vector_leg_dropped", e, health=False)
         logger.info("bisect fusion: embed failed: %s", e)
         return []
 
@@ -59,6 +61,7 @@ async def _vector_order(
             numbers=numbers,
         )
     except Exception as e:  # noqa: BLE001 — the vector leg is optional
+        degradations.note("tracker", "fusion_vector_leg_dropped", e, health=False)
         logger.info("bisect fusion: vector read failed: %s", e)
         return []
     return [int(h["number"]) for h in hits]

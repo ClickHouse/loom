@@ -69,6 +69,9 @@ class _Repo:
     async def unit_signals(self, *a: Any, **k: Any) -> dict[str, Any]:
         return {}
 
+    async def symbol_stats(self, *a: Any, **k: Any) -> dict[str, Any]:
+        return {}  # the fan-in read answers; a missing read would make the search a fallback's
+
 
 class _Embedder:
     model_name, dim = "fake-embed", 3

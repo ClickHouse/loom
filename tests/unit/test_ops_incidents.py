@@ -78,6 +78,18 @@ async def test_a_healthy_deployment_answers_ok_with_no_incident(monkeypatch) -> 
 
 
 @pytest.mark.asyncio
+async def test_a_draining_process_is_no_incident(monkeypatch) -> None:
+    """Every deploy drains a process, which still answers what it started."""
+    _ch(monkeypatch)
+    readiness.begin_drain()
+
+    out = await _incidents()
+
+    assert (await readiness.evaluate()).failing == ["draining"]
+    assert (out.status, out.incidents) == ("ok", [])
+
+
+@pytest.mark.asyncio
 async def test_each_source_lists_its_incident_errors_first(monkeypatch) -> None:
     readiness.register("clickhouse", lambda: readiness.result(False, "no answer within 2 s"))
     readiness.register(
@@ -145,6 +157,24 @@ async def test_the_worker_read_names_the_enabled_workers_and_this_deployments_la
     assert (isolated["deployment"], isolated["label"]) == (False, "iso:wt:7864")
     assert deployment["min_failures"] == ALERT_THRESHOLD
     assert deployment["hours"] == incidents._WORKER_WINDOW_HOURS
+
+
+@pytest.mark.asyncio
+async def test_a_class_is_an_incident_from_the_failure_share_and_the_call_floor(
+    monkeypatch,
+) -> None:
+    rows = [
+        {"slo_class": "read", "requests": 200, "server_errors": 2},
+        {"slo_class": "write", "requests": 5, "server_errors": 5},
+    ]
+    _ch(monkeypatch, sli=rows)
+    monkeypatch.setattr(settings, "ops_incidents_error_share", 0.1)
+    monkeypatch.setattr(settings, "ops_incidents_min_requests", 20)
+    assert (await _incidents()).incidents == []  # 1% is under the share, 5 calls under the floor
+    monkeypatch.setattr(settings, "ops_incidents_error_share", 0.01)
+    monkeypatch.setattr(settings, "ops_incidents_min_requests", 5)
+    monkeypatch.setattr(incidents, "_cache", {})
+    assert [i.subject for i in (await _incidents()).incidents] == ["read", "write"]
 
 
 @pytest.mark.asyncio
@@ -330,10 +360,11 @@ def _mcp(c: dict[str, Any], who: str, org: str) -> dict[str, Any]:
 def test_a_token_of_one_org_naming_another_is_refused_on_both_transports(
     transports: dict[str, Any],
 ) -> None:
-    r = _http(transports, "acme", "other")
-    assert r.status_code == 403 and r.json()["detail"]["code"] == "AUTH_INSUFFICIENT"
-    out = _mcp(transports, "acme", "other")
-    assert out["isError"] is True and out["structuredContent"]["code"] == "ORG_MISMATCH"
+    for who in ("acme", "acme-team"):  # org-wide, and narrowed to one namespace
+        r = _http(transports, who, "other")
+        assert r.status_code == 403 and r.json()["detail"]["code"] == "AUTH_INSUFFICIENT", who
+        out = _mcp(transports, who, "other")
+        assert out["isError"] is True and out["structuredContent"]["code"] == "ORG_MISMATCH"
     assert transports["ran"] == []
 
 

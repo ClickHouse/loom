@@ -21,6 +21,7 @@ from server.code.app.bisect_facts import (
 from server.code.app.spans import code_span
 from server.code.domain.index import blame_introduced as intro
 from server.code.store.index import CodeRepo
+from server.observability import degradations
 from server.settings import settings
 from server.tracker.domain import bisect as bi
 from server.tracker.domain import bisect_fusion as fu
@@ -57,6 +58,7 @@ async def _cause_stage(
                 org, tracker_ns, [c.pr_number for c in head], since=since[:19].replace("T", " ")
             )
     except Exception as e:  # noqa: BLE001 — a ranking prior, never the answer
+        degradations.note("tracker", "cause_statements_dropped", e, health=False)
         logger.info("bisect: cause statements unavailable (%s)", e)
         return pool
     if not stmts:
@@ -160,6 +162,7 @@ async def _dupcheck_fix(task: Any, started: float | None = None) -> dict[str, An
             return {"status": "deadline", "budget_s": budget}
         return {"status": "timeout", "budget_s": budget}
     except Exception as e:  # noqa: BLE001 — fail open
+        degradations.note("tracker", "dupcheck_fix_skipped", e, health=False)
         logger.info("bisect: duplicate-check fix skipped: %s", e)
         return {}
 
@@ -257,6 +260,7 @@ async def _fix_named_stage(
     try:
         named = await read(org, tracker_ns, int(fix_pr))
     except Exception as e:  # noqa: BLE001 — fails open to the scan's order
+        degradations.note("tracker", "fix_cause_dropped", e, health=False)
         logger.info("bisect: fix #%s cause statement unavailable (%s)", fix_pr, e)
         return pool
     if not named:

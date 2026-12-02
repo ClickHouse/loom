@@ -57,6 +57,7 @@ from server.memory.domain.decision_statement import states_reason
 from server.memory.domain.evidence_pack import EvidenceItem, pack_evidence
 from server.memory.domain.memory_types import excluded_from_unfiltered_search
 from server.memory.domain.search_types import SHARED_AGENT, hit_row, hit_row_key, names_row
+from server.observability import degradations
 
 if TYPE_CHECKING:
     from server.knowledge.api.models_knowledge import _SearchHit
@@ -421,6 +422,7 @@ async def _pack_startup_recall(st: _PackState) -> None:
         pinned = await memory_repo.list_by_namespace(ident, pinned_only=True, limit=k, **shape)
         recent = await memory_repo.list_by_namespace(ident, limit=k * 2, **shape)
     except Exception as e:  # noqa: BLE001 — recall is best-effort
+        degradations.note("context.pack", "startup_recall_dropped", e, health=False)
         log.warning("context.pack startup recall failed: %s", e)
         return
 
@@ -553,6 +555,7 @@ async def _hit_actors(input: ContextPackInput, hits: list[Any]) -> _KeyWriters:
             scope=request_scope(),
         )
     except Exception as e:  # noqa: BLE001 — authorship labels are best-effort; lines say by=unknown
+        degradations.note("context.pack", "authors_unknown", e, health=False)
         log.warning("context.pack: memory authors unavailable: %s", e)
         return {}
 
@@ -1049,6 +1052,7 @@ async def _optional_section(name: str, work: Awaitable[Any]) -> Any:
     try:
         return await work
     except Exception as error:  # noqa: BLE001 — a failed optional section leaves other sections available
+        degradations.note("context.pack", f"{name}_dropped", error, health=False)
         log.warning("context.pack: section %s failed: %s", name, error)
         return None
 
@@ -1368,7 +1372,8 @@ async def run_checked_pack(input: ContextPackInput) -> CheckedPack:
                 )
             )
             scopes.update(request.namespaces)
-        except Exception:  # noqa: BLE001 — scope failure omits only the optional direct knowledge section
+        except Exception as err:  # noqa: BLE001 — scope failure omits only the optional direct knowledge section
+            degradations.note("context.pack", "knowledge_scope_dropped", err, health=False)
             log.warning("context.pack: knowledge scope unavailable")
     if input.include_knowledge and st.wanted("memory_stack"):
         scopes.add(input.namespace)

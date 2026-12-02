@@ -1376,3 +1376,32 @@ async def test_a_failed_path_listing_is_not_a_missing_path(mirror, monkeypatch) 
     monkeypatch.setattr(ph, "_git_rc", _ls_fails)
     hp = await ph.branch_history(git_dir, branch, _mirror_groups(["    return x;"], []))
     assert hp.verdict == "" and hp.reason == "error:MirrorReadError" and hp.paths_absent == 0
+
+
+@pytest.mark.asyncio
+async def test_a_fix_whose_read_fell_back_writes_nothing() -> None:
+    """A branch's ledger read that failed can flip its verdict: the fix keeps last
+    night's rows, as for a tracker miss, and the pass's own notes hold none of it."""
+    from types import SimpleNamespace
+
+    from server.observability import degradations
+
+    async def _runner(req):
+        degradations.note(
+            "code_index", "backport_ledger_dropped", ConnectionError("x"), health=False
+        )
+        return _out(req.pr_number)
+
+    degradations.begin()
+    result = wk.BackportGapsResult()
+    rows = await wk.compute_fix(
+        SimpleNamespace(org="acme", namespace=NS),
+        7,
+        {},
+        runner=_runner,
+        result=result,
+        stamp=NOW,
+        version=1,
+    )
+    assert rows == [] and result.fixes_unavailable == 1 and result.fixes_computed == 0
+    assert degradations.current() == []

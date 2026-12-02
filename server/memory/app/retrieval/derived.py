@@ -15,6 +15,7 @@ from server.core.vectors.search_settings import vector_search_settings
 from server.memory.app.search_llm import expand_verb_synonyms
 from server.memory.domain.search_parsing import _iso_date, expand_predicate_class
 from server.memory.domain.search_types import SearchHit
+from server.observability import degradations
 
 log = logging.getLogger("server.memory.app.retrieval")
 
@@ -187,6 +188,7 @@ async def fetch_derived_aggregate(
         agg = agg_rows[0]
         item_rows = await ch.query_all(items_sql, params=params)
     except Exception as e:  # noqa: BLE001 — the aggregate leg is additive; fail open
+        degradations.note("memory.search", "aggregate_dropped", e, health=False)
         log.warning("fetch_derived_aggregate failed (fail-open): %s", e)
         return None
 
@@ -289,6 +291,7 @@ async def _resolve_operand_event_date(
             },
         )
     except Exception as e:  # noqa: BLE001 — a failed operand read means no date answer
+        degradations.note("memory.search", "temporal_diff_dropped", e, health=False)
         log.warning("_resolve_operand_event_date failed (fail-open): %s", e)
         return None
     if not rows:
@@ -413,6 +416,7 @@ async def fetch_current_state_observation(
     try:
         rows = await ch.query_all(sql, params=params)
     except Exception as e:  # noqa: BLE001 — the current-state leg is additive; fail open
+        degradations.note("memory.search", "current_state_leg_dropped", e, health=False)
         log.warning("fetch_current_state_observation failed (fail-open): %s", e)
         return []
     if not rows:
@@ -541,6 +545,7 @@ async def fetch_temporal_diff(
             params={"a": earlier, "b": later},
         )
     except Exception as e:  # noqa: BLE001 — a failed date diff means no temporal answer
+        degradations.note("memory.search", "temporal_diff_dropped", e, health=False)
         log.warning("fetch_temporal_diff failed (fail-open): %s", e)
         return None
     if not rows:

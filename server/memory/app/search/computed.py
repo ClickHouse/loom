@@ -22,6 +22,7 @@ from server.memory.app.search.evidence import (
 from server.memory.app.search.evidence_support import _evidence_support_count
 from server.memory.app.search.knobs import _floor_mode, _noise_floor
 from server.memory.app.search.scope import _SearchRun
+from server.observability import degradations
 
 if TYPE_CHECKING:
     from server.memory.domain.query_intent import QueryIntent
@@ -91,6 +92,7 @@ async def _maybe_derived_aggregate(ctx: SearchContext) -> dict[str, Any] | None:
                     except VectorInputTooLargeError:
                         raise
                     except Exception as e:  # noqa: BLE001
+                        degradations.note("memory.search", "aggregate_unexpanded", e, health=False)
                         log.warning("derived canonical expand failed (non-fatal): %s", e)
                         return None
 

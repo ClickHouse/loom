@@ -529,11 +529,16 @@ WHERE worker = {{worker:String}} AND startsWith(instance_label, {{family:String}
 """
 
 
+# The first `:` segment of a deployment process's label (`deploy:<role>[:<colour>]`); an
+# isolated or a bench server sharing the tables carries another.
+DEPLOY_SEGMENT = "deploy"
+
+
 def label_family(label: str) -> str:
     """`deploy:workers:green` → `deploy:workers:` (every colour of the
     deployment); any other label is its own family, exactly."""
     parts = str(label or "").split(":")
-    if len(parts) >= 3 and parts[0] == "deploy":
+    if len(parts) >= 3 and parts[0] == DEPLOY_SEGMENT:
         return ":".join(parts[:-1]) + ":"
     return str(label or "")
 
@@ -597,8 +602,9 @@ async def pass_summaries(prefix: str, days: int, *, ch: Any = None) -> list[dict
 # The {workers} (a prefix of the key) whose freshest pass within the window, in this
 # process's deployment, left a failure streak of at least {min_failures}: the class of
 # its last error, never its text or namespace, which can name an org. The deployment's
-# processes are labelled `deploy…` (or carry no label); any other process (an isolated
-# or a bench server sharing the table) reads only its own label's rows.
+# processes carry no label or one whose first segment is DEPLOY_SEGMENT; any other
+# process (an isolated or a bench server sharing the table) reads only its own label's
+# rows.
 FAILING_STREAKS_SQL = f"""
 SELECT worker,
        argMax(failures, finished) AS consecutive_failures,
@@ -613,7 +619,7 @@ FROM (
     WHERE worker IN {{workers:Array(String)}}
       AND pass_started > now() - toIntervalHour({{hours:UInt32}})
       AND if({{deployment:Bool}},
-             instance_label = '' OR startsWith(instance_label, 'deploy'),
+             instance_label = '' OR splitByChar(':', instance_label)[1] = '{DEPLOY_SEGMENT}',
              instance_label = {{label:String}})
     GROUP BY worker, instance_label
 )
@@ -627,7 +633,7 @@ LIMIT 50
 def is_deployment_label(label: str) -> bool:
     """Whether a process labelled `label` is the deployment's (`deploy:<role>[:<colour>]`,
     or no label), not an isolated or a bench server sharing its tables."""
-    return not label or label.startswith("deploy")
+    return not label or label.split(":", 1)[0] == DEPLOY_SEGMENT
 
 
 async def failing_streaks(

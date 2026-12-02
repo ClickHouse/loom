@@ -20,6 +20,7 @@ from server.memory.domain import code_change
 from server.memory.domain.files import names_file
 from server.memory.store import code_links as store
 from server.memory.store.code_links import LinkRow
+from server.observability import degradations
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -174,6 +175,7 @@ async def links_of(org: str, memory: dict[str, Any]) -> list[CodeLink]:
         rows = current(org, memory, await store.for_memories(org, [str(memory["mid"])]))
         seen = await readable_namespaces(org, {a["code_namespace"] for a in rows})
     except Exception as e:  # noqa: BLE001 — the links are additive to the read
+        degradations.note("memory.get", "code_links_dropped", e, health=False)
         log.debug("code links unavailable: %s", e)
         return []
     return [
@@ -318,6 +320,7 @@ async def annotate_hits(input: Any, hits: list[Any]) -> None:
     try:
         memories, seen, policies = await _annotation_reads(input, hits)
     except Exception as e:  # noqa: BLE001 — the links are additive to the read
+        degradations.note("memory.search", "code_links_unread", e, health=False)
         log.debug("code links unavailable: %s", e)
         for h in hits:
             if unlinked(h):

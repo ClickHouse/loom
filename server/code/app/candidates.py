@@ -28,6 +28,7 @@ from server.code.api.models_symbol import (
     CodeCandidateSiteWire,
 )
 from server.code.domain.extract.treesitter import lang_for_path
+from server.observability import degradations
 
 if TYPE_CHECKING:
     from server.code.store.index import CodeRepo
@@ -334,6 +335,7 @@ async def overrides_of(
             limit=OVERRIDE_FANOUT_CAP + 1,
         )
     except Exception as e:  # noqa: BLE001
+        degradations.note("code_index", "override_callers_dropped", e, health=False)
         logger.debug("overrides read skipped: %s", e)
         return [], False
     out: list[dict[str, Any]] = []

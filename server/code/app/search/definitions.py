@@ -33,6 +33,7 @@ from server.code.domain.search_scope import SearchScope
 from server.code.domain.units import CodeUnit, unit_from_chunk
 from server.code.store.index import CodeRepo, is_noise_path
 from server.core.ch import statement_timeout
+from server.observability import degradations
 
 logger = logging.getLogger(__name__)
 
@@ -403,6 +404,7 @@ async def _or_nothing(lookup: str, read: Awaitable[list[dict[str, Any]]]) -> lis
     try:
         return await read
     except Exception as e:  # noqa: BLE001 — the definitions add to an answer, never gate it
+        degradations.note("code_index", "definition_leg_dropped", e, health=False)
         logger.warning("code.search definition leg failed (%s lookup): %s", lookup, e)
         return []
 

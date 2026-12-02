@@ -29,6 +29,7 @@ from server.memory.domain.search_types import (
     row_key_of,
 )
 from server.memory.store.rows import parse_memory_value
+from server.observability import degradations
 from server.settings import settings
 
 log = logging.getLogger("server.memory.app.retrieval")
@@ -85,6 +86,7 @@ async def _recency_backfill(
     try:
         rows = await ch.query_all(sql, params=params)
     except Exception as e:  # noqa: BLE001 — an additive leg fails open
+        degradations.note("memory.search", "recency_backfill_dropped", e, health=False)
         log.warning("recency backfill failed (fail-open): %s", e)
         return hits
     floor = min((float(h.rank_score or 0.0) for h in hits), default=0.0)
@@ -295,6 +297,7 @@ async def _set_chunk_rows(
         )
         values = await _row_values(ch, q, served)
     except Exception as e:  # noqa: BLE001 — naming a chunk's row never fails a search
+        degradations.note("memory.search", "set_chunks_dropped", e, health=False)
         log.warning("set chunk rows read failed; this pool's set chunks are dropped: %s", e)
         return {}
     by_writer: dict[tuple[str, str, str], list[ChunkId]] = {}

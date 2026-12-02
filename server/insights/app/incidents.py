@@ -80,7 +80,8 @@ async def _cached(
 async def _readiness() -> list[OpsIncident]:
     """A failing readiness check: required ones stop this server taking traffic. The
     checks cache their own answers, and a check that raises or times out answers as
-    failing."""
+    failing. `draining` is left out: a process shutting down still answers what it
+    started, and every deploy drains one."""
     from server.core import readiness
 
     state = await readiness.evaluate()
@@ -92,7 +93,7 @@ async def _readiness() -> list[OpsIncident]:
             detail=_line(check.reason or "failing"),
         )
         for name, check in state.checks.items()
-        if not check.ok
+        if not check.ok and name != "draining"
     ]
 
 

@@ -99,10 +99,12 @@ class Operation:
     # can resolve (memory.verify by id, erasure.request by scope, erasure.list
     # by caller role); the handler enforces its own rules. Role check still runs.
     skip_namespace_authz: bool = False
-    # The op reads facts about the DEPLOYMENT (its build, its op registry), not any
-    # org's or namespace's data. A scoped token — whose authority is per-namespace and
-    # which the transport would otherwise refuse with IDENTITY_INCOMPLETE for want of a
-    # namespace — passes the role gate with its best per-namespace role.
+    # The op reads facts about the DEPLOYMENT (its build, its op registry, its
+    # incidents) and no namespace's data; an org-wide aggregate it also answers is
+    # authorized by its handler (ops.incidents' request counts). A scoped token — whose
+    # authority is per-namespace and which the transport would otherwise refuse with
+    # IDENTITY_INCOMPLETE for want of a namespace — passes the role gate with its best
+    # per-namespace role, in its own org only.
     deployment_scoped: bool = False
     # The op is addressed only by an org-wide id (memory_id, erasure_id,
     # pattern_id) and its handler authorizes the row's scope, before the read

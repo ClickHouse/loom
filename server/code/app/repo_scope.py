@@ -19,6 +19,7 @@ from server.code.domain.index.repos import (
     repo_for_namespace,
 )
 from server.code.domain.scope import current_code_scope
+from server.observability import degradations
 from server.operations.base import Role
 
 log = logging.getLogger("loom.repo_scope")
@@ -44,6 +45,7 @@ async def readable_repo_namespace(org: str, code_namespace: str) -> str:
     except RegistryUnread:
         return ""  # unread: closed, and no gate failure worth a warning per request
     except Exception as e:  # noqa: BLE001 — a gate that cannot check refuses
+        degradations.note("identity", "repo_legs_dropped", e, health=False)
         # One line per scoped request while the grants read is down.
         log.warning("repository namespace gate failed (closed): %s", e)
         return ""

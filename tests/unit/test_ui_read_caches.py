@@ -91,12 +91,49 @@ async def test_a_stale_status_is_served_at_once_and_refreshed_behind(monkeypatch
     assert first.v == 1
     # age the entry past the TTL
     key = (cfg.org, cfg.namespace)
-    at, st = index_status._status_cache[key]
-    index_status._status_cache[key] = (at - settings.code_status_ttl_s - 1, st)
+    at, st, noted = index_status._status_cache[key]
+    index_status._status_cache[key] = (at - settings.code_status_ttl_s - 1, st, noted)
     stale = await index_status._repo_status_cached(cfg)
     assert stale is first  # served at once, no wait
     await asyncio.sleep(0)  # let the background refresh run
     await asyncio.sleep(0)
     fresh = await index_status._repo_status_cached(cfg)
     assert fresh.v == 2 and n["calls"] == 2
+    index_status.reset_repo_status_cache()
+
+
+@pytest.mark.asyncio
+async def test_a_status_a_read_left_smaller_names_it_on_every_answer_and_is_not_published(
+    monkeypatch,
+) -> None:
+    import asyncio
+
+    from server.observability import degradations
+
+    index_status.reset_repo_status_cache()
+    published: list[str] = []
+
+    async def _status(cfg: Any):
+        if cfg.namespace == "code-x":
+            degradations.note(
+                "code_index", "worker_ledger_unread", ConnectionError("x"), health=False
+            )
+        return SimpleNamespace(org=cfg.org, namespace=cfg.namespace)
+
+    async def _publish(cfg: Any, st: Any) -> None:
+        published.append(cfg.namespace)
+
+    monkeypatch.setattr(index_status, "_repo_status", _status)
+    monkeypatch.setattr(index_status, "_publish_status_snapshot", _publish)
+    noted = SimpleNamespace(org="acme", namespace="code-x")
+    whole = SimpleNamespace(org="acme", namespace="code-y")
+    for _ in range(2):  # computed, then served from the cache
+        degradations.begin()
+        await index_status._repo_status_cached(noted)
+        assert degradations.current() == ["code_index: worker_ledger_unread (ConnectionError)"]
+        degradations.begin()
+        await index_status._repo_status_cached(whole)
+        assert degradations.current() == []
+    await asyncio.sleep(0)
+    assert published == ["code-y"]
     index_status.reset_repo_status_cache()

@@ -235,6 +235,17 @@ def prec_env(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     monkeypatch.setattr(repo, "_default_client", lambda: _CH())
     monkeypatch.setattr(settings, "memory_ask_precedents", True)
     monkeypatch.setattr("server.memory.app.ask.handler._schedule_cited_used", lambda *a, **k: None)
+    # A store that answers: a read that fails here would make every answer a fallback's.
+    from server.memory.app.ask.context_blocks import AskKnowledge
+
+    async def no_pending(**_k: Any) -> int:
+        return 0
+
+    async def no_knowledge(*_a: Any, **_k: Any) -> AskKnowledge:
+        return AskKnowledge()
+
+    monkeypatch.setattr("server.memory.app.pending_disclosure.pending_extraction", no_pending)
+    monkeypatch.setattr("server.memory.app.ask.pipeline.knowledge_passages", no_knowledge)
     return env
 
 
@@ -331,6 +342,25 @@ async def test_flag_off_and_per_request_false_are_strict_noops(
     # per-request True opts in over the off flag
     await _ask(precedents=True)
     assert len(prec_env.inserts) == 1
+
+
+@pytest.mark.asyncio
+async def test_an_answer_a_fallback_served_is_no_precedent(
+    prec_env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its reuse would serve the smaller answer without the `degraded` that named it."""
+    import server.memory.app.search as hsearch
+    from server.observability import degradations
+    from tests.unit.test_memory_ask import _search_output
+
+    async def degraded_search(search_input: Any):
+        degradations.note("memory.search", "lexical_leg_dropped", ConnectionError(), health=False)
+        return _search_output(list(prec_env.hits))
+
+    monkeypatch.setattr(hsearch, "handle_memory_search", degraded_search)
+    degradations.begin()
+    out = await _ask()
+    assert out.source == "synthesized" and prec_env.inserts == []
 
 
 @pytest.mark.asyncio

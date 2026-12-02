@@ -16,6 +16,7 @@ from server.code.app.index import symbol_forms
 from server.code.domain.symbol_body import complete_source_span
 from server.code.store.index import CodeRepo
 from server.embedding.embedder import served_model_label
+from server.observability import degradations
 from server.settings import settings
 
 logger = logging.getLogger(__name__)
@@ -269,6 +270,7 @@ async def _file_row(repo: CodeRepo, org: str, ns: str, path: str) -> dict[str, A
     try:
         rows = await repo.live_files_for_path(org, ns, path)
     except Exception as e:  # noqa: BLE001
+        degradations.note("code_index", "file_row_unread", e, health=False)
         logger.debug("file-row read skipped: %s", e)
         return None
     return rows[0] if rows else None

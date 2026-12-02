@@ -38,6 +38,7 @@ from server.code.app.candidates import (
 from server.code.domain.extract.treesitter import lang_for_path
 from server.code.domain.index.epistemic import scip_coverage_from_rows
 from server.code.store.index import SYMBOL_NOISE_PATH_RE, prefer_scip_edges
+from server.observability import degradations
 from server.settings import settings
 
 logger = logging.getLogger(__name__)
@@ -290,6 +291,7 @@ async def uses_brief(
     try:
         stats = await code_fan_in.stats_for(repo, org, ns, ids)
     except Exception as e:  # noqa: BLE001 — the gate falls back to the read cap
+        degradations.note("code_index", "fan_in_dropped", e, health=False)
         logger.debug("code.symbol uses fan-in gate skipped: %s", e)
     threshold = int(settings.code_symbol_uses_hub_fan_in)
     fan_in = hub_fan_in(stats, ids)

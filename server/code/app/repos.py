@@ -17,6 +17,7 @@ from server.code.domain.index.remote import PUBLIC_HOST, repo_key, stated_repo_k
 from server.code.domain.index.state import STAGE_KEY, shown_detail
 from server.code.store.index import CodeRepo
 from server.core.grant_sql import LIVE_GRANT
+from server.observability import degradations
 from server.operations.read_projection import project_rows
 
 logger = logging.getLogger(__name__)
@@ -417,7 +418,8 @@ async def _repo_directory_state(auth: Any) -> tuple[_Keyed, _Keyed, _Keyed, _Key
         # gate the listing read them, so a failed read must leave it None and
         # the gate reads each grant for itself.
         maintained = maintained_now
-    except Exception:  # noqa: BLE001 — directory state is an affordance, not a gate
+    except Exception as err:  # noqa: BLE001 — directory state is an affordance, not a gate
+        degradations.note("identity", "directory_state_unread", err, health=False)
         return policies, standing, roles, maintained
     return policies, standing, roles, maintained
 

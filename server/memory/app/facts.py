@@ -31,6 +31,7 @@ from server.memory.store.fact_graph import (
     _edge_set_sql,
     _traverse_hop_sql,
 )
+from server.observability import degradations
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -383,7 +384,7 @@ class _WalkMemo:
                 out = await _handle_facts_traverse_uncached(input)
         else:
             out = await _handle_facts_traverse_uncached(input)
-        if settling:
+        if settling or degradations.current():  # a walk a read left smaller is not kept
             return out
         if len(self.cache) > 512:
             self.cache.clear()
@@ -582,6 +583,7 @@ def _hub_lookup(ch: Any, org: str, namespace: str, hub_degree: int, hub_share: f
                     _HUB_DEGREE_SQL, params={"org": org, "ns": namespace, "ents": missing}
                 )
             except Exception as e:  # noqa: BLE001 — the policy is additive
+                degradations.note("facts.traverse", "hub_policy_off", e, health=False)
                 log.warning("facts.traverse: hub degree lookup failed (open): %s", e)
                 rows = []
             degree_of.update({str(r["entity"]): int(r["d"] or 0) for r in rows})
@@ -735,6 +737,7 @@ async def _colour_by_community(
             n.community_id = assignment.get(n.entity)
         return assignment.get(seed)
     except Exception as e:  # noqa: BLE001 — communities are additive
+        degradations.note("facts.traverse", "communities_dropped", e, health=False)
         log.debug("facts.traverse: community lookup skipped: %s", e)
         return None
 

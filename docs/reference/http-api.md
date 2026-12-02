@@ -316,7 +316,10 @@ error's kind only; the full text is in the server log.
 - Over MCP the trimmed result keeps `degraded` at the top and drops the copies inside its
   sections; `loom_search` also ends its text with a `Degraded:` line. An idempotent
   replay answers the `degraded` its first answer carried, on either transport.
-- `code.search` and `code.ask` do not cache an answer served from a fallback for a later call.
+- An answer served from a fallback is not kept for a later call: `code.search` and
+  `code.ask` do not cache it, `code.map` does not keep its map, and `code.review_brief`
+  serves the brief unstored (`stored: false`). A later page of a `code.search` names the
+  entries its first page named.
 - Whether Loom is degraded now, rather than one answer, is
   [`ops.incidents`](./operations/ops.md#opsincidents)
   ([incidents](../operations/monitoring.md#opsincidents)).

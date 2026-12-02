@@ -35,6 +35,7 @@ from server.memory.api.models_search import MemorySearchInput
 from server.memory.domain.procedure_evidence import two_axis_score
 from server.memory.domain.procedure_graph import utility_from_stats
 from server.memory.domain.sensitivity import ATTRIBUTE_TAG_PREFIX, SENSITIVITY_TAG_PREFIX
+from server.observability import degradations
 
 log = logging.getLogger(__name__)
 _REJECTED_PUBLIC_KEYS = ("revision", "digest", "reason", "before", "after", "steps")
@@ -176,7 +177,8 @@ async def _goal_similarities(
     try:
         goal_vec = await get_embedder().embed(goal)
         key_vecs = await _load_key_embeddings(org, keys_by_ns)
-    except Exception:
+    except Exception as err:
+        degradations.note("procedure.match", "goal_axis_dropped", err, health=False)
         log.warning(
             "procedure.match: goal axis unavailable, matching on situation only", exc_info=True
         )

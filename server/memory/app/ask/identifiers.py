@@ -18,6 +18,7 @@ from server.memory.app.ask.question_shapes import (
 from server.memory.app.ask.result import _is_chunk_hit
 from server.memory.domain.search_types import row_identity
 from server.memory.domain.sensitivity import HELD_MARGIN, without_high
+from server.observability import degradations
 
 logger = logging.getLogger(__name__)
 
@@ -150,6 +151,7 @@ async def _mention_window_chunks(search_input: Any, question: str, ranked: list[
             user_id=getattr(search_input, "user_id", None),
         )
     except Exception as e:  # noqa: BLE001 — additive, never fatal
+        degradations.note("memory.ask", "mention_window_dropped", e, health=False)
         logger.debug("mention-window chunks skipped: %s", e)
         return []
 
@@ -472,6 +474,7 @@ async def _read_decisive_chunks(
             markers=list(_DECISIVE_MARKERS),
         )
     except Exception as e:  # noqa: BLE001 — additive
+        degradations.note("memory.ask", "decisive_chunks_dropped", e, health=False)
         logger.debug("decisive chunk injection failed: %s", e)
         return []
 
@@ -519,6 +522,7 @@ async def _read_latest_word(
             order="recency",
         )
     except Exception as e:  # noqa: BLE001 — additive
+        degradations.note("memory.ask", "latest_word_dropped", e, health=False)
         logger.debug("recent identifier injection failed: %s", e)
     return rows
 
@@ -550,7 +554,8 @@ async def _inject_identifier_memories(
             q = getattr(search_input, "query", "") or ""
             if q:
                 qvec = list(await get_embedder().embed(q))
-        except Exception:  # noqa: BLE001 — relevance ranking is best-effort
+        except Exception as err:  # noqa: BLE001 — relevance ranking is best-effort
+            degradations.note("embedder", "identifier_ranking_dropped", err, health=False)
             qvec = []
         # A fresh namespace's rows may sit on a replica this query has not seen
         # yet (SharedMergeTree): the main leg read with sequential
@@ -623,6 +628,7 @@ async def _inject_identifier_memories(
                 search_input, idents, case_insensitive, _lim_settings
             )
     except Exception as e:  # noqa: BLE001 — additive, never fatal
+        degradations.note("memory.ask", "identifier_rows_dropped", e, health=False)
         logger.debug("identifier injection failed: %s", e)
         return []
 

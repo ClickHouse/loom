@@ -103,6 +103,126 @@ async def test_a_cached_failed_override_probe_is_noted_on_every_answer_that_serv
         clear_all()
 
 
+def test_a_later_page_of_a_degraded_search_names_the_first_pages_notes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The pool is what the first page's fallbacks left (lexical only after a dropped
+    vector leg): page 2, served from it in another request, says so too."""
+    from types import SimpleNamespace
+
+    from server.code.api.models_search import CodeSearchInput
+    from server.code.app import search, search_cursor
+    from server.code.app.search import handler
+    from server.code.domain.search_scope import build_scope
+    from server.code.domain.units import CodeUnit
+    from server.settings import settings
+    from tests.unit.test_code_missing_vector_routes import _ModelFilteringRepo
+
+    for name, value in {
+        "code_intel_enabled": True,
+        "code_org": "o",
+        "code_namespace": "n",
+        "code_trace_log_enabled": False,
+        "code_risk_annotations": False,
+    }.items():
+        monkeypatch.setattr(settings, name, value)
+    model = handler._embedding_model_name()
+    repo = _ModelFilteringRepo(model)
+    stored: dict[str, Any] = {}
+
+    def put_pool(org: str, ns: str, key: str, payload: dict[str, Any], **_: Any) -> None:
+        stored["payload"] = payload
+
+    async def get_pool(*_: Any) -> dict[str, Any]:
+        return {"payload": stored["payload"], "indexed_commit": "c" * 40}
+
+    async def as_of(*_: Any) -> dict[str, Any]:
+        return {"commit": "c" * 40}
+
+    async def no_retrieval(*_: Any, **__: Any) -> Any:
+        raise AssertionError("a later page is served from the pool")
+
+    monkeypatch.setattr(search_cursor, "enabled", lambda: True)
+    monkeypatch.setattr(search_cursor, "put_pool", put_pool)
+    monkeypatch.setattr(search_cursor, "get_pool", get_pool)
+    monkeypatch.setattr(handler, "CodeRepo", lambda: repo)
+    monkeypatch.setattr(handler, "index_as_of", as_of)
+    monkeypatch.setattr(search, "search", no_retrieval)
+    request = CodeSearchInput(query="q", top_k=1)
+    pool = [CodeUnit(unit_id="L1", path="src/a.cpp"), CodeUnit(unit_id="L2", path="src/b.cpp")]
+    first = SimpleNamespace(
+        pool=pool,
+        units=pool[:1],
+        abstain=False,
+        failure_reason="",
+        route="hybrid",
+        retrieval_risk="low",
+        retrieval_confidence=0.9,
+        route_agreement=1.0,
+        calibration_explanation="",
+        top_similarity=0.5,
+        score_explanation="",
+    )
+    degradations.note("code_index", "vector_leg_dropped", "DatabaseError", health=False)
+    cursor = handler._issue_search_cursor(
+        request,
+        "o",
+        "n",
+        first,  # type: ignore[arg-type]
+        run_id="run",
+        embedding_model=model,
+        indexed_commit="c" * 40,
+        scope=build_scope(),
+    )
+
+    async def page_two() -> tuple[Any, list[str]]:
+        degradations.begin()  # another request
+        out = await handler.handle_code_search(request.model_copy(update={"cursor": cursor}))
+        return out, degradations.current()
+
+    out, notes = asyncio.run(page_two())
+    assert [u.unit_id for u in out.results] == ["L2"]
+    assert notes == ["code_index: vector_leg_dropped (DatabaseError)"]
+
+
+@pytest.mark.asyncio
+async def test_a_map_without_its_hubs_says_so_and_is_not_kept(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.code.app import context, fan_in
+
+    class _Repo:
+        async def get_state(self, *_: Any) -> str:
+            return "head"
+
+        async def top_summaries(self, *_: Any, **__: Any) -> list[Any]:
+            return []
+
+        async def top_files_by_callers(self, *_: Any, **__: Any) -> list[Any]:
+            raise ConnectionError("replica gone")
+
+    async def _boom(*_: Any, **__: Any) -> list[Any]:
+        raise ConnectionError("replica gone")
+
+    monkeypatch.setattr(fan_in, "top_under", _boom)
+    monkeypatch.setattr(context, "_MAP_CACHE", context.TtlCache(900.0))
+    artifact = await context._render_map(_Repo(), "o", "n", "", 2000)  # type: ignore[arg-type]
+    assert artifact.text.startswith("# Repo map")
+    assert degradations.current() == [
+        "code_index: call_graph_hubs_dropped (ConnectionError)",
+        "code_index: most_called_dropped (ConnectionError)",
+    ]
+    assert context._MAP_CACHE.get(("o", "n", "", 2000, "head")) is None
+
+
+@pytest.mark.asyncio
+async def test_unread_issue_titles_are_noted() -> None:
+    from server.code.app.blame import _issue_titles
+
+    assert await _issue_titles(_FailingRepo(), "o", "n", {1: [42]}, ["fix"]) == {}  # type: ignore[arg-type]
+    assert degradations.current() == ["tracker: issue_titles_unread (ConnectionError)"]
+
+
 @pytest.mark.asyncio
 async def test_a_dropped_coverage_leg_names_the_leg() -> None:
     from server.code.app.coverage import _leg
@@ -112,3 +232,16 @@ async def test_a_dropped_coverage_leg_names_the_leg() -> None:
 
     assert await _leg(_boom(), "calls") == []
     assert degradations.current() == ["code_index: calls_tests_dropped (ConnectionError)"]
+
+
+@pytest.mark.asyncio
+async def test_a_dropped_fan_in_read_is_noted() -> None:
+    """A search ranked without fan-in, which `min_fan_in` would then empty, says so."""
+    from types import SimpleNamespace
+
+    from server.code.app import fan_in
+
+    units = [SimpleNamespace(unit_id="u1")]
+    assert await fan_in.annotate_units(_FailingRepo(), "o", "n", units) == 0  # type: ignore[arg-type]
+    assert degradations.current() == ["code_index: fan_in_dropped (ConnectionError)"]
+    assert provider_health.status()["providers"] == {}

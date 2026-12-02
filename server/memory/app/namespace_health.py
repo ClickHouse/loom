@@ -25,6 +25,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 
 from server.core.datetimes import naive_utc_now
+from server.core.errors import caller_text
+from server.observability import degradations
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -76,20 +78,22 @@ class NamespaceHealth:
         return self.criticals >= 1 or self.warnings >= 2
 
 
-# (org, namespace) -> (expires_at on the monotonic clock, health or None for a failure)
-_cache: dict[tuple[str, str], tuple[float, NamespaceHealth | None]] = {}
+# (org, namespace) -> (expires at on the monotonic clock, health or None, why it is None or "")
+_cache: dict[tuple[str, str], tuple[float, NamespaceHealth | None, str]] = {}
 
 
 def reset_cache() -> None:
     _cache.clear()
 
 
-def _cache_put(key: tuple[str, str], expires_at: float, value: NamespaceHealth | None) -> None:
+def _cache_put(
+    key: tuple[str, str], expires_at: float, value: NamespaceHealth | None, failure: str = ""
+) -> None:
     if key not in _cache and len(_cache) >= CACHE_MAX_ENTRIES:
         # Drop the entry closest to expiry; a bounded dict, not an LRU.
         oldest = min(_cache, key=lambda k: _cache[k][0])
         _cache.pop(oldest, None)
-    _cache[key] = (expires_at, value)
+    _cache[key] = (expires_at, value, failure)
 
 
 async def _compute(org: str, namespace: str, window_seconds: int) -> NamespaceHealth | None:
@@ -140,20 +144,21 @@ async def namespace_health(
     key = (str(org), str(namespace))
     now = clock()
     hit = _cache.get(key)
-    if hit is not None and hit[0] > now:
-        return hit[1]
-    try:
-        health = await _compute(org, namespace, window_seconds)
-    except Exception as exc:  # noqa: BLE001 — advisory; the pack must not fail on it
-        log.warning("namespace_health %s/%s failed: %s", org, namespace, exc)
-        health = None
-    _cache_put(
-        key,
-        now
-        + (ttl if health is not None else min(ttl, settings.memory_namespace_health_failure_ttl_s)),
-        health,
-    )
-    return health
+    if hit is None or hit[0] <= now:
+        failure = ""
+        try:
+            health = await _compute(org, namespace, window_seconds)
+            failure = "" if health is not None else "a check could not run"
+        except Exception as exc:  # noqa: BLE001 — advisory; the pack must not fail on it
+            log.warning("namespace_health %s/%s failed: %s", org, namespace, exc)
+            health, failure = None, caller_text(exc)
+        failure_ttl = min(ttl, settings.memory_namespace_health_failure_ttl_s)
+        _cache_put(key, now + (ttl if health is not None else failure_ttl), health, failure)
+        hit = _cache[key]
+    if hit[2]:
+        # every pack served from the remembered failure says so
+        degradations.note("context.pack", "namespace_health_dropped", hit[2], health=False)
+    return hit[1]
 
 
 def _first_clause(remedy: str) -> str:

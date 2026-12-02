@@ -105,6 +105,21 @@ def current() -> list[str]:
     return list(lst) if lst else []
 
 
+def restore(entries: Any) -> None:
+    """List `entries`, the notes of the request whose stored answer this one serves (a
+    later page), as they were. Provider health counted them when they happened. Bounded
+    like `note`; anything but a list is ignored."""
+    if not isinstance(entries, list):
+        return
+    lst = _notes.get()
+    if lst is None:
+        lst = []
+        _notes.set(lst)
+    for entry in map(str, entries):
+        if entry not in lst and len(lst) < _MAX_NOTES:
+            lst.append(entry)
+
+
 def on_response(body: Any) -> Any:
     """`body` (a dumped op result) with `degraded`: the op's own notes first (an output
     that declares the field), then this request's, each once. A response nothing
@@ -122,4 +137,4 @@ def on_response(body: Any) -> Any:
     return {k: v for k, v in body.items() if k != "degraded"} if "degraded" in body else body
 
 
-__all__ = ["begin", "current", "note", "on_response", "scoped"]
+__all__ = ["begin", "current", "note", "on_response", "restore", "scoped"]

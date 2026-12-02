@@ -13,6 +13,7 @@ from server.memory.api.models_search import _MemorySearchHit
 from server.memory.app.ask.identity import memory_identity_where
 from server.memory.app.search_tag_filter import request_hard_tags, stamp_row_tags
 from server.memory.domain.search_types import row_identity
+from server.observability import degradations
 
 logger = logging.getLogger(__name__)
 
@@ -385,6 +386,7 @@ async def _completion_read(read: Any, *, leg: str) -> list[dict[str, Any]] | Non
     try:
         return await _call_retrying_empty_block(_once, leg=leg)
     except Exception as e:  # noqa: BLE001 — additive, never fatal: fail open to no rows
+        degradations.note("memory.ask", f"{leg.replace(' ', '_')}_dropped", e, health=False)
         logger.debug("%s failed: %s", leg, e)
         return None
 

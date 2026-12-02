@@ -26,6 +26,7 @@ from typing import Any, TypedDict
 
 from server.identity.app.request_scope import request_scope
 from server.memory.domain.search_types import hit_row_key, names_row, record_row_key
+from server.observability import degradations
 
 log = logging.getLogger(__name__)
 
@@ -102,6 +103,7 @@ async def annotate_pool_superseded(ctx: Any) -> None:
             input.org, [hit_row_key(h, ns_default) for h in old], scope=scope
         )
     except Exception as e:  # noqa: BLE001 — naming the successor never fails a search
+        degradations.note("memory.search", "successor_unread", e, health=False)
         log.warning("memory.search: superseded successor read failed: %s", e)
         return
     by_row = {record_row_key(r): r for r in rows}

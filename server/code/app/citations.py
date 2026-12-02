@@ -51,6 +51,7 @@ from server.code.domain.index import citations as cit
 from server.code.domain.index.blame_range import sha_text
 from server.code.domain.index.repos import default_git_dir
 from server.code.store.index import CodeRepo
+from server.observability import degradations
 from server.settings import settings
 
 logger = logging.getLogger(__name__)
@@ -194,6 +195,7 @@ async def _read_names(
             try:
                 return await repo.symbols_by_name(org, ns, name, limit=20)
             except Exception as e:  # noqa: BLE001 — one name's failure is one unresolved
+                degradations.note("code_index", "name_unresolved", e, health=False)
                 logger.info("verify_citations: name lookup failed for %s: %s", name, e)
                 return []
 

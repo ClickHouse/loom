@@ -19,6 +19,7 @@ from server.core.datetimes import naive_utc_now
 from server.core.errors import VectorInputTooLargeError
 from server.memory.api.models_search import SEARCH_ENTITY_FILTER_MAX
 from server.memory.domain.graph_quality import canonical_entity_text
+from server.observability import degradations
 
 _MIN_FUZZY_SCORE = 0.95
 _MAX_NORMALIZED_ENTROPY = 0.55
@@ -567,7 +568,8 @@ async def lookup_canonical_entities(
         )
     except VectorInputTooLargeError:
         raise
-    except Exception:  # noqa: BLE001 — a failed alias read keeps the given entities
+    except Exception as err:  # noqa: BLE001 — a failed alias read keeps the given entities
+        degradations.note("memory.search", "entity_aliases_dropped", err, health=False)
         return ordered
     # A full sentinel page cannot prove that omitted aliases fit the bound.
     if len(rows) > _MAX_EFFECTIVE_ENTITY_FILTER:

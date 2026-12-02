@@ -10,8 +10,9 @@ through the source layer — predicate, budget, breaker, cache), at most
 `prs_per_pass` fixes a night, never computed first and then the stalest,
 and a fix whose every branch row is settled (covered / not_affected exact)
 is skipped until its window closes. The leg stops cleanly at `budget_s`
-and says where; a QA miss on one fix writes nothing for it (a night of
-`unknown` rows would overwrite a day of verdicts) and the next fix runs.
+and says where; a QA miss on one fix, or a read its answer fell back on,
+writes nothing for it (a night of `unknown` rows would overwrite a day of
+verdicts) and the next fix runs.
 Rows are inserted in batches, never one fix at a time. Restricted trunks
 are skipped: the table would hold the private record's titles.
 """
@@ -28,6 +29,7 @@ from typing import Any
 
 from server.code.store.backport_gaps import FixStamp, GapRow, build_gap_row
 from server.core.datetimes import naive_utc_now_seconds as _now
+from server.observability import degradations
 from server.settings import settings
 from server.workers.pass_context import note_failure
 from server.workers.status import log_pass_errors, record_pass
@@ -251,29 +253,34 @@ async def compute_fix(
     version: int,
 ) -> list[GapRow]:
     """One fix's composed read → its table rows; [] when the fix could not be
-    read or its tracker record did not answer (a night of unknowns must not
-    overwrite verdicts), counted on the result either way."""
+    read, its tracker record did not answer, or a read it fell back on left a
+    smaller answer (a night of unknowns must not overwrite verdicts), counted on
+    the result either way."""
     from server.code.app.backport import BackportGapRequest
 
     try:
-        out = await runner(
-            BackportGapRequest(
-                org=cfg.org,
-                namespace=cfg.namespace,
-                pr_number=pr,
-                exact=True,
-                history=True,
-                consumer=CONSUMER,
-                trace=False,
+        with degradations.scoped():
+            out = await runner(
+                BackportGapRequest(
+                    org=cfg.org,
+                    namespace=cfg.namespace,
+                    pr_number=pr,
+                    exact=True,
+                    history=True,
+                    consumer=CONSUMER,
+                    trace=False,
+                )
             )
-        )
+            noted = degradations.current()
     except Exception as e:  # noqa: BLE001 — one fix must not end the pass
         result.fixes_unavailable += 1
         note_failure(e, f"code_backport_gaps:#{pr}")
         logger.info("code_backport_gaps: #%s failed: %s", pr, e)
         return []
-    if bool(getattr(out, "tracker_unavailable", False)) or "tracker_unbound" in list(
-        out.causes or []
+    if (
+        noted
+        or bool(getattr(out, "tracker_unavailable", False))
+        or "tracker_unbound" in list(out.causes or [])
     ):
         result.fixes_unavailable += 1
         return []

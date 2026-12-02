@@ -39,6 +39,7 @@ from server.code.domain.index.compiler_tiers import state_value
 from server.code.domain.index.state import IndexState, shown_detail
 from server.code.store.index import CodeRepo
 from server.core.background import create_deferred_task
+from server.observability import degradations
 from server.settings import settings
 
 logger = logging.getLogger(__name__)
@@ -47,8 +48,9 @@ logger = logging.getLogger(__name__)
 # The status is caller-independent and costly per repository (a state read plus four git
 # subprocesses; a serial listing of ~20 repositories took over a second), so one answer per
 # (org, namespace) serves every caller for `code_status_ttl_s`, and a cold listing computes
-# the misses concurrently under a small semaphore instead of in series.
-_status_cache: dict[tuple[str, str], tuple[float, CodeIndexStatusOutput]] = {}
+# the misses concurrently under a small semaphore instead of in series. The entry keeps the
+# notes of the reads its status fell back on, and each answer it serves names them again.
+_status_cache: dict[tuple[str, str], tuple[float, CodeIndexStatusOutput, list[str]]] = {}
 _status_sem = asyncio.Semaphore(8)
 
 
@@ -69,6 +71,7 @@ async def _repo_status_cached(
     hit = _status_cache.get(key)
     now = time.monotonic()
     if hit is not None:
+        degradations.restore(hit[2])
         if now - hit[0] < max_age_s:
             return hit[1]
         if key not in _status_refreshing:
@@ -170,12 +173,18 @@ async def _compute_repo_status(
     async with _status_sem:
         hit = _status_cache.get(key)
         if hit is not None and time.monotonic() - hit[0] < settings.code_status_ttl_s:
+            degradations.restore(hit[2])
             return hit[1]
-        # a caller without a prefetched state (code.index_status, tests' fakes)
-        # keeps the one-argument call
-        st = await (_repo_status(cfg, state=state) if state is not None else _repo_status(cfg))
-        _status_cache[key] = (time.monotonic(), st)
-        create_deferred_task(_publish_status_snapshot(cfg, st))
+        # its own notes: a listing computes the other repositories' statuses alongside
+        with degradations.scoped():
+            # a caller without a prefetched state (code.index_status, tests' fakes)
+            # keeps the one-argument call
+            st = await (_repo_status(cfg, state=state) if state is not None else _repo_status(cfg))
+            noted = degradations.current()
+        degradations.restore(noted)
+        _status_cache[key] = (time.monotonic(), st, noted)
+        if not noted:  # another process's listing would serve the row without them
+            create_deferred_task(_publish_status_snapshot(cfg, st))
         return st
 
 
@@ -460,6 +469,7 @@ async def _index_quality(
     try:
         candidates = await tree_producers(repo, cfg.org, cfg.namespace)
     except Exception as e:  # noqa: BLE001 — diagnostics must not break status
+        degradations.note("code_index", "compiler_inference_unread", e, health=False)
         logger.debug("code status: compiler inference unavailable for %s: %s", cfg.namespace, e)
         candidates = []
 
@@ -579,6 +589,7 @@ async def _read_worker_passes(client: Any, days: int) -> dict[str, dict[str, Any
     try:
         rows = await status_store.pass_summaries("code_", days, ch=client)
     except Exception as e:  # noqa: BLE001 — the ledger is best-effort here
+        degradations.note("code_index", "worker_ledger_unread", e, health=False)
         logger.debug("code status: worker ledger unavailable: %s", e)
         return {}
     out: dict[str, dict[str, Any]] = {}
@@ -775,9 +786,9 @@ async def _table_summary_cached(
         n, stamp = await read(CodeRepo())
         rows, at = int(n), summary_stamp(stamp)
     except Exception as e:  # noqa: BLE001 — status stays whole when the read fails
+        degradations.note("code_index", f"{what.replace(' ', '_')}_summary_unread", e, health=False)
         logger.debug("code status: %s summary unavailable for %s: %s", what, ns, e)
-        cache[cache_key] = (now, rows, at)
-        return rows, at
+        return rows, at  # not kept: the status entry names the failure, the next one reads
     if key and published is None:
         try:
             await CodeRepo().publish_summary(org, ns, key, rows, at)

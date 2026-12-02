@@ -20,6 +20,7 @@ from server.code.app.ttl_cache import TtlCache
 from server.core.background import create_deferred_task
 from server.core.errors import PreconditionFailedError
 from server.core.relative_paths import without_dot_slashes
+from server.observability import degradations
 from server.observability.consumer import current_consumer
 from server.settings import settings
 
@@ -290,7 +291,8 @@ async def index_as_of(repo: CodeRepo, org: str, ns: str) -> dict[str, Any]:
             block["failing_tiers"] = failing
         _AS_OF_CACHE.put((org, ns), block)
         return dict(block)
-    except Exception:  # noqa: BLE001 — unknown freshness, not an error
+    except Exception as err:  # noqa: BLE001 — unknown freshness, not an error
+        degradations.note("code_index", "as_of_unread", err, health=False)
         return {}
 
 

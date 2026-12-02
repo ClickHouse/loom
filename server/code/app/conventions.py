@@ -45,6 +45,7 @@ from server.code.domain.index.blame_range import sha_text
 from server.code.domain.index.repos import repo_for_namespace
 from server.code.store.index import CodeRepo
 from server.core.errors import ValidationError
+from server.observability import degradations
 from server.settings import settings
 
 logger = logging.getLogger(__name__)
@@ -397,6 +398,7 @@ async def _wide_callers(
         # parser tier's extents say which function an added line falls in
         symbols = await repo.functions_for_paths(org, ns, paths)
     except Exception as e:  # noqa: BLE001 — the check reports unknown
+        degradations.note("code_index", "wide_callers_unread", e, health=False)
         logger.info("conventions: functions read failed: %s", e)
         return [], {}, False, True
     funcs = conventions_rules.touched_functions(src.diff, symbols)[:_MAX_TOUCHED]
@@ -413,6 +415,7 @@ async def _wide_callers(
             per_match=400,
         )
     except Exception as e:  # noqa: BLE001 — the check reports unknown
+        degradations.note("code_index", "wide_callers_unread", e, health=False)
         logger.info("conventions: callers read failed: %s", e)
         return funcs, {}, False, True
     conventions_rules.attach_callers(funcs, edges)

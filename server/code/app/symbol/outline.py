@@ -25,6 +25,7 @@ from server.code.domain.extract.lang_reference import REFERENCE_LANG
 from server.code.domain.index.verdicts import is_abstain, outline_verdict
 from server.code.store.index import CodeRepo
 from server.core.errors import ValidationError
+from server.observability import degradations
 
 logger = logging.getLogger(__name__)
 
@@ -231,6 +232,7 @@ async def _reference_head(repo: CodeRepo, org: str, ns: str, path: str) -> tuple
     try:
         rows = await repo.chunks_of_path(org, ns, path, limit=1)
     except Exception as e:  # noqa: BLE001
+        degradations.note("code_index", "reference_head_unread", e, health=False)
         logger.debug("reference head read skipped: %s", e)
         return "", False
     if not rows:

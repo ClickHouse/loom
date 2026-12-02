@@ -563,6 +563,7 @@ def _issue_search_cursor(
             "top_similarity": res.top_similarity,
             "score_explanation": res.score_explanation,
         },
+        degraded=degradations.current(),
     )
     paging.put_pool(
         org,
@@ -609,6 +610,8 @@ async def _serve_search_page(
     if row is None:
         return None, "pool_not_found", offset
     payload = row["payload"]
+    # The pool holds what the first page's fallbacks left: each page says so again.
+    degradations.restore(payload.get("degraded"))
     pool = list(payload.get("pool") or [])
     entries, next_offset, has_more = paging.take_page(
         pool, offset=offset, size=input.top_k, exclude=set(input.exclude_unit_ids)

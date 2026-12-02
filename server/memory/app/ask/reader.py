@@ -11,6 +11,7 @@ from server.memory.app.ask.identity import memory_identity_where
 from server.memory.app.ask.pool import _AskRun
 from server.memory.app.ask.question_shapes import is_count_intent
 from server.memory.app.ask.result import _by_keys, _keys_of
+from server.observability import degradations
 
 logger = logging.getLogger(__name__)
 
@@ -161,6 +162,7 @@ async def _trusted_in_pool(search_input: Any, memories: list[Any]) -> list[Any]:
             params={**params, "keys": keys},
         )
     except Exception as e:  # noqa: BLE001 — a trust read never blocks an answer
+        degradations.note("memory.ask", "trust_unread", e, health=False)
         logger.warning("memory.ask trusted-row read failed (open): %s", e)
         return []
     return trusted_rows([dict(r) for r in rows], keys)

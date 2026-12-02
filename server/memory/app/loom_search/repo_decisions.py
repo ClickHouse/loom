@@ -19,6 +19,7 @@ from server.core.errors import VectorInputTooLargeError
 from server.core.shielded import to_its_end
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput, _MemorySearchHit
 from server.memory.domain import code_change
+from server.observability import degradations
 from server.settings import settings
 
 log = logging.getLogger("loom.loom_search")
@@ -78,6 +79,7 @@ async def search_repo_decisions(
     except VectorInputTooLargeError:
         raise
     except Exception as e:  # noqa: BLE001 — an additive leg never fails the caller
+        degradations.note("loom_search", "repo_decisions_dropped", e, health=False)
         log.info(
             "repo decisions search on %s/%s did not answer: %s", mem_input.org, repo_namespace, e
         )

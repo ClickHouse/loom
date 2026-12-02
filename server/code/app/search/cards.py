@@ -17,6 +17,7 @@ from server.code.app.spans import code_span, span_attrs
 from server.code.domain.index import query_trim
 from server.code.domain.search_scope import SearchScope
 from server.code.store.index import CodeRepo
+from server.observability import degradations
 from server.settings import settings
 from server.settings.budgets import llm_max_tokens
 
@@ -227,6 +228,7 @@ async def _card_and_concept_rows(
                     skip_tests=True,
                 )
             except Exception as e:  # noqa: BLE001 — a vote, never a gate
+                degradations.note("code_index", "card_leg_dropped", e, health=False)
                 logger.warning("code.search card term read failed: %s", e)
                 return []
 

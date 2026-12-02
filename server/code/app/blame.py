@@ -55,6 +55,7 @@ from server.code.domain.index import symbol_history as sh
 from server.code.domain.index.compiler_tiers import state_value
 from server.code.domain.index.repos import default_git_dir
 from server.code.store.index import CodeRepo
+from server.observability import degradations
 from server.settings import settings
 from server.tracker.domain import bisect as bi
 
@@ -650,6 +651,7 @@ async def _issue_titles(
         items = await repo.items_by_number(org, ns, nums)
     except Exception as e:  # noqa: BLE001 — a promotion source, not a leg
         logger.info("blame_range: issue titles unread: %s", e)
+        degradations.note("tracker", "issue_titles_unread", e, health=False)
         return {}
     return {n: str(r.get("title") or "") for n, r in items.items()}
 
@@ -926,6 +928,7 @@ async def _indexed(repo: CodeRepo, org: str, ns: str, path: str) -> bool:
     try:
         return path in await repo.live_paths_present(org, ns, [path])
     except Exception as e:  # noqa: BLE001 — a fact for the verdict, not a leg
+        degradations.note("code_index", "path_presence_unread", e, health=False)
         logger.debug("blame_range: live_paths_present failed: %s", e)
         return False
 

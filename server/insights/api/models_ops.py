@@ -187,7 +187,9 @@ class OpsIncident(BaseModel):
     # `error` when calls fail or answer without the part that failed; `warn` when
     # answers are thinner or staler than normal.
     severity: Literal["warn", "error"]
-    # What is failing, in one line: an error's kind, never its text.
+    # What is failing, in one line: the readiness check's reason, the provider's error
+    # kind, the worker's streak and its last error's kind, or the class's failed and total
+    # calls; never a provider's or a worker's error text.
     detail: str
     # Seconds since the failure was last seen; null when its source keeps no time.
     age_s: float | None = None

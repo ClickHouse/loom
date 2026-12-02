@@ -43,6 +43,7 @@ from server.memory.domain.entity_sentinels import public_entities
 from server.memory.domain.identity_columns import IdentityColumn
 from server.memory.store.rows import MemoryRow
 from server.observability import audit as _audit
+from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
 
 log = logging.getLogger(__name__)
@@ -787,6 +788,7 @@ async def _canonical_keys_for_rows(org: str, namespace: str, rows: list[Any]) ->
     try:
         by_id = await canonical_keys_for(org, namespace, list(dups.values()))
     except Exception as e:  # noqa: BLE001 — rows return without canonicals
+        degradations.note("memory.get", "canonical_unread", e, health=False)
         log.warning("memory.get: canonical lookup failed: %s", e)
         by_id = {}
     return {k: by_id.get(cid, "") for k, cid in dups.items()}

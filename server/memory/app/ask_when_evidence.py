@@ -26,6 +26,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from server.memory.domain.sensitivity import without_high
+from server.observability import degradations
 
 log = logging.getLogger(__name__)
 
@@ -215,6 +216,7 @@ async def _recall_turns(kwargs: dict[str, Any]) -> list[DatedTurn]:
 
         out = await handle_memory_recall(MemoryRecallInput(**kwargs))
     except Exception as e:  # noqa: BLE001 — the first answer stands when recall fails
+        degradations.note("memory.ask", "dated_turns_dropped", e, health=False)
         log.warning("ask when-evidence recall failed (open): %s", e)
         return []
     turns: list[DatedTurn] = []

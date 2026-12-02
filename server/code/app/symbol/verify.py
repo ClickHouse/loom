@@ -35,6 +35,7 @@ from server.code.domain.index.verdicts import is_abstain, verify_verdict
 from server.code.store.index import CodeRepo
 from server.code.store.index import prefer_scip_edges as _prefer_scip_edges
 from server.core.errors import NotFoundError
+from server.observability import degradations
 
 _TEMPLATE_ARGS = re.compile(r"<[^<>]*>")
 
@@ -75,7 +76,8 @@ async def _body_complete(repo: CodeRepo, org: str, ns: str, seeds: list[dict[str
     path, start, end = max(spans, key=lambda t: t[2] - t[1])
     try:
         span = await repo.chunk_line_span(org, ns, path, start, end)
-    except Exception:  # noqa: BLE001 — an unreadable span proves nothing
+    except Exception as err:  # noqa: BLE001 — an unreadable span proves nothing
+        degradations.note("code_index", "body_span_unread", err, health=False)
         return False
     return span is not None and span[0] <= start and span[1] >= end
 

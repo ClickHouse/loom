@@ -12,6 +12,7 @@ from server.core.vectors.search_settings import vector_search_settings
 from server.memory.domain.search_parsing import _iso_date
 from server.memory.domain.search_types import SearchHit
 from server.memory.domain.sensitivity import without_high
+from server.observability import degradations
 from server.settings import settings
 
 log = logging.getLogger("server.memory.app.retrieval")
@@ -194,6 +195,7 @@ async def fetch_session_summaries(
             ch, rows, org=org, namespace=namespace, as_of=as_of, as_of_basis=as_of_basis
         )
     except Exception as e:  # noqa: BLE001 — the session-summary leg is additive; fail open
+        degradations.note("memory.search", "session_summary_leg_dropped", e, health=False)
         log.warning("fetch_session_summaries failed (fail-open): %s", e)
         return []
     # A stored vector does not establish that the digest passes the sensitivity check.
@@ -348,6 +350,7 @@ async def fetch_entity_summaries(
     try:
         rows = await ch.query_all(sql, params=params)
     except Exception as e:  # noqa: BLE001 — the entity-summary leg is additive; fail open
+        degradations.note("memory.search", "entity_summary_leg_dropped", e, health=False)
         log.warning("fetch_entity_summaries failed (fail-open): %s", e)
         return []
     out: list[SearchHit] = []

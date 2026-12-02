@@ -24,6 +24,7 @@ from typing import Any
 
 from server.memory.domain import code_change
 from server.memory.store.code_links import LinkRow
+from server.observability import degradations
 
 logger = logging.getLogger(__name__)
 
@@ -83,6 +84,7 @@ async def _authorized_code_target(search_input: Any, settings: Any) -> tuple[str
             )
             return ("", "")
     except Exception as e:  # noqa: BLE001 — fail closed: no target
+        degradations.note("memory.ask", "code_grounding_dropped", e, health=False)
         logger.debug("code grounding authorization failed: %s", e)
         return ("", "")
     try:
@@ -234,7 +236,8 @@ async def _inject_code_context(
                     consumer=GROUNDING_CONSUMER,
                 )
             )
-        except Exception:  # noqa: BLE001 — additive
+        except Exception as err:  # noqa: BLE001 — additive
+            degradations.note("memory.ask", "code_symbol_dropped", err, health=False)
             return None
 
     async def _search() -> Any | None:
@@ -251,6 +254,7 @@ async def _inject_code_context(
                 )
             )
         except Exception as e:  # noqa: BLE001 — additive, never fatal
+            degradations.note("memory.ask", "code_search_dropped", e, health=False)
             _warn_once("code-context search fallback failed: %s", e)
             return None
 
@@ -415,6 +419,7 @@ async def _inject_pr_facts(
         repo = code_index()
         facts = await repo.prs_by_number(code_org, code_ns, numbers)
     except Exception as e:  # noqa: BLE001 — additive, never fatal
+        degradations.note("memory.ask", "pr_facts_dropped", e, health=False)
         _warn_once("pr-fact grounding failed: %s", e)
         return []
     as_of = getattr(search_input, "as_of", None)
@@ -527,6 +532,7 @@ async def _gate_future_prs(
         repo = code_index()
         facts = await repo.prs_by_number(code_org, code_ns, numbers)
     except Exception as e:  # noqa: BLE001 — additive, never fatal
+        degradations.note("memory.ask", "pr_temporal_gate_skipped", e, health=False)
         logger.debug("pr-temporal gate lookup failed: %s", e)
         return memories
     # PRs whose open date is known AND strictly after the anchor = didn't exist.
@@ -548,6 +554,7 @@ async def _gate_future_prs(
         try:
             items = await repo.items_by_number(code_org, code_ns, rest, within_head=False)
         except Exception as e:  # noqa: BLE001 — absent table or row: never gated
+            degradations.note("memory.ask", "pr_temporal_gate_skipped", e, health=False)
             logger.debug("gh-items temporal lookup failed: %s", e)
             items = {}
         for num, row in items.items():
@@ -591,6 +598,7 @@ async def _annotate_stale_code_memories(memories: list[Any], search_input: Any) 
             cns = {a["code_namespace"] for v in read for a in v}
             seen = await readable_namespaces(str(search_input.org), cns)
         except Exception as e:  # noqa: BLE001 — grounding is advisory
+            degradations.note("memory.ask", "code_staleness_unchecked", e, health=False)
             _warn_once("code staleness: links unreadable: %s", e)
             return None
         for i, v in zip(unread, read, strict=True):

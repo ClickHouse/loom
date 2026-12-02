@@ -36,6 +36,7 @@ from server.memory.domain.files import names_file
 from server.memory.domain.memory_types import KEY_IDENTIFIED_TYPES
 from server.memory.domain.trust import row_verification
 from server.memory.store.sql import FILE_LISTING_VISIBLE
+from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
 from server.settings import settings
 
@@ -783,6 +784,7 @@ async def _linked(
         links = await current_links(input.org, links)
         seen = await readable_namespaces(input.org, {a["code_namespace"] for a in links})
     except Exception as e:  # noqa: BLE001 — the links are additive; the files match stands
+        degradations.note("memory.for_file", "code_links_dropped", e, health=False)
         log.debug("memory.for_file: code links skipped: %s", e)
         return None
     out: dict[str, list[LinkRow]] = defaultdict(list)
@@ -905,6 +907,7 @@ async def _own_rows(input: MemoryForFileInput, path: str) -> list[dict[str, Any]
     except TimeoutError:
         log.debug("memory.for_file: the caller's other namespaces ran past their bound")
     except Exception as e:  # noqa: BLE001 — additive; the request's own namespaces stand
+        degradations.note("memory.for_file", "other_namespaces_dropped", e, health=False)
         log.warning("memory.for_file: the caller's other namespaces skipped: %r", e)
     return []
 

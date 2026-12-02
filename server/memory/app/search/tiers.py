@@ -89,6 +89,7 @@ async def _prepend_tier(
             exclude_high_sensitivity=True,
         )
     except Exception as e:  # noqa: BLE001 — a tier never fails a search
+        degradations.note("memory.search", f"{tier}_dropped", e, health=False)
         log.debug("%s tier read failed: %s", tier, e)
         return hits, 0
     if run_id:

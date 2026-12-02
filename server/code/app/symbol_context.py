@@ -34,6 +34,7 @@ from typing import Any
 
 from server.code.store.index import is_generated_path, is_noise_path
 from server.core.relative_paths import without_dot_slashes
+from server.observability import degradations
 
 logger = logging.getLogger("loom.code_symbol_context")
 
@@ -147,6 +148,7 @@ async def context_paths(
     try:
         facts = await repo.prs_by_number(org, ns, [int(pr_number)])
     except Exception as e:  # noqa: BLE001 — context is a ranking aid, never fatal
+        degradations.note("code_index", "pr_context_unread", e, health=False)
         logger.debug("code.symbol pr_number context read failed: %s", e)
         return []
     row = facts.get(int(pr_number)) or {}

@@ -258,7 +258,8 @@ async def _chunk_hashes(
         return await repo.chunk_hashes_for_symbols(
             org, ns, [str(r.get("symbol_id") or "") for r in head], rows=head
         )
-    except Exception:  # noqa: BLE001 — additive, never fatal
+    except Exception as err:  # noqa: BLE001 — additive, never fatal
+        degradations.note("code_index", "body_hash_unread", err, health=False)
         return {}
 
 
