@@ -430,10 +430,17 @@ class Router:
             self._forget_credentials()
             return _refused(401, "the credential names no cell of this directory", headers)
         row, observed_at = found
-        answer = _limits(row)
-        del answer["next_credential_pending"]
-        answer.update(deployment_id=row.deployment_id, observed_at=observed_at.isoformat())
-        return JSONResponse(answer, headers=headers)
+        return JSONResponse(
+            {
+                "cell": row.cell,
+                "deployment_id": row.deployment_id,
+                "placed_orgs": row.placed,
+                "placements_max": row.placements_max,
+                "closed": row.closed,
+                "observed_at": observed_at.isoformat(),
+            },
+            headers=headers,
+        )
 
     async def _state_row(self, name: str) -> _StateRead:
         """Cell `name`'s row for its state route, read from the directory at most once per
