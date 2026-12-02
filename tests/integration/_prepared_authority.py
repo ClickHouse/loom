@@ -14,8 +14,7 @@ from server.core import ch as ch_core
 
 
 async def _main() -> str:
-    ch = ch_core.CHClient()
-    ch_core._ch = ch
+    ch = ch_core.get_client()
     try:
         await ch.connect()
         await boot.require_storage_authority(ch)
