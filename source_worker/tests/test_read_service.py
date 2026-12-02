@@ -44,6 +44,7 @@ class _Backend:
         self.release.set()
         self.return_identity: str | None = None
         self.payload = "actualité"
+        self.title = "Title"
         self.calls: list[str] = []
 
     async def resolve(self, binding: ReadBinding) -> BoundReader:
@@ -59,7 +60,7 @@ class _Backend:
         self.calls.append(resource_id)
         self.started.set()
         await self.release.wait()
-        return Document(self.return_identity or resource_id, "Title", self.payload)
+        return Document(self.return_identity or resource_id, self.title, self.payload)
 
 
 class TestReadService(unittest.IsolatedAsyncioTestCase):
@@ -354,6 +355,15 @@ class TestReadService(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ReadFailure, "^timeout$"):
             await _admitted(self._service(), self._token(self._live()), "live")
         self.assertEqual(checks, 0)
+
+    async def test_a_title_is_bounded_at_2048_utf8_bytes(self) -> None:
+        service = self._service()
+        self.backend.title = "é" * 1024  # 2,048 bytes
+        result = await _admitted(service, self._token(self._live()), "live")
+        self.assertEqual(result.document.title, self.backend.title)
+        self.backend.title = "é" * 1025
+        with self.assertRaisesRegex(ReadFailure, "^unsupported$"):
+            await _admitted(service, self._token(self._live()), "live")
 
     async def test_an_empty_document_is_unsupported(self) -> None:
         self.backend.payload = ""
