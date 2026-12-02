@@ -40,8 +40,8 @@ TOP_K = 10
 # `knowledge.search` takes `namespace` and at most 100 `namespaces`; a wider scope is
 # searched in batches of this size.
 SEARCH_COLLECTIONS = 101
-GRANT_WAIT_S = 10
-REVOKE_WAIT_S = 10
+# Another server process applies a grant or a revoke within about one ACL poll.
+ACL_WAIT_S = 10
 SEARCH_POLL_S = 0.5
 
 # Everything the agent may ask of Loom, and every argument each tool takes. The person,
@@ -323,7 +323,7 @@ async def ask_in_private_then_in_shared(
 
     # 1. In private, the reply may draw on the note and on both shared collections.
     # Wait only for the expected passages: one that should not be there still fails.
-    own = await search_until(host, private, _holding(NOTE, SUPPORT, FINANCE), GRANT_WAIT_S)
+    own = await search_until(host, private, _holding(NOTE, SUPPORT, FINANCE), ACL_WAIT_S)
     print(f"private reply to {person} may draw on:")
     for passage in own:
         print(f"  {passage['content']}")
@@ -331,7 +331,7 @@ async def ask_in_private_then_in_shared(
         failures.append("the private request did not get the note and both collections")
 
     # 2. In the shared conversation, only on the collection its readers may all see.
-    seen = await search_until(host, shared, _holding(SUPPORT), GRANT_WAIT_S)
+    seen = await search_until(host, shared, _holding(SUPPORT), ACL_WAIT_S)
     print("\nshared reply in channel:support may draw on:")
     for passage in seen:
         print(f"  {passage['content']}")
@@ -395,7 +395,7 @@ async def ask_after_a_revoke(host: Host, person: str, lead: str, support: str) -
     drafted = shared.generation  # a reply is drafted here, from the passages held now
     async with host.as_person(lead, support) as loom:
         await loom.call("grants.revoke", {"subject": f"user:{person}"})
-    left = await search_until(host, shared, _empty, REVOKE_WAIT_S)
+    left = await search_until(host, shared, _empty, ACL_WAIT_S)
     print(f"\nafter the revoke, channel:support: {len(left)} passage(s)")
     if left:
         failures.append(f"{len(left)} passage(s) still came back after the revoke")

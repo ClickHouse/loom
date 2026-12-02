@@ -44,6 +44,7 @@ class Server:
         lagging: str = "finance",
         stale_listings: frozenset[int] = frozenset(),
         stale_searches: frozenset[int] = frozenset(),
+        never_arrives: bool = False,
     ) -> None:
         self.searches_everything = searches_everything
         self.keeps_grants = keeps_grants
@@ -55,6 +56,7 @@ class Server:
         self.lagging_prefix = f"col-example-{lagging}-"
         self.stale_listings = stale_listings
         self.stale_searches = stale_searches
+        self.never_arrives = never_arrives  # every listing lags
         self.listing_count = 0
         self.search_count = 0
         self.revoked: set[tuple[str, str]] = set()  # (collection, user)
@@ -103,7 +105,7 @@ class Server:
                 for c, users in sorted(self.grants.items())
                 if user in users or (self.lists_revoked and (c, user) in self.revoked)
             ]
-            if self.listing_count in self.stale_listings:
+            if self.never_arrives or self.listing_count in self.stale_listings:
                 rows = [r for r in rows if not r["namespace"].startswith(self.lagging_prefix)]
             self.listing_count += 1
             return httpx.Response(200, json={"collections": rows, "next_cursor": None})
@@ -200,9 +202,8 @@ async def test_a_grant_that_never_arrives_fails_the_private_request(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     example = load_example(monkeypatch)
-    monkeypatch.setattr(example, "GRANT_WAIT_S", 0)
-    # More listings than one run makes: the finance grant never reaches the process.
-    server = Server(lagging="finance", stale_listings=frozenset(range(100)))
+    monkeypatch.setattr(example, "ACL_WAIT_S", 0)
+    server = Server(lagging="finance", never_arrives=True)
     server.install(monkeypatch)
     assert await example.main(sign=str) == 1
     out = capsys.readouterr().out
@@ -215,9 +216,8 @@ async def test_a_shared_grant_that_never_arrives_fails_without_a_crash(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     example = load_example(monkeypatch)
-    monkeypatch.setattr(example, "GRANT_WAIT_S", 0)
-    # More listings than one run makes: the support grant never reaches the process.
-    server = Server(lagging="support", stale_listings=frozenset(range(100)))
+    monkeypatch.setattr(example, "ACL_WAIT_S", 0)
+    server = Server(lagging="support", never_arrives=True)
     server.install(monkeypatch)
     assert await example.main(sign=str) == 1
     out = capsys.readouterr().out
@@ -293,7 +293,7 @@ async def test_a_grant_that_stays_after_the_revoke_fails_the_run(
     server = Server(keeps_grants=True)
     server.install(monkeypatch)
     example = load_example(monkeypatch)
-    monkeypatch.setattr(example, "REVOKE_WAIT_S", 0)
+    monkeypatch.setattr(example, "ACL_WAIT_S", 0)
     assert await example.main(sign=str) == 1
     out = capsys.readouterr().out
     assert "still came back after the revoke" in out
