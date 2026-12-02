@@ -6,7 +6,7 @@ import copy
 import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -378,8 +378,10 @@ async def test_crawl_restore_queues_no_mirror_cleanup_for_a_worker_marked_row(
     world = _HistoryWorld(monkeypatch)
     history = domain.WorkerSourceHistory("mcp", "gdrive", "{}", "[]", "{}")
     if marked == "latest":
-        # A native version first, then the worker marker on a later version of the id.
+        # A native version first, then the worker marker on a later version of the id,
+        # a second apart so the history reads the native one first.
         await world.seed(active=False)
+        world.sources[-1]["updated_at"] -= timedelta(seconds=1)
     await world.seed(active=False, worker_history=history)
     seeded = copy.deepcopy(world.sources[-1])
     stored = len(world.sources)
