@@ -1143,7 +1143,10 @@ not hard. Run `pytest -n auto`.``). A prohibition in a sentence that
   - **What it does not tell apart.** A command that runs pytest twice
     reports the last run. A run whose command line names a result file of
     its own keeps it and gets no digest. A pytest that a test starts
-    inherits the option and writes the file before the outer run does. A
+    inherits the option and writes the file before the outer run does.
+    A settings file in another folder than the root, `tests` or `test` is
+    not read: where its `addopts` names a result file, the session's option
+    replaces it, since pytest reads `PYTEST_ADDOPTS` after a settings file. A
     run started by a command that reads as no test runner writes the file
     unread, and the next test command's result carries its digest.
   - **A pytest that refuses the option** (one started with

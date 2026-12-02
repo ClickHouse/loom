@@ -1423,6 +1423,9 @@ What it does not tell apart:
 - a command that runs pytest twice reports the last run;
 - a run whose command line names a result file of its own keeps it and gets no digest;
 - a pytest that a test starts inherits the option;
+- pytest's settings are read at the root and in `tests` or `test` only: where a settings
+  file in another folder names a result file in its `addopts`, the session's option
+  replaces it, since pytest reads `PYTEST_ADDOPTS` after a settings file;
 - a pytest run started by a command that reads as no test runner writes the file unread,
   and the next test command's result carries its digest.
 
