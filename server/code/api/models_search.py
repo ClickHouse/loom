@@ -51,9 +51,10 @@ class CodeSearchInput(_CodeIdentity, _ResultLessons):
     # The whole text, with its line breaks, when `query` is only its opening (a bug
     # report the caller cut to search with). The definitions the text names are read
     # from it and not from `query`: the frames of a pasted Python traceback, which
-    # prints its innermost frame last, and the names spelled as code. Every other leg
-    # reads `query`, or under code_search_report_prose the prose of this text for a
-    # long report: its line breaks tell its code from its prose. Clipped like `query`;
+    # prints its innermost frame last, and the names spelled as code, where one written
+    # without its owner names a function and never a class. Every other leg reads
+    # `query`, or under code_search_report_prose the prose of this text for a long
+    # report: its line breaks tell its code from its prose. Clipped like `query`;
     # "" = the query is the whole text.
     report: str = Field(default="", json_schema_extra=MCP_HIDDEN)
 

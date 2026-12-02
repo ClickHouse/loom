@@ -4,7 +4,8 @@ first other one, are served directly after the first unit of the ranking, never 
 it. The innermost frames of a pasted Python traceback are read by file and name and
 served there first, each as the chunk that holds its source line, and the names are
 then read outside the traceback. A caller that searches with the opening of a report
-sends the report for the leg to read. A plain word is never looked up, an owner is
+sends the report for the leg to read, and a name such a report writes without its
+owner places no class. A plain word is never looked up, an owner is
 kept as written, an ambiguous name is dropped, a name the text only calls from pasted
 Python names no method, and the fusion, every stage that orders the ranking and the
 confidence of the other units are those of the same search without the leg."""
@@ -1023,7 +1024,7 @@ class _Framed:
         return [c for c in _CHUNKS if (c["path"], c["scope"]) in definitions]
 
 
-def _framed_leg(repo: _Framed, query: str = _REPORT) -> tuple[list[str], dict[str, int]]:
+def _framed_leg(repo: _Framed, query: str = _REPORT, **kw: Any) -> tuple[list[str], dict[str, int]]:
     from server.code.app.search.definitions import _definition_leg
 
     work: dict[str, int] = {}
@@ -1038,6 +1039,7 @@ def _framed_leg(repo: _Framed, query: str = _REPORT) -> tuple[list[str], dict[st
             work=work,
             path_prefix="",
             scope=None,
+            **kw,
         )
     )
     return [row["scope"] for row in rows], work
@@ -1199,6 +1201,42 @@ def test_a_builtin_called_in_a_pasted_reproducer_takes_no_place() -> None:
     )
 
 
+def test_a_report_places_no_class_for_a_name_written_without_its_owner() -> None:
+    repo = _Defined(
+        ("pkg/core/dataset.py", "pkg.core.dataset::Dataset"),
+        ("pkg/core/dataset.py", "pkg.core.dataset::Dataset::interp"),
+        ("pkg/backends/store.py", "pkg.backends.store::encode_variable"),
+        ("pkg/timing.py", "pkg.timing::Timer"),
+        ("pkg/compat.py", "pkg.compat::Timer"),
+    )
+    classes = {"pkg.core.dataset::Dataset", "pkg.timing::Timer"}
+    for row in repo.rows:
+        row["kind"] = "class_skeleton" if row["scope"] in classes else "function"
+
+    def served(text: str, *, report_sent: bool = True) -> list[str]:
+        return _framed_leg(repo, text, report_sent=report_sent)[0]  # type: ignore[arg-type]
+
+    report = "Writing a `Dataset` with a string variable fails in encode_variable()."
+    # the report mentions the class as a noun: the function named after it takes the place
+    assert served(report) == ["pkg.backends.store::encode_variable"]
+    # with no function named, the leg serves nothing in the class's place
+    mention = "Writing a `Dataset` with a string variable fails."
+    assert _framed_leg(repo, mention, report_sent=True) == ([], {})  # type: ignore[arg-type]
+    # a name two files define, one of them as a class, keeps its function
+    assert served("A `Timer` started twice reports a negative time.") == ["pkg.compat::Timer"]
+    # a class spelled with its module, and a member spelled with its class, are placed
+    assert served("`dataset.Dataset` loses its encoding in `Dataset.interp`.") == [
+        "pkg.core.dataset::Dataset",
+        "pkg.core.dataset::Dataset::interp",
+    ]
+    # a question that is the whole text gets the class it names
+    assert served(report, report_sent=False) == ["pkg.core.dataset::Dataset"]
+    assert served("A `Timer` started twice reports a negative time.", report_sent=False) == [
+        "pkg.compat::Timer",
+        "pkg.timing::Timer",
+    ]
+
+
 def _unit(cid: str, score: float) -> CodeUnit:
     return CodeUnit(unit_id=cid, path=f"src/{cid}.cpp", score=score, via="lexical")
 
@@ -1334,6 +1372,30 @@ def test_the_leg_reads_the_report_a_caller_sends_with_its_query() -> None:
     assert res.retrieval_confidence == plain.retrieval_confidence
     # no report: the query is the text the leg reads
     assert [u.unit_id for u in _search(_Repo(), query, report="").units] == ["a", "c", "b"]
+
+
+def test_a_class_is_served_for_a_question_that_names_it_and_not_for_a_report() -> None:
+    class _Class(_Repo):
+        async def symbols_named(self, *a: Any, **k: Any) -> list[dict[str, Any]]:
+            return [_sym("Quota", "DB::Quota", "src/d.cpp")]
+
+        async def definition_chunks(self, *a: Any, **k: Any) -> list[dict[str, Any]]:
+            unit = {**_UNIT, "kind": "class_skeleton"}
+            return [{"chunk_id": "d", "path": "src/d.cpp", "scope": "DB::Quota", **unit}]
+
+    query = "how does quota enforcement work"
+    mention = "A `Quota` with no interval is never enforced."
+    # the request sends a report beside its query: the class it mentions takes no place
+    res = _search(_Class(), query, report=f"{query}\n\n{mention}")
+    assert [u.unit_id for u in res.units] == ["a", "c", "b"]
+    assert "named_definitions" not in res.retrieval_work
+    # the same sentence as the whole question: its class is served after the first unit
+    res = _search(_Class(), mention)
+    assert [(u.unit_id, u.kind) for u in res.units][:2] == [
+        ("a", "function"),
+        ("d", "class_skeleton"),
+    ]
+    assert res.retrieval_work["named_definitions"] == 1
 
 
 def test_the_first_named_definition_is_served_after_the_first_unit() -> None:

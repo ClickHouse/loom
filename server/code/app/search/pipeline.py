@@ -141,6 +141,7 @@ async def search(
         st,
         query=query,
         report=as_sent,
+        report_sent=bool(report),
         embedder=embedder,
         vec_embedder=vec_embedder,
         shortlist_n=shortlist_n,

@@ -5,7 +5,8 @@ the query spells out as code, read from the symbol table: each name written with
 owner, then the first other name. A name the text only calls in a fenced Python block
 names no method of a Python file. The lexical leg scores a chunk that defines a name
 like any chunk that calls it. A caller that searches with the opening of a longer
-text hands the leg the whole text (`report`)."""
+text hands the leg the whole text (`report`), where a name written without its owner
+places no class."""
 
 from __future__ import annotations
 
@@ -261,6 +262,7 @@ async def _name_leg(
     pasted_calls: frozenset[tuple[str, ...]],
     *,
     asks_tests: bool,
+    report_sent: bool,
     path_prefix: str,
     scope: SearchScope | None,
 ) -> list[dict[str, Any]]:
@@ -268,8 +270,11 @@ async def _name_leg(
     (`Query.clone`), which says which definition is meant, then the first other name
     that has one (a field or a constant has a symbol row and no chunk of its own). One
     bare name, because the order of mention ranks nothing among them and each
-    definition takes a place from the legs' answers. A name of `pasted_calls` is read
-    as `named_definitions` reads one. Two keyed reads; `scope` filters the chunks after
+    definition takes a place from the legs' answers. In a report (`report_sent`) a
+    class is no definition of a bare name: the text mentions it as a noun (`a Dataset
+    with a variable of type ...`), and the chunk a class starts in, its signature and
+    docstring, does not say where the fault is. A name of `pasted_calls` is read as
+    `named_definitions` reads one. Two keyed reads; `scope` filters the chunks after
     the names are counted."""
     if not names:
         return []
@@ -301,7 +306,11 @@ async def _name_leg(
         return [[chunk[d] for d in name if d in chunk] for name in wanted_names]
 
     rows = [row for hit in hits(owned) for row in hit]
-    rows += next((hit for hit in hits(bare) if hit), [])
+    placed = (
+        [row for row in hit if not report_sent or row["kind"] != "class_skeleton"]
+        for hit in hits(bare)
+    )
+    rows += next((hit for hit in placed if hit), [])
     # two spellings of one definition (`save_base`, `Model.save_base`) take one place
     return list({str(row["chunk_id"]): row for row in rows}.values())
 
@@ -324,6 +333,7 @@ async def _definition_leg(
     *,
     query: str,
     report: str = "",
+    report_sent: bool = False,
     run: bool,
     work: dict[str, int],
     path_prefix: str,
@@ -334,10 +344,11 @@ async def _definition_leg(
     frames of a pasted traceback come first, then the names spelled out as code
     (`_name_leg`); a name is read outside the traceback, whose first code-shaped name
     is its outermost frame. That holds whether or not a frame resolved: a traceback
-    whose frames name nothing in the index adds no name of its own. Whether tests are
-    asked for is read from `query`, as the ranking reads it: a place must not undo the
-    noise penalty. Keyed reads, no embedding; `scope` is the constraint's predicate,
-    None when unconstrained."""
+    whose frames name nothing in the index adds no name of its own. `report_sent` says
+    the request sent `report` beside its query: a bare name then places no class.
+    Whether tests are asked for is read from `query`, as the ranking reads it: a place
+    must not undo the noise penalty. Keyed reads, no embedding; `scope` is the
+    constraint's predicate, None when unconstrained."""
     if not run:
         return []
     traces, prose = _traces(report or query)
@@ -370,6 +381,7 @@ async def _definition_leg(
                     names,
                     pasted_calls,
                     asks_tests=asks_tests,
+                    report_sent=report_sent,
                     path_prefix=path_prefix,
                     scope=scope,
                 ),
