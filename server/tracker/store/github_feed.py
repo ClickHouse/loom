@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -233,7 +234,7 @@ MAX_RETRACTED_COMMENTS = 10000
 
 
 async def item_comments(
-    ch: _CHClient, org: str, repo: str, numbers: list[int]
+    ch: _CHClient, org: str, repo: str, numbers: Sequence[int]
 ) -> tuple[list[dict[str, Any]], bool]:
     """Up to MAX_RETRACTED_COMMENTS stored comments of `numbers` that still carry text or
     an author, and whether more are left."""
@@ -244,7 +245,7 @@ async def item_comments(
         "WHERE org = {org:String} AND repository = {repo:String} "
         "AND item_number IN {numbers:Array(UInt64)} AND (body != '' OR author != '') "
         "LIMIT {limit:UInt64} SETTINGS select_sequential_consistency = 1",
-        {"org": org, "repo": repo, "numbers": numbers, "limit": MAX_RETRACTED_COMMENTS + 1},
+        {"org": org, "repo": repo, "numbers": list(numbers), "limit": MAX_RETRACTED_COMMENTS + 1},
     )
     return rows[:MAX_RETRACTED_COMMENTS], len(rows) > MAX_RETRACTED_COMMENTS
 

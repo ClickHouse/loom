@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
@@ -342,7 +342,7 @@ async def _publish(
     cursor: Any,
     records: _Records,
     proof: _Observation,
-    retracted: tuple[int, ...] | list[int] = (),
+    retracted: Sequence[int] = (),
 ) -> bool:
     """Publish one stream's records and then its cursor; a None cursor keeps the stored one."""
     async with fenced(_key(target)) as uncertain:
@@ -357,7 +357,7 @@ async def _publish(
         # A retracted item's stored comments are rewritten without text in bounded parts:
         # with more left, the cursor stays and the next turn repeats the scan, which skips
         # the comments already rewritten.
-        stored, more = await store.item_comments(ch, row["org"], row["repository"], list(retracted))
+        stored, more = await store.item_comments(ch, row["org"], row["repository"], retracted)
         if more:
             cursor = None
         # Reset before the first public write so an interrupted replay resumes.

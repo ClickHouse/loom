@@ -92,7 +92,7 @@ def env(monkeypatch):
         if numbers:
             state.asked_comments.append(list(numbers))
         found = [c for c in state.stored_comments if c["item_number"] in numbers]
-        return found, state.comments_left
+        return found, state.comments_left and bool(numbers)
 
     monkeypatch.setattr(app.store, "item_comments", item_comments)
     monkeypatch.setattr(linear_feed.client, "team", AsyncMock(return_value=TEAM_DATA))
