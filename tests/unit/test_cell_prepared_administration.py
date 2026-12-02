@@ -22,9 +22,7 @@ from tests.unit.test_router_attach import CURRENT, OPERATOR, _cell_row, _Conn, _
 
 
 def prepared(**changes: Any) -> dict[str, Any]:
-    return _cell_row(
-        is_first=False, mode="enforced", current_fp=copy.deepcopy(CURRENT), placed_orgs=0, **changes
-    )
+    return _cell_row(is_first=False, mode="enforced", current_fp=copy.deepcopy(CURRENT), **changes)
 
 
 @pytest.fixture
@@ -129,7 +127,7 @@ def test_prepared_wrong_target_never_writes(prepared_store, fault):
     "kind", ["prepared", "serving", "wrong-local", "wrong-next", "proof-fails"]
 )
 async def test_native_prepared_pair_preserves_local_claim_and_both_key_proofs(monkeypatch, kind):
-    row = prepared()
+    row = prepared(placed_orgs=0)  # as the router's registration answer carries it
     row["mutation_generation"] = str(row["mutation_generation"])
     if kind == "serving":
         row["state"] = "serving"

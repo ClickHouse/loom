@@ -27,7 +27,8 @@ async def provision(
     if reason := cell_admin.provisioning_refusal(row):
         raise cell_control.refused(reason)
     if row["state"] == "attaching":
-        # The lock and the store pairing are checked again by the claim below.
+        # claim() checks the lock again and pairs this Postgres with the registration
+        # before writing.
         local = await owner.transaction(lambda: cell_control.acceptance(owner.conn))
         expected_local = {
             "first": {"is_first": False, "cell": row["cell"]},

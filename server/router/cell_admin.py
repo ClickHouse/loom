@@ -174,7 +174,7 @@ def target(row: Any) -> dict[str, Any]:
     answer = {key: value for key, value in public.items() if key != "version"}
     answer.update(
         origin="https://" + host,
-        state=row["state"],
+        state="serving",
         mode="enforced",
         mutation_generation=generation,
         configuration_digests=sorted(set(digests)),
