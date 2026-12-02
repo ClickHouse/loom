@@ -95,8 +95,14 @@ async def test_calibration_units_read_documented_functions_from_real_rows(
         "loom.code_chunks",
         [
             _chunk(org, ns, "a/sum.py", 1, "sum head", ["sum_rows"]),
+            # an oversized function is stored as several chunks of one symbol: only the first
+            # piece answers the doc comment
+            _chunk(org, ns, "a/sum.py", 40, "sum tail", ["sum_rows"]),
+            _chunk(org, ns, "a/sum.py", 80, "sum last", ["sum_rows"]),
             _chunk(org, ns, "a/merge.py", 1, "merge", ["merge_parts"]),
             _chunk(org, ns, "a/bare.py", 1, "bare", ["bare"]),
+            # a nested function's chunk belongs to its own symbol, not to the documented outer one
+            _chunk(org, ns, "a/nested.py", 1, "nested", ["bare", "merge_parts"]),
             _chunk(
                 org,
                 ns,
@@ -113,8 +119,15 @@ async def test_calibration_units_read_documented_functions_from_real_rows(
     await get_client().connect()
     units, pool = await CodeRepo().calibration_units(org, ns, "m", documented=10, pool=10)
 
-    assert sorted((u["path"], u["doc"]) for u in units) == [
-        ("a/merge.py", "Merge two parts."),
-        ("a/sum.py", "Sum each row."),
+    assert sorted((u["path"], u["context_text"], u["doc"]) for u in units) == [
+        ("a/merge.py", "merge", "Merge two parts."),
+        ("a/sum.py", "sum head", "Sum each row."),
     ]
-    assert sorted(p["path"] for p in pool) == ["a/bare.py", "a/merge.py", "a/sum.py"]
+    assert sorted(p["path"] for p in pool) == [
+        "a/bare.py",
+        "a/merge.py",
+        "a/nested.py",
+        "a/sum.py",
+        "a/sum.py",
+        "a/sum.py",
+    ]
