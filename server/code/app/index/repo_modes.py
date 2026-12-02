@@ -64,6 +64,12 @@ def lock_file_mode(path: str) -> int:
     return SHARED_LOCK_MODE if _shared(gid) else PRIVATE_LOCK_MODE
 
 
+def prepare_lock_file(path: str) -> int:
+    """Create the containing directory and choose the new lock file's mode."""
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    return lock_file_mode(path)
+
+
 def set_repo_dir_mode(path: str) -> None:
     """`repo_dir_mode` on the directory `path`. Sync: callers run it in a thread."""
     os.chmod(path, repo_dir_mode(os.stat(path).st_gid))

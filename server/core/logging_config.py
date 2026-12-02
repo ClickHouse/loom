@@ -24,6 +24,15 @@ from datetime import UTC, datetime
 request_id_var: ContextVar[str | None] = ContextVar("request_id", default=None)
 
 
+# Keep Unicode line separators and console escapes inside the record.
+_LOG_CONTROLS = {ord(char): ascii(char)[1:-1] for char in "\v\f\x1b\x1c\x1d\x1e\x85\u2028\u2029"}
+
+
+def log_value(value: object) -> str:
+    """Escape line breaks and control characters in text written to a log."""
+    return str(value).translate(_LOG_CONTROLS).replace("\r", r"\r").replace("\n", r"\n")
+
+
 class _JsonFormatter(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
         payload: dict[str, object] = {
@@ -87,7 +96,7 @@ class _TextFormatter(logging.Formatter):
         rid = request_id_var.get()
         if rid:
             base = f"[req={rid}] {base}"
-        return base.replace("\r", r"\r").replace("\n", r"\n")
+        return log_value(base)
 
 
 _configured = False
@@ -157,4 +166,4 @@ def configure_logging() -> None:
     _configured = True
 
 
-__all__ = ["configure_logging", "request_id_var"]
+__all__ = ["configure_logging", "log_value", "request_id_var"]

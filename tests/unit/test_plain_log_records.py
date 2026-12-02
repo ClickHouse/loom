@@ -12,8 +12,11 @@ def test_text_formatter_escapes_line_breaks_in_a_record() -> None:
         __file__,
         1,
         "Message: %s",
-        ("first line\r\nsecond line",),
+        ("first line\r\nsecond line\u2028third line",),
         None,
     )
 
-    assert _TextFormatter("%(message)s").format(record) == r"Message: first line\r\nsecond line"
+    assert (
+        _TextFormatter("%(message)s").format(record)
+        == r"Message: first line\r\nsecond line\u2028third line"
+    )
