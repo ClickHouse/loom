@@ -248,9 +248,6 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResu
         modules = modules_for_window(changed, await _module_dirs(checkout))
         if not modules:
             logger.info("code_scip_go_delta: %s no Go change in window", cfg.namespace)
-            from server.code.app.index.scip_delta import keep_stale_marks
-
-            await keep_stale_marks(repo, cfg.org, cfg.namespace, PRODUCER)
             await repo.set_state(cfg.org, cfg.namespace, WATERMARK, target)
             return not await _kept_when_nothing_built(repo, cfg)
     else:
@@ -261,7 +258,7 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResu
         log = await _run_harness(checkout, scip_commit or "--full", target, out_dir, modules, cfg)
         failed = module_failures(log)
         result.modules_skipped.extend(f"{cfg.namespace}: {line}" for line in failed)
-        from server.code.app.index.scip_delta import apply_delta, keep_stale_marks
+        from server.code.app.index.scip_delta import apply_delta
 
         # One delta per module the harness ran over (a full run: every go.mod it lists)
         expected = modules or await _module_dirs(checkout)
@@ -277,8 +274,6 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResu
                 path.stem.replace("__", "/"),
                 stats.model_dump(),
             )
-    if not paths:  # no module delta applied, so no apply wrote the marks again
-        await keep_stale_marks(repo, cfg.org, cfg.namespace, PRODUCER)
     await repo.set_state(cfg.org, cfg.namespace, WATERMARK, target)
     result.deltas_applied += 1
     logger.info(

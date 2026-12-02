@@ -1,6 +1,6 @@
 """A file whose compiler-tier document a delta skipped reads as stale, although the
-tier's watermark moved past the file's last change, until a later delta applies it. The
-marks stay out of the whole-namespace state reads."""
+tier's watermark moved past the file's last change, until a later delta of this build
+applies it. The marks stay out of the whole-namespace state reads."""
 
 from __future__ import annotations
 
@@ -50,7 +50,7 @@ async def _read(repo: CodeRepo, org: str, ns: str) -> tuple[set[str], set[str], 
     coverage, _ = await _ctor_edge_coverage(repo, org, ns)
     return (
         await repo.scip_stale_paths(org, ns, [BAD]),
-        set(await repo.scip_stale_marks(org, ns, "clang")),
+        await repo.scip_stale_marks(org, ns, "clang"),
         coverage,
     )
 
@@ -71,6 +71,21 @@ def _retry() -> ScipFile:
 
 def _other() -> ScipFile:
     return ScipFile(path=OTHER, symbols=[ScipSymbol(qualified_name="other", line_start=1)])
+
+
+async def _previous_build_apply(
+    repo: CodeRepo, org: str, ns: str, commit: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The previous build's completed apply of `BAD` and its watermark write: this
+    build's apply without `_mark_stale` (a version-1 delta lists no skipped files)."""
+
+    async def no_marks(*a: Any) -> None:
+        return None
+
+    with monkeypatch.context() as previous_build:
+        previous_build.setattr(scip_delta, "_mark_stale", no_marks)
+        await apply_delta(repo, org, ns, ScipDelta(commit=commit, files=[_retry()]), tier="clang")
+    await repo.set_state(org, ns, "scip_commit", commit)
 
 
 def _fail_edges(repo: CodeRepo, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -106,8 +121,8 @@ async def test_a_skipped_document_is_stale_until_a_delta_applies_it(ch_client: A
 
     await _skip(repo, org, ns)
     assert await repo.scip_stale_paths(org, ns, paths) == {BAD}
-    assert await repo.scip_stale_marks(org, ns, "clang") == {BAD: "b" * 40}
-    assert await repo.scip_stale_marks(org, ns, "python") == {}
+    assert await repo.scip_stale_marks(org, ns, "clang") == {BAD}
+    assert await repo.scip_stale_marks(org, ns, "python") == set()
     assert not any(k.startswith("scip_stale:") for k in await repo.all_state(org, ns))
     many = await repo.all_state_many([(org, ns)])
     assert not any(k.startswith("scip_stale:") for k in many[(org, ns)])
@@ -116,36 +131,54 @@ async def test_a_skipped_document_is_stale_until_a_delta_applies_it(ch_client: A
         repo, org, ns, ScipDelta(commit="c" * 40, files=[ScipFile(path=BAD)]), tier="clang"
     )
     assert await repo.scip_stale_paths(org, ns, paths) == set()
-    assert await repo.scip_stale_marks(org, ns, "clang") == {}
+    assert await repo.scip_stale_marks(org, ns, "clang") == set()
 
 
 @pytest.mark.asyncio
-async def test_a_refresh_by_the_previous_build_retires_the_mark(
+async def test_a_refresh_by_the_previous_build_keeps_the_mark_until_this_build_applies_the_file(
     ch_client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Rollout order: this build marks a skipped file, then the previous build, which
-    writes no marks, applies a clean delta for the file and moves the watermark. Its
-    apply is this build's without `_mark_stale` (a version-1 delta lists no skipped
-    files). The file reads fresh and constructor coverage complete; a mark written after
-    that refresh counts again."""
+    """Rollout or rollback order: this build marks a skipped file, then the previous
+    build, which writes no marks, applies the file and moves the watermark. Its rows
+    cannot show that both inserts landed, so the mark still counts. Once this build is
+    back and applies the file, the mark is emptied; a later skip marks it again."""
     org, ns = unique_org("scip-stale-rollout"), "code-stale-rollout"
     repo = await _repo(ch_client, org, ns, [BAD])
     await _skip(repo, org, ns)
     assert await _read(repo, org, ns) == ({BAD}, {BAD}, False)
 
-    async def no_marks(*a: Any) -> None:
-        return None
+    await _previous_build_apply(repo, org, ns, "c" * 40, monkeypatch)
+    assert await _read(repo, org, ns) == ({BAD}, {BAD}, False)
 
-    clean = ScipFile(path=BAD, symbols=[ScipSymbol(qualified_name="make", line_start=3)])
-    with monkeypatch.context() as previous_build:
-        previous_build.setattr(scip_delta, "_mark_stale", no_marks)
-        await apply_delta(repo, org, ns, ScipDelta(commit="c" * 40, files=[clean]), tier="clang")
-    await repo.set_state(org, ns, "scip_commit", "c" * 40)
+    await apply_delta(repo, org, ns, ScipDelta(commit="d" * 40, files=[_retry()]), tier="clang")
+    await repo.set_state(org, ns, "scip_commit", "d" * 40)
     assert await _read(repo, org, ns) == (set(), set(), True)
 
-    await apply_delta(repo, org, ns, ScipDelta(commit="d" * 40, skipped_files=[BAD]), tier="clang")
+    await apply_delta(repo, org, ns, ScipDelta(commit="e" * 40, skipped_files=[BAD]), tier="clang")
+    await repo.set_state(org, ns, "scip_commit", "e" * 40)
+    assert await _read(repo, org, ns) == ({BAD}, {BAD}, False)
+
+
+@pytest.mark.asyncio
+async def test_a_watermark_write_by_the_previous_build_keeps_the_mark_over_a_failed_apply(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """This build marks a skipped file; a retry inserts its symbols and its edge insert
+    fails; then a worker of the previous build moves the tier's watermark over a window
+    that changes no C++ file. That build's no-change step is the watermark write alone.
+    The mark still counts until this build applies the file."""
+    org, ns = unique_org("scip-stale-prev-wm"), "code-stale-prev-wm"
+    repo = await _repo(ch_client, org, ns, [BAD])
+    await _skip(repo, org, ns)
+    await _failed_retry(repo, org, ns, monkeypatch)
+    assert await _read(repo, org, ns) == ({BAD}, {BAD}, False)
+
     await repo.set_state(org, ns, "scip_commit", "d" * 40)
     assert await _read(repo, org, ns) == ({BAD}, {BAD}, False)
+
+    await apply_delta(repo, org, ns, ScipDelta(commit="e" * 40, files=[_retry()]), tier="clang")
+    await repo.set_state(org, ns, "scip_commit", "e" * 40)
+    assert await _read(repo, org, ns) == (set(), set(), True)
 
 
 @pytest.mark.asyncio
@@ -155,7 +188,7 @@ async def test_a_failed_apply_keeps_the_mark(
     """A retry of a skipped file inserts its symbols, then the round's edge insert
     fails: the watermark stays where the skip left it. The mark still counts, so the
     file reads stale and constructor coverage incomplete. The previous build's retry
-    that lands both inserts retires the mark once the tier's watermark moves."""
+    that lands both inserts and moves the watermark leaves it counting too."""
     org, ns = unique_org("scip-stale-partial"), "code-stale-partial"
     repo = await _repo(ch_client, org, ns, [BAD])
     await _skip(repo, org, ns)
@@ -164,15 +197,8 @@ async def test_a_failed_apply_keeps_the_mark(
     await _failed_retry(repo, org, ns, monkeypatch)
     assert await _read(repo, org, ns) == ({BAD}, {BAD}, False)
 
-    async def no_marks(*a: Any) -> None:
-        return None
-
-    with monkeypatch.context() as previous_build:
-        previous_build.setattr(scip_delta, "_mark_stale", no_marks)
-        await apply_delta(repo, org, ns, ScipDelta(commit="c" * 40, files=[_retry()]), tier="clang")
-    assert await _read(repo, org, ns) == ({BAD}, {BAD}, False)  # rows whole, watermark not moved
-    await repo.set_state(org, ns, "scip_commit", "c" * 40)
-    assert await _read(repo, org, ns) == (set(), set(), True)
+    await _previous_build_apply(repo, org, ns, "c" * 40, monkeypatch)
+    assert await _read(repo, org, ns) == ({BAD}, {BAD}, False)
 
 
 @pytest.mark.asyncio
@@ -181,7 +207,7 @@ async def test_an_apply_of_another_file_keeps_the_mark_over_a_failed_apply(
 ) -> None:
     """A failed retry of the marked file, then a completed apply that does not name it
     (an upload's next batch) and the tier's watermark after it: the mark still counts
-    and holds the commit that skipped the file, until an apply of the file completes."""
+    until an apply of the file completes."""
     org, ns = unique_org("scip-stale-other"), "code-stale-other"
     repo = await _repo(ch_client, org, ns, [BAD, OTHER])
     await _skip(repo, org, ns)
@@ -190,7 +216,6 @@ async def test_an_apply_of_another_file_keeps_the_mark_over_a_failed_apply(
     await apply_delta(repo, org, ns, ScipDelta(commit="d" * 40, files=[_other()]), tier="clang")
     await repo.set_state(org, ns, "scip_commit", "d" * 40)
     assert await _read(repo, org, ns) == ({BAD}, {BAD}, False)
-    assert await repo.scip_stale_marks(org, ns, "clang") == {BAD: "b" * 40}
 
     await apply_delta(repo, org, ns, ScipDelta(commit="e" * 40, files=[_retry()]), tier="clang")
     await repo.set_state(org, ns, "scip_commit", "e" * 40)

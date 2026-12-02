@@ -68,20 +68,15 @@ async def test_one_apply_marks_and_clears_its_tiers_files_in_one_insert(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Each skipped file the entry keeps is marked under the applying tier, whatever its
-    suffix, the mark of each file this delta applies or deletes is emptied, and every
-    other mark still in force is written again with its commit. An out-of-scope or
-    refused path is never marked: no delta would clear it."""
+    suffix, and the mark of each file this delta applies or deletes is emptied. An
+    out-of-scope or refused path is never marked: no delta would clear it."""
     monkeypatch.setattr(scip_delta, "_apply_files", AsyncMock())
     monkeypatch.setattr(scip_delta, "_indexable_prefixes", lambda *a: ("src/",))
     monkeypatch.setattr(
         scip_delta, "_path_refusal", lambda *a: lambda p: "denied" if p.endswith(".env.h") else ""
     )
     repo = AsyncMock()
-    repo.scip_stale_marks.return_value = {
-        "src/a.cpp": "a" * 40,
-        "src/gone.cpp": "a" * 40,
-        "src/other.cpp": "b" * 40,
-    }
+    repo.scip_stale_marks.return_value = {"src/a.cpp", "src/gone.cpp", "src/other.cpp"}
     delta = ScipDelta(
         commit="c" * 40,
         files=[ScipFile(path="src/a.cpp")],
@@ -99,7 +94,6 @@ async def test_one_apply_marks_and_clears_its_tiers_files_in_one_insert(
             "scip_stale:clang:src/k.cu": "c" * 40,
             "scip_stale:clang:src/a.cpp": "",
             "scip_stale:clang:src/gone.cpp": "",
-            "scip_stale:clang:src/other.cpp": "b" * 40,
         },
     )
 
@@ -115,7 +109,7 @@ async def test_a_skipped_path_that_files_or_deleted_files_name_keeps_its_rows_an
     apply_files = AsyncMock()
     monkeypatch.setattr(scip_delta, "_apply_files", apply_files)
     repo = AsyncMock()
-    repo.scip_stale_marks.return_value = {"src/b.cpp": "a" * 40, "src/gone.cpp": "a" * 40}
+    repo.scip_stale_marks.return_value = {"src/b.cpp", "src/gone.cpp"}
     delta = ScipDelta(
         commit="c" * 40,
         files=[ScipFile(path="src/both.cpp"), ScipFile(path="src/b.cpp")],
@@ -138,27 +132,14 @@ async def test_a_skipped_path_that_files_or_deleted_files_name_keeps_its_rows_an
 
 
 @pytest.mark.asyncio
-async def test_an_apply_writes_each_mark_still_in_force_again(
+async def test_an_apply_that_marks_and_clears_nothing_writes_nothing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A mark the apply neither sets nor empties is written again with the commit it
-    holds, so rows a failed apply left of its file stay older than the mark when the
-    caller moves the watermark. A window with nothing to apply does the same before its
-    watermark write. With no mark in force, nothing is written."""
     monkeypatch.setattr(scip_delta, "_apply_files", AsyncMock())
     repo = AsyncMock()
-    repo.scip_stale_marks.return_value = {"src/other.cpp": "b" * 40}
+    repo.scip_stale_marks.return_value = {"src/other.cpp"}
     delta = ScipDelta(commit="c" * 40, files=[ScipFile(path="src/a.cpp")])
     await scip_delta.apply_delta(repo, "o", "n", delta, tier="clang")
-    kept = {"scip_stale:clang:src/other.cpp": "b" * 40}
-    repo.set_states.assert_awaited_once_with("o", "n", kept)
-    repo.set_states.reset_mock()
-    await scip_delta.keep_stale_marks(repo, "o", "n", "clang")
-    repo.set_states.assert_awaited_once_with("o", "n", kept)
-    repo.set_states.reset_mock()
-    repo.scip_stale_marks.return_value = {}
-    await scip_delta.apply_delta(repo, "o", "n", delta, tier="clang")
-    await scip_delta.keep_stale_marks(repo, "o", "n", "clang")
     repo.set_states.assert_not_awaited()
 
 
@@ -170,9 +151,9 @@ class _State:
         self.rows = rows
         self.read = asyncio.Barrier(2)
 
-    async def scip_stale_marks(self, org: str, ns: str, tier: str) -> dict[str, str]:
+    async def scip_stale_marks(self, org: str, ns: str, tier: str) -> set[str]:
         prefix = f"scip_stale:{tier}:"
-        marked = {k[len(prefix) :]: v for k, v in self.rows.items() if k.startswith(prefix) and v}
+        marked = {k[len(prefix) :] for k, v in self.rows.items() if k.startswith(prefix) and v}
         await self.read.wait()
         return marked
 
@@ -229,8 +210,8 @@ class _Uploads:
     async def upsert_scip_batch(self, org: str, ns: str, batch_id: str, **kw: object) -> None:
         self.statuses.append(f"{kw['status']}: {kw.get('error', '')}")
 
-    async def scip_stale_marks(self, org: str, ns: str, tier: str) -> dict[str, str]:
-        return {}
+    async def scip_stale_marks(self, org: str, ns: str, tier: str) -> set[str]:
+        return set()
 
     async def set_states(self, org: str, ns: str, rows: dict[str, str]) -> None:
         self.marks.update(rows)

@@ -41,7 +41,6 @@ def _repo(git_head: str, scip_commit_go: str) -> AsyncMock:
         return {"git_head": git_head, "scip_commit_go": scip_commit_go}.get(key, "")
 
     repo.get_state.side_effect = get_state
-    repo.scip_stale_marks.return_value = {}  # no file marked stale
     return repo
 
 
@@ -431,7 +430,6 @@ def _stateful_repo(state: dict[str, str]) -> AsyncMock:
     repo.get_state.side_effect = get_state
     repo.set_state.side_effect = set_state
     repo.writes = writes
-    repo.scip_stale_marks.return_value = {}  # no file marked stale
     return repo
 
 
@@ -540,28 +538,5 @@ async def test_a_window_with_no_go_change_keeps_the_note(monkeypatch, tmp_path: 
     state = {"git_head": "c" * 40, "scip_commit_go": "b" * 40, "tier_health:go": note}
     monkeypatch.setattr(w, "_changed_paths", AsyncMock(return_value=["README.md"]))
     monkeypatch.setattr(w, "modules_for_window", lambda changed, dirs: [])
-    _, repo = await _one_pass(monkeypatch, tmp_path, state, "")
+    await _one_pass(monkeypatch, tmp_path, state, "")
     assert state["tier_health:go"] == note and state["scip_commit_go"] == "c" * 40
-    # the tier's marks in force are written again before the watermark moves
-    repo.scip_stale_marks.assert_awaited_once_with("org", "code-go", "go")
-    calls = repo.mock_calls
-    marks = next(i for i, c in enumerate(calls) if c[0] == "scip_stale_marks")
-    assert marks < calls.index(("set_state", ("org", "code-go", "scip_commit_go", "c" * 40), {}))
-
-
-@pytest.mark.asyncio
-async def test_a_window_whose_modules_the_harness_skips_keeps_the_marks_in_force(
-    monkeypatch, tmp_path: Path
-) -> None:
-    """A failed apply left a mark. The next window names a module, the harness skips it
-    and writes no delta, so no apply writes the marks again: the worker does, before it
-    moves the watermark."""
-    state = {"git_head": "c" * 40, "scip_commit_go": "b" * 40}
-    monkeypatch.setattr(w, "_changed_paths", AsyncMock(return_value=["svc/a.go"]))
-    monkeypatch.setattr(w, "modules_for_window", lambda changed, dirs: ["svc"])
-    _, repo = await _one_pass(monkeypatch, tmp_path, state, "skip svc: scip-go failed\n")
-    assert state["scip_commit_go"] == "c" * 40
-    repo.scip_stale_marks.assert_awaited_once_with("org", "code-go", "go")
-    calls = repo.mock_calls
-    marks = next(i for i, c in enumerate(calls) if c[0] == "scip_stale_marks")
-    assert marks < calls.index(("set_state", ("org", "code-go", "scip_commit_go", "c" * 40), {}))

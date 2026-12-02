@@ -172,9 +172,6 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipDeltaResult
         except FileNotFoundError:
             # harness legitimately exits 0 with no delta when no C++ TU changed
             logger.info("code_scip_delta: %s no C++ changes in window", cfg.namespace)
-            from server.code.app.index.scip_delta import keep_stale_marks
-
-            await keep_stale_marks(repo, cfg.org, cfg.namespace, PRODUCER)
             check_held()
             await repo.set_state(cfg.org, cfg.namespace, WATERMARK, target)
             return

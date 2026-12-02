@@ -29,60 +29,18 @@ from server.core.ch_params import FIELD_BYTES, chunks
 NameCandidates = dict[str, list[tuple[str, str, str]]]
 
 
-def _marks_in_force(keys: str, columns: str = "marks.path AS path") -> str:
-    """`columns` (`path`, and `marked_at`, the commit a mark holds) of the non-empty
-    `SCIP_STALE_PREFIX` rows whose `state_key` matches `keys` and that no completed apply
-    has refreshed. A refresh retires a mark once a compiler-tier row of the file is newer
-    than the mark and the mark's tier has since moved its watermark (`TIERS`). An apply
-    writes a round's symbols and edges in separate inserts, and this build writes every
-    mark still in force again before it moves a tier's watermark (`_mark_stale`), so the
-    rows of an apply that failed part way stay older than the mark and leave it counting.
-    A delta that changes or retires a file's compiler rows writes such a row whichever
-    build runs it, and a build that predates the marks never empties one, so its
-    completed refresh retires the mark here; that build's watermark write after an apply
-    that failed part way does too. A refresh that writes no row leaves the mark
-    counting."""
-    producers = ", ".join(f"'{t.producer}'" for t in TIERS)
-    watermarks = ", ".join(f"'{t.watermark_key}'" for t in TIERS)
+def _marks_in_force(keys: str) -> str:
+    """The paths of the non-empty `SCIP_STALE_PREFIX` rows whose `state_key` matches
+    `keys`. Only an apply that writes marks empties one (`_mark_stale`), once every round
+    of it has landed. A round writes its symbols and its edges in separate inserts, so
+    the rows and the watermark write of a build that predates the marks cannot show that
+    its apply of the file completed: they leave the mark counting."""
     return f"""
-        WITH marks AS (
-            -- `scip_stale:<tier>:<path>`; a path may hold ':' itself
-            SELECT arrayStringConcat(arraySlice(splitByChar(':', state_key), 3), ':') AS path,
-                   transform(splitByChar(':', state_key)[2], [{producers}], [{watermarks}], '')
-                       AS watermark,
-                   max(version) AS marked,
-                   argMax(state_value, version) AS marked_at
-            FROM loom.code_index_state FINAL
-            WHERE org = {{org:String}} AND namespace = {{ns:String}}
-              AND {keys} AND state_value != ''
-            GROUP BY path, watermark
-        ),
-        written AS (
-            SELECT path, max(version) AS refreshed
-            FROM (
-                SELECT path, version FROM loom.code_symbols
-                WHERE org = {{org:String}} AND namespace = {{ns:String}} AND tier = 'scip'
-                  AND path IN (SELECT path FROM marks)
-                UNION ALL
-                SELECT path, version FROM loom.code_edges
-                WHERE org = {{org:String}} AND namespace = {{ns:String}} AND tier = 'scip'
-                  AND path IN (SELECT path FROM marks)
-            )
-            GROUP BY path
-        ),
-        done AS (
-            -- a tier's watermark is written once the whole apply has landed
-            SELECT state_key AS watermark, version AS completed
-            FROM loom.code_index_state FINAL
-            WHERE org = {{org:String}} AND namespace = {{ns:String}}
-              AND state_key IN ({watermarks}) AND state_value != ''
-        )
-        SELECT DISTINCT {columns}
-        FROM marks
-        LEFT JOIN written ON written.path = marks.path
-        LEFT JOIN done ON done.watermark = marks.watermark
-        WHERE marks.marked > ifNull(written.refreshed, 0)
-           OR ifNull(done.completed, 0) < ifNull(written.refreshed, 0)
+        -- `scip_stale:<tier>:<path>`; a path may hold ':' itself
+        SELECT arrayStringConcat(arraySlice(splitByChar(':', state_key), 3), ':') AS path
+        FROM loom.code_index_state FINAL
+        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+          AND {keys} AND state_value != ''
     """
 
 
@@ -602,8 +560,8 @@ class SymbolsMixin(CodeRepoBase):
         writes a file row when the file's bytes change, so a row newer than the
         watermark is content the compiler tier has not seen; a deleted or unknown file
         is a tree the compiler tier's rows no longer describe; a skipped document left
-        the rows of its earlier state, until a build writes a row of the file after the
-        mark and the tier's watermark after that row (`_marks_in_force`)."""
+        the rows of its earlier state, until this build applies the file again
+        (`_marks_in_force`)."""
         if not paths:
             return set()
         asked = list(dict.fromkeys(paths))[:200]
@@ -632,20 +590,16 @@ class SymbolsMixin(CodeRepoBase):
         # the query names the FRESH paths; every other asked path is stale
         return set(asked) - {str(r["path"]) for r in rows}
 
-    async def scip_stale_marks(self, org: str, ns: str, tier: str) -> dict[str, str]:
-        """Path -> commit of each mark `tier` holds in force (`SCIP_STALE_PREFIX`): its
-        last delta for the file, at that commit, skipped its document, and no build has
-        since written a row of the file followed by the tier's watermark
-        (`_marks_in_force`)."""
+    async def scip_stale_marks(self, org: str, ns: str, tier: str) -> set[str]:
+        """The paths `tier` holds marked stale (`SCIP_STALE_PREFIX`): its last delta for
+        each skipped the file's document, and no apply of the file by this build has
+        completed since (`_marks_in_force`)."""
         prefix = f"{SCIP_STALE_PREFIX}{tier}:"
         rows = await self._ch.query_all(
-            _marks_in_force(
-                "startsWith(state_key, {mark:String})",
-                "marks.path AS path, marks.marked_at AS marked_at",
-            ),
+            _marks_in_force("startsWith(state_key, {mark:String})"),
             {"org": org, "ns": ns, "mark": prefix},
         )
-        return {str(r["path"]): str(r["marked_at"]) for r in rows}
+        return {str(r["path"]) for r in rows}
 
     async def live_scip_paths(self, org: str, ns: str) -> set[str]:
         """Every path holding a live compiler-tier symbol row:

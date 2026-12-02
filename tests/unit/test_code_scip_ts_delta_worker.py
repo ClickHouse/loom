@@ -48,7 +48,6 @@ def _repo(git_head: str, scip_commit_ts: str) -> AsyncMock:
         return {"git_head": git_head, "scip_commit_ts": scip_commit_ts}.get(key, "")
 
     repo.get_state.side_effect = get_state
-    repo.scip_stale_marks.return_value = {}  # no file marked stale
     return repo
 
 
@@ -191,11 +190,6 @@ async def test_no_typescript_change_in_window_advances_the_watermark(
         res = await w.run_pass()
     assert res.deltas_applied == 0 and not res.errors
     repo.set_state.assert_awaited_with("org", "code-ts", "scip_commit_ts", "b" * 40)
-    # the tier's marks in force are written again before the watermark moves
-    repo.scip_stale_marks.assert_awaited_once_with("org", "code-ts", "typescript")
-    calls = repo.mock_calls
-    marks = next(i for i, c in enumerate(calls) if c[0] == "scip_stale_marks")
-    assert marks < calls.index(("set_state", ("org", "code-ts", "scip_commit_ts", "b" * 40), {}))
 
 
 def test_registry_and_producer_field():
@@ -306,7 +300,7 @@ async def test_a_full_run_keeps_a_skipped_documents_rows_and_marks_the_file_stal
     monkeypatch.setattr("server.code.app.index.scip_delta._apply_files", fake_apply_files)
     repo = _repo("b" * 40, "")
     repo.live_scip_paths.return_value = {"web/a.ts", "web/bad.ts", "web/gone.ts"}
-    repo.scip_stale_marks.return_value = {}
+    repo.scip_stale_marks.return_value = set()
     p1, p2 = _patched(repo, [_Cfg()])
     with p1, p2:
         res = await w.run_pass()

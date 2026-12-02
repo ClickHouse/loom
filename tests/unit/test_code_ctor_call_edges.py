@@ -474,8 +474,8 @@ class _ApplyRepo:
     async def set_state(self, org, ns, key, value, detail=""):
         self.state.append((key, value, detail))
 
-    async def scip_stale_marks(self, org: str, ns: str, tier: str) -> dict[str, str]:
-        return {}
+    async def scip_stale_marks(self, org: str, ns: str, tier: str) -> set[str]:
+        return set()
 
 
 @pytest.mark.asyncio
@@ -609,7 +609,7 @@ class _ReadRepo:
         return {p for p in paths if p in getattr(self, "stale_paths", set())}
 
     async def scip_stale_marks(self, org, ns, tier):
-        return dict.fromkeys(self.stale_marks, "a" * 40) if tier == "clang" else {}
+        return set(self.stale_marks) if tier == "clang" else set()
 
     async def all_state(self, org, ns):
         self.state_reads += 1
