@@ -360,6 +360,13 @@ duplicate's slot, `memory.list` skips duplicates, and `memory.get` names the can
 `memory.update` answer 422 `BLACKLISTED` with the `pattern_id`, scope and reason. The
 bulk and extraction paths skip the entry and count it.
 
+A value its writer deleted is refused without a pattern
+([delete is not erase](./retention-and-erasure.md#delete-is-not-erase)). `memory.set` and
+`memory.bulk_set` answer 422 `VALIDATION_FAILED` with `reason: "forgotten"` for a value
+that is, or contains, the deleted one. An extraction skips such a fact:
+`memory.set_from_messages` lists it in `refused` with the verdict `forgotten` and writes
+the other facts.
+
 | Field          | Values                                                                             |
 | -------------- | ---------------------------------------------------------------------------------- |
 | `pattern`      | Up to 4,096 characters.                                                            |

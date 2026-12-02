@@ -450,6 +450,69 @@ async def test_worker_replays_claimed_rows_and_marks_state(
     assert snap["last_outcome"]["failed"] == 1
 
 
+@pytest.mark.deleted_value_check
+async def test_a_replay_with_a_fact_its_writer_deleted_ends_done_with_no_attempt_spent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The capture's transcript passes intake and one of its two extracted facts states a
+    value its writer deleted. The write fence refuses a batch that holds it, on every
+    attempt; the replay skips that fact, writes the other and ends done."""
+    import server.memory.app.pipeline as pipe
+    from server.memory.api.models_bulk import MemoryBulkSetOutput, _BulkSetResult
+    from server.memory.app import bulk_set as bulk_set_mod
+    from server.memory.app.extract import handler
+    from server.memory.store import refusals
+    from tests.unit.test_extraction_refused_facts import DeletedValues
+    from tests.unit.test_set_from_messages_fail_closed import _stub_projections
+
+    deleted = "User lives in Lisbon."
+    policy = DeletedValues(deleted)
+
+    class _CH(StubCH):
+        async def query_all(self, sql, params=None):
+            if "memory_refusals" in sql:
+                return await policy.query_all(sql, params)
+            return await super().query_all(sql, params)
+
+    ch = _CH()
+    steps = [{"step_id": "loom.llm_extract"}, {"step_id": "loom.bulk_write"}]
+    payload, _, _ = q.payload_for(_input(pipeline_steps=steps), scope=WHOLE_NAMESPACE)
+    ch.query_all_returns = [[_stored_row(payload=payload, attempts=2)]]
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    monkeypatch.setattr(handler, "get_client", lambda: ch)
+
+    async def _extracted(state: Any, config: Any) -> Any:
+        state.extracted_facts = [
+            {"key": "user_city", "value": deleted},
+            {"key": "user_move", "value": "User moved last week."},
+        ]
+        return state
+
+    wrote: list[str] = []
+
+    async def _fenced_write(bulk_input: Any) -> MemoryBulkSetOutput:
+        scope = bulk_input.model_dump(exclude={"entries"})
+        await refusals.check_clickhouse(
+            ch, [refusals.content_policy_row(scope, e.value) for e in bulk_input.entries]
+        )
+        keys = [e.memory_key for e in bulk_input.entries]
+        wrote.extend(keys)
+        return MemoryBulkSetOutput(
+            written=[_BulkSetResult(memory_key=key, version=1) for key in keys]
+        )
+
+    monkeypatch.setitem(pipe._REGISTRY, "loom.llm_extract", _extracted)
+    monkeypatch.setattr(bulk_set_mod, "handle_memory_bulk_set", _fenced_write)
+    _stub_projections(monkeypatch)
+
+    res = await worker.run_pass(worker.ExtractionQueueConfig(max_attempts=8))
+
+    assert res.failures == [] and res.written_memories == 1
+    assert wrote == ["user_move"]
+    done = ch.inserts[-1][1][0]
+    assert (done["status"], done["attempts"], done["written"]) == (q.STATUS_DONE, 2, 1)
+
+
 # ---------------------------------------------------------------- disclosure
 
 
