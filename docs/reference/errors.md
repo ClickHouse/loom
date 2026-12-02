@@ -754,7 +754,7 @@ HTTP 503, raised as `server.core.pg.PostgresUnavailableError`. 503 — Postgres,
 
 #### `PRECONDITION_FAILED`
 
-HTTP 409, raised as `server.core.errors.PreconditionFailedError`. 409 — `if_match_sha256` mismatch, an `approved_sha256` that no longer matches the definition's text, an erasure that landed while a `namespace.restore` ran, or an owner erasure (SCIM delete) held for… Category `input`, retryable: no. What to do: [common errors](#common-errors-and-what-to-do).
+HTTP 409, raised as `server.core.errors.PreconditionFailedError`. 409 — a stale `if_match_sha256` or `approved_sha256`, an erasure that landed during a `namespace.restore`, or an owner erasure held for worker history. Category `input`, retryable: no. What to do: [common errors](#common-errors-and-what-to-do).
 
 #### `PROBE_BUSY`
 

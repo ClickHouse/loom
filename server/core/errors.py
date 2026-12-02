@@ -98,12 +98,12 @@ class NotFoundError(LoomServerError):
 
 
 class PreconditionFailedError(LoomServerError):
-    """409 — `if_match_sha256` mismatch, an `approved_sha256` that no longer matches
-    the definition's text, an erasure that landed while a `namespace.restore` ran, or an
-    owner erasure (SCIM delete) held for source worker history. A mismatch returns the
-    live hash so the caller can retry without a separate read; for `approved_sha256`, show
-    the current text again and approve that, never resend the returned hash unseen. A held
-    owner erasure carries no hash and clears only on a build that can erase that history."""
+    """409 — a stale `if_match_sha256` or `approved_sha256`, an erasure that landed
+    during a `namespace.restore`, or an owner erasure held for worker history. A
+    mismatch returns the live hash so the caller can retry without a separate read; for
+    `approved_sha256`, show the current text again and approve that, never resend the
+    returned hash unseen. A SCIM delete gets the held owner erasure, which carries no
+    hash and clears only on a build that can erase that history."""
 
     code = "PRECONDITION_FAILED"
     status_code = 409
