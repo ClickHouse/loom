@@ -120,6 +120,27 @@ def test_sample_probes_draws_each_distractor_from_another_stratum() -> None:
     assert all(d.startswith("lib/b/z.py") for _, d in probes.distractors)
 
 
+def test_sample_probes_parses_each_unit_path_once_not_once_per_probe(monkeypatch) -> None:
+    """The distractor draw grouped the pool again for every probe: size x pool
+    path parses, seconds of blocked event loop at the 1,000-probe bound."""
+    from server.code.domain import calibration_probes
+
+    calls = 0
+    real = calibration_probes.stratum
+
+    def counting(path: str) -> tuple[str, str]:
+        nonlocal calls
+        calls += 1
+        return real(path)
+
+    monkeypatch.setattr(calibration_probes, "stratum", counting)
+    units = [_unit(f"src/d{i % 40}/m{i}.py", i) for i in range(40)]
+    pool = [_unit(f"src/p{i % 25}/n{i}.py", 1000 + i) for i in range(200)]
+    probes = sample_probes("ns", units, pool, size=40)
+    assert len(probes.distractors) == len(probes.positives) > 0
+    assert calls <= 3 * (len(units) + len(pool) + 40)
+
+
 def test_sample_probes_is_stable_per_namespace() -> None:
     units = [_unit(f"src/d{i % 7}/m{i}.py", i) for i in range(200)]
     assert sample_probes("ns", units, units, size=20) == sample_probes("ns", units, units, size=20)

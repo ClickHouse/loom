@@ -134,11 +134,20 @@ def sample_probes(namespace: str, units: list[Unit], pool: list[Unit], *, size: 
             if by_stratum[key] and len(picked) < size:
                 picked.append(by_stratum[key].pop())
     probes = Probes(strata=len({stratum(unit.path) for unit, _ in picked}))
+    # The pool is parsed once; the other-strata list is built once per stratum, not per probe.
+    pool_strata = [stratum(o.path) for o in pool]
+    outside: dict[tuple[str, str], list[Unit]] = {}
+    other_files: dict[str, list[Unit]] = {}
     for unit, query in picked:
         probes.positives.append((query, without_doc(unit.context_text, unit.doc_comment)))
-        others = [o for o in pool if stratum(o.path) != stratum(unit.path)] or [
-            o for o in pool if o.path != unit.path
-        ]
+        key = stratum(unit.path)
+        if key not in outside:
+            outside[key] = [o for o, s in zip(pool, pool_strata, strict=True) if s != key]
+        others = outside[key]
+        if not others:
+            if unit.path not in other_files:
+                other_files[unit.path] = [o for o in pool if o.path != unit.path]
+            others = other_files[unit.path]
         if others:
             probes.distractors.append((query, rng.choice(others).context_text))
     return probes
