@@ -1,5 +1,6 @@
 """Start and stop the process-owned directory for provisioned source workers."""
 
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -19,6 +20,7 @@ class _SourceWorkerRuntime:
 
 
 _runtime: _SourceWorkerRuntime | None = None
+log = logging.getLogger(__name__)
 
 
 def current_directory() -> LiveSourceDirectory | None:
@@ -33,6 +35,13 @@ def current_routes() -> WorkerRoutes | None:
 async def source_worker_runtime(path: str) -> AsyncIterator[None]:
     global _runtime
     if not path or not pg.enabled():
+        if path:
+            # Live reads need the Postgres authority; without it every one answers
+            # unavailable, so say why once rather than ignore the file silently.
+            log.warning(
+                "source worker routes file is set but Postgres is not the knowledge "
+                "authority; live source reads are unavailable"
+            )
         yield
         return
     async with open_worker_routes(load_worker_routes(Path(path))) as routes:

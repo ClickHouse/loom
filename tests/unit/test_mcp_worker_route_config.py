@@ -111,3 +111,14 @@ def test_worker_limits_accept_lower_values_and_reject_out_of_range_values(
         with pytest.raises(ValidationError) as error:
             Settings()
         assert [item["loc"] for item in error.value.errors()] == [(field,)]
+
+
+@pytest.mark.asyncio
+async def test_a_routes_file_without_postgres_is_named_once(monkeypatch, caplog) -> None:
+    from server.knowledge.app import mcp_worker_runtime as runtime
+
+    monkeypatch.setattr(runtime.pg, "enabled", lambda: False)
+    caplog.set_level("WARNING", logger=runtime.__name__)
+    async with runtime.source_worker_runtime("/etc/loom/worker-routes.json"):
+        assert runtime.current_directory() is None
+    assert "Postgres is not the knowledge authority" in caplog.text
