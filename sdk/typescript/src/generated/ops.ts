@@ -6147,6 +6147,13 @@ export interface MemoryForFileHit {
   code_moved?: CodeLink[];
 }
 
+export interface MemoryForFilePrintedRow {
+  namespace: string;
+  memory_key: string;
+  line: string;
+  binding?: boolean;
+}
+
 export interface MemoryForFileOutput {
   path: string;
   total: number;
@@ -6154,6 +6161,7 @@ export interface MemoryForFileOutput {
   rendered?: string;
   tokens_estimate?: number;
   truncated?: boolean;
+  printed?: MemoryForFilePrintedRow[];
 }
 
 export interface MemoryGetInput {

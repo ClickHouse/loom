@@ -14344,6 +14344,7 @@ class MemoryForFileOutput(TypedDict, total=False):
     rendered: NotRequired[str]
     tokens_estimate: NotRequired[int]
     truncated: NotRequired[bool]
+    printed: NotRequired[list["MemoryForFilePrintedRow"]]
 
 
 class MemoryForFileHit(TypedDict, total=False):
@@ -14370,6 +14371,13 @@ class MemoryForFileHit(TypedDict, total=False):
     ]
     use_guidance: NotRequired[Optional["UseGuidance"]]
     code_moved: NotRequired[list["CodeLink"]]
+
+
+class MemoryForFilePrintedRow(TypedDict, total=False):
+    namespace: Required[str]
+    memory_key: Required[str]
+    line: Required[str]
+    binding: NotRequired[bool]
 
 
 class MemoryGetInput(TypedDict, total=False):
