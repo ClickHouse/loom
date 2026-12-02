@@ -29,6 +29,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import os
+import tempfile
 from pathlib import Path
 from typing import Any, BinaryIO
 
@@ -147,10 +148,12 @@ def merge_indexes(
         has_payload = True
     # The parts stay mapped while the output is written, so write beside the
     # output and swap it in; truncating an input that is also the output would
-    # pull the mapped pages away.
-    tmp = output.with_name(output.name + ".tmp")
+    # pull the mapped pages away. The temporary is created exclusively under a
+    # fresh name, so it can never be one of the inputs.
+    fd, tmp_name = tempfile.mkstemp(dir=output.parent, prefix=output.name + ".", suffix=".tmp")
+    tmp = Path(tmp_name)
     try:
-        with open(tmp, "wb") as out:
+        with os.fdopen(fd, "wb") as out:
             if has_payload:
                 for payload in metadata:
                     _write_record(out, _METADATA, payload)

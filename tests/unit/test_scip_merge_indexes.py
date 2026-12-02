@@ -722,3 +722,25 @@ def test_merge_returns_the_kept_paths_as_text(tmp_path: Path) -> None:
     kept = _MOD.merge_indexes([plain, odd], out)
     assert kept == {"pkg/a.ts", "pkg/b\ufffd.ts"}
     assert all(isinstance(path, str) for path in kept)
+
+
+def test_merge_does_not_truncate_an_input_named_like_the_temporary(tmp_path: Path) -> None:
+    first = tmp_path / "result.scip.tmp"
+    second = tmp_path / "second.scip"
+    first.write_bytes(_index_with_docs(["packages/app/src/a.ts"]))
+    second.write_bytes(_index_with_docs(["packages/lib/src/b.ts"]))
+    before = first.read_bytes()
+    out = tmp_path / "result.scip"
+    _MOD.merge_indexes([first, second], out)
+    assert first.read_bytes() == before
+    merged = _scip_pb2().Index()
+    merged.ParseFromString(out.read_bytes())
+    assert [d.relative_path for d in merged.documents] == [
+        "packages/app/src/a.ts",
+        "packages/lib/src/b.ts",
+    ]
+    assert sorted(p.name for p in tmp_path.iterdir()) == [
+        "result.scip",
+        "result.scip.tmp",
+        "second.scip",
+    ]
