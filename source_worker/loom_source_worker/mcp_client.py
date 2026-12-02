@@ -680,7 +680,9 @@ class _PinnedTransport(httpx.AsyncBaseTransport):
                     if self.requests > self.limits.max_requests:
                         raise MCPSourceError("limit")
                 await self._authorize()
-                if self.target is None:
+                # A request that waited on name resolution checks again before it sends.
+                resolving = self.target is None
+                if resolving:
                     async with self.pin_lock:
                         if self.target is None:
                             address = await resolve_public_address(
@@ -729,7 +731,11 @@ class _PinnedTransport(httpx.AsyncBaseTransport):
                         "sni_hostname": self.endpoint.raw_host.decode("ascii"),
                     },
                 )
-                await self._authorize()
+                if resolving:
+                    await self._authorize()
+                else:
+                    # A catalog change since the first check still stops the send.
+                    self._check_state()
                 expects_post_reply = self._expects_post_reply(request.method, body)
                 response = await self.inner.handle_async_request(outgoing)
                 self._check_state()

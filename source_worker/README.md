@@ -45,9 +45,10 @@ connection. The generation must match the current secret version. Rotate or
 revoke at the credential backend; do not copy the credential into a Loom
 registration or task. Limit egress to the approved credential, DNS and upstream
 endpoints. The worker reads the connection record from the credential backend
-when a read starts, rechecks it twice before each upstream HTTP request, and
-again around each MCP operation and after the read, so size the backend's rate
-limits by upstream requests per read rather than by reads.
+when a read starts, rechecks it before each upstream HTTP request (and again
+after the first one resolves the endpoint name), around each MCP operation and
+after the read, so size the backend's rate limits by upstream requests per read
+rather than by reads.
 
 The required configuration fields are `transport` (`tls_proxy_unix`),
 `worker_id`, `issuer`, `vault`, `read_limits` and `profiles`. A profile names
@@ -132,8 +133,8 @@ its default first:
   and each upstream request. A read never runs longer than
   `read_limits.timeout_seconds` (at most 30) or its grant.
 - `max_pages` (8, 32): `tools/list` discovery pages.
-- `max_results` (100, 1000): tools in discovery, per page and in total, content
-  parts of a `resources/read` reply, and approved resource IDs.
+- `max_results` (100, 1000): tools in discovery, per page and in total, and content
+  parts of a `resources/read` reply.
 - `max_content_bytes` (1,000,000, 4,000,000): the document text.
 - `max_wire_bytes` (4,000,000, 16,000,000): all upstream response bytes in one
   read. At the default, the 16 MiB budget above allows at most four concurrent

@@ -796,23 +796,22 @@ async def test_catalog_invalidation_refuses_mapped_read(
     source, mapping = _mapped_source()
     entered = asyncio.Event()
     release = asyncio.Event()
-    dispatch_task: asyncio.Task[Any] | None = None
     operation: asyncio.Task[Any] | None = None
     original_aread = httpx.Request.aread
 
     async def mark_tool_request(request: httpx.Request) -> bytes:
         data = await original_aread(request)
-        if request.method == "POST" and json.loads(data)["method"] == "tools/call":
-            nonlocal dispatch_task
-            dispatch_task = asyncio.current_task()
+        if stage == "dispatch" and request.method == "POST":
+            if json.loads(data)["method"] == "tools/call":
+                # The catalog changes after the request's checks, before it is sent.
+                entered.set()
+                await release.wait()
         return data
 
     async def validate_access() -> None:
         current = asyncio.current_task()
         dispatched = any(method == "tools/call" for _, method in source.calls)
-        if (stage == "dispatch" and current is dispatch_task and not dispatched) or (
-            stage == "publication" and current is operation and dispatched and not entered.is_set()
-        ):
+        if stage == "publication" and current is operation and dispatched and not entered.is_set():
             entered.set()
             await release.wait()
 
