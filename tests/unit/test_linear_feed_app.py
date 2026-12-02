@@ -411,3 +411,14 @@ async def test_a_large_rewrite_keeps_the_cursor_until_it_is_done(env, monkeypatc
     assert any(rows and rows[0]["body"] == "" for _, rows, _, _ in env.records)
     assert json.loads(env.row["cursors"])["items"] == saved
     assert [call.args[1] for call in pages.await_args_list] == ["items", "comments"]
+
+
+@pytest.mark.asyncio
+async def test_sync_reads_the_row_before_it_picks_a_provider(env, monkeypatch):
+    # Before the first configure lands there is no row, so sync names no provider; once
+    # it lands, the marker written first is readable.
+    picked = AsyncMock(return_value=None)
+    monkeypatch.setattr(app.store, "provider", picked)
+    with pytest.raises(FeedInputError, match="not configured"):
+        await sync()
+    picked.assert_not_awaited()

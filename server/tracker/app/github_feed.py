@@ -171,6 +171,13 @@ async def _stored_provider(
     return marker or ("github" if configured else None)
 
 
+async def _refuse_other_provider(
+    ch: _CHClient, org: str, repo: str, version: int, configured: bool, spec: _Provider
+) -> None:
+    if await _stored_provider(ch, org, repo, version, configured) not in (None, spec.name):
+        raise domain.FeedInputError("repository is configured for another provider")
+
+
 async def configure(
     ch: _CHClient,
     *,
@@ -202,11 +209,7 @@ async def configure(
         raise domain.FeedInputError("record predates provider markers; rerun init")
     target = await store.database_uuid(ch)
     snapshot = await store.repository(ch, org, repo)
-    if await _stored_provider(ch, org, repo, version, snapshot is not None) not in (
-        None,
-        spec.name,
-    ):
-        raise domain.FeedInputError("repository is configured for another provider")
+    await _refuse_other_provider(ch, org, repo, version, snapshot is not None, spec)
     try:
         proof = await _observe(ch, spec, repo, token)
     except (provider.FeedProviderError, domain.FeedInputError):
@@ -217,11 +220,7 @@ async def configure(
         version = await require_owner(ch, org, owner_uuid)
         existing = await store.repository(ch, org, repo)
         # Another provider's repository, configured meanwhile, is refused untouched.
-        if await _stored_provider(ch, org, repo, version, existing is not None) not in (
-            None,
-            spec.name,
-        ):
-            raise domain.FeedInputError("repository is configured for another provider")
+        await _refuse_other_provider(ch, org, repo, version, existing is not None, spec)
         if existing and existing["repository_id"] != proof.repository_id:
             await _invalidate(ch, existing, uncertain, spec.purpose)
             raise domain.FeedInputError("repository identity changed; use a separate record")
@@ -384,6 +383,10 @@ async def sync(
     if repo.lower() not in {name.lower() for name in allowed_repos}:
         raise domain.FeedInputError("repository is outside the registered source allowlist")
     version = await require_owner(ch, org, owner_uuid)
+    # The row first: configure writes the marker before the row, so a row read here has
+    # its marker readable, and a first configure landing now is not read as GitHub.
+    if not await store.repository(ch, org, repo):
+        raise domain.FeedInputError("repository feed is not configured")
     spec = _PROVIDERS.get(await _stored_provider(ch, org, repo, version, True) or "")
     if spec is None:
         raise domain.FeedInputError("repository names an unknown feed provider")

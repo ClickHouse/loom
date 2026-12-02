@@ -237,13 +237,15 @@ async def item_comments(
     ch: _CHClient, org: str, repo: str, numbers: Sequence[int]
 ) -> tuple[list[dict[str, Any]], bool]:
     """Up to MAX_RETRACTED_COMMENTS stored comments of `numbers` that still carry text or
-    an author, and whether more are left."""
+    an author, newest first in the issue view's order so the ones it shows go first, and
+    whether more are left."""
     if not numbers:
         return [], False
     rows = await ch.query_all(
         "SELECT comment_id, item_number, review, created_at, updated_at FROM feed_comments FINAL "
         "WHERE org = {org:String} AND repository = {repo:String} "
         "AND item_number IN {numbers:Array(UInt64)} AND (body != '' OR author != '') "
+        "ORDER BY updated_at DESC, review DESC, comment_id DESC "
         "LIMIT {limit:UInt64} SETTINGS select_sequential_consistency = 1",
         {"org": org, "repo": repo, "numbers": list(numbers), "limit": MAX_RETRACTED_COMMENTS + 1},
     )
