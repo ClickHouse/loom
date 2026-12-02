@@ -60,7 +60,10 @@ a re-run keeps the published notes. What commits cannot say goes in a
 The run puts that section above the generated notes. It reads the section from the merged pull
 request titled exactly `Release X.Y.Z` whose merge commit is in the tag's history, from the line
 `## Release notes for vX.Y.Z` to the line `<!-- end release notes -->`, which `prepare.py` writes.
-A final without such a section fails before its GitHub Release is created; a candidate only warns.
+A tag's run checks it in its `version` job, before any image is tagged: a final without such a
+section fails there, and a candidate only warns. Add the section to the merged pull request's
+description, then use "Re-run failed jobs" on that run. A dispatch on the tag skips the check, and
+`github-release` reads the section again as it creates the GitHub Release.
 The section holds:
 the pull requests' changelog entries, grouped by their changelog category (pull requests in a
 category that needs no entry are left out), then operator steps (new settings, backfills, table
@@ -85,8 +88,9 @@ It fetches the upstream repository's tags itself, reads the pull requests with `
 diff through the server's registry, so it needs a signed-in `gh` and the project's environment
 (`uv sync`). `.venv/bin/python scripts/release/prepare.py notes X.Y.Z` prints the section again
 without bumping anything: run it after rebasing the release pull request just before it merges,
-and again at the commit the final tag will name if more changes have landed, replacing the
-section in the merged pull request's description with its output, since the final's run reads it there.
+and again at the commit the final tag will name if more changes have landed, updating the
+section in the merged pull request's description from its output and keeping the edits, since the
+final's run reads it there.
 
 ## Cutting the release
 
@@ -221,8 +225,8 @@ there costs a candidate number, not a final version.
      bundle was soaked with;
    - the release `clickhouse/clickhouse-server:latest` names now (`dev/clickhouse_release.sh`);
 4. `build` writes the version into the Python SDK sources (in its PEP 440 form, `X.Y.ZrcN`
-   for a candidate) and the TypeScript SDK sources, and builds the Python SDK wheel and
-   sdist, the npm tarball (after the TypeScript SDK's `check:dist`), and zips of the two
+   for a candidate) and the TypeScript SDK sources, runs the TypeScript SDK's `npm run check`,
+   and builds the Python SDK wheel and sdist, the npm tarball (after its `check:dist`), and zips of the two
    plugins (`loom-claude-code-plugin-vX.Y.Z.zip`, `loom-codex-plugin-vX.Y.Z.zip`) and of the
    generated root skills (`loom-memory.zip`, `loom-code.zip`, `loom-status.zip` and
    `loom-skills.zip`, which holds all three; `scripts/codegen/standalone_skills.py --zip`); it also
@@ -235,14 +239,17 @@ there costs a candidate number, not a final version.
    skill zips hold what the tag's plugin skills generate, and
    that the bundle names the ClickHouse release the `clickhouse` job checked,
    `install.sh` installs this version and `agent-setup.txt` pins it, and smoke-tests
-   the wheel in a clean venv (`scripts/gates/sdk_wheel_smoke.py`);
+   the wheel in a clean venv (`scripts/gates/sdk_wheel_smoke.py`); `rust-package` packs the
+   Rust SDK crate at its own version from `sdk/rust/Cargo.toml` (`cargo package --locked`,
+   from the lockfile it resolves) and checks the crate names the tag's commit
+   (`scripts/release/rust_sdk.py verify-package`);
 6. `docker` builds `ghcr.io/clickhouse/loom` (with the tag's commit as `LOOM_BUILD_COMMIT`,
    what `/v1/health` reports as `build_commit`) and `ghcr.io/clickhouse/loom-extractor`
    (the document extractor service), each for linux/amd64 and linux/arm64 on that
    architecture's own runner and without the build cache (so from the package archives as
    they are that day), with provenance and an SBOM, pushes each by digest and scans it;
    `docker-tag` joins each image's two digests under its tags, and tags neither image until
-   all four have passed (a failure there can leave one tagged, and re-running it tags both);
+   all four builds and `rust-package` have passed (a failure there can leave one tagged, and re-running it tags both);
    `sign` then signs, by digest, the index `docker-tag` made for each image, with a keyless
    signature (cosign, with the run's GitHub identity, so the certificate names `release.yml`
    and the tag); a run on a tag whose images are out signs nothing. Every run then verifies
@@ -255,7 +262,8 @@ there costs a candidate number, not a final version.
    one's own `sh` and `awk`, and an upgrade over the previous final release's
    installer, or, in a dry run of a commit after its version's release, over that
    release's own; `scripts/gates/installer_rehearsal.py`);
-8. `github-release` creates the GitHub Release once both images exist and are verified, with the
+8. `github-release` creates the GitHub Release once both images exist and are verified and
+   `rust-package` has passed, with the
    reviewed [release notes](#release-notes) above notes generated from the commits since the
    previous final release (`prepare.py previous`, an output of `version`; a candidate's notes
    start there too), or updates it on a re-run, keeping

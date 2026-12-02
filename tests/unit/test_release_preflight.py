@@ -406,7 +406,7 @@ def test_published_images_fails_on_an_outage_instead_of_rebuilding(tmp_path: Pat
 
 
 def test_a_run_on_a_published_tag_builds_and_tags_no_image() -> None:
-    """The registry dispatch on a released tag: an uncached rebuild would move
+    """A repeat run on a released tag: an uncached rebuild would move
     the version's tags onto other bytes."""
     jobs = yaml.safe_load((ROOT / ".github/workflows/release.yml").read_text())["jobs"]
     assert (
@@ -846,3 +846,84 @@ sleep() { printf 'sleep %s\\n' "$*" >> "$CALLS"; }
     )
     assert commands.count("sleep 10") == attempts - 1
     assert ("check --locked" in commands) == (ready_on > 0)
+
+
+@pytest.mark.parametrize(("ready_on", "views"), [(1, 1), (3, 3), (0, 30)])
+def test_the_npm_sdk_install_waits_for_npm_to_list_the_version(
+    tmp_path: Path, ready_on: int, views: int
+) -> None:
+    workflow = yaml.safe_load((ROOT / ".github/workflows/release-check.yml").read_text())
+    (step,) = [
+        s
+        for s in workflow["jobs"]["sdks"]["steps"]
+        if s.get("name") == "npm install @clickhouse/loom"
+    ]
+    calls = tmp_path / "calls"
+    # The step calls npm view in a command substitution, so the count lives in a file.
+    stub = """
+npm() {
+  printf '%s\\n' "$*" >> "$CALLS"
+  if [ "$1" = view ]; then
+    n=$(( $(cat "$COUNT" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$COUNT"
+    if [ "$READY_ON" -gt 0 ] && [ "$n" -ge "$READY_ON" ]; then echo "$VERSION"; fi
+  fi
+}
+node() { :; }
+sleep() { printf 'sleep %s\\n' "$*" >> "$CALLS"; }
+"""
+    env = {
+        **os.environ,
+        "RUNNER_TEMP": str(tmp_path),
+        "CALLS": str(calls),
+        "COUNT": str(tmp_path / "count"),
+        "READY_ON": str(ready_on),
+        "VERSION": "1.4.0",
+    }
+    result = subprocess.run(
+        ["bash", "-e", "-c", stub + "\n" + step["run"]], env=env, capture_output=True, text=True
+    )
+    assert (result.returncode == 0) == (ready_on > 0), result.stdout
+    commands = calls.read_text().splitlines()
+    assert sum(c.startswith("view @clickhouse/loom@1.4.0 version") for c in commands) == views
+    assert commands.count("sleep 20") == views - 1
+    assert any(c.startswith("ci ") for c in commands) == (ready_on > 0)
+
+
+@pytest.mark.parametrize(
+    ("index", "published"),
+    [
+        ('{"vers":"0.1.1","yanked":false}\n{"vers":"0.1.2","yanked":false}\n', "true"),
+        ('{"vers":"0.1.1","yanked":false}\n{"vers":"0.1.2","yanked":true}\n', "false"),
+        ('{"vers":"0.1.1","yanked":false}\n', "false"),
+    ],
+    ids=["published", "yanked", "absent"],
+)
+def test_the_crate_publish_skips_only_a_version_crates_io_lists_unyanked(
+    tmp_path: Path, index: str, published: str
+) -> None:
+    jobs = yaml.safe_load((ROOT / ".github/workflows/release.yml").read_text())["jobs"]
+    (step,) = [s for s in jobs["crates-io"]["steps"] if s.get("id") == "existing"]
+    output = tmp_path / "output"
+    stub = f"curl() {{ printf '%s' {shlex.quote(index)}; }}\n"
+    env = {**os.environ, "CRATE_VERSION": "0.1.2", "GITHUB_OUTPUT": str(output)}
+    result = subprocess.run(
+        ["bash", "-e", "-o", "pipefail", "-c", stub + step["run"]],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    assert output.read_text() == f"published={published}\n"
+
+
+def test_the_crate_publish_fails_when_the_index_cannot_be_read(tmp_path: Path) -> None:
+    jobs = yaml.safe_load((ROOT / ".github/workflows/release.yml").read_text())["jobs"]
+    (step,) = [s for s in jobs["crates-io"]["steps"] if s.get("id") == "existing"]
+    env = {**os.environ, "CRATE_VERSION": "0.1.2", "GITHUB_OUTPUT": str(tmp_path / "output")}
+    result = subprocess.run(
+        ["bash", "-e", "-o", "pipefail", "-c", "curl() { return 22; }\n" + step["run"]],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode != 0

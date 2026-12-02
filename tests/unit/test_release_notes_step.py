@@ -1,10 +1,12 @@
-"""release.yml's step that reads the merged release pull request's notes, run as
-written with a stub `gh` (which applies the step's own `--jq` filter) and `git`."""
+"""scripts/release/reviewed_notes.sh, which reads the merged release pull
+request's notes for release.yml, run with a stub `gh` (which applies the
+script's own `--jq` filter) and `git`."""
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -13,20 +15,22 @@ import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
-STEPS = yaml.safe_load((ROOT / ".github/workflows/release.yml").read_text())["jobs"][
-    "github-release"
-]["steps"]
-SCRIPT = next(s for s in STEPS if s.get("name") == "Read the reviewed release notes")["run"]
+SCRIPT = ROOT / "scripts/release/reviewed_notes.sh"
+JOBS = yaml.safe_load((ROOT / ".github/workflows/release.yml").read_text())["jobs"]
 NOTES = "### Highlights\n\n- One thing.\n"
 SECTION = f"## Release notes for v1.4.0\n\n{NOTES}\n<!-- end release notes -->"
 TEMPLATE = "\n\n### Tests\n\nRan the tests.\n\n### Checklist\n\n- [x] Signed off.\n"
+CALL = (
+    'scripts/release/reviewed_notes.sh "${VERSION%%-*}" "$PRERELEASE" '
+    '"$RUNNER_TEMP/reviewed-release-notes.md"'
+)
 
 pytestmark = pytest.mark.skipif(
-    not (shutil.which("bash") and shutil.which("jq")), reason="the step runs under bash with jq"
+    not (shutil.which("bash") and shutil.which("jq")), reason="the script runs under bash with jq"
 )
 
 
-def run_step(
+def run_script(
     tmp: Path,
     body: str,
     *,
@@ -43,33 +47,37 @@ def run_step(
     (stubs / "git").write_text(f"#!/bin/sh\nexit {0 if in_history else 1}\n")
     for stub in ("gh", "git"):
         (stubs / stub).chmod(0o755)
-    env = {
-        "PATH": f"{stubs}{os.pathsep}{os.environ['PATH']}",
-        "GH_TOKEN": "token",
-        "GITHUB_REPOSITORY": "ClickHouse/loom",
-        "RUNNER_TEMP": str(tmp),
-        "VERSION": "1.4.0-rc.1" if prerelease == "true" else "1.4.0",
-        "PRERELEASE": prerelease,
-    }
+    out = tmp / "notes.md"
     done = subprocess.run(
-        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", SCRIPT],
-        env=env,
+        ["bash", str(SCRIPT), "1.4.0", prerelease, str(out)],
+        env={
+            "PATH": f"{stubs}{os.pathsep}{os.environ['PATH']}",
+            "GITHUB_REPOSITORY": "ClickHouse/loom",
+            "TMPDIR": str(tmp),
+        },
         capture_output=True,
         text=True,
         check=False,
     )
-    return done, (tmp / "reviewed-release-notes.md").read_text()
+    return done, out.read_text()
 
 
 def test_the_notes_end_at_the_marker_and_leave_the_template_after_it_out(tmp_path: Path) -> None:
-    done, notes = run_step(tmp_path, f"### Why\n\nA release.\n\n{SECTION}{TEMPLATE}")
+    done, notes = run_script(tmp_path, f"### Why\n\nA release.\n\n{SECTION}{TEMPLATE}")
     assert done.returncode == 0, done.stdout
     assert notes == f"\n{NOTES}\n"
 
 
 def test_a_body_with_crlf_line_ends_reads_the_same_notes(tmp_path: Path) -> None:
-    done, notes = run_step(tmp_path, (SECTION + TEMPLATE).replace("\n", "\r\n"))
+    done, notes = run_script(tmp_path, (SECTION + TEMPLATE).replace("\n", "\r\n"))
     assert done.returncode == 0, done.stdout
+    assert notes == f"\n{NOTES}\n"
+
+
+def test_a_long_body_after_the_marker_is_read_from_a_file(tmp_path: Path) -> None:
+    """awk stops at the marker; the body is a file, so no writer is left to fail."""
+    done, notes = run_script(tmp_path, SECTION + TEMPLATE * 20_000)
+    assert done.returncode == 0, done.stderr
     assert notes == f"\n{NOTES}\n"
 
 
@@ -85,13 +93,36 @@ def test_a_body_with_crlf_line_ends_reads_the_same_notes(tmp_path: Path) -> None
 def test_a_final_without_reviewed_notes_fails_and_a_candidate_warns(
     tmp_path: Path, body: str, title: str, in_history: bool
 ) -> None:
-    final, notes = run_step(tmp_path / "final", body, title=title, in_history=in_history)
+    final, notes = run_script(tmp_path / "final", body, title=title, in_history=in_history)
     assert final.returncode == 1
     assert "::error::No reviewed release notes for v1.4.0" in final.stdout
     assert notes == ""
-    candidate, notes = run_step(
+    candidate, notes = run_script(
         tmp_path / "rc", body, title=title, in_history=in_history, prerelease="true"
     )
     assert candidate.returncode == 0, candidate.stdout
     assert "::warning::No reviewed release notes for v1.4.0" in candidate.stdout
     assert notes == ""
+
+
+def test_a_tags_first_run_checks_the_notes_before_any_image_is_tagged() -> None:
+    """The version job runs before every build and tag job; a dispatch on the
+    tag (a recovery) skips the check, and github-release reads the notes."""
+    (early,) = [s for s in JOBS["version"]["steps"] if s.get("run") == CALL]
+    assert early["if"] == "github.event_name == 'push'"
+    assert JOBS["version"]["permissions"]["pull-requests"] == "read"
+    (read,) = [s for s in JOBS["github-release"]["steps"] if s.get("run") == CALL]
+    assert read["if"] == "steps.existing.outputs.release == 'false'"
+
+
+def test_the_release_takes_the_reviewed_notes_only_when_there_are_some() -> None:
+    (create,) = [
+        s
+        for s in JOBS["github-release"]["steps"]
+        if s.get("name") == "Create or update the release with notes and files"
+    ]
+    notes = re.escape('"$RUNNER_TEMP/reviewed-release-notes.md"')
+    assert re.search(
+        rf"if \[ -s {notes} \]; then\s+notes\+=\(--notes-file {notes}\)", create["run"]
+    )
+    assert create["run"].count("--notes-file") == 1
