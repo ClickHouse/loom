@@ -454,7 +454,7 @@ async def _dispatch_batch(
             private = private_op_name(req) if len(payload) > 1 and isinstance(req, dict) else None
             if private is not None:
                 # Ledgered like the batch's other refusals, with no arguments.
-                emit_token_refusal(private, current_auth(), error_code="BATCH_REFUSED")
+                emit_token_refusal(private, current_auth(), error_code="VALIDATION_FAILED")
                 if "id" in req:
                     req_id = _TRANSPORT_ERROR_ID if invalid_private_request_id(req) else req["id"]
                     responses.append(_err(req_id, INVALID_REQUEST, _SEND_ALONE))

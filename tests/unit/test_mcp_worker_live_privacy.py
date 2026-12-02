@@ -470,7 +470,7 @@ async def test_a_batched_live_read_is_ledgered_and_a_notification_gets_no_answer
 
     assert dispatched == [7]
     assert [entry["id"] for entry in output] == [1, 7]
-    assert rows == [("knowledge.source.live", "BATCH_REFUSED")] * 2
+    assert rows == [("knowledge.source.live", "VALIDATION_FAILED")] * 2
 
 
 def test_a_live_notification_has_no_request_id_to_refuse() -> None:

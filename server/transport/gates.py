@@ -432,7 +432,7 @@ def read_scope(op: Operation, auth: AuthInfo | None, input_obj: Any) -> Any:
     except (AuthInsufficientError, IdentityIncompleteError) as e:
         result, narrowed = e, True
     bind_request_read_filters(auth, result)
-    if narrowed and (op.retains_no_payload or not honours_read_scope(op.name)):
+    if narrowed and not honours_read_scope(op.name):
         raise AuthInsufficientError(
             f"{op.name} cannot keep its answer inside this token's read scope "
             "(read_scope / read_user_id); call it with a namespace-scoped token"

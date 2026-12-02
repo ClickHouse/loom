@@ -147,7 +147,7 @@ def test_every_classified_name_is_a_registered_op() -> None:
 @pytest.mark.parametrize("op", ALL_OPERATIONS, ids=lambda op: op.name)
 def test_a_pinned_token_reaches_only_ops_that_honour_its_scope(op: Any) -> None:
     body = SimpleNamespace(user_id="-", session_id="-")
-    if honours_read_scope(op.name) and not op.retains_no_payload:
+    if honours_read_scope(op.name):
         gates.read_scope(op, PINNED, body)
         assert request_read_filters(PINNED) == U1
     else:
