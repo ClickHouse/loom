@@ -1035,7 +1035,7 @@ async def test_refuses_invalid_post_response(
     [
         "file:///local/example",
         "urn:example:document",
-        # The parser keeps a non-special scheme's host case and port as written.
+        # WHATWG serialization keeps a non-special scheme's host case and port as written.
         "mcp://Fixture/document",
         "mcp://fixture:443/document",
     ],
