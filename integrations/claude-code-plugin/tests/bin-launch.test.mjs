@@ -89,6 +89,11 @@ test("loom-brief asks the server the plugin's SessionStart saved, not config.jso
     assert.equal(ok.code, 0, ok.stderr);
     assert.match(ok.stdout, /1\. auto\/p\/main — rev 2/);
     assert.ok(loom.seen.includes("/proxy/v1/session.brief_list"), loom.seen.join(", "));
+    // A bare lowercase key is the user's argument, not a client name: the same server.
+    const from = loom.seen.length;
+    await launch("loom-brief.mjs", ["get", "release-notes"], { LOOM_API_KEY: TOKEN }, "", home);
+    const asked = loom.seen.slice(from);
+    assert.ok(asked.length > 0 && asked.every((url) => url.startsWith("/proxy/v1/")), asked.join(", "));
     // A saved invalid endpoint: the fixed message, and no request.
     assert.throws(() => saveInstall({ ...plugin, CLAUDE_PLUGIN_OPTION_SERVER_URL: loom.url }, { tmp: home }), {
       name: "EndpointError",
