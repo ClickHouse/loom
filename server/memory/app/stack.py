@@ -22,6 +22,7 @@ from server.memory.app.for_file import current_file_rows
 from server.memory.app.stack_knowledge import StackKnowledge
 from server.memory.app.use_guidance import guidance_source_states, procedure_status_for_row
 from server.memory.domain.use_guidance import UseGuidance, guidance_for_row
+from server.memory.store.sql import FILE_LISTING_VISIBLE
 
 log = logging.getLogger(__name__)
 
@@ -154,10 +155,8 @@ async def _stack_pinned(ch: Any, input: MemoryStackInput, fill: _StackFill) -> N
           AND user_id = {{uid:String}}
           AND session_id = {{sid:String}}
           AND pinned = 1
-          AND tombstoned_at IS NULL
-          AND (expires_at IS NULL OR expires_at > now())
+          AND ({FILE_LISTING_VISIBLE})
           AND status IN ('active', 'conflicted')
-          AND sensitivity != 'high'
           {scope}
         ORDER BY version DESC
         LIMIT {{lim:UInt32}}
@@ -221,10 +220,8 @@ async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> s
           AND agent = {{agent:String}}
           AND user_id = {{uid:String}}
           AND session_id = {{sid:String}}
-          AND tombstoned_at IS NULL
-          AND (expires_at IS NULL OR expires_at > now())
+          AND ({FILE_LISTING_VISIBLE})
           AND status IN ('active', 'conflicted')
-          AND sensitivity != 'high'
           AND (sensitivity != 'medium' OR {{medium_ok:UInt8}} = 1)
           AND pinned = 0
           AND recall_count > 0
