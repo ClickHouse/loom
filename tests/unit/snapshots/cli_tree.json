@@ -7996,7 +7996,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Org the report reads",
        "metavar": null
       },
       {
@@ -8011,7 +8011,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Namespace the report reads",
        "metavar": null
       },
       {
@@ -8029,7 +8029,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": null,
+       "help": "GraphML (graphml, the default) or JSON-LD (jsonld)",
        "metavar": null
       },
       {
@@ -8124,7 +8124,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Org the report reads",
        "metavar": null
       },
       {
@@ -8139,7 +8139,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Namespace the report reads",
        "metavar": null
       },
       {
@@ -8249,7 +8249,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Org the report reads",
        "metavar": null
       },
       {
@@ -8264,7 +8264,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Namespace the report reads",
        "metavar": null
       },
       {
@@ -8309,7 +8309,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": null,
+       "help": "Dump the output model as JSON",
        "metavar": null
       }
      ]

@@ -300,15 +300,15 @@
  ],
  "loom entity-export": [
   "usage: loom entity-export [-h] --org ORG --namespace NAMESPACE [--format {graphml,jsonld}] [--output OUTPUT] [--all]",
-  "options: -h, --help show this help message and exit --org ORG --namespace NAMESPACE --format {graphml,jsonld} --output OUTPUT Output file, or '-' for stdout (default) --all Include invalidated/expired edges (default: live only)"
+  "options: -h, --help show this help message and exit --org ORG Org the report reads --namespace NAMESPACE Namespace the report reads --format {graphml,jsonld} GraphML (graphml, the default) or JSON-LD (jsonld) --output OUTPUT Output file, or '-' for stdout (default) --all Include invalidated/expired edges (default: live only)"
  ],
  "loom audit-namespace": [
   "usage: loom audit-namespace [-h] --org ORG --namespace NAMESPACE [--window-days WINDOW_DAYS] [--samples SAMPLES] [--json]",
-  "options: -h, --help show this help message and exit --org ORG --namespace NAMESPACE --window-days WINDOW_DAYS Ledger window (default 7) --samples SAMPLES Sample keys per finding (default 5) --json Dump the output model as JSON"
+  "options: -h, --help show this help message and exit --org ORG Org the report reads --namespace NAMESPACE Namespace the report reads --window-days WINDOW_DAYS Ledger window (default 7) --samples SAMPLES Sample keys per finding (default 5) --json Dump the output model as JSON"
  ],
  "loom mentor": [
   "usage: loom mentor [-h] --org ORG --namespace NAMESPACE [--agent AGENT] [--window-days WINDOW_DAYS] [--json]",
-  "options: -h, --help show this help message and exit --org ORG --namespace NAMESPACE --agent AGENT Agent name (default: every hint for '-') --window-days WINDOW_DAYS Ledger window (default 7) --json"
+  "options: -h, --help show this help message and exit --org ORG Org the report reads --namespace NAMESPACE Namespace the report reads --agent AGENT Agent name (default: every hint for '-') --window-days WINDOW_DAYS Ledger window (default 7) --json Dump the output model as JSON"
  ],
  "loom serve": [
   "usage: loom serve [-h] [--host HOST] [--port PORT] [--log-level LOG_LEVEL] [--reload]",
