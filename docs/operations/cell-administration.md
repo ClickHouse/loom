@@ -28,11 +28,11 @@ then does it claim the cell's current directory registration, which rotates the 
 generation, and prove both keys through the cell's public authentication and
 bot-registration endpoints before writing the public pair. Neither private key is sent to
 the router. A later cell, which stays `attaching`, can provision while it holds no
-placements. Its enforced local first/own rows and both accepted fingerprints must match the
-registration, with distinct published main and probe origins and a serving first cell.
-Incomplete preparation refuses; provisioning changes nothing but the control generation, the
-public pair and their audit rows. The fleet administration command still requires every cell
-serving and enforced.
+placements. Its local tenancy mode must be enforced, and its local first row and both
+accepted fingerprints must match the registration, with distinct published main and probe
+origins and a serving first cell. Incomplete preparation refuses; provisioning changes
+nothing but the control generation, the public pair and their audit rows. The fleet
+administration command still requires every cell serving and enforced.
 
 Create a private credential manifest with these fields:
 

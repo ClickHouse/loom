@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import contextlib
 import copy
 from pathlib import Path
 from typing import Any
@@ -16,9 +15,8 @@ from starlette.testclient import TestClient
 
 from server.cli import cell_automation, cell_bot_proof, cell_control
 from server.router import app as router_app
-from server.router import directory
-from tests.unit.test_cell_automation import pair, post
-from tests.unit.test_router_attach import CURRENT, OPERATOR, _cell_row, _Conn, _Store
+from tests.unit.test_cell_automation import BreakGlassConn, operator_store, pair, post
+from tests.unit.test_router_attach import CURRENT, _cell_row, _Store
 
 
 def prepared(**changes: Any) -> dict[str, Any]:
@@ -27,35 +25,17 @@ def prepared(**changes: Any) -> dict[str, Any]:
 
 @pytest.fixture
 def prepared_store(monkeypatch):
-    import hashlib
-
-    from server.settings import settings
-
-    monkeypatch.setattr(
-        settings, "router_operator_sha256", hashlib.sha256(OPERATOR.encode()).hexdigest()
-    )
-    state = _Store(prepared(), _cell_row(cell="first", state="serving", mode="enforced"))
-
-    class Conn(_Conn):
+    class Conn(BreakGlassConn):
         async def fetchrow(self, sql, *args):
             if "WHERE is_first" in sql:
                 self._count()
                 return next((row for row in self.s.cells.values() if row["is_first"] is True), None)
             return await super().fetchrow(sql, *args)
 
-        async def execute(self, sql, *args):
-            if "SET break_glass = $2" in sql:
-                self._count()
-                self.s.cells[args[0]]["break_glass"] = copy.deepcopy(args[1])
-                return "UPDATE 1"
-            return await super().execute(sql, *args)
-
-    @contextlib.asynccontextmanager
-    async def connection(**_options):
-        yield Conn(state)
-
-    monkeypatch.setattr(directory, "_connection", connection)
-    return state
+    # The serving first cell comes first, so the first-cell read finds it even when a fault
+    # marks the target first too.
+    state = _Store(_cell_row(cell="first", state="serving", mode="enforced"), prepared())
+    return operator_store(monkeypatch, state, Conn)
 
 
 def test_prepared_later_pair_uses_existing_fenced_metadata_write(prepared_store):
@@ -71,23 +51,27 @@ def test_prepared_later_pair_uses_existing_fenced_metadata_write(prepared_store)
     assert prepared_store.statements <= 10
 
 
+_LATER = "automation provisioning requires a serving or prepared later cell"
+_FIRST = "the first cell must be serving and enforced"
+
+
 @pytest.mark.parametrize(
-    "fault",
+    ("fault", "refusal"),
     [
-        "first",
-        "begun",
-        "upstream",
-        "probe",
-        "fingerprint",
-        "next-fp",
-        "placed",
-        "recording",
-        "no-first",
-        "first-attaching",
-        "generation",
+        ("first", _LATER),
+        ("begun", _LATER),
+        ("placed", _LATER),
+        ("upstream", "prepared cell registration is incomplete"),
+        ("probe", "prepared cell addresses are incomplete"),
+        ("fingerprint", "current_fp's deployment_id differ"),
+        ("next-fp", "next_fp's deployment_id differ"),
+        ("recording", "automation provisioning requires enforced mode"),
+        ("no-first", _FIRST),
+        ("first-attaching", _FIRST),
+        ("generation", "cell control generation changed"),
     ],
 )
-def test_prepared_wrong_target_never_writes(prepared_store, fault):
+def test_prepared_wrong_target_never_writes(prepared_store, fault, refusal):
     row = prepared_store.cells["eu-1"]
     if fault == "first":
         row["is_first"] = True
@@ -118,7 +102,8 @@ def test_prepared_wrong_target_never_writes(prepared_store, fault):
         pair(),
         **({"generation": UUID(int=99)} if fault == "generation" else {}),
     )
-    assert answer.status_code in {400, 409}
+    assert answer.status_code == 409
+    assert answer.json()["error"].startswith(refusal)
     assert prepared_store.cells == before and prepared_store.audit == []
 
 

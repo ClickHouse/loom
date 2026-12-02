@@ -145,8 +145,8 @@ def provisioning_refusal(row: Any) -> str:
 
 
 def ready_host(row: Any) -> str:
-    """The host of a serving, enforced cell. Checked before `identity`: only such a cell
-    is told to run `loom cell automation`, which refuses any other."""
+    """The host of a serving, enforced cell. Checked before `identity`, so a cell that is
+    not ready is never told to run `loom cell automation`."""
     host = _text(row["host"], 512)
     if normalise_host(host) != host or not is_cell_name(row["cell"]):
         raise InvalidAdministration("Invalid administration identity")
