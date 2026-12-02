@@ -152,9 +152,10 @@ JSONEOF
   if [[ ${#targets[@]} -eq 0 ]]; then
     # No member list: a regular root tsconfig (or a pnpm/yarn workspace)
     # is indexed by invoking scip-typescript on the checkout with only the
-    # workspace flags. An umbrella whose members were all skipped still
-    # writes an empty index.
-    if [[ ${#PROJECTS[@]} -eq 0 ]]; then
+    # workspace flags. A member list whose members were all skipped, or a
+    # delta that selected none (only TypeScript files no member owns changed), still
+    # writes an empty index: the root pass is what the list exists to avoid.
+    if [[ ${#ALL_PROJECTS[@]} -eq 0 ]]; then
       NODE_OPTIONS="--max-old-space-size=$NODE_HEAP_MB" \
         "$SCIP_TYPESCRIPT" index "${ws[@]}" --output "$WORK/index.scip" >&2
     else
@@ -201,7 +202,7 @@ if [[ "$BASE" != "--full" ]]; then
       mapfile -t PROJECTS <<<"$filtered"
     else
       # An empty filter is a real empty selection (e.g. an unowned
-      # package.json). Do not keep the full member set.
+      # package.json or TypeScript file). Do not keep the full member set.
       PROJECTS=()
     fi
     # A package manifest, lockfile, or tsconfig in a selected member (or a

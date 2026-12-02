@@ -755,3 +755,19 @@ Captures POST to the `observe.record` wire op and crystallization to
 `observe.crystallize`. A failed POST is swallowed — the primer (`context.pack`)
 and the safety model work regardless. See
 [Claude Code](https://loom.clickhouse.com/docs/features/integrations/claude-code/).
+
+## Invocation attribution
+
+The plugin's MCP calls and hook requests say where they came from, so a trace
+can tell the agent's own tool calls from the plugin's hooks; its setup and
+status commands send no origin. The MCP entry declares `tool` origin for the
+agent's calls. Hook requests declare `hook` origin and the hook script that
+sent them, also for detached work. When the host supplies them, a hook
+request also carries the conversation ID, `prompt_id` or `turn_id`, tool-call
+ID and hook event. Missing IDs stay absent and conflicting prompt and turn
+IDs are dropped. The headers carry no prompt text, and an identifier the
+secret redaction would change is not sent. A server that does not read the
+headers ignores them.
+
+See [Loom call observations](../../docs/operations/monitoring.md#loom-call-observations)
+for the fields and how to count calls.

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 
-from server.core.naming import is_mirror_name
+from server.core.naming import is_reserved_name
 
 
 def parse_namespace_list(scope_value: str) -> list[str]:
@@ -41,25 +41,25 @@ def _scope_namespaces(scope_type: str, scope_value: str) -> list[str]:
     return []
 
 
-def names_mirror(scope_type: str, scope_value: str) -> bool:
-    """Whether a namespace scope names a mirror."""
-    return any(is_mirror_name(ns) for ns in _scope_namespaces(scope_type, scope_value))
+def names_reserved(scope_type: str, scope_value: str) -> bool:
+    """Whether a namespace scope names a mirror or a code store."""
+    return any(is_reserved_name(ns) for ns in _scope_namespaces(scope_type, scope_value))
 
 
-def only_mirrors(scope_type: str, scope_value: str) -> bool:
-    """Whether a namespace scope names mirrors and nothing else: such a saga is a platform
-    admin's to see."""
+def only_reserved(scope_type: str, scope_value: str) -> bool:
+    """Whether a namespace scope names mirrors and code stores and nothing else: such a saga
+    is a platform admin's to see."""
     names = _scope_namespaces(scope_type, scope_value)
-    return bool(names) and all(is_mirror_name(ns) for ns in names)
+    return bool(names) and all(is_reserved_name(ns) for ns in names)
 
 
 def shown_scope(scope_type: str, scope_value: str) -> str:
-    """A saga's scope as it is answered or audited: a mirror's name as `-`, a namespace
-    list without its mirrors, every other scope as it is."""
+    """A saga's scope as it is answered or audited: a mirror's or a code store's name as
+    `-`, a namespace list without them, every other scope as it is."""
     if scope_type == "namespace":
-        return "-" if is_mirror_name(scope_value) else scope_value
+        return "-" if is_reserved_name(scope_value) else scope_value
     names = _scope_namespaces(scope_type, scope_value)
-    kept = [ns for ns in names if not is_mirror_name(ns)]
+    kept = [ns for ns in names if not is_reserved_name(ns)]
     if kept == names:
         return scope_value
     parsed = json.loads(scope_value)

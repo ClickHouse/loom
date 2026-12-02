@@ -17,10 +17,10 @@ ABORT_ERRORS = (RuntimeError, asyncio.CancelledError, SystemExit, KeyboardInterr
 
 async def outcome(work):
     try:
-        result = await cell_control._captured(work)
+        result = await cell_control.captured(work)
     except BaseException as error:  # noqa: BLE001 — observe the identical native failure inertly.
         return error
-    assert isinstance(result, cell_control._Fatal), "a failed required close cannot succeed"
+    assert isinstance(result, cell_control.Fatal), "a failed required close cannot succeed"
     return result.error
 
 
@@ -188,7 +188,7 @@ async def test_failed_reap_abort_cannot_replace_the_callers_first_failure(
     monkeypatch.setattr(cell_control.asyncio, "wait", failed_wait)
     try:
         try:
-            result = await cell_control._captured(lambda: owner._stop({child}))
+            result = await cell_control.captured(lambda: owner._stop({child}))
         except BaseException as error:  # noqa: BLE001 — the probe must expose secondary native errors.
             result = error
         assert result is None, "reaping cannot replace an earlier operation failure"

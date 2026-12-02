@@ -516,7 +516,8 @@ A namespace named `acl-` and 24 hex digits is a mirror: it holds the documents o
 document source that follows its store's permissions, each shown only to a reader the
 store admits ([document sources](../architecture/document-sources.md#the-mirror)). No
 token reaches one (only a platform admin's erasure names one), so `namespace.register`
-and `namespace.restore` refuse the form.
+and `namespace.restore` refuse the form. A namespace named `crs-` and 24 hex digits is
+reserved the same way, for code stores.
 
 When `LOOM_IDENTITY_PROVIDER` is empty the server infers the mode: auth off gives
 `single-user`, auth on with `LOOM_SELF_SIGNUP=open` gives `trust-network`, auth on
