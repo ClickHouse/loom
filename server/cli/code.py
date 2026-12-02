@@ -297,9 +297,7 @@ def _add_answers_purge_parser(csub: argparse._SubParsersAction[argparse.Argument
     """`loom code answers-purge`: tombstone cached code.ask answers."""
     p_purge = csub.add_parser(
         "answers-purge",
-        help="Tombstone cached code.ask answers (after a synthesis-model "
-        "upgrade, stale weaker-model answers would otherwise be served "
-        "forever — the cache only self-invalidates on cited-file change). "
+        help="Tombstone stored code.ask answers. "
         "Dry run by default (counts and samples the matches); --apply tombstones.",
     )
     p_purge.add_argument(
@@ -479,7 +477,7 @@ def register_code_cli(sub: argparse._SubParsersAction[argparse.ArgumentParser]) 
         help="Pre-seed the code.ask answer cache from a question list (one "
         "question per line, or JSONL with a 'question' field). Each miss "
         "pays one synthesis; every future asker fleet-wide gets the "
-        "cached answer. Safe to re-run: hits are free.",
+        "cached answer. Safe to re-run: a hit skips synthesis.",
     )
     p_warm.add_argument("file", help="questions file (text lines or JSONL)")
     _add_common(p_warm)

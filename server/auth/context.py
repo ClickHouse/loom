@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any
 from server.auth.directory import ClassificationUnavailable, directory
 from server.auth.fail_closed import note_answered_unverified, refused_unverified, reset
 from server.core.ch import set_quota_key
-from server.core.naming import is_mirror_name, not_mirror_sql
+from server.core.naming import is_reserved_name, not_reserved_sql
 from server.core.principals import COLLECTION_PREFIX
 
 if TYPE_CHECKING:
@@ -137,8 +137,8 @@ async def resolve_my_namespaces(org: str, subject: str | None = None) -> list[st
 
     candidates = jwt_namespaces | grant_namespaces
     if auth is None:
-        # No gate runs to refuse a mirror here, so its name is left out by hand.
-        return sorted(ns for ns in candidates if not is_mirror_name(ns))
+        # No gate runs to refuse a mirror or a code store here, so its name is left out by hand.
+        return sorted(ns for ns in candidates if not is_reserved_name(ns))
     # Collections come from their own resolver (grants of every principal of
     # the request, inherited down the tree), already decided by the gate's rule.
     from server.auth import sharing
@@ -308,7 +308,7 @@ async def every_namespace_scope(org: str, *, column: str = "namespace") -> OrgSc
     admin, or a flat `*` claim): all of them EXCEPT the restricted namespaces
     it holds no grant + claim for, the namespaces its claim names that the
     gate refuses (a claim capped at a revoked grant), the collections it
-    cannot read, and every mirror."""
+    cannot read, and every mirror and code store."""
     hidden = await restricted_namespaces_hidden_from(org)
     if hidden == ["*"]:
         return OrgScopeFilter(accessible=False, where="", params={})
@@ -318,7 +318,7 @@ async def every_namespace_scope(org: str, *, column: str = "namespace") -> OrgSc
         refused = set(named) - set(await readable_named_claims(auth, org))
         hidden = sorted(set(hidden) | refused)
     where, params = await collection_clause(org, column)
-    where += f" AND {not_mirror_sql(column)}"
+    where += f" AND {not_reserved_sql(column)}"
     if hidden:
         where += f" AND {column} NOT IN {{ns_hidden:Array(String)}}"
         params["ns_hidden"] = hidden
@@ -329,7 +329,7 @@ async def resolve_org_scope(org: str, *, column: str = "namespace") -> OrgScopeF
     """WHERE fragment scoping an org-wide read to the namespaces the caller
     may see. Platform admins and org admins whose claim is `*` get
     `every_namespace_scope`'s exclusions, the auth-off path every namespace
-    but the mirrors; everyone else is constrained to `resolve_my_namespaces`,
+    but the mirrors and code stores; everyone else is constrained to `resolve_my_namespaces`,
     and a caller with no accessible namespaces yields ``accessible=False`` to
     short-circuit.
 
@@ -342,7 +342,7 @@ async def resolve_org_scope(org: str, *, column: str = "namespace") -> OrgScopeF
 
     auth = current_auth()
     if auth is None or not auth.subject:
-        return OrgScopeFilter(accessible=True, where=f" AND {not_mirror_sql(column)}", params={})
+        return OrgScopeFilter(accessible=True, where=f" AND {not_reserved_sql(column)}", params={})
     # An org admin administers its own org; only a platform admin spans orgs.
     # An org admin whose token lists namespaces reads as a member does: the
     # gate admits it to no other namespace by name. A platform admin reads

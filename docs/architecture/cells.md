@@ -241,21 +241,21 @@ The operator's routes, each with the router's operator credential, are under
 `/cells/v1/operator/cells/<cell>`: `limit`, `credential` and `register` (prepare's), the row
 itself (`GET`, with the name of any other row, which attach reads for its refusals, its done
 check and its resume), the first cell's attach (`attach/begin`, `attach/place`,
-`attach/enforced` and `attach/serving`, in that order), and `DELETE`. Each but `register`
-answers a cell the directory does not hold 404 with the code `NO_SUCH_CELL`, so a 404
-without it is a router replica of an earlier build. Every call that succeeds, the read
-included, is written to the audit log (a registration rerun, which changes nothing, writes
-none), and every call runs a fixed number of statements, each bounded by the directory's
-statement timeout (enforced on the directory's server too); the read and the removal carry
-the derived bounds `loom cell` waits for. Every change takes the directory lock and then the
-cell's row lock (the order registration, the operator changes and the removal take). Every
-router replica runs a build with these routes before a first cell's attach starts: an
-earlier build's placement collides with an attach batch's as a transient 503, and its
-registration can add a later cell mid-attach, which every attach call then refuses until it
-is removed. Each attach call refuses unless the row is the first cell's, `attaching`, and
-records the deployment id the call names, and while any other row exists (registration
-refuses a later cell until the first is `serving`, and a router replica of an earlier build
-could still register one):
+`attach/enforced` and `attach/serving`, in that order), `restore-read`
+([restoring a cell](#restoring-a-cell)), and `DELETE`. Each but `register` answers a cell
+the directory does not hold 404 with the code `NO_SUCH_CELL`, so a 404 without it is a
+router replica of an earlier build. Every call that succeeds, the read included, is written
+to the audit log (a registration rerun, which changes nothing, writes none), and every call
+runs a fixed number of statements, each bounded by the directory's statement timeout
+(enforced on the directory's server too); the read and the removal carry the derived bounds
+`loom cell` waits for. Every change takes the directory lock and then the cell's row lock
+(the order registration, the operator changes and the removal take). Every router replica
+runs a build with these routes before a first cell's attach starts: an earlier build's
+placement collides with an attach batch's as a transient 503, and its registration can add a
+later cell mid-attach, which every attach call then refuses until it is removed. Each attach
+call refuses unless the row is the first cell's, `attaching`, and records the deployment id
+the call names, and while any other row exists (registration refuses a later cell until the
+first is `serving`, and a router replica of an earlier build could still register one):
 
 - `attach/begin` carries the cell's fingerprints exactly as `loom.cell_self` stores them,
   its root-secret fingerprint, the allow lists attach judged the stores by, and fresh
@@ -591,11 +591,18 @@ without one included, and moving a cell's data to other stores, or adding one, i
 design of its own (Operations). Bots are not in it: `loom bot create` adds them at run
 time, each with one org, and placement already bounds them. The cell's own row in
 `loom.cell_self` holds an accepted fingerprint, `current`, and during a change a second,
-`next`. Its rows, and the cell heartbeat (`loom.cell_heartbeats`, keyed by the process's
-`loom.instances` row and written with it, since a KeeperMap table takes no new column:
-the `LOOM_CELL` it runs with, the state its last read makes, its fingerprint and
-[the keys beside it](#the-heartbeats-keys)), hold no memory
-content and are classified so for erasure. A process matches a value when every field
+`next`. These rows and the cell heartbeat (`loom.cell_heartbeats`) hold no memory content
+and are classified so for erasure. The heartbeat is keyed by the process's `instance_id`.
+A server writes it alongside its `loom.instances` row; a workers child writes only the cell
+heartbeat. With `LOOM_CELL` set, the child writes its first cell heartbeat after reading its
+cell state and before starting supervised work, then refreshes it every
+`LOOM_INSTANCE_HEARTBEAT_SECONDS`: a failed first write refuses boot, a missed later write
+is logged and retried on the next interval, and the loop stops before guarded retirement.
+The `loom cell` commands read only the heartbeats of processes with a `loom.instances` row,
+so no current command sees a workers child's row yet. Since a KeeperMap table takes no new
+column, the heartbeat records the `LOOM_CELL` it runs with, the state its last read makes,
+its fingerprint and [the keys beside it](#the-heartbeats-keys). A process matches a value
+when every field
 both know is equal, a field the value lacks counting as equal only at its default, so
 builds N and N+1 with the same configuration match one row. With `LOOM_CELL` set, while
 its cell's own row, `first` row or mode row is unread, the state rows are in a `partial`
@@ -712,9 +719,17 @@ version and fields, and beside them keys that no fingerprint compares: they are 
 needs no column for them (`server.core.instances.cell_row`). Their presence proves the build
 that reports them; there is no generation key.
 
-- `participant_id`: this server's provider participant UUID, for joining its actual
-  process lifecycle to the serving instance row. A workers child publishes no instance row.
-- `serves`: `LOOM_SERVES_TRAFFIC`.
+- `participant_id`: this process's provider participant UUID, for joining its actual
+  process lifecycle. A workers child publishes a cell heartbeat but no instance row.
+- `serves`: `LOOM_SERVES_TRAFFIC` on a server, false on a workers child.
+- `attach_observation`: protocol `1`, the permanent lifecycle role (`server` or `worker`),
+  the same canonical participant UUID, its certified host/birth proof, the actual
+  deployment root-key fingerprint, whether the cell gate currently accepts this process,
+  and the configured heartbeat period in integer milliseconds. The period must be finite,
+  positive and exactly representable in milliseconds; an unsupported cadence, role or
+  uncertified birth reports `null`. This object carries no private key material and sits
+  outside the comparable fingerprint's unchanged `v` and `fields`. These observations
+  alone do not activate later-cell attach or prove freshness, peer separation or retirement.
 - `marked`: whether this process's pooled Postgres sessions keep the tenancy marker
   (`loom.tenancy_checked`). The cell refresh reads it with the state rows, after `RESET ALL`
   in the same transaction: a startup value survives the reset, a `SET` does not, so a
@@ -755,22 +770,22 @@ so a thousand pods of eight workers ask up to 1,600 times a second. Each router 
 answers the route from its own read of the cell's row, made at most once per
 `LOOM_ROUTER_DIRECTORY_CACHE_S`, so the directory sees one read per replica per window; a
 failed read answers 503 for its window, so a down directory is asked no more often and still
-answers 503. A process with no heartbeat (a CLI, the workers child) asks on demand instead,
-at most once every `LOOM_TENANCY_MODE_CACHE_S`.
+answers 503. A process without the background router reader (a CLI, the workers child) asks
+on demand instead, at most once every `LOOM_TENANCY_MODE_CACHE_S`.
 
 The reader keeps the directory's last answer for the tenancy check too, as one of four:
 `attaching`, `serving`, another state, or unknown while no read has landed, the last one
 failed, answered for no state of this cell (a 401, a 404, or an answer for another cell), or
 is late (older than the period this process reads at, the background reader's or the
 on-demand window, plus `LOOM_CELL_ROUTER_TIMEOUT_S`). Once a process has read `serving` it
-keeps that for its life and asks no more: only `loom cell restore` lowers it, and that
-restarts the processes. A first cell in `recording` records a new org only on `attaching`. A
-platform or `*`-org principal, or a call with no principal, places no org: on a first cell
-whose directory answers `attaching`, or cannot be read before it has read `serving`, such a
-call for an org the cell does not hold answers 503 ("attach in progress" or the directory
-unreadable), since the org's data may be in this cell until attach places it; once
-`serving`, and on a later cell, it answers 409 `WRONG_CELL`. A process booting after
-`serving` while the router is down answers those calls 503 until its first read lands.
+keeps that for its life and asks no more; a restarted process reads it again. A first cell
+in `recording` records a new org only on `attaching`. A platform or `*`-org principal, or a
+call with no principal, places no org: on a first cell whose directory answers `attaching`,
+or cannot be read before it has read `serving`, such a call for an org the cell does not
+hold answers 503 ("attach in progress" or the directory unreadable), since the org's data
+may be in this cell until attach places it; once `serving`, and on a later cell, it answers
+409 `WRONG_CELL`. A process booting after `serving` while the router is down answers those
+calls 503 until its first read lands.
 
 With `LOOM_CELL` set, a non-empty `LOOM_CELL_ROUTER_URL` that is not an http(s) URL with a
 host, a port at most 65535 and no `?` or `#` refuses the boot (`cell.settings_problem`); an
@@ -1500,7 +1515,7 @@ that the same backend still holds ATTACH. A COMMIT, rollback or ownership-check 
 never becomes a busy retry. After attempting the mode update, the diagnostic stays
 unknown until rollback plus ownership or COMMIT is acknowledged.
 
-Placement and cell control bind their cleanup owner synchronously inside the shared
+Placement, cell control and restore bind their cleanup owner synchronously inside the shared
 Postgres connector, before deployment or codec initialization can wait. A closed owner
 refuses initialization and closes a late session within its original deadline. Process
 admission, participant attribution and retirement seals still apply. Callers without an
@@ -1536,6 +1551,7 @@ entry points and the named exceptions:
 | --------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `cell_prepare._write_rows`                                                              | Fresh claim, observed local rows, exact lock backend                                                                                                                                                           |
 | `cell_attach_pg._mode_transaction`                                                      | Attach's claim, supervised mode try, recording/first/fingerprint comparison, exact lock backend                                                                                                                |
+| `cell_restore` schema, tenancy, state and trigger repair                                | Fresh claim before repair, same lock backend, retained generation at restart and final acknowledgement                                                                                                         |
 | `cell_control.backout`                                                                  | Fresh claim, fenced close and zero-placement read, observed local rows, exact lock backend                                                                                                                     |
 | `cell_update_pg.write.change`                                                           | Fresh directory claim; owner's bounded transaction on the exact ATTACH backend, paired registration and exact observed local identity/pair before tenancy repair and acceptance write                          |
 | `directory.attach_begin`, `attach_place`, `attach_enforced`, `attach_serving`, `remove` | Claimed generation, full registration and exact pair, including retries/no-ops                                                                                                                                 |
@@ -1557,10 +1573,100 @@ required fleet turnover and offline restore of generations. N-1 data-plane build
 read and insert on the additive schema; old control clients and router handlers cannot
 participate in this protocol.
 
+## Restoring a cell
+
+Stop every server, worker and CLI writer before restoring a cell's stores. Keep old
+endpoints and restored copies stopped too. Run `loom router migrate` with the router's
+configuration, and apply pending ClickHouse schema with `loom migrate` while the cell is
+stopped. Then, with the restored cell's own configuration and the router operator
+credential, run:
+
+```bash
+loom cell restore --cell <cell> --wait 300
+```
+
+The command verifies the recorded Postgres and ClickHouse deployment identities and epochs
+against each other and the directory, checks the bucket name and prefix, and probes the
+configured stores directly. A different address is allowed when the store identity matches.
+It applies pending cell Postgres migrations on its marked operator session, then copies
+every permanent directory placement back into `loom.tenancy`, repairs first/mode/own rows
+and verifies the complete trigger set. A closed cell or a placement quota does not exclude
+its existing orgs. The directory's placement count and limits stay unchanged. The command
+holds the same operator lock as prepare, attach and place; another operation on that cell
+must finish first.
+
+Before Postgres migration, probes or metadata repair, restore reads the full operator
+registration and claims a fresh control generation on that exact lock backend. It compares
+the registration and exact fingerprint pair with the bounded restore descriptor and recorded
+stores. A count-only traversal restart retains that claim; a fresh full operator read at
+restart and final acknowledgement must match its registration, fingerprints and generation.
+A delayed claim from an earlier controller can invalidate the attempt even while restore
+holds its local lock. Restore refuses that change and requires a new attempt; it never
+adopts another generation mid-run. A lost claim acknowledgement or local session also ends
+the attempt.
+
+The single `--wait` deadline includes connection setup, every repair phase and cleanup.
+Restore's session owner follows the [control session rules](#control-mutation-fencing), and
+a second signal does not extend the deadline. A failure before the claim request reports the
+cell as not restored, because nothing before it changes cell metadata, and so does the
+router's refusal of the claim itself. After the claim answers, a refusal the router answers,
+a change restore finds between the router's answers, or a repair refusal a rerun meets again
+reports that metadata may be partly restored. Any other failure after the claim request has
+an unknown outcome: a lost connection, an expired deadline, a directory 503 from cell
+control, or a claim whose own answer restore cannot verify. An interrupt at any point has an
+unknown outcome too, as does a native exit. Restore prints the cause exactly as raised on
+one line, then the outcome and its next step on a second line. After verifying the
+ClickHouse authority, restore checks the first-cell write policy before probes or repair,
+within the same deadline.
+
+Each directory page uses the shared callback session owner with its own seven-statement
+budget. The owner begins and commits one audited transaction, closes that proxy before pool
+release and reserves cleanup inside the same deadline. A page locks its named cell row; it
+does not take the directory-wide control lock.
+
+Pages have fixed row and byte bounds and use the directory's `(cell, org)` index. A
+placement added during the scan restarts it; a configuration change refuses the run. Close
+an open cell for the restore with `loom cell limit --cell <cell> --closed`, so new
+placements cannot restart the scan, and reopen it with `--open` after reconciliation; when
+restore reported `resume_attach`, reopen it once attach reaches `serving`. An attaching
+first cell that is not the directory's sole cell reports no `resume_attach`: attach refuses
+while another row exists, so remove that row and resume attach before reopening. There is no
+maximum number of orgs. Select a longer `--wait` for a larger cell, and for pending Postgres
+migrations: they run within it. Every completed batch, including a no-op retry, acknowledges
+new WAL before success. A failure or interrupted commit can leave completed batches in
+place: repeat the same command while the cell stays stopped.
+
+Mode rises from `recording` to `enforced` when either store record requires it. The
+immutable first row must match the directory. After attach records fingerprints, the
+directory's current and next values replace the restored own row exactly. Before that, the
+own row stays as restored, including its absence. The command creates all org and tenancy
+guards even with that approval absent; the cell remains gated. Its result names whether
+prepare is still required. Complete reconciliation first, then start gated processes and
+rerun prepare before serving if the own row is absent. A retained own fingerprint that
+differs from the configured values is reported separately as
+`configuration_recovery_required`; the own row stays unchanged. Restore a matching
+configuration or follow the normal configuration update procedure before starting processes.
+`prepare_required` describes an absent own row and is not a readiness claim.
+
+The first cell can still hold orgs that attach has not placed yet, even after it records
+`enforced`: attach records directory enforcement before completing the placement batches.
+While it is `attaching` and the sole directory cell, restore preserves and reports those
+tenancy rows and directs the operator to resume attach. A serving cell, a later cell, or a
+cell with another registered cell refuses an unexpected local tenancy row. It neither
+creates a placement from restored content nor deletes an extra row.
+
+Run the ordinary
+[restore reconciliation](../operations/backup-and-recovery.md#restoring-one-store) after
+this command, before serving resumes. Cell metadata repair also works after both stores are
+restored; reconciliation still refuses when both lost the evidence it needs. Restored
+signing keys, revocations, sessions, bots and SCIM rows retain the existing backup
+limitations. Activity checks can detect a running process or a recent worker pass; heartbeat
+expiry cannot prove that every process is stopped.
+
 ## Operations
 
 - `loom cell restore`, after any store restore and before `loom reconcile`, writes the
-  cell's rows back from the directory ([What each cell runs](#what-each-cell-runs)).
+  cell's rows back from the directory ([restoring a cell](#restoring-a-cell)).
 - `loom cell which --org <org>` names an org's cell (erasure, restore and support start
   there); for an org with no placement it names the first cell, which the lookup does
   not tell apart.

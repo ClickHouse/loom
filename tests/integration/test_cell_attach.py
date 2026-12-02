@@ -957,7 +957,7 @@ async def test_attach_needs_its_predefined_capabilities_without_set_role(
     role = f"it_caps_{uuid.uuid4().hex[:6]}"
     await _admin(f"CREATE ROLE {role} LOGIN")
     real_dedicated = pg.dedicated
-    real_connect = pg._connect_dedicated
+    real_connect = pg.connect_dedicated
 
     async def as_attacher(**kwargs: Any) -> Any:
         conn = await real_connect(**kwargs)
@@ -974,7 +974,7 @@ async def test_attach_needs_its_predefined_capabilities_without_set_role(
             assert not await conn.fetchval("SELECT pg_has_role($1, $2, 'USAGE')", role, capability)
         before = await _row()
         with monkeypatch.context() as own:
-            own.setattr(pg, "_connect_dedicated", as_attacher)
+            own.setattr(pg, "connect_dedicated", as_attacher)
             assert await _attach(stores, network) == 1
         assert (
             f"attach's role lacks effective privileges of {capability}" in capsys.readouterr().err
@@ -986,7 +986,7 @@ async def test_attach_needs_its_predefined_capabilities_without_set_role(
         async with real_dedicated() as conn:
             await conn.execute(f"GRANT {capability} TO {role} WITH INHERIT TRUE")
         with monkeypatch.context() as own:
-            own.setattr(pg, "_connect_dedicated", as_attacher)
+            own.setattr(pg, "connect_dedicated", as_attacher)
             assert await _attach(stores, network) == 0, capsys.readouterr().err
         assert (await _row()).state == "serving"
     finally:

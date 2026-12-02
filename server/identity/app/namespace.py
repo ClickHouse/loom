@@ -23,9 +23,9 @@ from server.core.ch import CHClient, get_client
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import PreconditionFailedError, ValidationError
 from server.core.naming import (
-    MIRROR_REFUSED,
+    RESERVED_REFUSED,
     SSO_NAMESPACE_PREFIX,
-    is_mirror_name,
+    is_reserved_name,
     reserved_for_sso,
 )
 from server.core.principals import COLLECTION_PREFIX
@@ -360,11 +360,12 @@ def refuse_sso_name(namespace: str) -> None:
 def refuse_unwritable_name(namespace: str) -> None:
     """A collection, an end user's personal one included, is reached only through its
     grants; no namespace operation writes its rows. `@me` names one only once the gate
-    maps it, so the literal name is refused too. A mirror's name is the sync's alone."""
+    maps it, so the literal name is refused too. A mirror's or a code store's name is the
+    index's alone."""
     if is_collection(namespace) or namespace == PERSONAL_ALIAS:
         raise ValidationError("a collection is changed with the collection operations only")
-    if is_mirror_name(namespace):
-        raise ValidationError(MIRROR_REFUSED)
+    if is_reserved_name(namespace):
+        raise ValidationError(RESERVED_REFUSED)
 
 
 async def handle_namespace_register(
