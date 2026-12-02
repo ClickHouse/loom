@@ -14,18 +14,21 @@ its hunks against the head's definitions: its test files are never left out, and
 source files are compared in the same batch, so a touched definition in one that differs
 at the head carries the flag too.
 
-The commit must be one the indexed head contains, on the namespace's mirror. A namespace
-no entry indexes reads the scalar entry's mirror (`LOOM_CODE_*`) when it is in the scalar
-entry's org. One the mirror places outside the head is refused with a validation error.
-An entry's mirror still cloning, retrying a failed clone or not yet holding the indexed
-head answers `BackendUnavailableError`, a retry: the read starts that clone or fetch.
-Nothing fetches into the scalar entry's mirror for such a read, so what it lacks is
-refused. No refusal falls back to an answer at the head.
+The commit must be one the indexed head contains, on the namespace's mirror; the head
+itself needs no mirror. A namespace no entry indexes reads the scalar entry's mirror
+(`LOOM_CODE_*`) when it is in the scalar entry's org. One the mirror places outside the
+head is refused with a validation error. An entry's mirror still cloning, retrying a
+failed clone or not yet holding the indexed head answers `BackendUnavailableError`, a
+retry, when this host clones or fetches it: the read starts that clone or fetch. A mirror
+nothing fetches into for the read (the scalar entry's, or an entry's whose remote this
+host may not reach) is refused what it lacks. A git call that fails or times out is a
+retry. No refusal falls back to an answer at the head.
 """
 
 from __future__ import annotations
 
 import asyncio
+import os
 from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 from typing import Any
@@ -97,17 +100,10 @@ def _refused(op: str, why: str) -> ValidationError:
     return ValidationError(f"{op}: `at` reads the namespace's git mirror: {why}")
 
 
-async def _holds(git_dir: str, sha: str) -> bool:
-    try:
-        return await gitrepo.has_commit(git_dir, sha)
-    except gitrepo.GitError:
-        return False
-
-
 async def _mirror(cfg: Any, org: str, head: str, *, op: str) -> str:
     """The mirror `at` reads: the entry's, which `history_dir` clones when it is missing
-    and fetches `head` into, so its gaps are retried; else the scalar entry's mirror, for
-    a namespace of the scalar entry's org only."""
+    and this host may, so those gaps are retried; else the scalar entry's mirror, for a
+    namespace of the scalar entry's org only, when this host holds it."""
     if cfg is not None:
         git_dir, gap = await mirrors.history_dir(cfg, op=op, head=head)
         if not git_dir:
@@ -118,14 +114,18 @@ async def _mirror(cfg: Any, org: str, head: str, *, op: str) -> str:
     git_dir = default_git_dir() if org == settings.code_org else ""
     if not git_dir:
         raise _refused(op, "the namespace names no repository")
+    if not await asyncio.to_thread(os.path.isdir, git_dir):
+        raise _refused(op, "this host holds no mirror of the scalar entry's repository")
     return git_dir
 
 
 async def resolve(repo: Any, org: str, ns: str, at: str, *, op: str) -> AtCommit | None:
-    """The commit `at` names, None for ''. A 422 when the namespace has no indexed head or
-    no mirror, or the mirror places the commit outside the head; a 503 while an entry's
-    mirror clones, retries a clone or lacks the head (`commit_coverage.covered` answers
-    the ancestry, the question `history_bound.contains` asks, with its unknown kept)."""
+    """The commit `at` names, None for ''. The indexed head itself needs no mirror. A 422
+    when the namespace has no indexed head or no mirror, the mirror places the commit
+    outside the head, or it lacks the head and this host fetches nothing into it; a 503
+    while an entry's mirror clones, retries a clone or fetches the head, and when git
+    does not answer (`commit_coverage.covered` answers the ancestry, the question
+    `history_bound.contains` asks, with its unknown kept)."""
     at = at.lower()
     if not at:
         return None
@@ -133,31 +133,27 @@ async def resolve(repo: Any, org: str, ns: str, at: str, *, op: str) -> AtCommit
         head = str(await repo.get_state(org, ns, "git_head") or "")
         if not head:
             raise ValidationError(f"{op}: at {at}: the namespace has no indexed head")
+        if at == head.lower():
+            return AtCommit(sha=head, head=head, git_dir="")
         cfg = repo_for_namespace(org, ns)
         git_dir = await _mirror(cfg, org, head, op=op)
-        outside = ValidationError(f"{op}: at {at} is not a commit the indexed head contains")
         try:
-            sha = await gitrepo.resolve_commit(git_dir, at)
-        except ValueError:
-            sha = ""
+            named = await gitrepo.commit_ids(git_dir, (at, head))
+        except gitrepo.GitError as e:
+            raise _catching_up(op, "git did not answer") from e
+        if head not in named:
+            why = f"it does not hold the indexed head {head[:12]}"
+            raise _catching_up(op, f"{why} yet") if mirrors.fetches_here(cfg) else _refused(op, why)
+        outside = ValidationError(f"{op}: at {at} is not a commit the indexed head contains")
+        sha = named.get(at, "")
         if not sha:
-            if not await _holds(git_dir, head):
-                raise _lacks_head(cfg, head, op=op)
             raise outside
         placed = await commit_coverage.covered(git_dir, sha, head)
-        if placed is None:
-            raise _lacks_head(cfg, head, op=op)
-        if not placed:  # the ancestry walk read both commits
+        if placed is None:  # the mirror holds both: the ancestry walk failed
+            raise _catching_up(op, "git did not answer")
+        if not placed:
             raise outside
         return AtCommit(sha=sha, head=head, git_dir=git_dir)
-
-
-def _lacks_head(cfg: Any, head: str, *, op: str) -> Exception:
-    """The answer when the mirror cannot place a commit under `head`: a retry for an
-    entry's mirror, which fetches it; a refusal for the scalar entry's, which nothing
-    fetches into for this read."""
-    why = f"it does not hold the indexed head {head[:12]}"
-    return _refused(op, why) if cfg is None else _catching_up(op, f"{why} yet")
 
 
 async def files_at(

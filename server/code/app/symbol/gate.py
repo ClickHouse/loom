@@ -105,11 +105,9 @@ async def handle_code_test_gate(input: CodeTestGateInput) -> CodeTestGateOutput:
             span_attrs(sp, at_dropped=seen.dropped)
 
     gate = gate_of(links, changed, touched, test_map, limit=input.limit)
+    # `untested` needs a run at the indexed head, which an older commit does not contain
     gate.tests = seen.flag(gate.tests, "test_path")
-    gate.untested, gate.unlinked = (
-        seen.flag(gate.untested, "path"),
-        seen.flag(gate.unlinked, "path"),
-    )
+    gate.unlinked = seen.flag(gate.unlinked, "path")
 
     by_hop_counts = _hop_counts(links.impacted)
     env = _envelope(
@@ -156,7 +154,7 @@ async def handle_code_test_gate(input: CodeTestGateInput) -> CodeTestGateOutput:
         agent=input.agent,
         user_id=input.user_id,
         # `limit` is `top_k`
-        args=answer_args(input, "at", "depth"),
+        args=answer_args(input, "depth", at=at.sha if at is not None else None),
     )
     set_code_span_attributes(
         route="test_gate",

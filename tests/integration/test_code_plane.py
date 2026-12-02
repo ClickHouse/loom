@@ -1086,6 +1086,7 @@ def _two_commit_mirror(monkeypatch, tmp_path) -> tuple[str, str]:
 
     from server.code.app import at_commit
     from server.code.app.index import mirrors
+    from tests.unit.code_fixtures import repo_config
 
     empty = tmp_path / "gitconfig"
     empty.write_text("")
@@ -1111,11 +1112,13 @@ def _two_commit_mirror(monkeypatch, tmp_path) -> tuple[str, str]:
         git("commit", "-q", "-m", "x")
         commits.append(git("rev-parse", "HEAD"))
 
+    entry = repo_config(git_dir=str(wt / ".git"), git_remote="https://github.com/o/r.git")
+
     async def served(cfg, *, op="", head=""):
-        return str(wt / ".git"), ""
+        return cfg.git_dir, ""
 
     monkeypatch.setattr(mirrors, "history_dir", served)
-    monkeypatch.setattr(at_commit, "repo_for_namespace", lambda org, ns: object())
+    monkeypatch.setattr(at_commit, "repo_for_namespace", lambda org, ns: entry)
     return commits[0], commits[1]
 
 

@@ -664,9 +664,11 @@ change's source files:
 - The change in `files` and `diff` is the caller's own and is read as sent: its test files
   are never left out or counted. Its hunks land on the head's definitions, and a file in
   `files` alone touches every function the head holds in it. So when a changed source
-  file differs between the commit and the head, its rows in `touched_symbols`, `untested`
-  and `unlinked` carry `changed_since_at: true`.
-- A coverage run counts only at a commit that `at` contains.
+  file differs between the commit and the head, its rows in `touched_symbols` and
+  `unlinked` carry `changed_since_at: true`.
+- A coverage run counts only at a commit that `at` contains. `untested` is empty: only a
+  run at the indexed head counts a definition unexecuted, and the commit does not contain
+  the head.
 
 An answer at a commit older than the head is `lower_bound`, with `head_links` in `causes`
 when the change has a source file (a change of test files only reads nothing of the
@@ -674,20 +676,24 @@ head), and `by_hop_counts` counts the nodes kept. `at` set to the head answers a
 does without it.
 
 `code.tests_for` takes the same `at`. It reads up to 500 matching tests at the head (with
-`closest`, its candidates: 400, or `limit` when larger), leaves out the files the commit
-does not hold and flags the changed ones before it applies `limit`. Its `at.dropped`
-counts the files left out of what it read.
+`closest`, its candidates: 400, or `limit` when larger) and every CMake list whose source
+globs cover an asked `builds` path, leaves out the files the commit does not hold and flags
+the changed ones before it applies `limit`. Its `at.dropped` counts the files left out of
+what it read.
 
 The commit must be one the indexed head contains
 ([the bound](history-and-prs.md#history-stays-inside-the-indexed-head)), on the
-namespace's mirror. A namespace with no indexed head, or a commit the mirror places
-outside the indexed head, is refused with a validation error. An entry's mirror that is
-still cloning, retrying a failed clone or has not fetched the indexed head yet answers 503
-`BACKEND_UNAVAILABLE` with a retry hint: the read starts that clone or fetch. A namespace
-no entry indexes reads the scalar entry's mirror when it is in the scalar entry's org
-(`LOOM_CODE_ORG`), and is refused otherwise. Nothing fetches into its mirror for such a
-read, so a host that keeps no mirrors, or a mirror that does not hold the indexed head, is
-refused too. No refusal falls back to an answer at the head.
+namespace's mirror; `at` equal to the indexed head reads no mirror. A namespace with no
+indexed head, or a commit the mirror places outside the indexed head, is refused with a
+validation error. An entry's mirror that is still cloning, retrying a failed clone or has
+not fetched the indexed head yet answers 503 `BACKEND_UNAVAILABLE` with a retry hint when
+this host clones or fetches it (the entry names a remote this host may reach): the read
+starts that clone or fetch. Otherwise what the mirror lacks is refused. A git call that
+fails or times out answers 503 too. A namespace no entry indexes reads the scalar entry's
+mirror when it is in the scalar entry's org (`LOOM_CODE_ORG`), and is refused otherwise.
+Nothing fetches into its mirror for such a read, so a host that keeps no mirrors or holds
+none of it, or a mirror that does not hold the indexed head, is refused too. No refusal
+falls back to an answer at the head.
 
 ## History, PRs and releases
 

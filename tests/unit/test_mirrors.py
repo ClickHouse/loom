@@ -128,6 +128,37 @@ def test_a_host_clones_an_entry_for_a_read_only_where_it_may(
     assert mirrors.clones_here(None) is False
 
 
+@pytest.mark.parametrize(
+    "case, fetches",
+    [
+        ("remote", True),
+        ("clone_on_read_off", True),
+        ("no_remote", False),
+        ("network_refused", False),
+    ],
+)
+def test_a_read_fetches_a_missing_commit_into_a_present_mirror_only_where_it_may(
+    monkeypatch, tmp_path, case, fetches
+) -> None:
+    """`fetches_here` says whether a read a present mirror cannot answer yet can be
+    retried: the read fetches the commit only from a remote this host may reach, with
+    clone-on-read or without it (`bootstrap.holds`)."""
+    from server.code.app.index import sandbox
+    from tests.unit.code_fixtures import repo_config
+
+    monkeypatch.setattr(settings, "code_history_clone_on_read", case != "clone_on_read_off")
+    monkeypatch.setattr(settings, "code_sandbox_required", False)
+    monkeypatch.setattr(settings, "code_self_service_git_unsandboxed", False)
+    monkeypatch.setattr(sandbox, "_available", False)
+    cfg = repo_config(
+        git_dir=str(tmp_path / "r.git"),
+        git_remote="" if case == "no_remote" else "https://github.com/o/r.git",
+        source="registry" if case == "network_refused" else "config",
+    )
+    assert mirrors.fetches_here(cfg) is fetches
+    assert mirrors.fetches_here(None) is False
+
+
 @pytest.mark.asyncio
 async def test_a_merge_the_remote_no_longer_serves_is_recorded_and_the_rest_fetched(
     monkeypatch, tmp_path

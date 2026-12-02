@@ -51,8 +51,8 @@ class CodeTestGateInput(_CodeIdentity):
     # reviewed PR: the head's links less the test files it does not hold and the coverage
     # runs it does not contain; '' = the indexed head. `files` and `diff` are read as sent,
     # the hunks against the head's definitions. A commit the mirror places outside the
-    # indexed head, or no mirror to read, is refused (422); an entry's mirror still
-    # catching up answers 503.
+    # indexed head, or no mirror to read, is refused (422); an entry's mirror this host
+    # is still cloning or fetching into, or a git call that fails, answers 503.
     at: str = Field(default="", max_length=40, pattern=r"^[0-9a-fA-F]{0,40}$")
 
 
@@ -200,7 +200,9 @@ class CodeTestGateOutput(BaseModel):
     # Touched source definitions a coverage run measured unexecuted, at a commit the index
     # verified: {qualified_name, path, start_line, commit}. Empty without such a run. The
     # run is read against the lines after a definition's first: the declaration line runs
-    # when the module is imported, under whichever test imports it first.
+    # when the module is imported, under whichever test imports it first. Empty with `at`
+    # older than the head: only a run at the indexed head counts a definition unexecuted,
+    # and the commit does not contain the head.
     untested: list[dict[str, Any]] = Field(default_factory=list)
     # Touched source definitions no coverage run measured and no call chain links a test
     # to: {qualified_name, path, start_line}. Not proof that no test runs them: tests reach
@@ -213,8 +215,8 @@ class CodeTestGateOutput(BaseModel):
     # The source definitions the change touches, {qualified_name, path, start_line, tier},
     # by path and line (first 200). With `at` older than the head, a row whose file
     # differs between that commit and the head carries `changed_since_at: true`, as do the
-    # file's `untested` and `unlinked` rows: the change's hunks land on the head's
-    # definitions, and `files` alone touches every function the head holds in the file.
+    # file's `unlinked` rows: the change's hunks land on the head's definitions, and
+    # `files` alone touches every function the head holds in the file.
     touched_symbols: list[dict[str, Any]] = Field(default_factory=list)
     # True while `tests` or `untested` is non-empty: run the tests, whose green says as
     # much as each row's `why` (a `coverage` test was measured executing a touched
@@ -314,7 +316,8 @@ class CodeTestsForInput(_CodeIdentity):
     # A commit (hex, up to 40 chars) to answer as of, such as the merge commit of the
     # reviewed PR: the head's tests less the files it does not hold; '' = the indexed
     # head. A commit the mirror places outside the indexed head, or no mirror to read, is
-    # refused (422); an entry's mirror still catching up answers 503.
+    # refused (422); an entry's mirror this host is still cloning or fetching into, or a
+    # git call that fails, answers 503.
     at: str = Field(default="", max_length=40, pattern=r"^[0-9a-fA-F]{0,40}$")
 
 
@@ -350,7 +353,8 @@ class CodeTestsForOutput(BaseModel):
     # With `at`: {sha, head, dropped}, the commit answered as of, the indexed head the
     # facets were read at and how many of the files read the commit does not hold (left
     # out): of the first 500 matches, or with `closest` of every candidate that shares a
-    # facet (at most 400, or `limit` when larger); {} without `at`.
+    # facet (at most 400, or `limit` when larger), and of the CMake lists whose globs
+    # cover an asked `builds` path; {} without `at`.
     at: dict[str, Any] = Field(default_factory=dict)
     # Estimated tokens of the returned paths (about 4 characters per token).
     tokens_returned: int = 0

@@ -50,7 +50,7 @@ from server.code.domain.index import coverage_claim as cc
 from server.code.domain.index import coverage_runs as cr
 from server.code.domain.index import test_conventions as tcv
 from server.code.domain.index.test_gate import static_test_files
-from server.code.store.index import CodeRepo
+from server.code.store.index import CodeRepo, closest_scores
 from server.core.errors import ValidationError
 from server.settings import settings
 
@@ -984,11 +984,11 @@ def glob_regex(pattern: str) -> re.Pattern[str]:
 
 
 async def _builds_glob_leg(
-    repo: Any, org: str, ns: str, pairs: list[tuple[str, str]], *, limit: int
+    repo: Any, org: str, ns: str, pairs: list[tuple[str, str]]
 ) -> list[dict[str, Any]]:
-    """Every asked facet is `builds` with a concrete path → the CMake lists whose source
-    globs cover all of them, as test rows (`via` names the glob). Nothing asked that way →
-    []."""
+    """Every asked facet is `builds` with a concrete path → every CMake list whose source
+    globs cover all of them, as test rows (`via` names the glob), uncut: the caller counts
+    them in `total` before its `limit`. Nothing asked that way → []."""
     wanted = [n for k, n in pairs if k == _BUILDS_KIND and "*" not in n and "/" in n]
     if not wanted or len(wanted) != len(pairs):
         return []
@@ -1011,7 +1011,7 @@ async def _builds_glob_leg(
                 }
             )
     out.sort(key=lambda r: (-r["confidence"], r["path"]))
-    return out[:limit]
+    return out
 
 
 def _facet_pairs(raw: list[dict[str, str]]) -> list[tuple[str, str]]:
@@ -1050,8 +1050,9 @@ async def _facet_tests(
     at: at_commit.AtCommit | None,
 ) -> tuple[list[dict[str, Any]], int, at_commit.Seen]:
     """(the test rows, the matching tests before `limit`, what the commit `at` holds of
-    their files). At an older commit up to `_AT_ROWS` rows are read, and those whose file
-    the commit does not hold are left out before the cut, in one mirror read."""
+    their files). At an older commit up to `_AT_ROWS` facet rows are read, and those and
+    the glob rows whose file the commit does not hold are left out before the cut, in one
+    mirror read."""
     read = _AT_ROWS if at is not None and at.past else limit
     rows: list[dict[str, Any]] = []
     tests: list[dict[str, Any]] = []
@@ -1061,7 +1062,7 @@ async def _facet_tests(
         rows = await repo.facet_sets_sharing(org, ns, pairs, limit=max(400, limit))
     else:
         tests, total = await repo.tests_for_facets(org, ns, pairs, limit=read)
-    glob_hits = await _builds_glob_leg(repo, org, ns, pairs, limit=read)
+    glob_hits = await _builds_glob_leg(repo, org, ns, pairs)
     seen = at_commit.Seen()
     if at is not None:
         paths = (str(r["path"]) for r in [*rows, *tests, *glob_hits])
@@ -1070,8 +1071,6 @@ async def _facet_tests(
         total -= len(tests) - len(held)
         rows, tests, glob_hits = seen.held(rows, "path"), held, seen.held(glob_hits, "path")
     if closest:
-        from server.code.store.index import closest_scores
-
         tests, total = closest_scores(pairs, rows, limit=limit), len(rows)
     tests = tests[:limit]
     if glob_hits:
@@ -1139,7 +1138,7 @@ async def handle_code_tests_for(input: Any) -> Any:
         user_id=input.user_id,
         verdict=verdict,
         # `limit` is `top_k` and `closest` the route
-        args=answer_args(input, "at"),
+        args=answer_args(input, at=at.sha if at is not None else None),
     )
     set_code_span_attributes(
         route="closest" if closest else "facets",

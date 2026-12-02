@@ -1364,3 +1364,27 @@ async def blob_ids_at(
         if kind == "blob" and oid:
             found[revision][path] = oid
     return found
+
+
+async def commit_ids(git_dir: str, revs: Sequence[str]) -> dict[str, str]:
+    """Rev -> full sha for each of `revs` (a sha, an abbreviation or a ref) that names one
+    commit on the clone: one `cat-file --batch-check`. A rev the clone does not hold, an
+    ambiguous abbreviation and one that names no commit are left out. A clone git cannot
+    read, or a call that times out, raises GitError: a failed read is never an unknown
+    rev."""
+    wanted = [_rev(r) for r in dict.fromkeys(revs) if "\n" not in r and "\r" not in r]
+    if not wanted:
+        return {}
+    payload = "".join(f"{r}^{{commit}}\n" for r in wanted).encode()
+    out = await _git(
+        git_dir, "cat-file", "--batch-check=%(objecttype) %(objectname)", stdin=payload
+    )
+    lines = out.split("\n")[:-1]
+    if len(lines) != len(wanted):
+        raise GitError(f"git cat-file --batch-check answered {len(lines)} of {len(wanted)} names")
+    found: dict[str, str] = {}
+    for rev, line in zip(wanted, lines, strict=True):
+        kind, _, oid = line.partition(" ")
+        if kind == "commit" and _SHA40.fullmatch(oid):
+            found[rev] = oid
+    return found
