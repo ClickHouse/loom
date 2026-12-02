@@ -355,8 +355,8 @@ def test_plan_without_references_runs_the_members_as_they_are(tmp_path: Path) ->
         _write(tmp_path, f"packages/{name}/tsconfig.json", json.dumps({"include": ["src"]}))
     targets = ["packages/app", "packages/lib"]
     assert write_plan(tmp_path, targets) == [
-        "index\t0\tpackages/app",
-        "index\t1\tpackages/lib",
+        "index\t0\tpackages/app\t1",
+        "index\t1\tpackages/lib\t1",
         "merge\t0\tpackages/app",
         "merge\t1\tpackages/lib",
     ]

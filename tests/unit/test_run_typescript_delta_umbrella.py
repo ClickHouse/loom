@@ -70,7 +70,7 @@ def walk(root):
     data = json.load(open(config))
     for ref in data.get("references", []):
         walk(os.path.normpath(os.path.join(os.path.dirname(config), ref["path"])))
-    if data.get("files") == []:
+    if data.get("files") == [] or any("nothing" in i for i in data.get("include", [])):
         return
     with open(os.environ["INDEXED"], "a") as log:
         log.write(os.path.relpath(config) + "\\n")
@@ -79,6 +79,9 @@ def walk(root):
 
 for target in targets:
     walk(target)
+if not index.documents:
+    # 0.4.0: a process that indexed no document exits 1 and deletes its output.
+    sys.exit(1)
 open(out, "wb").write(index.SerializeToString())
 """
 
@@ -689,3 +692,32 @@ def test_delta_indexes_the_closure_of_the_selected_member_only(tmp_path: Path) -
     indexed, documents = _run_indexing(tmp_path, repo, base, head)
     assert indexed == ["packages/lib/tsconfig.json"]
     assert documents == {"packages/lib/indexed.ts"}
+
+
+def test_a_referenced_project_that_matches_no_file_does_not_fail_the_pass(
+    tmp_path: Path,
+) -> None:
+    """Inside `app`'s process the empty `shared` was harmless: `app`'s own
+    documents kept the count above zero. Run alone, scip-typescript 0.4.0
+    exits 1 and deletes its output; the pass reads that run as empty."""
+    repo = tmp_path / "repo"
+    files = {
+        "tsconfig.json": json.dumps({"files": [], "references": [{"path": "packages/app"}]}),
+        "packages/app/tsconfig.json": json.dumps(
+            {"include": ["src"], "references": [{"path": "../shared"}]}
+        ),
+        "packages/app/src/a.ts": "export const a = 1;\n",
+        "packages/shared/tsconfig.json": json.dumps({"include": ["../nothing/*.ts"]}),
+    }
+    for rel, text in files.items():
+        path = repo / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    _git(tmp_path, "init", "-q", str(repo))
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+    head = _git(repo, "rev-parse", "HEAD")
+    indexed, documents = _run_indexing(tmp_path, repo, "--full", head)
+    assert indexed == ["packages/app/.scip-norefs.tsconfig.json"]
+    assert documents == {"packages/app/indexed.ts"}
+    assert _git(repo, "status", "--porcelain", "--ignored") == ""

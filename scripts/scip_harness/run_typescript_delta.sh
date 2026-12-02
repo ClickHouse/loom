@@ -165,15 +165,18 @@ JSONEOF
   # through a generated config without them, and gives the merge each run once
   # per member whose process would have indexed it, in that order. A project
   # whose documents the merge would drop for every such member does not run.
-  local plan kind run arg runs=() parts=() merge_args=() known_args=() t
+  local plan kind run own arg runs=() owns=() parts=() merge_args=() known_args=() t rc
   for t in "${ALL_PROJECTS[@]}"; do
     known_args+=(--known-project "$t")
   done
   plan=$("$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" plan "$CHECKOUT" "${known_args[@]}" -- "${targets[@]}")
-  while IFS=$'\t' read -r kind run arg; do
+  while IFS=$'\t' read -r kind run arg own; do
     case "$kind" in
       config) on_exit "rm -f $(printf %q "$run")" ;;
-      index) runs[run]=$arg ;;
+      index)
+        runs[run]=$arg
+        owns[run]=$own
+        ;;
       merge)
         merge_args+=(--project "$arg")
         parts+=("$WORK/index.part.$run.scip")
@@ -181,8 +184,19 @@ JSONEOF
     esac
   done <<<"$plan"
   for run in "${!runs[@]}"; do
+    rc=0
     NODE_OPTIONS="--max-old-space-size=$NODE_HEAP_MB" \
-      "$SCIP_TYPESCRIPT" index "${ws[@]}" "${runs[run]}" --output "$WORK/index.part.$run.scip" >&2
+      "$SCIP_TYPESCRIPT" index "${ws[@]}" "${runs[run]}" --output "$WORK/index.part.$run.scip" >&2 || rc=$?
+    # scip-typescript 0.4.0 exits 1 and deletes its output when a process indexed
+    # no document. A referenced project that matches no file was harmless inside a
+    # member's process; alone it is an empty part, which the merge reads as empty.
+    if [[ $rc -ne 0 ]]; then
+      if [[ "${owns[run]}" == 0 && ! -e "$WORK/index.part.$run.scip" ]]; then
+        echo ">> ${runs[run]} indexed no file — read as empty" >&2
+      else
+        exit "$rc"
+      fi
+    fi
   done
   # Always merge so a member's run that followed project references also
   # drops documents it does not own.

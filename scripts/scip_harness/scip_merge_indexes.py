@@ -40,6 +40,7 @@ def _load_ts_projects() -> Any:
 _ts_projects = _load_ts_projects()
 project_owns = _ts_projects.project_owns
 project_scope = _ts_projects.project_scope
+scope_specificity = _ts_projects.scope_specificity
 
 
 def _ensure_scip_pb2() -> Any:
@@ -54,21 +55,12 @@ def _ensure_scip_pb2() -> Any:
     return scip_pb2
 
 
-def _scope_specificity(project: str) -> int:
-    """Longer directory scopes win. The root scope '.' has length 1, which
-    would otherwise tie a one-character member directory such as 'a'."""
-    scope = project_scope(project)
-    if scope in (".", ""):
-        return 0
-    return len(scope)
-
-
 def _preferred_owner(projects: list[str], relpath: str) -> str | None:
     owners = [project for project in projects if project_owns(project, relpath)]
     if not owners:
         return None
-    best_scope = max(_scope_specificity(project) for project in owners)
-    tied = [project for project in owners if _scope_specificity(project) == best_scope]
+    best_scope = max(scope_specificity(project) for project in owners)
+    tied = [project for project in owners if scope_specificity(project) == best_scope]
     # Sibling explicit tsconfigs share a directory scope. Returning one of
     # them still lets each sibling keep its documents (scopes match) while
     # a shorter ancestor, such as a root tsconfig, is dropped.

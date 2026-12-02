@@ -213,6 +213,7 @@ class ProjectRun(NamedTuple):
     target: str
     config: Path
     no_references: Path | None
+    own: bool = False
 
 
 def _indexer_config(checkout: Path, root: str) -> Path:
@@ -296,7 +297,9 @@ def _files_stay_in(config: Path, directory: Path, seen: set[Path] | None = None)
     return True
 
 
-def _specificity(project: str) -> int:
+def scope_specificity(project: str) -> int:
+    """Longer directory scopes win. The root scope '.' has length 1, which
+    would otherwise tie a one-character member directory such as 'a'."""
     scope = project_scope(project)
     return 0 if scope in (".", "") else len(scope)
 
@@ -313,7 +316,7 @@ def _merge_can_keep(checkout: Path, config: Path, member: str, known: list[str])
     if not project_owns(member, directory) and not project_owns(directory, scope):
         return False
     return not any(
-        project_owns(other, directory) and _specificity(other) > _specificity(member)
+        project_owns(other, directory) and scope_specificity(other) > scope_specificity(member)
         for other in known
     )
 
@@ -347,7 +350,9 @@ def plan_project_runs(
             if config not in run_of:
                 run_of[config] = len(runs)
                 target_of_run = member_of.get(config, root)
-                runs.append(_project_run(checkout, target_of_run, config, has_references))
+                run = _project_run(checkout, target_of_run, config, has_references)
+                # Only a member without references ran alone before: an empty one failed then too.
+                runs.append(run._replace(own=config in member_of and run.no_references is None))
             merge.append((run_of[config], target))
     return runs, merge
 
@@ -361,15 +366,16 @@ def _project_run(checkout: Path, target: str, config: Path, has_references: bool
 
 def write_plan(checkout: Path, targets: list[str], known: list[str] | None = None) -> list[str]:
     """Write the generated configs and return the plan as tab-separated lines:
-    `config <path>` for each file written, `index <run> <target>` for each run
-    and `merge <run> <member>` in merge order."""
+    `config <path>` for each file written, `index <run> <target> <own>` for each run
+    (own is 1 for a member that ran alone before, whose empty run still fails the
+    pass) and `merge <run> <member>` in merge order."""
     runs, merge = plan_project_runs(checkout, targets, known)
     lines: list[str] = []
     for run in runs:
         if run.no_references is not None:
             run.no_references.write_text(json.dumps({"extends": f"./{run.config.name}"}) + "\n")
             lines.append(f"config\t{run.no_references}")
-    lines.extend(f"index\t{i}\t{run.target}" for i, run in enumerate(runs))
+    lines.extend(f"index\t{i}\t{run.target}\t{int(run.own)}" for i, run in enumerate(runs))
     lines.extend(f"merge\t{i}\t{member}" for i, member in merge)
     return lines
 
