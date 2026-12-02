@@ -1034,6 +1034,8 @@ async def test_an_error_the_upstream_reports_is_protocol(pin: list[str], code: i
     async with _client(source) as client:
         with pytest.raises(MCPSourceError, match="^MCP source protocol$"):
             await client.read(_DOCUMENT)
+    # Unlike a timeout, it still ends the upstream session.
+    assert [method for _, method in source.calls][-1] == "DELETE"
 
 
 @pytest.mark.asyncio

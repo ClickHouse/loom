@@ -53,14 +53,15 @@ class MCPSourceError(Exception):
         super().__init__("MCP source " + code)
 
 
-# What each failure code means for an upstream reply. A reply of the wrong type or shape,
-# or a tool catalog that changes during the read, is `schema`; a size, count or depth past
-# its bound is `limit`; content this worker does not serve, such as a binary part or a
-# resources/read part naming another resource, is `unsupported`; an error the upstream
-# reports, a mapped read's returned id that differs, or a reply that breaks Streamable
-# HTTP or JSON-RPC framing is `protocol`; a reply the HTTP layer cannot frame, such as an
-# interrupted one, is `unavailable`. The worker answers `schema`, `limit`, `unsupported`
-# and `protocol` all as `unsupported`. A profile refused at startup is one StartupError,
+# What each failure code means for an upstream reply. A reply of the wrong type or
+# shape, or a tool catalog that changes during the read, is `schema`; a size, count or
+# depth past its bound is `limit`; content this worker does not serve, such as a binary
+# part or a resources/read part naming another resource, or a capability or tool the
+# source does not offer, is `unsupported`; an error the upstream reports, a mapped
+# read's returned id that differs, or a reply that breaks Streamable HTTP or JSON-RPC
+# framing is `protocol`; a reply the HTTP layer cannot frame, such as an interrupted
+# one, is `unavailable`. The worker answers `schema`, `limit`, `unsupported` and
+# `protocol` all as `unsupported`. A profile refused at startup is one StartupError,
 # whatever its code.
 def _error_code(error: BaseException) -> ErrorCode:
     if isinstance(error, (AddressResolutionError, MCPSourceError)):
@@ -71,6 +72,7 @@ def _error_code(error: BaseException) -> ErrorCode:
         return "unavailable"
     # The SDK raises its own request timeout as an McpError while handling the
     # TimeoutError; an upstream error reply, whatever its code, carries no such cause.
+    # test_a_request_past_its_own_bound_is_a_timeout pins this SDK behaviour.
     if isinstance(error, McpError) and isinstance(error.__context__, TimeoutError):
         return "timeout"
     # A reply the SDK cannot parse into its result type has the wrong shape.
@@ -95,7 +97,8 @@ def _error_code(error: BaseException) -> ErrorCode:
     return "protocol"
 
 
-# Failures that also stop the closing DELETE: lost authority, or no time left to send it.
+# Failures that also stop the closing DELETE: lost authority, or a request or session
+# past its deadline.
 _CLOSE_REFUSALS: frozenset[ErrorCode] = frozenset({"denied", "reconnect", "timeout"})
 # Failures of the closing DELETE that still replace a completed read's result.
 _AUTHORITY_REFUSALS: frozenset[ErrorCode] = frozenset({"denied", "reconnect"})
