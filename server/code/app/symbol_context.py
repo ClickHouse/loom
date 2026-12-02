@@ -17,6 +17,11 @@ ranked, never filtered, by
 Ties keep the default order. `picked_by` names the first key on which rank
 1 beat rank 2 — the context that decided — or `none` when nothing separated
 them (or when there was only one definition to begin with).
+
+A named `code.edit_context` batch has its own context: the files its other
+names resolve to. There a bare name's definitions are cut to the one that
+`same_file` or `same_dir` places (`placed_definition`), and the rest are
+listed without their bodies.
 """
 
 from __future__ import annotations
@@ -91,6 +96,25 @@ def rank_definitions(
             picked_by = name
             break
     return [t[2] for t in keyed], picked_by
+
+
+def placed_definition(
+    rows: list[dict[str, Any]], near_paths: list[str]
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], str]:
+    """(the rows of the one definition the near paths place, the other rows in context
+    order, picked_by). A definition is the rows that share a qualified name: its
+    compiler and parser rows, or its overloads. Every row, no others and "" unless a
+    file or a directory separates the best definition from the next: that reads no
+    history, and path distance alone names no place."""
+    ranked, _ = rank_definitions(rows, near_paths)
+    if not ranked:
+        return rows, [], ""
+    name = ranked[0].get("qualified_name")
+    others = [r for r in ranked if r.get("qualified_name") != name]
+    _, picked_by = rank_definitions([ranked[0], *others], near_paths)
+    if picked_by not in PICKED_BY[:2]:
+        return rows, [], ""
+    return [r for r in rows if r.get("qualified_name") == name], others, picked_by
 
 
 async def context_paths(

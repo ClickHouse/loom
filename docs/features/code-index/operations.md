@@ -126,6 +126,14 @@ none of the definition's leads. `test_link_state` is `executed` or
 `linked` when a call chain links a test to it and `unlinked` when none does.
 `unlinked` is not proof that no test runs it.
 
+A batch of `names` uses the files of its other names to place a bare name that
+several files define. When one of that name's definitions shares a file or a
+directory with them, only that definition returns its source. Its entry in
+`edit_targets` carries `picked_by` (`same_file` or `same_dir`) and lists the
+other definitions under `candidates`, each with its path, qualified name and
+start line. Ask for another one as `path:line`. A batch whose other names
+place nothing, and a call with one `name`, return every definition.
+
 When an exact call expression such as `convert(row.value)` is absent,
 `related_on_miss: true` looks for its qualified argument in the same scope.
 The `related` block names the argument and carries its verified lines and any
