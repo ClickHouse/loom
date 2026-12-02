@@ -114,7 +114,12 @@ class _MCPReader:
             raise ReadFailure("unsupported")
         link = item.uri if _link_origin(item.uri) in self.profile.link_origins else None
         return Document(
-            item.resource_id, item.title, item.text, item.revision, link, item.mime_type
+            resource_id=item.resource_id,
+            title=item.title,
+            text=item.text,
+            revision=item.revision,
+            source_link=link,
+            mime_type=item.mime_type,
         )
 
     def _bearer(self) -> MCPBearer | None:

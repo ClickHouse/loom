@@ -15,7 +15,7 @@ _Principal = Annotated[str, StringConstraints(min_length=1, max_length=255)]
 _Digest = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
 _Generation = Annotated[int, Field(ge=1, le=2**63 - 1)]
 _MAX_RESOURCE_BYTES = 2048
-_Resource = Annotated[str, StringConstraints(min_length=1, max_length=_MAX_RESOURCE_BYTES)]
+_Resource = Annotated[str, StringConstraints(min_length=1)]
 _MAX_GRANT_BYTES = 24_576
 _MAX_GRANT_SECONDS = 30
 # A grant issued by a clock this far ahead is still fresh; expiry has no leeway.

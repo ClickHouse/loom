@@ -32,13 +32,12 @@ from .credential_store import VaultCredentialStore
 from .direct_backend import ApprovedProfile, DirectBackend
 from .http_service import create_app
 from .mcp_client import (
-    MCPBearer,
     MCPDataPolicy,
     MCPLimits,
-    MCPSourceClient,
     MCPSourceConfig,
     MCPSourceError,
     MCPToolMapping,
+    validate_source_config,
 )
 from .read_service import ReadLimits, ReadService
 
@@ -97,10 +96,6 @@ def profile_digests(raw: bytes) -> list[str]:
     return [profile.digest for profile in _parse_settings(raw).profiles]
 
 
-async def _deny_validation_read() -> None:
-    raise MCPSourceError("denied")
-
-
 def _parse_settings(raw: bytes) -> _Settings:
     try:
         if not 0 < len(raw) <= _CONFIG_BYTES:
@@ -138,8 +133,7 @@ def _parse_settings(raw: bytes) -> _Settings:
             audience = profile.config.bearer_audience
             if audience is not None and not visible_ascii(audience, 2048):
                 raise ValueError("invalid profile audience")
-            credential = MCPBearer("profile-validation", audience) if audience is not None else None
-            MCPSourceClient(profile.config, credential, validate_access=_deny_validation_read)
+            validate_source_config(profile.config)
             digest = profile.digest
             if digest in digests:
                 raise ValueError("duplicate profile")

@@ -769,6 +769,17 @@ class _PinnedTransport(httpx.AsyncBaseTransport):
 _T = TypeVar("_T")
 
 
+def validate_source_config(config: MCPSourceConfig) -> None:
+    """Refuse a profile whose endpoint, limits, bearer audience or tool mapping is invalid."""
+    if type(config.limits) is not MCPLimits or type(config.data_policy) is not MCPDataPolicy:
+        raise MCPSourceError("config")
+    origin = _origin(config.endpoint)
+    if config.bearer_audience is not None and origin != _origin(config.bearer_audience):
+        raise MCPSourceError("config")
+    if config.read is not None:
+        validate_mcp_tool_mapping(config.read, policy=config.data_policy)
+
+
 class MCPSourceClient:
     """One bounded, single-use Streamable HTTP session. Call methods sequentially.
 
@@ -787,26 +798,19 @@ class MCPSourceClient:
         deadline: float | None = None,
         _transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
-        if type(config.limits) is not MCPLimits or type(config.data_policy) is not MCPDataPolicy:
-            raise MCPSourceError("config")
+        validate_source_config(config)
         self._config = copy.deepcopy(config)
         self._test_transport = _transport
         self._credential = credential
         self._validate_access = validate_access
-        origin = _origin(config.endpoint)
-        if credential is None:
-            if config.bearer_audience is not None:
-                raise MCPSourceError("config")
-        elif (
-            config.bearer_audience is None
-            or origin != _origin(config.bearer_audience)
-            or credential.audience != config.bearer_audience
+        if (credential is None) != (config.bearer_audience is None):
+            raise MCPSourceError("config")
+        if credential is not None and (
+            credential.audience != config.bearer_audience
             or not isinstance(credential.token, str)
             or not visible_ascii(credential.token, MAX_TOKEN_CHARS)
         ):
             raise MCPSourceError("config")
-        if config.read is not None:
-            validate_mcp_tool_mapping(config.read, policy=self._config.data_policy)
         self._owner_task: asyncio.Task[None] | None = None
         self._ready: asyncio.Future[None] | None = None
         self._closing = False
@@ -1131,7 +1135,7 @@ class MCPSourceClient:
         revision = _path(value, mapping.revision_path, None)
         if revision is not None:
             revision = _string(revision)
-        return MCPEvidence(identity, uri, title, text, revision=revision)
+        return MCPEvidence(resource_id=identity, uri=uri, title=title, text=text, revision=revision)
 
     async def _read_tool(self, session: ClientSession, identity: str) -> MCPEvidence:
         mapping = self._config.read
