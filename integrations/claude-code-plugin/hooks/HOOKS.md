@@ -689,7 +689,26 @@ in.
   the test commands), and a record whose
   commit is not known, or not in this clone, follows the records the pack
   does not list, with its `changed_in` label. A record the pack does not
-  list is added as written, whatever its session changed. A sentence that
+  list is added as written, whatever its session changed. The pack also
+  lists the code each record is linked to and was found at
+  (`section_meta.memories.code_places`: `path`, `name` and
+  `code_namespace`). A record with a place that is a file of the checkout,
+  in the code namespace of the checkout's own repository (the shared
+  repository entry's primary namespace, read from the cache and never
+  looked up here), is added as one line, its key and that file, unless the
+  prompt names one of its places: the path, the file name, or the last
+  segment of the definition's name when it has four characters or more, in
+  any letter case and not inside a longer identifier. The line counts as
+  the record shown. **loom-file-context** adds the record's own line (220
+  characters at most under its key) after a local read of the file and
+  before an edit of it, and not for a read the code shunt denies. The hook
+  asks git and the cache only when the pack lists a place, and adds the
+  record whole for a prompt that asks memory, with `LOOM_FILE_CONTEXT=off`,
+  outside a checkout, in a checkout with no remote or one this Loom does
+  not index (`memory.for_file` follows a record's links only into the
+  repository its request names), for a record no longer than the line, or
+  against a server that sends no `code_places`. A decision or a procedure
+  is always added whole. A sentence that
   explains a label (`unlinked`, `code_state`, `changed_in`) stays only while
   a line that carries the label does, and of a sentence on two labels each
   part stays by its own: with only `code_state=unlinked` lines left, the
@@ -723,9 +742,18 @@ in.
   (`retrieval_risk`, banded by the deployment's settings); with
   `LOOM_PROMPT_PACK_MIN_CONF` set, when retrieval_confidence is at least that
   value instead. The search reads the request as one line, cut at 2,000
-  characters. A request of more lines or characters goes beside it with its
-  lines, redacted the same way and cut at 20,000 characters (`report`): the
-  index reads the definitions a request names from that text, the innermost
+  characters. A request that holds three or more Markdown heading lines (`#`
+  to `######`, then text) outside fenced blocks is a filled-in form, and the
+  search reads it without those lines and without the `_No response_` lines
+  of empty fields: a repository keeps the same headings in its issue template
+  and in the code that writes a report for one, and the search ranks those
+  first. What is left is searched when it has 12 characters and more than one
+  word; otherwise the request is searched as written. A turn the host writes
+  itself when a background command ends (it opens with `<task-notification>`)
+  is no prompt: it starts no search and no recall.
+  A request of more lines or characters goes beside the query with its
+  lines, headings included, redacted the same way and cut at 20,000
+  characters (`report`): the index reads the definitions a request names from that text, the innermost
   frames of a pasted Python traceback, which are printed last and one to a
   line, and the names spelled as code. A server that does not know the field
   reads the query alone and names the field in `ignored_args`. Under either
