@@ -490,12 +490,11 @@ async def stop_subjects(
     respect_cutoff: bool = False,
 ) -> None:
     """Revocation callers pass every spelling they covered, including repeat/error tails.
-    `erase_owner` implies `respect_cutoff`, and also deletes, by the cutoff rule, the
-    source worker accounts, enrollment challenges and reader links of every owner the
-    spellings reach (`_erase_worker_owners`), after the accounts are stopped and their
-    provider revocations have run."""
+    `erase_owner` also deletes, by the cutoff rule, the source worker accounts,
+    enrollment challenges and reader links of every owner the spellings reach
+    (`_erase_worker_owners`), after the accounts are stopped and their provider
+    revocations have run."""
     set_query_tag("knowledge.connected_accounts.stop_subjects")
-    respect_cutoff = respect_cutoff or erase_owner
     ended = []
     async with asyncio.timeout(settings.knowledge_connected_stop_timeout_s):
         found = await store.owned(subjects, org=org)
@@ -544,9 +543,8 @@ async def _erase_worker_owners(
 ) -> None:
     """Delete the source worker rows of each connected-account owner in `accounts`, each
     owner named by one of `subjects`, and each owner a verified alias ties to one of
-    them in its own org, by the reactivation cutoff rule (owner deletion always
-    revokes): a row written at or after the owner's revocation cutoff is kept, and an
-    unrevoked owner's are all kept."""
+    them in its own org, by the reactivation cutoff rule: a row written at or after the
+    owner's revocation cutoff is kept, and an unrevoked owner's are all kept."""
     owners = {(account.org, account.subject) for account in accounts}
     owners.update(await worker_accounts.owners(subjects, org=org))
     spellings: dict[tuple[str, str], list[str]] = {}
