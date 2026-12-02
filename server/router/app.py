@@ -796,7 +796,7 @@ class Router:
             # never is).
             return JSONResponse(
                 {
-                    "error": "this cell is not serving and enforced yet",
+                    "error": "this cell is not serving and enforced",
                     "code": "CELL_NOT_READY",
                     "cell": e.cell,
                 },

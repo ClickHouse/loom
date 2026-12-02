@@ -9,7 +9,9 @@ Every cell must be serving and enforced. A cell closed to placements remains a t
 attaching cell, unsupported server, changed deployment, missing key or incomplete automation
 registration refuses the run, and the command names a cell that is not serving or has no
 automation bot. A first cell serves once its attach finishes; a later cell stays `attaching`
-and blocks every run until `loom cell remove` takes it out of the directory.
+and blocks every run until `loom cell remove`, run with that cell's own settings, takes it
+out of the directory ([cell
+control](cell-control.md#clear-a-registered-unattached-cells-state)).
 
 ## Prepare credentials
 
