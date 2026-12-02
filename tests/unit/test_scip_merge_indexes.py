@@ -573,3 +573,102 @@ def test_merge_keeps_a_part_the_protobuf_parser_accepts(tmp_path: Path, how: str
     _MOD.merge_indexes([part], out)
     merged = _scip_pb2().Index.FromString(out.read_bytes())
     assert [d.relative_path for d in merged.documents] == ["packages/app/src/a.ts"]
+
+
+def _record(field: int, payload: bytes, wire: int = 2) -> bytes:
+    return _tag(field, wire) + (_varint(len(payload)) if wire == 2 else b"") + payload
+
+
+def _path_record(*paths: str) -> bytes:
+    """One document record whose relative_path (field 1) is written once per path."""
+    return _record(2, b"".join(_record(1, p.encode()) for p in paths))
+
+
+_REPEATED_PATH_DOCS = {
+    "two paths then the first again": [("pkg/first.ts", "pkg/second.ts"), ("pkg/first.ts",)],
+    "two paths, the second alone": [("pkg/first.ts", "pkg/second.ts"), ("pkg/second.ts",)],
+    "three paths": [("a.ts", "b.ts", "c.ts")],
+}
+
+
+@pytest.mark.parametrize("how", list(_REPEATED_PATH_DOCS))
+def test_merge_keys_a_document_by_the_last_relative_path_the_parser_keeps(
+    tmp_path: Path, how: str
+) -> None:
+    """A singular field written twice takes its last value, as the parser takes it."""
+    raw = b"".join(_path_record(*paths) for paths in _REPEATED_PATH_DOCS[how])
+    parsed = _scip_pb2().Index.FromString(raw)
+    part = tmp_path / "part.scip"
+    part.write_bytes(raw)
+    out = tmp_path / "merged.scip"
+    _MOD.merge_indexes([part], out)
+    merged = _scip_pb2().Index.FromString(out.read_bytes())
+    expected = {d.relative_path: d for d in parsed.documents}  # last copy of a path wins
+    assert {d.relative_path for d in merged.documents} == set(expected)
+    assert len(merged.documents) == len(expected)
+
+
+def test_merge_keeps_both_documents_of_the_reviewers_pair(tmp_path: Path) -> None:
+    """One document carrying first.ts then second.ts is second.ts; a separate
+    first.ts is another file. The merge keeps both."""
+    raw = _path_record("pkg/first.ts", "pkg/second.ts") + _path_record("pkg/first.ts")
+    assert [d.relative_path for d in _scip_pb2().Index.FromString(raw).documents] == [
+        "pkg/second.ts",
+        "pkg/first.ts",
+    ]
+    part = tmp_path / "part.scip"
+    part.write_bytes(raw)
+    out = tmp_path / "merged.scip"
+    _MOD.merge_indexes([part], out)
+    merged = _scip_pb2().Index.FromString(out.read_bytes())
+    assert [d.relative_path for d in merged.documents] == ["pkg/second.ts", "pkg/first.ts"]
+
+
+_DOCUMENT_PATH_PAYLOADS = {
+    "no path": b"",
+    "one path": _record(1, b"a.ts"),
+    "last of two": _record(1, b"a.ts") + _record(1, b"b.ts"),
+    "last of three around another field": (
+        _record(1, b"a.ts") + _record(5, b"text") + _record(1, b"b.ts") + _record(1, b"c.ts")
+    ),
+    "an empty last path": _record(1, b"a.ts") + _record(1, b""),
+    "a varint on field 1 is not the path": _record(1, b"a.ts") + _record(1, b"\x05", wire=0),
+    "a varint on field 1 alone": _record(1, b"\x05", wire=0),
+}
+
+
+@pytest.mark.parametrize("how", list(_DOCUMENT_PATH_PAYLOADS))
+def test_document_path_is_what_the_protobuf_parser_reads(how: str) -> None:
+    payload = _DOCUMENT_PATH_PAYLOADS[how]
+    doc = _scip_pb2().Document.FromString(payload)
+    assert _MOD._document_path(payload) == doc.relative_path
+
+
+_REPEATED_METADATA = {
+    "project_root twice": _record(1, _record(3, b"file:///a"))
+    + _record(1, _record(3, b"file:///b")),
+    "the later record sets other fields": (
+        _record(1, _record(3, b"file:///a")) + _record(1, _record(1, b"\x01", wire=0))
+    ),
+    "tool info then project_root": (
+        _record(1, _record(2, _record(1, b"scip-typescript")))
+        + _record(1, _record(3, b"file:///c"))
+    ),
+}
+
+
+@pytest.mark.parametrize("how", list(_REPEATED_METADATA))
+def test_the_converter_and_merge_read_repeated_metadata_as_the_parser_does(
+    tmp_path: Path, how: str
+) -> None:
+    raw = _REPEATED_METADATA[how] + _path_record("a.ts")
+    parsed = _scip_pb2().Index.FromString(raw)
+    root = parsed.metadata.project_root
+    assert _MOD._converter._project_root(raw, _scip_pb2()) == (
+        Path(root.removeprefix("file://")) if root else None
+    )
+    part = tmp_path / "part.scip"
+    part.write_bytes(raw)
+    out = tmp_path / "merged.scip"
+    _MOD.merge_indexes([part], out)
+    assert _scip_pb2().Index.FromString(out.read_bytes()).metadata == parsed.metadata

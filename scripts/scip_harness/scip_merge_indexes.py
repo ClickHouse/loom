@@ -9,7 +9,8 @@ scope); that drops copies a dependent emitted by following TypeScript
 project references. Sibling tsconfigs in the same directory share a
 scope, so each keeps the documents it emitted and a path present in more
 than one of those indexes keeps the last copy. Metadata is taken from
-the first non-empty input. External
+the first non-empty input, every metadata record in it, as the parser
+merges them. External
 symbols are concatenated. An all-empty input list, or only empty files,
 writes a zero-byte output so the converter treats it as an empty index.
 
@@ -116,7 +117,7 @@ def merge_indexes(
     if projects is not None and len(projects) != len(paths):
         raise SystemExit("--project count must match the number of indexes")
     owners = known_projects if known_projects is not None else (projects or [])
-    metadata = None
+    metadata: list[Any] = []
     documents: dict[str, Any] = {}
     external_symbols: list[Any] = []
     has_payload = False
@@ -128,7 +129,7 @@ def merge_indexes(
         try:
             for field, payload in _top_level_records(data):
                 if field == _METADATA and not has_payload:
-                    metadata = payload
+                    metadata.append(payload)
                 elif field == _DOCUMENT:
                     rel = _document_path(payload)
                     if project is None or _keeps(project, rel, owners):
@@ -145,8 +146,8 @@ def merge_indexes(
     try:
         with open(tmp, "wb") as out:
             if has_payload:
-                if metadata is not None:
-                    _write_record(out, _METADATA, metadata)
+                for payload in metadata:
+                    _write_record(out, _METADATA, payload)
                 for payload in documents.values():
                     _write_record(out, _DOCUMENT, payload)
                 for payload in external_symbols:

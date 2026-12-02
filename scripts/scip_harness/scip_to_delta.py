@@ -892,11 +892,13 @@ def _top_level_records(data: bytes):
 
 def _document_path(payload) -> str:
     """A serialized Document's relative_path (field 1), read without parsing
-    its occurrences."""
+    its occurrences. A singular field written more than once takes its last
+    value, as the protobuf parser takes it."""
+    path = b""
     for field, value in _top_level_records(payload):
         if field == 1:
-            return bytes(value).decode("utf-8", "replace")
-    return ""
+            path = bytes(value)
+    return path.decode("utf-8", "replace")
 
 
 def _stream_documents(data, scip_pb2, *, paths: set[str] | None = None, ordered: bool = False):
@@ -939,18 +941,19 @@ def _index_scheme(data: bytes, scip_pb2) -> str:
 
 def _project_root(data: bytes, scip_pb2) -> Path | None:
     """The checkout the index was produced from (Index.metadata.project_root,
-    a file:// URI), or None when the metadata record is absent."""
+    a file:// URI), or None when the metadata record is absent. Metadata
+    records before the first document merge into one message, as the protobuf
+    parser merges a repeated singular message."""
+    md = scip_pb2.Metadata()
     for field, payload in _top_level_records(data):
         if field == 1:
-            md = scip_pb2.Metadata()
-            md.ParseFromString(payload)
-            root = str(md.project_root or "")
-            if root.startswith("file://"):
-                root = root[len("file://") :]
-            return Path(root) if root else None
-        if field == 2:
+            md.MergeFromString(payload)
+        elif field == 2:
             break  # metadata precedes documents; do not scan the whole index
-    return None
+    root = str(md.project_root or "")
+    if root.startswith("file://"):
+        root = root[len("file://") :]
+    return Path(root) if root else None
 
 
 # The parser tier's generated-file rule, harness-side: Go's generated-file header
