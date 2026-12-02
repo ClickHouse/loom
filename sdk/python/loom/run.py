@@ -487,8 +487,9 @@ class RunScope:
 
     def delivered(self, *keys: str) -> None:
         """Name memories the client put in front of the model. Once called, only the
-        used keys among them earn credit (a prompt that trimmed recall to fit credits
-        what it kept), and run.complete carries only those, however many were shown."""
+        used keys among them and the keys an answer cited earn credit (a prompt that
+        trimmed recall to fit credits what it kept), and run.complete carries only those,
+        however many were shown."""
         self.delivered_keys = self.delivered_keys or []
         for k in keys:
             if k and k not in self.delivered_keys:

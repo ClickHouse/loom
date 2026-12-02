@@ -13,7 +13,7 @@ from typing import Any
 import server.memory.store as memory_repo
 from server.core import lease_writes, leases, rmt_carry
 from server.core.datetimes import naive_utc_now
-from server.core.errors import OverloadedError
+from server.core.errors import BackendUnavailableError, OverloadedError
 from server.memory.api.models_crud import MemorySetInput
 from server.memory.api.models_graph import MemoryLinkInput
 from server.memory.api.models_procedure import ProcedureRecordRunInput
@@ -87,10 +87,13 @@ async def retract_credit(
     before the claim does, and one left unanswered (a cancelled call, a lost reply) keeps
     the claim until it can no longer commit, so the next retraction reads what it
     wrote. OverloadedError (503) when another keeps the claim past the wait; the lease
-    store's refusal and an unanswered insert are 503s too."""
+    store's refusal, an unanswered insert and a label of this process's buffer that did
+    not land are 503s too."""
     # This process's buffered labels land first, within a request's flush bound, so a
-    # retraction right after a run.complete on the same process cancels them too.
-    await usage_store.drain(background=False)
+    # retraction right after a run.complete on the same process cancels them too. One
+    # that cannot land would be left counting after the retraction: refuse instead.
+    if not await usage_store.drain(background=False):
+        raise BackendUnavailableError("this process's usage labels have not landed; retry")
     async with leases.holding(
         f"run.retract_credit/{org}/{namespace}",
         ttl_s=lease_writes.lease_ttl_s(rmt_carry.send_bound_s()),

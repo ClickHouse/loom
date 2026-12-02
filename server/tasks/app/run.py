@@ -972,6 +972,11 @@ async def handle_run_grade(input: RunGradeInput) -> RunGradeOutput:
 # ones net to zero).
 RETRACT_WINDOW_MAX = timedelta(days=30)
 RETRACT_MAX_LABELS = 5000
+# How far before its bound the read starts on `ts`. `ts >= ts_from` filters rows: a label
+# and its compensations are written at or after the credit, by any replica's clock, so
+# a day covers one running behind (a compensation it wrote before the label's own time
+# would be missed, and the label cancelled again).
+RETRACT_CLOCK_SLACK = timedelta(days=1)
 
 
 async def handle_run_retract_credit(input: RunRetractCreditInput) -> RunRetractCreditOutput:
@@ -1026,10 +1031,9 @@ async def _retract_run(input: RunRetractCreditInput, run_id: str) -> run_feedbac
         input.org,
         input.namespace,
         run_id=run_id,
-        # The run's labels land after it began; the bound only prunes partitions, so a
-        # day of slack costs nothing and covers another replica's clock running behind.
+        # The run's labels land after it began.
         ts_from=(
-            started - timedelta(days=1) if isinstance(started, datetime) else datetime(1970, 1, 1)
+            started - RETRACT_CLOCK_SLACK if isinstance(started, datetime) else datetime(1970, 1, 1)
         ),
         actors=None if admin else await _caller_actors(input.org),
         dry_run=input.dry_run,
@@ -1046,12 +1050,16 @@ async def _retract_window(input: RunRetractCreditInput) -> run_feedback.CreditRe
         raise ValidationError("since must be before until and before now")
     if until - since > RETRACT_WINDOW_MAX:
         raise ValidationError(f"the window spans at most {RETRACT_WINDOW_MAX.days} days; split it")
+    if until.microsecond:
+        # A credit time is a whole second and the bound is bound as one: rounded down,
+        # `credited_at < until` would miss a label credited earlier in until's second.
+        until = until.replace(microsecond=0) + timedelta(seconds=1)
     return await run_feedback.retract_credit(
         input.org,
         input.namespace,
         since=since,
         until=until,
-        ts_from=since,
+        ts_from=since - RETRACT_CLOCK_SLACK,
         actors=await _caller_actors(input.org),
         dry_run=input.dry_run,
         limit=RETRACT_MAX_LABELS,

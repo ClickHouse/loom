@@ -171,6 +171,28 @@ async def test_a_window_holds_a_credit_and_its_cancellation_together(kept: KeptC
     assert await _totals(kept) == {M1: (0, 1, 1, 4), M2: (1, 0, 0, 0)}
 
 
+async def test_a_window_nets_a_compensation_a_clock_behind_wrote(kept: KeptCH) -> None:
+    """A replica whose clock runs behind writes a compensation whose `ts` is before its
+    label's credit time. The window reads `ts` from a day before `since`, so it nets that
+    compensation and cancels nothing again; read from `since` alone, it would."""
+    from server.tasks.app.run import RETRACT_CLOCK_SLACK
+
+    since, until = datetime(2026, 1, 5), datetime(2026, 1, 8)
+    await _labels(kept, (M2, "used", 1, "", ALICE, "2026-01-05 00:10:00"))
+    await kept.execute(
+        "INSERT INTO loom.memory_usage_events (memory_id, org, namespace, event_type, "
+        "event_count, run_id, actor, agent, consumer, ts, credited_at) VALUES "
+        f"('{M2}', 'o', 'n', 'used', -1, '', '{ALICE}', 'bot', 'pr-review', "
+        "'2026-01-04 23:50:00', '2026-01-05 00:10:00')"
+    )
+    window = {"since": since, "until": until, "actors": [ALICE]}
+    missed = await _retract(kept, ts_from=since, dry_run=True, **window)
+    assert missed.used == 1
+    done = await _retract(kept, ts_from=since - RETRACT_CLOCK_SLACK, **window)
+    assert (done.used, done.events_written) == (0, 0)
+    assert (await _totals(kept))[M2] == (0, 0, 0, 0)
+
+
 async def test_more_says_credit_is_left_and_the_next_call_continues(kept: KeptCH) -> None:
     await _seed_run(kept)
     first = await run_feedback.retract_credit(
@@ -329,6 +351,27 @@ async def test_retracting_the_newest_credit_moves_the_clock_back_to_the_one_befo
     assert after.last_activity.replace(tzinfo=None) == datetime(2026, 1, 6, 10, 0, 0)
     assert after.reinforcement is not None and before.reinforcement is not None
     assert after.reinforcement < before.reinforcement
+
+
+async def test_an_answers_citations_keep_their_newest_time_once_summed(kept: KeptCH) -> None:
+    """The server's citations carry no run and no principal, so the identity read sums
+    them once rather than per second: their count is whole and, once r2's newer label is
+    retracted, M1's last activity is the newest of them."""
+    await _memories(kept)
+    await _seed_run(kept)
+    await _labels(
+        kept,
+        (M1, "used_cited", 1, "", "", "2026-01-06 12:00:00"),
+        (M1, "used_cited", 2, "", "", "2026-01-06 18:00:00"),
+        (M1, "used_cited", 1, "", "", "2026-01-06 15:00:00"),
+    )
+    await _retract(kept, run_id="r2", ts_from=STARTED, actors=[ALICE])
+    (ident,) = await kept.query_all(
+        usage_fold.IDENTITY_STATEMENT, params=usage_fold._scope_params([("o", "n", M1)])
+    )
+    assert (int(ident["used_cited_total"]), int(ident["retractions"])) == (4, 1)
+    after = await _target(kept, M1)
+    assert after.last_activity.replace(tzinfo=None) == datetime(2026, 1, 6, 18, 0, 0)
 
 
 async def test_a_later_recall_stays_a_retracted_memorys_last_activity(kept: KeptCH) -> None:

@@ -115,3 +115,38 @@ async def test_failed_labels_retry_outside_the_bound_a_request_waits_on(
         assert calls[1:] == [("events", 100), ("labels", 100)]
     finally:
         usage._reset_for_tests()
+
+
+@pytest.mark.asyncio
+async def test_a_drain_waits_for_the_flush_already_sending_its_labels(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The flush loop has taken the buffer and its insert is in flight: a drain started
+    then (a retraction about to read) answers only once that insert has landed."""
+    sent = asyncio.Event()
+    answer = asyncio.Event()
+
+    class _Slow(_CH):
+        async def insert(self, table, rows, settings=None, **_):
+            sent.set()
+            await answer.wait()
+            await super().insert(table, rows, settings)
+
+    ch = _Slow()
+    monkeypatch.setattr(usage, "_ensure_usage_flusher_started", lambda: None)
+    monkeypatch.setattr(usage, "_default_client", lambda: ch)
+    usage._reset_for_tests()
+    try:
+        await usage.record_usage_event(
+            memory_id="m", org="o", namespace="n", event_type="used", actor="u", ch=ch
+        )
+        loop_flush = asyncio.create_task(usage._flush_usage_buffer_now(background=True))
+        await sent.wait()
+        drain = asyncio.create_task(usage.drain(background=False))
+        await asyncio.sleep(0)
+        assert not drain.done()
+        answer.set()
+        assert await drain is True and await loop_flush is True
+        assert [len(rows) for _, rows in ch.inserted] == [1]
+    finally:
+        usage._reset_for_tests()

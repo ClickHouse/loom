@@ -124,7 +124,9 @@ async def test_the_window_form_keeps_to_the_callers_labels_even_for_an_admin(env
     )
     assert out.run_id == "" and out.dry_run is True
     (call,) = calls
-    assert (call["since"], call["until"], call["ts_from"]) == (since, NOW, since)
+    assert (call["since"], call["until"]) == (since, NOW)
+    # A day of slack on `ts`, for a compensation another replica wrote with a clock behind.
+    assert call["ts_from"] == since - timedelta(days=1)
     assert call["actors"] == ["user:alice", "user:alice@example.test"]
     assert "run_id" not in call and call["dry_run"] is True
 
@@ -137,6 +139,19 @@ async def test_a_window_ending_after_now_ends_now(env) -> None:
         )
     )
     assert calls[0]["until"] == NOW
+
+
+async def test_a_window_ending_now_takes_the_labels_of_the_current_second(
+    env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A label credited a moment ago carries the current whole second: the window's end
+    is the next whole second, not now rounded down to the one the label is in."""
+    h, _, calls = env
+    monkeypatch.setattr(h, "_now", lambda: NOW + timedelta(microseconds=600_000))
+    await h.handle_run_retract_credit(
+        RunRetractCreditInput(org="o", namespace="n", since=NOW - timedelta(days=1))
+    )
+    assert calls[0]["until"] == NOW + timedelta(seconds=1)
 
 
 @pytest.mark.parametrize(
@@ -298,6 +313,66 @@ async def test_a_compensation_left_unanswered_keeps_the_claim_until_it_cannot_la
     ch.cancel = False
     assert (await retract()).events_written == 1
     assert keeper.keys == {}
+
+
+async def test_this_processs_buffered_label_lands_before_the_read_or_it_answers_503(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A label still in this process's buffer lands before the retraction reads the nets.
+    One that cannot land would keep counting after the retraction: the call answers 503
+    before it reads or writes anything, and is safe to resend."""
+    from contextlib import asynccontextmanager
+
+    from server.core import leases
+    from server.core.errors import BackendUnavailableError
+    from server.memory.app import run_feedback
+    from server.memory.store import usage
+
+    steps: list[str] = []
+
+    class _CH(_FakeCH):
+        down = False
+
+        async def insert(self, table, rows, settings=None, *, required_columns=frozenset()):
+            if self.down:
+                raise RuntimeError("ClickHouse did not answer")
+            steps.append(f"insert {[r['event_count'] for r in rows]}")
+            await super().insert(table, rows, settings, required_columns=required_columns)
+
+        async def query_all(self, sql, params=None):
+            steps.append("read")
+            return []
+
+    @asynccontextmanager
+    async def holding(name: str, **_: Any):
+        yield True
+
+    ch = _CH()
+    monkeypatch.setattr(leases, "holding", holding)
+    monkeypatch.setattr(usage, "_ensure_usage_flusher_started", lambda: None)
+    monkeypatch.setattr(usage, "_default_client", lambda: ch)
+    label = {"memory_id": "m1", "org": "o", "namespace": "n", "event_type": "used"}
+
+    def retract():
+        return run_feedback.retract_credit(
+            "o", "n", ts_from=STARTED, run_id="r1", dry_run=False, limit=10, ch=ch
+        )
+
+    usage._reset_for_tests()
+    try:
+        await usage.record_usage_event(**label, run_id="r1", actor="user:alice", ch=ch)
+        await retract()
+        assert steps == ["insert [1]", "read"]
+        await usage.record_usage_event(**label, run_id="r1", actor="user:alice", ch=ch)
+        ch.down = True
+        with pytest.raises(BackendUnavailableError):
+            await retract()
+        assert steps == ["insert [1]", "read"]
+        ch.down = False  # the resend lands the label first, then reads
+        await retract()
+        assert steps[2:] == ["insert [1]", "read"]
+    finally:
+        usage._reset_for_tests()
 
 
 # ---------------------------------------------------------------- the projection

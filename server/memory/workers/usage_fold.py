@@ -536,11 +536,14 @@ async def _derive_watermark(ch: _CHClient, hwm: datetime) -> datetime:
 # the newest time of a credit that still counts, which stands for the totals'
 # `bumped_at` (a compensation's own time) as the memory's last activity. Events are netted
 # per label first, under the keys a compensation copies, so a cancelled label adds no
-# time; a credit's time is its `credited_at`. `written_at` is the memory's own write, the
-# clock of a retracted memory nothing else counts for. Recalls, most of a namespace's
-# events, are dropped in PREWHERE before the scope test and the aggregation: none is a
-# credit or a compensation, and their newest time is the totals' `last_recalled`, which
-# the last activity already takes beside this one.
+# time; a credit's time is its `credited_at`. A server event (no run and no principal,
+# such as an answer's citation) is out of a retraction's reach, so its events are summed
+# once per keys rather than per second, which keeps a much-cited memory to a few groups.
+# `written_at` is the memory's own write, the clock of a retracted memory nothing else
+# counts for. Recalls, most of a namespace's events, are dropped in PREWHERE before the
+# scope test and the aggregation: none is a credit or a compensation, and their newest
+# time is the totals' `last_recalled`, which the last activity already takes beside this
+# one.
 IDENTITY_STATEMENT = f"""
         SELECT toString(m.memory_id) AS mid, m.org AS org, m.namespace AS namespace,
                m.agent AS agent, m.user_id AS user_id, m.memory_key AS memory_key,
@@ -559,14 +562,16 @@ IDENTITY_STATEMENT = f"""
             SELECT org, namespace, memory_id,
                    sumIf(net, event_type = 'used_cited') AS used_cited_total,
                    sum(cancels) AS retractions,
-                   maxIf(credited_at, net > 0) AS last_credited
+                   maxIf(newest, net > 0) AS last_credited
             FROM (
-                SELECT org, namespace, memory_id, event_type, credited_at,
+                SELECT org, namespace, memory_id, event_type,
+                       if(run_id = '' AND actor = '', toDateTime(0), credited_at) AS label_at,
+                       max(credited_at) AS newest,
                        sum(event_count) AS net, countIf(event_count < 0) AS cancels
                 FROM loom.memory_usage_events
                 PREWHERE event_type != 'recall'
                 WHERE {_FOLD_SCOPE}
-                GROUP BY org, namespace, memory_id, event_type, credited_at,
+                GROUP BY org, namespace, memory_id, event_type, label_at,
                          run_id, actor, agent, consumer
             )
             GROUP BY org, namespace, memory_id
@@ -599,7 +604,11 @@ async def _fold_batch(
     # Absolute totals per memory. The HAVING filter must come AFTER
     # the GROUP BY (a row-level bumped_at predicate would drop the
     # older unmerged SummingMergeTree part-rows of a freshly-bumped
-    # memory and undercount its total).
+    # memory and undercount its total). A memory a retraction netted to
+    # zero still has its row after the merge, which drops a row whose
+    # summed columns are all zero only when it has no aggregate column:
+    # `bumped_at` and `last_recalled_at` are SimpleAggregateFunction(max),
+    # so the row stays (as plain DateTime columns they would not keep it).
     rows = await ch.query_all(
         """
         SELECT org, namespace, toString(memory_id) AS memory_id,

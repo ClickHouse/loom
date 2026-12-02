@@ -452,8 +452,9 @@ async def test_a_cold_start_folds_a_retraction_the_last_leader_had_not_reached(
 async def test_a_full_retraction_still_folds_after_the_totals_merge(fold_db: KeptCH) -> None:
     """Once a retraction cancels a memory's every credit, its totals sum to zero. The fold
     finds the memory by the totals' `bumped_at`, so it relies on the merged row staying:
-    `bumped_at` is a max column, not a summed one, so the row is kept with every count at
-    zero, and the next pass writes the memory's base back from it."""
+    `bumped_at` and `last_recalled_at` are SimpleAggregateFunction(max) columns, which
+    keep the row with every count at zero, and the next pass writes the memory's base
+    back from it."""
     from datetime import timedelta
 
     kept = fold_db

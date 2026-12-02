@@ -40,6 +40,9 @@ AGENT_LABEL_EVENT_TYPES: tuple[str, ...] = (USED_EVENT, ACTED_EVENT, HARM_EVENT)
 # (back-pressure, not drop). The flush loop drains on cancellation at shutdown.
 _USAGE_BUFFER: list[dict[str, Any]] = []
 _USAGE_BUFFER_LOCK: asyncio.Lock | None = None
+# One flush at a time, from the swap to the insert's answer: a drain that starts while
+# the flush loop's insert is in flight waits for it instead of finding the buffer empty.
+_USAGE_FLUSH_LOCK: asyncio.Lock | None = None
 _USAGE_BUFFER_MAX = 100
 _USAGE_FLUSH_INTERVAL_S = 0.5
 _USAGE_FLUSH_TASK: asyncio.Task[None] | None = None
@@ -48,23 +51,30 @@ _USAGE_FLUSH_TASK: asyncio.Task[None] | None = None
 # them re-reads the table, so a label lands with them or not at all. The server's own
 # events keep the projection, so a build ahead of its schema still records them.
 LABEL_COLUMNS = frozenset({"run_id", "actor"})
-# Labels whose insert failed: every flush retries them, but they never count toward the
-# buffer's bound. While the table lacks their columns they fail each time, and a request
-# that records the server's events must not wait on them.
+# Labels whose insert failed. Every flush retries them, the one a request waits on
+# included (a retraction's drain needs them landed), but they never count toward the
+# buffer's bound: labels that keep failing (a table without their columns) cannot fill it.
 _LABEL_RETRY: list[dict[str, Any]] = []
 
 
-async def _flush_usage_buffer_now(ch: _CHClient | None = None, *, background: bool) -> None:
+async def _flush_usage_buffer_now(ch: _CHClient | None = None, *, background: bool) -> bool:
     """Drain the usage-event buffer: one CH insert of the server's events, one of the
     agents' labels. No-op when empty. `background=False` for the flush a request waits
-    on (the buffer is full, a retraction reads right after)."""
+    on (the buffer is full, a retraction reads right after). False when agents' labels
+    did not land and were queued again."""
+    async with _flush_lock():
+        return await _flush_once(ch, background=background)
+
+
+async def _flush_once(ch: _CHClient | None, *, background: bool) -> bool:
     global _USAGE_BUFFER, _LABEL_RETRY
     async with _buffer_lock():
         if not _USAGE_BUFFER and not _LABEL_RETRY:
-            return
+            return True
         batch, _USAGE_BUFFER = _USAGE_BUFFER, []
         retry, _LABEL_RETRY = _LABEL_RETRY, []
     ch = ch or _default_client()
+    landed = True
     labels = retry + [e for e in batch if e["actor"]]
     events = [e for e in batch if not e["actor"]]
     for rows, required in ((events, frozenset[str]()), (labels, LABEL_COLUMNS)):
@@ -87,17 +97,20 @@ async def _flush_usage_buffer_now(ch: _CHClient | None = None, *, background: bo
             )
             async with _buffer_lock():
                 if rows is labels:
+                    landed = False
                     if len(_LABEL_RETRY) + len(rows) <= _USAGE_BUFFER_MAX * 10:
                         _LABEL_RETRY = rows + _LABEL_RETRY
                 elif len(_USAGE_BUFFER) + len(rows) <= _USAGE_BUFFER_MAX * 10:
                     _USAGE_BUFFER = rows + _USAGE_BUFFER
+    return landed
 
 
-async def drain(*, background: bool = True) -> None:
+async def drain(*, background: bool = True) -> bool:
     """Shutdown: the buffered labels land before the ClickHouse client goes
     (`boot.drain_writes`); the flush loop's own cancel-path flush runs too late. A
-    request that reads its own labels next passes `background=False`."""
-    await _flush_usage_buffer_now(background=background)
+    request that reads its own labels next passes `background=False`, and reads them
+    only when this answers True: every label this process buffered has landed."""
+    return await _flush_usage_buffer_now(background=background)
 
 
 # The flush loop runs in a detached (empty) context; the tag names its inserts
@@ -131,6 +144,14 @@ def _buffer_lock() -> asyncio.Lock:
     return _USAGE_BUFFER_LOCK
 
 
+def _flush_lock() -> asyncio.Lock:
+    """The flush's lock, created on first use."""
+    global _USAGE_FLUSH_LOCK
+    if _USAGE_FLUSH_LOCK is None:
+        _USAGE_FLUSH_LOCK = asyncio.Lock()
+    return _USAGE_FLUSH_LOCK
+
+
 def _ensure_usage_flusher_started() -> None:
     """Lazily start the background flush task on first use. Called from
     record_usage_event so we don't need a server-startup hook."""
@@ -154,12 +175,13 @@ def _reset_for_tests() -> None:
     client; the lock and task are dropped so the next recorder starts a
     fresh flusher.
     """
-    global _USAGE_BUFFER, _USAGE_BUFFER_LOCK, _USAGE_FLUSH_TASK, _LABEL_RETRY
+    global _USAGE_BUFFER, _USAGE_BUFFER_LOCK, _USAGE_FLUSH_LOCK, _USAGE_FLUSH_TASK, _LABEL_RETRY
     _USAGE_BUFFER = []
     _LABEL_RETRY = []
     task = _USAGE_FLUSH_TASK
     _USAGE_FLUSH_TASK = None
     _USAGE_BUFFER_LOCK = None
+    _USAGE_FLUSH_LOCK = None
     if task is not None and not task.done():
         task.cancel()
 

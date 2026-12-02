@@ -120,7 +120,8 @@ the decay a boost fades by does not restart.
   answers as not found.
 - `since` and `until`, instead of `run_id`, address a window of at most 30 days, in any
   run or none. They cancel only the caller's own labels, admin or not. `until` defaults
-  to now.
+  to now. A label's credit time is a whole second, and an `until` inside a second takes
+  that whole second, so a label credited a moment ago is in the window.
 - A second call over the same labels finds them at zero and writes nothing. A compensating
   event carries the cancelled label's credit time, so a window that covers a run already
   retracted finds that run at zero too.
@@ -151,8 +152,10 @@ reach. It leaves:
   totals to zero;
 - a quarantine that negative outcomes triggered;
 - the run row's `memories_used`, and the procedure runs `run.complete` recorded from it;
-- a label still in another server process's write buffer, which lands within a second (the
-  process that serves the retraction lands its own buffer first).
+- a label still in another server process's write buffer, which lands within a second. The
+  process that serves the retraction lands its own buffer first; when one of its labels
+  cannot land, the call answers `503 BACKEND_UNAVAILABLE` before it reads or writes, and
+  is safe to resend.
 
 The 24-hour agent-label gauge sums the net, so it drops by what a retraction cancels, and
 reads below zero when the cancelled labels were posted before its window.
