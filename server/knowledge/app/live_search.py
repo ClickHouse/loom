@@ -103,7 +103,7 @@ async def search(org: str, namespaces: list[str], query: str, *, top_k: int) -> 
             search_deadline = deadline - min(0.02, settings.knowledge_live_search_timeout_s * 0.2)
 
             for i, source in enumerate(selected):
-                if total_budget <= 0 or time.monotonic() >= search_deadline:
+                if total_budget <= 0 or (i > 0 and time.monotonic() >= search_deadline):
                     break
 
                 sources_left = num_sources - i
