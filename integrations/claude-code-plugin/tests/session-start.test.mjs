@@ -800,7 +800,7 @@ test("a stalled mirror is said on a connection that carries the checkout, with t
   );
 });
 
-test("the session's first hook and its MCP headers helper, started together, ask the server once", async (t) => {
+test("the session's first hook and its MCP headers helper, started together, ask the server at most once each and scope the checkout", async (t) => {
   // Slow enough that both have started before either is answered.
   const loom = await fakeLoom({ delayMs: 400 });
   t.after(loom.close);
@@ -833,9 +833,8 @@ test("the session's first hook and its MCP headers helper, started together, ask
     });
   const asked = (op, from = 0) => loom.ops.slice(from).filter((o) => o === op).length;
   const pause = (ms) => new Promise((r) => setTimeout(r, ms));
-  // The helper asks, and the hook takes its answer: the connection carries
-  // the checkout and the helper has said so, and the session is told nothing.
-  // The helper waits for the context this hook publishes, so its note can
+  // The helper starts first and waits for the context this hook publishes;
+  // the connection carries the checkout either way. The helper's note can
   // come after the hook's short wait for it: then the session also gets the
   // scope line, which it does not need but which does no harm.
   {

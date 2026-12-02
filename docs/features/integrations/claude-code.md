@@ -192,13 +192,13 @@ scope; the plugin does not enable components or change scripting policy.
 Each subprocess has a one-second timeout and a 16 KiB output limit. These queries read
 the process name, parent PID and creation marker, without collecting process command
 lines or environments. The header helper checks at most three ancestors, through known
-shells to the nearest client, and waits nominally 1.5 seconds (`LOOM_MCP_CONTEXT_WAIT_MS`) for its checkout context;
-one process query can finish after that interval. SessionStart's cleanup queries the
-client of a context file over 12 hours old, at most three per start and each file at
-most twice a day. A `node` launcher that starts Node as a child process instead of
-replacing itself puts a process the walk does not know between the client and the hooks;
-the context then matches nothing, and the connection gets no implicit code scope.
-Codex's fixed MCP entry skips these process queries.
+shells to the nearest client, and waits nominally 1.5 seconds for its checkout context
+(`LOOM_MCP_CONTEXT_WAIT_MS`); one process query can finish after that interval.
+SessionStart's cleanup queries the client of a context file over 12 hours old, at most
+three per start and each file at most twice a day. A `node` launcher that starts Node as
+a child process instead of replacing itself puts a process the walk does not know
+between the client and the hooks; the context then matches nothing, and the connection
+gets no implicit code scope. Codex's fixed MCP entry skips these process queries.
 
 Two skills reach other services, each only when you ask for it. The `loom-status` skill
 can install Node.js from NodeSource through apt, dnf or yum, or from apk or Homebrew, and
@@ -927,14 +927,15 @@ first three remotes whatever their host. A plugin older than 1.2.126 names every
 owner and name alone, so with this server a GitHub fork with no `upstream` remote reads
 as not indexed until the plugin is updated.
 
-`LOOM_CODE_REPO=<owner>/<name>` or a bare name (or the `code_repo` option, or `code_repo`
-in `~/.loom/config.json`) is the fallback candidate after the remotes: it serves a session
-outside any git checkout, or a checkout with no index, and gives it that repository's
-index and scope header. Name the indexed repository there: the server does not ask
-GitHub about a fork named as `<owner>/<name>`, which reads as not indexed, and resolves
-one named by its URL (`https://github.com/<owner>/<name>`) to its parent's index, as it
-does a remote. The helper's repository lookup is bounded at 2.5 s, after its wait of up
-to 1.5 s (`LOOM_MCP_CONTEXT_WAIT_MS`) for the session context. A miss leaves the scope header absent.
+`LOOM_CODE_REPO=<owner>/<name>` or a bare name (or the `code_repo` option, or
+`code_repo` in `~/.loom/config.json`) is the fallback candidate after the remotes: it
+serves a session outside any git checkout, or a checkout with no index, and gives it
+that repository's index and scope header. Name the indexed repository there: the server
+does not ask GitHub about a fork named as `<owner>/<name>`, which reads as not indexed,
+and resolves one named by its URL (`https://github.com/<owner>/<name>`) to its parent's
+index, as it does a remote. The helper's repository lookup is bounded at 2.5 s, after
+its wait of up to 1.5 s (`LOOM_MCP_CONTEXT_WAIT_MS`) for the session context. A miss
+leaves the scope header absent.
 
 See [code index overview](../code-index/overview.md) and the
 [MCP reference](../../reference/mcp.md) for how the server uses the scope.

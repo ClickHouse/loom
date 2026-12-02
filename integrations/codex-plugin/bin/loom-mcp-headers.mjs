@@ -108,6 +108,17 @@ export async function signedUpToken(opts = {}) {
  *  (LOOM_MCP_HOOK_WAIT_MS overrides). */
 export const HOOK_TOKEN_WAIT_MS = 5000;
 
+/** The session context SessionStart publishes, waited for up to
+ *  LOOM_MCP_CONTEXT_WAIT_MS; null where none is published: waiting there only
+ *  delays the connection. */
+export async function helperProject({
+  env = process.env,
+  waitMs = envNumber("LOOM_MCP_CONTEXT_WAIT_MS", CONTEXT_WAIT_MS, { min: 0, env }),
+  find = sessionProject,
+} = {}) {
+  return sessionContextOn(env) ? await find({ waitMs }) : null;
+}
+
 /** The token the SessionStart hook saves to ~/.loom/config.json. The helper
  *  may be given neither the install options nor LOOM_API_KEY, so with no
  *  token it waits for the hook instead of signing up beside a token it was
@@ -153,9 +164,7 @@ async function main() {
     resolveServerUrl();
     const fixed = entryIsFixed();
     token = resolveToken() || (await hookToken()) || (await signedUpToken());
-    // Wait only where SessionStart publishes a context: elsewhere waiting only delays the connection.
-    const waitMs = envNumber("LOOM_MCP_CONTEXT_WAIT_MS", CONTEXT_WAIT_MS, { min: 0 });
-    const project = sessionContextOn() ? await sessionProject({ waitMs }) : null;
+    const project = await helperProject();
     out = headersFor(token, await connectionScope(project, { token, fixed }));
   } catch {
     out = headersFor(token);

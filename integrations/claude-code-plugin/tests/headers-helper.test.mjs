@@ -10,7 +10,14 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 process.env.LOOM_HOOK_NO_MAIN = "1";
-import { checkoutScope, connectionScope, headersFor, hookToken, loadingHeader } from "../bin/loom-mcp-headers.mjs";
+import {
+  checkoutScope,
+  connectionScope,
+  headersFor,
+  helperProject,
+  hookToken,
+  loadingHeader,
+} from "../bin/loom-mcp-headers.mjs";
 import { instructionBlock } from "../lib/agent-instructions.mjs";
 import { projectReceiptKey, publishProject, sessionProject } from "../lib/mcp-project.mjs";
 import { sessionContextOn } from "../lib/plugin-options.mjs";
@@ -239,6 +246,19 @@ test("the helper waits for a session context only where SessionStart publishes o
   );
   // A hand-wired client: no plugin root and no plugin endpoint.
   assert.equal(sessionContextOn({ LOOM_CLIENT: "claude-code" }), false);
+});
+
+test("the helper waits LOOM_MCP_CONTEXT_WAIT_MS for a session context, and only where one is published", async () => {
+  const entry = {
+    LOOM_CLIENT: "claude-code",
+    CLAUDE_PLUGIN_ROOT: "/plugin",
+    CLAUDE_CODE_MCP_SERVER_URL: "http://127.0.0.1:9/mcp?toolset=coding&schema_profile=plugin",
+  };
+  const find = async ({ waitMs }) => ({ waitMs });
+  assert.deepEqual(await helperProject({ env: entry, find }), { waitMs: 1500 });
+  assert.deepEqual(await helperProject({ env: { ...entry, LOOM_MCP_CONTEXT_WAIT_MS: "250" }, find }), { waitMs: 250 });
+  assert.deepEqual(await helperProject({ env: { ...entry, LOOM_MCP_CONTEXT_WAIT_MS: "-5" }, find }), { waitMs: 0 });
+  assert.equal(await helperProject({ env: { ...entry, LOOM_MCP_CODE_SCOPE: "off" }, find }), null);
 });
 
 test("loadingHeader defers tools for the code-enabled plugin endpoint without a checkout", () => {
