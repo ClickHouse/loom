@@ -159,8 +159,12 @@ jobs:
               patch = file.get("patch")
               if not isinstance(patch, str) or (file.get("additions"), file.get("deletions")) != (1, 1):
                   return False
+              # A multi-line string can hold a line that reads as a header; its closing
+              # quotes fall inside the hunk whenever it hides one above the change.
+              if '"""' in patch or "'''" in patch:
+                  return False
               table, changed = None, []
-              # TOML ends a line only at a newline and allows a header indented.
+              # TOML ends a line only at a newline and allows an indented header.
               for line in patch.split("\n"):
                   if line.startswith("@@"):
                       table = None

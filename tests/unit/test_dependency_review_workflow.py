@@ -266,17 +266,23 @@ class DependencyReviewTests(unittest.TestCase):
             '@@ -1,3 +1,3 @@\n [package]\n   [dependencies.base64]\n-version = "0.22"\n'
             '+version = "0.23"'
         )
+        # A dependency's `version` below a multi-line string holding a line that reads as a header.
+        in_string = (
+            '@@ -2,4 +2,4 @@\n note = """\n [package]\n """\n-version = "0.22"\n+version = "0.23"'
+        )
         for changes in (
             {"patch": None},
             {"additions": 2},
             {"filename": "sdk/rust/examples/Cargo.toml"},
             {"status": "renamed", "previous_filename": "sdk/rust/Cargo.toml"},
             {"patch": patch.replace("version", "rust-version", 1)},
-            {"patch": patch.replace(" [package]\n", "")},
+            {"patch": patch.replace("@@ -1,5 +1,5 @@\n [package]\n", "@@ -2,4 +2,4 @@\n")},
             {"patch": dependency},
             {"patch": two_hunks},
             {"patch": indented},
             {"patch": patch.replace("\n", "\r\n")},
+            {"patch": in_string},
+            {"patch": in_string.replace('"""', "'''")},
         ):
             with self.subTest(changes=changes), self.assertRaises(POLICY.ReviewError):
                 review(missing_head([]), Response({**data, "files": [{**file, **changes}]}))
