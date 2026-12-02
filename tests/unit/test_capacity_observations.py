@@ -579,13 +579,62 @@ def test_an_outer_deadline_reports_a_timeout_not_the_scan_budget(
 
 def test_every_writer_memory_operation_is_a_counted_write() -> None:
     from server.memory.app import capacity
-    from server.operations.base import Role
     from server.operations.registry import OPERATIONS_BY_NAME
 
     single, bulk = capacity.write_operations()
-    assert {"memory.set", "memory.update", "memory.update_by_id", "memory.delete"} <= set(single)
+    # Writes declared at any role count: cross_promote is a viewer's, promote an admin's.
+    assert {
+        "memory.set",
+        "memory.update",
+        "memory.update_by_id",
+        "memory.delete",
+        "memory.cross_promote",
+        "memory.promote",
+    } <= set(single)
     assert set(bulk) == capacity.BULK_WRITES and not set(single) & set(bulk)
-    # Every bulk name is a live writer operation, so a renamed one cannot fall out of it.
+    # Every bulk name is a live write operation, so a renamed one cannot fall out of it.
     for name in capacity.BULK_WRITES:
-        assert OPERATIONS_BY_NAME[name].required_role == Role.WRITER, name
+        assert not OPERATIONS_BY_NAME[name].read_only, name
     assert "memory.search" not in single + bulk
+
+
+@pytest.mark.parametrize(
+    ("row", "grade", "detail"),
+    [
+        (None, "WARN", "unavailable: directory read failed"),
+        ({"deployment_id": "other"}, "WARN", "unavailable: directory identity does not match"),
+        ({"placements_max": "absent"}, "WARN", "missing quota"),
+        ({"placements_max": None}, "PASS", "placements_max=unlimited"),
+        ({"placements_max": 7}, "PASS", "placements_max=7"),
+        ({"placed_orgs": -1}, "WARN", "unavailable: invalid directory limits"),
+        ({"closed": "no"}, "WARN", "unavailable: invalid directory limits"),
+        ({"placements_max": True}, "WARN", "unavailable: invalid directory quota"),
+    ],
+)
+def test_doctor_placement_keeps_unavailable_missing_and_unlimited_apart(
+    monkeypatch: pytest.MonkeyPatch, row: Any, grade: str, detail: str
+) -> None:
+    from server.cli import cell as cell_cli
+    from server.cli import doctor_capacity
+    from server.core import cell
+
+    monkeypatch.setattr(settings, "cell", "eu-1")
+    monkeypatch.setattr(cell, "deployment_id", lambda: "dep-1")
+    monkeypatch.setattr(cell_cli, "operator_router", lambda _args: object())
+    answer: Any = (
+        "refused"
+        if row is None
+        else {
+            "cell": "eu-1",
+            "deployment_id": "dep-1",
+            "placed_orgs": 3,
+            "closed": False,
+            "placements_max": 10,
+            **row,
+        }
+    )
+    if isinstance(answer, dict) and answer["placements_max"] == "absent":
+        del answer["placements_max"]
+    monkeypatch.setattr(cell_cli, "_read_row", lambda _router, _name: answer)
+    name, got, text = doctor_capacity._placement()
+    assert (name, got) == ("capacity_placement", grade) and detail in text

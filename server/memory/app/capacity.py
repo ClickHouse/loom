@@ -70,6 +70,7 @@ BULK_WRITES = frozenset(
         "memory.bulk_set",
         "memory.append_batch",
         "memory.apply",
+        "memory.consolidate",
         "memory.dedup_collapse",
         "memory.import",
         "memory.import_curated",
@@ -81,15 +82,15 @@ BULK_WRITES = frozenset(
 
 
 def write_operations() -> tuple[list[str], list[str]]:
-    """Every `memory.*` operation the writer role runs, split into single and bulk writes,
-    read from the registry so a new write operation is counted without a list to edit."""
-    from server.operations.base import Role
+    """Every `memory.*` operation that is not read-only, as the SLI rollup's write class
+    reads it, split into single and bulk writes; read from the registry so a new write
+    operation is counted without a list to edit."""
     from server.operations.registry import OPERATIONS_BY_NAME
 
     writes = sorted(
         name
         for name, op in OPERATIONS_BY_NAME.items()
-        if name.startswith("memory.") and op.required_role == Role.WRITER
+        if name.startswith("memory.") and not op.read_only
     )
     return [n for n in writes if n not in BULK_WRITES], [n for n in writes if n in BULK_WRITES]
 
@@ -129,7 +130,7 @@ async def _rates(ch: _CHClient | None) -> dict[str, object]:
             "observed_at": observed.isoformat(),
             "lag_s": lag,
             "scope": "all serving processes writing this cell's SLI store",
-            "operations": "every memory.* operation the writer role runs",
+            "operations": "every memory.* operation that is not read-only",
             "bulk_operations": bulk_ops,
             "committed_rows_per_second": None,
             "caveat": (

@@ -2320,16 +2320,16 @@ baseline estimates bytes; it does not measure current disk usage or establish a
 write-throughput ceiling.
 
 The write rate reads the existing SLI rollup across serving processes writing the cell's
-telemetry store. It reports successful requests to every `memory.*` operation the writer
-role runs, read from the operation registry, over the five whole minutes ending one minute
-before the minute of the rollup's ingest watermark, leaving out the minute still being
-ingested, with both endpoints, observation time and lag. Bulk requests (`memory.bulk_set`,
-`memory.append_batch`, `memory.apply`, the imports, the duplicate collapses and
-`memory.set_from_messages`, which the answer lists; a dry run counts too) have a separate
-rate because one request can commit many rows. Committed rows per second remain unavailable.
-Telemetry can lose events; an absent rollup or a watermark older than
-`LOOM_CAPACITY_ROLLUP_MAX_LAG_S` is unknown. That freshness bound defaults to five minutes;
-it does not change the five-minute rate window.
+telemetry store. It reports successful requests to every `memory.*` operation that is not
+read-only, as the SLI rollup classes writes, read from the operation registry, over the five
+whole minutes ending one minute before the minute of the rollup's ingest watermark, leaving
+out the minute still being ingested, with both endpoints, observation time and lag. Bulk
+requests (`memory.bulk_set`, `memory.append_batch`, `memory.apply`, `memory.consolidate`,
+the imports, the duplicate collapses and `memory.set_from_messages`, which the answer lists;
+a dry run counts too) have a separate rate because one request can commit many rows.
+Committed rows per second remain unavailable. Telemetry can lose events; an absent rollup or
+a watermark older than `LOOM_CAPACITY_ROLLUP_MAX_LAG_S` is unknown. That freshness bound
+defaults to five minutes; it does not change the five-minute rate window.
 
 Adding both `capacity_org=<org>` and `capacity_namespace=<namespace>` observes one
 scope. Both selectors must be explicit names of at most 255 UTF-8 bytes; wildcards
