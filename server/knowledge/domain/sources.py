@@ -589,7 +589,9 @@ def worker_source_marker(source_kind: str, legacy_kind: str, mode: str) -> bool:
 
 
 def is_worker_source(src: KnowledgeSource) -> bool:
-    return src.worker_history is not None or worker_source_marker(src.kind, "", src.credential_mode)
+    return src.worker_history is not None or worker_source_marker(
+        src.kind, legacy_kind="", mode=src.credential_mode
+    )
 
 
 def served(src: KnowledgeSource) -> bool:
