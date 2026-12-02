@@ -116,9 +116,9 @@ def _refusal(status: int, answer: Any) -> ValueError:
 
 
 def _reason(error: BaseException) -> str:
-    """The cause alone: restore names its own next step, so cell control's shared advice
-    ("stop and rerun ...") is dropped."""
-    return re.split(r"[:;] stop and rerun", str(error))[0]
+    """The cause alone: restore names its own outcome and next step, so cell control's
+    shared ones ("outcome unknown", "stop and rerun ...") are dropped."""
+    return re.split(r"[:;] (?:outcome unknown|stop and rerun)", str(error))[0]
 
 
 def _args_problem(args: argparse.Namespace) -> str:

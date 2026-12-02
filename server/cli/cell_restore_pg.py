@@ -34,7 +34,7 @@ async def identity(conn: Any, descriptor: dict[str, Any] | None = None) -> dict[
 
 async def checked(conn: Any, descriptor: dict[str, Any], recorded: dict[str, Any]) -> None:
     if not await apg.lock_held(conn):
-        raise ValueError("restore lost its operator lock; repeat the command")
+        raise ValueError("restore lost its operator lock")
     pg.same_deployment(await identity(conn, descriptor), recorded)
 
 
