@@ -25,19 +25,21 @@ async def groups(
         if type(maximum) is not int or maximum <= 0 or not source.mirror:
             raise ValueError("crawl membership bounds refused")
         client = ch or _default_client()
+        found = dict(expansion.groups)
+        if len(found) > maximum:
+            raise ValueError("crawl membership bound exceeded")
         params = {"org": source.org, "ns": source.mirror, "id": source.source_id}
         with own_write_reads():
-            # Live groups only: a tombstone stays as written and does not count toward the bound.
-            prior = await client.query_all(
+            # Live groups this turn no longer reaches, at most `maximum` a turn, so the
+            # bound on what a turn writes does not depend on what earlier turns stored.
+            stale = await client.query_all(
                 f"SELECT `group` FROM {GROUPS} FINAL WHERE org = {{org:String}} "
                 "AND namespace = {ns:String} AND source_id = {id:String} AND NOT deleted "
-                "LIMIT {limit:UInt32}",
-                params={**params, "limit": maximum + 1},
+                "AND `group` NOT IN {found:Array(String)} LIMIT {limit:UInt32}",
+                params={**params, "found": sorted(found), "limit": maximum + 1},
             )
-        found = dict(expansion.groups)
-        names = set(found) | {str(row["group"]) for row in prior}
-        if len(prior) > maximum or len(names) > maximum:
-            raise ValueError("crawl membership bound exceeded")
+        gone = {str(row["group"]) for row in stale[:maximum]}
+        names = set(found) | gone
         if not names:
             return
         # One version past every row of this source is past each group's own newest row.
@@ -61,3 +63,6 @@ async def groups(
             for group in sorted(names)
         ]
         await client.insert(GROUPS, rows)
+        if len(stale) > maximum:
+            # The rest are tombstoned by the next turns; until then no listing completes.
+            raise ValueError("crawl membership has stale groups left")

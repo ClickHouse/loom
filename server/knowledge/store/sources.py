@@ -417,8 +417,8 @@ async def insert_source(src: KnowledgeSource, *, ch: _CHClient | None = None) ->
     writing replica's: the lease-serialized writes stay ordered while those clocks
     differ by less than the lease's handoff between writes."""
     now = naive_utc_now_seconds()
-    # A live crawl source's options are written strictly; retirement and restore, and an
-    # N-1 build's retirement, write a retired one with none.
+    # A live crawl source's options are written strictly; retirement and restore write a
+    # retired one with none.
     retired_without = not src.active and not src.crawl_options
     stored = (
         Options.parse(src.crawl_options).stored()

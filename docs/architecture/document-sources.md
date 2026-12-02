@@ -872,9 +872,12 @@ no Postgres migration), written by the turn of the source that owns the document
   names on a permission; a group selected by an alias has its row under the alias, which
   no Drive permission names, and a group shared with but not selected has no row, so
   either admits nobody, and a file reached only through it shows only to a crawled person
-  who owns it or whom its list names. A connected or `shared` mirrored source reads no
-  directory and expands no group, so a file shared with its readers only through a group
-  shows only to the people whose own account listed it.
+  who owns it or whom its list names. A turn writes at most
+  `LOOM_KNOWLEDGE_CRAWL_MAX_GROUPS` groups and tombstones at most as many it no longer
+  reaches; with more stale groups left it records no listing, and the next turns tombstone
+  the rest. A connected or `shared` mirrored source reads no directory and expands no
+  group, so a file shared with its readers only through a group shows only to the people
+  whose own account listed it.
 - `domains` and `anyone`: a domain or public permission the store marks discoverable. A
   link-only share (one the store marks not discoverable) is left out: it lets someone
   who holds the link open the file, not find it.

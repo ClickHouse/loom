@@ -144,9 +144,9 @@ async def turn(
         source, deadline=run.budget.stop_after + _CLOSE_S, bounds=bounds
     )
     if membership_bound is None:
-        # This turn's rows, one per group address the expansion visits (each counted by
-        # the group bound), plus tombstones for the last turn's.
-        membership_bound = 2 * bounds.groups
+        # One row per group address the expansion visits, each counted by the group
+        # bound; stale groups are tombstoned at most as many a turn.
+        membership_bound = bounds.groups
     asked = json_object(state.get("detail", ""))
     known = await mirrors.live_mirror(source.org, source.namespace)
     detail = await mirror_sync._own_state(source, known, asked)

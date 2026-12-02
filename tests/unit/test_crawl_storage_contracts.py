@@ -29,7 +29,13 @@ class _Rows:
 
     async def query_all(self, sql: str, *, params: dict[str, Any]):
         assert "FROM loom.knowledge_group_members FINAL" in sql
-        assert params == {"org": "org", "ns": "mirror", "id": "source", "limit": 5}
+        assert params == {
+            "org": "org",
+            "ns": "mirror",
+            "id": "source",
+            "found": ["new@example.com"],
+            "limit": 5,
+        }
         return [{"group": "old@example.com"}]
 
     async def insert(self, table: str, rows: list[dict[str, Any]]) -> None:
