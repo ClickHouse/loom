@@ -1113,7 +1113,7 @@ not hard. Run `pytest -n auto`.``). A prohibition in a sentence that
     only where the command can write the file. It sets no other variable,
     and no hook rewrites a command or runs a test. The line is written once
     per session: the hook also runs at a resume and after a compaction, and
-    leaves a file that holds the line as it is.
+    leaves a file that holds the session's line as it is.
   - **Where no option is added.** On Windows; under a client that names no
     `CLAUDE_ENV_FILE` (Codex, whose plugin does not wire the script);
     where the checkout's `addopts` or the `PYTEST_ADDOPTS` the session
@@ -1147,16 +1147,29 @@ not hard. Run `pytest -n auto`.``). A prohibition in a sentence that
     A settings file in another folder than the root, `tests` or `test` is
     not read: where its `addopts` names a result file, the session's option
     replaces it, since pytest reads `PYTEST_ADDOPTS` after a settings file. A
-    run started by a command that reads as no test runner writes the file
-    unread, and the next test command's result carries its digest.
+    run started by a command that reads as no test runner, or in the
+    background (`run_in_background`, whose tool result comes before the
+    run ends), writes the file unread, and the next test command's result
+    carries its digest. So the digest names the run as the session's last
+    pytest run, not as the command's.
   - **A pytest that refuses the option** (one started with
-    `-p no:junitxml`) prints `unrecognized arguments` with the session's
-    file: the hook removes the file, which is what the line checks for, so
-    no later command gets the option, and says so once.
+    `-p no:junitxml`) ends with `unrecognized arguments` and exit status 4.
+    The hook reads a refusal from the command, whose text holds
+    `no:junitxml`, since the refusal's text ends in a blank line and a
+    command that cuts its output to the last line shows none of it; and
+    from visible output that names `unrecognized arguments` with the
+    session's file. It removes the file, which is what the line checks
+    for, notes the refusal in the session's state, and says so once: no
+    later command gets the option, and no later start of the session (a
+    compaction, a resume) sets the report up again. The answer tells the
+    session to run the command again if it ended that way, since the
+    option does not reach a command run in the sandbox.
   - **The file's end.** The launcher removes the result file at
-    SessionEnd, by its path. One left by a session that did not end is
-    removed with the other state files a day after its last write; so is
-    a running session's, which then gets no option and no digest.
+    SessionEnd, by its path, and keeps a refusal's note for a resume. One
+    left by a session that did not end is removed with the other state
+    files a day after its last write; so is a running session's, which
+    then gets no option and no digest, and so is a refusal's note, after
+    which a start of that session sets the report up again.
   - LOOM_TEST_REPORT=off, or the `test_report` option set to false, stops
     both from the session's next start.
 - **loom-usage.** Reads the transcript's last MiB, dedupes assistant turns

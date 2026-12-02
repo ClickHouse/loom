@@ -67,16 +67,18 @@ export function wantsReport({ root, env = process.env, platform = process.platfo
 }
 
 /** Set the session of `payload` up for the report, where it gets one
- *  (`wantsReport`): create the result file, owner-only, add the line to the
- *  file the client names for the session's shell unless it holds it (the
- *  hook also runs at a resume and after a compaction), and note the empty
- *  file as the one the session has seen. True when the session is set up;
- *  any failure leaves it without the report. */
+ *  (`wantsReport`) and its pytest has not refused the option: create the
+ *  result file, owner-only, add the line to the file the client names for the
+ *  session's shell unless it holds it (the hook also runs at a resume and
+ *  after a compaction), and note the empty file as the one the session has
+ *  seen. True when the session is set up; any failure leaves it without the
+ *  report. */
 export function startReport(payload, { env = process.env, platform = process.platform } = {}) {
   try {
     const sessionId = payload?.session_id;
     // Before the checkout is looked up: a client that names no file gets no git call.
     if (!sessionId || !env.CLAUDE_ENV_FILE) return false;
+    if (readSessionState("test-report", sessionId).refused) return false;
     const cwd = payload.cwd || process.cwd();
     const file = reportPath(sessionId);
     if (!wantsReport({ root: gitToplevel(cwd) || cwd, env, platform, file })) return false;
@@ -87,7 +89,8 @@ export function startReport(payload, { env = process.env, platform = process.pla
     } catch {
       /* the client has not created it: the line is its first */
     }
-    if (!held.includes(MARKER)) {
+    // The session's own line: the file may hold the line of a session that ended.
+    if (!held.includes(envLine(file))) {
       fs.appendFileSync(env.CLAUDE_ENV_FILE, `${held && !held.endsWith("\n") ? "\n" : ""}${envLine(file)}\n`);
     }
     const st = fs.statSync(file);
@@ -98,7 +101,8 @@ export function startReport(payload, { env = process.env, platform = process.pla
 }
 
 /** The result file the session last saw, `{ mtimeMs, size }`; null for a
- *  session that was not set up for the report, or whose report has ended. */
+ *  session that was not set up for the report, whose pytest refused the
+ *  option, or whose report has ended. */
 export function seenReport(sessionId) {
   const seen = readSessionState("test-report", sessionId);
   return typeof seen.mtimeMs === "number" ? seen : null;
@@ -129,11 +133,20 @@ export function newReport(sessionId, seen) {
 }
 
 /** End the session's report: the line adds the option only where the result
- *  file can be written, so with the file gone no later command gets it. */
+ *  file can be written, so with the file gone no later command gets it. The
+ *  note of a refusal stays for a resume of the session, until the stale
+ *  sweep. */
 export function endReport(sessionId) {
   if (!sessionId) return;
   removeFile(reportPath(sessionId));
-  removeFile(sessionStatePath("test-report", sessionId));
+  if (!readSessionState("test-report", sessionId).refused) removeFile(sessionStatePath("test-report", sessionId));
+}
+
+/** End the report of a session whose pytest refused the option, and note the
+ *  refusal: no later start of the session sets the report up again. */
+export function refuseReport(sessionId) {
+  removeFile(reportPath(sessionId));
+  writeSessionState("test-report", sessionId, { refused: true });
 }
 
 /** True when the visible output of a test command names a failure's reason:
@@ -147,10 +160,15 @@ export function shownAlready(output) {
   return reasons.length > 0 && !reasons.some((line) => line.trimEnd().endsWith("..."));
 }
 
-/** True when `output` is pytest refusing the option that writes `file`. */
-export function rejectsOption(output, file) {
+/** True when the pytest of `command` refuses the option that writes `file`:
+ *  the command turns off the pytest plugin that takes it, which is all that
+ *  tells where the refusal's text was cut, or `output` shows the refusal. */
+export function rejectsOption(command, output, file) {
   const text = String(output ?? "");
-  return text.includes("unrecognized arguments:") && text.includes(`--junitxml=${file}`);
+  return (
+    /no:junitxml\b/.test(String(command ?? "")) ||
+    (text.includes("unrecognized arguments:") && text.includes(`--junitxml=${file}`))
+  );
 }
 
 /** The hook's answer after a tool call of `payload`'s event: additional
@@ -305,12 +323,13 @@ function totalsLine({ tests, failures, errors, skipped }) {
 
 /**
  * What a session that cut a test run's output needs from result file `xml`
- * (JUnit XML, as pytest writes it): the totals, then the failures grouped by
- * reason, the most frequent first, each with its first test and, for a file
- * of the checkout at `root`, where it was raised. At most `max` characters
- * and three groups; the others are counted. `redact` is applied to what is
- * shown before it is cut. "" for a run with no failure, for text that is no
- * whole result file, and for anything that goes wrong.
+ * (JUnit XML, as pytest writes it): the totals of the run, named as the
+ * session's last since a hook cannot tell which command started it, then the
+ * failures grouped by reason, the most frequent first, each with its first
+ * test and, for a file of the checkout at `root`, where it was raised. At
+ * most `max` characters and three groups; the others are counted. `redact`
+ * is applied to what is shown before it is cut. "" for a run with no failure,
+ * for text that is no whole result file, and for anything that goes wrong.
  */
 export function digest(xml, { root = "", cwd = root, max = 700, redact = (text) => text } = {}) {
   try {
@@ -325,7 +344,7 @@ export function digest(xml, { root = "", cwd = root, max = 700, redact = (text) 
     }
     const ordered = [...groups.values()].sort((a, b) => b.count - a.count);
     const counted = run.failed.length > 1;
-    let text = `Loom test report: ${totalsLine(run.totals)} (this command's output was cut).`;
+    let text = `Loom test report, the session's last pytest run: ${totalsLine(run.totals)}.`;
     const places = new Set();
     let shown = 0;
     for (const group of ordered.slice(0, MAX_GROUPS)) {

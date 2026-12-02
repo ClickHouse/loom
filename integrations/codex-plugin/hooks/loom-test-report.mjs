@@ -14,9 +14,10 @@
 // later command.
 //
 // A pytest that refuses the option (one started with `-p no:junitxml`) is
-// answered once: the hook removes the session's result file, which is what
-// the option's line in the session's shell checks for, so no later command
-// gets the option.
+// answered once, whatever the command's output shows: the hook removes the
+// session's result file, which is what the option's line in the session's
+// shell checks for, and notes the refusal, so no later command and no later
+// start of the session gets the option.
 //
 // No request, nothing stored in Loom, a bounded read of one private file, and
 // silence on every error. It reads the session's own record of its test runs
@@ -25,6 +26,7 @@
 //   LOOM_TEST_REPORT=off   disable (or the `test_report` install option)
 
 import {
+  commandText,
   gitToplevel,
   planeEnabled,
   readStdinJson,
@@ -34,8 +36,8 @@ import {
 } from "../lib/loom-client.mjs";
 import {
   digest,
-  endReport,
   newReport,
+  refuseReport,
   rejectsOption,
   reportContext,
   reportPath,
@@ -45,8 +47,9 @@ import {
 } from "../lib/test-report.mjs";
 
 const ENABLED = planeEnabled("ledger") && testReportOn();
+// True of a command the option did not reach too (one run in the sandbox).
 const REFUSED =
-  "Loom: this pytest does not accept the report option Loom added; it is removed for the rest of this session. Run the command again.";
+  "Loom: this command's pytest does not accept the report option Loom added (`--junitxml`), and a run that got it ended with `unrecognized arguments`. The option is removed for the rest of this session: run the command again if it ended that way.";
 
 /** What the session saw of the shell command: its output streams, and the
  *  error text of a call that failed. */
@@ -62,8 +65,8 @@ function answer(payload) {
   const seen = sessionId ? seenReport(sessionId) : null;
   if (!seen) return null;
   const output = visibleOutput(payload);
-  if (rejectsOption(output, reportPath(sessionId))) {
-    endReport(sessionId);
+  if (rejectsOption(commandText(payload.tool_input), output, reportPath(sessionId))) {
+    refuseReport(sessionId);
     return reportContext(payload, REFUSED);
   }
   // Read whatever the output shows: a report left unread would be the next command's.

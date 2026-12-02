@@ -156,7 +156,7 @@ test("failures with one reason are one group, with its count and first test, wit
   assert.equal(
     text,
     [
-      "Loom test report: 16 failed, 8 passed (this command's output was cut).",
+      "Loom test report, the session's last pytest run: 16 failed, 8 passed.",
       `- 8x ${ZARR("''")}`,
       "  first: pkg.tests.TestZarr::test_roundtrip_nulls[0]",
       `- 8x ${ZARR("None")}`,
@@ -176,7 +176,7 @@ test("groups are ordered by count, three at most, and the rest are counted", () 
   fail("test_e", "ZeroDivisionError: e");
   const text = digest(report(cases, { tests: 8, failures: 8 }));
   assert.deepEqual(text.split("\n"), [
-    "Loom test report: 8 failed (this command's output was cut).",
+    "Loom test report, the session's last pytest run: 8 failed.",
     "- 3x TypeError: b",
     "  first: t.test_m::test_b[0]",
     "- 2x OSError: c",
@@ -215,7 +215,7 @@ test("one failure has no count, and a message of several lines is one line", () 
   assert.equal(
     digest(xml),
     [
-      "Loom test report: 1 failed, 1 passed (this command's output was cut).",
+      "Loom test report, the session's last pytest run: 1 failed, 1 passed.",
       '- AssertionError: Wrong message(s) raised for "unnecessary_lambda.py": Unexpected in testdata: 90: mixed-line-endings (times 1); 92: redefined-outer-name (times 1)',
       "  first: tests.test_functional::test_functional[unnecessary_lambda]",
     ].join("\n"),
@@ -241,7 +241,7 @@ test("a collection error and a set-up error are groups: the cause of the first, 
     { tests: 4, failures: 0, errors: 2, skipped: 1 },
   );
   assert.deepEqual(digest(xml).split("\n"), [
-    "Loom test report: 1 passed, 1 skipped, 2 errors (this command's output was cut).",
+    "Loom test report, the session's last pytest run: 1 passed, 1 skipped, 2 errors.",
     "- 1x error at collection: ModuleNotFoundError: No module named 'nope'",
     "  first: tests.test_collect",
     '- 1x failed on setup with "RuntimeError: fixture <broke> & died"',
@@ -326,7 +326,7 @@ test("a failure names where it was raised only for a file of the checkout", (t) 
     { tests: 3, failures: 3 },
   );
   assert.deepEqual(digest(xml, { root: dir }).split("\n"), [
-    "Loom test report: 3 failed (this command's output was cut).",
+    "Loom test report, the session's last pytest run: 3 failed.",
     "- 1x ValueError: a",
     "  first: tests.test_core::test_a",
     "  raised in pkg/core.py:3",
@@ -384,14 +384,22 @@ test("output that names a failure's reason needs no digest", () => {
   assert.equal(shownAlready(undefined), false);
 });
 
-test("a pytest that refuses the option says so about the session's own report", () => {
+test("a pytest refuses the option where its output says so about the session's report, or its command turns the plugin off", () => {
   const file = "/tmp/loom-pytest-report-0123456789ab.xml";
   const refused = `__main__.py: error: unrecognized arguments: --junitxml=${file}\n  inifile: None`;
-  assert.equal(rejectsOption(refused, file), true);
-  assert.equal(rejectsOption(`error: unrecognized arguments: --cov --junitxml=${file}`, file), true);
+  assert.equal(rejectsOption("pytest -q", refused, file), true);
+  assert.equal(rejectsOption("pytest -q", `error: unrecognized arguments: --cov --junitxml=${file}`, file), true);
   // Another file's option is the command's own.
-  assert.equal(rejectsOption("error: unrecognized arguments: --junitxml=mine.xml", file), false);
-  assert.equal(rejectsOption("1 failed in 0.1s", file), false);
+  assert.equal(rejectsOption("pytest -q", "error: unrecognized arguments: --junitxml=mine.xml", file), false);
+  assert.equal(rejectsOption("pytest -q", "1 failed in 0.1s", file), false);
+  // The refusal's text ends in a blank line, so a cut output shows none of it: the command tells.
+  for (const command of [
+    "pytest -p no:junitxml -q 2>&1 | tail -1",
+    "python -m pytest -pno:junitxml tests >/dev/null 2>&1",
+  ]) {
+    assert.equal(rejectsOption(command, "", file), true, command);
+  }
+  assert.equal(rejectsOption("pytest -p no:junitxmlish -q | tail -1", "", file), false);
 });
 
 // --- the hooks, started as the host starts them ----------------------------
@@ -458,7 +466,7 @@ function written(box, xml) {
 
 const context = (r) => JSON.parse(r.stdout).hookSpecificOutput.additionalContext;
 const ONE_FAILED_DIGEST = [
-  "Loom test report: 1 failed, 1 passed (this command's output was cut).",
+  "Loom test report, the session's last pytest run: 1 failed, 1 passed.",
   "- assert 1 == 2",
   "  first: tests.test_app::test_bad",
 ].join("\n");
@@ -533,20 +541,50 @@ test("the digest the hook prints is redacted", { skip: WINDOWS }, async (t) => {
   assert.match(context(r), /^- ValueError: token \[redacted\] refused$/m);
 });
 
+const REFUSED =
+  "Loom: this command's pytest does not accept the report option Loom added (`--junitxml`), and a run that got it ended with `unrecognized arguments`. The option is removed for the rest of this session: run the command again if it ended that way.";
+
 test("a pytest that refuses the option loses it for the rest of the session, and the session is told once", {
   skip: WINDOWS,
 }, async (t) => {
+  const quiet = { code: 0, stdout: "", stderr: "" };
   const box = sandbox(t);
-  written(box);
+  const envFile = path.join(box.tmp, "session-env.sh");
+  assert.deepEqual(await startSession(box, { CLAUDE_ENV_FILE: envFile }), quiet);
   const output = `ERROR: usage: __main__.py [options]\n__main__.py: error: unrecognized arguments: --junitxml=${box.report}\n  inifile: None`;
   const r = await afterCommand(box, { output });
-  assert.equal(
-    context(r),
-    "Loom: this pytest does not accept the report option Loom added; it is removed for the rest of this session. Run the command again.",
-  );
+  assert.equal(context(r), REFUSED);
   // The line adds the option only where the report can be written: the file is gone.
   assert.equal(fs.existsSync(box.report), false);
-  assert.deepEqual(await afterCommand(box, { output }), { code: 0, stdout: "", stderr: "" });
+  assert.deepEqual(await afterCommand(box, { output }), quiet);
+  // A compaction starts the hook again, and so does a resume after the session's end: neither brings the file back.
+  assert.deepEqual(await startSession(box, { CLAUDE_ENV_FILE: envFile }, { source: "compact" }), quiet);
+  assert.equal(fs.existsSync(box.report), false);
+  await run("loom-record.mjs", ["SessionEnd"], env(box), {
+    hook_event_name: "SessionEnd",
+    session_id: SESSION,
+    cwd: box.cwd,
+    reason: "exit",
+  });
+  assert.deepEqual(await startSession(box, { CLAUDE_ENV_FILE: envFile }, { source: "resume" }), quiet);
+  assert.equal(fs.existsSync(box.report), false);
+  assert.deepEqual(loomLines(envFile), [envLine(box.report)]);
+  assert.deepEqual(await afterCommand(box, { output }), quiet);
+});
+
+test("a refusal whose text the command cut is seen in the command", { skip: WINDOWS }, async (t) => {
+  // pytest ends the refusal with a blank line: `tail -1` shows nothing, `tail -2` its `rootdir:` line.
+  for (const [tail, output] of [
+    ["tail -1", ""],
+    ["tail -2", "  rootdir: /work\n"],
+  ]) {
+    const box = sandbox(t);
+    written(box);
+    const command = `python -m pytest -p no:junitxml tests -q 2>&1 | ${tail}`;
+    assert.equal(context(await afterCommand(box, { output, command })), REFUSED, tail);
+    assert.equal(fs.existsSync(box.report), false, tail);
+    assert.deepEqual(await afterCommand(box, { output, command }), { code: 0, stdout: "", stderr: "" }, tail);
+  }
 });
 
 /** The launcher after a shell command of the session that exited non-zero. */
@@ -664,6 +702,12 @@ test("a session's start adds the option to the session's shell once, and creates
   assert.deepEqual(await shell('echo "$PYTEST_ADDOPTS"'), { code: 0, out: `-x --junitxml=${box.report}` });
   fs.rmSync(box.report);
   assert.deepEqual(await shell('echo "$PYTEST_ADDOPTS"'), { code: 0, out: "-x" });
+  // A session that starts on a file that holds an ended session's line gets its own.
+  const next = "report-session-2";
+  const nextReport = reportPath(next, { tmp: box.tmp });
+  assert.deepEqual(await startSession(box, { CLAUDE_ENV_FILE: envFile }, { session_id: next }), quiet);
+  assert.deepEqual(loomLines(envFile), [envLine(box.report), envLine(nextReport)]);
+  assert.deepEqual(await shell('echo "$PYTEST_ADDOPTS"'), { code: 0, out: `-x --junitxml=${nextReport}` });
 });
 
 test("a session's start adds no option without pytest's configuration, with the switch off or under another client", {
