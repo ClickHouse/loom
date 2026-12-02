@@ -404,14 +404,11 @@ async def _stop_locked(account: ConnectedAccount, *, strict: bool = False) -> Co
     return ended
 
 
-_WORKER_HISTORY_HELD = "an owner has worker source history; erasure needs worker-aware cleanup"
-
-
 class WorkerHistoryHeld(PreconditionFailedError):
     """An owner erasure held back for source worker history this build cannot erase."""
 
     def __init__(self) -> None:
-        super().__init__(_WORKER_HISTORY_HELD)
+        super().__init__("an owner has worker source history; erasure needs worker-aware cleanup")
 
 
 async def _erase_locked(account: ConnectedAccount, *, keep_marker: bool) -> None:
