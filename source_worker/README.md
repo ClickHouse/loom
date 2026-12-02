@@ -65,8 +65,8 @@ returns a content digest and fetch time without the body.
 4,000,000). A document's text is capped by the smaller of `content_bytes` and
 the profile's `max_content_bytes`, and each text string in a reply by
 `data_policy.max_string_bytes` (at most 1,000,000); a larger one, or an empty
-document, returns `unsupported`. Text over 1,000,000 bytes therefore arrives only as a
-`resources/read` reply split into several parts.
+document, returns `unsupported`. Text over 1,000,000 bytes therefore arrives
+only as a `resources/read` reply split into several parts.
 
 Read slots stay occupied until the worker sends the response, the deadline
 expires, or the request disconnects. Startup rejects configurations where

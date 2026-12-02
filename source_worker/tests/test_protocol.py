@@ -54,6 +54,15 @@ class TestReadGrant(unittest.TestCase):
             algorithm="EdDSA",
         )
 
+    def test_refuses_a_resource_identity_over_2048_utf8_bytes(self) -> None:
+        wide = "\u00e9" * 1025  # 1,025 characters, 2,050 bytes
+        with self.assertRaises(ValueError):
+            ReadBinding.model_validate({**self.binding.model_dump(), "resource_id": wide})
+        grant = self.grant.model_dump(mode="json")
+        grant["binding"]["resource_id"] = wide
+        with self.assertRaises(ReadGrantRefused):
+            self._verify(self._sign(grant=grant))
+
     def test_preserves_exact_selection_and_binding(self) -> None:
         actual, _ = self._verify(self._issue())
         self.assertEqual(actual, self.grant)

@@ -19,7 +19,6 @@ from pathlib import Path
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-import httpx
 import uvicorn
 from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
@@ -130,16 +129,13 @@ def _parse_settings(raw: bytes) -> _Settings:
                 > _MAX_ADMITTED_WIRE_BYTES
             ):
                 raise ValueError("worker wire budget exceeded")
-            audience = profile.config.bearer_audience
-            if audience is not None and not visible_ascii(audience, 2048):
-                raise ValueError("invalid profile audience")
             validate_source_config(profile.config)
             digest = profile.digest
             if digest in digests:
                 raise ValueError("duplicate profile")
             digests.add(digest)
         return settings
-    except (ValueError, TypeError, OverflowError, RecursionError, MCPSourceError, httpx.InvalidURL):
+    except (ValueError, TypeError, OverflowError, RecursionError, MCPSourceError):
         raise StartupError("invalid worker configuration") from None
 
 

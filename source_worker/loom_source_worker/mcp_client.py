@@ -774,7 +774,8 @@ def validate_source_config(config: MCPSourceConfig) -> None:
     if type(config.limits) is not MCPLimits or type(config.data_policy) is not MCPDataPolicy:
         raise MCPSourceError("config")
     origin = _origin(config.endpoint)
-    if config.bearer_audience is not None and origin != _origin(config.bearer_audience):
+    audience = config.bearer_audience
+    if audience is not None and (not visible_ascii(audience, 2048) or origin != _origin(audience)):
         raise MCPSourceError("config")
     if config.read is not None:
         validate_mcp_tool_mapping(config.read, policy=config.data_policy)

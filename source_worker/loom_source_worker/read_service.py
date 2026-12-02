@@ -197,6 +197,6 @@ class ReadService:
 
 def _fits_utf8(value: str, maximum: int) -> bool:
     try:
-        return len(value) <= maximum and len(value.encode("utf-8")) <= maximum
+        return len(value.encode("utf-8")) <= maximum
     except UnicodeError:
         return False
