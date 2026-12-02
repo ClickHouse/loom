@@ -374,8 +374,8 @@ in.
   does not receive the install options. For an invalid endpoint it saves only
   that mark (`invalid`) and the plugin flag: the status script then reports
   `server` FAIL, setup writes nothing, `loom-brief` stops with the endpoint's
-  message, and a job replay stops silently and keeps its job file until the
-  endpoint is fixed.
+  message, the session gets no test report, and a job replay stops silently and
+  keeps its job file until the endpoint is fixed.
 - **loom-session-start, primer.** One `context.pack` (mode startup, the
   project's working-memory block first, the recent-runs shortlist only with
   `LOOM_CONTEXT_RUNS=true`). A new or cleared conversation whose prompts get
@@ -1124,13 +1124,13 @@ not hard. Run `pytest -n auto`.``). A prohibition in a sentence that
     per session: the hook also runs at a resume and after a compaction, and
     leaves a file that holds the session's line as it is.
   - **Where no option is added.** On Windows; under a client that names no
-    `CLAUDE_ENV_FILE` (Codex, whose plugin does not wire the script);
-    where the checkout's `addopts` or the `PYTEST_ADDOPTS` the session
-    started with names a result file (`--junitxml`, `--junit-xml`) or turns
-    the pytest plugin that writes one off (`no:junitxml`); where the temp
-    folder's path would need quoting. A command the client runs in its
-    sandbox cannot write the temp folder, so the line adds nothing to it
-    and pytest runs as it would without the plugin.
+    `CLAUDE_ENV_FILE` (Codex, whose plugin does not wire the script); with an
+    invalid MCP endpoint, where the hooks stop before it; where the checkout's
+    `addopts` or the `PYTEST_ADDOPTS` the session started with names a result
+    file (`--junitxml`, `--junit-xml`) or turns the pytest plugin that writes
+    one off (`no:junitxml`); where the temp folder's path would need quoting. A
+    command the client runs in its sandbox cannot write the temp folder, so the
+    line adds nothing to it and pytest runs as it would without the plugin.
   - **The digest.** After a Bash command that starts a test runner (the
     test gate's `startsRunner`), whether it exited 0 (PostToolUse) or not
     (PostToolUseFailure, which Claude Code runs instead), the hook reads the result file only when a

@@ -113,6 +113,8 @@ async function main() {
   const modeNotice = endpointModeNotice();
   // Before the returns below: a session with no primer or no credential still
   // gets pytest's result file (lib/test-report.mjs), which needs no server.
+  // An invalid endpoint has stopped the hook at saveInstall, so neither this
+  // nor loom-record's digest and end runs: nothing is left half set up.
   startReport(payload);
   // Default ON; opt out with LOOM_INJECT_CONTEXT=false (see header).
   if (!envSwitch("LOOM_INJECT_CONTEXT", true)) {

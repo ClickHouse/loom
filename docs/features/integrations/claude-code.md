@@ -282,8 +282,9 @@ The hooks do not infer that default.
 
 An origin-only `server_url` needs reconfiguration with
 `/mcp?toolset=coding&schema_profile=plugin` appended (after any proxy prefix). The
-SessionStart hook reports an invalid endpoint. Hooks make no requests until the endpoint
-is valid, but Claude Code can still attempt an unauthenticated MCP connection.
+SessionStart hook reports an invalid endpoint. Hooks make no requests and add no test
+report until the endpoint is valid, but Claude Code can still attempt an unauthenticated
+MCP connection.
 
 Claude Code asks once for optional settings. Keep the default endpoint or supply a
 complete URL. An empty token uses the [lookups below](#configuration).
@@ -1460,6 +1461,7 @@ one too. A command that shows that part of pytest's output shows the line.
 Loom adds no option:
 
 - on Windows, and under a client that names no `CLAUDE_ENV_FILE`, such as Codex;
+- with an invalid `server_url`: the hooks stop before it;
 - in a checkout with none of pytest's settings files and no `conftest.py`;
 - where the checkout's `addopts`, or the `PYTEST_ADDOPTS` the session started with, names
   a result file (`--junitxml`, `--junit-xml`) or turns off the pytest plugin that writes
