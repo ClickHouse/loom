@@ -237,8 +237,8 @@ async def item_comments(
     ch: _CHClient, org: str, repo: str, numbers: Sequence[int]
 ) -> tuple[list[dict[str, Any]], bool]:
     """Up to MAX_RETRACTED_COMMENTS stored comments of `numbers` that still carry text or
-    an author, newest first in the issue view's order so the ones it shows go first, and
-    whether more are left."""
+    an author, newest first as the issue view orders each issue's comments, and whether
+    more are left."""
     if not numbers:
         return [], False
     rows = await ch.query_all(

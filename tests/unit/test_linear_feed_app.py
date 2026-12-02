@@ -414,11 +414,24 @@ async def test_a_large_rewrite_keeps_the_cursor_until_it_is_done(env, monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_sync_reads_the_row_before_it_picks_a_provider(env, monkeypatch):
-    # Before the first configure lands there is no row, so sync names no provider; once
-    # it lands, the marker written first is readable.
-    picked = AsyncMock(return_value=None)
-    monkeypatch.setattr(app.store, "provider", picked)
-    with pytest.raises(FeedInputError, match="not configured"):
-        await sync()
-    picked.assert_not_awaited()
+async def test_sync_reads_a_first_linear_configure_landing_between_its_reads(env, monkeypatch):
+    await configure()
+    configured = dict(env.row)
+    # Before the row is read: a record still at version 1, no marker and no row; init and
+    # the first Linear configure (marker, then row) land as sync reads the row.
+    env.version, env.row, env.markers = 1, None, []
+    read = app.store.repository
+
+    async def landing(ch, org, repo):
+        if env.row is None:
+            env.version, env.row, env.provider = 2, configured, "linear"
+            env.markers.append({"provider": "linear"})
+        return await read(ch, org, repo)
+
+    monkeypatch.setattr(app.store, "repository", landing)
+    await sync()
+    assert [call.args[1] for call in linear_feed.client.pages.await_args_list] == [
+        "items",
+        "comments",
+    ]
+    assert env.row["available"] == 1

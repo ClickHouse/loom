@@ -462,8 +462,13 @@ def test_a_rewritten_comment_is_not_read_again_for_rewriting(monkeypatch):
     monkeypatch.setattr(store, "MAX_RETRACTED_COMMENTS", 1)
     two = [*base, _insert_recorded("feed_comments", second | identity)]
     part, more = asyncio.run(store.item_comments(Reads(two), "team", "acme/ENG", [7]))
-    # The part is the issue view's first: newest, then the higher id on a tie.
+    # The part is the issue view's first: the higher id on a tie of stamps,
     assert [row["comment_id"] for row in part] == [second["comment_id"]] and more
+    # and the newest first, whatever its id.
+    newest = copied | {"comment_id": 1, "updated_at": "2025-01-03 00:00:00.000"}
+    three = [*two, _insert_recorded("feed_comments", newest | identity)]
+    part, more = asyncio.run(store.item_comments(Reads(three), "team", "acme/ENG", [7]))
+    assert [row["comment_id"] for row in part] == [1] and more
 
 
 def test_a_provider_marker_is_read_back_ignoring_case():

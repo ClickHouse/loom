@@ -382,11 +382,11 @@ async def sync(
 ) -> dict[str, int]:
     if repo.lower() not in {name.lower() for name in allowed_repos}:
         raise domain.FeedInputError("repository is outside the registered source allowlist")
-    version = await require_owner(ch, org, owner_uuid)
-    # The row first: configure writes the marker before the row, so a row read here has
-    # its marker readable, and a first configure landing now is not read as GitHub.
+    # The row first, then the version: configure writes the marker before the row and a
+    # version only rises, so a first configure landing now is not read as GitHub.
     if not await store.repository(ch, org, repo):
         raise domain.FeedInputError("repository feed is not configured")
+    version = await require_owner(ch, org, owner_uuid)
     spec = _PROVIDERS.get(await _stored_provider(ch, org, repo, version, True) or "")
     if spec is None:
         raise domain.FeedInputError("repository names an unknown feed provider")
