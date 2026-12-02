@@ -12,6 +12,7 @@ from typing import Any
 from server.auth import claims
 from server.core import ch as ch_module
 from server.core.ch import set_query_tag
+from server.core.error_summary import error_with_code
 from server.core.secrets_at_rest import unseal
 from server.erasure.app.connected_accounts import require_restore_erased
 from server.knowledge.app import connected_accounts as accounts
@@ -32,8 +33,6 @@ def failure_text(e: BaseException) -> str:
     """A restore failure as the restore tools print it: a refusal as it reads, anything
     else as its type and Loom's own error code, never its message, which can quote a
     stored value."""
-    from server.core.error_summary import error_with_code
-
     return str(e) if isinstance(e, RestoreRefused) else error_with_code(e)
 
 
