@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import json
-import logging
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -21,8 +20,7 @@ from loom_source_worker.mcp_client import (
 
 _ENDPOINT = "https://source.example/mcp"
 _DOCUMENT = "mcp://fixture/document"
-_PRIVATE_MARKER = "synthetic-private-malformed-response"
-_MALFORMED = b'{"result":"' + _PRIVATE_MARKER.encode() + b'",'
+_MALFORMED = b'{"result":"synthetic-malformed-response",'
 _INPUT_SCHEMA = {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]}
 _OUTPUT_SCHEMA = {"type": "object"}
 _APPROVED_TOOL = {"name": "read", "inputSchema": _INPUT_SCHEMA, "outputSchema": _OUTPUT_SCHEMA}
@@ -188,10 +186,7 @@ async def test_bounded_discovery_pages_without_the_sdk_caching_helper(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("method", ["initialize", "resources/read"])
-async def test_malformed_json_finishes_rpc_before_sdk_close(
-    method: str, caplog: pytest.LogCaptureFixture
-) -> None:
-    caplog.set_level(logging.DEBUG)
+async def test_malformed_json_finishes_rpc_before_sdk_close(method: str) -> None:
     source = _Source()
     source.malformed_method = method
 
@@ -212,7 +207,6 @@ async def test_malformed_json_finishes_rpc_before_sdk_close(
         else ["initialize", "notifications/initialized", "resources/read"]
     )
     assert source.closed
-    assert _PRIVATE_MARKER not in caplog.text
 
 
 @pytest.mark.asyncio

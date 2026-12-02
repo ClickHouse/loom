@@ -298,6 +298,7 @@ def _server_config(app: Starlette, limits: ReadLimits) -> uvicorn.Config:
 
 
 def main() -> None:
+    # SDK and HTTP diagnostics can carry upstream replies and document content.
     logging.disable(sys.maxsize)
     os.environ.pop("SSLKEYLOGFILE", None)
     os.umask(0o077)

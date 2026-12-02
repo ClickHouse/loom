@@ -1,20 +1,15 @@
-"""Network and logging boundaries for the outbound MCP client."""
+"""Network boundaries for the outbound MCP client."""
 
 from __future__ import annotations
 
 import asyncio
 import ipaddress
-import logging
-from collections.abc import Iterator
-from contextlib import contextmanager
-from contextvars import ContextVar
 from typing import Literal
 
 import dns.asyncresolver
 import dns.exception
 import dns.resolver
 
-_PRIVATE = ContextVar("mcp_private_work", default=False)
 _NAT64 = ipaddress.IPv6Network("64:ff9b::/96")
 _Address = ipaddress.IPv4Address | ipaddress.IPv6Address
 
@@ -23,33 +18,6 @@ class AddressResolutionError(Exception):
     def __init__(self, code: Literal["unavailable", "timeout"]) -> None:
         super().__init__(code)
         self.code = code
-
-
-class _PrivateFilter(logging.Filter):
-    def filter(self, record: logging.LogRecord) -> bool:
-        return not _PRIVATE.get()
-
-
-_PRIVATE_FILTER = _PrivateFilter()
-
-
-@contextmanager
-def private_work() -> Iterator[None]:
-    """Drop SDK diagnostics in this context and tasks spawned from it."""
-    root = logging.getLogger()
-    handlers = set(root.handlers)
-    if logging.lastResort is not None:
-        handlers.add(logging.lastResort)
-    for logger in root.manager.loggerDict.copy().values():
-        if isinstance(logger, logging.Logger):
-            handlers.update(logger.handlers)
-    for handler in handlers:
-        handler.addFilter(_PRIVATE_FILTER)
-    token = _PRIVATE.set(True)
-    try:
-        yield
-    finally:
-        _PRIVATE.reset(token)
 
 
 def _is_public(address: _Address) -> bool:

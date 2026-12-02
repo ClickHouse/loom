@@ -11,7 +11,7 @@ import copy
 import json
 import math
 from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import AsyncExitStack, ExitStack
+from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Any, Literal, TypeVar, get_args
@@ -27,7 +27,7 @@ from pydantic import AnyUrl, ValidationError
 from referencing import Registry
 from referencing.exceptions import Unresolvable
 
-from ._mcp_transport import AddressResolutionError, private_work, resolve_public_address
+from ._mcp_transport import AddressResolutionError, resolve_public_address
 from ._syntax import MAX_TOKEN_CHARS, visible_ascii
 
 ErrorCode = Literal[
@@ -81,6 +81,12 @@ def _error_code(error: BaseException) -> ErrorCode:
             if code in codes:
                 return code
     return "protocol"
+
+
+# Failures that also stop the closing DELETE: lost authority, or no time left to send it.
+_CLOSE_REFUSALS: frozenset[ErrorCode] = frozenset({"denied", "reconnect", "timeout"})
+# Failures of the closing DELETE that still replace a completed read's result.
+_AUTHORITY_REFUSALS: frozenset[ErrorCode] = frozenset({"denied", "reconnect"})
 
 
 def _guard_state(deadline: float, failure: ErrorCode | None, *, active: bool = True) -> None:
@@ -505,8 +511,9 @@ def _tool_value(
             raise MCPSourceError("protocol")
         block = result.content[0]
         assert isinstance(block, types.TextContent)  # every block was checked above
-        value = _text_json(block.text, limits.max_content_bytes, policy)
-    _validate(mapping.output_schema, value, limits.max_content_bytes, policy)
+        value = _text_json(block.text, limits.max_wire_bytes, policy)
+    # The document text alone is held to max_content_bytes, in _evidence.
+    _validate(mapping.output_schema, value, limits.max_wire_bytes, policy)
     return value
 
 
@@ -617,7 +624,11 @@ class _PinnedTransport(httpx.AsyncBaseTransport):
         return self.failed.result()
 
     def _check_state(self) -> None:
-        _guard_state(self.deadline, self.failure)
+        failure = self.failure
+        if self.terminate_only and failure not in _CLOSE_REFUSALS:
+            # The closing DELETE still releases a session whose read failed.
+            failure = None
+        _guard_state(self.deadline, failure)
 
     async def _authorize(self) -> None:
         self._check_state()
@@ -766,7 +777,8 @@ class MCPSourceClient:
 
     ``validate_access`` must return only while the caller still has authority.
     It may run concurrently for protocol I/O. It can raise ``MCPSourceError('denied')``
-    to revoke access. Keep outbound SDK and HTTP tracing disabled in the worker.
+    to revoke access. SDK and HTTP diagnostics are not filtered: keep logging and tracing
+    disabled in the process, as the worker's ``main`` does.
     """
 
     def __init__(
@@ -798,7 +810,6 @@ class MCPSourceClient:
             raise MCPSourceError("config")
         if config.read is not None:
             validate_mcp_tool_mapping(config.read, policy=self._config.data_policy)
-        self._privacy: ExitStack | None = None
         self._owner_task: asyncio.Task[None] | None = None
         self._ready: asyncio.Future[None] | None = None
         self._closing = False
@@ -806,6 +817,7 @@ class MCPSourceClient:
         self._session: ClientSession | None = None
         self._transport: _PinnedTransport | None = None
         self._operation_failure: ErrorCode | None = None
+        self._read_completed = False
         self._deadline = 0.0
         self._outer_deadline = deadline
         self._resources = False
@@ -826,13 +838,15 @@ class MCPSourceClient:
     def _check_state(self, *, require_session: bool = False) -> None:
         owner = self._owner_task
         lifecycle = not require_session and asyncio.current_task() is owner
-        failure = self._operation_failure
-        # A cancelled read may still release its stateful session with current authority.
-        if lifecycle and self._closing and failure == "closed":
+        failures = (
+            self._operation_failure,
+            self._owner_failure,
+            self._transport.failure if self._transport is not None else None,
+        )
+        failure = next((code for code in failures if code is not None), None)
+        # A failed or cancelled read still releases its stateful session with current authority.
+        if lifecycle and self._closing and not _CLOSE_REFUSALS.intersection(failures):
             failure = None
-        failure = failure or self._owner_failure
-        if failure is None and self._transport is not None:
-            failure = self._transport.failure
         active = (
             owner is not None
             and not owner.done()
@@ -862,8 +876,6 @@ class MCPSourceClient:
     async def __aenter__(self) -> MCPSourceClient:
         if self._owner_task is not None or self._deadline:
             raise MCPSourceError("closed")
-        self._privacy = ExitStack()
-        self._privacy.enter_context(private_work())
         loop = asyncio.get_running_loop()
         self._deadline = loop.time() + self._config.limits.timeout_seconds
         if self._outer_deadline is not None:
@@ -879,40 +891,33 @@ class MCPSourceClient:
                 await self._close()
             except asyncio.CancelledError:
                 pass
-            finally:
-                self._leave_private()
             raise
         except Exception as error:  # noqa: BLE001 — only fixed initialization failures reach callers
-            try:
-                await self._close()
-                code = self._owner_failure or _error_code(error)
-            finally:
-                self._leave_private()
-            raise MCPSourceError(code) from None
+            await self._close()
+            raise MCPSourceError(self._owner_failure or _error_code(error)) from None
 
     async def _serve_session(self) -> None:
         # SDK AnyIO scopes are entered and exited by this one lifecycle owner.
-        with private_work():
-            try:
-                async with AsyncExitStack() as stack:
-                    async with asyncio.timeout_at(self._deadline):
-                        await self._initialize(stack)
-                        assert self._ready is not None
-                        if not self._ready.done():
-                            self._ready.set_result(None)
-                        await asyncio.Future[None]()
-            except (
-                Exception,  # noqa: BLE001 — SDK lifecycle failures must remain fixed codes
-                asyncio.CancelledError,
-            ) as error:
-                failure = self._transport.failure if self._transport else None
-                expected_close = self._closing and isinstance(error, asyncio.CancelledError)
-                if failure is not None or not expected_close:
-                    self._owner_failure = failure or _error_code(error)
-                if self._ready is not None and not self._ready.done():
-                    self._ready.set_exception(MCPSourceError(self._owner_failure or "closed"))
-            finally:
-                self._session = None
+        try:
+            async with AsyncExitStack() as stack:
+                async with asyncio.timeout_at(self._deadline):
+                    await self._initialize(stack)
+                    assert self._ready is not None
+                    if not self._ready.done():
+                        self._ready.set_result(None)
+                    await asyncio.Future[None]()
+        except (
+            Exception,  # noqa: BLE001 — SDK lifecycle failures must remain fixed codes
+            asyncio.CancelledError,
+        ) as error:
+            failure = self._transport.failure if self._transport else None
+            expected_close = self._closing and isinstance(error, asyncio.CancelledError)
+            if failure is not None or not expected_close:
+                self._owner_failure = failure or _error_code(error)
+            if self._ready is not None and not self._ready.done():
+                self._ready.set_exception(MCPSourceError(self._owner_failure or "closed"))
+        finally:
+            self._session = None
 
     async def _initialize(self, stack: AsyncExitStack) -> None:
         # The transport checks current access before each request, the first included.
@@ -971,19 +976,15 @@ class MCPSourceClient:
         if interrupted is not None:
             raise interrupted
 
-    def _leave_private(self) -> None:
-        privacy, self._privacy = self._privacy, None
-        if privacy is not None:
-            privacy.close()
-
     async def __aexit__(self, exc_type: Any, error: BaseException | None, traceback: Any) -> None:
-        try:
-            await self._close()
-            failure = self._owner_failure
-            if error is None and failure is not None and self._operation_failure is None:
-                raise MCPSourceError(failure)
-        finally:
-            self._leave_private()
+        await self._close()
+        failure = self._owner_failure
+        if error is not None or failure is None or self._operation_failure is not None:
+            return
+        # After a completed read, only lost authority replaces its result; the caller
+        # rechecks authority itself before it delivers the result.
+        if not self._read_completed or failure in _AUTHORITY_REFUSALS:
+            raise MCPSourceError(failure)
 
     async def _message_handler(self, message: Any) -> None:
         if isinstance(message, Exception):
@@ -995,8 +996,9 @@ class MCPSourceClient:
             self._tool_epoch += 1
 
     async def _run(self, action: Callable[[ClientSession], Awaitable[_T]]) -> _T:
-        with private_work():
-            return await self._execute(action)
+        result = await self._execute(action)
+        self._read_completed = True
+        return result
 
     async def _request(self, action: Callable[[ClientSession], Awaitable[_T]]) -> _T:
         # The SDK RPC can keep waiting after its HTTP task has refused the request.

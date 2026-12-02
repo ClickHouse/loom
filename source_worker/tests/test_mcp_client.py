@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import json
-import logging
 from collections.abc import AsyncIterator
 from dataclasses import FrozenInstanceError, replace
 from typing import Any
@@ -106,6 +105,8 @@ class _Source(httpx.MockTransport):
         self.resource_extensions: dict[str, Any] = {}
         self.notifications: _IdleBody | None = None
         self.termination: _IdleBody | None = None
+        self.termination_status = 204
+        self.termination_error: httpx.TransportError | None = None
         self.change_tools_during_discovery = False
 
     async def aclose(self) -> None:
@@ -115,7 +116,6 @@ class _Source(httpx.MockTransport):
         self.closed = True
 
     async def respond(self, request: httpx.Request) -> httpx.Response:
-        logging.getLogger("mcp.fixture").warning("synthetic private diagnostic")
         if request.method != "POST":
             self.calls.append((request, request.method))
             if request.method == "GET" and self.notifications is not None:
@@ -123,9 +123,13 @@ class _Source(httpx.MockTransport):
                 return httpx.Response(
                     200, stream=self.notifications, headers={"content-type": "text/event-stream"}
                 )
-            if request.method == "DELETE" and self.termination is not None:
-                return httpx.Response(200, stream=self.termination)
-            return httpx.Response(405 if request.method == "GET" else 204)
+            if request.method == "DELETE":
+                if self.termination_error is not None:
+                    raise self.termination_error
+                if self.termination is not None:
+                    return httpx.Response(200, stream=self.termination)
+                return httpx.Response(self.termination_status)
+            return httpx.Response(405)
         body = json.loads(request.content)
         method = body["method"]
         self.calls.append((request, method))
@@ -269,7 +273,7 @@ async def test_maps_the_upstream_http_refusal(status: int, code: str, pin: list[
 
 @pytest.mark.asyncio
 async def test_resource_read_pins_origin_and_sends_only_exact_audience_bearer(
-    pin: list[str], caplog: pytest.LogCaptureFixture
+    pin: list[str],
 ) -> None:
     source = _Source()
     config = MCPSourceConfig(_ENDPOINT, _AUDIENCE, approved_resource_ids=(_DOCUMENT,))
@@ -283,9 +287,6 @@ async def test_resource_read_pins_origin_and_sends_only_exact_audience_bearer(
         assert (item.resource_id, item.text) == (_DOCUMENT, "synthetic text")
     assert pin == ["source.example"]
     assert source.closed
-    assert "synthetic private diagnostic" not in caplog.text
-    logging.getLogger("mcp.fixture").warning("synthetic public diagnostic")
-    assert "synthetic public diagnostic" in caplog.text
     for request, _method in source.calls:
         assert str(request.url) == "https://[2600::10]:8443/mcp"
         assert request.headers["host"] == "source.example:8443"
@@ -388,6 +389,63 @@ async def test_closing_delete_is_outside_the_request_budget(pin: list[str]) -> N
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status", "error"),
+    [(202, None), (500, None), (204, httpx.ConnectError("synthetic network detail"))],
+)
+async def test_failed_closing_delete_keeps_a_completed_read(
+    pin: list[str], status: int, error: httpx.TransportError | None
+) -> None:
+    source = _Source()
+    source.termination_status, source.termination_error = status, error
+    async with _client(source, approved_resource_ids=(_DOCUMENT,)) as client:
+        item = await client.read(_DOCUMENT)
+    assert item.text == "synthetic text"
+    assert [method for _, method in source.calls][-1] == "DELETE"
+
+
+@pytest.mark.asyncio
+async def test_revocation_at_the_closing_delete_replaces_a_completed_read(
+    pin: list[str],
+) -> None:
+    source = _Source()
+    revoked = False
+
+    async def validate_access() -> None:
+        if revoked:
+            raise MCPSourceError("denied")
+
+    config = MCPSourceConfig(_ENDPOINT, approved_resource_ids=(_DOCUMENT,))
+    with pytest.raises(MCPSourceError, match="^MCP source denied$"):
+        async with MCPSourceClient(
+            config, None, validate_access=validate_access, _transport=source
+        ) as client:
+            await client.read(_DOCUMENT)
+            revoked = True
+    assert "DELETE" not in [method for _, method in source.calls]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["schema", "content limit", "wire limit"])
+async def test_failed_read_still_terminates_the_session(pin: list[str], failure: str) -> None:
+    source, mapping = _mapped_source()
+    config: dict[str, Any] = {"read": mapping}
+    if failure == "schema":
+        del source.tool_result["structuredContent"]["id"]
+    elif failure == "content limit":
+        source.tool_result["structuredContent"]["text"] = "x" * 64
+        config["limits"] = MCPLimits(max_content_bytes=32)
+    else:
+        source.tool_result["structuredContent"]["text"] = "x" * 1024
+        config["limits"] = MCPLimits(max_wire_bytes=1024)
+    code = failure.rpartition(" ")[2]
+    async with _client(source, approved_resource_ids=(_DOCUMENT,), **config) as client:
+        with pytest.raises(MCPSourceError, match=f"^MCP source {code}$"):
+            await client.read(_DOCUMENT)
+    assert [method for _, method in source.calls][-1] == "DELETE"
+
+
+@pytest.mark.asyncio
 async def test_unapproved_resource_id_poison_session(pin: list[str]) -> None:
     source = _Source()
     async with _client(source, approved_resource_ids=(_DOCUMENT,)) as client:
@@ -450,6 +508,34 @@ async def test_content_limits_count_utf8_bytes_not_escapes(pin: list[str]) -> No
         limits=MCPLimits(max_content_bytes=1000),
     ) as client:
         assert (await client.read(_DOCUMENT)).text == text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("result_format", ["structured", "json_text"])
+@pytest.mark.parametrize("over", [False, True])
+async def test_content_limit_counts_only_the_mapped_document_text(
+    pin: list[str], result_format: str, over: bool
+) -> None:
+    source, mapping = _mapped_source()
+    mapping = replace(mapping, result_format=result_format)
+    # 1,000 bytes of text, the limit, or one more; its JSON encoding is over 1,400 bytes.
+    text = '"\n' * 300 + "x" * (401 if over else 400)
+    document = {**source.tool_result["structuredContent"], "text": text}
+    if result_format == "structured":
+        source.tool_result["structuredContent"] = document
+    else:
+        source.tool_result = {"content": [{"type": "text", "text": json.dumps(document)}]}
+    async with _client(
+        source,
+        read=mapping,
+        approved_resource_ids=(_DOCUMENT,),
+        limits=MCPLimits(max_content_bytes=1000),
+    ) as client:
+        if over:
+            with pytest.raises(MCPSourceError, match="^MCP source limit$"):
+                await client.read(_DOCUMENT)
+        else:
+            assert (await client.read(_DOCUMENT)).text == text
 
 
 @pytest.mark.asyncio
