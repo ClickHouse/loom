@@ -30,6 +30,7 @@ from server.code.domain.units import CodeUnit, estimate_json_tokens
 from server.core import ch
 from server.observability import degradations
 from server.settings import settings
+from tests.unit.clock_fake import ManualClock
 
 pytestmark = pytest.mark.code_lead
 
@@ -400,10 +401,11 @@ def test_the_legs_statements_stop_near_the_wall_outside_caller_shaped_ceilings(m
         return CodeCallersOutput(edges=[], seed_symbols=[])
 
     monkeypatch.setattr(settings, "ch_caller_shaped_max_execution_s", 5.0)
+    monkeypatch.setattr(ch.time, "monotonic", ManualClock().monotonic)
     ops = _Ops(**{"code.callers": record})
     with ch.caller_shaped():
         _run_leads(monkeypatch, ops, wall=0.5)
-    assert seen["settings"]["max_execution_time"] == pytest.approx(0.75, abs=0.05)
+    assert seen["settings"]["max_execution_time"] == 0.75
     assert "read_overflow_mode" not in seen["settings"]
 
 
@@ -456,8 +458,9 @@ def test_a_load_a_leg_starts_for_others_runs_outside_the_lane(monkeypatch):
         await grant_cache._shared_load({}, ("o", "k"), 0, load)
         return CodeCallersOutput(edges=[], seed_symbols=[])
 
+    monkeypatch.setattr(ch.time, "monotonic", ManualClock().monotonic)
     _run_leads(monkeypatch, _Ops(**{"code.callers": callers}), wall=0.5)
-    assert seen["leg"] == (True, pytest.approx(0.75, abs=0.05))
+    assert seen["leg"] == (True, 0.75)
     assert seen["load"] == (None, settings.ch_timeout_read_s)
 
 
@@ -697,6 +700,49 @@ def test_code_symbol_serves_every_leg_beside_its_other_blocks(monkeypatch):
 
 
 @pytest.mark.usefixtures("_intel_on")
+def test_a_handler_that_fails_before_its_joins_cancels_the_lead_task(monkeypatch):
+    """`_SymbolLegs.cancel()` reaps the lead task when a read beside it raises, so its legs
+    do not run on after the request has failed."""
+    from server.code.api.models_symbol import CodeSymbolInput
+    from server.code.app.symbol import outline
+    from server.code.app.symbol import symbol as h
+
+    seen: list[str] = []
+
+    async def leads(*_a: Any, **_k: Any) -> list[dict[str, Any]]:
+        seen.append("started")
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            seen.append("cancelled")
+            raise
+        return []
+
+    async def rank(*_a: Any, **_k: Any) -> Any:
+        raise RuntimeError("fan-in read failed")
+
+    async def body(*_a: Any) -> str:
+        return "<body>"
+
+    monkeypatch.setattr(lead, "definition_leads", leads)
+    monkeypatch.setattr(h, "_rank_by_fan_in", rank)
+
+    async def go() -> list[str]:
+        with (
+            patch.object(h, "CodeRepo", return_value=_Repo()),
+            patch.object(h, "symbol_body", new=body),
+            patch.object(outline, "symbol_body", new=body),
+            patch.object(h, "schedule_code_trace", new=lambda **k: None),
+            pytest.raises(RuntimeError, match="fan-in"),
+        ):
+            await h.handle_code_symbol(CodeSymbolInput(name="DB::Foo::bar", include_lessons=False))
+        await asyncio.sleep(0)  # the cancellation lands; without it the task sleeps on
+        return list(seen)
+
+    assert asyncio.run(go()) == ["started", "cancelled"]
+
+
+@pytest.mark.usefixtures("_intel_on")
 def test_a_token_budget_the_block_does_not_fit_withholds_it(monkeypatch):
     whole, _, _ = _symbol(monkeypatch, name="DB::Foo::bar", lead=False)
     block, defs = estimate_json_tokens([_LED]), whole.tokens_returned
@@ -889,9 +935,10 @@ def test_reads_every_request_keeps_run_outside_a_full_lane(monkeypatch, real_cli
 
 
 def test_no_refused_lane_statement_is_kept_by_a_cache_every_request_reads(monkeypatch, real_client):
-    """Refuse each of one call's lane statements in turn: every process-wide cache then
-    holds what it holds after a call with no refusal, or nothing, so the next request reads
-    again rather than taking the refusal as its answer."""
+    """Refuse each of one call's lane statements in turn: the leg that sent it reads busy,
+    and every process-wide cache holds what it holds after a call with no refusal, or
+    nothing, so the next request reads again rather than taking the refusal as its
+    answer."""
     from server.code.app import coverage as code_coverage
     from server.code.app import ttl_cache
     from server.core import ch_schema_guard
@@ -936,10 +983,10 @@ def test_no_refused_lane_statement_is_kept_by_a_cache_every_request_reads(monkey
         code_coverage.reset_control_cache()
         binding._OVERRIDES_AT = -math.inf
 
-    def kept_after(at: int) -> dict[str, Any]:
+    def kept_after(at: int) -> tuple[str, dict[str, Any]]:
         reset()
         refuse.update(at=at, count=0)
-        _unread_of_calls(1)
+        (unread,) = _unread_of_calls(1)
         kept = {
             f"ttl{i}:{key}": value
             for i, cache in enumerate(ttl_cache._CACHES)
@@ -952,14 +999,18 @@ def test_no_refused_lane_statement_is_kept_by_a_cache_every_request_reads(monkey
             kept["guard"] = ch_schema_guard._schema_guard["tables"]
         if binding._OVERRIDES_AT > -math.inf:
             kept["overrides"] = (binding._OVERRIDES, binding._BRANCH_OF)
-        return kept
+        return unread, kept
 
     try:
-        clean = kept_after(0)
+        unread, clean = kept_after(0)
         statements = refuse["count"]
-        assert statements > 20 and {"status", "guard", "overrides"} <= set(clean)
+        assert unread == "" and statements > 20
+        assert {"status", "guard", "overrides"} <= set(clean)
         for at in range(1, statements + 1):
-            kept = kept_after(at)
+            unread, kept = kept_after(at)
+            # the refused leg reads busy, its op's handler having swallowed the refusal or
+            # not, and the other two answer
+            assert re.fullmatch(r"(callers|tested|changed_by):busy", unread), (at, unread)
             assert {k: v for k, v in kept.items() if clean.get(k) != v} == {}, at
     finally:
         reset()

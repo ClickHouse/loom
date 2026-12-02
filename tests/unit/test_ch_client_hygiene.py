@@ -22,6 +22,7 @@ import server.core.ch as ch_mod
 from server.core import ch_errors, ch_writes
 from server.core.errors import BackendTimeoutError, BackendUnavailableError, OverloadedError
 from server.settings import settings
+from tests.unit.clock_fake import ManualClock
 
 _NET = "Network Error: Server disconnected"
 
@@ -532,31 +533,36 @@ async def test_a_callers_statements_past_its_width_wait_for_its_own_slots(
     assert [key for k, key, _s in fake.calls if k == "query"] == ["SELECT slow"] * 2
 
 
-async def test_a_best_effort_statement_is_bounded_by_what_is_left_of_its_deadline() -> None:
-    claim = ch_mod.BestEffortClaim(ch_mod.BestEffortSlots(limit=1), asyncio.Semaphore(1))
+def test_a_best_effort_statement_is_bounded_by_what_is_left_of_its_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = ManualClock()
+    monkeypatch.setattr(ch_mod.time, "monotonic", clock.monotonic)
+    claim = ch_mod.BestEffortClaim(ch_mod.BestEffortSlots(limit=1), asyncio.Semaphore(1), 0.75)
     with ch_mod.statement_timeout(5.0), ch_mod.best_effort(claim):
-        claim.deadline = time.monotonic() + 0.3
-        assert ch_mod.class_timeout_s("read") == pytest.approx(0.3, abs=0.05)
-        await asyncio.sleep(0.1)
-        assert ch_mod.class_timeout_s("read") == pytest.approx(0.2, abs=0.05)
-        claim.deadline = time.monotonic() - 1.0
+        assert ch_mod.class_timeout_s("read") == 0.75
+        clock.advance(0.25)
+        assert ch_mod.class_timeout_s("read") == 0.5
+        clock.advance(1.0)
         assert ch_mod.class_timeout_s("read") == ch_mod._PAST_DEADLINE_S
 
 
-async def test_a_best_effort_deadline_caps_the_class_default_and_never_raises_it(
+def test_a_best_effort_deadline_caps_the_class_default_and_never_raises_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    claim = ch_mod.BestEffortClaim(
-        ch_mod.BestEffortSlots(limit=1), asyncio.Semaphore(1), deadline=time.monotonic() + 5.0
-    )
+    clock = ManualClock()
+    monkeypatch.setattr(ch_mod.time, "monotonic", clock.monotonic)
+    claim = ch_mod.BestEffortClaim(ch_mod.BestEffortSlots(limit=1), asyncio.Semaphore(1), 5.0)
     with ch_mod.best_effort(claim):
-        monkeypatch.setattr(settings, "ch_timeout_read_s", 0.2)
-        assert ch_mod.class_timeout_s("read") == 0.2
+        monkeypatch.setattr(settings, "ch_timeout_read_s", 0.25)
+        assert ch_mod.class_timeout_s("read") == 0.25
         monkeypatch.setattr(settings, "ch_timeout_read_s", 0.0)
-        assert ch_mod.class_timeout_s("read") == pytest.approx(5.0, abs=0.1)
+        assert ch_mod.class_timeout_s("read") == 5.0
 
 
-async def test_work_shared_beyond_a_best_effort_block_runs_outside_it() -> None:
+async def test_work_shared_beyond_a_best_effort_block_runs_outside_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """A deferred write or a held task a best-effort block starts outlives it, and a
     process-wide cache it fills inline is every request's: none takes the block's share of
     the pool or its deadline, while a `statement_timeout()` around the block (a claim's
@@ -566,9 +572,8 @@ async def test_work_shared_beyond_a_best_effort_block_runs_outside_it() -> None:
     async def _scope() -> tuple[Any, float]:
         return ch_mod._best_effort_var.get(), ch_mod.class_timeout_s("write")
 
-    claim = ch_mod.BestEffortClaim(
-        ch_mod.BestEffortSlots(limit=1), asyncio.Semaphore(1), deadline=time.monotonic() + 0.3
-    )
+    monkeypatch.setattr(ch_mod.time, "monotonic", ManualClock().monotonic)
+    claim = ch_mod.BestEffortClaim(ch_mod.BestEffortSlots(limit=1), asyncio.Semaphore(1), 0.75)
     with ch_mod.statement_timeout(5.0), ch_mod.best_effort(claim):
         inside = await asyncio.ensure_future(_scope())
         held = await TaskSet().spawn(_scope(), name="t")
@@ -576,7 +581,7 @@ async def test_work_shared_beyond_a_best_effort_block_runs_outside_it() -> None:
         with ch_mod.shared_work():
             inline = await _scope()
         after = ch_mod._best_effort_var.get()
-    assert inside[0] is claim and inside[1] == pytest.approx(0.3, abs=0.05)
+    assert inside == (claim, 0.75)
     assert held == deferred == inline == (None, 5.0)
     assert after is claim
 
