@@ -19,7 +19,6 @@ if TYPE_CHECKING:
 
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-_MAX_WORKERS = 256  # not a setting: bounds the in-memory route directory
 _MAX_PROFILES_PER_WORKER = 4096  # not a setting: bounds profile lookup for one worker
 # not a setting: a 4,000,000-byte document at worst-case JSON escaping, plus its envelope
 _MAX_WORKER_RESPONSE_BYTES = 25_000_000
@@ -89,7 +88,8 @@ class WorkerRoutes:
 @asynccontextmanager
 async def open_worker_routes(routes: tuple[WorkerRoute, ...]) -> AsyncIterator[WorkerRoutes]:
     """Create one bounded client pool per configured worker and close them on shutdown."""
-    if len(routes) > _MAX_WORKERS or len({route.worker_id for route in routes}) != len(routes):
+    # The routes file bounds the worker count; a worker appears once.
+    if len({route.worker_id for route in routes}) != len(routes):
         raise ValueError("invalid source worker route count")
     async with AsyncExitStack() as stack:
         channels = {}

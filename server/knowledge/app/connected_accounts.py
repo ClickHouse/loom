@@ -496,26 +496,23 @@ async def stop_subjects(
     revocations have run."""
     set_query_tag("knowledge.connected_accounts.stop_subjects")
     ended = []
+    spellings: dict[tuple[str, str], list[str]] = {}
     async with asyncio.timeout(settings.knowledge_connected_stop_timeout_s):
         found = await store.owned(subjects, org=org)
         if respect_cutoff:
-            wanted = set(subjects)
             known = {(account.org, account.subject) for account in found}
-            for owner_org, owner in await store.owner_identities(org=org):
-                if (owner_org, owner) in known:
-                    continue
-                spellings = await aliases.verified_spellings(owner_org, owner)
-                if wanted.intersection(spellings):
-                    # Verified ties are org-specific. Never canonicalize in one org
-                    # and then use that identity to stop rows in another org.
-                    found.extend(await store.owned([owner], org=owner_org))
+            identities = await store.owner_identities(org=org)
+            for owner_org, owner in await _alias_tied(identities, known, subjects, spellings):
+                # Verified ties are org-specific. Never canonicalize in one org
+                # and then use that identity to stop rows in another org.
+                found.extend(await store.owned([owner], org=owner_org))
         for account in found:
             async with account_lease(account.org, account.subject, account.kind):
                 current = await store.get(account.org, account.subject, account.kind)
                 if current is not None:
                     if respect_cutoff:
-                        spellings = await aliases.verified_spellings(current.org, current.subject)
-                        cutoffs = await revocation.cutoffs(spellings)
+                        tied = await aliases.verified_spellings(current.org, current.subject)
+                        cutoffs = await revocation.cutoffs(tied)
                         since = int(current.connected_at.timestamp()) if current.connected_at else 0
                         if not any(revocation.kills(row, since) for row in cutoffs.values()):
                             continue
@@ -535,11 +532,34 @@ async def stop_subjects(
             await _revoke(account, credential=credential, deadline=deadline)
     if erase_owner:
         async with asyncio.timeout(settings.knowledge_connected_stop_timeout_s):
-            await _erase_worker_owners(subjects, org, found)
+            await _erase_worker_owners(subjects, org, found, spellings)
+
+
+async def _alias_tied(
+    identities: list[tuple[str, str]],
+    known: set[tuple[str, str]],
+    subjects: list[str],
+    spellings: dict[tuple[str, str], list[str]],
+) -> list[tuple[str, str]]:
+    """The owners in `identities` beyond `known` that a verified alias ties to one of
+    `subjects` in their own org; each owner's spellings, once read, stay in `spellings`."""
+    wanted = set(subjects)
+    tied = []
+    for owner_org, owner in identities:
+        if (owner_org, owner) in known:
+            continue
+        if (owner_org, owner) not in spellings:
+            spellings[owner_org, owner] = await aliases.verified_spellings(owner_org, owner)
+        if wanted.intersection(spellings[owner_org, owner]):
+            tied.append((owner_org, owner))
+    return tied
 
 
 async def _erase_worker_owners(
-    subjects: list[str], org: str | None, accounts: list[ConnectedAccount]
+    subjects: list[str],
+    org: str | None,
+    accounts: list[ConnectedAccount],
+    spellings: dict[tuple[str, str], list[str]],
 ) -> None:
     """Delete the source worker rows of each connected-account owner in `accounts`, each
     owner named by one of `subjects`, and each owner a verified alias ties to one of
@@ -547,14 +567,8 @@ async def _erase_worker_owners(
     owner's revocation cutoff is kept, and an unrevoked owner's are all kept."""
     owners = {(account.org, account.subject) for account in accounts}
     owners.update(await worker_accounts.owners(subjects, org=org))
-    spellings: dict[tuple[str, str], list[str]] = {}
-    wanted = set(subjects)
-    for owner_org, owner in await worker_accounts.owner_identities(org=org):
-        if (owner_org, owner) in owners:
-            continue
-        spellings[owner_org, owner] = await aliases.verified_spellings(owner_org, owner)
-        if wanted.intersection(spellings[owner_org, owner]):
-            owners.add((owner_org, owner))
+    identities = await worker_accounts.owner_identities(org=org)
+    owners.update(await _alias_tied(identities, owners, subjects, spellings))
     for owner_org, owner in sorted(owners):
         if (owner_org, owner) not in spellings:
             spellings[owner_org, owner] = await aliases.verified_spellings(owner_org, owner)

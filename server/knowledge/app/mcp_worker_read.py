@@ -178,15 +178,6 @@ class WorkerReadChannel:
             or url.fragment
         ):
             raise ValueError("worker must have an approved TLS origin")
-        if (
-            type(grant_seconds) is not int
-            or not 1 <= grant_seconds <= 30
-            or type(max_response_bytes) is not int
-            or not 1 <= max_response_bytes <= 25_000_000
-            or type(max_inflight) is not int
-            or not 1 <= max_inflight <= 256
-        ):
-            raise ValueError("invalid source worker channel limits")
         if tls is not None and (tls.verify_mode != ssl.CERT_REQUIRED or not tls.check_hostname):
             raise ValueError("worker channel TLS verification is required")
         self._worker_id = worker_id

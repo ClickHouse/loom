@@ -509,10 +509,10 @@ async def _lock_knowledge(conn: Any, org: str, namespaces: list[str]) -> None:
 async def _lock_user_knowledge(conn: Any, org: str, user_id: str) -> None:
     """Lock every namespace holding the user's documents or the dataset catalog rows
     Postgres holds of theirs (a headless source's, which an approval writes under this
-    lock), reading again once they are locked until no namespace more holds one: a
-    commit landed meanwhile is in scope. An approval adding a first Postgres row
-    elsewhere (of a dataset only ClickHouse held) is found by the residue census, and
-    the saga runs again."""
+    lock), reading again once they are locked until no namespace more holds one: a commit
+    landed meanwhile is in scope. An approval adding a first Postgres row elsewhere (of a
+    dataset only ClickHouse held) is found by the residue census, and the saga runs
+    again."""
     locked: set[str] = set()
     while True:
         held = {
