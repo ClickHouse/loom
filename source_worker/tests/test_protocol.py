@@ -77,6 +77,11 @@ class TestReadGrant(unittest.TestCase):
             with self.assertRaises(ReadGrantRefused):
                 self._verify(self._sign(**claims))
 
+    def test_refuses_a_grant_at_its_expiry(self) -> None:
+        now = int(time.time())
+        with self.assertRaises(ReadGrantRefused):
+            self._verify(self._sign(iat=now - 20, exp=now))
+
     def test_accepts_a_grant_from_an_issuer_clock_slightly_ahead(self) -> None:
         now = int(time.time())
         actual, _ = self._verify(self._sign(iat=now + 1, exp=now + 21))

@@ -283,11 +283,12 @@ exceeds the proxy's limit.
 
 `compose.yaml` starts the worker and its TLS proxy only when the `source-worker`
 profile is selected. It needs Docker Engine 28 or later, which provides the
-isolated gateway mode of the `worker-ingress` network. Place the worker configuration and public grant verifier
-under `operator/worker/config`, the credential service token under
-`operator/worker/credentials`, and the TLS server chain, private key and trusted
-client CA under `operator/proxy`. Supply these files through deployment secret
-management and keep them out of the image and repository.
+isolated gateway mode of the `worker-ingress` network. Place the worker
+configuration and public grant verifier under `operator/worker/config`, the
+credential service token under `operator/worker/credentials`, and the TLS
+server chain, private key and trusted client CA under `operator/proxy`. Supply
+these files through deployment secret management and keep them out of the
+image and repository.
 
 The proxy is reachable only from the internal `worker-ingress` network. Attach
 the approved grant issuer to that network and configure it to verify the proxy

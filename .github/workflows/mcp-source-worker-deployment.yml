@@ -86,6 +86,9 @@ jobs:
           test "$(git rev-parse HEAD)" = "$QUALIFICATION_SHA"
           chart=source_worker/chart
           cmp source_worker/proxy.conf "$chart/files/proxy.conf"
+          # The chart example pins the same proxy image as Compose, which Renovate bumps.
+          proxy=$(sed -n 's/^ *image: \(nginx:.*\)$/\1/p' source_worker/compose.yaml)
+          grep -qxF "  proxy: $proxy" "$chart/examples/qualification-values.yaml"
           helm lint --strict "$chart"
           disabled=$(helm template source-worker "$chart")
           test -z "$disabled"
