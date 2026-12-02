@@ -219,7 +219,7 @@ def test_a_path_word_is_not_what_a_question_asks_for() -> None:
     """An absolute path is a place on the machine of whoever wrote the question, and a
     file's base name names a file whatever is asked about it."""
     assert not asks_for_tests("the linter ignores the option: lint --order=strict /tmp/test.py")
-    assert not asks_for_tests('File "/home/ci/runner/app.py", line 3, in upload')
+    assert not asks_for_tests('File "/srv/ci/runner/app.py", line 3, in upload')
     assert not asks_for_tests("the run with --rcfile=/tmp/tests/lintrc ignores the option")
     assert not asks_for_docs("open ~/docs/notes.txt and compare the totals")
     assert not asks_for_tests("python test.py prints the wrong total")

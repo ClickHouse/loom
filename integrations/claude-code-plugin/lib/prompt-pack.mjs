@@ -509,7 +509,7 @@ function isPath(run) {
 }
 
 /** `query` without the words that say where a file is, which are not what it
- *  asks for: an absolute path (`/tmp/test.py`, `--rcfile=/home/ci/rc`,
+ *  asks for: an absolute path (`/tmp/test.py`, `--rcfile=/etc/lint/rc`,
  *  `~/docs/notes`) to the end of its run, a place on the machine of whoever
  *  wrote the question, and the base name of a file mention (`test.py`, the
  *  `test_io.py` of `tests/test_io.py`), which names a file whatever is asked

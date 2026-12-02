@@ -513,7 +513,7 @@ def _is_path(run: str) -> bool:
 
 def _asked_text(query: str) -> str:
     """`query` without the words that say where a file is, which are not what it asks
-    for: an absolute path (`/tmp/test.py`, `--rcfile=/home/ci/rc`, `~/docs/notes`) to
+    for: an absolute path (`/tmp/test.py`, `--rcfile=/etc/lint/rc`, `~/docs/notes`) to
     the end of its run, a place on the machine of whoever wrote the question, and the
     base name of a file mention (`test.py`, the `test_io.py` of `tests/test_io.py`),
     which names a file whatever is asked about it. A directory of a relative path is

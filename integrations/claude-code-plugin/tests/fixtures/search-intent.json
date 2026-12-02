@@ -111,7 +111,7 @@
       "docs": false
     },
     {
-      "query": "File \"/home/ci/runner/docs/app.py\", line 3, in upload: the retry gives up",
+      "query": "File \"/srv/ci/runner/docs/app.py\", line 3, in upload: the retry gives up",
       "tests": false,
       "docs": false
     },

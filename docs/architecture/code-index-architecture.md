@@ -756,7 +756,7 @@ A question asks for tests when it holds a test word (`test`, `pytest`, `fixture`
 `tutorial`). Test intent turns off the test-path penalty, the generated-file penalty, the fan-in
 prior, the kind prior and per-file saturation, and lets the definition leg return a definition on a
 test path; documentation intent turns off the prose penalty. A word that says where a
-file is asks for neither: an absolute path (`/tmp/test.py`, `--rcfile=/home/ci/rc`) is
+file is asks for neither: an absolute path (`/tmp/test.py`, `--rcfile=/etc/lint/rc`) is
 left out to the end of its run, and so is the base name of a file named with a code
 extension (`test.py`, the `test_io.py` of `tests/test_io.py`). A directory of a relative
 path is read, so `why does tests/test_io.py fail` asks for tests. A
