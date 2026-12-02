@@ -644,7 +644,8 @@ slowly for that request; on a `local` provider a replay cut short, at the pass d
 whose model call is held (the org's model calls switched off, or the enqueuer's identity
 refused or asked to wait by the gateway) becomes `held` with the reason until the hold
 ends, also with no attempt spent; meanwhile the worker claims other work, none of that
-enqueuer's requests in the namespace. A request still waiting a day
+enqueuer's requests in the namespace. A replay that extracts a fact its writer deleted
+skips that fact, writes the others and ends `done`. A request still waiting a day
 before the queue's 30-day TTL is dropped with a `loom.memory_drops` record.
 `memory.extraction_status` reports batches by `queue_id` or `status` (`pending`,
 `running`, `held`, `done`, `failed`); a token bounded to one user sees only that user's
@@ -821,6 +822,10 @@ Field lists: [operations reference](../../reference/operations.md#memory),
 ### Response fields
 
 - `written[]`: key, version, `conflict_verdict`, `peers`.
+- `refused[]`: the facts not written, each with its `memory_key` and `verdict`:
+  `blacklisted`, `blacklist_unchecked`, `pinned`, `locked`, `rejected`, or `forgotten` for
+  a value that is, or contains, one its writer deleted
+  ([refusal](./conflicts-and-refusal.md#refusal-the-blacklist)).
 - `tokens_in`, `tokens_out`, `cached_tokens_in`: cost attribution.
 - `segments`, `segmenter` (`whole` or `size`).
 - `forgotten`, `forgotten_keys`, `evidence_ids`.

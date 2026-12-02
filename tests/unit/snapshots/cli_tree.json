@@ -3338,7 +3338,7 @@
         },
         {
          "dest": "answers-purge",
-         "help": "Tombstone cached code.ask answers (after a synthesis-model upgrade, stale weaker-model answers would otherwise be served forever — the cache only self-invalidates on cited-file change). Dry run by default (counts and samples the matches); --apply tombstones.",
+         "help": "Tombstone stored code.ask answers. Dry run by default (counts and samples the matches); --apply tombstones.",
          "metavar": "answers-purge"
         },
         {
@@ -3368,7 +3368,7 @@
         },
         {
          "dest": "warm",
-         "help": "Pre-seed the code.ask answer cache from a question list (one question per line, or JSONL with a 'question' field). Each miss pays one synthesis; every future asker fleet-wide gets the cached answer. Safe to re-run: hits are free.",
+         "help": "Pre-seed the code.ask answer cache from a question list (one question per line, or JSONL with a 'question' field). Each miss pays one synthesis; every future asker fleet-wide gets the cached answer. Safe to re-run: a hit skips synthesis.",
          "metavar": "warm"
         },
         {
@@ -13102,6 +13102,7 @@
             "host",
             "credential_sha256",
             "probe_url",
+            "upstream_url",
             "wait",
             "router"
            ]
@@ -13183,6 +13184,21 @@
            "type": null,
            "required": false,
            "help": "A later cell's probe listener address (not the first's)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--upstream-url"
+           ],
+           "dest": "upstream_url",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "A later cell's internal main-port origin (with --probe-url)",
            "metavar": null
           },
           {
