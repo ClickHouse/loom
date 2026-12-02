@@ -1355,10 +1355,14 @@ the tier. A failing `module` record that no retry key names clears `scip_commit_
 (detail `module failure`), so the next passes run every module until one finishes. A
 delta refused from a retried module's base holds that module's run only: the window's
 modules still run and the watermark moves on. Each refused run is held at its target; a
-pass with several holds runs the rest. A held module is still owed, so its pass never
-records the tier `ok` or `unavailable`: the refusal's record stands, or a module that
-fails beside it names the held one too, and the unreachable modules of that pass stay
-owed with it, running again on every pass until it builds.
+pass with several holds runs the rest. A held module is still owed, and the
+unreachable modules of its pass stay owed with it, running again on every pass until it
+builds. Every pass writes the record its own modules give, whatever record it finds: a
+module that failed to build in that pass makes it `module`, since its cause is only in
+that pass's output; else a held run makes it `file_refused`, whose fix names the cap to
+raise; else an unreachable module makes it `unavailable`; else it is ok. The record
+names the held and unreachable modules beside its kind's own, so a pass that builds the
+failed module beside a hold turns its record back to `file_refused`.
 
 The record is read where each reader already looks:
 

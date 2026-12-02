@@ -98,10 +98,13 @@ def from_state(state: IndexState) -> dict[str, TierHealth]:
     return out
 
 
-def failed(prev: TierHealth | None, tier: str, error: str, now: datetime) -> TierHealth:
-    """The record after a failed pass: the run of failures goes on from `prev`."""
+def failed(
+    prev: TierHealth | None, tier: str, error: str, now: datetime, *, kind: str = ""
+) -> TierHealth:
+    """The record after a failed pass: the run of failures goes on from `prev`. Its
+    kind is `kind` when given (the tier knows it from what it ran), else `error`'s."""
     text = redact(error)
-    kind = classify(text)
+    kind = kind or classify(text)
     kept = text[-ERROR_CHARS:]
     at = _iso(now)
     ongoing = prev if prev is not None and prev.failing else None
@@ -205,9 +208,11 @@ def redact(text: str) -> str:
 # ssh's refusal, which names the methods it offered: (publickey), (password,...)
 _SSH_REFUSED = re.compile(r"permission denied \([a-z-]+(?:,[a-z-]+)*\)", re.IGNORECASE)
 
-# What a refusal that holds a run says of it (`refusal_held`): the words the record of a
-# held run that no refusal's record backs any more is classified and fixed by.
+# What a refusal that holds a run says of it (`refusal_held`): the words a held run's
+# record is fixed by when it does not carry the refusal's own words.
 REFUSAL_HELD = "held until its inputs change"
+# A refused file's own line in a record (`error_text` of a `FileRefused`).
+_REFUSAL_LINE = re.compile(r"^FileRefused: ", re.MULTILINE)
 
 # The Go harness's line for a module it skipped because it would not build.
 _MODULE_FAILED = re.compile(r"go mod download failed|scip-go failed", re.IGNORECASE)
@@ -239,8 +244,7 @@ _KINDS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("submodule_url", re.compile(r"transport 'file' not allowed", re.IGNORECASE)),
     # a file the server refused to read (`untrusted_files`): over its cap, a link, not a
     # regular file, or changed while read
-    # (`TierRefused`: a held refusal whose own record is gone, `compiler_tier`)
-    ("file_refused", re.compile(r"^(?:FileRefused|TierRefused): ", re.MULTILINE)),
+    ("file_refused", _REFUSAL_LINE),
     # A full disk also cuts a transfer short ("the remote end hung up"): before network.
     ("disk", re.compile(r"no space left on device|disk quota exceeded", re.IGNORECASE)),
     # the C/C++ harness's CMake configure failed: CMake's own last lines come before
@@ -467,11 +471,11 @@ def fix_for(kind: str, text: str, *, name_where: bool = True) -> str:
             "A file the tier reads changed while it was read: something was still writing "
             "it. The tier retries next pass; nothing in the repository needs to change."
         )
-    if kind == "file_refused" and REFUSAL_HELD in text:
+    if kind == "file_refused" and REFUSAL_HELD in text and not _REFUSAL_LINE.search(text):
         return (
             "The compiler tier refused a delta and holds its run until its inputs change; "
-            "the record that named the refusal was cleared by another writer, so which cap "
-            "it exceeded is gone. Raise LOOM_CODE_SCIP_DELTA_FILE_MAX_MB with "
+            "this record does not keep which cap it exceeded. Raise "
+            "LOOM_CODE_SCIP_DELTA_FILE_MAX_MB with "
             "LOOM_CODE_SCIP_DELTA_MAX_NODES, or LOOM_CODE_SCIP_DELTA_ROUND_MAX_NODES, "
             "within the memory the sizing in code-index-operations.md gives: a raised cap "
             "releases the hold."

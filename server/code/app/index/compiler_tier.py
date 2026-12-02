@@ -54,12 +54,8 @@ class BaseUnknown(RuntimeError):
 
 class TierDegraded(tier_health.ToolOutputError):
     """The entry's run finished and moved its watermark, but part of it failed (a Go
-    module that would not build): the tier's record says failing, the pass is no error."""
-
-
-class TierRefused(TierDegraded):
-    """A refusal still holds the entry's run, but its failing record is gone (another
-    writer cleared it): the record is the refusal's kind and fix again."""
+    module that would not build): the tier's record says failing, the pass is no error.
+    Raised with the record's kind (`module`, or `file_refused` for a run a refusal holds)."""
 
 
 class TierResult(Protocol):

@@ -28,9 +28,12 @@ a module noted `unavailable` runs again when a window changes it, or with a modu
 that failed or was held beside it. A module failure that no retry key names clears the
 watermark, so every module runs until a run gets as far as naming the modules that
 failed. Each refused delta holds the run it came from (a retry's base, or the window's),
-and a pass runs the runs that are not held. A held module is still owed: its pass never
-writes a record that does not fail (a success or an `unavailable` note), so the
-refusal's record stands, or a module failure names the held module beside its own.
+and a pass runs the runs that are not held. A held module is still owed. Every pass
+writes the record its own modules give, whatever record it finds (`_record_pass`): a
+module that failed to build in it (kind `module`), else a held run (`file_refused`,
+whose fix names the cap to raise), else a module it could not fetch (`unavailable`),
+else ok. The record names the held and unreachable modules of the pass beside its
+kind's own.
 
 House rule: the SERVER never parses protobuf — scip-go and the
 conversion run in subprocesses; the worker consumes the JSON deltas.
@@ -55,7 +58,6 @@ from typing import TYPE_CHECKING
 from server.code.app.index.compiler_tier import (
     BaseUnknown,
     TierDegraded,
-    TierRefused,
     checkout_fetch_args,
     compiler_target,
     git,
@@ -74,13 +76,14 @@ from server.code.app.index.gitrepo import (
     nul_fields,
 )
 from server.code.app.index.sandbox import tool_mounts
-from server.code.app.index.tier_health import note_unavailable
+from server.code.app.index.tier_health import error_text, note_unavailable
 from server.code.domain.index.tier_health import (
     REFUSAL_HELD,
     module_failures,
     split_module_failures,
     without_module_failures,
 )
+from server.core.datetimes import utc_now
 from server.core.paths import SCIP_HARNESS_DIR
 from server.settings import settings
 
@@ -270,8 +273,9 @@ def _failed_dir(line: str) -> str:
 
 async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResult) -> bool:
     """False when `run_tier` must keep the tier's record: the pass built nothing while a
-    module failure or an `unavailable` note stands, it just noted one, or a refused
-    delta holds the tier (`refusal_held`). True otherwise."""
+    module failure or an `unavailable` note stands, it just noted one, a refused delta
+    holds the tier (`refusal_held`), or a held run's record reads as it should. True
+    otherwise."""
     target = await compiler_target(repo, cfg)
     if not target:
         result.skipped.append(f"{cfg.namespace}: git_head not seeded")
@@ -335,25 +339,49 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResu
         target[:8],
         applied,
     )
-    # The rest is applied. A module whose dependency cannot be fetched from this host is
-    # noted, not failed; one that would not build for another reason fails the tier
-    # (its record names both, the broken last, where the kept tail keeps them). A run
-    # that builds without either clears the record. A held module is still owed: a module
-    # failure names it too, and nothing else replaces the refusal's failing record.
+    return await _record_pass(repo, cfg, failed, held)
+
+
+async def _record_pass(repo: CodeRepo, cfg: RepoConfig, failed: list[str], held: list[str]) -> bool:
+    """Write the record this pass's modules give, whatever record it finds, and return
+    whether `run_tier` writes ok. First a module that failed to build in this pass: kind
+    `module`, whose cause only this pass's output names; once it builds, the next pass
+    gives the hold's record. Else a held run: kind `file_refused`, whose fix names the
+    cap to raise. Else a module whose dependency cannot be fetched from this host: noted
+    `unavailable`, not failed. Else ok. Each record names the held and unreachable
+    modules too, the broken last, where the kept tail keeps them."""
     broken, unreachable = split_module_failures(failed)
     if broken:
-        raise TierDegraded("; ".join(unreachable + held + broken))
+        raise TierDegraded("; ".join(unreachable + held + broken), kind="module")
     if held:
-        # The refusal's record stands. One another writer cleared (an older build's pass
-        # at this commit, or a record dropped while the entry was not run) fails again.
+        # The refusal's own words name the cap it met: kept while the record carries them.
         record = await _tier_record(repo, cfg)
-        if record is None or not record.failing:
-            raise TierRefused("; ".join(unreachable + held))
-        return False  # the unreachable run again with the held module
+        cause = _refusal_cause(record)
+        error = TierDegraded(
+            "\n".join(["; ".join(unreachable + held), *cause]), kind="file_refused"
+        )
+        if record is None or not _reads_as(record, error):
+            raise error
+        return False  # it reads so already: a held run ran nothing to count
     if unreachable:
         await note_unavailable(repo, cfg.org, cfg.namespace, PRODUCER, "; ".join(unreachable))
         return False  # the note stands for this run: no success record clears it
     return True
+
+
+def _refusal_cause(record: TierHealth | None) -> list[str]:
+    """The refusal's own lines in a `file_refused` record: the cap its delta met."""
+    if record is None or not record.failing or record.kind != "file_refused":
+        return []
+    return [line for line in record.error.splitlines() if line.startswith("FileRefused: ")]
+
+
+def _reads_as(record: TierHealth, error: TierDegraded) -> bool:
+    """Whether `record` is the failing record `error` writes, but for its counters."""
+    from server.code.domain.index import tier_health
+
+    new = tier_health.failed(record, PRODUCER, error_text(error), utc_now(), kind=error.kind)
+    return record.failing and (record.kind, record.error) == (new.kind, new.error)
 
 
 async def _build(

@@ -964,3 +964,121 @@ async def test_a_held_retry_fails_a_record_another_writer_cleared(
     assert record is not None and record.failing and "svc" in record.error
     # the refusal's own kind and its cap-raising fix, not the generic one
     assert record.kind == "file_refused" and "LOOM_CODE_SCIP_DELTA_FILE_MAX_MB" in record.fix
+
+
+# The record a Go pass leaves, whatever record it finds. The window's module `lib` (from
+# `b`) builds, fails, or cannot fetch a dependency; the retry `svc` (from `a`) is held for
+# a refused delta or not owed; "healed" is a held pass whose retry of `lib` (from `b`)
+# builds now. Each row: (lib's log, svc held, lib owed) -> (state, kind, modules named).
+_LIB_LOGS = {
+    "builds": "done lib\n",
+    "broken": "skip lib: scip-go failed: x\n",
+    "unreachable": _PRIVATE.replace("svc", "lib") + "\n",
+}
+_PASSES = {
+    "builds": ("builds", False, False, ("ok", "", set())),
+    "broken": ("broken", False, False, ("failing", "module", {"lib"})),
+    "unreachable": (
+        "unreachable",
+        False,
+        False,
+        ("unavailable", "dependency_unavailable", {"lib"}),
+    ),
+    "held": ("builds", True, False, ("failing", "file_refused", {"svc"})),
+    "held+broken": ("broken", True, False, ("failing", "module", {"lib", "svc"})),
+    "held+unreachable": ("unreachable", True, False, ("failing", "file_refused", {"lib", "svc"})),
+    "healed": ("builds", True, True, ("failing", "file_refused", {"svc"})),
+}
+_REFUSED = (
+    "FileRefused: /w/scip_go_delta_x/svc.json holds 6 `{`/`[`/`,` bytes; max 5 "
+    "(code_scip_delta_max_nodes)"
+)
+
+
+def _stored(kind: str) -> str:
+    from server.code.domain.index import tier_health
+
+    t0 = datetime(2026, 1, 1, tzinfo=UTC)
+    if kind == "ok":
+        return tier_health.recovered("go", t0).to_json()
+    if kind == "module":
+        return tier_health.failed(
+            None, "go", "TierDegraded: lib: scip-go failed: old", t0
+        ).to_json()
+    if kind == "unavailable":
+        error = _PRIVATE.replace("svc", "lib").removeprefix("skip ")
+        return tier_health.unavailable(None, "go", error, t0).to_json()
+    if kind == "file_refused":
+        return tier_health.failed(None, "go", _REFUSED, t0).to_json()
+    return ""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stored", ["none", "ok", "module", "unavailable", "file_refused"])
+@pytest.mark.parametrize("this_pass", sorted(_PASSES))
+async def test_a_pass_writes_the_record_its_own_modules_give_whatever_was_stored(
+    monkeypatch, tmp_path: Path, stored: str, this_pass: str
+) -> None:
+    from server.code.app.index.compiler_tier import _refusal_hold
+    from server.code.app.index.delta_file import delta_caps
+    from server.code.domain.index import tier_health
+
+    lib_log, svc_held, lib_owed, (state_after, kind, named) = _PASSES[this_pass]
+    owed = {"svc": "a" * 40} if svc_held else {}
+    if lib_owed:
+        owed["lib"] = "b" * 40
+    state = {
+        "git_head": "c" * 40,
+        "scip_commit_go": "b" * 40,
+        "scip_commit_go_retry": json.dumps(owed) if owed else "",
+        "tier_health:go": _stored(stored),
+    }
+    if svc_held:
+        hold = _refusal_hold("a" * 40, "c" * 40, delta_caps(), w._delta_shape(_Cfg()))
+        state["scip_commit_go_refused"] = json.dumps([hold])
+    calls: list[tuple[str, str, list[str]]] = []
+
+    async def fake_harness(co, base, head, out_dir, modules, cfg):
+        calls.append((base, head, modules))
+        log = ""
+        for m in modules or ["lib", "svc"]:
+            line = _LIB_LOGS[lib_log] if m == "lib" else "done svc\n"
+            if line.startswith("done"):
+                (out_dir / f"{m}.json").write_text(
+                    json.dumps({"delta_version": 1, "commit": head, "files": []})
+                )
+            log += line
+        return log
+
+    async def fake_apply(repo, org, ns, delta):
+        from server.code.app.index.scip_delta import ScipApplyStats
+
+        return ScipApplyStats(files=0)
+
+    _host(monkeypatch, tmp_path)
+    monkeypatch.setattr(w, "git", AsyncMock())
+    monkeypatch.setattr(w, "_run_harness", fake_harness)
+    monkeypatch.setattr(w, "_module_dirs", AsyncMock(return_value=["lib", "svc"]))
+    monkeypatch.setattr(w, "_changed_paths", AsyncMock(return_value=["lib/a.go"]))
+    monkeypatch.setattr("server.code.app.index.scip_delta.apply_delta", fake_apply)
+    p1, p2 = _patched(_stateful_repo(state), [_Cfg()])
+    with p1, p2:
+        res = await w.run_pass()
+    assert not res.errors, res.errors
+    assert ("a" * 40, "c" * 40, ["svc"]) not in calls  # a held run never runs
+    # an ok pass over no record writes none: it reads as ok
+    record = tier_health.parse("go", state["tier_health:go"]) or tier_health.TierHealth("go")
+    assert (record.state, record.kind) == (state_after, kind)
+    # the record names exactly this pass's modules: held, broken and unreachable alike
+    assert {m for m in ("lib", "svc") if m in record.error} == named
+    if kind == "module":
+        assert record.fix == tier_health.fix_for("module", "")
+    elif kind == "dependency_unavailable":
+        assert "LOOM_CODE_SCIP_GO_PRIVATE" in record.fix
+    elif kind == "file_refused":
+        # the cap to raise: the one the refusal named, while its record names it
+        assert "LOOM_CODE_SCIP_DELTA_MAX_NODES" in record.fix
+        if stored == "file_refused":
+            assert record.fix == tier_health.fix_for("file_refused", _REFUSED)
+    else:
+        assert record.fix == ""
