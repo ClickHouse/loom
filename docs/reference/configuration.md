@@ -1193,6 +1193,8 @@ The memory plane outside search/ask/extraction: writes, conflicts, lifecycle, wo
 | --- | --- | --- | --- | --- |
 | `LOOM_RECALIBRATION_ENABLED` | `bool` | `True` |  | Periodically re-run the embedder calibration probe so thresholds follow a silently revised embedder. Fake providers skip. |
 | `LOOM_RECALIBRATION_INTERVAL_SECONDS` | `int` | `604800` |  | Seconds between embedder calibration probes. |
+| `LOOM_CODE_CALIBRATION_ENABLED` | `bool` | `False` |  | Calibrate a code namespace once it is embedded and has no calibration under the served embedder (a first embed, or an embedder change); one namespace a pass. |
+| `LOOM_CODE_CALIBRATION_INTERVAL_SECONDS` | `int` | `3600` |  | Seconds between code calibration passes. |
 | `LOOM_ENTITY_HEAL_INTERVAL_SECONDS` | `int` | `900` |  | Seconds between the entity extractor's mirror divergence heal, a FINAL-to-FINAL join of loom.memory and loom.memory_embeddings (343 GB/day if run every pass). Divergence arrives a few rows a day. |
 | `LOOM_PROJECTION_REPAIR_ENABLED` | `bool` | `True` |  | Retry best-effort projections (chunks, evidence links, graph side tables) that failed after the primary write. Bounded and idempotent; unsupported ones stay in ops.projection_failures.list. |
 | `LOOM_PROJECTION_REPAIR_INTERVAL_SECONDS` | `int` | `300` |  | Seconds between projection repair passes. |

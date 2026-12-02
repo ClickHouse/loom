@@ -1,0 +1,261 @@
+"""`code_calibration` calibrates a code namespace once it is embedded and has no
+calibration row under the served embedder, one namespace a pass; and a row written
+under another embedder reads as missing."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Iterator
+from typing import Any
+
+import pytest
+
+from server.code.app import admin
+from server.code.app.index import erasing
+from server.code.domain.index import repos as repos_mod
+from server.code.store import index as cr
+from server.code.workers import calibration as w
+from server.llm import customer
+from server.memory.app import embedder_calibration as ec
+from server.workers import pass_context, registry
+
+ORG = "acme"
+SERVED = "m-new"
+
+
+class _Cfg:
+    def __init__(self, ns: str) -> None:
+        self.org, self.namespace = ORG, ns
+
+
+class _CH:
+    """`loom.namespace_calibration_result`: the embedder each namespace's row names."""
+
+    def __init__(self, rows: dict[str, str]) -> None:
+        self.rows = rows
+
+    async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:
+        model = self.rows.get(str((params or {})["ns"]))
+        if model is None:
+            return None
+        return {
+            "embedder_model": model,
+            **{
+                k: 0.5
+                for k in (
+                    "similar_p10 similar_p25 similar_p50 similar_p75 distractor_p50 "
+                    "distractor_p90 noise_floor rerank_skip_above hyde_fallback_threshold "
+                    "query_rewrite_threshold abstain_threshold conflict_threshold "
+                    "duplicate_threshold"
+                ).split()
+            },
+            "similar_pairs_n": 20,
+            "distractor_pairs_n": 20,
+        }
+
+
+class _Repo:
+    """Namespaces by name: `stubs` still to embed, `embedded` live vectors."""
+
+    def __init__(self, state: dict[str, tuple[int, int]]) -> None:
+        self.state = state
+
+    async def pending_embed_chunks(
+        self, org: str, ns: str, model: str, max_attempts: int, limit: int, **_: Any
+    ) -> list[dict[str, Any]]:
+        return [{}] * min(limit, self.state[ns][0])
+
+    async def chunk_embed_coverage(self, org: str, ns: str) -> tuple[int, int]:
+        return self.state[ns][1], self.state[ns][1]
+
+
+class _Embedder:
+    model_name = SERVED
+
+
+class _World:
+    def __init__(self) -> None:
+        self.calibrated: list[str] = []
+        self.fail = False
+        self.failing: set[str] = set()
+        self.cancelled: set[str] = set()
+
+
+@pytest.fixture
+def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[_World]:
+    out = _World()
+
+    async def calibrate(org: str, ns: str) -> None:
+        out.calibrated.append(ns)
+        if ns in out.cancelled:
+            raise asyncio.CancelledError
+        if out.fail or ns in out.failing:
+            raise RuntimeError("probe failed")
+
+    async def no_erasure(org: str, ns: str) -> bool:
+        return False
+
+    async def nobody_off() -> frozenset[str]:
+        return frozenset()
+
+    monkeypatch.setattr(admin, "calibrate_namespace", calibrate)
+    monkeypatch.setattr(erasing, "being_erased", no_erasure)
+    monkeypatch.setattr(customer, "switched_off_orgs", nobody_off)
+    monkeypatch.setattr(w, "calibration_applies", lambda: True)
+    monkeypatch.setattr("server.embedding.embedder.get_embedder", lambda: _Embedder())
+    ec.clear_ns_overrides()
+    w.forget_failures()
+    yield out
+    ec.clear_ns_overrides()
+
+
+def _namespaces(
+    monkeypatch: pytest.MonkeyPatch,
+    state: dict[str, tuple[int, int]],
+    rows: dict[str, str],
+) -> None:
+    """The configured namespaces (in `state` order), their chunks, their calibration rows."""
+    monkeypatch.setattr(repos_mod, "configured_repos", lambda: [_Cfg(n) for n in state])
+    monkeypatch.setattr(cr, "CodeRepo", lambda: _Repo(state))
+    monkeypatch.setattr("server.core.ch.get_client", lambda: _CH(rows))
+
+
+async def _pass() -> w.CodeCalibrationResult:
+    pass_context.begin("code_calibration")
+    try:
+        return await w.run_pass()
+    finally:
+        pass_context.clear()
+
+
+async def test_a_drained_namespace_without_a_row_is_calibrated(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _namespaces(monkeypatch, {"a": (0, 5)}, {})
+    result = await _pass()
+    assert world.calibrated == ["a"] and result.calibrated == f"{ORG}/a"
+
+
+async def test_a_row_under_another_embedder_is_recalibrated(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _namespaces(monkeypatch, {"a": (0, 5)}, {"a": "m-old"})
+    await _pass()
+    assert world.calibrated == ["a"]
+
+
+async def test_a_namespace_still_embedding_or_empty_is_left_alone(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _namespaces(monkeypatch, {"a": (3, 5), "b": (0, 0)}, {})
+    result = await _pass()
+    assert world.calibrated == [] and result.calibrated == ""
+
+
+async def test_a_row_under_the_served_embedder_is_kept(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _namespaces(monkeypatch, {"a": (0, 5)}, {"a": SERVED})
+    await _pass()
+    assert world.calibrated == []
+
+
+async def test_one_namespace_is_calibrated_a_pass(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _namespaces(monkeypatch, {"a": (0, 5), "b": (0, 5)}, {})
+    await _pass()
+    assert world.calibrated == ["a"]
+
+
+async def test_a_failed_calibration_is_recorded_and_ends_the_pass(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.fail = True
+    _namespaces(monkeypatch, {"a": (0, 5), "b": (0, 5)}, {})
+    result = await _pass()
+    assert world.calibrated == ["a"] and len(result.errors) == 1 and result.calibrated == ""
+
+
+async def test_a_namespace_that_keeps_failing_does_not_hold_the_queue(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.failing = {"a"}
+    _namespaces(monkeypatch, {"a": (0, 5), "b": (0, 5)}, {})
+    first = await _pass()
+    second = await _pass()
+    assert world.calibrated == ["a", "b"]
+    assert first.calibrated == "" and second.calibrated == f"{ORG}/b"
+
+
+async def test_a_namespace_cancelled_at_the_deadline_does_not_hold_the_queue(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The supervisor cancels a pass past its deadline; that pass counts as a failure."""
+    world.cancelled = {"a"}
+    _namespaces(monkeypatch, {"a": (0, 5), "b": (0, 5)}, {})
+    with pytest.raises(asyncio.CancelledError):
+        await _pass()
+    second = await _pass()
+    assert world.calibrated == ["a", "b"] and second.calibrated == f"{ORG}/b"
+
+
+async def test_a_fake_embedder_is_not_calibrated_and_logs_nothing(
+    world: _World, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(w, "calibration_applies", lambda: False)
+    _namespaces(monkeypatch, {"a": (0, 5)}, {})
+    result = await _pass()
+    assert world.calibrated == [] and result.checked == 0
+    assert not [r for r in caplog.records if r.levelname == "WARNING"]
+
+
+async def test_a_failed_namespace_is_tried_again_after_the_cooldown(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = [1000.0]
+    monkeypatch.setattr(w, "_now", lambda: clock[0])
+    world.failing = {"a"}
+    _namespaces(monkeypatch, {"a": (0, 5)}, {})
+    await _pass()
+    await _pass()
+    assert world.calibrated == ["a"]
+    clock[0] += w.cooldown_seconds() + 1
+    await _pass()
+    assert world.calibrated == ["a", "a"]
+
+
+def test_the_worker_is_off_unless_enabled(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.settings import settings
+
+    def running() -> list[str]:
+        return [s.name for s in registry.enabled_workers()]
+
+    assert "code_calibration" not in running()
+    monkeypatch.setattr(settings, "code_calibration_enabled", True)
+    assert "code_calibration" in running()
+
+
+def test_the_pass_deadline_fits_one_calibration_not_the_default() -> None:
+    assert registry.pass_deadline_seconds("code_calibration") == w.MAX_PASS_SECONDS
+
+
+async def test_a_memory_row_under_another_embedder_reads_as_missing(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("server.core.ch.get_client", lambda: _CH({"mem": "m-old", "now": SERVED}))
+    assert await ec.get_namespace_calibration(ORG, "mem") is None
+    current = await ec.get_namespace_calibration(ORG, "now")
+    assert current is not None and current.embedder_model == SERVED
+
+
+async def test_a_code_row_under_another_embedder_reads_as_missing_for_the_gates(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.code.app.common import resolve_code_thresholds
+
+    monkeypatch.setattr("server.core.ch.get_client", lambda: _CH({"code-a": "m-old"}))
+    stale = await resolve_code_thresholds(ORG, "code-a")
+    monkeypatch.setattr("server.core.ch.get_client", lambda: _CH({"code-a": SERVED}))
+    ec.clear_ns_overrides()
+    assert await resolve_code_thresholds(ORG, "code-a") != stale

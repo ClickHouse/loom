@@ -161,6 +161,9 @@ async def test_a_found_namespace_row_expires_so_another_replicas_write_serves(
             return {k: v for k, v in asdict(c).items()}
 
     monkeypatch.setattr("server.core.ch.get_client", lambda: _CH())
+    monkeypatch.setattr(
+        ec, "_served_model", lambda: MODEL
+    )  # a row under another embedder is missing
     monkeypatch.setattr(ec.time, "monotonic", lambda: clock["t"])
     ec.clear_ns_overrides()
     first = await ec.get_namespace_calibration("o", "n")

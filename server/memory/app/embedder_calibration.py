@@ -715,7 +715,9 @@ async def get_namespace_calibration(org: str, namespace: str) -> CalibrationResu
         _ns_negative_at[key] = time.monotonic()
         return None
 
-    if row is None:
+    # A row written under another embedder describes another cosine scale: it reads as
+    # missing, so the cluster calibration serves until the namespace is recalibrated.
+    if row is None or str(row["embedder_model"]) != _served_model():
         _ns_overrides[key] = None
         _ns_negative_at[key] = time.monotonic()
         return None

@@ -1,0 +1,123 @@
+"""Calibration for the code plane: a namespace gets its own thresholds once it is
+embedded, and again when the embedder changes.
+
+`code.calibrate` runs only when an operator calls it, so a namespace that never
+was called serves the cluster's thresholds, and one calibrated under an old
+embedder keeps a row `get_namespace_calibration` now reads as missing. A pass
+calibrates the first configured namespace that has no calibration row under the
+served embedder and is drained under it (no stub left to embed, one live chunk at
+least), and only one, so the cost stays bounded per pass. The predicate is stateless,
+so a restart or a second replica repeats nothing: the namespace's row, once written,
+answers it. The one thing a process remembers is which namespaces were tried, and
+when: a namespace that fails, or runs past the pass
+deadline and is cancelled, would otherwise end every pass and hold the queue for the
+rest, so it waits out a cooldown and the next candidate is tried.
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from dataclasses import dataclass, field
+from typing import Any
+
+from server.code.app.index import erasing
+from server.core.errors import caller_text
+from server.llm import customer
+from server.memory.app.embedder_calibration import calibration_applies, get_namespace_calibration
+from server.settings import settings
+from server.workers.status import record_pass, set_worker_identity
+
+logger = logging.getLogger("loom.workers.code_calibration")
+
+# One calibration is a run of sequential embedding calls: the pass gets an hour rather
+# than the 900 s default, so a slow provider does not cancel the same namespace every pass.
+MAX_PASS_SECONDS = 3600.0  # not a setting: sized to one calibration, not to the interval
+
+# Namespaces (org, namespace) tried and the monotonic time of the attempt or failure; a
+# restart forgets. An attempt is recorded before it runs and cleared on success, so a
+# cancelled pass (the supervisor's deadline) cools down like a failed one.
+_failed: dict[tuple[str, str], float] = {}
+# Passes a failed namespace sits out.
+_COOLDOWN_PASSES = 3
+
+
+def _now() -> float:
+    return time.monotonic()
+
+
+def cooldown_seconds() -> float:
+    return float(settings.code_calibration_interval_seconds * _COOLDOWN_PASSES)
+
+
+def forget_failures() -> None:
+    _failed.clear()
+
+
+@dataclass
+class CodeCalibrationResult:
+    checked: int = 0
+    calibrated: str = ""
+    errors: list[str] = field(default_factory=list)
+
+
+async def needs_calibration(repo: Any, org: str, ns: str, model: str) -> bool:
+    """Whether the namespace has no calibration under `model` and is drained under it:
+    no live stub left to embed (as `code_embed_recovery` reads it) and one embedded chunk
+    at least. A namespace still embedding, or empty, waits for a later pass."""
+    if await get_namespace_calibration(org, ns) is not None:
+        return False
+    if await repo.pending_embed_chunks(org, ns, model, settings.code_embed_max_attempts, 1):
+        return False
+    _, embedded = await repo.chunk_embed_coverage(org, ns)
+    return int(embedded) > 0
+
+
+async def run_pass() -> CodeCalibrationResult:
+    result = CodeCalibrationResult()
+    with record_pass("code_calibration") as rec:
+        await _run(result)
+        rec.outcome = {
+            "checked": result.checked,
+            "calibrated": result.calibrated,
+            "errors": len(result.errors),
+        }
+    return result
+
+
+async def _run(result: CodeCalibrationResult) -> None:
+    if not calibration_applies():
+        return  # a fake embedder fails every probe: nothing to calibrate, nothing to log
+    from server.code.app.admin import calibrate_namespace
+    from server.code.domain.index.repos import configured_repos
+    from server.code.store.index import CodeRepo
+    from server.embedding.embedder import get_embedder
+
+    repo = CodeRepo()
+    model = str(get_embedder().model_name)
+    # A switched-off org's namespaces wait, and so do those being erased: a row written
+    # after the purge would fail the erasure's residue check.
+    off = await customer.switched_off_orgs()
+    for cfg in configured_repos():
+        org, ns = cfg.org, cfg.namespace
+        if org in off or await erasing.being_erased(org, ns):
+            continue
+        failed_at = _failed.get((org, ns))
+        if failed_at is not None and _now() - failed_at < cooldown_seconds():
+            continue
+        result.checked += 1
+        try:
+            if not await needs_calibration(repo, org, ns, model):
+                continue
+            set_worker_identity("code_calibration", org=org, namespace=ns)
+            _failed[(org, ns)] = _now()
+            with customer.for_org(org, namespace=ns):
+                await calibrate_namespace(org, ns)
+        except Exception as e:  # noqa: BLE001 — the next pass reads the namespace again
+            logger.warning("code_calibration: %s/%s not calibrated: %s", org, ns, e)
+            _failed[(org, ns)] = _now()
+            result.errors.append(f"{org}/{ns}: {caller_text(e)}")
+        else:
+            _failed.pop((org, ns), None)
+            result.calibrated = f"{org}/{ns}"
+        return  # one namespace a pass, calibrated or failed
