@@ -46,7 +46,7 @@ spec:
     - to:
         - {{ include "loom-source-worker.podPeer" . | nindent 10 | trim }}
       ports:
-        - port: {{ .port }}
+        - port: {{ required "source worker HTTPS egress needs a port" .port }}
           protocol: TCP
     {{- end }}
     {{- range .Values.network.httpsCidrs }}
@@ -54,7 +54,7 @@ spec:
         - ipBlock:
             cidr: {{ include "loom-source-worker.ipv4Network" .cidr | quote }}
       ports:
-        - port: {{ .port }}
+        - port: {{ required "source worker HTTPS egress needs a port" .port }}
           protocol: TCP
     {{- end }}
 {{- end }}

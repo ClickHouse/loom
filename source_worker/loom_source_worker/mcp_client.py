@@ -921,7 +921,7 @@ class MCPSourceClient:
                 self._session = None
 
     async def _initialize(self, stack: AsyncExitStack) -> None:
-        await self._authorize()
+        # The transport checks current access before each request, the first included.
         transport = _PinnedTransport(
             self._config,
             self._credential,
