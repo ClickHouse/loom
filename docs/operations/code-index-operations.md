@@ -669,18 +669,21 @@ memory the workers process has. The full index of such a tree takes about an hou
   own value of each named variable that is set. A self-registered repository gets none:
   any signed-in org member can add one. A name the tier sets itself keeps the tier's
   value, and the sandbox then replaces `HOME`, `TMPDIR` and, in a network job, the proxy
-  variables. Empty by default: nothing is forwarded. A forwarded value of 8 or more
-  characters reads `<forwarded-value>` in the server log, the tier-health record and
+  variables. Empty by default: nothing is forwarded. A forwarded value of any length
+  reads `<forwarded-value>` in the server log, the tier-health record and
   `code.index_status` wherever the job prints it: as it is, URL- or form-encoded, or
-  base64-encoded, alone or inside a Basic pair. In a Basic pair the base64 character
-  at each end of the value also carries a byte around it and stays as printed. A
-  shorter value is left as printed, since masking it would mask the same characters
-  anywhere in the output. A repository's
-  `.npmrc` or `.yarnrc.yml` decides which host receives a named token, and its build
-  files can read a named value and send it on in any form, so a named variable is as
-  readable as the repository's own files are writable: name only a credential scoped to
-  the registries those repositories need. In the sandbox the registry must resolve to a
-  public address (egress rules below).
+  base64-encoded, alone or inside a Basic pair. In longer base64 text, such as a Basic
+  pair, up to one base64 character at each end of the value also carries the bits
+  around it and stays as printed, and a value of one or two bytes is masked there only
+  as its own whole encoding (`MQ==` for `1`). Every copy of a short value is masked, so
+  a named variable that holds a flag or a port (`1`, `true`, `443`) masks those
+  characters wherever the job's output has them, the text the tier-health kind is read
+  from included: name only credentials. A repository's `.npmrc` or `.yarnrc.yml`
+  decides which host receives a named token, and its build files can read a named
+  value and send it on in any form, so a named variable is as readable as the
+  repository's own files are writable: name only a credential scoped to the registries
+  those repositories need. In the sandbox the registry must resolve to a public address
+  (egress rules below).
 - **Repository files are size-checked before they are read.** The ingest asks the mirror
   for a file's size first: a file over `LOOM_CODE_INGEST_MAX_FILE_BYTES` is not read, and
   its `code_files` row records the reason (`code.index_errors`); 0 lifts the cap. Every
@@ -1073,10 +1076,10 @@ reach. An entry in `LOOM_CODE_REPOS_JSON` needs no such setting.
 from the file for that job: not in an argument, a remote URL, a stored git config, a
 build's environment or a sandboxed job. Loom masks it in what git prints (as the file
 holds it, URL- or form-encoded, and base64-encoded, the header's Basic pair whole)
-before that output is logged or recorded. That keeps it out of a build's sight, not out of its reach: on a host that
-uses the proxy, repository jobs are plain processes, so a compiler tier's build runs as
-Loom's user and can read the token file. Run compiler tiers there only for repositories
-you trust.
+before that output is logged or recorded. That keeps it out of a build's sight, not
+out of its reach: on a host that uses the proxy, repository jobs are plain processes,
+so a compiler tier's build runs as Loom's user and can read the token file. Run
+compiler tiers there only for repositories you trust.
 
 **The CA bundles.** There are three.
 `LOOM_CODE_GIT_CA_FILE` (above) is git's `http.sslCAInfo` for the remotes with no proxy,

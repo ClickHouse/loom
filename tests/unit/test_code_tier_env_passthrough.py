@@ -16,7 +16,13 @@ from urllib.parse import quote, quote_plus
 import pytest
 
 from server.code.app import index_status
-from server.code.app.index import compiler_tier, sandbox, scip_full, typescript_dependencies
+from server.code.app.index import (
+    compiler_tier,
+    output_mask,
+    sandbox,
+    scip_full,
+    typescript_dependencies,
+)
 from server.code.app.index import tier_health as recorder
 from server.code.domain.index import tier_health
 from server.code.workers import scip_delta as code_scip_delta
@@ -158,10 +164,20 @@ def _printing_tool(directory: Path, name: str) -> Path:
     return tool
 
 
+# A token, a short password a registry with Basic authentication accepts, and a
+# two-letter one.
+_VALUES = {"token": _FORWARDED, "short password": "hunter2", "two letters": "pw"}
+
+
+@pytest.mark.parametrize("kind", sorted(_VALUES))
 async def test_a_forwarded_value_the_installer_prints_is_in_no_log_record_or_status(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    kind: str,
 ) -> None:
-    monkeypatch.setenv("NPM_TOKEN", _FORWARDED)
+    value = _VALUES[kind]
+    monkeypatch.setenv("NPM_TOKEN", value)
     monkeypatch.setattr(compiler_tier.settings, "code_tier_env_passthrough", "NPM_TOKEN")
     checkout = tmp_path / "checkout"
     checkout.mkdir()
@@ -184,7 +200,7 @@ async def test_a_forwarded_value_the_installer_prints_is_in_no_log_record_or_sta
     assert "401 Unauthorized, token" in caplog.text and "401 Unauthorized, token" in stored
     assert [row.tier for row in status] == [scip_ts_delta.PRODUCER]
     for seen in (caplog.text, stored, status[0].error):
-        assert _FORWARDED not in seen
+        assert value not in seen
 
 
 async def test_a_forwarded_value_a_compiler_harness_prints_is_masked(
@@ -229,18 +245,22 @@ def test_only_the_worker_values_of_named_variables_are_masked(
 ) -> None:
     monkeypatch.setenv("NPM_TOKEN", _FORWARDED)
     monkeypatch.setenv("SHORT_TOKEN", "1234567")
+    monkeypatch.setenv("EMPTY_TOKEN", "")
     monkeypatch.setenv("PATH", "/the/workers/own/path")
     monkeypatch.setenv("OTHER_TOKEN", "not-a-named-variable")
     monkeypatch.setattr(
-        compiler_tier.settings, "code_tier_env_passthrough", "NPM_TOKEN,SHORT_TOKEN,PATH"
+        compiler_tier.settings,
+        "code_tier_env_passthrough",
+        "NPM_TOKEN,SHORT_TOKEN,EMPTY_TOKEN,PATH",
     )
     env = {
         "NPM_TOKEN": _FORWARDED,
-        "SHORT_TOKEN": "1234567",  # shorter than the floor: masking it would mask any 1234567
+        "SHORT_TOKEN": "1234567",  # a short value is forwarded, so it is masked
+        "EMPTY_TOKEN": "",  # an empty one masks nothing
         "PATH": "/usr/bin:/bin",  # the tier's own value, not the worker's
         "OTHER_TOKEN": "not-a-named-variable",
     }
-    assert compiler_tier.forwarded_values(env) == (_FORWARDED,)
+    assert compiler_tier.forwarded_values(env) == ("1234567", _FORWARDED)
     monkeypatch.setattr(compiler_tier.settings, "code_tier_env_passthrough", "")
     assert compiler_tier.forwarded_values(env) == ()
 
@@ -270,12 +290,13 @@ def _encoded_copies(value: bytes) -> dict[str, bytes]:
     return copies
 
 
+@pytest.mark.parametrize("value", [_ODD, "p@s"], ids=["long", "three bytes"])
 @pytest.mark.parametrize("form", sorted(_encoded_copies(b"-")))
 async def test_an_encoded_copy_of_a_forwarded_value_is_masked(
-    monkeypatch: pytest.MonkeyPatch, form: str
+    monkeypatch: pytest.MonkeyPatch, form: str, value: str
 ) -> None:
-    env = _forward(monkeypatch, _ODD)
-    copy = _encoded_copies(_ODD.encode())[form]
+    env = _forward(monkeypatch, value)
+    copy = _encoded_copies(value.encode())[form]
     done = await sandbox.run_job(
         ["printf", "auth=%s\\n", copy.decode()],
         env=env,
@@ -291,8 +312,6 @@ async def test_an_encoded_copy_of_a_forwarded_value_is_masked(
 @pytest.mark.parametrize("after", range(3))
 def test_a_base64_copy_is_masked_wherever_it_sits(before: int, after: int) -> None:
     """All of the copy but the characters that also carry a neighbouring byte."""
-    from server.code.app.index import output_mask
-
     value = _ODD.encode()
     for encode in (base64.b64encode, base64.urlsafe_b64encode):
         copy = encode(b"u" * before + value + b"v" * after)
@@ -349,3 +368,35 @@ async def test_the_tail_cut_drops_a_forwarded_value_it_would_split(
         forwarded=compiler_tier.forwarded_values(env),
     )
     assert done.stdout == b"y" * 20 + b"\n"
+
+
+def test_a_one_letter_value_is_masked_in_one_pass() -> None:
+    """Every copy is found in the output as printed, so the mask itself, which holds an
+    `e`, is never masked again; copies that touch read as one mask."""
+    mask = sandbox.FORWARDED_MASK
+    masked = output_mask.redact(b"ZQ== e ee", output_mask.spellings("e"), mask)
+    assert masked == mask + b" " + mask + b" " + mask
+
+
+def test_copies_of_two_values_that_overlap_are_masked_whole() -> None:
+    mask = sandbox.FORWARDED_MASK
+    both = (*output_mask.spellings("abcd"), *output_mask.spellings("cdef"))
+    assert output_mask.redact(b"[abcdef]", both, mask) == b"[" + mask + b"]"
+
+
+def test_a_value_of_one_or_two_bytes_is_masked_in_base64_only_whole() -> None:
+    """Inside longer base64 text such a value decides at most two characters, which any
+    base64 text holds: only its own whole encoding is a spelling."""
+    assert set(output_mask.spellings("1")) == {b"1", b"MQ=="}
+    assert set(output_mask.spellings("!?")) == {b"!?", b"%21%3F", b"IT8="}
+    pair = base64.b64encode(b"user:!?")
+    assert output_mask.redact(pair, output_mask.spellings("!?"), sandbox.FORWARDED_MASK) == pair
+
+
+@pytest.mark.parametrize("before", range(3))
+@pytest.mark.parametrize("after", range(3))
+def test_a_three_byte_value_is_masked_in_base64_at_every_offset(before: int, after: int) -> None:
+    for encode in (base64.b64encode, base64.urlsafe_b64encode):
+        copy = encode(b"u" * before + b"!?#" + b"v" * after)
+        masked = output_mask.redact(copy, output_mask.spellings("!?#"), sandbox.FORWARDED_MASK)
+        assert sandbox.FORWARDED_MASK in masked

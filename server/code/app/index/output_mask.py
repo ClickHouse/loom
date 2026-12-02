@@ -13,9 +13,10 @@ import os
 from collections.abc import Sequence
 from urllib.parse import quote, quote_plus
 
-# The shortest base64 run `spellings` gives. A shorter one (from a secret of a few
-# bytes) is a handful of letters that any output may contain.
-_MIN_BASE64_CHARS = 8
+# The shortest base64 run `spellings` gives. Inside longer base64 text a secret of one
+# or two bytes decides at most two characters, which any base64 text holds; from
+# three bytes on, every offset gives a run of three or more.
+_MIN_BASE64_CHARS = 3
 
 
 def spellings(secret: str, *, user: str = "") -> tuple[bytes, ...]:
@@ -25,8 +26,9 @@ def spellings(secret: str, *, user: str = "") -> tuple[bytes, ...]:
     copy inside longer encoded text, such as a Basic pair, shares its first and last
     characters with the bytes around it, so for each of the three offsets a byte can
     have in a base64 group the spelling is the run of characters that only the secret
-    determines. With `user`, also the whole Basic pair `user:secret`. Longest first,
-    so no spelling is cut by a shorter one."""
+    determines; a secret of one or two bytes has no such run, so in longer base64
+    text it is masked only as its own whole encoding. With `user`, also the whole
+    Basic pair `user:secret`. Longest first."""
     raw = os.fsencode(secret)
     if not raw:
         return ()
@@ -43,10 +45,30 @@ def spellings(secret: str, *, user: str = "") -> tuple[bytes, ...]:
 
 
 def redact(output: bytes, secrets: Sequence[bytes], mask: bytes) -> bytes:
-    """`output` with every spelling in `secrets` replaced by `mask`."""
-    for secret in secrets:
-        output = output.replace(secret, mask)
-    return output
+    """`output` with every spelling in `secrets` replaced by `mask`. Every copy is
+    found in `output` as printed, overlapping ones included, and copies that overlap
+    or touch become one mask: a short secret never matches inside a mask or breaks
+    the match of a longer one, and two overlapping copies leave no part of either."""
+    spans: list[tuple[int, int]] = []
+    for secret in {s for s in secrets if s}:
+        at = output.find(secret)
+        while at >= 0:
+            spans.append((at, at + len(secret)))
+            at = output.find(secret, at + 1)
+    if not spans:
+        return output
+    spans.sort()
+    pieces: list[bytes] = []
+    kept = 0
+    begin, end = spans[0]
+    for at, stop in spans[1:]:
+        if at > end:
+            pieces += (output[kept:begin], mask)
+            kept, begin, end = end, at, stop
+        else:
+            end = max(end, stop)
+    pieces += (output[kept:begin], mask, output[end:])
+    return b"".join(pieces)
 
 
 __all__ = ["redact", "spellings"]

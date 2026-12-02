@@ -682,12 +682,6 @@ async def git(
         return
 
 
-# The shortest forwarded value `forwarded_values` gives to mask. A shorter one (a flag
-# such as `1` or `true`, a port) would mask the same characters wherever the output has
-# them, and no registry token is that short.
-_FORWARDED_MIN_CHARS = 8
-
-
 def _passthrough_names() -> set[str]:
     return {n.strip() for n in settings.code_tier_env_passthrough.split(",")} - {""}
 
@@ -706,16 +700,16 @@ def passthrough_env(cfg: RepoConfig) -> dict[str, str]:
 def forwarded_values(env: Mapping[str, str]) -> tuple[str, ...]:
     """The values in a job's `env` of the variables `code_tier_env_passthrough` names
     that are the worker's own (`passthrough_env` forwarded them; a value the tier set
-    itself is not one) and at least `_FORWARDED_MIN_CHARS` long: what a job that
-    carries `env` passes `run_job` as `forwarded`, to be masked in its output."""
+    itself is not one) and not empty: what a job that carries `env` passes `run_job`
+    as `forwarded`, to be masked in its output. A value of any length is one: the
+    setting may name a short password, and a named flag (`1`, `true`) costs only
+    the masking of its characters."""
     return tuple(
         sorted(
             {
                 env[name]
                 for name in _passthrough_names()
-                if name in env
-                and env[name] == os.environ.get(name)
-                and len(env[name]) >= _FORWARDED_MIN_CHARS
+                if env.get(name) and env[name] == os.environ.get(name)
             }
         )
     )
