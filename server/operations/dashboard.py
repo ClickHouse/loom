@@ -177,7 +177,10 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "observe.crystallize",
             "observe.record",
             "ops.capabilities",
-            # The dashboard's Health view reads /v1/health, which carries the same signals.
+            # A client polls it to tell an outage from an empty answer. The dashboard reads
+            # deployment state elsewhere (its problems banner /v1/health, the Health view
+            # /v1/admin/workers.status and ops.health); none of them carries the org's
+            # request failure share, which only this op answers.
             "ops.incidents",
         ),
         CLIENT_CALL,

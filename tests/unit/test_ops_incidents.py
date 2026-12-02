@@ -3,6 +3,7 @@ and the org's request failures; an unread source is named in `degraded`, never a
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -42,6 +43,7 @@ def _clean(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(readiness, "_CHECKS", {})
     monkeypatch.setattr(readiness, "_draining", False)
     monkeypatch.setattr(incidents, "_cache", {})
+    monkeypatch.setattr(incidents, "_locks", {})
     monkeypatch.setenv("LOOM_INSTANCE_LABEL", "deploy:web:blue")
     provider_health.reset()
     degradations.begin()
@@ -201,6 +203,33 @@ async def test_polls_within_the_ttl_share_one_read_and_a_cached_failure_is_still
     assert len(ch.statements("loom.worker_status")) == 1
     assert [s.params["org"] for s in ch.statements("sli_minute")] == ["acme", "other"]
     assert [n.split(" (")[0] for n in degradations.current()] == ["ops.incidents: workers_unread"]
+
+
+@pytest.mark.asyncio
+async def test_polls_that_arrive_while_a_read_is_in_flight_wait_for_it(monkeypatch) -> None:
+    """A stalled store: concurrent polls share the one read in flight per source, so they
+    do not multiply the reads while ClickHouse is slow."""
+    from server.insights.store import ops as ops_store
+    from server.workers import status_store
+
+    calls: list[str] = []
+
+    async def _slow(source: str) -> list[dict[str, Any]]:
+        calls.append(source)
+        await asyncio.sleep(0.05)
+        return []
+
+    monkeypatch.setattr(status_store, "failing_streaks", lambda *a, **k: _slow("workers"))
+    monkeypatch.setattr(ops_store, "request_errors_by_class", lambda *a, **k: _slow("requests"))
+    set_current_auth(ORG_WIDE)
+    try:
+        polls = [handle_ops_incidents(OpsIncidentsInput(org="acme")) for _ in range(8)]
+        outs = await asyncio.gather(*polls)
+    finally:
+        set_current_auth(None)
+
+    assert sorted(calls) == ["requests", "workers"]
+    assert [o.status for o in outs] == ["ok"] * 8
 
 
 @pytest.mark.asyncio

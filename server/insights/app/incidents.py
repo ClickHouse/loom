@@ -40,8 +40,10 @@ _SOURCE_TTL_S = 5.0
 # not a setting: a memory bound, not a behaviour
 _CACHE_MAX = 1024
 
-# (source, org) -> (read at, incidents, the read's failure or "")
+# (source, org) -> (read at, incidents, the read's failure or ""), and the lock its polls
+# share while one reads
 _cache: dict[tuple[str, str], tuple[float, list[OpsIncident], str]] = {}
+_locks: dict[tuple[str, str], asyncio.Lock] = {}
 
 
 def _line(text: object) -> str:
@@ -51,19 +53,25 @@ def _line(text: object) -> str:
 async def _cached(
     source: str, org: str, read: Callable[[], Awaitable[list[OpsIncident]]]
 ) -> list[OpsIncident]:
-    """`read()`'s incidents, or the ones it gave within `_SOURCE_TTL_S`. A failed read is
+    """`read()`'s incidents, or the ones it gave within `_SOURCE_TTL_S`. Polls that arrive
+    while it reads wait for that read rather than start their own. A failed read is
     cached too, and named in `degraded` on every answer that serves it."""
-    now = time.monotonic()
-    hit = _cache.get((source, org))
-    if hit is None or now - hit[0] >= _SOURCE_TTL_S:
-        try:
-            async with asyncio.timeout(settings.readiness_check_timeout_s):
-                incidents, failure = await read(), ""
-        except Exception as e:  # noqa: BLE001 — an unread source is noted; the others answer
-            incidents, failure = [], caller_text(e)
-        if len(_cache) >= _CACHE_MAX:
+    key = (source, org)
+    lock = _locks.get(key)
+    if lock is None:
+        if len(_locks) >= _CACHE_MAX:
+            _locks.clear()
             _cache.clear()
-        hit = _cache[(source, org)] = (now, incidents, failure)
+        lock = _locks[key] = asyncio.Lock()
+    async with lock:
+        hit = _cache.get(key)
+        if hit is None or time.monotonic() - hit[0] >= _SOURCE_TTL_S:
+            try:
+                async with asyncio.timeout(settings.readiness_check_timeout_s):
+                    incidents, failure = await read(), ""
+            except Exception as e:  # noqa: BLE001 — an unread source is noted; the others answer
+                incidents, failure = [], caller_text(e)
+            hit = _cache[key] = (time.monotonic(), incidents, failure)
     if hit[2]:
         degradations.note("ops.incidents", f"{source}_unread", hit[2], health=False)
     return hit[1]

@@ -1143,7 +1143,7 @@ async def _grep_neighbours(
         entries, capped, tokens = await _attach_enclosing_neighbours(
             repo, org, ns, anchors, rows, input.neighbour_k
         )
-    except Exception as e:
+    except Exception as e:  # a failed graph read leaves the grep hits intact
         logger.warning("code.grep: neighbours block failed for %r", input.pattern, exc_info=True)
         degradations.note("code_index", "neighbours_dropped", e, health=False)
         return [], False, 0, route

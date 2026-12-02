@@ -422,7 +422,7 @@ async def _annotate_served(res: Any, prefetch: Any, *, reserve: int) -> int:
             res.retrieval_work["risk_source"] = prefetch.source
             res.retrieval_work["risk_stale_units"] = prefetch.stale
         return spent
-    except Exception as e:
+    except Exception as e:  # the units are served without their risk block
         logger.warning("code.search: risk annotation failed", exc_info=True)
         degradations.note("code_index", "risk_unannotated", e, health=False)
         return 0
@@ -635,7 +635,7 @@ async def _serve_search_page(
                 tokens += await code_risk.annotate_units(
                     repo, org, ns, units, reserve_tokens=plan.reserve
                 )
-        except Exception as e:
+        except Exception as e:  # the page is served without its risk block
             logger.warning("code.search page: risk annotation failed", exc_info=True)
             degradations.note("code_index", "risk_unannotated", e, health=False)
 

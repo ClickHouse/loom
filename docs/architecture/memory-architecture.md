@@ -1147,7 +1147,8 @@ and shared duplicate selection by phrase completion.
    the side legs, which the assembler folds in later, find no shared row. A pool with no
    shared definition reads nothing more; one whose source cannot be read loses every shared
    definition, noted on `memory.search`'s `degraded`. A parked next page applies the same
-   check, and so does `memory.search_trace`, whose response has no `degraded`.
+   check, and so does `memory.search_trace`, whose response carries the note in the
+   `degraded` the transport adds to every response.
 
 6. **Fuse and rank** (`fusion.py`, `ranking.py`). The per-mode rank expression
    (`fact_rank.py`, `_fact_mode_rank_score`) adds the capped prior group (confidence,

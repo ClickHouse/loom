@@ -102,7 +102,7 @@ async def _symbol_neighbours(
         entries, _capped, tokens = await _attach_enclosing_neighbours(
             repo, org, ns, anchors, rows, input.neighbour_k
         )
-    except Exception as e:
+    except Exception as e:  # the definitions are served without the block
         logger.warning("code.symbol: neighbours block failed for %r", input.name, exc_info=True)
         degradations.note("code_index", "neighbours_dropped", e, health=False)
         return [], 0
@@ -151,7 +151,7 @@ async def _dependency_presence(
                 row_of=code_presence._symbol_row,
                 op="code.symbol",
             )
-    except Exception as e:
+    except Exception as e:  # the miss is served without its dependency rows
         logger.info("code.symbol: dependency presence declined for %s/%s", org, ns, exc_info=True)
         degradations.note("code_index", "dependency_presence_unread", e, health=False)
         return [], {}

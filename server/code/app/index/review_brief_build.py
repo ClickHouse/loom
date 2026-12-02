@@ -38,6 +38,7 @@ from server.code.app.index.review_brief import (
     source_stems,
     tests_verdict,
 )
+from server.observability import degradations
 
 logger = logging.getLogger(__name__)
 
@@ -675,6 +676,11 @@ async def build_for_merge(
     # reads the diff, or every later read would serve the degraded copy.
     if store and changed_paths and not diff:
         logger.info("review_brief: PR %s served unstored, its diff was not read", pr_number)
+    elif store and degradations.current():
+        # A read it ran fell back: the stored copy would be served later without its
+        # `degraded`.
+        logger.info("review_brief: PR %s served unstored, a read fell back", pr_number)
+        payload["stored"] = False
     elif store:
         try:
             await repo.insert_rows("code_review_briefs", [brief_row(org, ns, payload)])
@@ -768,6 +774,9 @@ async def build_for_open(
         # served, not stored: a stored partial brief would be served instead of the one
         # a later request completes
         logger.info("review_brief: open PR %s served unstored, its overlay is partial", pr_number)
+        payload["stored"] = False
+    elif store and degradations.current():
+        logger.info("review_brief: open PR %s served unstored, a read fell back", pr_number)
         payload["stored"] = False
     elif store:
         try:

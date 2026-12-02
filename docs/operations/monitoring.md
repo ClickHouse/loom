@@ -156,8 +156,11 @@ Request counts come from `loom_telemetry.sli_minute`, which trails the calls by 
 minutes and keeps no namespace or user. They are read for the org the call acts in, and
 only by a token over every namespace of that org that reads whole namespaces: a token
 narrowed to some namespaces or pinned to one user, and a `*` token that names no org,
-read none. The other kinds name a check, provider or worker and an error's kind, as
-`/v1/health` does. Each ClickHouse source is read at most once every 5 seconds per process,
+read none. The other kinds are deployment state, the same for every org: a readiness or
+provider incident names the check or provider and an error's kind, as `/v1/health` does,
+and a worker incident names a worker of any of the deployment's processes with its streak
+and error kind, where `/v1/health?include=workers` shows only the answering process's
+workers. Each ClickHouse source is read at most once every 5 seconds per process,
 however many clients poll during an outage, and each read is cut at
 `LOOM_READINESS_CHECK_TIMEOUT_S`. A source that failed is named in the response's
 `degraded` while its failure is cached, and the other sources still answer.

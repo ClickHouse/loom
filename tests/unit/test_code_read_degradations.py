@@ -40,9 +40,13 @@ async def test_an_uncounted_declined_call_is_noted_not_read_as_zero() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_failed_enrichment_is_noted_and_one_cut_by_its_bound_is_not() -> None:
-    """Callers pass what is left of their budget, often nothing: a cut is the budget
-    working, a failed read is a fallback."""
+async def test_a_failed_or_slow_enrichment_is_noted_and_a_budget_cut_is_not(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A read cut by the fixed `code_enrich_timeout_s` means the store answered slowly,
+    and a failed read is a fallback; a cut by the `seconds` a caller passes is what is
+    left of its budget, often nothing: the budget working."""
+    from server.code.app import enrich
     from server.code.app.enrich import bounded
 
     async def _slow() -> list[int]:
@@ -54,8 +58,13 @@ async def test_a_failed_enrichment_is_noted_and_one_cut_by_its_bound_is_not() ->
 
     assert await bounded(_slow(), [], seconds=0.001) == []
     assert degradations.current() == []
+    monkeypatch.setattr(enrich.settings, "code_enrich_timeout_s", 0.001)
+    assert await bounded(_slow(), []) == []
     assert await bounded(_boom(), []) == []
-    assert degradations.current() == ["code_index: enrichment_skipped (ConnectionError)"]
+    assert degradations.current() == [
+        "code_index: enrichment_skipped (TimeoutError)",
+        "code_index: enrichment_skipped (ConnectionError)",
+    ]
 
 
 @pytest.mark.asyncio

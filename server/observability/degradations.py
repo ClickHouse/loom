@@ -26,6 +26,8 @@ from __future__ import annotations
 
 import contextvars
 import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
 from server.core.errors import caller_text
@@ -43,6 +45,18 @@ _notes: contextvars.ContextVar[list[str] | None] = contextvars.ContextVar(
 def begin() -> None:
     """Bind a fresh, empty note list for this request."""
     _notes.set([])
+
+
+@contextmanager
+def scoped() -> Iterator[None]:
+    """A fresh note list inside the block, and the caller's back after it: a unit of a
+    worker's pass (one review brief) reads only its own notes, and a request that runs
+    the pass inline keeps its own."""
+    token = _notes.set([])
+    try:
+        yield
+    finally:
+        _notes.reset(token)
 
 
 def note(provider: str, effect: str, reason: object = "", *, health: bool = True) -> None:
@@ -108,4 +122,4 @@ def on_response(body: Any) -> Any:
     return {k: v for k, v in body.items() if k != "degraded"} if "degraded" in body else body
 
 
-__all__ = ["begin", "current", "note", "on_response"]
+__all__ = ["begin", "current", "note", "on_response", "scoped"]
