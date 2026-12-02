@@ -483,6 +483,12 @@ except Exception:  # a malformed pom must not kill the module: the fallback stan
     cd "$CHECKOUT/$dir" && find . -type d -path '*META-INF/semanticdb' | sort \
       | grep -E '(^|/)target/' \
       | while IFS= read -r cand; do
+        # A directory containing tracked files is repository data, not
+        # fresh compiler output — cleanup preserves it, and the scan must
+        # not convert it either (same rule as the cleanup step).
+        if git_paths -C "$CHECKOUT" ls-files -- "$dir/${cand#./}/" | grep -q .; then
+          continue
+        fi
         skip=0
         # `find` starts in $CHECKOUT/$dir, so $cand is relative to that
         # module; DIRS entries are repository-relative. A child module's

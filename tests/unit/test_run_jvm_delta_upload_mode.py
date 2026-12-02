@@ -1643,3 +1643,41 @@ mkdir -p parent/target/classes/META-INF/semanticdb
     text = calls.read_text()
     assert "deleted parent/child/A.scala" in text  # the payload-less child's stale rows retire
     assert "deleted parent/Root.scala" not in text  # the parent emitted a document
+
+
+def test_a_tracked_payload_inside_target_is_not_converted(tmp_path: Path) -> None:
+    """A tracked fixture that happens to live under target/ must not be
+    converted as fresh output: cleanup preserves it, and the scan skips it —
+    the two rules are the same. The source's old row is retired instead."""
+    work = _payload_work(tmp_path, "tracked-target-work", {"A.scala": "object A {}\n"})
+    tracked = work / "target" / "classes" / "META-INF" / "semanticdb" / "A.scala.semanticdb"
+    tracked.parent.mkdir(parents=True)
+    tracked.write_bytes(b"a tracked fixture inside target/")
+    _git(work, "add", "-A")
+    _git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "tracked payload")
+    head = _git(work, "rev-parse", "HEAD")
+    # a successful build that emits nothing
+    quiet = """#!/usr/bin/env bash
+echo "mvn $*" >>"$(dirname "$0")/../calls"
+"""
+    bins = _bins(tmp_path, quiet)
+    calls = tmp_path / "calls"
+    done = subprocess.run(
+        ["bash", str(_SCRIPT), str(work), "--full", head],
+        env={
+            **os.environ,
+            "LOOM_REPO_JOB_HARNESS": "1",
+            "CALLS": str(calls),
+            "PYTHON": str(bins / "python"),
+            "SCIP_JAVA": str(bins / "scip-java"),
+            "MAVEN": str(bins / "mvn"),
+            "DELTA_OUT": str(tmp_path / "delta.json"),
+        },
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 0, done.stderr
+    assert tracked.is_file(), "the tracked fixture was deleted"
+    text = calls.read_text()
+    assert "semanticdb_to_scip.py" not in text  # the tracked payload was not converted
+    assert "deleted A.scala" in text  # the source's old row is retired
