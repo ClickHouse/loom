@@ -159,11 +159,12 @@ async def _published_heads(
     repo: CodeRepo, org: str, ns: str, against: str
 ) -> tuple[tuple[str, str], bool]:
     """Both sides' `git_head`, and whether either side is partway through publishing a
-    commit: an incremental pass stopped between the rounds of a commit (its slice cursor
-    set), or a bootstrap between its slices (its index cursor set). The writer moves
-    `git_head` and clears the cursor only once the commit's last file is durable, so while
-    a cursor is set the rows already hold files `git_head` does not name. One read of
-    both sides' state rows."""
+    commit: an incremental pass writing a commit on top of `git_head` (its slice cursor
+    names that base), or a bootstrap between its slices (its index cursor set). The
+    writer sets the slice cursor before the commit's first row and clears it only after
+    `git_head` moves, so while it names the current head the rows may hold files that
+    head does not; a cursor naming another base is one a pass left behind after moving
+    `git_head`. One read of both sides' state rows."""
     from server.code.app.index.bootstrap import CURSOR_KEY
     from server.code.app.index.pass_stream import SLICE_KEY
 
@@ -173,7 +174,11 @@ async def _published_heads(
     def value(state: IndexState, key: str) -> str:
         return str((state.get(key) or {}).get("value") or "")
 
-    publishing = any(value(s, k) for s in (here, there) for k in (SLICE_KEY, CURSOR_KEY))
+    def busy(state: IndexState) -> bool:
+        base, dots, _ = value(state, SLICE_KEY).partition("..")
+        return bool(value(state, CURSOR_KEY)) or (bool(dots) and base == value(state, "git_head"))
+
+    publishing = busy(here) or busy(there)
     return (value(here, "git_head"), value(there, "git_head")), publishing
 
 

@@ -25,8 +25,10 @@ from server.workers.status import set_worker_identity
 logger = logging.getLogger("loom.workers.code_ingest")
 
 
-# `<base>..<sha>:<files durable>` — how far a commit too big
-# for one pass has been ingested. One per entry: commits land in order.
+# `<base>..<sha>:<files durable>` — the commit being ingested on top of
+# `git_head` (`<base>`) and how far it got. Set before its first row is written and
+# cleared after `git_head` moves, so readers can tell its rows from a published head.
+# One per entry: commits land in order.
 SLICE_KEY = "commit_slice"
 
 
@@ -133,15 +135,14 @@ class CommitStream:
         org, ns = cfg.org, cfg.namespace
         slice_key = f"{self.base}..{sha}"
         skip = await _slice_done(self.repo, org, ns, slice_key)
+        if not skip:  # in progress before its first row, one round or many
+            await self.repo.set_state(org, ns, SLICE_KEY, f"{slice_key}:0")
         commit_started = time.monotonic()
         cost_accumulator.begin_op()
         try:
 
             async def _saved(n: int) -> None:
-                wrote.append(n)
                 await self.repo.set_state(org, ns, SLICE_KEY, f"{slice_key}:{n}")
-
-            wrote: list[int] = []
 
             with git_text_source(cfg.git_dir, sha):
                 done = await _ingest_commit(
@@ -184,9 +185,9 @@ class CommitStream:
                 done,
             )
             return None
-        if skip or wrote:
-            await self.repo.set_state(org, ns, SLICE_KEY, "")
+        # `git_head` first: a reader sees the cursor or the new head, never neither.
         await self.repo.set_state(org, ns, "git_head", sha, detail=f"base {self.base[:12]}")
+        await self.repo.set_state(org, ns, SLICE_KEY, "")
         self.result.commits += 1
         self.result.commits_done += 1
         self.landed += 1
