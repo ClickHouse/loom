@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import functools
 from datetime import UTC, datetime
+from typing import Any
 
 from server.clients import gdrive
 from server.clients._vendor import VendorError
@@ -63,8 +65,18 @@ async def observe(
             observations[person.id] = listing
         for file in listing.files:
             if "permissions" not in file:
-                file["permissions"] = await gdrive.file_permissions(token, str(file["id"]))
+                # Paced and budgeted; one file's failed read reads `unread` this turn, and
+                # a rate limit or refusal fails the turn.
+                if run.budget.exhausted():
+                    raise TimeoutError("crawl union exceeds the pass budget")
+                try:
+                    file["permissions"] = await gdrive.file_permissions(token, str(file["id"]))
+                except (gdrive.RateLimited, gdrive.CredentialRefused):
+                    raise
+                except gdrive.VendorError:
+                    file["permissions"] = None
                 await token.check()
+                await asyncio.sleep(mirror_sync.PERMISSIONS_PACE_S)
         union.add(
             person,
             listing.files,
@@ -142,6 +154,30 @@ async def turn(
     return result
 
 
+def _changed_lists(
+    copies: list[dict[str, Any]], listed: dict[str, File]
+) -> dict[str, access_list.AccessList]:
+    """Each copy's list this turn, only where it differs from the stored one: an unlisted
+    copy reads `unread`, and a changed file keeps only the readers both revisions had."""
+    by_uri = {copy["source_uri"]: copy for copy in copies}
+    wanted = {uri: access_list.UNREAD for uri in by_uri}
+    for uri, file in listed.items():
+        permissions = file.access
+        previous = by_uri.get(uri)
+        if previous is not None and previous["source_revision"] != str(
+            file.metadata.get("modifiedTime") or ""
+        ):
+            permissions = access_list.common(
+                access_list.from_json(previous["access_json"]), permissions
+            )
+        wanted[uri] = permissions
+    return {
+        uri: access
+        for uri, access in wanted.items()
+        if uri not in by_uri or access_list.from_json(by_uri[uri]["access_json"]) != access
+    }
+
+
 async def _permissions(file: File) -> access_list.AccessList:
     return file.access
 
@@ -166,18 +202,7 @@ async def _publish(
         mirror_uri(sync.source_uri_of(file.metadata), source.source_id): file for file in files
     }
     # Narrow every old ACL before fresh content or a complete-listing proof can land.
-    lists = {copy["source_uri"]: access_list.UNREAD for copy in copies}
-    for uri, file in listed.items():
-        permissions = file.access
-        previous = next((copy for copy in copies if copy["source_uri"] == uri), None)
-        if previous is not None and previous["source_revision"] != str(
-            file.metadata.get("modifiedTime") or ""
-        ):
-            permissions = access_list.common(
-                access_list.from_json(previous["access_json"]), permissions
-            )
-        lists[uri] = permissions
-    if not await mirror_sync._write_lists(source, lists):
+    if not await mirror_sync._write_lists(source, _changed_lists(copies, listed)):
         result.fail("failed", "crawl permissions changed ownership")
         return
     for uri, file in listed.items():
@@ -196,7 +221,10 @@ async def _publish(
                 read_access=read_access,
             ):
                 break
-    if not result.complete or result.status != "ok" or run.budget.exhausted():
+    if run.budget.exhausted():
+        result.mark(sync.TurnMark.PASS_BOUND)
+        return
+    if not result.complete or result.status != "ok":
         return
     if await documents.publications_owed(
         source.org, source.mirror, mirror_uri_suffix(source.source_id)
@@ -208,6 +236,7 @@ async def _publish(
         if run.spent():
             result.mark(sync.TurnMark.PASS_BOUND)
             return
+        run.left -= 1
         gone = await _gone(authority, expansion, observations, copy["file_id"], result, run)
         if gone is None:
             return
@@ -236,16 +265,14 @@ async def _gone(
     run: sync.Pass,
 ) -> bool | None:
     """Page movement can omit a reached file: every eligible presenter must confirm its
-    absence, each ask one unit of the pass budget. With no eligible presenter left,
-    nobody reaches it and it retires. None when the budget ran out first."""
+    absence, within the pass's time. With no eligible presenter the copy stays, read by
+    nobody (`unread`). None when the pass ran out of time first."""
     if not expansion.people:
-        run.left -= 1
-        return True
+        return False
     for person in expansion.people:
-        if run.spent():
+        if run.budget.exhausted():
             result.mark(sync.TurnMark.PASS_BOUND)
             return None
-        run.left -= 1
         token = await authority.drive(person)
         gone = await sync.file_gone(token, file_id, observations[person.id], result)
         await token.check()

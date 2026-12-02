@@ -354,37 +354,39 @@ async def test_only_the_completed_listing_guard_re_reads_grants_in_a_turn(
     assert guards[-1] is True and guards.count(True) == 1 and len(guards) > 1
 
 
-async def test_an_absence_ask_spends_one_unit_per_presenter(
+async def test_an_absence_check_stops_when_the_pass_runs_out_of_time(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from server.knowledge.domain.source_crawl import Expansion, Person
 
     people = tuple(Person("workspace", f"id-{n}", f"p{n}@example.com", ()) for n in range(3))
     asked: list[str] = []
+    now = time.monotonic()
+    run = sync.Pass(sync.PassBudget(now, now + 20), 5)
+
+    async def _done() -> None:
+        return None
 
     class _Authority:
         async def drive(self, person: Person) -> Any:
             asked.append(person.id)
-            return SimpleNamespace(check=lambda: _done())
-
-    async def _done() -> None:
-        return None
+            if len(asked) == 2:
+                run.budget = sync.PassBudget(now, now)  # the pass's time is up
+            return SimpleNamespace(check=_done)
 
     async def gone(*_a: Any) -> bool:
         return True
 
     monkeypatch.setattr(sync, "file_gone", gone)
-    now = time.monotonic()
-    run = sync.Pass(sync.PassBudget(now, now + 20), 2)
     result = sync.TurnResult()
     observations = {p.id: SimpleNamespace() for p in people}
     expansion = Expansion("workspace", people, ())
     got = await source_sync_crawl._gone(_Authority(), expansion, observations, "f", result, run)
-    # Two units ask two presenters; the third is never asked and the copy stays.
-    assert got is None and asked == ["id-0", "id-1"] and run.left == 0
+    # The third presenter is never asked: the copy stays, and the budget is not charged.
+    assert got is None and asked == ["id-0", "id-1"] and run.left == 5
 
 
-async def test_with_no_eligible_presenter_an_unreached_copy_retires() -> None:
+async def test_with_no_eligible_presenter_a_copy_stays_unread() -> None:
     from server.knowledge.domain.source_crawl import Expansion
 
     now = time.monotonic()
@@ -392,4 +394,28 @@ async def test_with_no_eligible_presenter_an_unreached_copy_retires() -> None:
     got = await source_sync_crawl._gone(
         SimpleNamespace(), Expansion("workspace", (), ()), {}, "f", sync.TurnResult(), run
     )
-    assert got is True and run.left == 4
+    assert got is False
+
+
+async def test_only_a_changed_list_is_written_again() -> None:
+    from server.knowledge.domain import access_list
+    from server.knowledge.domain.source_crawl import File
+
+    same = access_list.AccessList(emails=("a@example.com",))
+    wider = access_list.AccessList(emails=("a@example.com", "b@example.com"))
+    copies = [
+        {"source_uri": "kept", "source_revision": "r1", "access_json": access_list.to_json(same)},
+        {"source_uri": "gone", "source_revision": "r1", "access_json": access_list.to_json(same)},
+        {
+            "source_uri": "unread",
+            "source_revision": "r1",
+            "access_json": access_list.to_json(access_list.UNREAD),
+        },
+    ]
+
+    def listed(access: access_list.AccessList) -> File:
+        return SimpleNamespace(access=access, metadata={"modifiedTime": "r1"})  # type: ignore[return-value]
+
+    lists = source_sync_crawl._changed_lists(copies, {"kept": listed(same), "new": listed(wider)})
+    # The unchanged copy and the copy already unread are not written again.
+    assert lists == {"gone": access_list.UNREAD, "new": wider}
