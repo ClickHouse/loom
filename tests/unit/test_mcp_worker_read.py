@@ -124,7 +124,7 @@ class TestWorkerReadChannel(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.document.text, "alpha")
         self.assertEqual(result.content_sha256, hashlib.sha256(b"alpha").hexdigest())
 
-    async def test_channel_distinguishes_utf8_budget_from_digest_mismatch(self) -> None:
+    async def test_channel_refuses_empty_or_oversize_text_after_the_digest(self) -> None:
         cases = (
             ("é" * 2_000_001, None, "unsupported"),
             ("a" * 4_000_001, None, "unsupported"),
@@ -132,10 +132,10 @@ class TestWorkerReadChannel(unittest.IsolatedAsyncioTestCase):
             # The worker answers an empty document as unsupported; Loom does too.
             ("", None, "unsupported"),
         )
-        for too_large, digest, reason in cases:
-            with self.subTest(chars=len(too_large), reason=reason):
+        for text, digest, reason in cases:
+            with self.subTest(chars=len(text), reason=reason):
                 transport = httpx.MockTransport(
-                    partial(self._wire_fixture, text=too_large, digest=digest)
+                    partial(self._wire_fixture, text=text, digest=digest)
                 )
                 channel = self._channel(transport, max_response_bytes=13_000_000)
                 with self.assertRaisesRegex(WorkerReadRefused, f"^{reason}$"):
