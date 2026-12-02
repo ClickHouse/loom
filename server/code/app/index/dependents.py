@@ -60,6 +60,11 @@ if TYPE_CHECKING:
 logger = logging.getLogger("loom.code_index.dependents")
 
 PENDING_KEY = "dependents_pending"
+# Beside the queue, the reconcile's record of the symbols its writers are about to change
+# (path -> `[name, symbol_id]` pairs as they were before the write), kept until the
+# dependents step over them has run. Once a write lands its path is no longer stale, so
+# this record is all that tells the next reconcile the step is still owed.
+OWED_FIELD = "owed"
 
 
 @dataclass
@@ -208,20 +213,30 @@ async def write_pending(
     *,
     head: str,
     dropped_total: int = 0,
+    owed: Any = None,
 ) -> None:
-    await repo.set_state(
+    detail: dict[str, Any] = {
+        "at": int(time.time()),
+        "head": head[:12],
+        "paths": paths,
+        "dropped_total": int(dropped_total),
+    }
+    if owed:
+        detail[OWED_FIELD] = owed
+    await repo.set_state(org, ns, PENDING_KEY, str(len(paths)), detail=json.dumps(detail))
+
+
+async def write_owed(repo: Any, org: str, ns: str, owed: dict[str, Any]) -> None:
+    """Replace the reconcile's record (`OWED_FIELD`) in the queue's row, the queue kept."""
+    paths, detail = await read_pending(repo, org, ns)
+    await write_pending(
+        repo,
         org,
         ns,
-        PENDING_KEY,
-        str(len(paths)),
-        detail=json.dumps(
-            {
-                "at": int(time.time()),
-                "head": head[:12],
-                "paths": paths,
-                "dropped_total": int(dropped_total),
-            }
-        ),
+        paths,
+        head=str(detail.get("head") or ""),
+        dropped_total=int(detail.get("dropped_total") or 0),
+        owed=owed,
     )
 
 
@@ -241,6 +256,7 @@ async def enqueue_pending(
         merged,
         head=head,
         dropped_total=int(detail.get("dropped_total") or 0) + dropped,
+        owed=detail.get(OWED_FIELD),
     )
     return queued, len(merged), dropped
 
@@ -632,5 +648,6 @@ async def drain_pending(
         rest,
         head=head,
         dropped_total=int(detail.get("dropped_total") or 0),
+        owed=detail.get(OWED_FIELD),
     )
     return out

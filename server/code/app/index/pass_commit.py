@@ -467,6 +467,7 @@ async def resolve_dependents(
     denylist: Any,
     result: CodeIngestResult,
     stop_after: float | None = None,
+    reraise: bool = False,
 ) -> DependentsResult | None:
     """After a commit's touched files (or a reconcile's healed ones): bind declined sites
     whose name just gained its one definition, then re-extract edges for the
@@ -474,7 +475,8 @@ async def resolve_dependents(
     added, removed or retired. Bounded per commit; failures are recorded,
     never fatal to the commit (its own files are already durable). Paths
     `stop_after` leaves unread queue with the overflow. Returns the
-    dependents' result, None when nothing ran."""
+    dependents' result, None when nothing ran; with `reraise`, a failure is raised
+    once it is recorded."""
     if not (settings.code_ingest_dependents_enabled or settings.code_closure_repair_enabled):
         return None
     from server.code.app.index.dependents import CommitDelta, run_for_commit
@@ -505,6 +507,8 @@ async def resolve_dependents(
     except Exception as e:
         result.errors.append(f"{sha[:12]} dependents: {type(e).__name__}: {e}")
         logger.exception("code_ingest: dependents for %s failed", sha[:12])
+        if reraise:
+            raise
         return None
     if closure is not None:
         result.closure_resolved += closure.resolved

@@ -134,6 +134,10 @@ class _Repo:
         self.inserts: list[tuple[str, list[dict[str, Any]]]] = []
         self.state: dict[str, dict[str, Any]] = {}
         self.calls: list[tuple[Any, ...]] = []
+        self.symbols: dict[str, list[dict[str, Any]]] = {}
+
+    async def live_symbols_for_paths(self, org, ns, paths, tier):
+        return {p: list(self.symbols.get(p, [])) for p in paths}
 
     async def live_call_misses_for_names(self, org, ns, names, *, limit=2000):
         self.calls.append(("misses", list(names), limit))
@@ -166,6 +170,11 @@ class _Repo:
 
     def rows(self, table: str) -> list[dict[str, Any]]:
         return [r for t, rows in self.inserts if t == table for r in rows]
+
+
+def _owed(repo: _Repo) -> dict[str, Any]:
+    row = repo.state.get(d.PENDING_KEY) or {}
+    return dict(json.loads(str(row.get("detail") or "{}")).get(d.OWED_FIELD) or {})
 
 
 def _fakes(missing: set[str] | None = None):
@@ -917,8 +926,9 @@ async def test_reconcile_resolves_the_names_its_heal_backfill_and_tombstones_cha
     monkeypatch,
 ) -> None:
     """The reconcile changes the name table at the head as a commit does: the files it
-    healed, backfilled and tombstoned make one delta, resolved under the per-commit
-    caps, its overflow counted in the reconcile's queue size."""
+    healed, backfilled and tombstoned make one delta, read from their symbol rows
+    against the record taken before each write, resolved under the per-commit caps,
+    its overflow counted in the reconcile's queue size; the record is cleared after."""
     from server.code.app.index import ingest_pass as w
     from server.code.app.index import pass_budget as ingest_budget
     from server.code.app.index.reconcile import HealResult
@@ -952,12 +962,24 @@ async def test_reconcile_resolves_the_names_its_heal_backfill_and_tombstones_cha
     async def find(*a, **k):
         return _Found()
 
+    repo = _Repo()
+    repo.symbols = {
+        "src/a.cpp": [{"name": "kept", "symbol_id": "idK"}],
+        "src/old.cpp": [{"name": "gone_fn", "symbol_id": "idG"}],
+    }
+    owed_before: list[dict[str, Any]] = []
+
     async def do_heal(repo_, cfg, head, paths, **k):
-        out = HealResult(files=len(paths), attempted=len(paths))
-        out.file_stats = [_file(p, added=[f"from_{p[4:-4]}"]) for p in paths]
-        return out
+        owed_before.append(_owed(repo_))
+        for p in paths:
+            repo_.symbols[p] = [
+                *repo_.symbols.get(p, []),
+                {"name": f"from_{p[4:-4]}", "symbol_id": f"id_{p}"},
+            ]
+        return HealResult(files=len(paths), attempted=len(paths))
 
     async def tombstone(repo_, org, ns, *, path, embedding_model):
+        repo_.symbols.pop(path, None)
         return _file(path, removed=["gone_fn"], ids=["idG"])
 
     got: dict[str, Any] = {}
@@ -974,7 +996,6 @@ async def test_reconcile_resolves_the_names_its_heal_backfill_and_tombstones_cha
     class _Emb:
         model_name = "m"
 
-    repo = _Repo()
     result = ingest_budget.CodeIngestResult()
     with (
         patch("server.code.app.index.reconcile.find_stale_paths", new=find),
@@ -985,6 +1006,8 @@ async def test_reconcile_resolves_the_names_its_heal_backfill_and_tombstones_cha
     ):
         await w._maybe_reconcile(repo, _Cfg(), SHA, result)
 
+    assert owed_before[0] == {"src/a.cpp": [["kept", "idK"]]}, "recorded before the heal"
+    assert owed_before[1] == {"src/a.cpp": [["kept", "idK"]], "src/new.cpp": []}
     delta = got["delta"]
     assert delta.touched_paths == {"src/a.cpp", "src/new.cpp", "src/old.cpp"}
     assert delta.names_added == {"from_a", "from_new"} and delta.names_removed == {"gone_fn"}
@@ -1004,6 +1027,7 @@ async def test_reconcile_resolves_the_names_its_heal_backfill_and_tombstones_cha
     assert result.errors == []
     detail = json.loads(repo.state["reconcile"]["detail"])
     assert detail["gone_tombstoned"] == 1 and detail["dependents_pending"] == 4
+    assert _owed(repo) == {}, "the step ran: nothing is owed"
 
 
 @pytest.mark.asyncio

@@ -31,6 +31,9 @@ class _Repo:
     async def set_state(self, org, ns, key, value, detail=""):
         self.state[key] = {"value": value, "detail": detail}
 
+    async def live_symbols_for_paths(self, org, ns, paths, tier):
+        return {p: [] for p in paths}
+
 
 HEAD = "h" * 40
 

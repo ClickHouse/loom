@@ -272,3 +272,85 @@ async def test_a_definition_the_backfill_adds_binds_an_untouched_callers_decline
     )
     assert await _declined(repo, cfg, "src/caller0.cpp") == [], "the declined site is retired"
     assert result.closure_resolved == 1
+
+
+class _Killed(BaseException):
+    """The worker dies: nothing after this point runs, no handler catches it."""
+
+
+async def test_a_worker_killed_between_the_heal_and_its_dependents_refreshes_the_callers_on_restart(
+    env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.code.app.index import dependents, ingest_pass, reconcile
+    from server.code.app.index.pass_budget import CodeIngestResult, git_text_source
+    from server.settings import settings
+
+    repo, cfg, work, embedder = env
+    first = _commit(work, {"src/lib.cpp": _LIB, "src/caller0.cpp": _caller(0)})
+    await _index(repo, cfg, embedder, first, ["src/lib.cpp", "src/caller0.cpp"])
+    head = _commit(work, {"src/lib.cpp": _LIB_HELPER})  # caller0.cpp untouched
+
+    async def killed(*_a: Any, **_k: Any) -> Any:
+        raise _Killed
+
+    with monkeypatch.context() as m:
+        m.setattr(reconcile, "resolve_heal_dependents", killed)
+        with git_text_source(cfg.git_dir, head), pytest.raises(_Killed):
+            await ingest_pass._maybe_reconcile(repo, cfg, head, CodeIngestResult())
+    helper = await _helper_id(repo, cfg)  # the heal's rows are durable
+    assert await _edges_to(repo, cfg, "src/caller0.cpp", helper) == []
+    assert await _declined(repo, cfg, "src/caller0.cpp") == [("helper", "unresolved", 2, first)]
+
+    monkeypatch.setattr(settings, "code_reconcile_interval_seconds", 0)
+    restarted = await _reconcile(repo, cfg, head)
+
+    assert restarted.healed == 0, "lib.cpp is no longer stale: the restart heals nothing"
+    edges = await _edges_to(repo, cfg, "src/caller0.cpp", helper)
+    assert len(edges) == 1, "the restart binds the caller's declined site"
+    assert (_text(edges[0]["to_qualified_name"]), edges[0]["confidence"]) == (
+        "DB::helper",
+        pytest.approx(0.6),
+    )
+    assert await _declined(repo, cfg, "src/caller0.cpp") == [], "the declined site is retired"
+    assert restarted.closure_resolved == 1
+    assert (
+        dependents.OWED_FIELD
+        not in (await dependents.read_pending(repo, cfg.org, cfg.namespace))[1]
+    )
+
+
+async def test_a_dependents_step_that_fails_is_run_again_by_the_next_reconcile(
+    env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.code.app.index import dependents, ingest_pass
+    from server.code.app.index.pass_budget import CodeIngestResult, git_text_source
+    from server.settings import settings
+
+    repo, cfg, work, embedder = env
+    first = _commit(work, {"src/lib.cpp": _LIB_HELPER, "src/caller0.cpp": _caller(0)})
+    await _index(repo, cfg, embedder, first, ["src/lib.cpp", "src/caller0.cpp"])
+    helper = await _helper_id(repo, cfg)
+    head = _commit(work, {"src/lib.cpp": _LIB})  # caller0.cpp untouched
+
+    async def down(*_a: Any, **_k: Any) -> Any:
+        raise RuntimeError("ch down")
+
+    failed = CodeIngestResult()
+    with monkeypatch.context() as m:
+        m.setattr(dependents, "run_for_commit", down)
+        with git_text_source(cfg.git_dir, head):
+            await ingest_pass._maybe_reconcile(repo, cfg, head, failed)
+    assert failed.healed == 1 and any("dependents: RuntimeError" in e for e in failed.errors)
+    assert len(await _edges_to(repo, cfg, "src/caller0.cpp", helper)) == 1, "nothing ran"
+
+    monkeypatch.setattr(settings, "code_reconcile_interval_seconds", 0)
+    again = await _reconcile(repo, cfg, head)
+
+    assert again.healed == 0
+    assert await _edges_to(repo, cfg, "src/caller0.cpp", helper) == [], "no edge outlives it"
+    assert await _declined(repo, cfg, "src/caller0.cpp") == [("helper", "unresolved", 2, head)]
+    assert again.dependents_reingested == 1
+    assert (
+        dependents.OWED_FIELD
+        not in (await dependents.read_pending(repo, cfg.org, cfg.namespace))[1]
+    )

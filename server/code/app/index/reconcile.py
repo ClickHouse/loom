@@ -238,12 +238,14 @@ async def resolve_heal_dependents(
     *,
     result: CodeIngestResult,
     stop_after: float | None = None,
+    reraise: bool = False,
 ) -> DependentsResult | None:
     """The files a heal re-ingested, backfilled or tombstoned at `head` (their `stats`)
     change the name table as a commit's files do, so the untouched files whose edges or
     declined sites name what they added, removed or retired are re-resolved the same way
     (`pass_commit.resolve_dependents`): the per-commit caps, the overflow queued in
-    `dependents_pending` for the next reconcile to drain. None when nothing ran."""
+    `dependents_pending` for the next reconcile to drain. None when nothing ran; with
+    `reraise`, a failed step raises once it is recorded."""
     if not stats:
         return None
     from server.code.app.index import gitrepo
@@ -266,7 +268,89 @@ async def resolve_heal_dependents(
         denylist=await load_denylist(cfg, head, gitrepo.show_file),
         result=result,
         stop_after=stop_after,
+        reraise=reraise,
     )
+
+
+async def symbol_keys(repo: Any, org: str, ns: str, paths: list[str]) -> dict[str, list[list[str]]]:
+    """Each path's live parser-tier symbols as sorted `[name, symbol_id]` pairs, the
+    keys `ingest_file` compares a file's symbols on; an empty list for a path with none."""
+    if not paths:
+        return {}
+    rows = await repo.live_symbols_for_paths(org, ns, sorted(set(paths)), "treesitter")
+    return {
+        path: [
+            list(key)
+            for key in sorted(
+                {
+                    (
+                        str(r.get("name") or str(r.get("qualified_name") or "").split("::")[-1]),
+                        str(r.get("symbol_id") or ""),
+                    )
+                    for r in rows.get(path, [])
+                }
+            )
+        ]
+        for path in paths
+    }
+
+
+def changes_since(
+    before: Mapping[str, list[list[str]]], now: Mapping[str, list[list[str]]]
+) -> list[FileIngestStats]:
+    """Each path's change between two `symbol_keys` reads, as `ingest_file` reports it:
+    a key only `now` has is an added name, a key only `before` had is a removed name and
+    a retired id."""
+    from server.code.app.index.ingest_stats import FileIngestStats
+
+    out: list[FileIngestStats] = []
+    for path in sorted(before):
+        was = {(str(n), str(i)) for n, i in before[path]}
+        is_now = {(str(n), str(i)) for n, i in now.get(path, [])}
+        out.append(
+            FileIngestStats(
+                path=path,
+                symbol_names_added=[n for n, _i in sorted(is_now - was)],
+                symbol_names_removed=[n for n, _i in sorted(was - is_now)],
+                symbols_tombstoned_ids=[i for _n, i in sorted(was - is_now)],
+            )
+        )
+    return out
+
+
+async def resolve_owed_dependents(
+    repo: Any,
+    cfg: Any,
+    head: str,
+    owed: Mapping[str, list[list[str]]],
+    *,
+    result: CodeIngestResult,
+    stop_after: float | None = None,
+) -> DependentsResult | None:
+    """The dependents step over the files a reconcile changed, from `owed`: each
+    path's `symbol_keys` as the reconcile recorded them (`dependents.OWED_FIELD`) before
+    writing the path. The delta is what the rows say changed since, so the record, not
+    memory, carries the work: it is cleared once the step has run, and a reconcile that
+    died after its writes, or whose step failed, leaves it for the next one."""
+    if not owed:
+        return None
+    from server.code.app.index.dependents import write_owed
+
+    now = await symbol_keys(repo, cfg.org, cfg.namespace, list(owed))
+    try:
+        deps = await resolve_heal_dependents(
+            repo,
+            cfg,
+            head,
+            changes_since(owed, now),
+            result=result,
+            stop_after=stop_after,
+            reraise=True,
+        )
+    except Exception:  # noqa: BLE001 — recorded in result.errors; the record stays
+        return None
+    await write_owed(repo, cfg.org, cfg.namespace, {})
+    return deps
 
 
 @dataclass
