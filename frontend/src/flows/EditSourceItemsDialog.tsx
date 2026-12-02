@@ -14,6 +14,7 @@ import { useMounted } from "../lib/hooks";
 import {
   actorScope,
   detailsHidden,
+  maxSourceItems,
   sourceItemText,
   sourceLinkProblems,
   sourceLinks,
@@ -76,7 +77,7 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
   const reviewed = !needsReload && review?.stamp === stamp && review.valid;
   const selected = items.filter((_, index) => removed.includes(index));
   const changed = links.length > 0 || selected.length > 0;
-  const problems = sourceLinkProblems(source.kind, links, items.length - selected.length);
+  const problems = sourceLinkProblems(source.kind, links);
   // The server refuses removing every item: a source with none is retired instead.
   if (items.length > 0 && selected.length === items.length && links.length === 0)
     problems.push("A source keeps at least one item: retire the source to remove them all.");
@@ -96,6 +97,18 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
           : [];
         if (!current()) return;
         const { matches, problems: failures } = validateSourceLinkPreview(parsed, source.kind, links);
+        // The server counts a link to an item the source keeps once, as that item.
+        const kept = items.filter((_, index) => !removed.includes(index));
+        const key = (item: Record<string, unknown>) => `${String(item.type)}:${String(item.id)}`;
+        const keys = new Set(kept.map(key));
+        const added = new Set(
+          parsed
+            .filter((p) => p.item.id)
+            .map((p) => key(p.item))
+            .filter((k) => !keys.has(k)),
+        );
+        const max = maxSourceItems(source.kind);
+        if (kept.length + added.size > max) failures.push(`A source holds at most ${max} items: remove some first.`);
         setReview(matches ? { stamp, links: parsed, valid: failures.length === 0 } : null);
         if (failures.length) {
           setError(failures.join(" "));

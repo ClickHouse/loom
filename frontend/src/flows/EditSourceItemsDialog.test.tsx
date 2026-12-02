@@ -102,14 +102,22 @@ describe("EditSourceItemsDialog", () => {
     expect(screen.getByRole("button", { name: "Review changes" })).toBeDisabled();
   });
 
-  it("counts the items a source keeps against the kind's cap", async () => {
+  it("counts a source's kept items and new links against the kind's cap at review", async () => {
     const pages = Array.from({ length: 20 }, (_, n) => ({ type: "page", id: `page-${n}` }));
+    const parsed = (id: string) => ({
+      links: [{ link: LINK, kind: "notion", item: { type: "page", id }, unreadable: "" }],
+    });
+    vi.mocked(parseKnowledgeSourceLinks).mockResolvedValueOnce(parsed("new-page"));
     open({ ...SOURCE, kind: "notion", items: pages });
-    addLink("https://www.notion.so/another-page-0123456789abcdef0123456789abcdef");
-    expect(screen.getByText("A source holds at most 20 items: remove some first.")).toBeVisible();
-    expect(screen.getByRole("button", { name: "Review changes" })).toBeDisabled();
-    await userEvent.click(screen.getByRole("checkbox", { name: /page-0/ }));
-    expect(screen.queryByText(/A source holds at most/)).toBeNull();
+    addLink();
+    await userEvent.click(screen.getByRole("button", { name: "Review changes" }));
+    expect(await screen.findByText(/A source holds at most 20 items: remove some first/)).toBeVisible();
+    expect(screen.getByRole("button", { name: "Save changes" })).toBeDisabled();
+    // A link to a page the source keeps is that page, not a new item.
+    vi.mocked(parseKnowledgeSourceLinks).mockResolvedValueOnce(parsed("page-3"));
+    await userEvent.click(screen.getByRole("button", { name: "Review changes" }));
+    await waitFor(() => expect(screen.queryByText(/A source holds at most/)).toBeNull());
+    expect(screen.getByRole("button", { name: "Save changes" })).toBeEnabled();
   });
 
   it("summarises a removal-only edit without a link count", async () => {
