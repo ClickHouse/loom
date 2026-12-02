@@ -653,22 +653,36 @@ tests and does not look for the tests that use a changed test helper.
 `at` takes a commit, such as the merge commit of a reviewed PR, and answers as of it: a
 replay or a backfill sees the tests a reviewer had at the merge, not the regression test a
 later fix added. The index keeps only the indexed head's rows, so the gate keeps the
-head's links and checks every test file they name against the namespace's mirror, in one
-`git cat-file --batch-check` at the commit and at the head:
+head's links and checks every test file they name against the namespace's mirror. One
+`git cat-file --batch-check` at the commit and at the head reads those files and the
+change's source files:
 
-- A file the commit does not hold is left out, and `at.dropped` counts these files.
-- A file the commit holds with other content than the head's stays and carries
+- A test file the index rows name that the commit does not hold is left out, and
+  `at.dropped` counts these files.
+- A test file the commit holds with other content than the head's stays and carries
   `changed_since_at: true`. A test or a call added to it after the commit still links.
+- The change in `files` and `diff` is the caller's own and is read as sent: its test files
+  are never left out or counted. Its hunks land on the head's definitions, and a file in
+  `files` alone touches every function the head holds in it. So when a changed source
+  file differs between the commit and the head, its rows in `touched_symbols`, `untested`
+  and `unlinked` carry `changed_since_at: true`.
 - A coverage run counts only at a commit that `at` contains.
 
 An answer at a commit older than the head is `lower_bound`, with `head_links` in
-`causes`. `at` set to the head answers as the gate does without it. `code.tests_for`
-takes the same `at`: it reads up to 500 matching tests at the head, leaves out the files
-the commit does not hold and flags the changed ones before it applies `limit`. The commit
-must be one the indexed head contains
-([the bound](history-and-prs.md#history-stays-inside-the-indexed-head)), on a mirror this
-host holds. Any other commit is refused with a validation error, never answered at the
-head.
+`causes`, and `by_hop_counts` counts the nodes kept. `at` set to the head answers as the
+gate does without it.
+
+`code.tests_for` takes the same `at`. It reads up to 500 matching tests at the head (with
+`closest`, its candidates: 400, or `limit` when larger), leaves out the files the commit
+does not hold and flags the changed ones before it applies `limit`. Its `at.dropped`
+counts the files left out of what it read.
+
+The commit must be one the indexed head contains
+([the bound](history-and-prs.md#history-stays-inside-the-indexed-head)), on the
+namespace's mirror; a namespace no entry indexes reads the deployment's default mirror. A
+commit the mirror places outside the indexed head is refused with a validation error. A
+mirror that is still cloning, retrying a failed clone or has not fetched the indexed head
+yet answers 503 `BACKEND_UNAVAILABLE` with a retry hint. Neither is answered at the head.
 
 ## History, PRs and releases
 

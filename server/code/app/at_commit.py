@@ -9,8 +9,16 @@ hold is left out. One it holds with other content than the head's stays and carr
 `changed_since_at`: a test or a call added to it after the commit still links. A
 coverage run counts only at a commit `at` contains.
 
-The commit must be one the indexed head contains (`history_bound.contains`) on a mirror
-this host holds. Any other is refused, never answered at the head.
+The change a caller sends to `code.test_gate` is the caller's own and is read as sent,
+its hunks against the head's definitions: its test files are never left out, and its
+source files are compared in the same batch, so a touched definition in one that differs
+at the head carries the flag too.
+
+The commit must be one the indexed head contains, on the namespace's mirror (the
+deployment's default mirror for a namespace no entry indexes, as the other commit reads
+do). One the mirror places outside the head is refused with a validation error. A mirror
+still cloning, retrying a failed clone or not yet holding the indexed head answers
+`BackendUnavailableError`, a retry. Neither is answered at the head.
 """
 
 from __future__ import annotations
@@ -20,15 +28,18 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 from typing import Any
 
-from server.code.app.index import gitrepo, history_bound
-from server.code.app.index.mirrors import history_dir
+from server.code.app.blame import history_git_dir
+from server.code.app.index import commit_coverage, gitrepo, history_bound, mirrors
 from server.code.app.symbol.test_links import Links
 from server.code.domain.index.repos import repo_for_namespace
 from server.code.domain.index.test_gate import is_test_path
 from server.core.errors import BackendUnavailableError, ValidationError
 
-# The key a row whose test file differs between the commit and the head carries.
+# The key a row whose file differs between the commit and the head carries.
 CHANGED = "changed_since_at"
+# The wait a refusal for a mirror that is still catching up asks for: a clone is retried
+# each minute, and a missing head is fetched in the background of the refused read.
+_RETRY_S = 30
 
 
 @dataclass(frozen=True)
@@ -45,9 +56,9 @@ class AtCommit:
 
 @dataclass
 class Seen:
-    """The test files checked at the commit: the ones it holds (None at the head itself,
-    which holds every file its rows name), the ones of those whose content differs at the
-    head, and how many it does not hold."""
+    """The files checked at the commit: the ones it holds (None at the head itself, which
+    holds every file its rows name), the ones whose content differs at the head, and how
+    many of the checked ones it does not hold."""
 
     present: set[str] | None = None
     changed: set[str] = field(default_factory=set)
@@ -60,57 +71,86 @@ class Seen:
         """The rows whose `key` file the commit holds."""
         return [r for r in rows if self.holds(str(r.get(key) or ""))]
 
+    def flag(self, rows: list[dict[str, Any]], key: str) -> list[dict[str, Any]]:
+        """The rows, each flagged when its `key` file differs at the head."""
+        return [{**r, CHANGED: True} if str(r.get(key) or "") in self.changed else r for r in rows]
+
     def keep(self, rows: list[dict[str, Any]], key: str) -> list[dict[str, Any]]:
-        """`held`, each row flagged when its file changed since the commit."""
-        return [
-            {**r, CHANGED: True} if str(r.get(key) or "") in self.changed else r
-            for r in self.held(rows, key)
-        ]
+        """`held`, then `flag`."""
+        return self.flag(self.held(rows, key), key)
 
     def block(self, at: AtCommit) -> dict[str, Any]:
         """The response's `at`."""
         return {"sha": at.sha, "head": at.head, "dropped": self.dropped}
 
 
+def _catching_up(op: str, why: str) -> BackendUnavailableError:
+    return BackendUnavailableError(
+        f"{op}: `at` reads the namespace's git mirror: {why}", operation=op, retry_after_s=_RETRY_S
+    )
+
+
+async def _holds(git_dir: str, sha: str) -> bool:
+    try:
+        return await gitrepo.has_commit(git_dir, sha)
+    except gitrepo.GitError:
+        return False
+
+
 async def resolve(repo: Any, org: str, ns: str, at: str, *, op: str) -> AtCommit | None:
-    """The commit `at` names, None for ''. Refused when this host has no mirror of the
-    namespace, or the mirror cannot place the commit inside the indexed head."""
-    at = at.strip().lower()
+    """The commit `at` names, None for ''. A 422 when the namespace has no mirror or no
+    indexed head, or the mirror places the commit outside the head; a 503 while the mirror
+    clones, retries a clone or lacks the head (`commit_coverage.covered` answers the
+    ancestry, the question `history_bound.contains` asks, with its unknown kept)."""
+    at = at.lower()
     if not at:
         return None
     head = str(await repo.get_state(org, ns, "git_head") or "")
-    git_dir, gap = await history_dir(repo_for_namespace(org, ns), op=op, head=head)
+    cfg = repo_for_namespace(org, ns)
+    git_dir, gap = await history_git_dir(cfg, op, head=head)
     if not git_dir:
+        if gap and mirrors.clones_here(cfg):
+            raise _catching_up(op, gap)
         why = gap or "the namespace names no repository"
         raise ValidationError(f"{op}: `at` reads the namespace's git mirror: {why}")
+    if not head:
+        raise ValidationError(f"{op}: at {at}: the namespace has no indexed head")
     try:
         sha = await gitrepo.resolve_commit(git_dir, at)
     except ValueError:
         sha = ""
-    if not head or not sha or not await history_bound.contains(git_dir, head, sha):
-        raise ValidationError(f"{op}: at {at} is not a commit the indexed head contains")
-    return AtCommit(sha=sha, head=head, git_dir=git_dir)
+    placed = await commit_coverage.covered(git_dir, sha, head) if sha else False
+    if placed:
+        return AtCommit(sha=sha, head=head, git_dir=git_dir)
+    if placed is None or not await _holds(git_dir, head):
+        raise _catching_up(op, f"it does not hold the indexed head {head[:12]} yet")
+    raise ValidationError(f"{op}: at {at} is not a commit the indexed head contains")
 
 
-async def files_at(at: AtCommit, paths: Iterable[str], *, op: str) -> Seen:
-    """Which of `paths` the commit holds and which of those changed since: one batch over
-    both revisions, none at the head itself."""
-    wanted = {p for p in paths if p}
+async def files_at(
+    at: AtCommit, paths: Iterable[str], *, op: str, also: Iterable[str] = ()
+) -> Seen:
+    """Which of `paths` the commit holds, and which of those and of `also` differ between
+    the commit and the head: one batch over both revisions, none at the head itself.
+    `also` is compared only: none of it is left out or counted as dropped."""
     if not at.past:
         return Seen()
-    if not wanted:
+    wanted = {p for p in paths if p}
+    compared = wanted | {p for p in also if p}
+    if not compared:
         return Seen(present=set())
     try:
-        ids = await gitrepo.blob_ids_at(at.git_dir, (at.sha, at.head), wanted)
+        ids = await gitrepo.blob_ids_at(at.git_dir, (at.sha, at.head), compared)
     except gitrepo.GitError as e:
         raise BackendUnavailableError(
-            f"{op}: the mirror did not read the test files at {at.sha[:12]}", operation=op
+            f"{op}: the mirror did not read the files at {at.sha[:12]}", operation=op
         ) from e
     then, now = ids[at.sha], ids[at.head]
+    present = {p for p in wanted if p in then}
     return Seen(
-        present=set(then),
-        changed={p for p, oid in then.items() if now.get(p) != oid},
-        dropped=len(wanted) - len(then),
+        present=present,
+        changed={p for p in present | (compared - wanted) if then.get(p) != now.get(p)},
+        dropped=len(wanted) - len(present),
     )
 
 
@@ -126,8 +166,6 @@ async def _runs_at(at: AtCommit, commits: Iterable[str]) -> set[str]:
 class GateAt:
     links: Links
     test_map: list[dict[str, Any]]
-    # the change's paths less the test files the commit does not hold
-    paths: list[str]
     seen: Seen
 
 
@@ -139,17 +177,25 @@ async def gate_inputs(
     *,
     op: str,
 ) -> GateAt:
-    """`code.test_gate`'s inputs as of the commit: every test file they name checked in
-    one batch, and the coverage runs at commits it does not contain left out with the
-    coverage rows they alone measured. A node outside a test file stays: a call chain
-    passes it."""
+    """`code.test_gate`'s inputs as of the commit: every test file the index rows name
+    checked in one batch with the change's source files `paths`, and the coverage runs at
+    commits the commit does not contain left out with the coverage rows they alone
+    measured. The change's own test files stay as sent. A node outside a test file stays:
+    a call chain passes it."""
     if not at.past:
-        return GateAt(links, test_map, paths, Seen())
+        return GateAt(links, test_map, Seen())
+    sent = {p for p in paths if is_test_path(p)}
     measured = links.measured
     seen, runs = await asyncio.gather(
-        files_at(at, _test_paths(links, test_map, paths), op=op),
+        files_at(
+            at,
+            _test_paths(links, test_map) - sent,
+            op=op,
+            also=(p for p in paths if p not in sent),
+        ),
         _runs_at(at, (str(m.get("commit") or "") for m in measured.values())),
     )
+    seen.present = (seen.present or set()) | sent
     kept = {sid: m for sid, m in measured.items() if str(m.get("commit") or "") in runs}
     executed = {sid for sid, m in kept.items() if m.get("executed")}
     coverage = [
@@ -171,16 +217,14 @@ async def gate_inputs(
             named={tp: src for tp, src in links.named.items() if seen.holds(tp)},
         ),
         test_map=seen.held(test_map, "test_path"),
-        paths=[p for p in paths if not is_test_path(p) or seen.holds(p)],
         seen=seen,
     )
 
 
-def _test_paths(links: Links, test_map: list[dict[str, Any]], paths: list[str]) -> set[str]:
-    """Every test file the gate's inputs name."""
+def _test_paths(links: Links, test_map: list[dict[str, Any]]) -> set[str]:
+    """Every test file the index rows of the gate name."""
     nodes = (str(v.get("path") or "") for v in links.impacted.values())
     return {
-        *(p for p in paths if is_test_path(p)),
         *(p for p in nodes if is_test_path(p)),
         *(str(n.get("path") or "") for n in links.neighbors),
         *links.named,

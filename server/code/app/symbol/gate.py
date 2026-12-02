@@ -91,23 +91,25 @@ async def handle_code_test_gate(input: CodeTestGateInput) -> CodeTestGateOutput:
             _scip_coverage(repo, org, ns, known_paths, symbol_rows),
             _unindexed_paths(repo, org, ns, bare_paths),
         )
-        impacted = links.impacted
-        span_attrs(sp, results=len(impacted))
+        span_attrs(sp, results=len(links.impacted))
     with code_span("test_gate.tests", seeds=len(src_paths)) as sp:
         test_map = await repo.test_map_for(org, ns, src_paths, limit=200) if src_paths else []
         span_attrs(sp, results=len(test_map))
     seen = at_commit.Seen()
-    gate_paths = changed
     if at is not None:
         with code_span("test_gate.at_commit") as sp:
             past = await at_commit.gate_inputs(at, links, test_map, changed, op="code.test_gate")
-            links, test_map, gate_paths, seen = past.links, past.test_map, past.paths, past.seen
-            span_attrs(sp, results=seen.dropped)
+            links, test_map, seen = past.links, past.test_map, past.seen
+            span_attrs(sp, at_dropped=seen.dropped)
 
-    gate = gate_of(links, gate_paths, touched, test_map, limit=input.limit)
+    gate = gate_of(links, changed, touched, test_map, limit=input.limit)
     gate.tests = seen.keep(gate.tests, "test_path")
+    gate.untested, gate.unlinked = (
+        seen.flag(gate.untested, "path"),
+        seen.flag(gate.unlinked, "path"),
+    )
 
-    by_hop_counts = _hop_counts(impacted)
+    by_hop_counts = _hop_counts(links.impacted)
     env = _envelope(
         unresolved=unresolved_n,
         ambiguous=ambiguous_n,
@@ -121,7 +123,7 @@ async def handle_code_test_gate(input: CodeTestGateInput) -> CodeTestGateOutput:
     # in one. The graph's own causes stay beside it: they limit `tests` either way. A
     # change of test files only touches no source definition and is `lower_bound` with no
     # cause: the changed tests are listed, the tests that use a changed helper are not.
-    # Read at an older commit, the links are the head's.
+    # Read at an older commit, the links and the touched definitions are the head's.
     head_links = at is not None and at.past
     causes = [
         *env.causes,
@@ -164,7 +166,9 @@ async def handle_code_test_gate(input: CodeTestGateInput) -> CodeTestGateOutput:
         untested=gate.untested,
         unlinked=gate.unlinked,
         changed_files=changed,
-        touched_symbols=[{k: v for k, v in t.items() if k != "symbol_id"} for t in touched][:200],
+        touched_symbols=seen.flag(
+            [{k: v for k, v in t.items() if k != "symbol_id"} for t in touched][:200], "path"
+        ),
         obligations=gate.obligations,
         tests_total=gate.tests_total,
         tests_unnamed=gate.tests_unnamed,

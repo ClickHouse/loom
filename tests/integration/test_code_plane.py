@@ -1118,10 +1118,10 @@ async def test_gate_at_an_older_commit_leaves_out_a_test_added_after_it(
         commits.append(git("rev-parse", "HEAD"))
     old, head = commits
 
-    async def served(cfg, *, op="", head=""):
+    async def served(cfg, op, *, head=""):
         return str(wt / ".git"), ""
 
-    monkeypatch.setattr(at_commit, "history_dir", served)
+    monkeypatch.setattr(at_commit, "history_git_dir", served)
     monkeypatch.setattr(at_commit, "repo_for_namespace", lambda org, ns: object())
     for path, source in {**files, **later}.items():
         await _ingest(repo, org, ns, source=source, sha=head, path=path)

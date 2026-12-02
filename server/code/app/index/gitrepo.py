@@ -1337,8 +1337,14 @@ async def blob_ids_at(
     """Revision -> {path: blob id} for the exact paths of `paths` that hold a blob at each
     of `shas`: one `cat-file --batch-check` for every pair, no blob read. A path that
     holds none at a revision (absent, a directory, a submodule) is left out of its map,
-    as is a path with a line break, which the batch input cannot name."""
-    wanted = sorted(path for path in paths if "\n" not in path and "\r" not in path)
+    as is one the batch input cannot name: a path with a line break, or one git reads as
+    relative to its working directory (`./`, `../`), which a bare mirror refuses and
+    which no tree holds."""
+    wanted = sorted(
+        path
+        for path in paths
+        if "\n" not in path and "\r" not in path and path.split("/", 1)[0] not in (".", "..")
+    )
     revisions = [_rev(sha) for sha in dict.fromkeys(shas)]
     pairs = [(revision, path) for revision in revisions for path in wanted]
     found: dict[str, dict[str, str]] = {revision: {} for revision in revisions}
