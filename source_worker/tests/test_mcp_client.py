@@ -303,7 +303,14 @@ def test_bearer_token_must_be_bounded_visible_ascii(token: str) -> None:
 
 @pytest.mark.parametrize(
     ("audience", "with_bearer"),
-    [(_AUDIENCE, False), (None, True), ("https://source.example:8443/r\u00e9source", True)],
+    [
+        (_AUDIENCE, False),
+        (None, True),
+        ("https://source.example:8443/r\u00e9source", True),
+        ("https://source.example:8443/" + "a" * 2048, True),
+        ("https://source.example:8443/\x01", True),
+        ("", True),
+    ],
 )
 def test_a_bearer_and_its_audience_come_together_and_are_visible_ascii(
     audience: str | None, with_bearer: bool

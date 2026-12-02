@@ -57,8 +57,9 @@ class TestReadGrant(unittest.TestCase):
     def test_bounds_a_resource_identity_at_2048_utf8_bytes(self) -> None:
         fits = "\u00e9" * 1024  # 2,048 bytes
         binding = ReadBinding.model_validate({**self.binding.model_dump(), "resource_id": fits})
-        self.grant = self.grant.model_copy(update={"binding": binding})
-        self.assertEqual(self._verify(self._issue())[0].binding.resource_id, fits)
+        fitting = self.grant.model_copy(update={"binding": binding})
+        token = issue_read_grant(fitting, issuer="loom", key=self.key, lifetime_seconds=20)
+        self.assertEqual(self._verify(token)[0].binding.resource_id, fits)
         wide = "\u00e9" * 1025  # 1,025 characters, 2,050 bytes
         with self.assertRaises(ValueError):
             ReadBinding.model_validate({**self.binding.model_dump(), "resource_id": wide})

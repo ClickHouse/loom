@@ -275,7 +275,7 @@ def _endpoint_url(url: str) -> httpx.URL:
         ):
             raise MCPSourceError("config")
         return httpx.URL(url)
-    except (httpx.InvalidURL, ValueError, UnicodeError):
+    except (httpx.InvalidURL, ValueError, UnicodeError, MCPSourceError):
         raise MCPSourceError("config") from None
 
 
