@@ -242,8 +242,9 @@ test("in a checkout no index holds, a session at the default sends the code requ
     }
     return byConsumer;
   };
-  // The askers `off` has, plus the headers helper, which may ask before the hook.
-  const askers = new Set([...Object.keys(consumers(off)), "claude-code-mcp-headers"]);
+  // SessionStart and the headers helper, which start together: whichever asks
+  // first fills the cache the other reads, so either or both ask, each once.
+  const askers = new Set(["claude-code-session-start", "claude-code-mcp-headers"]);
   const lookupsOnly = (s) => {
     assert.deepEqual([...new Set(codeRequests(s).map((r) => r.op))], ["code.repos"]);
     const byConsumer = consumers(s);
@@ -253,6 +254,7 @@ test("in a checkout no index holds, a session at the default sends the code requ
     );
   };
 
+  lookupsOnly(off);
   lookupsOnly(auto);
   // A lookup names the hook that asks and the checkout's remote, and holds none of the prompt.
   for (const { raw } of codeRequests(auto)) {
