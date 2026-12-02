@@ -1030,8 +1030,7 @@ def test_a_callers_connected_worker_row_is_not_owned_and_reads_no_state(fake, mo
     monkeypatch.setattr(
         connected_accounts, "own_subject", AsyncMock(return_value=(ORG, "synthetic-owner"))
     )
-    read_states = AsyncMock(return_value={})
-    monkeypatch.setattr(fake, "read_states", read_states)
+    fake.states[name] = {"detail": '{"status":"private-worker-status"}'}
 
     inspected = asyncio.run(
         app.handle_knowledge_source_inspect(
@@ -1039,7 +1038,7 @@ def test_a_callers_connected_worker_row_is_not_owned_and_reads_no_state(fake, mo
         )
     )
     assert inspected.owned_by_caller is False and not inspected.owner_subject
-    read_states.assert_not_awaited()
+    assert inspected.sync == app.KnowledgeSourceSync()
     listing = asyncio.run(
         app.handle_knowledge_source_list(KnowledgeSourceListInput(org=ORG, namespace=NS))
     )
