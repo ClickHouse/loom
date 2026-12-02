@@ -2195,8 +2195,10 @@ settings:
   # code_search_abstain_confidence_below: 0.35
 
   # Query/answer probes `code.calibrate` samples from a namespace's documented
-  # functions. Each costs three embeddings (query, unit, distractor) and no LLM call; a
-  # namespace with fewer than 20 usable probes is calibrated on the fixed corpus.
+  # functions. Each costs three embeddings (query, unit, distractor) and no LLM call,
+  # counting the embedding cache: with `embedding_cache_size` 0 it is six, because the
+  # unit is embedded twice and the query three times. A namespace with fewer than 20
+  # usable probes is calibrated on the fixed corpus; 1000 bounds the concurrent fan-out.
   # [restart]
   # code_calibrate_probes: 200
 

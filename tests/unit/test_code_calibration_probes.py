@@ -262,6 +262,9 @@ async def test_calibration_units_pair_each_documented_chunk_with_its_doc_comment
     assert pool == [{"path": "b/y.py", "context_text": "b"}]
     docs, chunks, others = ch.calls
     assert docs.params == {"org": "org", "ns": "ns", "limit": 10}
+    # The SCIP tier writes rows under the same symbol_id; `any()` over both tiers would
+    # make the drawn doc, and so the probe set, depend on which tiers have merged.
+    assert "tier = 'treesitter'" in docs.sql
     assert (chunks.params["ids"], chunks.params["model"], chunks.params["limit"]) == (
         ["s1"],
         "m",
@@ -272,3 +275,16 @@ async def test_calibration_units_pair_each_documented_chunk_with_its_doc_comment
         assert "kind = 'function'" in read.sql
         assert "tombstoned_at IS NULL" in read.sql
         assert "embedding_dim > 0" in read.sql
+
+
+def test_code_calibrate_probes_is_bounded() -> None:
+    import pytest
+    from pydantic import ValidationError
+
+    from server.settings.catalog import CodeSettings
+
+    for bad in (-1, 0, 19, 1001):
+        with pytest.raises(ValidationError):
+            CodeSettings(code_calibrate_probes=bad)
+    assert CodeSettings(code_calibrate_probes=20).code_calibrate_probes == 20
+    assert CodeSettings(code_calibrate_probes=1000).code_calibrate_probes == 1000

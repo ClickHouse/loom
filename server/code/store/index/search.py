@@ -284,6 +284,7 @@ class SearchMixin(CodeRepoBase):
             FROM loom.code_symbols FINAL
             WHERE org = {org:String} AND namespace = {ns:String}
               AND kind = 'function' AND doc_comment != '' AND tombstoned_at IS NULL
+              AND tier = 'treesitter'
             GROUP BY symbol_id
             ORDER BY cityHash64(symbol_id)
             LIMIT {limit:UInt32}

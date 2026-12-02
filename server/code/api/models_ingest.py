@@ -148,9 +148,11 @@ class CodeCalibrateInput(_CodeIdentity):
 
 
 class CodeCalibrateOutput(BaseModel):
-    # Cosine below which a hit is noise: the distractors' 90th percentile plus 0.02.
+    # Cosine below which a hit is noise: the distractors' 90th percentile plus 0.02, or
+    # 0.05 under the abstain threshold when that is capped, whichever is lower.
     noise_floor: float
-    # Cosine below which the search abstains: `noise_floor` plus 0.05.
+    # Cosine below which the search abstains: `noise_floor` plus 0.05, or the probes'
+    # 10th-percentile question-to-answer cosine when that is lower.
     abstain_threshold: float
     # Cosine of a confident hit, the probes' 75th-percentile question-to-answer cosine:
     # where `code.search`'s `retrieval_confidence` reads 1.0.
