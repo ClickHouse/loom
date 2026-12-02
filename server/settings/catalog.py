@@ -4607,8 +4607,9 @@ class ObservabilitySettings(BaseModel):
     # reused: the sidebar badge asks every 30 s per tab and the answer is a 24 h scan of
     # agent_events.
     insights_agents_connected_ttl_s: Annotated[float, LIVE] = Field(default=60.0, gt=0)
-    # Maximum SLI watermark age for capacity rates, seconds; older evidence is unknown.
-    capacity_rollup_max_lag_s: float = Field(default=300.0, gt=0, allow_inf_nan=False)
+    # Maximum SLI watermark age for capacity rates, seconds; older evidence is unknown. At
+    # least 130: the rollup's watermark trails by 70 to 130 s.
+    capacity_rollup_max_lag_s: float = Field(default=300.0, ge=130.0, allow_inf_nan=False)
     # Outer deadline for one capacity read or scope authorization, seconds; expiry is unknown.
     capacity_observation_timeout_s: float = Field(default=3.0, gt=0, allow_inf_nan=False)
     # Rows a capacity count reads before it reports at_least; 1..1M, not a write quota.

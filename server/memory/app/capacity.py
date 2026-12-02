@@ -82,15 +82,20 @@ BULK_WRITES = frozenset(
 
 
 def write_operations() -> tuple[list[str], list[str]]:
-    """Every `memory.*` operation that is not read-only, as the SLI rollup's write class
-    reads it, split into single and bulk writes; read from the registry so a new write
-    operation is counted without a list to edit."""
+    """Every `memory.*` operation the SLI rollup classes `write` (`sli.slo_class`, the
+    rule each request's row is filed under), split into single and bulk writes; read
+    from the registry so a new write operation is counted without a list to edit.
+    Admin-class operations, writes or reads, are not counted."""
+    from server.observability import sli
+    from server.operations.base import Role
     from server.operations.registry import OPERATIONS_BY_NAME
 
     writes = sorted(
         name
         for name, op in OPERATIONS_BY_NAME.items()
-        if name.startswith("memory.") and not op.read_only
+        if name.startswith("memory.")
+        and sli.slo_class(name, writes=not op.read_only, admin=op.required_role >= Role.ADMIN)
+        == "write"
     )
     return [n for n in writes if n not in BULK_WRITES], [n for n in writes if n in BULK_WRITES]
 
@@ -130,7 +135,7 @@ async def _rates(ch: _CHClient | None) -> dict[str, object]:
             "observed_at": observed.isoformat(),
             "lag_s": lag,
             "scope": "all serving processes writing this cell's SLI store",
-            "operations": "every memory.* operation that is not read-only",
+            "operations": "every memory.* operation the SLI rollup classes as a write",
             "bulk_operations": bulk_ops,
             "committed_rows_per_second": None,
             "caveat": (

@@ -428,13 +428,15 @@ def test_doctor_consumes_same_request_units_and_one_scope(
 ) -> None:
     import argparse
 
-    from server.cli import _ch, doctor
+    from server.cli import doctor, doctor_capacity
 
     monkeypatch.setattr(settings, "cell", "")
     monkeypatch.setattr(doctor, "_run_doctor_checks", lambda *_a: [])
     monkeypatch.setattr(doctor, "_doctor_problems", lambda: [])
-    monkeypatch.setattr(_ch, "connect_declared", AsyncMock())
-    monkeypatch.setattr(_ch, "disconnect", AsyncMock())
+    # The names doctor_capacity bound at import, so the patch holds in any test order.
+    monkeypatch.setattr(doctor_capacity, "connect_declared", AsyncMock())
+    monkeypatch.setattr(doctor_capacity, "disconnect", AsyncMock())
+    monkeypatch.setattr(doctor_capacity, "get_client", lambda: observed)
     args = argparse.Namespace(
         capacity=True, capacity_org="org", capacity_namespace="private", json=True
     )
@@ -472,6 +474,29 @@ def test_doctor_rejects_partial_scope_without_reading_stores(
     answer = json.loads(capsys.readouterr().out)
     assert result == 1, "doctor must reject a partial explicit scope"
     assert answer["checks"][0]["name"] == "capacity_scope"
+    assert observed.calls == []
+
+
+def test_doctor_refuses_scope_flags_without_capacity(
+    observed: _CH,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import argparse
+
+    from server.cli import doctor
+
+    monkeypatch.setattr(doctor, "_run_doctor_checks", lambda *_a: [])
+    monkeypatch.setattr(doctor, "_doctor_problems", lambda: [])
+    result = doctor._cmd_doctor(
+        argparse.Namespace(
+            capacity=False, capacity_org="org", capacity_namespace="private", json=True
+        )
+    )
+    checks = json.loads(capsys.readouterr().out)["checks"]
+    assert result == 1
+    assert (checks[0]["name"], checks[0]["grade"]) == ("capacity_scope", "FAIL")
+    assert "requires --capacity" in checks[0]["detail"]
     assert observed.calls == []
 
 
@@ -519,8 +544,8 @@ async def test_operator_capacity_projection_reuses_existing_row_without_rotation
     [
         (
             "capacity_rollup_max_lag_s",
-            (0.25, 300.0),
-            (0, -1, float("nan"), float("inf"), float("-inf")),
+            (130.0, 300.0),
+            (0, -1, 129.9, float("nan"), float("inf"), float("-inf")),
         ),
         (
             "capacity_observation_timeout_s",
@@ -582,17 +607,17 @@ def test_every_writer_memory_operation_is_a_counted_write() -> None:
     from server.operations.registry import OPERATIONS_BY_NAME
 
     single, bulk = capacity.write_operations()
-    # Writes declared at any role count: cross_promote is a viewer's, promote an admin's.
+    # The rollup's write class: a viewer-role write counts, admin-class operations do not.
     assert {
         "memory.set",
         "memory.update",
         "memory.update_by_id",
         "memory.delete",
         "memory.cross_promote",
-        "memory.promote",
     } <= set(single)
+    assert not {"memory.promote", "memory.definitions.list"} & set(single + bulk)
     assert set(bulk) == capacity.BULK_WRITES and not set(single) & set(bulk)
-    # Every bulk name is a live write operation, so a renamed one cannot fall out of it.
+    # Every bulk name is a live write-class operation, so a renamed one cannot fall out.
     for name in capacity.BULK_WRITES:
         assert not OPERATIONS_BY_NAME[name].read_only, name
     assert "memory.search" not in single + bulk

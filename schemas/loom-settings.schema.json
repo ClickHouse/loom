@@ -336,9 +336,9 @@
         },
         "capacity_rollup_max_lag_s": {
           "default": 300.0,
-          "exclusiveMinimum": 0,
+          "minimum": 130.0,
           "type": "number",
-          "description": "Maximum SLI watermark age for capacity rates, seconds; older evidence is unknown."
+          "description": "Maximum SLI watermark age for capacity rates, seconds; older evidence is unknown. At least 130: the rollup's watermark trails by 70 to 130 s."
         },
         "capacity_scope_max_rows": {
           "default": 1000000,
