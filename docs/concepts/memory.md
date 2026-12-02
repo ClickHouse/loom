@@ -360,7 +360,9 @@ were left out and how to list them. The header and the removal footer are always
 printed, and the `… more` line whenever a row is left out, so a budget smaller than those
 can be exceeded. The answer also names the rows the block prints, each with its line
 (`printed`): a reader that keeps what a session was already given, as the coding plugins
-do, takes the line of a held row out and adds no block that holds nothing new.
+do, takes a line the session holds out and adds no block that holds nothing new. A team
+row, a decision and a constraint are marked `binding`, and the reader leaves those in
+under every file. The MCP result leaves `printed` out, since `rendered` holds the lines.
 
 A [fix record](../features/memory/extraction.md#the-fix-record) states its cause first,
 in the present tense, and what was changed after it, in its "Fixed in" clause. When the

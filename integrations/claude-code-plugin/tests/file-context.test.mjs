@@ -13,6 +13,7 @@ import {
   claimLookup,
   contextPayload,
   decideInject,
+  heldLine,
   holdPromptRecords,
   holdsRecord,
   lookupFileContext,
@@ -385,9 +386,23 @@ test("holdsRecord: a record handed is held for a read, and before an edit within
   assert.equal(holdsRecord(many, "lessons/k599", 600, Infinity), true, "the newest are kept");
 });
 
+test("heldLine: a line handed in a block is held under its record and its own text", () => {
+  const key = seenKey(undefined, recordId("lessons", "order"));
+  const fresh = "- order (code_state=fresh rev=3d6f0b4c2a1e): reads the flag first.";
+  const changed = "- order (code_state=changed rev=3d6f0b4c2a1e, changed since it was written): reads the flag first.";
+  assert.match(heldLine(key, fresh), /^lessons\/order\n[0-9a-f]{16}$/, "no memory text in the state");
+  assert.equal(heldLine(key, fresh), heldLine(key, fresh));
+  assert.notEqual(heldLine(key, fresh), heldLine(key, changed), "the record under another file's line");
+  assert.notEqual(heldLine(key, fresh), heldLine(seenKey("agent-1", "lessons/order"), fresh), "another context");
+  const state = withHeld({}, [heldLine(key, fresh)], 1_000);
+  assert.equal(holdsRecord(state, heldLine(key, fresh), 2_000, Infinity), true);
+  assert.equal(holdsRecord(state, heldLine(key, changed), 2_000, Infinity), false);
+  assert.equal(holdsRecord(state, key, 2_000, Infinity), false, "a line is not its record whole");
+});
+
 const HEADER = "Loom: 3 memories anchored to src/a.py — read before editing:";
 const COMPARED = "code_state and rev describe the repository as indexed, not your checkout.";
-const row = (namespace, key, line) => ({ id: recordId(namespace, key), namespace, line });
+const row = (namespace, key, line, binding = false) => ({ id: recordId(namespace, key), line, binding });
 const OWN = row(
   "lessons",
   "order",
@@ -398,6 +413,7 @@ const TEAM = row(
   "code-x",
   "rules/a/lock",
   "- Team rule (by alice, 2 days ago) [constraint]: keep the lock order [id: rules/a/lock]",
+  true,
 );
 const answerOf = (rows, footer = []) => ({
   rendered: [HEADER, COMPARED, ...rows.map((r) => r.line), ...footer].join("\n"),
@@ -442,26 +458,26 @@ test("withoutHeld: a block that names rows it left out is sent without the held 
     "or loom_search: dec/a.";
   for (const footer of [[more], [whole], [more, whole]]) {
     const left = withoutHeld(answerOf([OWN], footer), () => true);
-    assert.equal(left.rendered, [HEADER, COMPARED, ...footer].join("\n"));
+    assert.equal(left.rendered, [HEADER, ...footer].join("\n"));
     assert.deepEqual(left.rows, []);
   }
 });
 
-test("withoutHeld: the removal footer goes with the last team row", () => {
-  const opts = { teamNamespace: "code-x" };
-  const answer = answerOf([TEAM, OWN], [FOOTER]);
-  // The team row is held: the footer is about no row of the block.
-  assert.equal(withoutHeld(answer, (r) => r === TEAM, opts).rendered, [HEADER, COMPARED, OWN.line].join("\n"));
-  assert.equal(withoutHeld(answerOf([TEAM], [FOOTER]), () => true, opts).rendered, "");
-  // A team row is still printed: the footer stays.
-  assert.equal(withoutHeld(answer, (r) => r === OWN, opts).rendered, [HEADER, COMPARED, TEAM.line, FOOTER].join("\n"));
-  const second = row("code-x", "rules/a/io", "- Team rule (by bob, 1 day ago): flush before close [id: rules/a/io]");
-  assert.ok(withoutHeld(answerOf([TEAM, second], [FOOTER]), (r) => r === TEAM, opts).rendered.endsWith(`\n${FOOTER}`));
-  // No team row was held: the server's footer is left as it wrote it.
-  assert.ok(withoutHeld(answerOf([OWN, OTHER], [FOOTER]), (r) => r === OWN, opts).rendered.endsWith(`\n${FOOTER}`));
-  // A row that reads as the footer is a row.
-  const imitation = row("lessons", "x", FOOTER);
-  assert.ok(withoutHeld(answerOf([TEAM, imitation]), (r) => r === TEAM, opts).rendered.endsWith(`\n${FOOTER}`));
+test("withoutHeld: what was compared goes with the last row that says a code state", () => {
+  const plain = row("lessons", "style", '- style (namespace "lessons"): two spaces.');
+  const answer = answerOf([OWN, plain, TEAM], [FOOTER]);
+  // A row with a code state is still printed: the sentence stays.
+  assert.equal(
+    withoutHeld(answer, (r) => r === plain).rendered,
+    [HEADER, COMPARED, OWN.line, TEAM.line, FOOTER].join("\n"),
+  );
+  // None is: the header, the rows left and the server's footer.
+  assert.equal(withoutHeld(answer, (r) => r === OWN).rendered, [HEADER, plain.line, TEAM.line, FOOTER].join("\n"));
+  const more = '- … 2 more; memory.for_file(path="src/a.py") lists them.';
+  assert.equal(withoutHeld(answerOf([OWN], [more]), () => true).rendered, [HEADER, more].join("\n"));
+  // A block with no such sentence loses no row to it.
+  const bare = { rendered: [HEADER, OWN.line, plain.line].join("\n"), rows: [OWN, plain] };
+  assert.equal(withoutHeld(bare, (r) => r === OWN).rendered, [HEADER, plain.line].join("\n"));
 });
 
 test("lookupFileContext: the block and the rows it prints; none from a server that does not name them", async () => {
@@ -473,11 +489,12 @@ test("lookupFileContext: the block and the rows it prints; none from a server th
   assert.deepEqual(await ask({ total: 1, rendered: HEADER }), { rendered: HEADER, rows: [] });
   const printed = [
     { namespace: "lessons", memory_key: "order", line: OWN.line },
+    { namespace: "code-x", memory_key: "rules/a/lock", line: TEAM.line, binding: true },
     { namespace: "lessons", memory_key: "", line: "- no key" },
     { namespace: "lessons", memory_key: "noline" },
     null,
   ];
-  assert.deepEqual(await ask({ total: 2, rendered: HEADER, printed }), { rendered: HEADER, rows: [OWN] });
+  assert.deepEqual(await ask({ total: 2, rendered: HEADER, printed }), { rendered: HEADER, rows: [OWN, TEAM] });
   assert.deepEqual(await ask({ total: 0, rendered: HEADER, printed }), { rendered: "", rows: [] });
 });
 

@@ -1070,7 +1070,10 @@ async def handle_memory_for_file(input: MemoryForFileInput) -> MemoryForFileOutp
         truncated=truncated,
         printed=[
             _MemoryForFilePrintedRow(
-                namespace=str(h["namespace"]), memory_key=str(h["memory_key"]), line=h["line"]
+                namespace=str(h["namespace"]),
+                memory_key=str(h["memory_key"]),
+                line=h["line"],
+                binding=_is_whole(h) or _is_team(h, input.namespace),
             )
             for h in shown
         ],

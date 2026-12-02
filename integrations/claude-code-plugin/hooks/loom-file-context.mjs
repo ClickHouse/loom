@@ -22,15 +22,23 @@
 // under the subagent's id for a call a subagent made, and forgotten at
 // PreCompact, since a compaction drops the blocks from the context. Two hooks
 // of one turn that read the same file ask once: the lookup is claimed
-// (claimLookup), and the hook that does not get it adds nothing.
+// (claimLookup), and the hook that does not get it adds nothing. A hook gives
+// its claim back when its lookup is over, when the launcher stops waiting for
+// its answer, and when its process exits (releaseOnce); only one the host ends
+// leaves a claim, which holds off the file's lookups for CLAIM_STALE_MS.
 //
-// A record is handed once: the state also keeps the records the agent
-// context was handed, by a file's block or whole with a prompt
-// (loom-prompt-recall, the main thread's), and forgets them at PreCompact too.
-// The server names the rows a block prints, each with its line, and a row the
+// A record is handed once: the state also keeps what the agent context was
+// handed, a record whole with a prompt (loom-prompt-recall, the main thread's)
+// and each line of a file's block, and forgets them at PreCompact too. The
+// server names the rows a block prints, each with its line, and a row the
 // context holds is taken out after the answers, in the call's order: a record
-// linked to two files is printed under the first, and a block with no new row
-// is not sent. A server that names no rows gets its block sent as it is.
+// linked to two files is printed under the first where it reads the same under
+// both, and a block with no new row is not sent. A row's line is its file's:
+// a record whose code changed in the second file is printed there with that
+// state. A row the server marks binding (a team row, a decision, a constraint)
+// is printed under every file it names, since a block's header is what says
+// the rule holds for that file. A server that names no rows gets its block
+// sent as it is.
 //   - After a read (Read, a Grep of one file, a shell read or one-file grep of
 //     files in the checkout): a file seen is not asked about again. At most
 //     READ_FILES_PER_CALL files per call, asked side by side under one
@@ -46,8 +54,8 @@
 //     rule written mid-session still arrives; the request has the hooks'
 //     bound. A lookup the server did not answer holds off the file's next
 //     edit lookup for as long, and leaves the file unseen for a read. A
-//     record handed within the same window is not printed again; one handed
-//     longer ago is, with its file's block.
+//     line or a whole record handed within the same window is not printed
+//     again; one handed longer ago is, with its file's block.
 //
 //   LOOM_FILE_CONTEXT=off             disable
 //   LOOM_FILE_CONTEXT_TOKENS=300      budget for the block's rows other than decisions
@@ -78,6 +86,7 @@ import {
   claimLookup,
   contextPayload,
   decideInject,
+  heldLine,
   holdsRecord,
   lookupFileContext,
   readContextPayload,
@@ -107,7 +116,7 @@ const TTL_MS = Number(process.env.LOOM_FILE_CONTEXT_TTL_MIN || 30) * 60 * 1000;
 // for no longer (its row in WAITED, loom-record.mjs).
 const READ_EXIT_MS = 2 * READ_LOOKUP_TIMEOUT_MS;
 
-/** Mark `keys` seen and `records` held, and add to the session's counts, on
+/** Mark `keys` seen and `records` (unheld's) held, and add to the session's counts, on
  *  the state as it is now: another hook of the session may have written it
  *  during the lookup. */
 function remember(sessionId, keys, { reads = 0, unanswered = 0, records = [] } = {}) {
@@ -137,20 +146,40 @@ function takeLookups(sessionId, keys, ttlMs) {
   });
 }
 
+/** Give the lookups of `keys` back, once: when they are over (the caller's
+ *  `finally`), when the launcher stops waiting for the answer (`wait`: the
+ *  session is not shown it), or when the process exits first, which runs no
+ *  `finally`. A claim left behind holds off the file's lookups (CLAIM_STALE_MS). */
+function releaseOnce(sessionId, keys, wait) {
+  let claimed = true;
+  const release = () => {
+    if (!claimed) return;
+    claimed = false;
+    for (const key of keys) releaseLookup(sessionId, key);
+  };
+  process.once("exit", release);
+  wait?.addEventListener("abort", release, { once: true });
+  return release;
+}
+
 /** What `answers` (lookupFileContext's, in the call's order) add for the agent
  *  context `agentId`: each one's text without the rows the context holds, ""
- *  for one with nothing new, and the keys of the records they hand. A record
- *  is held when the state as it is now says so within `ttlMs`, or an earlier
- *  answer of the call prints it. */
-function unheld(sessionId, agentId, answers, ttlMs, teamNamespace) {
+ *  for one with nothing new, and what the lines they hand are held under
+ *  (heldLine). A row is held when the state as it is now says so within
+ *  `ttlMs`, of its record whole or of this line of it, or an earlier answer of
+ *  the call prints the line. A binding row is never held. */
+function unheld(sessionId, agentId, answers, ttlMs) {
   const state = readSessionState(STATE, sessionId);
   const now = Date.now();
   const handed = new Set();
-  const key = (row) => seenKey(agentId, row.id);
-  const held = (row) => handed.has(key(row)) || holdsRecord(state, key(row), now, ttlMs);
+  const record = (row) => seenKey(agentId, row.id);
+  const line = (row) => heldLine(record(row), row.line);
+  const held = (row) =>
+    !row.binding &&
+    (handed.has(line(row)) || holdsRecord(state, record(row), now, ttlMs) || holdsRecord(state, line(row), now, ttlMs));
   const blocks = answers.map((answer) => {
-    const block = withoutHeld(answer, held, { teamNamespace });
-    for (const row of block.rows) handed.add(key(row));
+    const block = withoutHeld(answer, held);
+    for (const row of block.rows) if (!row.binding) handed.add(line(row));
     return block.rendered;
   });
   return { blocks, records: [...handed] };
@@ -224,6 +253,11 @@ async function afterRead(payload, token, wait) {
   );
   const unseen = inCheckout.filter((f) => taken.has(key(f.abs)));
   if (!unseen.length) return;
+  const release = releaseOnce(
+    sessionId,
+    unseen.map((f) => key(f.abs)),
+    wait,
+  );
 
   try {
     const scope = resolveScope(cwd);
@@ -256,7 +290,6 @@ async function afterRead(payload, token, wait) {
       payload.agent_id,
       withMemory.map((f) => f.answer),
       Infinity,
-      teamNamespace,
     );
     remember(
       sessionId,
@@ -268,13 +301,13 @@ async function afterRead(payload, token, wait) {
       .filter((f) => f.rendered);
     return found.length ? readContextPayload(found) : undefined;
   } finally {
-    for (const f of unseen) releaseLookup(sessionId, key(f.abs));
+    release();
   }
 }
 
 /** Before an edit: the target file's block as the hook's answer, without the
- *  records this agent context was handed within the TTL, unless the context
- *  was shown the file within it. */
+ *  lines and whole records this agent context was handed within the TTL,
+ *  unless the context was shown the file within it. */
 async function beforeEdit(payload, token) {
   const file = targetPath(payload.tool_name, payload.tool_input);
   if (!file) return;
@@ -288,6 +321,7 @@ async function beforeEdit(payload, token) {
   const now = Date.now();
   if (!decideInject(state, key, now, TTL_MS).inject || !decideInject(state, unanswered, now, TTL_MS).inject) return;
   if (!takeLookups(sessionId, [key], TTL_MS).length) return;
+  const release = releaseOnce(sessionId, [key]);
 
   try {
     const root = gitToplevel(cwd);
@@ -313,13 +347,13 @@ async function beforeEdit(payload, token) {
       return;
     }
     const teamNamespace = teamRulesNamespace(entry, scope);
-    const { blocks, records } = unheld(sessionId, payload.agent_id, [answer], TTL_MS, teamNamespace);
+    const { blocks, records } = unheld(sessionId, payload.agent_id, [answer], TTL_MS);
     // An empty answer is also an answer for this session, unless the request
     // may have lacked a repository id: the file's next edit or read asks again.
     if (answer.rendered || emptyCounts) remember(sessionId, [key], { records });
     return blocks[0] ? contextPayload(blocks[0], { rel, teamNamespace }) : undefined;
   } finally {
-    releaseLookup(sessionId, key);
+    release();
   }
 }
 

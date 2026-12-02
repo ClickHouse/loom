@@ -692,7 +692,7 @@ counts the record as shown: `loom_memory_get` reads it whole by that key, and
 The file-context hook adds the record's own line after a local read of that file and
 before an edit of it: 220 characters at most under its key, among the file's other
 records in a block of 300 tokens. A record the prompt got whole is not printed again at
-its file. What that hook does not cover:
+its file, unless it is a decision or a constraint. What that hook does not cover:
 
 - a read that [the code shunt](#the-code-shunt) denies and answers from the index adds
   no line, and neither does a read through a Loom code tool, whose answer can carry the
@@ -767,12 +767,16 @@ row from one names its namespace. A file is looked up
 once per session and agent context, including an empty answer; a compaction clears that,
 and before an edit a file shown more than `LOOM_FILE_CONTEXT_TTL_MIN` minutes ago is
 looked up again. A record is printed once per session and agent context as well: one the
-prompt gave whole, or one printed in another file's block, is left out of a later block,
-and a block with nothing else to print is not added. A compaction clears that too, and
-before an edit a record printed more than `LOOM_FILE_CONTEXT_TTL_MIN` minutes ago is
-printed again. Leaving a record out needs a server that names the rows a block prints
-(`printed` on `memory.for_file`); a block from one that does not is added whole. An
-empty answer does not count while the checkout's last repository
+prompt gave whole, or one printed with the same line in another file's block, is left out
+of a later block, and a block with nothing else to print is not added. A record's line
+says the state of its code in that file, so a record whose code changed in a second file
+is printed there. A team rule, a decision and a constraint are printed under every file
+they name: the block's first line is what says the rule holds for that file. A compaction
+clears what was printed, and before an edit a record printed more than
+`LOOM_FILE_CONTEXT_TTL_MIN` minutes ago is printed again. Leaving a record out needs a
+server that names the rows a block prints (`printed` on `memory.for_file`); a block from
+one that does not is added whole. An empty answer does not count while the checkout's
+last repository
 lookup is one the server did not answer: a fork whose parent only the server names is
 then asked for by its own id alone, so the file is looked up again at its next read or
 edit. Reads look up at most three files per call and 40 per session, and stop

@@ -11,7 +11,12 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { READ_LOOKUPS_PER_SESSION, READ_LOOKUP_TIMEOUT_MS, READ_UNANSWERED_PER_SESSION } from "../lib/file-context.mjs";
+import {
+  READ_LOOKUPS_PER_SESSION,
+  READ_LOOKUP_TIMEOUT_MS,
+  READ_UNANSWERED_PER_SESSION,
+  heldLine,
+} from "../lib/file-context.mjs";
 import { sessionStatePath } from "../lib/tmp-state.mjs";
 import { hostEnv } from "./host-env.mjs";
 
@@ -470,7 +475,8 @@ test("a compaction forgets the records the session held: they are printed again"
     assert.deepEqual(printedIn((await hook(box, srv.url, "PostToolUse", cat("one.py"))).context), {
       "one.py": ["shared"],
     });
-    assert.deepEqual(Object.keys(state(box).held), [`${LESSONS}/whole`, `${LESSONS}/shared`]);
+    // The prompt's record whole, and the line the block printed.
+    assert.deepEqual(Object.keys(state(box).held), [`${LESSONS}/whole`, heldLine(`${LESSONS}/shared`, head("shared"))]);
     assert.equal((await hook(box, srv.url, "PreCompact", { trigger: "auto" })).context, "");
     assert.deepEqual(state(box), { seen: {}, reads: 1, unanswered: 0 });
     // The prompt's record and the first file's block went with the context.
@@ -518,8 +524,97 @@ test("before an edit a record the session holds is left out, and a block that na
     assert.deepEqual(printedIn(before.context), { "two.py": ["own"] });
     const left = (await hook(box, srv.url, "PreToolUse", edit(box, "three.py"))).context;
     assert.deepEqual(printedIn(left), { "three.py": [] });
-    assert.ok(left.includes(`\n${COMPARED}\n${more}\n</loom-recalled-data`), "the rows left out are still named");
+    // Under the server's header, and without what was compared: no row is left to say a code state.
+    assert.ok(
+      left.includes(`anchored to three.py — read before editing:\n${more}\n</loom-recalled-data`),
+      "the rows left out are still named",
+    );
     assert.ok(left.endsWith('memory.for_file(path="three.py") returns every row in its hits.'));
+  } finally {
+    srv.close();
+    box.done();
+  }
+});
+
+test("a record that reads differently under a second file is printed there", async () => {
+  const box = sandbox(["a.py", "b.py", "c.py"]);
+  // The record's code is as written in a.py and c.py, and changed in b.py.
+  const stale = head("shared").replace(
+    "first_written=2026-11-30)",
+    "first_written=2026-11-30, changed since it was written, commit 7ee9ceb71e86: check before relying on it)",
+  );
+  const files = {
+    "a.py": block("a.py", ["shared"]),
+    "b.py": {
+      total: 1,
+      rendered: ["Loom: 1 memory anchored to b.py — read before editing:", COMPARED, stale].join("\n"),
+      printed: [{ namespace: LESSONS, memory_key: "shared", line: stale }],
+    },
+    "c.py": block("c.py", ["shared"]),
+  };
+  const srv = await loom("ok", { files });
+  try {
+    assert.notEqual(stale, head("shared"));
+    assert.ok((await hook(box, srv.url, "PostToolUse", cat("a.py"))).context.includes(`\n${head("shared")}\n`));
+    const second = (await hook(box, srv.url, "PreToolUse", edit(box, "b.py"))).context;
+    assert.ok(second.includes(`\n${COMPARED}\n${stale}\n`), "the line that says the record is stale for b.py");
+    // Under a third file it reads as under the first: a repeat.
+    assert.equal((await hook(box, srv.url, "PostToolUse", cat("c.py"))).context, "");
+    assert.deepEqual(srv.asked, ["a.py", "b.py", "c.py"]);
+  } finally {
+    srv.close();
+    box.done();
+  }
+});
+
+test("a team rule and a constraint are printed under every file they name, at a read and before an edit", async () => {
+  const names = ["gen/a.py", "gen/b.py", "gen/c.py", "gen/d.py"];
+  const box = sandbox(names);
+  const rule = "- Team rule (by alice, 3 days ago) [constraint]: generated, edit the template [id: rules/gen]";
+  const own = "- style/gen [constraint]: keep the generated header.";
+  const footer =
+    '- A team rule wrong or outdated? memory.delete(namespace="code-x", memory_key=<id>) removes it if you wrote ' +
+    "it or are a maintainer; otherwise write a corrected rule for the file and tell its author.";
+  const ruled = (file) => ({
+    total: 3,
+    rendered: [
+      `Loom: 3 memories anchored to ${file} — read before editing:`,
+      COMPARED,
+      rule,
+      own,
+      head("shared"),
+      footer,
+    ].join("\n"),
+    printed: [
+      { namespace: "code-x", memory_key: "rules/gen", line: rule, binding: true },
+      { namespace: "me", memory_key: "style/gen", line: own, binding: true },
+      { namespace: LESSONS, memory_key: "shared", line: head("shared") },
+    ],
+  });
+  const srv = await loom("ok", { files: Object.fromEntries(names.map((f) => [f, ruled(f)])) });
+  // What a later file's block holds: the header that names it, the rules and the server's footer.
+  const rulesOnly = (file) =>
+    `anchored to ${file} — read before editing:\n${rule}\n${own}\n${footer}\n</loom-recalled-data`;
+  try {
+    const first = (await hook(box, srv.url, "PostToolUse", cat("gen/a.py"))).context;
+    assert.ok(first.includes(`\n${COMPARED}\n${rule}\n${own}\n${head("shared")}\n${footer}\n`));
+    // Before an edit of a file the session did not read.
+    const before = await hook(box, srv.url, "PreToolUse", edit(box, "gen/b.py"));
+    assert.equal(before.event, "PreToolUse");
+    assert.ok(before.context.includes(rulesOnly("gen/b.py")), before.context);
+    // At a read, whose file's edit then asks nothing: the read is where the rule names the file.
+    const third = (await hook(box, srv.url, "PostToolUse", read(box, "gen/c.py"))).context;
+    assert.ok(third.includes(rulesOnly("gen/c.py")), third);
+    assert.equal((await hook(box, srv.url, "PreToolUse", edit(box, "gen/c.py"))).context, "");
+    // A subagent's first file: the whole block.
+    const sub = (await hook(box, srv.url, "PostToolUse", bash("cat gen/d.py", { agent_id: "agent-7" }))).context;
+    assert.ok(sub.includes(`\n${head("shared")}\n`));
+    // Only the lesson's line is kept as handed.
+    assert.deepEqual(Object.keys(state(box).held), [
+      heldLine(`${LESSONS}/shared`, head("shared")),
+      heldLine(`agent-7\n${LESSONS}/shared`, head("shared")),
+    ]);
+    assert.deepEqual(srv.asked, names);
   } finally {
     srv.close();
     box.done();

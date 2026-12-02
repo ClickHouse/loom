@@ -14280,6 +14280,7 @@ class MemoryForFilePrintedRow(TypedDict, total=False):
     namespace: Required[str]
     memory_key: Required[str]
     line: Required[str]
+    binding: NotRequired[bool]
 
 
 class MemoryGetInput(TypedDict, total=False):

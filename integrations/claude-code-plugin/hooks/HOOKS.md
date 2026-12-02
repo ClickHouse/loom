@@ -537,19 +537,29 @@ in.
   under its own path, apart from its target. PreCompact forgets them, since a
   compaction drops the blocks. Two hooks of one turn that read the same file
   ask once: the lookup is taken with an exclusive create, and the hook that
-  does not get it adds nothing.
-  A record is handed once per session and agent context. The hook keeps the
-  records a context was handed, as a row of a file's block or whole with the
-  prompt (loom-prompt-recall, the main thread's), and the server names the
-  rows a block prints, each with its line (`printed`). After the answers, in
-  the call's order, the line of a row the context holds is taken out: a
-  record linked to two files is printed under the first one read, and a
+  does not get it adds nothing. A hook gives the lookup back when it is
+  over, when the launcher stops waiting for its answer after 2 s, and when
+  its process exits. Only a hook the host ends during its lookup leaves it
+  taken: for 10 s a read or an edit of that file then adds nothing.
+  A record is handed once per session and agent context. The hook keeps
+  what a context was handed, a record whole with the prompt
+  (loom-prompt-recall, the main thread's) and each line of a file's block,
+  and the server names the rows a block prints, each with its line
+  (`printed`). After the answers, in the call's order, the line of a row
+  the context holds is taken out: a record linked to two files is printed
+  under the first one read where its line is the same under both, and a
   block left with no row, and no line naming rows it left out, is not sent,
-  though its file counts as asked. The removal footer goes with the last
-  team row. Before an edit a record counts as held for the same 30 min as a
-  file, and PreCompact forgets the records with the files. A block from a
-  server that names no rows is sent whole. After a read a file already asked
-  about is
+  though its file counts as asked. A row's line is its file's: it says the
+  state of the record's code in that file, so a record whose code changed
+  in the second file is printed there. A row the server marks `binding` (a
+  team row, a decision, a constraint) is never taken out: the block's
+  header is what says it holds for that file. In a block sent without some
+  of its rows the header's count is still the server's, of every row it
+  found, and the sentence on what was compared goes when no row left says
+  a code state. Before an edit a line or a record counts as held for the
+  same 30 min as a file, and PreCompact forgets them with the files. A
+  block from a server that names no rows is sent whole. After a read a
+  file already asked about is
   not asked about again, and costs no git call and no request. Before an
   edit a file asked about in the last 30 min (LOOM_FILE_CONTEXT_TTL_MIN) is
   not asked about again; an edit lookup the server did not answer counts for
@@ -725,7 +735,8 @@ in.
   before an edit of it, and not for a read the code shunt denies. A record
   the prompt got with all of its text (its line holds the stored text to
   the end, not cut, restated or left as that one line) is kept as handed to
-  the main thread, and loom-file-context does not print it again. The hook
+  the main thread, and loom-file-context does not print it again, unless
+  it is a decision or a constraint. The hook
   asks git and the cache only when the pack lists a place, and adds the
   record whole for a prompt that asks memory, with `LOOM_FILE_CONTEXT=off`,
   outside a checkout, in a checkout with no remote or one this Loom does

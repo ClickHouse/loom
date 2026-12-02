@@ -6,9 +6,10 @@
 // rendered block as additionalContext. These helpers decide WHICH paths to ask
 // about and WHETHER to ask again — the same file read or edited ten times in a
 // session should cost one lookup, not ten — and WHICH rows of an answer the
-// session is given: a record it was handed already, whole with a prompt or in
-// another file's block, is not printed again.
+// session is given: a record it was handed already, whole with a prompt or as
+// the same line in another file's block, is not printed again.
 
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import {
@@ -25,9 +26,10 @@ import { parseBashBulkSegments } from "./shell-command.mjs";
 import { readJsonFile, readSessionState, removeFile, tmpStatePath, writeSessionState } from "./tmp-state.mjs";
 
 /** The session state the hook keeps: {seen: {[key]: ts}, held: {[key]: ts},
- *  reads, unanswered}. `seen` are the files asked about, `held` the records
- *  handed, each under seenKey; the counts are the read lookups started and
- *  those the server did not answer. */
+ *  reads, unanswered}. `seen` are the files asked about, each under seenKey;
+ *  `held` are the records handed whole with a prompt, each under seenKey, and
+ *  the lines handed in a file's block, each under heldLine; the counts are the
+ *  read lookups started and those the server did not answer. */
 export const FILE_CONTEXT_STATE = "file-context";
 
 export const FILE_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit", "apply_patch"]);
@@ -145,24 +147,31 @@ function newest(marks) {
 }
 
 // --- the records a session holds -----------------------------
-// A record is one fact wherever it is linked: a session that was handed it,
-// whole with a prompt or as a row of a file's block, is not handed it again at
-// the next file it is linked to. `held` lists them like `seen` lists files,
-// and a compaction forgets both.
+// A record is one fact wherever it is linked: a session that was handed it
+// whole with a prompt is not handed it again at a file it is linked to. A row
+// of a file's block is that file's line of the record: it carries the state of
+// the record's code there, and a fix's line names that file's definitions. So a
+// line handed in one block is left out of the next file's block only where the
+// record reads the same there. `held` lists both like `seen` lists files, and
+// a compaction forgets them all.
 
 /** What a record is held under: its namespace and key, as a `memory:` citation
  *  of the prompt recall names it. A namespace holds no `/`. */
 export const recordId = (namespace, memoryKey) => `${namespace}/${memoryKey}`;
 
-/** Whether the session was handed the record under `key` (seenKey of its
- *  recordId) within `ttlMs`: a read passes Infinity, an edit its window, as
+/** What a line handed in a block is held under: its record's key (seenKey of
+ *  its recordId) and a digest of the line, so the state keeps no memory text. */
+export const heldLine = (key, line) => `${key}\n${createHash("sha256").update(line).digest("hex").slice(0, 16)}`;
+
+/** Whether the session was handed what is under `key` (seenKey of a recordId,
+ *  or heldLine) within `ttlMs`: a read passes Infinity, an edit its window, as
  *  decideInject is asked about a file. */
 export function holdsRecord(state, key, now, ttlMs) {
   const last = Number(state?.held?.[key] || 0);
   return Boolean(last) && now - last < ttlMs;
 }
 
-/** `state` with the records under `keys` held from `now`. */
+/** `state` with what is under `keys` held from `now`. */
 export function withHeld(state, keys, now) {
   const base = state && typeof state === "object" ? state : {};
   const held = base.held && typeof base.held === "object" ? { ...base.held } : {};
@@ -194,7 +203,8 @@ export function holdPromptRecords(sessionId, citations, now = Date.now()) {
 // would ask and both would hand the block. The lookup is taken with an
 // exclusive create, which one of them wins; the other adds nothing.
 
-/** A claim this old was left by a hook that was ended during its lookup. */
+/** A claim this old was left by a hook the host ended during its lookup: one
+ *  that exits by itself gives its claim back (the hook's releaseOnce). */
 export const CLAIM_STALE_MS = 10 * 1000;
 
 const claimPath = (sessionId, key, tmp) =>
@@ -232,6 +242,9 @@ export function claimLookup(sessionId, key, { now = Date.now(), tmp } = {}) {
 export function releaseLookup(sessionId, key, { tmp } = {}) {
   removeFile(claimPath(sessionId, key, tmp));
 }
+
+// What a row's line says of its code (code_change.lead on the server).
+const CODE_STATE_MARK = " (code_state=";
 
 // The server's footer lines (render_block in server/memory/app/for_file.py): the
 // removal line last, and the left-out lines right before it, budget then ceiling.
@@ -306,11 +319,13 @@ function fileRulesGuidance(has, { rel = "", teamNamespace = "" } = {}) {
  * already. Returns {rendered, rows}: the server's text with each held row's
  * line taken out, and the rows it still prints. `rendered` is "" when every
  * row it printed is held and it names none it left out: a block with nothing
- * new is not sent. The removal footer goes with the last team row
- * (`teamNamespace`'s), since it is about the rows above it. An answer that
- * names no row (a server that does not list them) is returned as it is.
+ * new is not sent. The sentence on what was compared (the line after the
+ * header that is no row and no footer, which all open with `- `) goes when no
+ * row left says a code state. The header's count stays: it is the server's,
+ * of every row it found for the file. An answer that names no row (a server
+ * that does not list them) is returned as it is.
  */
-export function withoutHeld(answer, held, { teamNamespace = "" } = {}) {
+export function withoutHeld(answer, held) {
   const lines = answer.rendered.split("\n");
   const out = [];
   for (const row of answer.rows) {
@@ -322,10 +337,8 @@ export function withoutHeld(answer, held, { teamNamespace = "" } = {}) {
   }
   if (!out.length) return answer;
   const rows = answer.rows.filter((row) => !out.includes(row));
-  const team = (row) => Boolean(teamNamespace) && row.namespace === teamNamespace;
-  const last = lines[lines.length - 1];
-  const isRow = rows.some((row) => row.line === last);
-  if (out.some(team) && !rows.some(team) && REMOVAL_LINE.test(last) && !isRow) lines.pop();
+  const compared = lines.length > 1 && !lines[1].startsWith("- ");
+  if (compared && !rows.some((row) => row.line.includes(CODE_STATE_MARK))) lines.splice(1, 1);
   const rendered = lines.join("\n");
   const has = footerLines(rendered);
   return { rendered: rows.length || has.more || has.whole ? rendered : "", rows };
@@ -434,8 +447,9 @@ export function forFileBody(scope, rel, tokenBudget, entry, repoIds) {
 
 /**
  * One bounded lookup: {rendered, rows}, the block to inject ("" when Loom
- * knows nothing about the file) and the rows it prints, each {id, namespace,
- * line} (recordId, and the row's line in `rendered`; none from a server that
+ * knows nothing about the file) and the rows it prints, each {id, line,
+ * binding} (recordId, the row's line in `rendered`, and whether the server
+ * marks it a team row, a decision or a constraint; none from a server that
  * does not list them). null when the server did not answer — this hook never
  * errors. `post` is injectable for tests.
  */
@@ -448,8 +462,8 @@ export async function lookupFileContext({ scope, rel, tokenBudget, entry, repoId
     .filter((row) => row && typeof row.line === "string" && row.line && row.memory_key)
     .map((row) => ({
       id: recordId(String(row.namespace || ""), String(row.memory_key)),
-      namespace: String(row.namespace || ""),
       line: row.line,
+      binding: row.binding === true,
     }));
   return { rendered, rows };
 }
