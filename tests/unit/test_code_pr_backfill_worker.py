@@ -16,10 +16,12 @@ import pytest
 from server.clients.github import GitHubError, MergedPR, RateLimited
 from server.code.workers import pr_history as w
 from server.settings import settings
+from tests.unit import clickhouse_local
 from tests.unit.clock_fake import ManualClock
 from tests.unit.code_fixtures import repo_config
 
 NOW = datetime(2026, 12, 2, 12, 0, 0)
+LAST = date.fromordinal(NOW.date().toordinal() - 360).isoformat()  # the window's oldest day
 
 
 @pytest.fixture(autouse=True)
@@ -50,10 +52,18 @@ def _entry(ns: str, **kw: Any) -> Any:
 
 def _repo(state: dict[tuple[str, str], str]) -> tuple[AsyncMock, list[int]]:
     written: list[int] = []
+    held: dict[tuple[str, date], set[int]] = {}
+
+    def insert(_table: str, rows: list[dict[str, Any]]) -> None:
+        for r in rows:
+            written.append(r["pr_number"])
+            held.setdefault((r["namespace"], r["merged_at"].date()), set()).add(r["pr_number"])
+
     repo = AsyncMock()
     repo.get_state.side_effect = lambda org, ns, key: state.get((ns, key), "")
     repo.set_state.side_effect = lambda org, ns, key, value: state.__setitem__((ns, key), value)
-    repo.insert_rows.side_effect = lambda table, rows: written.extend(r["pr_number"] for r in rows)
+    repo.insert_rows.side_effect = insert
+    repo.pr_numbers_merged_on.side_effect = lambda org, ns, day: set(held.get((ns, day), ()))
     repo.gh_item_titles.return_value = {}
     return repo, written
 
@@ -88,8 +98,11 @@ async def _pass(
     erased: str = "",
     budget: Any = None,
     per_hour: int = 5,
+    synced: list[str] | None = None,
 ) -> Any:
     async def _sync(cfg: Any, *_: Any) -> bool:
+        if synced is not None:
+            synced.append(cfg.namespace)
         return cfg.namespace != down  # False: the forge did not answer this pass's sync
 
     async def _erasing(_org: str, ns: str) -> bool:
@@ -204,6 +217,43 @@ async def test_a_failed_walk_is_recorded_and_waits_an_hour_while_the_next_is_wal
 
 
 @pytest.mark.asyncio
+async def test_a_walk_whose_third_write_fails_is_charged_for_the_two_before() -> None:
+    state = _indexed("code-a", "code-b")
+    repo, written = _repo(state)
+    asked: list[tuple[str, str]] = []
+    store = repo.insert_rows.side_effect
+
+    def insert(table: str, rows: list[dict[str, Any]]) -> None:
+        if rows[0]["namespace"] == "code-a" and len(written) == 4:
+            raise RuntimeError("insert refused")
+        store(table, rows)
+
+    repo.insert_rows.side_effect = insert
+    result = await _pass([_entry("code-a"), _entry("code-b")], repo, _two_a_day(asked))
+    # code-a wrote 4 of the hour's 5 before its third day's write failed: code-b reads one day.
+    assert [n for n, _ in asked] == ["Org/code-a"] * 3 + ["Org/code-b"]
+    assert result.prs_backfilled == len(written) == 6
+    assert result.errors == ["o/code-a backfill: RuntimeError"]
+
+
+@pytest.mark.asyncio
+async def test_every_entry_syncs_before_any_is_walked() -> None:
+    state = {
+        **_indexed("code-a", "code-b"),
+        **{(ns, "pr_backfill_date"): LAST for ns in ("code-a", "code-b")},
+    }
+    repo, _ = _repo(state)
+    events: list[str] = []
+
+    async def window(name: str, *_: Any, **__: Any) -> list[MergedPR]:
+        events.append(name)
+        return []
+
+    await _pass([_entry("code-a"), _entry("code-b")], repo, window, synced=events)
+    assert events == ["code-a", "code-b", "Org/code-a", "Org/code-b"]
+
+
+@pytest.mark.asyncio
 async def test_a_walk_that_fails_after_writing_days_is_charged_for_them() -> None:
     state = _indexed("code-a", "code-b")
     repo, written = _repo(state)
@@ -258,27 +308,42 @@ class _Cut:
 
 
 @pytest.mark.asyncio
-async def test_a_day_the_budget_cuts_writes_what_it_read_and_is_read_again() -> None:
-    state = _indexed("code-a")
+async def test_a_day_the_budget_cuts_is_finished_by_the_next_passes_then_the_next_entry_walks() -> (
+    None
+):
+    # Each entry has one day left, the window's oldest; code-a's has three PRs, and the
+    # budget runs out while each of them is read.
+    state = {
+        **_indexed("code-a", "code-b"),
+        **{(ns, "pr_backfill_date"): LAST for ns in ("code-a", "code-b")},
+    }
     repo, written = _repo(state)
     budget = _Cut()
-    asked: list[str] = []
+    reads: list[tuple[str, list[int]]] = []
 
-    async def window(_name: str, _token: str, day: str, *, stop: Any, **_: Any) -> Any:
-        asked.append(day)
-        if day == "2026-12-01":
-            budget.over = True  # runs out while the day's first PR is read
-        out = [_merged(day, 100 + len(asked))]
-        return out if stop() else [*out, _merged(day, 200 + len(asked))]
+    async def window(name: str, _token: str, day: str, *, skip: Any, stop: Any, **_: Any) -> Any:
+        out: list[MergedPR] = []
+        for n in (1, 2, 3) if name == "Org/code-a" else ():
+            if n in skip:
+                continue
+            if stop():
+                break
+            out.append(_merged(day, n))
+            budget.over = True
+        reads.append((name, [pr.number for pr in out]))
+        return out
 
-    result = await _pass([_entry("code-a")], repo, window, budget=budget)
-    assert asked == ["2026-12-02", "2026-12-01"]
-    assert result.prs_backfilled == len(written) == 3  # the cut day's one PR is charged
-    assert state[("code-a", "pr_backfill_date")] == "2026-12-01"
-
-    budget.over = False
-    await _pass([_entry("code-a")], repo, window, budget=budget)
-    assert asked[2] == "2026-12-01"
+    for _ in range(4):
+        budget.over = False
+        await _pass([_entry("code-a"), _entry("code-b")], repo, window, budget=budget)
+    # Each cut pass reads the next of code-a's PRs and charges it; code-b waits until the
+    # fourth pass finds the day done.
+    assert reads == [
+        ("Org/code-a", [1]), ("Org/code-a", [2]), ("Org/code-a", [3]), ("Org/code-a", []),
+        ("Org/code-b", []),
+    ]  # fmt: skip
+    assert written == [1, 2, 3]
+    assert state[("code-a", "pr_backfill_date")] < LAST
 
 
 @pytest.mark.asyncio
@@ -308,17 +373,14 @@ async def test_a_lost_lease_stops_the_walk_before_it_writes() -> None:
     assert written == [] and state == {}
 
 
-@pytest.mark.asyncio
-async def test_a_day_window_read_stops_before_the_next_pr_when_asked(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def _github(monkeypatch: pytest.MonkeyPatch, search: dict[str, Any]) -> list[int]:
     from server.clients import github
 
     pulled: list[int] = []
 
     async def get_object(url: str, _token: str, _params: Any = None) -> dict[str, Any]:
         if url.endswith("/search/issues"):
-            return {"items": [{"number": 1}, {"number": 2}, {"number": 3}]}
+            return search
         pulled.append(int(url.rsplit("/", 1)[1]))
         at = "2026-12-01T10:00:00Z"
         return {"number": pulled[-1], "merged_at": at, "updated_at": at}
@@ -328,8 +390,30 @@ async def test_a_day_window_read_stops_before_the_next_pr_when_asked(
 
     monkeypatch.setattr(github, "_get_object", get_object)
     monkeypatch.setattr(github, "pr_files", files)
-    prs = await github.merged_prs_window("o/r", "tok", "2026-12-01", stop=lambda: len(pulled) == 2)
-    assert [pr.number for pr in prs] == pulled == [1, 2]
+    return pulled
+
+
+@pytest.mark.asyncio
+async def test_a_day_window_read_skips_held_prs_and_stops_before_the_next_when_asked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.clients import github
+
+    pulled = _github(monkeypatch, {"items": [{"number": n} for n in (1, 2, 3, 4)]})
+    prs = await github.merged_prs_window(
+        "o/r", "tok", "2026-12-01", skip={2}, stop=lambda: len(pulled) == 2
+    )
+    assert [pr.number for pr in prs] == pulled == [1, 3]
+
+
+@pytest.mark.asyncio
+async def test_a_search_github_did_not_finish_is_an_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.clients import github
+
+    pulled = _github(monkeypatch, {"incomplete_results": True, "items": [{"number": 1}]})
+    with pytest.raises(GitHubError, match="timed out"):
+        await github.merged_prs_window("o/r", "tok", "2026-12-01")
+    assert pulled == []
 
 
 @pytest.mark.asyncio
@@ -414,3 +498,29 @@ async def test_backfill_prs_without_a_namespace_writes_under_the_entry_it_reads(
         assert await _backfill_prs(args, repo, _two_a_day([])) == 0
     assert set(namespaces) == {"code-a"}
     assert {ns for ns, _key in state} == {"code-a"}
+
+
+def _ledger_row(number: int, ns: str, merged_utc: str, tombstoned: bool = False) -> str:
+    gone = "toDateTime('2026-12-02 00:00:00', 'UTC')" if tombstoned else "NULL"
+    return (
+        "INSERT INTO loom.code_pr_history (org, namespace, pr_number, merged_at, tombstoned_at) "
+        f"VALUES ('o', '{ns}', {number}, toDateTime('{merged_utc}', 'UTC'), {gone})"
+    )
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+async def test_the_ledger_names_the_prs_it_holds_for_a_utc_day_tombstoned_ones_too() -> None:
+    from server.code.store.index import CodeRepo
+
+    repo = CodeRepo(
+        clickhouse_local.LocalCH(
+            clickhouse_local.ddl("code_pr_history"),
+            _ledger_row(1, "n", "2026-12-01 00:10:00"),
+            _ledger_row(2, "n", "2026-12-01 23:50:00"),
+            _ledger_row(3, "n", "2026-11-30 23:59:59"),
+            _ledger_row(4, "n", "2026-12-01 12:00:00", tombstoned=True),
+            _ledger_row(5, "other", "2026-12-01 12:00:00"),
+        )
+    )
+    assert await repo.pr_numbers_merged_on("o", "n", date(2026, 12, 1)) == {1, 2, 4}

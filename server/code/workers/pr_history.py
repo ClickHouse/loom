@@ -32,6 +32,7 @@ _BUDGET_FRACTION = 0.75
 _walked: list[tuple[float, int]] = []  # (when, PRs written)
 _walk_failed: dict[tuple[str, str], float] = {}  # (org, namespace) -> when GitHub failed it
 _searched: dict[str, float] = {}  # token -> when its last day search went out
+_HOUR_S = 3600.0  # not a setting: the share and the back-off after a GitHub error are hourly
 # not a setting: GitHub's search API allows 30 requests a minute, one per day window
 _SEARCH_GAP_S = 2.0
 
@@ -170,7 +171,7 @@ async def _backfill_windows(
 
 def _hour_left() -> int:
     now = time.monotonic()
-    _walked[:] = [(t, n) for t, n in _walked if now - t < 3600]
+    _walked[:] = [(t, n) for t, n in _walked if now - t < _HOUR_S]
     return settings.code_pr_backfill_prs_per_hour - sum(n for _, n in _walked)
 
 
@@ -182,7 +183,7 @@ async def _walkable(cfg: Any, limited: set[str]) -> bool:
     if cfg.pr_source != "github" or not cfg.github_token or cfg.github_token in limited:
         return False  # the anonymous 60 requests an hour belong to the sync
     failed = _walk_failed.get((cfg.org, cfg.namespace))
-    if failed is not None and time.monotonic() - failed < 3600:
+    if failed is not None and time.monotonic() - failed < _HOUR_S:
         return False  # a day GitHub fails is read again an hour later, not every pass
     return not await erasing.being_erased(cfg.org, cfg.namespace)
 
@@ -194,33 +195,22 @@ class WindowStep:
     error: Exception | None = None  # the GitHub read that stopped the step, cursor kept
 
 
-def _never() -> bool:
-    return False
-
-
-def _quiet(_line: str) -> None:
-    return None
-
-
-def _uncounted(_prs: int) -> None:
-    return None
-
-
 async def walk_window(
     cfg: Any,
     repo: Any,
     *,
     months: int,
     max_prs: int,
-    stop: Callable[[], bool] = _never,
-    progress: Callable[[str], None] = _quiet,
-    spent: Callable[[int], None] = _uncounted,
+    stop: Callable[[], bool] = lambda: False,
+    progress: Callable[[str], None] = lambda _line: None,
+    spent: Callable[[int], None] = lambda _prs: None,
 ) -> WindowStep:
     """GitHub's merged PRs one calendar day at a time, backward from `pr_backfill_date`
     (today on the first step) to the window's oldest day. merged_at is immutable, so the
     walk is gapless and resumable, and `loom code backfill-prs` runs the same walk to
-    its end. `max_prs` is checked between days and `stop` between PRs: a day cut by
-    `stop` writes the PRs it read and is read again whole by the next step. `spent`
+    its end. A day's PRs the ledger already holds are not read again, so a day the sync
+    filled costs one search. `max_prs` is checked between days and `stop` between PRs:
+    a day cut by `stop` writes the PRs it read, and the next step reads the rest. `spent`
     hears each write's count. One token's day searches are paced to GitHub's search
     limit."""
     from server.clients.github import GitHubError, merged_prs_window
@@ -235,16 +225,20 @@ async def walk_window(
         if (wait := last + _SEARCH_GAP_S - time.monotonic()) > 0:
             await asyncio.sleep(wait)
         _searched[cfg.github_token] = time.monotonic()
+        held = await repo.pr_numbers_merged_on(org, ns, day)
         try:
             prs = await merged_prs_window(
-                cfg.repo, cfg.github_token, day.isoformat(), base=cfg.git_branch, stop=stop
+                cfg.repo,
+                cfg.github_token,
+                day.isoformat(),
+                base=cfg.git_branch,
+                skip=held,
+                stop=stop,
             )
         except GitHubError as e:
             out.error = e
             break
-        # A stop that comes after the day's last PR still reads the day again: harmless.
-        # ponytail: a day too long for one pass's budget (some 600 PRs at about a second
-        # each) is never finished; a page cursor inside the day would finish it.
+        # A stop after the day's last PR costs the next step one search.
         whole = not stop()
         if prs:
             rows = await pr_rows(repo, org, ns, prs)

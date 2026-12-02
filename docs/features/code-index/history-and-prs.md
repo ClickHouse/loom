@@ -33,12 +33,12 @@ GitHub entry with a token back through that window, a day at a time from where t
 walk stopped. The walk reads at most `LOOM_CODE_PR_BACKFILL_PRS_PER_HOUR` (800) PRs an
 hour across all entries (a day is read whole, so an hour can run over by one day's PRs),
 which leaves most of a token's 5,000 requests an hour to the syncs, and paces its day
-searches to GitHub's 30 a minute. The pass budget stops the walk between two PRs, and
-the next pass reads the day it cut again from its start. A rate limit stops the walk on
-that token until the next pass, a day GitHub fails is read again an hour later, and a namespace being erased is
-not walked. A walk without a cursor starts at today, so it re-reads the days the sync
-already holds; the rows come back as the same versions. A GitHub entry without a token is
-not walked: `loom code backfill-prs` runs the same walk to its end in one go
+searches to GitHub's 30 a minute. It does not read a day's PRs the ledger already holds,
+so the days the sync filled cost one search each, and when the pass budget stops the walk
+between two PRs the next pass reads the rest of that day. A rate limit stops the walk on
+that token until the next pass, a day GitHub fails is read again an hour later, and a
+namespace being erased is not walked. A GitHub entry without a token is not walked:
+`loom code backfill-prs` runs the same walk to its end in one go
 ([code index operations](../../operations/code-index-operations.md#first-index)).
 
 ### History stays inside the indexed head

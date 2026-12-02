@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -217,10 +217,13 @@ async def merged_prs_window(
     *,
     max_prs: int = 1000,
     base: str = "",
+    skip: Collection[int] = (),
     stop: Callable[[], bool] = lambda: False,
 ) -> list[MergedPR]:
-    """All PRs MERGED on one calendar day (UTC), via the search API, or the ones
-    read before `stop` said so: it is asked before each PR.
+    """All PRs MERGED on one calendar day (UTC), via the search API, but the numbers
+    in `skip`, or the ones read before `stop` said so: it is asked before each PR. A
+    search GitHub did not finish (`incomplete_results`) is a GitHubError, so a caller's
+    day cursor stays on that day.
 
     merged_at is immutable, so day windows are a gapless, resumable
     backfill cursor (walk backward one day at a time). GitHub search caps
@@ -242,12 +245,14 @@ async def merged_prs_window(
                 "page": page,
             },
         )
+        if res.get("incomplete_results"):
+            raise GitHubError(f"search for PRs merged on {day} timed out at GitHub")
         items = res.get("items") or []
         if not isinstance(items, list) or not items:
             break
         for item in items:
             number = int(item.get("number") or 0) if isinstance(item, dict) else 0
-            if not number:
+            if not number or number in skip:
                 continue
             if stop():
                 return out
