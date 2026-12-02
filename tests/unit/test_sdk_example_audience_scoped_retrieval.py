@@ -50,7 +50,7 @@ class Server:
         self.keeps_collections = keeps_collections
         self.keeps_notes = keeps_notes
         self.lists_revoked = lists_revoked  # collection.list lags behind a revoke
-        # collection.list calls, and knowledge.search calls past the namespace check,
+        # collection.list calls, and knowledge.search calls the person may make,
         # counted from 0, that a process lagging behind the grant of the `lagging`
         # collection answers: the listing leaves it out and a search naming it is refused
         self.lagging_prefix = f"col-example-{lagging}-"
@@ -140,11 +140,11 @@ class Server:
             if len(body.get("namespaces", [])) > 100:  # NamedNamespaces' max_length
                 return httpx.Response(422, json={"detail": {"code": "VALIDATION_ERROR"}})
             named = {ns, *map(name, body.get("namespaces", []))}
+            if not all(reads(n) for n in named):
+                return httpx.Response(403, json={"detail": {"code": "AUTH_INSUFFICIENT"}})
             stale = self.search_count in self.stale_searches
             self.search_count += 1
             if stale and any(n.startswith(self.lagging_prefix) for n in named):
-                return httpx.Response(403, json={"detail": {"code": "AUTH_INSUFFICIENT"}})
-            if not all(reads(n) for n in named):
                 return httpx.Response(403, json={"detail": {"code": "AUTH_INSUFFICIENT"}})
             everything = self.searches_everything or body.get("namespace_scope") == "all_mine"
             hits = [
