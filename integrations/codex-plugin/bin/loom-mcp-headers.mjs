@@ -145,7 +145,9 @@ async function main() {
     token = resolveToken() || (await hookToken()) || (await signedUpToken());
     // Wait only where SessionStart publishes a context: elsewhere waiting only delays the connection.
     const project = sessionContextOn() ? await sessionProject() : null;
-    const scope = await checkoutScope(fixed ? process.cwd() : project?.cwd || "", { token });
+    // Without the session's context, no scope: a checkout or `code_repo` guessed
+    // here could bind the connection to another repository than the session's.
+    const scope = fixed || project ? await checkoutScope(fixed ? process.cwd() : project.cwd, { token }) : null;
     out = headersFor(token, scope);
     // Claude Code passes its helper the entry's URL alone, so this is the endpoint.
     if (project && scope) noteHeaderScope(projectReceiptKey(project, claudeEndpoint().url), scope);

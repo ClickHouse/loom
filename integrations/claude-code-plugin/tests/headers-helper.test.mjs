@@ -211,6 +211,27 @@ test("the spawned helper sends the bearer and loading header without a scope whe
   assert.deepEqual(run({ ...env, CLAUDE_CODE_MCP_SERVER_URL: "http://127.0.0.1:9/invalid" }, box).parsed, {});
 });
 
+test("without a session context the helper names no scope, not even code_repo's", () => {
+  const box = { ...sandbox(), cwd: gitRepo() };
+  const endpoint = "http://127.0.0.1:9/mcp?toolset=coding&schema_profile=plugin";
+  const asked = { serverUrl: "http://127.0.0.1:9", token: "env.tok" };
+  fs.writeFileSync(
+    cachePathFor("code-repo:o/named", box.tmp, asked),
+    JSON.stringify({ ts: Date.now(), indexed: true, org: "o", namespace: "code-named" }),
+  );
+  const { parsed } = run(
+    {
+      LOOM_API_KEY: "env.tok",
+      LOOM_CODE_REPO: "o/named",
+      CLAUDE_PLUGIN_ROOT: "/plugin",
+      CLAUDE_CODE_MCP_SERVER_URL: endpoint,
+    },
+    box,
+  );
+  assert.equal(parsed["X-Loom-Code-Scope"], undefined);
+  assert.equal(parsed.Authorization, "Bearer env.tok");
+});
+
 test("the helper waits for a session context only where SessionStart publishes one", () => {
   const entry = {
     LOOM_CLIENT: "claude-code",
