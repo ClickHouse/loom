@@ -666,10 +666,11 @@ change's source files:
   `files` alone touches every function the head holds in it. So when a changed source
   file differs between the commit and the head, its rows in `touched_symbols` and
   `unlinked` carry `changed_since_at: true`.
-- A coverage run counts only at a commit that `at` contains. The test map's rows a
-  coverage run wrote are left out, as they do not say which run wrote them. `untested` is
-  empty: only a run at the indexed head counts a definition unexecuted, and the commit does
-  not contain the head.
+- A coverage run counts only at a commit that `at` contains. A kept coverage link's
+  `confidence` is still the highest across all of that test file's coverage rows, so it can
+  come from a run `at` leaves out. The test map's rows a coverage run wrote are left out, as
+  they do not say which run wrote them. `untested` is empty: only a run at the indexed head
+  counts a definition unexecuted, and the commit does not contain the head.
 
 An answer at a commit older than the head is `lower_bound`, with `head_links` in `causes`
 when the change has a source file (a change of test files only reads nothing of the
