@@ -723,8 +723,8 @@ async def too_soon(activate_in_s: float, *, ch: _CHClient) -> str | None:
         )
     if activate_in_s >= (_LATEST_ACTIVATION - datetime.now(UTC)).total_seconds():
         return (
-            f"--activate-in reaches {_LATEST_ACTIVATION:%Y-%m-%d}, the last day a key's "
-            "activation holds, or later"
+            f"--activate-in reaches {_LATEST_ACTIVATION:%Y-%m-%d} or later, past what a key's "
+            "activation can hold"
         )
     return None
 
