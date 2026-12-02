@@ -239,31 +239,11 @@ def signer(org: str) -> Callable[[str], str]:
 
     def sign(person: str) -> str:
         now = int(time.time())
-        claims: dict[str, str | int] = {
-            "iss": issuer,
-            "aud": audience,
-            "sub": f"user:{person}",
-            "org": org,
-        }
+        claims = {"iss": issuer, "aud": audience, "sub": f"user:{person}", "org": org}
         claims |= {"iat": now, "exp": now + 120, "jti": uuid.uuid4().hex}
         return jwt.encode(claims, key, algorithm="RS256", headers={"kid": kid})
 
     return sign
-
-
-async def _wait_for_fixture_grants(host: Host, person: str, collections: set[str]) -> bool:
-    # The serving replica may still have the previous grants when setup returns.
-    wait = asyncio.timeout(GRANT_WAIT_S)
-    try:
-        async with wait:
-            while True:
-                if collections.issubset(await host.scope(person, f"dm:{person}")):
-                    return True
-                await asyncio.sleep(0.5)
-    except TimeoutError:
-        if wait.expired():
-            return False
-        raise
 
 
 async def main(sign: Callable[[str], str] | None = None) -> int:
@@ -292,10 +272,7 @@ async def main(sign: Callable[[str], str] | None = None) -> int:
                 await loom.knowledge.add(f"# Renewal\n\n{text}\n", source_uri=SOURCE_URI)
         async with host.as_person(person) as loom:
             await loom.knowledge.add(f"# Renewal\n\n{NOTE}\n", source_uri=SOURCE_URI)
-        if await _wait_for_fixture_grants(host, person, {support, finance}):
-            failures = await ask_in_private_then_in_shared(host, person, lead, support)
-        else:
-            failures.append("the shared collections did not become visible to the recipient")
+        failures = await ask_in_private_then_in_shared(host, person, lead, support)
     finally:
         # Delete the note and both collections, even when a step failed. Each delete is
         # tried on its own, so one that fails does not leave the others behind.
@@ -344,7 +321,7 @@ async def ask_in_private_then_in_shared(
     shared = host.conversation(person, "channel:support")
 
     # 1. In private, the reply may draw on the note and on both shared collections.
-    own = await host.call_tool(private, "search", {"query": QUESTION})
+    own = await search_until_found(host, private, {NOTE, SUPPORT, FINANCE})
     print(f"private reply to {person} may draw on:")
     for passage in own:
         print(f"  {passage['content']}")
@@ -352,7 +329,7 @@ async def ask_in_private_then_in_shared(
         failures.append("the private request did not get the note and both collections")
 
     # 2. In the shared conversation, only on the collection its readers may all see.
-    seen = await host.call_tool(shared, "search", {"query": QUESTION})
+    seen = await search_until_found(host, shared, {SUPPORT})
     print("\nshared reply in channel:support may draw on:")
     for passage in seen:
         print(f"  {passage['content']}")
@@ -427,6 +404,20 @@ async def ask_after_a_revoke(host: Host, person: str, lead: str, support: str) -
     except ScopeRefused as refusal:
         print(f"  refused: {refusal}")
     return failures
+
+
+async def search_until_found(
+    host: Host, talk: Conversation, wanted: set[str]
+) -> list[dict[str, str]]:
+    """Search until every wanted passage comes back, or GRANT_WAIT_S passes: a replica
+    may not yet hold the grants setup just made. The caller checks the last result, so
+    a passage that should not be there still fails the run."""
+    deadline = time.monotonic() + GRANT_WAIT_S
+    while True:
+        found = await host.call_tool(talk, "search", {"query": QUESTION})
+        if wanted <= _texts(found) or time.monotonic() >= deadline:
+            return list(found)
+        await asyncio.sleep(0.5)
 
 
 async def search_until_empty(host: Host, talk: Conversation) -> list[dict[str, str]]:

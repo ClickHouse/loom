@@ -41,13 +41,16 @@ class Server:
         keeps_collections: bool = False,
         keeps_notes: bool = False,
         lists_revoked: bool = False,
+        stale_finance_listings: frozenset[int] = frozenset(),
     ) -> None:
         self.searches_everything = searches_everything
         self.keeps_grants = keeps_grants
         self.keeps_collections = keeps_collections
         self.keeps_notes = keeps_notes
         self.lists_revoked = lists_revoked  # collection.list lags behind a revoke
-        self.finance_listings_to_skip = 0
+        # collection.list calls, counted from 0, that lag behind the finance grant
+        self.stale_finance_listings = stale_finance_listings
+        self.listings = 0
         self.revoked: set[tuple[str, str]] = set()  # (collection, user)
         self.grants: dict[str, set[str]] = {}  # collection → users who read it
         self.docs: dict[tuple[str, str], str] = {}  # (collection, source_uri) → content
@@ -94,12 +97,9 @@ class Server:
                 for c, users in sorted(self.grants.items())
                 if user in users or (self.lists_revoked and (c, user) in self.revoked)
             ]
-            finance = next(
-                (row for row in rows if row["namespace"].startswith("col-example-finance-")), None
-            )
-            if self.finance_listings_to_skip and finance is not None:
-                self.finance_listings_to_skip -= 1
-                rows.remove(finance)
+            if self.listings in self.stale_finance_listings:
+                rows = [r for r in rows if not r["namespace"].startswith("col-example-finance-")]
+            self.listings += 1
             return httpx.Response(200, json={"collections": rows, "next_cursor": None})
         if op == "collection.create":
             self.grants[ns] = {user}
@@ -153,14 +153,12 @@ class Server:
         return httpx.Response(200, json={})
 
 
-@pytest.mark.parametrize("finance_listings_to_skip", [0, 2])
+# Fresh throughout; stale for the first two listings; fresh once, then stale again.
+@pytest.mark.parametrize("stale", [frozenset(), frozenset({0, 1}), frozenset({1, 2})])
 async def test_every_check_passes_and_the_run_removes_what_it_made(
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-    finance_listings_to_skip: int,
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], stale: frozenset[int]
 ) -> None:
-    server = Server()
-    server.finance_listings_to_skip = finance_listings_to_skip
+    server = Server(stale_finance_listings=stale)
     server.install(monkeypatch)
     example = load_example(monkeypatch)
     assert await example.main(sign=str) == 0
@@ -174,18 +172,16 @@ async def test_every_check_passes_and_the_run_removes_what_it_made(
     assert len(server.deleted) == 3
 
 
-async def test_missing_fixture_grant_times_out_without_running_a_search(
+async def test_a_grant_that_never_arrives_fails_the_private_request(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     example = load_example(monkeypatch)
     monkeypatch.setattr(example, "GRANT_WAIT_S", 0)
-    server = Server()
-    server.finance_listings_to_skip = 2
+    server = Server(stale_finance_listings=frozenset(range(100)))
     server.install(monkeypatch)
     assert await example.main(sign=str) == 1
     out = capsys.readouterr().out
-    assert "the shared collections did not become visible to the recipient" in out
-    assert not server.searches()
+    assert "the private request did not get the note and both collections" in out
     assert not server.docs and not server.grants
 
 
