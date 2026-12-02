@@ -308,7 +308,8 @@ See the [configuration reference](../../reference/configuration.md#runtime) for 
   crash can lose the unflushed queue (`LOOM_EVENTS_STREAM_FLUSH_INTERVAL_S` bounds the
   window when the events stream is on).
 - **A cap is not a hard limit.** The guard reads spend before a batch, so one batch can
-  overshoot. Direct memory-write and search embeddings are not gated.
+  overshoot. Callers outside the guarded table, deferred extraction included, are not
+  gated ([daily spend caps](#daily-spend-caps)).
 - **Failed requests can have spent.** `loom.ops.paid_errors` counts requests that failed
   after spending upstream; their cost is still on the ledger row.
 

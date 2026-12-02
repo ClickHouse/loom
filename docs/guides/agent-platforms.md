@@ -75,8 +75,7 @@ This application call runs without asking a model to select a tool. Inspect `res
 `abstain` before adding evidence to the prompt; an abstention is an expected outcome
 when no memory qualifies. Authentication or transport errors need their own handling.
 `namespace_scope="this"` limits the search to `team-context` regardless of the
-deployment default. `agent="*"` searches across writers there without widening the
-token's
+deployment default. `agent="*"` searches across writers there without widening the token's
 [read scope](../concepts/identities-and-namespaces.md#read-scope-inside-a-namespace).
 The [memory operation reference](../reference/operations/memory.md#memorysearch) defines
 the response. Use `call_with_meta` when recording the request ID and timings
