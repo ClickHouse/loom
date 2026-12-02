@@ -699,23 +699,25 @@ async def slowest_refresh_s(*, ch: _CHClient) -> float | None:
     return float(row["s"]) if row and row["s"] else None
 
 
+# The end of DateTime64's range, which `loom.signing_keys.activate_at` is stored in.
+_LATEST_ACTIVATION = datetime(2299, 12, 31, tzinfo=UTC)
+
+
 async def too_soon(activate_in_s: float, *, ch: _CHClient) -> str | None:
     """Why a key activating in `activate_in_s` could sign before every process
     loaded it, or None: it must wait twice the slowest refresh interval a serving
     process recorded, else twice this host's. The recorded intervals are
     advisory: when they cannot be read, this host's interval stands in. An activation
-    no timestamp can hold is refused too."""
-    try:
-        datetime.now(UTC) + timedelta(seconds=activate_in_s)
-    except OverflowError:
-        return "--activate-in is later than any activation time a key can hold"
+    past what `activate_at` (DateTime64) holds is refused too."""
     try:
         refresh_s, whose = await slowest_refresh_s(ch=ch), "the servers' slowest"
     except Exception:  # noqa: BLE001 — the table is advisory; this host's interval stands in
         refresh_s = None
     if refresh_s is None:
         refresh_s, whose = float(settings.jwt_keyring_refresh_seconds), "this host's"
-    if activate_in_s >= 2 * refresh_s:
+    if math.isfinite(activate_in_s) and activate_in_s >= 2 * refresh_s:
+        if activate_in_s > (_LATEST_ACTIVATION - datetime.now(UTC)).total_seconds():
+            return "--activate-in is later than 2299-12-31, the latest activation a key can hold"
         return None
     return (
         f"--activate-in must be at least {2 * refresh_s:g} s (twice {whose} "

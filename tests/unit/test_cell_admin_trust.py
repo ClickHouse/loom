@@ -92,16 +92,18 @@ async def test_router_identity_refusal_says_whether_a_retry_may_pass(
     [
         ("https://router.example", "https://router.example"),
         ("http://router.internal:7780/", "http://router.internal:7780"),
+        ("https://router.example/base/", "https://router.example/base"),
         ("ftp://router.example", None),
-        ("https://router.example/base", None),
+        ("https://router.example/?a=1", None),
+        ("https://user@router.example", None),
     ],
 )
-def test_router_origin_takes_the_schemes_the_cell_calls_its_router_with(monkeypatch, url, origin):
+def test_router_base_is_the_one_the_cell_calls_its_router_with(monkeypatch, url, origin):
     monkeypatch.setattr(settings, "cell_router_url", url)
     monkeypatch.setattr(settings, "cell_router_token", "private-cell-token")
     if origin is None:
         with pytest.raises(HTTPException) as refused:
-            authority._router_origin()
+            authority._router_base()
         assert refused.value.detail == {"code": "automation_unprovisioned"}
     else:
-        assert authority._router_origin() == origin
+        assert authority._router_base() == origin

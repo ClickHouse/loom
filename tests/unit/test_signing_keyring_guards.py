@@ -331,6 +331,22 @@ def test_an_unreadable_servers_refresh_falls_back_to_this_hosts(
     assert asyncio.run(keyring.too_soon(60.0, ch=_Unreadable())) is None
 
 
-def test_an_activation_no_timestamp_can_hold_is_too_soon_before_any_read():
-    problem = asyncio.run(keyring.too_soon(1e20, ch=None))  # type: ignore[arg-type]
-    assert problem is not None and "later than any activation time" in problem
+@pytest.mark.parametrize(
+    ("activate_in", "said"),
+    [
+        (1e10, "later than 2299-12-31"),
+        (1e20, "later than 2299-12-31"),
+        (float("nan"), "must be at least 60 s"),
+        (float("-inf"), "must be at least 60 s"),
+        (-1e20, "must be at least 60 s"),
+    ],
+)
+def test_an_activation_outside_what_a_key_holds_is_refused(monkeypatch, activate_in, said):
+    monkeypatch.setattr(settings, "jwt_keyring_refresh_seconds", 30.0)
+
+    class _Unreadable(_CH):
+        async def query_one(self, sql: str, params: Any = None) -> dict[str, Any] | None:
+            raise RuntimeError("read-only user")
+
+    problem = asyncio.run(keyring.too_soon(activate_in, ch=_Unreadable()))
+    assert problem is not None and said in problem
