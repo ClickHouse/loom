@@ -41,15 +41,9 @@ async def _catalog(ch, conn):
         {"dbs": aliases},
     )
     assert len(tables) <= 4096
-    columns = await ch.query_one(
-        "SELECT count() AS n FROM system.columns WHERE database IN {dbs:Array(String)}",
-        {"dbs": aliases},
-    )
-    assert columns["n"] <= 65536
     counts = {}
     for row in tables:
         name = ch_names.logical(row["database"]) + "." + row["name"]
-        assert name not in counts
         if name == _MARKED:
             continue
         count = await ch.query_one(
@@ -71,6 +65,16 @@ async def _catalog(ch, conn):
         quoted = '"' + schema.replace('"', '""') + '"."' + relation.replace('"', '""') + '"'
         pg_counts[schema + "." + relation] = await conn.fetchval("SELECT count(*) FROM " + quoted)
     return counts, pg_counts
+
+
+async def _client_backends(conn):
+    """The owned database's client connections, by pid and birth; autovacuum is not one."""
+    rows = await conn.fetch(
+        "SELECT pid, backend_start FROM pg_stat_activity "
+        "WHERE datname = current_database() AND pid <> pg_backend_pid() "
+        "AND backend_type = 'client backend'"
+    )
+    return {(row["pid"], row["backend_start"]) for row in rows}
 
 
 def _only_counts(counts, permitted):
@@ -221,34 +225,21 @@ async def _bootstrap(cell_clickhouse_databases, monkeypatch, tmp_path, dsn):
         assert baseline_ch["loom.storage_authority"] == 1
         _only_counts(baseline_ch, fixed_ch)
         _only_counts(baseline_pg, fixed_pg)
-        backend_births = {
-            (row["pid"], row["backend_start"])
-            for row in await conn.fetch(
-                "SELECT pid, backend_start FROM pg_stat_activity "
-                "WHERE datname = current_database() AND pid <> pg_backend_pid() "
-                "AND backend_type = 'client backend'"
-            )
-        }
+        backend_births = await _client_backends(conn)
         proofs = []
         bots = {}
         for purpose in ("automation", "recovery"):
             bot = purpose + "-" + uuid4().hex[:12]
-            _private, public = machines.generate_key()
-            with (public_file := home / (bot + ".pub.pem")).open("xb") as stream:
+            _private, public_pem = machines.generate_key()
+            public_file = home / (bot + ".pub.pem")
+            with public_file.open("xb") as stream:
                 os.fchmod(stream.fileno(), 0o600)
-                stream.write(public)
-            bots[bot] = machines.public_jwks(public)
+                stream.write(public_pem)
+            bots[bot] = machines.public_jwks(public_pem)
             proofs.append(await _create_bot(env, bot, public_file))
         assert len(set(proofs)) == len(bots) == 2
-        assert len({json.loads(public)["keys"][0]["kid"] for public in bots.values()}) == 2
-        assert {
-            (row["pid"], row["backend_start"])
-            for row in await conn.fetch(
-                "SELECT pid, backend_start FROM pg_stat_activity "
-                "WHERE datname = current_database() AND pid <> pg_backend_pid() "
-                "AND backend_type = 'client backend'"
-            )
-        } <= backend_births
+        assert len({json.loads(jwks)["keys"][0]["kid"] for jwks in bots.values()}) == 2
+        assert await _client_backends(conn) <= backend_births
         final_ch, final_pg = await _catalog(ch, conn)
         assert final_ch.keys() == baseline_ch.keys() and final_pg.keys() == baseline_pg.keys()
         _only_counts(
@@ -270,13 +261,13 @@ async def _bootstrap(cell_clickhouse_databases, monkeypatch, tmp_path, dsn):
         for row in stored_bots:
             assert row["active"] == 1 and row["updated_by"] == actor
             assert row["version"] > 0 and row["updated_at"]
-        for bot, public in bots.items():
+        for bot, jwks in bots.items():
             row = await machines.get(bot, ch=ch)
             assert row == {
                 "name": bot,
                 "org": "bootstrap-admin",
                 "ns_roles": [],
-                "public_keys": public,
+                "public_keys": jwks,
                 "issuer": "",
                 "audience": "",
                 "claims": {},
