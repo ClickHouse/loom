@@ -199,7 +199,7 @@
         "retrieval_confidence": 0.82,
         "results": "uploads"
       },
-      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- src/uploads/retry.py:6-15 uploads.retry::retry_upload"
+      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- src/uploads/retry.py:6-15 uploads.retry::retry_upload\n- src/uploads/retry.py:18-22 uploads.retry::BackoffPolicy\n- src/uploads/client.py:20-23 uploads.client::Client::put"
     },
     {
       "name": "a named lookup whose name is an article is a search",
@@ -223,7 +223,7 @@
         "retrieval_confidence": 0.82,
         "results": "uploads"
       },
-      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- src/uploads/retry.py:6-15 uploads.retry::retry_upload"
+      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- src/uploads/retry.py:6-15 uploads.retry::retry_upload\n- src/uploads/retry.py:18-22 uploads.retry::BackoffPolicy\n- src/uploads/client.py:20-23 uploads.client::Client::put"
     },
     {
       "name": "a card's request field is searched, and a test its other text names is a place",
@@ -236,7 +236,7 @@
         "retrieval_confidence": 0.82,
         "results": "uploads"
       },
-      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- src/uploads/retry.py:6-15 uploads.retry::retry_upload\n- tests/test_retry.py:8-11 tests.test_retry::test_retry_upload_backs_off"
+      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- src/uploads/retry.py:6-15 uploads.retry::retry_upload\n- src/uploads/retry.py:18-22 uploads.retry::BackoffPolicy\n- src/uploads/client.py:20-23 uploads.client::Client::put\n- tests/test_retry.py:8-11 tests.test_retry::test_retry_upload_backs_off"
     },
     {
       "name": "a card's quoted value is searched without its quotes",
@@ -260,7 +260,7 @@
         "retrieval_confidence": 0.82,
         "results": "uploads"
       },
-      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- src/uploads/retry.py:6-15 uploads.retry::retry_upload\n- src/uploads/retry.py:18-22 uploads.retry::BackoffPolicy"
+      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- src/uploads/retry.py:6-15 uploads.retry::retry_upload\n- src/uploads/retry.py:18-22 uploads.retry::BackoffPolicy\n- src/uploads/client.py:20-23 uploads.client::Client::put"
     },
     {
       "name": "instruction sentences are not searched, in any letter case",
@@ -332,7 +332,7 @@
         "retrieval_confidence": 0.82,
         "results": "uploads"
       },
-      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- src/uploads/retry.py:6-15 uploads.retry::retry_upload"
+      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- src/uploads/retry.py:6-15 uploads.retry::retry_upload\n- src/uploads/retry.py:18-22 uploads.retry::BackoffPolicy\n- src/uploads/client.py:20-23 uploads.client::Client::put"
     },
     {
       "name": "two headings do not make a form",
@@ -368,7 +368,7 @@
         "retrieval_confidence": 0.82,
         "results": "uploads"
       },
-      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- src/uploads/retry.py:6-15 uploads.retry::retry_upload\n- src/uploads/retry.py:18-22 uploads.retry::BackoffPolicy"
+      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- src/uploads/retry.py:6-15 uploads.retry::retry_upload\n- src/uploads/retry.py:18-22 uploads.retry::BackoffPolicy\n- src/uploads/client.py:20-23 uploads.client::Client::put"
     },
     {
       "name": "credentials are replaced before the text is sent",
@@ -380,7 +380,7 @@
         "retrieval_confidence": 0.82,
         "results": "uploads"
       },
-      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- src/uploads/retry.py:6-15 uploads.retry::retry_upload"
+      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- src/uploads/retry.py:6-15 uploads.retry::retry_upload\n- src/uploads/retry.py:18-22 uploads.retry::BackoffPolicy\n- src/uploads/client.py:20-23 uploads.client::Client::put"
     },
     {
       "name": "a signed token and basic credentials are replaced",
@@ -392,7 +392,7 @@
         "retrieval_confidence": 0.82,
         "results": "uploads"
       },
-      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- src/uploads/retry.py:6-15 uploads.retry::retry_upload"
+      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- src/uploads/retry.py:6-15 uploads.retry::retry_upload\n- src/uploads/retry.py:18-22 uploads.retry::BackoffPolicy\n- src/uploads/client.py:20-23 uploads.client::Client::put"
     },
     {
       "name": "a private key is replaced to its end marker",
@@ -404,7 +404,7 @@
         "retrieval_confidence": 0.82,
         "results": "uploads"
       },
-      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- src/uploads/retry.py:6-15 uploads.retry::retry_upload"
+      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- src/uploads/retry.py:6-15 uploads.retry::retry_upload\n- src/uploads/retry.py:18-22 uploads.retry::BackoffPolicy\n- src/uploads/client.py:20-23 uploads.client::Client::put"
     },
     {
       "name": "an unfinished private key is replaced to the end of the text",
@@ -416,7 +416,7 @@
         "retrieval_confidence": 0.82,
         "results": "uploads"
       },
-      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- src/uploads/retry.py:6-15 uploads.retry::retry_upload"
+      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- src/uploads/retry.py:6-15 uploads.retry::retry_upload\n- src/uploads/retry.py:18-22 uploads.retry::BackoffPolicy\n- src/uploads/client.py:20-23 uploads.client::Client::put"
     },
     {
       "name": "a long text is cut at 2,000 characters",
@@ -429,7 +429,7 @@
         "retrieval_confidence": 0.82,
         "results": "uploads"
       },
-      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- src/uploads/retry.py:6-15 uploads.retry::retry_upload"
+      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- src/uploads/retry.py:6-15 uploads.retry::retry_upload\n- src/uploads/retry.py:18-22 uploads.retry::BackoffPolicy\n- src/uploads/client.py:20-23 uploads.client::Client::put"
     },
     {
       "name": "a credential across the cut is replaced whole",
@@ -443,7 +443,7 @@
         "retrieval_confidence": 0.82,
         "results": "uploads"
       },
-      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- src/uploads/retry.py:6-15 uploads.retry::retry_upload"
+      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- src/uploads/retry.py:6-15 uploads.retry::retry_upload\n- src/uploads/retry.py:18-22 uploads.retry::BackoffPolicy\n- src/uploads/client.py:20-23 uploads.client::Client::put"
     },
     {
       "name": "a text past the scanned head with no credential is cut the same",
@@ -456,7 +456,7 @@
         "retrieval_confidence": 0.82,
         "results": "uploads"
       },
-      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- src/uploads/retry.py:6-15 uploads.retry::retry_upload"
+      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- src/uploads/retry.py:6-15 uploads.retry::retry_upload\n- src/uploads/retry.py:18-22 uploads.retry::BackoffPolicy\n- src/uploads/client.py:20-23 uploads.client::Client::put"
     },
     {
       "name": "a text past the scanned head with a credential in it is scanned further",
@@ -470,7 +470,7 @@
         "retrieval_confidence": 0.82,
         "results": "uploads"
       },
-      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- src/uploads/retry.py:6-15 uploads.retry::retry_upload"
+      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- src/uploads/retry.py:6-15 uploads.retry::retry_upload\n- src/uploads/retry.py:18-22 uploads.retry::BackoffPolicy\n- src/uploads/client.py:20-23 uploads.client::Client::put"
     },
     {
       "name": "a text with a credential in each scanned window is cut at 2,000 characters",
@@ -483,7 +483,7 @@
         "retrieval_confidence": 0.82,
         "results": "uploads"
       },
-      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- src/uploads/retry.py:6-15 uploads.retry::retry_upload"
+      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- src/uploads/retry.py:6-15 uploads.retry::retry_upload\n- src/uploads/retry.py:18-22 uploads.retry::BackoffPolicy\n- src/uploads/client.py:20-23 uploads.client::Client::put"
     },
     {
       "name": "an abstaining answer sends nothing",
@@ -552,9 +552,9 @@
     },
     {
       "name": "a prompt that asks for tests keeps the tests and module-level code",
-      "prompt": "Add a regression test to tests/test_retry.py for retry_upload giving up after the first TransientError, with a fixture in conftest.py",
+      "prompt": "Add a regression test for retry_upload giving up after the first TransientError",
       "top_k": 5,
-      "query": "Add a regression test to tests/test_retry.py for retry_upload giving up after the first TransientError, with a fixture in conftest.py",
+      "query": "Add a regression test for retry_upload giving up after the first TransientError",
       "reply": {
         "abstain": false,
         "retrieval_risk": "low",
@@ -618,7 +618,7 @@
           }
         ]
       },
-      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- src/uploads/retry.py:6-15 uploads.retry::retry_upload\n- tests/test_retry.py:8-11 tests.test_retry::test_retry_upload_backs_off\n- tests/conftest.py:1-9"
+      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- src/uploads/retry.py:6-15 uploads.retry::retry_upload\n- src/uploads/retry.py:18-22 uploads.retry::BackoffPolicy\n- src/uploads/client.py:20-23 uploads.client::Client::put\n- tests/test_retry.py:8-11 tests.test_retry::test_retry_upload_backs_off\n- tests/conftest.py:1-9"
     },
     {
       "name": "a prompt that asks for documentation keeps the documents",
@@ -666,7 +666,7 @@
           }
         ]
       },
-      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- docs/uploads.md:1-3"
+      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- docs/uploads.md:1-3\n- src/uploads/retry.py:6-15 uploads.retry::retry_upload\n- src/uploads/retry.py:18-22 uploads.retry::BackoffPolicy"
     },
     {
       "name": "a document the prompt names by a tail of its path is a place",
@@ -707,7 +707,7 @@
           }
         ]
       },
-      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- docs/howto/retry.rst:40-52\n- src/uploads/retry.py:6-15 uploads.retry::retry_upload"
+      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- docs/howto/retry.rst:40-52\n- src/uploads/retry.py:6-15 uploads.retry::retry_upload\n- src/uploads/retry.py:18-22 uploads.retry::BackoffPolicy"
     },
     {
       "name": "a camel-case name that holds a test word asks for tests",
@@ -741,7 +741,7 @@
           }
         ]
       },
-      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- tests/client.py:4-30 tests.client::TestClient"
+      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- tests/client.py:4-30 tests.client::TestClient\n- src/uploads/retry.py:6-15 uploads.retry::retry_upload\n- src/uploads/retry.py:18-22 uploads.retry::BackoffPolicy"
     },
     {
       "name": "an upper-case run gives its last letter to the word that follows it",
@@ -775,7 +775,7 @@
           }
         ]
       },
-      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- tests/http_server.py:4-30 tests.http_server::HTTPTestServer2"
+      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- tests/http_server.py:4-30 tests.http_server::HTTPTestServer2\n- src/uploads/retry.py:6-15 uploads.retry::retry_upload\n- src/uploads/retry.py:18-22 uploads.retry::BackoffPolicy"
     },
     {
       "name": "a word that only starts like a test word asks for nothing",
@@ -826,9 +826,9 @@
     },
     {
       "name": "files a fix is not made in are places only when named",
-      "prompt": "The index on uploads is missing; migrations/0002_add_index.py should have added it before state.py applies it",
+      "prompt": "The index on uploads is missing; migrations/0002_add_index.py should have added it",
       "top_k": 5,
-      "query": "The index on uploads is missing; migrations/0002_add_index.py should have added it before state.py applies it",
+      "query": "The index on uploads is missing; migrations/0002_add_index.py should have added it",
       "reply": {
         "abstain": false,
         "retrieval_risk": "low",
@@ -889,9 +889,9 @@
     },
     {
       "name": "a file the index reads as text is a place whatever its kind, and source is held to definitions",
-      "prompt": "deploy/values.yaml sets the wrong upload timeout for the worker that docs/requirements.txt, web/Upload.vue and worker.ts name",
+      "prompt": "deploy/values.yaml sets the wrong upload timeout for the worker",
       "top_k": 5,
-      "query": "deploy/values.yaml sets the wrong upload timeout for the worker that docs/requirements.txt, web/Upload.vue and worker.ts name",
+      "query": "deploy/values.yaml sets the wrong upload timeout for the worker",
       "reply": {
         "abstain": false,
         "retrieval_risk": "low",
@@ -992,7 +992,19 @@
       "block": ""
     },
     {
-      "name": "below the first pointer only what the prompt names is listed",
+      "name": "a prompt that names none of the answer's places lists the first only",
+      "prompt": "Uploads are not retried after a bucket timeout",
+      "query": "Uploads are not retried after a bucket timeout",
+      "reply": {
+        "abstain": false,
+        "retrieval_risk": "low",
+        "retrieval_confidence": 0.82,
+        "results": "uploads"
+      },
+      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- src/uploads/retry.py:6-15 uploads.retry::retry_upload"
+    },
+    {
+      "name": "one definition the prompt names lists every place",
       "prompt": "Uploads are not retried after a bucket timeout: BackoffPolicy is never asked for a delay",
       "query": "Uploads are not retried after a bucket timeout: BackoffPolicy is never asked for a delay",
       "reply": {
@@ -1001,10 +1013,10 @@
         "retrieval_confidence": 0.82,
         "results": "uploads"
       },
-      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- src/uploads/retry.py:6-15 uploads.retry::retry_upload\n- src/uploads/retry.py:18-22 uploads.retry::BackoffPolicy"
+      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- src/uploads/retry.py:6-15 uploads.retry::retry_upload\n- src/uploads/retry.py:18-22 uploads.retry::BackoffPolicy\n- src/uploads/client.py:20-23 uploads.client::Client::put"
     },
     {
-      "name": "a later pointer is named by its file too",
+      "name": "one file the prompt names lists every place",
       "prompt": "Uploads are not retried after a bucket timeout, and src/uploads/client.py swallows the error",
       "query": "Uploads are not retried after a bucket timeout, and src/uploads/client.py swallows the error",
       "reply": {
@@ -1013,10 +1025,10 @@
         "retrieval_confidence": 0.82,
         "results": "uploads"
       },
-      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- src/uploads/retry.py:6-15 uploads.retry::retry_upload\n- src/uploads/client.py:20-23 uploads.client::Client::put"
+      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- src/uploads/retry.py:6-15 uploads.retry::retry_upload\n- src/uploads/retry.py:18-22 uploads.retry::BackoffPolicy\n- src/uploads/client.py:20-23 uploads.client::Client::put"
     },
     {
-      "name": "a long class the prompt names is named as the method listed for it",
+      "name": "a long class the prompt names counts as named, and the method inside it is listed",
       "prompt": "The Store keeps stale objects after a failed write",
       "query": "The Store keeps stale objects after a failed write",
       "reply": {
@@ -1066,7 +1078,7 @@
         "retrieval_confidence": 0.82,
         "results": "store"
       },
-      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- src/store.py:50-90 store::Store::put_object"
+      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- src/store.py:50-90 store::Store::put_object\n- src/cache.py:5-30 cache::Cache"
     },
     {
       "name": "a long class the prompt names gives way to the first method inside it",
@@ -1078,7 +1090,7 @@
         "retrieval_confidence": 0.82,
         "results": "store"
       },
-      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- src/store.py:20-40 store::Store::fetch"
+      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- src/store.py:20-40 store::Store::fetch\n- src/cache.py:5-30 cache::Cache"
     },
     {
       "name": "a short class the prompt names is sent itself",
@@ -1193,7 +1205,7 @@
           }
         ]
       },
-      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- src/store.py:20-40 store::Store::fetch\n- src/store.py:50-90 store::Store::put_object"
+      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- src/store.py:20-40 store::Store::fetch\n- src/store.py:50-90 store::Store::put_object\n- src/cache.py:5-30 cache::Cache"
     },
     {
       "name": "a name under four characters names no definition",
@@ -1385,9 +1397,9 @@
     },
     {
       "name": "the caller's count lists up to five",
-      "prompt": "Uploads fail permanently after one bucket timeout\n\nretry_upload gives up after the first TransientError: BackoffPolicy is never asked for a delay, client.py does not put the part again and session.py keeps the connection open.",
+      "prompt": "Uploads fail permanently after one bucket timeout\n\nWhen the bucket times out once, the upload is not retried: retry_upload gives up after the first TransientError instead of backing off. Expected: three attempts with exponential backoff between them.",
       "top_k": 5,
-      "query": "Uploads fail permanently after one bucket timeout retry_upload gives up after the first TransientError: BackoffPolicy is never asked for a delay, client.py does not put the part again and session.py keeps the connection open.",
+      "query": "Uploads fail permanently after one bucket timeout When the bucket times out once, the upload is not retried: retry_upload gives up after the first TransientError instead of backing off. Expected: three attempts with exponential backoff between them.",
       "reply": {
         "abstain": false,
         "retrieval_risk": "low",

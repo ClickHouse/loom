@@ -27,11 +27,11 @@
 // a packaging script only when the prompt names the file. A class and its
 // own methods send one pointer, a range over 200 lines gives way to a
 // definition the answer holds inside it, and is otherwise sent as its first
-// line and its length. Below the first pointer only what the prompt names is
-// sent, by its definition or by its file: the index's label says nothing of
-// one rank. An answer with no unit that passes sends nothing. The test does
-// not say a pointer is where the fix is made: an answer that holds only other
-// places is sent too.
+// line and its length. When the prompt names none of the answer's places, by
+// a definition or a file, and none is a test or a document it asked for, only
+// the first is sent: the index's label says nothing of one rank. An answer
+// with no unit that passes sends nothing. The test does not say a pointer is
+// where the fix is made: an answer that holds only other places is sent too.
 //
 // Below the pointers of a search answer goes one test line, when the first
 // pointer sent whose definition the prompt names is a Python file with exactly one
@@ -53,8 +53,7 @@
 //   LOOM_PROMPT_PACK_PICK=on        off by default (the install option `prompt_pack_pick`
 //                                   does the same): for a prompt that reads as a bug
 //                                   report, ask the server's pick model to choose the
-//                                   pointers, and send the first, and of the next two
-//                                   those the prompt names, only when it says it is
+//                                   pointers, and send at most 3 only when it says it is
 //                                   confident of the first; a server with no pick model
 //                                   sends none for such a prompt
 //   LOOM_PROMPT_PACK_PICK_TIMEOUT_MS=6000 the bound of a prompt the pick is asked for:

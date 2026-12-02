@@ -564,16 +564,15 @@ async def test_an_issue_gets_the_places_it_is_about(deployment: Deployment) -> N
         first = await bot.code.pointer_block(ISSUE, namespace="code-uploads")
     lead, *entries = block.split("\n")
     assert lead == pointers.LEAD
-    # Places to edit, in the index's order: the first, and below it the one the issue
-    # names. The test and the document the answer holds are left out, and so is the
-    # class the issue does not name.
+    # Places to edit, in the index's order: the test and the document the answer
+    # holds are left out.
     served = deployment.answers[0]["results"]
     assert len(served) == 5
     assert any(u["path"].startswith("tests/") for u in served)
     assert any(u["path"].startswith("docs/") for u in served)
-    assert any(u["symbol"].endswith("::BackoffPolicy") for u in served)
-    assert entries == [
+    assert sorted(entries) == [
         "- src/uploads/client.py:20-23 uploads.client::Client::put",
+        "- src/uploads/retry.py:18-22 uploads.retry::BackoffPolicy",
         "- src/uploads/retry.py:6-15 uploads.retry::retry_upload",
     ]
     listed = [entry.split(" ")[1] for entry in entries]

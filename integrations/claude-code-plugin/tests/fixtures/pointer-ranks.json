@@ -1,5 +1,5 @@
 {
-  "about": "Pointer lists the prompt hook sent for bug reports whose fix is known, reduced to what the rule on the pointers below the first reads (`places` in lib/prompt-pack.mjs). `sessions`: seven lists that recorded sessions received, none of them a picked answer. `reports`: 23 lists built with the report's text as the prompt. A pointer is as it was sent (`path`, its lines, `symbol`); `fix` marks a file the report's fix changed and `left_out` a pointer the rule does not send. `names` holds the words of the prompt that name one of the list's pointers, a definition's name or a file as the prompt spells it, and `asks` what the search request asked for (`tests`, `docs`). The kind of a unit was not recorded: the test reads a pointer with a definition as a function and one without as module-level code.",
+  "about": "Pointer lists the prompt hook sent for bug reports whose fix is known, reduced to what the rule on a prompt that speaks of none of its answer's places reads (`places` in lib/prompt-pack.mjs). `sessions`: seven lists that recorded sessions received, none of them a picked answer. `reports`: 23 lists built with the report's text as the prompt. A pointer is as it was sent (`path`, its lines, `symbol`); `fix` marks a file the report's fix changed and `left_out` a pointer the rule does not send. `names` holds the words of the prompt that name one of the list's pointers, a definition's name or a file as the prompt spells it, and `asks` what the search request asked for (`tests`, `docs`): a list with no name, none of whose pointers the request asked for, keeps its first pointer only. The kind of a unit was not recorded: the test reads a pointer with a definition as a function and one without as module-level code.",
   "sessions": [
     {
       "names": ["FilteredRelation"],
@@ -21,8 +21,7 @@
           "start_line": 306,
           "end_line": 331,
           "symbol": "django.db.models.sql.query::Query::__init__",
-          "fix": true,
-          "left_out": true
+          "fix": true
         }
       ]
     },
@@ -80,14 +79,12 @@
         {
           "path": "tests/functional/w/wrong_import_order2.py",
           "start_line": 1,
-          "end_line": 16,
-          "left_out": true
+          "end_line": 16
         },
         {
           "path": "tests/functional/u/ungrouped_imports.py",
           "start_line": 1,
-          "end_line": 9,
-          "left_out": true
+          "end_line": 9
         }
       ]
     },
@@ -154,8 +151,7 @@
           "path": "sympy/matrices/expressions/determinant.py",
           "start_line": 55,
           "end_line": 57,
-          "symbol": "sympy.matrices.expressions.determinant::Determinant::_eval_derivative",
-          "left_out": true
+          "symbol": "sympy.matrices.expressions.determinant::Determinant::_eval_derivative"
         }
       ]
     }
@@ -238,8 +234,7 @@
           "start_line": 306,
           "end_line": 331,
           "symbol": "django.db.models.sql.query::Query::__init__",
-          "fix": true,
-          "left_out": true
+          "fix": true
         }
       ]
     },
@@ -353,8 +348,7 @@
           "start_line": 7033,
           "end_line": 7112,
           "symbol": "xarray.core.dataset::Dataset::map",
-          "fix": true,
-          "left_out": true
+          "fix": true
         }
       ]
     },
@@ -649,8 +643,7 @@
           "start_line": 2871,
           "end_line": 2919,
           "symbol": "sympy.core.numbers::One",
-          "fix": true,
-          "left_out": true
+          "fix": true
         }
       ]
     },
@@ -673,8 +666,7 @@
           "path": "sympy/matrices/expressions/determinant.py",
           "start_line": 55,
           "end_line": 57,
-          "symbol": "sympy.matrices.expressions.determinant::Determinant::_eval_derivative",
-          "left_out": true
+          "symbol": "sympy.matrices.expressions.determinant::Determinant::_eval_derivative"
         }
       ]
     },
@@ -699,8 +691,7 @@
           "start_line": 674,
           "end_line": 675,
           "symbol": "sympy.printing.str::StrPrinter::_print_UnevaluatedExpr",
-          "fix": true,
-          "left_out": true
+          "fix": true
         }
       ]
     }

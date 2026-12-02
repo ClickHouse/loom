@@ -162,9 +162,10 @@ lists the answer's places to edit:
   class when the prompt names it, else the one the index ranked first. A range over 200
   lines gives way to a definition the answer holds inside it, and is otherwise listed as
   its first line and its length.
-- Below the first entry only the places the prompt names are listed: by the definition's
-  name (its last segment, four characters or more, as a whole word) or by the file. The
-  index's low-risk label says nothing of one rank.
+- When the prompt names none of those places, by a definition's name (its last segment,
+  four characters or more, as a whole word) or by a file, and none is a test, a document
+  or module-level code it asks for, only the first entry is listed, whatever `top_k`
+  asks for: the index's low-risk label says nothing of one rank.
 - Entries keep the index's order, and a span is listed once.
 - Paths are relative to the repository root, after the checkout prefix when one is
   given, and the lines are those of the indexed commit.

@@ -306,7 +306,7 @@ export function searchBody(repo, prompt, { topK = 3, token, pick = false } = {})
 // The listwise pick: the server's pick model chooses the pointers among its ranked
 // results and says how sure it is (`pick_confidence`).
 export const PICK = "builtin:pick";
-// The most results of a picked answer the hook reads: the gate's precision was measured on three.
+// The most pointers a picked answer sends: the gate's precision was measured on three.
 export const PICK_CAP = 3;
 // The server's reading of a bug report, the only query it runs the pick for: twelve
 // words or more, or a word that starts like one of these
@@ -368,10 +368,10 @@ export const pickAsked = (body) => body?.rerank === PICK;
  *  repository usually reads medium or high, and about one in five still read
  *  low. It does not say the pointers are the right ones, and it says nothing
  *  of one rank: a file to change was among the first three for about two
- *  prompts in three, so below the first `places` sends only what the prompt
- *  names. A search with no semantic leg (no embedding model, a failed leg)
- *  reads medium. The model re-reads the pointers on every later request, so a
- *  medium or high risk sends none. */
+ *  prompts in three, so for a prompt that names none of the answer's places
+ *  `places` sends the first only. A search with no semantic leg (no embedding
+ *  model, a failed leg) reads medium. The model re-reads the pointers on
+ *  every later request, so a medium or high risk sends none. */
 export function accept(res, minConfidence = null) {
   if (!res || res.abstain) return false;
   if (!Array.isArray(res.results) || !res.results.length) return false;
@@ -563,9 +563,9 @@ const within = (inner, outer) =>
 export const LONG_RANGE_LINES = 200;
 
 /**
- * The pointers a search answer sends: of the units that pass the place test
- * (`isPlace`), in rank order and with no range inside another, the first and
- * each later one the prompt names, at most `cap`. The
+ * The pointers a search answer sends: the units that pass the place test
+ * (`isPlace`), in rank order, at most `cap`, and no range inside another;
+ * the first of them only, when the prompt speaks of none of them. The
  * model re-reads the pointers on every later request, so a unit that fails
  * the test is not carried by one that passes. The test reads a unit's path
  * and kind: it does not say the fix is made there, and no rule here drops an
@@ -582,16 +582,19 @@ export const LONG_RANGE_LINES = 200;
  *    prompt names is sent as the method the search matched inside it, named
  *    or not.
  *
- * Below the first pointer only what the prompt names is sent: a pointer whose
- * definition `text` names (`namesDefinition`; a long range it names, as the
- * part of it that is sent) or whose file it names (`namesFile`). Neither the
- * low-risk label nor the pick's confidence says anything of a result below
- * the first, and a session can read a listed range whose name resembles its
- * task before it searches. On 23 recorded bug reports whose fix is known the first
- * pointer was on a file the fix changed for 13, and a later one for 17 of 39;
- * the rule leaves out the 10 of those 39 that the report does not name, 4 of
- * them on such a file, and 16 of the 18 lists that held one still do
- * (tests/fixtures/pointer-ranks.json).
+ * The prompt speaks of a place when `text` names its definition
+ * (`namesDefinition`) or its file (`namesFile`), or when the place is one
+ * only because of what `query` asks for: a test, a document, module-level
+ * code. An answer with no such place was matched by resemblance alone, and
+ * neither the low-risk label nor the pick's confidence says anything of a
+ * result below the first, so only the first is sent: a session can read a
+ * listed range whose name resembles its task before it searches. On 23
+ * recorded bug reports whose fix is known, the five pointers below the first
+ * of the lists whose report names none of their pointers were on no file the
+ * fix changed; of the 34 below the first of the other lists, 17 were, four
+ * of them pointers the report does not name. So a pointer is not held to
+ * being named itself, and each of the 18 lists that held a pointer on such a
+ * file still does (tests/fixtures/pointer-ranks.json).
  *
  * `query` is the text the search was asked with (it says whether tests or
  * documentation were asked for) and `text` the prompt (it says what is named:
@@ -628,17 +631,13 @@ export function places(res, { query, text = query, cap = 3, picked = false } = {
     return inner.length && lineCount(unit) > LONG_RANGE_LINES ? byLength(inner[0]) : unit;
   };
   const outermost = ranked.filter((unit) => !ranked.some((other) => other !== unit && within(unit, other)));
-  const chosen = outermost.flatMap(byName);
-  const sent = new Set(chosen.map(byLength));
-  // A long range the prompt names is named as the part of it that is sent.
-  const namedSent = new Set(chosen.filter(named).map(byLength));
+  const sent = new Set(outermost.flatMap(byName).map(byLength));
   // No range inside another: two ranges that overlap without one holding the other can each choose a unit inside both.
   const apart = (unit) => ![...sent].some((other) => other !== unit && within(unit, other));
-  const kept = (unit, rank) => rank === 0 || namedSent.has(unit) || namesFile(prompt, unit.path);
-  return ranked
-    .filter((unit) => sent.has(unit) && apart(unit))
-    .filter(kept)
-    .slice(0, cap);
+  const list = ranked.filter((unit) => sent.has(unit) && apart(unit)).slice(0, cap);
+  const spoken = (unit) =>
+    named(unit) || namesFile(prompt, String(unit.path || "")) || !isPlace(unit, { tests: false, docs: false }, prompt);
+  return ranked.some(spoken) ? list : list.slice(0, 1);
 }
 
 export function pointerOf(unit) {
@@ -680,7 +679,7 @@ export function renderPack(res, { cap = 3, header } = {}) {
  * sent (none unless the answer passes the gates, then its places to edit),
  * and `text`, the block that lists them, "" for none. A file or a definition
  * is named by the whole prompt, not only by the request the search was asked
- * with. Of a picked answer the first `PICK_CAP` results are read.
+ * with. A picked answer sends at most `PICK_CAP`.
  */
 export function pointerBlock(body, res, prompt, { topK = 3, minConfidence = null } = {}) {
   const picked = pickAsked(body);

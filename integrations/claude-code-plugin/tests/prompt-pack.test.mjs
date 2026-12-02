@@ -222,10 +222,7 @@ test("a document is a place for a prompt that asks for documentation as the inde
     for (const kind of ["comment_block", "other"]) assert.equal(speaks([unit(kind, path)], asks), true, path);
   // The index ranked the documents first on purpose: they are sent in its order, beside source.
   const definition = unit("function", "src/io/retry.py");
-  const named = `${asks} in src/io/retry.py and ./CHANGES`;
-  assert.deepEqual(sent([pages[0], definition, pages[1]], named), [pages[0], definition, pages[1]]);
-  // Below the first, only what the prompt names.
-  assert.deepEqual(sent([pages[0], definition, pages[1]], asks), [pages[0]]);
+  assert.deepEqual(sent([pages[0], definition, pages[1]], asks), [pages[0], definition, pages[1]]);
   // A request to change a page that holds none of those words asks for none, and names no file.
   assert.equal(speaks(pages, "update the retry settings page to mention the new default"), false);
   // The other files a fix is not made in stay out, and so does a document under a top-level extern or release directory.
@@ -346,17 +343,13 @@ test("a picked answer is sent only when its first result is a place", () => {
   ]);
   assert.deepEqual(places({ results: [] }, { query, picked: true }), []);
   // The pick was measured on its first results: what is dropped among them is not replaced from below.
-  const third = { path: "pkg/solvers/other.py", start_line: 1, end_line: 9, symbol: "solve_later", kind: "function" };
+  const third = { path: "pkg/solvers/other.py", start_line: 1, end_line: 9, symbol: "later", kind: "function" };
   const ranked = [second, { ...first, kind: "class_skeleton" }, third];
-  const names = "solve_all drops a solution that solve_later keeps";
-  assert.deepEqual(places({ results: ranked }, { query: names, picked: true, cap: 2 }), [second]);
-  assert.deepEqual(places({ results: ranked }, { query: names, cap: 2 }), [second, third]);
-  // Its confidence is in the first pick: a pick below it is sent only when the prompt names it.
-  assert.deepEqual(places({ results: [second, third] }, { query, picked: true }), [second]);
-  assert.deepEqual(places({ results: [second, third] }, { query: names, picked: true }), [second, third]);
+  assert.deepEqual(places({ results: ranked }, { query, picked: true, cap: 2 }), [second]);
+  assert.deepEqual(places({ results: ranked }, { query, cap: 2 }), [second, third]);
 });
 
-test("below the first pointer only what the prompt names is sent", () => {
+test("a prompt that speaks of none of the answer's places gets the first only", () => {
   const first = at("Uploader::send", 10, 40, "pkg/io/upload.py");
   const second = at("Uploader::retry_after", 50, 80, "pkg/io/upload.py");
   const third = at("Session::close", 5, 30, "pkg/io/session.py");
@@ -365,78 +358,74 @@ test("below the first pointer only what the prompt names is sent", () => {
   for (const picked of [false, true]) {
     const of = (text) => places({ results }, { query: text, picked });
     assert.deepEqual(of("the upload fails after one bucket timeout"), [first]);
-    // By its definition: the last segment of its name, as a whole word.
-    assert.deepEqual(of("retry_after is ignored when the upload fails"), [first, second]);
+    // One definition the prompt names, the last segment of its name as a whole word, and the list is sent.
+    assert.deepEqual(of("retry_after is ignored when the upload fails"), results);
     assert.deepEqual(of("retry_after_seconds is ignored when the upload fails"), [first]);
-    // By its file, as the place test reads a file's name.
-    assert.deepEqual(of("the upload fails and pkg/io/session.py leaks a socket"), [first, third]);
-    assert.deepEqual(of("the upload fails and session.py leaks a socket"), [first, third]);
-    assert.deepEqual(of("upload.py: the upload fails after one bucket timeout"), [first, second]);
-    // The first is sent whatever the prompt names, and stays first.
-    assert.deepEqual(of("Session.close() leaks a socket when the upload fails"), [first, third]);
+    // So does one file, as the place test reads a file's name, and the first place counts as any other.
+    assert.deepEqual(of("the upload fails and pkg/io/session.py leaks a socket"), results);
+    assert.deepEqual(of("session.py leaks a socket when the upload fails"), results);
+    assert.deepEqual(of("Uploader.send() fails after one bucket timeout"), results);
   }
   // The first pointer is the first place: a unit that is none does not count as one.
   const header = { path: "pkg/io/upload.py", start_line: 1, end_line: 4, kind: "file_header" };
   assert.deepEqual(sent([header, second, third], "the upload fails after one bucket timeout"), [second]);
-  // A long class the prompt names is named as the method that is sent for it.
+  // A long class the prompt names is spoken of, though the method inside it is what is sent.
   const long = at("Permutation", 643, 1014, "pkg/combinatorics/permutations.py");
   const product = at("Permutation::__mul__", 900, 930, "pkg/combinatorics/permutations.py");
   assert.deepEqual(sent([first, long, product], "Permutation multiplication gives the wrong order"), [first, product]);
   assert.deepEqual(sent([first, long, product], "multiplying two cycles gives the wrong order"), [first]);
+  // A test or a document the request asks for is spoken of, and so is the module-level code it lets in.
+  const check = at("test_send_retries", 8, 30, "tests/io/test_upload.py");
+  const page = { path: "docs/howto/upload.rst", start_line: 1, end_line: 40, kind: "other" };
+  const setup = { path: "pkg/io/upload.py", start_line: 1, end_line: 9, kind: "other" };
+  assert.deepEqual(sent([first, check, third], "add a regression test for the upload timeout"), [first, check, third]);
+  assert.deepEqual(sent([first, page, third], "update the documentation of the upload timeout"), [first, page, third]);
+  assert.deepEqual(sent([setup, third], "the upload test suite never sets a timeout"), [setup, third]);
+  // Asking for tests speaks of no definition: an answer that holds no test is as any other.
+  assert.deepEqual(sent([first, second, third], "add a regression test for the upload timeout"), [first]);
 });
 
-/** The units of a recorded list, and the ones the rule sends of it. */
-const recorded = (list) => {
-  const results = list.pointers.map(({ path, start_line, end_line, symbol = "" }) => ({
-    path,
-    start_line,
-    end_line,
-    symbol,
-    kind: symbol ? "function" : "other",
-  }));
-  const query = (list.asks || []).join(" ");
-  return { results, kept: places({ results }, { query, text: list.names.join("\n") }) };
+/**
+ * Recorded lists through the rule: their count, their pointers, the pointers sent, the
+ * lists that held a pointer on a file the report's fix changed and the ones that still do.
+ */
+const tally = (lists) => {
+  const counts = [lists.length, 0, 0, 0, 0];
+  for (const list of lists) {
+    const results = list.pointers.map(({ path, start_line, end_line, symbol = "" }) => ({
+      path,
+      start_line,
+      end_line,
+      symbol,
+      kind: symbol ? "function" : "other",
+    }));
+    const kept = places({ results }, { query: (list.asks || []).join(" "), text: list.names.join("\n") });
+    // What is left out is below the first, in a list the rule sends one pointer of.
+    for (const [rank, pointer] of list.pointers.entries())
+      assert.equal(Boolean(pointer.left_out), rank > 0 && kept.length === 1);
+    assert.deepEqual(
+      kept,
+      results.filter((_, rank) => !list.pointers[rank].left_out),
+    );
+    const onFix = (units) => units.some((unit) => list.pointers.find((p) => p.path === unit.path).fix);
+    [results.length, kept.length, onFix(results) ? 1 : 0, onFix(kept) ? 1 : 0].forEach((n, at) => {
+      counts[at + 1] += n;
+    });
+  }
+  return counts;
 };
 
-test("recorded lists of answers the pick was not asked for lose the pointers their prompt does not name", () => {
-  let all = 0;
-  let kept = 0;
-  for (const list of RANKS.sessions) {
-    const { results, kept: sentOf } = recorded(list);
-    assert.deepEqual(
-      sentOf,
-      results.filter((_, rank) => !list.pointers[rank].left_out),
-    );
-    // What is left out is below the first, and the prompt names neither its definition nor its file.
-    assert.equal(list.pointers[0].left_out, undefined);
-    all += results.length;
-    kept += sentOf.length;
-  }
-  assert.deepEqual([RANKS.sessions.length, all, kept], [7, 19, 12]);
+test("recorded lists of answers the pick was not asked for keep their first pointer only when the prompt speaks of none", () => {
+  assert.deepEqual(tally(RANKS.sessions), [7, 19, 16, 4, 4]);
 });
 
-test("on recorded reports whose fix is known the rule keeps a pointer on a fix file in 16 of the 18 lists that held one", () => {
-  const onFix = (list, sentOf) => sentOf.some((unit) => list.pointers.find((p) => p.path === unit.path).fix);
-  let all = 0;
-  let kept = 0;
-  let held = 0;
-  let holds = 0;
-  for (const list of RANKS.reports) {
-    const { results, kept: sentOf } = recorded(list);
-    assert.deepEqual(
-      sentOf,
-      results.filter((_, rank) => !list.pointers[rank].left_out),
-    );
-    all += results.length;
-    kept += sentOf.length;
-    held += onFix(list, results) ? 1 : 0;
-    holds += onFix(list, sentOf) ? 1 : 0;
-  }
-  assert.deepEqual([RANKS.reports.length, all, kept], [23, 62, 52]);
-  assert.deepEqual([held, holds], [18, 16]);
-  // Of the ten left out, four were on a file the fix changed.
-  const leftOut = RANKS.reports.flatMap((list) => list.pointers.filter((p) => p.left_out));
-  assert.deepEqual([leftOut.length, leftOut.filter((p) => p.fix).length], [10, 4]);
+test("on recorded reports whose fix is known no list loses its pointer on a fix file", () => {
+  assert.deepEqual(tally(RANKS.reports), [23, 62, 57, 18, 18]);
+  // Below the first: none of the five left out was on a file the fix changed, and 17 of the 34 sent were.
+  const below = RANKS.reports.flatMap((list) => list.pointers.slice(1));
+  const count = (pointers) => [pointers.length, pointers.filter((p) => p.fix).length];
+  assert.deepEqual(count(below.filter((p) => p.left_out)), [5, 0]);
+  assert.deepEqual(count(below.filter((p) => !p.left_out)), [34, 17]);
 });
 
 test("a range over the stated length is pointed at by its first line and its length", () => {
