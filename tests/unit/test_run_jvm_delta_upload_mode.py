@@ -1600,3 +1600,46 @@ mkdir -p target/classes/META-INF/semanticdb/a
     text = calls.read_text()
     assert "deleted a/B.scala" in text
     assert "deleted a/A.scala" not in text
+
+
+def test_a_child_module_without_payload_retires_its_own_sources(tmp_path: Path) -> None:
+    """A child module is a prefix of its parent: the exclusion must not
+    confuse that with nesting. A child whose plugin was removed has no
+    payload, so its own stale sources are retired while a surviving sibling
+    module is left alone."""
+    work = _payload_work(
+        tmp_path,
+        "child-work",
+        {"parent/Root.scala": "object Root {}\n", "parent/child/A.scala": "object A {}\n"},
+    )
+    (work / "parent" / "pom.xml").write_text(_POM.replace("__ARTIFACT__", "parent"))
+    (work / "parent" / "child" / "pom.xml").write_text(_POM.replace("__ARTIFACT__", "child"))
+    _git(work, "add", "-A")
+    _git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "nested poms")
+    head = _git(work, "rev-parse", "HEAD")
+    # Only the parent emits a payload (for its own source); the child has none.
+    parent_mvn = """#!/usr/bin/env bash
+echo "mvn $*" >>"$(dirname "$0")/../calls"
+mkdir -p parent/target/classes/META-INF/semanticdb
+: >parent/target/classes/META-INF/semanticdb/Root.scala.semanticdb
+"""
+    bins = _bins(tmp_path, parent_mvn)
+    calls = tmp_path / "calls"
+    done = subprocess.run(
+        ["bash", str(_SCRIPT), str(work), "--full", head],
+        env={
+            **os.environ,
+            "LOOM_REPO_JOB_HARNESS": "1",
+            "CALLS": str(calls),
+            "PYTHON": str(bins / "python"),
+            "SCIP_JAVA": str(bins / "scip-java"),
+            "MAVEN": str(bins / "mvn"),
+            "DELTA_OUT": str(tmp_path / "delta.json"),
+        },
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 0, done.stderr
+    text = calls.read_text()
+    assert "deleted parent/child/A.scala" in text  # the payload-less child's stale rows retire
+    assert "deleted parent/Root.scala" not in text  # the parent emitted a document

@@ -370,9 +370,18 @@ module_sources() {
   [[ "$dir" == "." ]] && specs=("*.$ext")
   while IFS= read -r src; do
     skip=0
+    # exclude sources claimed by a module nested STRICTLY under this one.
+    # The root module excludes every other module's sources; a nested module
+    # excludes only its own children — a child's own sources carry its
+    # parent's prefix but must NOT be excluded, or their stale rows survive.
     for other in "${DIRS[@]}"; do
       [[ "$other" == "$dir" || "$other" == "." ]] && continue
-      if [[ "$src" == "$other/"* ]]; then
+      if [[ "$dir" == "." ]]; then
+        [[ "$src" == "$other/"* ]] && {
+          skip=1
+          break
+        }
+      elif [[ "$other" == "$dir/"* && "$src" == "$other/"* ]]; then
         skip=1
         break
       fi
