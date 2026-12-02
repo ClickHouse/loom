@@ -25,6 +25,7 @@ that reaches it does not run.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -371,8 +372,25 @@ def _write_without_references(config: Path) -> Path:
     fd, name = tempfile.mkstemp(
         prefix=NO_REFERENCES_PREFIX, suffix=f".{config.name}", dir=config.parent
     )
-    with os.fdopen(fd, "w", encoding="utf-8") as out:
-        out.write(json.dumps({"extends": f"./{config.name}"}) + "\n")
+    try:
+        handle = os.fdopen(fd, "w", encoding="utf-8")
+    except BaseException:  # a created file must not outlive the attempt
+        # fdopen that fails leaves the descriptor unowned; once it returns, the file
+        # object closes it.
+        with contextlib.suppress(OSError):
+            os.close(fd)
+        with contextlib.suppress(OSError):
+            Path(name).unlink(missing_ok=True)
+        raise
+    try:
+        with handle:
+            handle.write(json.dumps({"extends": f"./{config.name}"}) + "\n")
+    except BaseException:  # a created file must not outlive the attempt
+        # The caller removes only the paths this helper returned, so a partial file
+        # goes here.
+        with contextlib.suppress(OSError):
+            Path(name).unlink(missing_ok=True)
+        raise
     return Path(name)
 
 

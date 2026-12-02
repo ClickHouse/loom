@@ -401,6 +401,57 @@ def test_a_plan_that_fails_midway_removes_the_configs_it_wrote(
     assert list(tmp_path.glob("packages/*/.scip-norefs.*")) == []
 
 
+def test_a_generated_config_is_removed_when_writing_it_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    targets = _closure_tree(tmp_path)
+    real_fdopen = os.fdopen
+
+    class FailingWrite:
+        def __init__(self, fd: int) -> None:
+            self._file = real_fdopen(fd, "w", encoding="utf-8")
+
+        def __enter__(self) -> FailingWrite:
+            return self
+
+        def __exit__(self, *exc: object) -> None:
+            self._file.close()
+
+        def write(self, text: str) -> int:
+            raise OSError("no space left on device")
+
+    monkeypatch.setattr(_MOD.os, "fdopen", lambda fd, *args, **kwargs: FailingWrite(fd))
+    with pytest.raises(OSError, match="no space left"):
+        write_plan(tmp_path, targets)
+    assert list(tmp_path.glob("packages/*/.scip-norefs.*")) == []
+
+
+def test_a_generated_config_is_removed_when_it_cannot_be_opened(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    targets = _closure_tree(tmp_path)
+    opened: list[int] = []
+    closed: list[int] = []
+    real_close = os.close
+
+    def failing_fdopen(fd: int, *args: object, **kwargs: object) -> None:
+        opened.append(fd)
+        raise OSError("too many open files")
+
+    def recording_close(fd: int) -> None:
+        closed.append(fd)
+        real_close(fd)
+
+    monkeypatch.setattr(_MOD.os, "fdopen", failing_fdopen)
+    monkeypatch.setattr(_MOD.os, "close", recording_close)
+    with pytest.raises(OSError, match="too many open files"):
+        write_plan(tmp_path, targets)
+    assert list(tmp_path.glob("packages/*/.scip-norefs.*")) == []
+    # mkstemp's descriptor outlives a failed fdopen unless the helper closes it.
+    assert opened, "fdopen was never reached"
+    assert opened[0] in closed
+
+
 def test_plan_walks_a_solution_config_without_running_it(tmp_path: Path) -> None:
     """A config with no files of its own is never indexed, but its references are."""
     _write(
