@@ -197,6 +197,65 @@ describe("Recent search with one key written by two sessions", () => {
     useStore.setState({ whoami: null, myNamespaces: null, identity: null });
   });
 
+  it("opens and selects a foreign hit's preview in its own namespace, not the page's", async () => {
+    // The same key and writer in the page's namespace and in bob's: the ranked hit is bob's.
+    const home = written("one", { value: "home note" });
+    const away = written("one", { value: "bob note", version: 2, version_text: "2" });
+    vi.mocked(listMemories).mockImplementation(async (id, _limit, opts) => {
+      const bob = (id as { namespace: string }).namespace === "bob";
+      return {
+        entries: opts?.contains ? [] : [bob ? away : home],
+        total: 1,
+        today: 1,
+        truncated: false,
+      };
+    });
+    vi.mocked(searchMemory).mockResolvedValue({
+      results: [ranked("one", { namespace: "bob", version: 2, version_text: "2" })],
+      embedding_model: "fake",
+    } as never);
+    useStore.setState({ myNamespaces: [row("alice", "admin"), row("bob", "writer")] });
+    await search();
+
+    const open = await screen.findByRole("button", { name: /deploy_note/ });
+    await screen.findByText("bob note");
+    await userEvent.click(open);
+    expect(useStore.getState().inspectedScope).toEqual({ namespace: "bob", exact: true });
+  });
+
+  it("builds a foreign hit's bulk identity in its own namespace, and holds it to that namespace's role", async () => {
+    const away = written("one", { value: "bob note", version: 2, version_text: "2" });
+    vi.mocked(listMemories).mockImplementation(async (id, _limit, opts) => ({
+      entries: opts?.contains || (id as { namespace: string }).namespace !== "bob" ? [] : [away],
+      total: 1,
+      today: 1,
+      truncated: false,
+    }));
+    vi.mocked(searchMemory).mockResolvedValue({
+      results: [ranked("one", { namespace: "bob", version: 2, version_text: "2" })],
+      embedding_model: "fake",
+    } as never);
+    vi.mocked(getMemory).mockResolvedValue({ found: false } as never);
+    // A writer in alice and a viewer in bob: the page may pin, bob's row may not be.
+    useStore.setState({
+      whoami: { ...admin, roles: [] },
+      myNamespaces: [row("alice", "writer"), row("bob", "viewer")],
+    });
+    await search();
+    const box = await screen.findByLabelText("Select deploy_note");
+    await userEvent.click(box);
+    await userEvent.click(await screen.findByRole("button", { name: "Pin" }));
+    await waitFor(() => expect(screen.getByLabelText("Select deploy_note")).not.toBeChecked());
+    expect(getMemory).not.toHaveBeenCalled();
+
+    // The same selection as a writer in bob reads the row in bob.
+    useStore.setState({ myNamespaces: [row("alice", "writer"), row("bob", "writer")] });
+    await userEvent.click(screen.getByLabelText("Select deploy_note"));
+    await userEvent.click(await screen.findByRole("button", { name: "Pin" }));
+    await waitFor(() => expect(getMemory).toHaveBeenCalled());
+    expect(getMemory).toHaveBeenCalledWith(expect.objectContaining({ namespace: "bob" }), "deploy_note");
+  });
+
   it("keeps both rows of the key on screen and gives the guidance to the ranked one only", async () => {
     // Both rows hold the typed word, so both stay; only session one's was ranked.
     const both = [written("one"), written("two")];

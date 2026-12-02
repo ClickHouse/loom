@@ -213,6 +213,8 @@ export interface MemoryListEntry {
   agent?: string;
   user_id?: string;
   session_id?: string;
+  // The namespace a ranked preview was read in, when it is not the page's.
+  namespace?: string;
   value?: unknown;
   // Provenance, e.g. "conversation:<thread_id>" for seeder-promoted facts.
   source_trace?: string;

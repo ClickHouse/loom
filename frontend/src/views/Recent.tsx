@@ -46,7 +46,7 @@ import { MemoryTabs } from "../components/MemoryTabs";
 import { ScopeBadge } from "../components/ScopeBadge";
 import { NamespaceGuideButton } from "../components/NamespaceGuideButton";
 import { Unavailable } from "../components/ui";
-import { useNamespaceRoleRead } from "../lib/namespaceRole";
+import { roleOnNamespace, useNamespaceRoleRead } from "../lib/namespaceRole";
 import { type GatedNamespaceOp, callReason, codeMember, needsLine } from "../lib/callReason";
 import { canCall } from "../lib/canCall";
 import {
@@ -469,8 +469,21 @@ function MemoryList() {
   }, [entries]);
 
   const rowById = (id: string) => flatList.find((e) => rowIdentity(identity.namespace, e) === id);
+  // A ranked preview from another readable namespace acts in its own, under that namespace's role.
   const actionIdentity = (e: MemoryListEntry) =>
-    namesWriter(e) ? { ...identity, agent: e.agent ?? "", user_id: e.user_id, session_id: e.session_id } : null;
+    namesWriter(e)
+      ? {
+          ...identity,
+          namespace: e.namespace || identity.namespace,
+          agent: e.agent ?? "",
+          user_id: e.user_id,
+          session_id: e.session_id,
+        }
+      : null;
+  const rowReason = (op: GatedNamespaceOp, e: MemoryListEntry) =>
+    !e.namespace || e.namespace === identity.namespace
+      ? null
+      : callReason(op, { ...roleRead, role: roleOnNamespace(whoami, roleRead.rows, e.namespace) }, whoami, e.namespace);
 
   const bulkPin = async () => {
     if (selected.size === 0 || busy || pinReason) return;
@@ -485,7 +498,7 @@ function MemoryList() {
     for (const k of keys) {
       const entry = rowById(k);
       const rowId = entry && actionIdentity(entry);
-      if (!entry?.version_text || !rowId) {
+      if (!entry?.version_text || !rowId || rowReason("memory.pin", entry)) {
         fail++;
         continue;
       }
@@ -544,7 +557,7 @@ function MemoryList() {
     for (const k of keys) {
       const entry = rowById(k);
       const rowId = entry && actionIdentity(entry);
-      if (!entry?.version_text || !rowId) {
+      if (!entry?.version_text || !rowId || rowReason("memory.delete", entry)) {
         fail++;
         continue;
       }
@@ -596,7 +609,7 @@ function MemoryList() {
                   agent: e.agent,
                   userId: e.user_id,
                   sessionId: e.session_id,
-                  namespace: identity.namespace,
+                  namespace: e.namespace || identity.namespace,
                   exact: true,
                 }
               : { agent: e.agent },
