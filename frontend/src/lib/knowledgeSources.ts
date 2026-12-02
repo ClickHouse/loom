@@ -293,7 +293,7 @@ export const KIND_FORM: Record<SourceKind, { about: string; reads: string; noCre
 /** Add choices name the active stores; stored recordings keep their generic kind label. */
 export const KIND_OPTIONS = SOURCE_KINDS.map((k) => ({
   value: k,
-  label: { ...PROVIDER_LABELS, recording: "Zoom transcripts" }[k],
+  label: k === "recording" ? "Zoom transcripts" : PROVIDER_LABELS[k],
 }));
 
 /** The file kinds a shared folder's `include` takes, with the words the form shows. */

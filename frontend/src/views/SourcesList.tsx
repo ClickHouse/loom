@@ -220,6 +220,7 @@ function ScopedSourcesList({
   useAbortableEffect(
     async (signal, live) => {
       if (expired) return;
+      setReading(true);
       try {
         const r = await listKnowledgeSources(id, { signal });
         if (!live()) return;
@@ -235,7 +236,7 @@ function ScopedSourcesList({
         if (!live()) return;
         if (isOpAbsent(e)) setState({ kind: "absent" });
         else if (e instanceof ApiError && e.status === 403) setState({ kind: "refused" });
-        // An ended session keeps the list it showed; signing in again lets a retry read it.
+        // An ended session keeps the list it showed; the read after sign-in replaces it.
         else if (e instanceof ApiError && e.status === 401)
           setState((prior) => (prior.kind === "ready" ? prior : { kind: "error", error: e }));
         else setState({ kind: "error", error: e });
