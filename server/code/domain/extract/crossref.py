@@ -54,7 +54,7 @@ _MAX_EVIDENCE = 5
 # without the name-constant leg no test links to arrayJoin while thousands
 # link to Settings.cpp.
 _REGISTRATION_RE = (
-    r'register(?:Function|Alias\w*|Storage|TableFunction|DataType|'
+    r"register(?:Function|Alias\w*|Storage|TableFunction|DataType|"
     r'AggregateFunction\w*)\s*(?:<[^>()]{0,200}>)?\s*\(\s*"([A-Za-z_]\w{2,60})"'
 )
 _NAME_CONST_RE = r'constexpr\s+auto\s+name\s*=\s*"([A-Za-z_]\w{1,60})"'
@@ -62,7 +62,9 @@ _NAME_CONST_RE = r'constexpr\s+auto\s+name\s*=\s*"([A-Za-z_]\w{1,60})"'
 # SQL-visible identifier; elsewhere (Interpreters, Storages internals) a
 # class's `name` constant can be arbitrary prose.
 _NAME_CONST_PATHS = (
-    "src/Functions/%", "src/AggregateFunctions/%", "src/TableFunctions/%",
+    "src/Functions/%",
+    "src/AggregateFunctions/%",
+    "src/TableFunctions/%",
 )
 # Settings declarations: DECLARE(Type, name, ...) / DECLARE_WITH_ALIAS(...,
 # alias) in src/Core/*Settings*.cpp.
@@ -178,8 +180,10 @@ async def run_crossref_pass(store: CrossrefStore, org: str, ns: str) -> Crossref
     await store.write_crossref_links(org, ns, links)
     res.rows_written = len(links)
     logger.info(
-        "crossref: %d registrations, %d test files linked, %d rows, "
-        "%d names over df cap",
-        res.registrations, linked_files, len(links), len(res.skipped_high_df),
+        "crossref: %d registrations, %d test files linked, %d rows, %d names over df cap",
+        res.registrations,
+        linked_files,
+        len(links),
+        len(res.skipped_high_df),
     )
     return res
