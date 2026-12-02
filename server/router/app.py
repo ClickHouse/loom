@@ -766,7 +766,7 @@ class Router:
             # Not an outage: no retry passes until `loom cell automation` runs for the cell.
             return JSONResponse(
                 {
-                    "error": f"cell {e.cell!r} has no administration identities; "
+                    "error": "this cell has no administration identities; "
                     "run `loom cell automation`",
                     "code": "ADMINISTRATION_UNPROVISIONED",
                     "cell": e.cell,
@@ -777,7 +777,7 @@ class Router:
             # Not an outage: no retry passes until the cell's attach finishes.
             return JSONResponse(
                 {
-                    "error": f"cell {e.cell!r} is not serving and enforced yet",
+                    "error": "this cell is not serving and enforced yet",
                     "code": "CELL_NOT_READY",
                     "cell": e.cell,
                 },

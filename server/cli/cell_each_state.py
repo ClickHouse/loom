@@ -78,11 +78,11 @@ _ARGUMENT_TYPES = {
     "activate_in": (float,),
 }
 
-# The action body is {"context": ..., **arguments} under the cell's 65536-byte limit.
+# The action body is {"context": ..., **arguments} within BODY_BYTES, the cell's limit.
 # The largest `"context":{...},` member has a 32-byte cell name, 64-byte identities sent
 # as \uXXXX escapes and a seven-digit attempt (test_cell_each_command_extensions.py).
 CONTEXT_BYTES = 655  # not a setting: derived from the identity bounds
-BODY_BYTES = 65536  # not a setting: a cell reporting a smaller one refuses
+BODY_BYTES = 65536  # not a setting: the cell's MAX_BODY_BYTES
 ARGUMENTS_BYTES = BODY_BYTES - CONTEXT_BYTES  # not a setting: derived
 
 

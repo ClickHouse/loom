@@ -122,7 +122,8 @@ def _security_fresh(auth: AuthInfo) -> None:
     ):
         raise _refuse("security_unavailable", 503)
     # The lifetime is capped, not the time left: a replica whose clock is behind the
-    # minting one's sees more than the lifetime left.
+    # minting one's sees more than the lifetime left. One ahead of it by more than the
+    # coordinator's dispatch margin sees under TOKEN_FLOOR_S and refuses, settled.
     now = time.time()
     if (
         type(auth.issued_at) is not int
