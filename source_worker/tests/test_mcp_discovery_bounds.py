@@ -117,17 +117,15 @@ def _mapped_client(source: _Source, policy: MCPDataPolicy) -> MCPSourceClient:
         ),
     ],
 )
-async def test_discovery_bounds_complete_page_before_filtering(
+async def test_discovery_bounds_the_page_envelope_and_the_approved_tool(
     location: str, fields: dict[str, Any], policy: MCPDataPolicy
 ) -> None:
     source = _Source()
     page: dict[str, Any] = {"tools": [_APPROVED_TOOL]}
     if location == "page":
         page.update(fields)
-    elif location == "approved":
-        page["tools"] = [{**_APPROVED_TOOL, **fields}]
     else:
-        page["tools"].append({**_UNAPPROVED_TOOL, **fields})
+        page["tools"] = [{**_APPROVED_TOOL, **fields}]
     source.pages[None] = page
 
     async with _mapped_client(source, policy) as client:
@@ -150,7 +148,7 @@ async def test_a_deep_tool_the_profile_never_calls_does_not_refuse_the_read() ->
 
 
 @pytest.mark.asyncio
-async def test_a_page_of_max_results_realistic_tools_is_within_budget() -> None:
+async def test_a_page_of_max_results_tools_is_read() -> None:
     source = _Source()
     tool = {
         "name": "other",

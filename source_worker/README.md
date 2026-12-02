@@ -202,8 +202,8 @@ A profile with `read` calls one approved tool instead. Replace the profile's
     `additionalProperties` (a boolean or a schema), `minProperties` and
     `maxProperties` for `object`; `items`, `minItems` and `maxItems` for
     `array`; `minLength`, `maxLength` and the `format` annotation (not
-    asserted) for `string`; `minimum`, `maximum`,
-    `exclusiveMinimum` and `exclusiveMaximum` for `integer` and `number`.
+    asserted) for `string`; `minimum`, `maximum`, `exclusiveMinimum` and
+    `exclusiveMaximum` for `integer` and `number`.
   - `enum` with at most 32 values, and `const`.
   - The annotations `title`, `description`, `default` and `examples`.
   - `anyOf` with exactly two branches, one of them exactly `{"type": "null"}`,

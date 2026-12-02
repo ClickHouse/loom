@@ -642,6 +642,7 @@ _DIALECT = "https://json-schema.org/draft/2020-12/schema"
     "schema",
     [
         {"type": "object", "$schema": "https://json-schema.org/draft/2019-09/schema"},
+        {"type": "object", "$schema": []},
         {"type": "object", "properties": {"id": {"type": "string", "$schema": _DIALECT}}},
         {"type": "object", "properties": {"id": {"type": "integer", "format": "int32"}}},
         {"type": "object", "properties": {"id": {"type": "string", "pattern": "^a"}}},
