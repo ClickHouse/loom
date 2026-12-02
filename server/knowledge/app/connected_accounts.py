@@ -497,9 +497,11 @@ async def _worker_owners_covered(
     accounts = {(account.org, account.subject) for account in found}
     covered: set[tuple[str, str]] = set()
     for owner_org, owner in await source_store.worker_history_owners(org=org):
-        if owner in wanted or (owner_org, owner) in accounts:
-            covered.add((owner_org, owner))
-        elif wanted.intersection(await aliases.verified_spellings(owner_org, owner)):
+        if (
+            owner in wanted
+            or (owner_org, owner) in accounts
+            or wanted.intersection(await aliases.verified_spellings(owner_org, owner))
+        ):
             covered.add((owner_org, owner))
     return covered
 

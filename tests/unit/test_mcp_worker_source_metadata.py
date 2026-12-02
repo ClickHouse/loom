@@ -9,7 +9,7 @@ from server.core.ch import query_settings
 from server.core.errors import OverloadedError
 from server.erasure.app.connected_accounts import require_restore_erased
 from server.knowledge.app.connected_restore import _metadata
-from server.knowledge.domain.sources import mirror_synced, served
+from server.knowledge.domain.sources import mirror_synced, options_in, served
 from server.knowledge.store import sources
 from tests.unit.ch_fake import RecordingCH
 
@@ -109,6 +109,8 @@ async def test_unreadable_worker_config_does_not_block_native_sync_inventory():
     assert native.name == "native" and served(native)
     # A native row whose config cannot be decoded does not stop the inventory.
     assert damaged.name == "damaged" and damaged.worker_history is None
+    # It reads as its kind's defaults, with no items.
+    assert damaged.config == options_in(damaged.kind, {}) and damaged.items == []
 
 
 async def test_inactive_worker_rewrite_keeps_the_legacy_only_marker():
