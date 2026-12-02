@@ -252,3 +252,10 @@ async def test_a_bounded_listing_left_with_folders_is_not_whole(monkeypatch: Any
     # The first chunk's raw rows pass the bound: the next chunk of folders is never asked.
     listing = await source_gdrive_items.list_items("token", folders, ["docs"], pace_s=0, limit=2)
     assert len(queries) == 1 and listing.whole is False
+
+
+def test_the_directory_client_caps_people_as_the_selection_does() -> None:
+    from server.clients import google_workspace
+    from server.knowledge.domain import source_crawl
+
+    assert google_workspace.MAX_PEOPLE == source_crawl.MAX_PEOPLE
