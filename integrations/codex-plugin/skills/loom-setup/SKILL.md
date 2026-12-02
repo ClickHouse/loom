@@ -13,8 +13,8 @@ disable-model-invocation: true
 # loom-setup — write Loom's instruction block
 
 Setup writes one short block, between two markers: when `loom_code_search`
-is worth a call, by whether a prompt gets Loom's pointers. It calls no
-server.
+is worth a call, by whether a prompt gets Loom's pointers. It does no
+lookup.
 
 Run it from the repository; add `--remove` when the user asked to take the
 block out:

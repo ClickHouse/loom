@@ -31,7 +31,7 @@ const isShell = (name) =>
       .replace(/\.exe$/, ""),
   );
 const MAX_ANCESTORS = 3;
-const LOOKUP_MS = 1500;
+export const CONTEXT_WAIT_MS = 1500;
 
 /** One bounded OS query: the process's identity, `{pid, gone: true}` when the OS
  *  answers that no such process runs (Linux has no /proc entry, macOS `ps` exits
@@ -164,7 +164,12 @@ export function publishProject(payload, { pid = process.ppid, identity = process
  *  A lookup miss leaves the connection without an implicit checkout scope. A match
  *  refreshes the file's time, which puts off `removeExitedProjects`' check of
  *  its client. */
-export async function sessionProject({ pid = process.ppid, identity = processIdentity, tmp, waitMs = LOOKUP_MS } = {}) {
+export async function sessionProject({
+  pid = process.ppid,
+  identity = processIdentity,
+  tmp,
+  waitMs = CONTEXT_WAIT_MS,
+} = {}) {
   const deadline = Date.now() + waitMs;
   let client = null;
   for (let n = 0; n < MAX_ANCESTORS && pid > 1; n++) {

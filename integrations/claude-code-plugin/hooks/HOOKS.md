@@ -1261,6 +1261,7 @@ Switches read on/true/1/yes and off/false/0/no. Defaults in parentheses.
 | `LOOM_NAMESPACE_HEALTH` (on)                                                                                                                  | namespace-health              | the session's namespace audit                                                                   |
 | `LOOM_MCP_CODE_SCOPE` (on)                                                                                                                    | headers helper, session-start | the X-Loom-Code-Scope header                                                                    |
 | `LOOM_MCP_HOOK_WAIT_MS` (5000)                                                                                                                | headers helper                | how long a helper with no token waits for the hook to save one                                  |
+| `LOOM_MCP_CONTEXT_WAIT_MS` (1500)                                                                                                             | headers helper                | how long the helper waits for the checkout context SessionStart publishes                       |
 | `LOOM_CODE_REPO` (unset), the `code_repo` option / config key                                                                                 | repo-scope, every code hook   | the fallback repository for the index: outside a checkout, or when the checkout has none        |
 
 The code-plane hooks' own settings (`LOOM_CODE_SHUNT`, `LOOM_SHUNT_*`,

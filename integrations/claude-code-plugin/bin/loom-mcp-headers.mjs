@@ -48,7 +48,7 @@ import {
 } from "../lib/loom-client.mjs";
 import { claudeEndpoint, claudeEndpointOrNull } from "../lib/mcp-endpoint.mjs";
 import { entryIsFixed, sessionContextOn } from "../lib/plugin-options.mjs";
-import { projectReceiptKey, sessionProject } from "../lib/mcp-project.mjs";
+import { CONTEXT_WAIT_MS, projectReceiptKey, sessionProject } from "../lib/mcp-project.mjs";
 import { noteHeaderScope, readCache, resolveIndexedRepo, scopeHeader, scopeKey } from "../lib/repo-scope.mjs";
 
 /** Bound for the helper's own lookup when the cache is empty: Claude Code
@@ -154,7 +154,8 @@ async function main() {
     const fixed = entryIsFixed();
     token = resolveToken() || (await hookToken()) || (await signedUpToken());
     // Wait only where SessionStart publishes a context: elsewhere waiting only delays the connection.
-    const project = sessionContextOn() ? await sessionProject() : null;
+    const waitMs = envNumber("LOOM_MCP_CONTEXT_WAIT_MS", CONTEXT_WAIT_MS, { min: 0 });
+    const project = sessionContextOn() ? await sessionProject({ waitMs }) : null;
     out = headersFor(token, await connectionScope(project, { token, fixed }));
   } catch {
     out = headersFor(token);

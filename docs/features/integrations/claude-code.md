@@ -192,7 +192,7 @@ scope; the plugin does not enable components or change scripting policy.
 Each subprocess has a one-second timeout and a 16 KiB output limit. These queries read
 the process name, parent PID and creation marker, without collecting process command
 lines or environments. The header helper checks at most three ancestors, through known
-shells to the nearest client, and waits nominally 1.5 seconds for its checkout context;
+shells to the nearest client, and waits nominally 1.5 seconds (`LOOM_MCP_CONTEXT_WAIT_MS`) for its checkout context;
 one process query can finish after that interval. SessionStart's cleanup queries the
 client of a context file over 12 hours old, at most three per start and each file at
 most twice a day. A `node` launcher that starts Node as a child process instead of
@@ -934,7 +934,7 @@ index and scope header. Name the indexed repository there: the server does not a
 GitHub about a fork named as `<owner>/<name>`, which reads as not indexed, and resolves
 one named by its URL (`https://github.com/<owner>/<name>`) to its parent's index, as it
 does a remote. The helper's repository lookup is bounded at 2.5 s, after its wait of up
-to 1.5 s for the session context. A miss leaves the scope header absent.
+to 1.5 s (`LOOM_MCP_CONTEXT_WAIT_MS`) for the session context. A miss leaves the scope header absent.
 
 See [code index overview](../code-index/overview.md) and the
 [MCP reference](../../reference/mcp.md) for how the server uses the scope.

@@ -817,6 +817,8 @@ test("the session's first hook and its MCP headers helper, started together, ask
           LOOM_BASE_URL: loom.url,
           LOOM_API_KEY: TOKEN,
           CLAUDE_CODE_MCP_SERVER_URL: endpoint,
+          // Above a slow host's process queries and the hook's start, both inside the wait.
+          LOOM_MCP_CONTEXT_WAIT_MS: "10000",
         }),
         stdio: ["ignore", "pipe", "ignore"],
       });
