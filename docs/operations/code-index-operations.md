@@ -99,7 +99,9 @@ when the deployment indexes more than one repository.
   run the commands above again once a colour deployment's previous colour has stopped.
 
 - **A GitHub token** (`LOOM_CODE_GITHUB_TOKEN`, or `github_token` per entry) for
-  merged-PR history and for private remotes.
+  merged-PR history and for private remotes. On a Forgejo host the entry's
+  `github_token` is that host's token, never `LOOM_CODE_GITHUB_TOKEN`
+  ([PR history from Forgejo](../features/code-index/history-and-prs.md#forgejo-hosts)).
 
 ## Configure the entry
 
@@ -121,7 +123,7 @@ LOOM_CODE_REPOS_JSON='[
 | Field                                | Meaning                                                                                                                       |
 | ------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------- |
 | `namespace`, `org`                   | where the index lives                                                                                                         |
-| `repo`                               | `owner/name` on GitHub                                                                                                        |
+| `repo`                               | `owner/name` on GitHub, `host/owner/name` on a Forgejo host                                                                   |
 | `git_dir`, `git_remote`              | the bare clone and its remote; entries that share a clone name the same remote                                                |
 | `git_branch`                         | the branch this namespace tracks                                                                                              |
 | `path_prefixes`                      | comma-separated prefixes to index; an entry without it indexes the whole tree minus the built-in denylist                     |
@@ -137,6 +139,7 @@ LOOM_CODE_REPOS_JSON='[
 | `scip_extra_producers`               | further compiler-tier producers over the same tree (a Python repository with a TypeScript frontend), each in its own checkout |
 | `git_extra_branches`                 | globs of other remote branches the shared mirror should carry                                                                 |
 | `github_token`                       | per-entry override of `LOOM_CODE_GITHUB_TOKEN`                                                                                |
+| `forge`                              | `forgejo` for a Forgejo host: its pull requests are read from the host's API                                                  |
 | `git_proxy_identity`                 | the user name its git presents to an operator's [git proxy](#git-through-a-forward-proxy); unset, the deployment's default    |
 
 Name a `git_remote` host in ASCII, as punycode for an internationalised name: a page
@@ -148,7 +151,10 @@ applies to every git a repository job runs, the compiler tier's dependency fetch
 submodule updates included, not only the entry's remote, so include the public roots
 when any of those reach a public host. Repository jobs read no system or global git
 config and inherit no `GIT_SSL_CAINFO` or `SSL_CERT_FILE`, so this setting is how a
-bundle reaches them. Loom does not check the path when it loads the setting: name an
+bundle reaches them. The Forgejo REST client behind a Forgejo entry's PR history
+verifies the host against the same bundle, in place of its default roots, whether the
+entry's `git_remote` is HTTPS or SSH, so the bundle vouches for that host too. Loom
+does not check the path when it loads the setting: name an
 absolute path to a file the job can see. The sandbox mounts `/etc/ssl`,
 `/etc/ca-certificates` and `/usr` read-only, so `/etc/ssl` is the place to put the
 bundle; a link works when its target is inside one of those trees too. A relative path,
@@ -200,8 +206,14 @@ configured restricted namespace, so a private repository is set up in this order
    finish step 3 before handing out `*` tokens of the org.
 3. The maintainer restricts it with `code.repo.set_access` (`classification: "restricted"`
    and `join_policy: "approval"` or `"closed"`; both are required); then set
-   `classification: "restricted"` on the entry as well, so either input restricts, and run
-   `loom code backfill`. Mirrors and compiler-tier checkouts are created at mode 2770
+   `classification: "restricted"` on the entry as well, so the index stays restricted
+   before the registry is read and if the directory row is lost. Wait the number of
+   seconds `code.repo.set_access` returns in `effective_within_s` for the change to
+   reach all serving processes. Check `code.repos` with the maintainer's
+   token and with a same-org token outside the restricted scope. The maintainer's row
+   has `readable: true`; the other token must not get a readable row. If either check
+   fails, do not index the repository. Once both checks pass, run `loom code backfill`.
+   Mirrors and compiler-tier checkouts are created at mode 2770
    when they belong to `code_repos_shared_gid`, open to the server's
    user and that group only, and 0700 otherwise (see "Writable git mirrors"); one an
    older build created, or whose mode was changed by hand, is set to that mode at once
@@ -236,10 +248,12 @@ once the directory exists, and before the first clone both spellings pass. Use c
 paths that differ by more than capitalization. Validate the JSON before a restart with
 `docker compose --env-file .env -f dev/docker-compose.cloud.yml config`.
 
-Who can read an index is governed by the namespace's join policy and grants
-([tokens and grants](../guides/tokens-and-grants.md)). `LOOM_CODE_ORG_READABLE=true`
-makes every code namespace readable by every principal in the org without a grant; the
-default is off.
+Who can read an index is governed by the namespace's join policy and grants ([tokens and
+grants](../guides/tokens-and-grants.md)). `LOOM_CODE_ORG_READABLE=true` lets
+authenticated org members read standard code namespaces without a grant; the default is
+off. Restricted namespaces still need a token naming the namespace and a live direct
+grant, except for a platform administrator's own unscoped authority; see [restricted
+namespaces](../guides/tokens-and-grants.md#restricted-namespaces-classificationrestricted).
 
 ## First index
 
@@ -262,11 +276,11 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   an operator `git_dir` must be writable by the `loom` user. Network: a host with an
   empty disk makes one full clone per indexed repository; keep `LOOM_CODE_REPOS_ROOT`
   on a persistent volume so a rollout does not re-clone every mirror on every pod.
-- `backfill` parses, chunks, extracts symbols and edges, and embeds each file. It is
-  resumable: re-run it after an interruption. `--phase index` then `--phase embed` splits
-  the work, since the unembedded rows are the embed phase's queue. The embed phase copies
-  vectors from `embed_reuse_from` as an inline embed does, and reports them as `reused`.
-  `--commit <sha>` pins
+- `backfill` parses, chunks, and extracts symbols and edges. With `--embed`, it also
+  embeds each file. It is resumable: re-run it after an interruption.
+  `--phase index` then `--phase embed` splits the work, since the unembedded rows are
+  the embed phase's queue. The embed phase copies vectors from `embed_reuse_from` as an
+  inline embed does, and reports them as `reused`. `--commit <sha>` pins
   the tree (and implies `--no-fetch`); `--concurrency N` parallelises files; `--limit N`
   indexes a sample. A run of the whole tree (no `--paths-file`, `--limit` or
   `--embedding-model-suffix`) also tombstones the rows of indexed files that its commit
@@ -368,7 +382,8 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   had already stopped, a cursor or watermark write, and the insert of
   `--dialect-folder-pass`.
 - `backfill-prs` loads merged-PR history from GitHub, resumable by cursor and bounded by
-  GitHub's rate limit (`LOOM_CODE_PR_BACKFILL_MONTHS`, default 12). `backfill-reviews`
+  GitHub's rate limit (`LOOM_CODE_PR_BACKFILL_MONTHS`, default 12), or from a Forgejo
+  host's API. `backfill-reviews`
   adds inline review comments, `backfill-assignees` requested reviewers, and
   `backfill-items` issues and PRs in any state.
 - **The worker does not start a first index for a configured entry.** An entry without a
@@ -619,13 +634,16 @@ memory the workers process has. The full index of such a tree takes about an hou
   `git gc --no-prune` every `LOOM_CODE_MIRROR_GC_INTERVAL_H`, under the same rules as
   the mirrors (below). Every git command a tier runs in a checkout has auto-gc and
   background maintenance off, so no fetch starts a repack.
-- **Entry locks.** A full pass and a delta never work on the same entry at once: each
-  takes the entry's lock file in `LOOM_CODE_SCIP_LOCK_DIR` (`var/cron/locks`),
-  `scip.<org>.<namespace>.lock` with both names percent-encoded
-  (`loom code scip-lock-path --org ORG --namespace NS` prints it). A full pass waits for
+- **C/C++ entry locks.** The `code_scip_full` and `code_scip_delta` workers never work
+  on the same entry at once: each takes the entry's lock file in `LOOM_CODE_SCIP_LOCK_DIR`
+  (`var/cron/locks`), `scip.<org>.<namespace>.lock` with both names percent-encoded
+  (`loom code scip-lock-path --org ORG --namespace NS` prints it). Entry lock files are
+  owner-only by default. To share newly created locks across user IDs, assign the lock
+  directory to `LOOM_CODE_REPOS_SHARED_GID`, give that group write and search permissions,
+  and set the directory's setgid bit. A full pass waits for
   a delta already on its entry; a delta skips an entry a full pass holds and names it
   under `skipped` ("entry lock held (full pass running)"). Different entries run side by
-  side. Every pass also takes the entry's key in ClickHouse (`scip_entry:<org>/<namespace>`
+  side. These passes also take the entry's key in ClickHouse (`scip_entry:<org>/<namespace>`
   in `loom._migration_lock`), so
   passes on two hosts exclude each other too; a dead holder's key expires after 120 s.
   A pass that cannot take the key (ClickHouse or Keeper unreachable) fails instead of
@@ -774,8 +792,9 @@ operator's proxy: a host that runs the sandbox runs no network git while
 (`dev/docker-compose.colour.yml`) set the container options below. The other Compose
 files (`compose.yaml`, `dev/docker-compose.cloud.yml`) do not: an
 AppArmor profile the host has not loaded stops a container from starting, so they keep
-Docker's defaults, the probe fails and every repository job runs as a plain process (see
-_Without the sandbox_). To run it there, once the host has the profile:
+Docker's defaults. When the sandbox probe fails, jobs may run without it, skip work
+or be refused, depending on the repository type and sandbox policy (see _Without the
+sandbox_). To run it there, once the host has the profile:
 
 - copy the colour file's `security_opt` block and its `pids_limit` (the container's
   backstop). The `seccomp=` path is relative to the project directory (the compose
@@ -978,10 +997,10 @@ setting stay as they are.
 
 The setting also resumes the git jobs of entries that members added before
 `LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY` was set. They keep the remotes their adders
-named and are cloned and fetched the same way. Before turning it on, list the branches in
-the registry (the active rows of `loom.code_repos` whose `row_kind` is not `access`;
-`code.repos` lists only what its caller may read) and have those a platform admin would
-not add removed with `code.repo.remove`.
+named and are cloned and fetched the same way. Before turning it on, list the branches
+in the registry (the active rows of `loom.code_repos` whose `row_kind` is not `access`;
+`code.repos` is caller-filtered and can include request-only metadata) and have those a
+platform admin would not add removed with `code.repo.remove`.
 
 `/v1/health` and `loom doctor` keep reporting `repo_jobs_unsandboxed` as a warning, with
 a message that names the setting. The dashboard reads that warning, not the setting, and
@@ -1263,8 +1282,8 @@ copy.
 | Command                                      | Does                                                                                                                                                                                                                                                                                                                    |
 | -------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `loom code compact [--table T] [--apply]`    | measures, and with `--apply` runs, `OPTIMIZE … FINAL` on a code vector table once its physical copies per key reach `LOOM_CODE_COMPACT_MIN_RATIO` (1.5), and waits for the merge; bulk passes do it themselves after `LOOM_CODE_COMPACT_AFTER_BULK_ROWS` rows ([maintenance](./maintenance.md#compaction-and-optimize)) |
-| `loom code warm <questions.txt>`             | asks each question once so `code.ask` answers are cached for everyone (text lines or JSONL with `question`); hits are free, so re-running is safe                                                                                                                                                                       |
-| `loom code answers-purge`                    | retires cached `code.ask` answers after a synthesis-model change (the cache otherwise invalidates only when a cited file changes); dry run until `--apply`                                                                                                                                                              |
+| `loom code warm <questions.txt>`             | asks each question once to populate shared `code.ask` answers (text lines or JSONL with `question`); a valid answer hit avoids fresh synthesis, but query embedding can still cost                                                                                                                                      |
+| `loom code answers-purge`                    | retires stored `code.ask` answers; dry run until `--apply`. Normal reuse already checks the model and prompt, answer-key settings, maximum age and recorded source hashes                                                                                                                                               |
 | `loom code repack`                           | rebuilds context packs for recently merged PRs in the current shape                                                                                                                                                                                                                                                     |
 | `loom code crossref`                         | the SQL/shell test → implementing C++ reference pass (idempotent)                                                                                                                                                                                                                                                       |
 | `loom code coverage-import [--dry-run]`      | imports the newest per-test line coverage run of the configured source into the test map ([measured coverage](#measured-coverage))                                                                                                                                                                                      |
@@ -1288,16 +1307,24 @@ has a gold question set; it is never run in CI, whose embedder is fake
   the mirror host loop; every other code worker keeps its own switch
   ([workers](../reference/workers.md)).
 - **Retire a repository.** A maintainer uses **Retire…** on the repository's Access tab
-  (`code.repo.remove` with `confirm` set to the namespace). The entry goes inactive, an
-  erasure saga purges every `loom.code_*` table for the namespace, and the bare mirror is
-  deleted when no other branch uses it. Search telemetry is kept. An operator-configured
-  entry is refused with `REPO_FROM_CONFIG`: remove it from `LOOM_CODE_REPOS_JSON`
-  instead. With `LOOM_CODE_INTEL_ENABLED=false` the page cannot list repositories, but
+  (`code.repo.remove` with `confirm` set to the namespace). The registry and directory
+  entries go inactive, and a resumable namespace erasure saga purges selected index
+  tables plus search traces and outcomes. The inactive registry row remains. The index
+  purge excludes `code_answers`; a separate step deletes the namespace's cached answers
+  and any answer in another code namespace that quoted its memories. The bare mirror is
+  deleted when no other branch uses it. An operator-configured entry is refused with
+  `REPO_FROM_CONFIG`: remove it from `LOOM_CODE_REPOS_JSON` instead. With
+  `LOOM_CODE_INTEL_ENABLED=false` the page cannot list repositories, but
   `code.repo.remove` over HTTP, MCP or the SDK is still served; the other replicas then
   sweep their copy of the mirror only once code intelligence is on again.
 - **Erase an index.** `erasure.request` with `scope_type = namespace` on a code namespace
-  also purges the `loom.code_*` tables. An entry that is still configured is re-indexed
-  from scratch on the next pass, so retire it first.
+  also purges indexed content and the `git_head` watermark. An active self-service
+  entry can bootstrap again; an operator-configured entry needs a full
+  `loom code backfill --org <org> --namespace <namespace>` before incremental ingestion
+  resumes. A targeted `--paths-file` repair does not restore that watermark. Add
+  `--embed` to request vector rebuilding in the same backfill. To keep the namespace
+  unindexed, first retire the self-service entry or remove the operator entry from
+  `LOOM_CODE_REPOS_JSON`.
 - **Writes during an erasure.** While an erasure that may reach a code namespace is
   unfinished, the ingest pass, the compiler tiers, the summary, embed recovery, coverage
   import and graph stats workers skip it and `code.refresh` answers `ERASURE_RUNNING`. The
@@ -1330,7 +1357,25 @@ that builds nothing leaves it, and the next run that builds without such a failu
 clears it, so it comes back when a module that still cannot fetch its dependency next
 changes. Under `entry-lock --tier go`, which sees only its command's exit and output, a
 clean exit with no such failure clears it. A module that fails for any other reason
-still fails the tier, and its record names the unreachable ones too.
+still fails the tier, and its record names the unreachable ones too. Every pass runs a
+module that fails the tier again, from the base of the window it failed in, until it
+builds, whether or not the branch has moved. The unreachable modules of that pass run
+again with it, so the pass that builds it records them `unavailable` instead of clearing
+the tier. A failing `module` record that no retry key names clears `scip_commit_go`
+(detail `module failure`), so the next passes run every module until one finishes. A
+delta refused from a retried module's base holds that module's run only: the window's
+modules still run and the watermark moves on. Each refused run is held at its target; a
+pass with several holds runs the rest. A held module is still owed, and the
+unreachable modules of its pass stay owed with it, running again on every pass until it
+builds. Every pass writes the record its own modules give, whatever record it finds: a
+module that failed to build in that pass makes it `module`, since its cause is only in
+that pass's output; else a held run makes it `file_refused`, whose fix names the cap to
+raise; else an unreachable module makes it `unavailable`; else it is ok. The record
+names the held and unreachable modules beside its kind's own, so a pass that builds the
+failed module beside a hold turns its record back to `file_refused`. A pass of one run
+that is held whole builds nothing and writes the hold's record the same way. A `module`
+record written beside a hold keeps the refusal's own line, so the next record's fix still
+names the cap.
 
 The record is read where each reader already looks:
 

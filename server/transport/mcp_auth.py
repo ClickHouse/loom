@@ -225,7 +225,7 @@ async def _verify_bearer(request: Request) -> AuthInfo | None:
     # helper named one; applied to namespace-less code.* calls. Read here, on
     # the same per-request path that reads the bearer.
     set_code_scope(request.headers.get("x-loom-code-scope"))
-    # Whether the client asks for no tool schema loaded upfront (a plugin connection).
+    # Whether the client asks for its tool schemas on demand (a plugin connection).
     set_tool_loading(request.headers.get("x-loom-tool-loading"))
     from server.auth.bearer import bearer_token
     from server.auth.gateway import is_end_user
@@ -397,7 +397,7 @@ async def _screen_tool_call(
     code/tracker tool's resolves to the namespace it names, rewritten into
     the arguments in place. Returns the
     refusal response, or None to dispatch. A malformed `params` /
-    `arguments` passes through: `_handle_request` answers it. `consumer`: the one the
+    `arguments` passes through: `_dispatch_request` answers it. `consumer`: the one the
     connection names, which a refusal row carries below a token's claim."""
     from server.transport import namespace_resolve as nr
 

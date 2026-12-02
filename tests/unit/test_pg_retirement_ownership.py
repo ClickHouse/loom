@@ -434,7 +434,7 @@ async def test_dedicated_late_handoff_remains_owned_and_cannot_escape_seal(
 
     conn.set_type_codec = codec
     monkeypatch.setattr(asyncpg, "connect", connect)
-    task = asyncio.create_task(pg._connect_dedicated())
+    task = asyncio.create_task(pg.connect_dedicated())
     try:
         await entered.wait()
         assert gate.active == 1
@@ -482,7 +482,7 @@ async def test_child_without_cached_pg_state_opens_under_fresh_identity(ownershi
     monkeypatch.setattr(retirement, "_pid", -1)
     monkeypatch.setattr(pg, "_state_pid", -1)
     monkeypatch.setattr(provider_process, "_identity", (-1, parent_identity))
-    conn = await pg._connect_dedicated()
+    conn = await pg.connect_dedicated()
     gate = retirement.get_gate()
     assert gate is not old_gate and not gate.closed and not gate.pg_sealed
     assert gate.active == 0 and provider_process.process_identity() != parent_identity
@@ -511,7 +511,7 @@ async def test_pool_and_unmarked_startup_preserve_participant_attribution(
         assert captured[0]["server_settings"]["application_name"] == expected
         assert captured[0]["connect"] is pg._pool_connect and "init" not in captured[0]
     else:
-        conn = await pg._connect_dedicated(marked=False)
+        conn = await pg.connect_dedicated(marked=False)
         assert conn.application == expected
         assert pg.TENANCY_MARKER not in conn.startup
         assert conn.pid in ownership.sessions
@@ -520,12 +520,12 @@ async def test_pool_and_unmarked_startup_preserve_participant_attribution(
 
 async def test_closed_application_admission_still_allows_final_pg_drain_before_seal(ownership):
     gate = stopped_gate()
-    conn = await pg._connect_dedicated()
+    conn = await pg.connect_dedicated()
     assert gate.closed and gate.active == 0 and not gate.pg_sealed
     await conn.close()
     gate.pg_sealed = True
     with pytest.raises(retirement.ProcessStopping):
-        await pg._connect_dedicated()
+        await pg.connect_dedicated()
     assert not ownership.sessions
 
 

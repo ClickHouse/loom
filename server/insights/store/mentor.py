@@ -593,7 +593,7 @@ async def reported_keys(
         SELECT uniqExact(k) AS n FROM (
             SELECT k FROM ({_CREDITED_KEYS}) WHERE NOT startsWith(k, 'chunk:')
             UNION ALL
-            -- A memory's key never changes across its versions, so any version answers.
+            -- A memory key never changes across its versions, so any version answers.
             SELECT memory_key AS k FROM loom.memory
             WHERE {_SCOPE} AND memory_id IN (
                 SELECT toUUIDOrZero(args['memory_id']) FROM {MASKED_EVENTS}

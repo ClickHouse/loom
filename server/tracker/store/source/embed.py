@@ -92,7 +92,7 @@ class EmbedReads(SourceBase):
         refs = [f"{repo}#{n}" for repo in repos for n in nums]
         rows = await self._rows(
             "embed_items_by_number",
-            f"""SELECT source_id, title, substring(body, 1, {{chars:UInt32}}) AS body,
+            f"""SELECT source_id, url, title, substring(body, 1, {{chars:UInt32}}) AS body,
                        primary_component, created_at, updated_at, closed_at
                 FROM {self.db}.{table} FINAL
                 WHERE {priv}source_id IN {{refs:Array(String)}}
@@ -149,7 +149,7 @@ class EmbedReads(SourceBase):
                 params["since_id"] = since_id
         rows = await self._rows(
             "embed_items",
-            f"""SELECT source_id, title, substring(body, 1, {{chars:UInt32}}) AS body,
+            f"""SELECT source_id, url, title, substring(body, 1, {{chars:UInt32}}) AS body,
                        primary_component, created_at, updated_at, closed_at
                 FROM {self.db}.{table} FINAL
                 WHERE {priv}splitByChar('#', source_id)[1] IN {{repos:Array(String)}}
@@ -172,6 +172,7 @@ class EmbedReads(SourceBase):
             "kind": kind,
             "source_id": str(r.get("source_id") or ""),
             "number": number,
+            "url": str(r.get("url") or ""),
             "title": str(r.get("title") or ""),
             "body": str(r.get("body") or ""),
             "component": str(r.get("primary_component") or ""),

@@ -172,6 +172,8 @@ def test_the_journal_files() -> None:
         "114_memory_proposal_review.sql",
         "115_memory_refusals.sql",
         "117_code_term_df_unchanged_refresh.sql",
+        "118_store_names_reserved.sql",
+        "119_workspace_crawl.sql",
     ]
 
 

@@ -89,7 +89,7 @@ underscores. Toolsets: [MCP reference](../../reference/mcp.md#toolsets).
 | `code.grep`      | you hold an exact string. Literal by default, `regex=true` for RE2; `mode` = `matches`, `files`, `presence` (across `namespaces`) or `message` (a printed message → the statement that prints it) |
 | `code.symbol`    | you hold a name: definitions with signature and span; `uses=true` adds every line that mentions it, `near_paths` ranks several definitions by the files you are in                                |
 | `code.search`    | you have a question in words. Hybrid symbol + lexical + vector retrieval; put an identifier you hold in `pattern=`                                                                                |
-| `code.ask`       | you want a synthesized answer with citations (cached per question and invalidated when a cited file changes)                                                                                      |
+| `code.ask`       | you want a synthesized answer with citations (served from the shared answer cache while the entry is valid; see [`code.ask`](../../reference/operations/code.md#codeask))                         |
 | `code.files`     | you want files by name, glob or basename stem                                                                                                                                                     |
 | `code.enclosing` | you have `path:line` locations (up to 200) and want the enclosing function of each                                                                                                                |
 | `code.outline`   | you would otherwise read a whole file to see what is in it                                                                                                                                        |
@@ -131,6 +131,22 @@ none of the definition's leads. `test_link_state` is `executed` or
 `unexecuted` when a verified coverage run measured the definition, else
 `linked` when a call chain links a test to it and `unlinked` when none does.
 `unlinked` is not proof that no test runs it.
+
+A batch of `names` can place a bare name that several files define. The files
+that place it hold the definitions of the batch's other names that spell a path
+(`path:symbol` or `path:line`) or have one definition. A name that resolves to
+no definition contributes no file, and neither does another bare name with
+several definitions. When one of the name's definitions shares a file or a
+directory with those files, only that definition returns its source. Its entry
+in `edit_targets` carries `picked_by` (`same_file` or `same_dir`) and lists at
+most ten of the other definitions under `candidates`, each with its path,
+qualified name and start line. Ask for another one as `path:line`. The entry's
+`status` is `resolved`, or `ambiguous` when the placed definition has
+overloads. While a source file defines the name, a definition in a test,
+example, benchmark or vendored path, in a stub file or in a generated file such
+as a mock is not placed, and it does not keep a source definition beside it
+from being placed. A batch whose other names place nothing, and a call with one
+`name`, return every definition.
 
 When an exact call expression such as `convert(row.value)` is absent,
 `related_on_miss: true` looks for its qualified argument in the same scope.

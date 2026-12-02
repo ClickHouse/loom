@@ -153,7 +153,16 @@ _SERVER_CODE = re.compile(r"Code: (\d+)\.")
 _ERROR_NAME = re.compile(r"\(([A-Z][A-Z0-9_]*)\) \(version ")
 
 
-_DRIVER_PREFIX = re.compile(r"^Received ClickHouse exception, code: \d+, server response: ")
+_DRIVER_PREFIX_TEXT = r"Received ClickHouse exception, code: \d+, server response: "
+_DRIVER_PREFIX = re.compile("^" + _DRIVER_PREFIX_TEXT)
+# The server's own throwIf refusal (FUNCTION_THROW_IF_VALUE_IS_NON_ZERO), as the
+# driver relays it with or without the exception-code header.
+_THROW_IF_START = re.compile(
+    rf"(?:{_DRIVER_PREFIX_TEXT}|HTTP driver received HTTP status \d+, server response: )"
+    r"Code: 395\. DB::Exception: "
+)
+# What follows the thrown message: its `.` or `:`, then the server's suffix or the end.
+_THROW_IF_END = re.compile(r"[.:](?:\s|$)")
 
 
 def error_line(e: BaseException, limit: int = 200) -> str:
@@ -180,6 +189,18 @@ def error_name(e: BaseException | str) -> str | None:
     return names[-1] if names else None
 
 
+def is_throw_if_refusal(e: BaseException, message: str) -> bool:
+    """Whether `e` is the server's throwIf refusal with `message`. Other errors that
+    quote the statement, and so its throwIf literal, do not count."""
+    if not isinstance(e, DatabaseError) or e.code not in (None, 395):
+        return False
+    text = str(e)
+    start = _THROW_IF_START.match(text)
+    if start is None or not text.startswith(message, start.end()):
+        return False
+    return _THROW_IF_END.match(text, start.end() + len(message)) is not None
+
+
 def is_replica_bound_error(e: BaseException) -> bool:
     if not isinstance(e, DatabaseError):
         return False
@@ -197,6 +218,7 @@ __all__ = [
     "is_passing_state",
     "is_shared_memory_limit",
     "is_replica_bound_error",
+    "is_throw_if_refusal",
     "is_transient_network_error",
     "is_unknown_quantized_setting",
     "strip_quantized_setting",

@@ -10,6 +10,11 @@ module ClickHouse
       CODE = "ACTIVITY_UNAVAILABLE"
     end
 
+    # `ADMINISTRATION_UNPROVISIONED`: Server code
+    class AdministrationUnprovisioned < Error
+      CODE = "ADMINISTRATION_UNPROVISIONED"
+    end
+
     # `ADMISSION_CONTENDED`: HTTP 503. 503 — commits kept landing in this write's scope faster than it could re-check against them.
     class AdmissionContended < Error
       CODE = "ADMISSION_CONTENDED"
@@ -213,6 +218,11 @@ module ClickHouse
     # `CATEGORY_NOT_FOUND`: Server code
     class CategoryNotFound < Error
       CODE = "CATEGORY_NOT_FOUND"
+    end
+
+    # `CELL_NOT_READY`: Server code
+    class CellNotReady < Error
+      CODE = "CELL_NOT_READY"
     end
 
     # `CHAR_LIMIT_EXCEEDED`: Server code
@@ -975,10 +985,11 @@ module ClickHouse
       CODE = "WRONG_CELL"
     end
 
-    # The Error subclass for each server code (194 codes); a code not
+    # The Error subclass for each server code (196 codes); a code not
     # listed raises Error itself.
     ERROR_CLASSES = {
       "ACTIVITY_UNAVAILABLE" => ActivityUnavailable,
+      "ADMINISTRATION_UNPROVISIONED" => AdministrationUnprovisioned,
       "ADMISSION_CONTENDED" => AdmissionContended,
       "AMBIGUOUS_KEY" => AmbiguousKey,
       "ANALYSIS_UNAVAILABLE" => AnalysisUnavailable,
@@ -1020,6 +1031,7 @@ module ClickHouse
       "BRIEF_REVISION_MISMATCH" => BriefRevisionMismatch,
       "BRIEF_SELECTOR_REQUIRED" => BriefSelectorRequired,
       "CATEGORY_NOT_FOUND" => CategoryNotFound,
+      "CELL_NOT_READY" => CellNotReady,
       "CHAR_LIMIT_EXCEEDED" => CharLimitExceeded,
       "CODED_WIDTH_MISMATCH" => CodedWidthMismatch,
       "COLLECTION_NAME_TAKEN" => CollectionNameTaken,

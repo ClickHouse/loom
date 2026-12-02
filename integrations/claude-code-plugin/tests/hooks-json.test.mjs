@@ -134,16 +134,29 @@ test("the launcher runs each waited script for the tools it is for, in a mode th
   assert.deepEqual(after("Bash", "both"), ["loom-file-context", "loom-test-gate"]);
   // The test line is for a file the command changed: a command that only reads
   // loads no test gate, and in code mode no script at all.
-  const shell = (command, mode) =>
-    waitedScripts("PostToolUse", { tool_name: "Bash", tool_input: { command } }, { LOOM_MODE: mode });
+  const shell = (command, mode, env = {}) =>
+    waitedScripts("PostToolUse", { tool_name: "Bash", tool_input: { command } }, { LOOM_MODE: mode, ...env });
   for (const reads of ['grep -n "f1" src/app.py', "sed -n '1,40p' src/app.py | head", "cd src && git diff --stat"]) {
     assert.deepEqual(shell(reads, "code"), [], reads);
     assert.deepEqual(shell(reads, "both"), ["loom-file-context"], reads);
   }
-  for (const writes of ["sed -i s/1/2/ src/app.py", "python - <<'E'\nopen('a.py','w').write('x')\nE", "pytest -q"]) {
+  for (const writes of ["sed -i s/1/2/ src/app.py", "python - <<'E'\nopen('a.py','w').write('x')\nE"]) {
     assert.deepEqual(shell(writes, "code"), ["loom-test-gate"], writes);
     assert.deepEqual(shell(writes, "both"), ["loom-file-context", "loom-test-gate"], writes);
   }
+  // A command that starts a test runner also loads the test report, which is no one plane's.
+  assert.deepEqual(shell("pytest -q", "code"), ["loom-test-gate", "loom-test-report"]);
+  assert.deepEqual(shell("pytest -q", "both"), ["loom-file-context", "loom-test-gate", "loom-test-report"]);
+  assert.deepEqual(shell("pytest -q", "memory"), ["loom-file-context", "loom-test-report"]);
+  assert.deepEqual(shell("pytest -q", "both", { LOOM_TEST_REPORT: "off" }), ["loom-file-context", "loom-test-gate"]);
+  // A test command that exits non-zero is a failed call: the report is read after it too, and nothing else is waited for.
+  const failed = (command, mode) =>
+    waitedScripts("PostToolUseFailure", { tool_name: "Bash", tool_input: { command } }, { LOOM_MODE: mode });
+  for (const mode of ["both", "memory", "code"]) {
+    assert.deepEqual(failed("pytest -q", mode), ["loom-test-report"], mode);
+    assert.deepEqual(failed("sed -i s/1/2/ src/app.py", mode), [], mode);
+  }
+  assert.deepEqual(waitedScripts("PostToolUseFailure", { tool_name: "Edit" }, { LOOM_MODE: "both" }), []);
   assert.deepEqual(after("Read", "both"), ["loom-file-context"]);
   assert.deepEqual(after("Grep", "both"), ["loom-file-context"]);
   assert.deepEqual(after("mcp__plugin_loom_loom__loom_search", "both"), ["loom-mentor-hint"]);
