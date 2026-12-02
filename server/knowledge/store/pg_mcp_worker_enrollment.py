@@ -134,13 +134,15 @@ RETURNING true
 """
 
 
-# The tables keyed by a canonical sign-in subject: an owner's enrollment challenges and
-# accounts, and a team reader's source links. Approvals name no subject.
-SUBJECT_TABLES = (
-    "loom.mcp_worker_enrollment_challenges",
-    "loom.mcp_worker_accounts",
-    "loom.mcp_worker_source_readers",
-)
+# The tables keyed by a canonical sign-in subject, each with the unix-seconds time of a
+# row's last write: an owner's enrollment challenges and accounts, and a team reader's
+# source links. Approvals name no subject.
+_WRITTEN_AT = {
+    "loom.mcp_worker_enrollment_challenges": "issued_at",
+    "loom.mcp_worker_accounts": "extract(epoch FROM updated_at)",
+    "loom.mcp_worker_source_readers": "extract(epoch FROM updated_at)",
+}
+SUBJECT_TABLES = tuple(_WRITTEN_AT)
 _OWNERS = " UNION ".join(
     f"SELECT org, subject FROM {table} WHERE subject = ANY($1::text[]) "
     "AND ($2::text IS NULL OR org = $2)"
@@ -282,12 +284,13 @@ async def owner_identities(*, org: str | None = None) -> list[tuple[str, str]]:
     return [(row["org"], row["subject"]) for row in rows]
 
 
-async def erase_subject(org: str, subject: str) -> int:
+async def erase_subject(org: str, subject: str, *, before: int | None = None) -> int:
     """Delete every row of `SUBJECT_TABLES` one canonical sign-in owner holds, in every
-    namespace of the org. Each namespace holding one is locked first, in sorted order, as
-    namespace erasure locks it; a live frame holds that lock shared until it is handed
-    off. A namespace that gains a row once the locks are held starts the transaction
-    again holding it too, so the locks are always taken in one order."""
+    namespace of the org; with `before` (unix seconds), only rows last written earlier.
+    Each namespace holding one is locked first, in sorted order, as namespace erasure
+    locks it; a live frame holds that lock shared until it is handed off. A namespace
+    that gains a row once the locks are held starts the transaction again holding it
+    too, so the locks are always taken in one order."""
     if not pg.enabled() or pg.unstorable((org, subject)):
         return 0
     known: set[str] = set()
@@ -300,12 +303,14 @@ async def erase_subject(org: str, subject: str) -> int:
                 )
             if await _namespaces(conn, org, subject) <= known:
                 removed = 0
-                for table in SUBJECT_TABLES:
+                for table, written_at in _WRITTEN_AT.items():
                     count = await conn.fetchval(
                         f"WITH gone AS (DELETE FROM {table} WHERE org = $1 AND subject = $2"
-                        " RETURNING 1) SELECT count(*) FROM gone",
+                        f" AND ($3::bigint IS NULL OR {written_at} < $3) RETURNING 1)"
+                        " SELECT count(*) FROM gone",
                         org,
                         subject,
+                        before,
                     )
                     removed += int(count)
                 return removed

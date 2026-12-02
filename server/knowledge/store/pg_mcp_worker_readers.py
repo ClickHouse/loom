@@ -52,14 +52,15 @@ _REPLACE = f"""
 UPDATE loom.mcp_worker_source_readers
 SET selection_generation = $5, connection_id = $6, connection_generation = $7,
     agent = $8, session_id = $9, actor = $10, source_class = $11, active = true,
-    link_generation = nextval('loom.mcp_worker_source_reader_generations')
+    link_generation = nextval('loom.mcp_worker_source_reader_generations'),
+    updated_at = clock_timestamp()
 WHERE {_SCOPE} AND link_generation = $12 AND selection_generation <= $5
 RETURNING link_generation
 """
 _DISCONNECT = f"""
 UPDATE loom.mcp_worker_source_readers
 SET active = false, link_generation = nextval('loom.mcp_worker_source_reader_generations'),
-    agent = $6, session_id = $7, actor = $8, source_class = $9
+    agent = $6, session_id = $7, actor = $8, source_class = $9, updated_at = clock_timestamp()
 WHERE {_SCOPE} AND link_generation = $5 AND active
 RETURNING link_generation
 """

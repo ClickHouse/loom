@@ -159,10 +159,12 @@ follows that ownership:
   (`connected_accounts.stop_subjects` with `erase_owner`), removes the accounts,
   challenges and reader links of every owner the deleted user's spellings name or a
   verified alias ties to them, in every namespace of every org that holds one
-  (`pg_mcp_worker_enrollment.erase_subject`). It runs before any connected account is
-  stopped, so a failure leaves the deletion to retry whole. It takes each namespace's
-  document lock in sorted order, which a live frame holds shared until its handoff.
-  These rows carry no connection time, so a reactivation cutoff keeps none of them.
+  (`pg_mcp_worker_enrollment.erase_subject`). It runs after the connected accounts are
+  stopped and revoked, and a failure is raised once they are, so a retry finds the
+  same owners. As for connected accounts, a row written at or after the owner's
+  revocation cutoff is kept, and an owner with no revocation keeps every row. It takes
+  each namespace's document lock in sorted order, which a live frame holds shared until
+  its handoff.
 - A user erasure removes none: an end user's id that equals some subject is another
   principal.
 

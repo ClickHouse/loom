@@ -15,6 +15,8 @@ CREATE TABLE IF NOT EXISTS loom.mcp_worker_source_readers (
     connection_generation bigint NOT NULL CHECK (connection_generation > 0),
     link_generation bigint NOT NULL CHECK (link_generation > 0),
     active boolean NOT NULL,
+    -- Owner deletion keeps a link written at or after a reactivation cutoff.
+    updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     PRIMARY KEY (org, namespace, source_id, subject)
 );
 

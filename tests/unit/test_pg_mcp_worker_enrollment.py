@@ -214,8 +214,8 @@ async def test_owner_erasure_locks_each_namespace_then_deletes_by_org_and_subjec
     deletes = [(sql, args) for kind, sql, args in conn.calls if kind == "fetchval"]
     assert [sql.split()[5] for sql, _ in deletes] == list(enrollment.SUBJECT_TABLES)
     for sql, args in deletes:
-        assert "WHERE org = $1 AND subject = $2 RETURNING 1" in sql
-        assert args == (_ORG, _REQUESTER)
+        assert "WHERE org = $1 AND subject = $2 AND ($3::bigint IS NULL OR " in sql
+        assert args == (_ORG, _REQUESTER, None)
     first_delete = next(i for i, c in enumerate(conn.calls) if c[0] == "fetchval")
     assert all(c[0] != "execute" for c in conn.calls[first_delete:])
 

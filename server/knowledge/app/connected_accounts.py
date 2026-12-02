@@ -490,9 +490,9 @@ async def stop_subjects(
     respect_cutoff: bool = False,
 ) -> None:
     """Revocation callers pass every spelling they covered, including repeat/error tails.
-    `erase_owner` first deletes the source worker accounts, enrollment challenges and
-    reader links of every owner the spellings reach (`_erase_worker_owners`), so a
-    failure there leaves every connected account for a retry to stop and revoke."""
+    `erase_owner` also deletes the source worker accounts, enrollment challenges and
+    reader links of every owner the spellings reach (`_erase_worker_owners`), after the
+    accounts are stopped and revoked, and raises its failure once they are."""
     set_query_tag("knowledge.connected_accounts.stop_subjects")
     ended = []
     async with asyncio.timeout(settings.knowledge_connected_stop_timeout_s):
@@ -508,8 +508,6 @@ async def stop_subjects(
                     # Verified ties are org-specific. Never canonicalize in one org
                     # and then use that identity to stop rows in another org.
                     found.extend(await store.owned([owner], org=owner_org))
-        if erase_owner:
-            await _erase_worker_owners(subjects, org, found)
         for account in found:
             async with account_lease(account.org, account.subject, account.kind):
                 current = await store.get(account.org, account.subject, account.kind)
@@ -529,21 +527,34 @@ async def stop_subjects(
                     if erase_owner:
                         await _erase_locked(stopped_account, keep_marker=False)
                     ended.append((current, credential))
-    if not revoke:
-        return
-    # All local owners and sources are fenced before the first slow provider call.
-    deadline = time.monotonic() + settings.knowledge_connected_revoke_timeout_s
-    for account, credential in ended:
-        await _revoke(account, credential=credential, deadline=deadline)
+    worker_failure: Exception | None = None
+    if erase_owner:
+        try:
+            async with asyncio.timeout(settings.knowledge_connected_stop_timeout_s):
+                await _erase_worker_owners(subjects, org, found, respect_cutoff=respect_cutoff)
+        except Exception as e:  # noqa: BLE001 — the stopped accounts are still revoked
+            worker_failure = e
+    if revoke:
+        # All local owners and sources are fenced before the first slow provider call.
+        deadline = time.monotonic() + settings.knowledge_connected_revoke_timeout_s
+        for account, credential in ended:
+            await _revoke(account, credential=credential, deadline=deadline)
+    if worker_failure is not None:
+        raise worker_failure
 
 
 async def _erase_worker_owners(
-    subjects: list[str], org: str | None, accounts: list[ConnectedAccount]
+    subjects: list[str],
+    org: str | None,
+    accounts: list[ConnectedAccount],
+    *,
+    respect_cutoff: bool,
 ) -> None:
     """Delete the source worker rows of each connected-account owner in `accounts`, each
     owner named by one of `subjects`, and each owner a verified alias ties to one of
-    them in its own org. Worker rows carry no connection time, so a reactivation cutoff
-    keeps none of them."""
+    them in its own org. With `respect_cutoff`, as for connected accounts, a row written
+    at or after the owner's revocation cutoff is kept, and an unrevoked owner's are all
+    kept."""
     owners = {(account.org, account.subject) for account in accounts}
     owners.update(await worker_accounts.owners(subjects, org=org))
     wanted = set(subjects)
@@ -553,7 +564,15 @@ async def _erase_worker_owners(
         ):
             owners.add((owner_org, owner))
     for owner_org, owner in sorted(owners):
-        await worker_accounts.erase_subject(owner_org, owner)
+        before = None
+        if respect_cutoff:
+            spellings = await aliases.verified_spellings(owner_org, owner)
+            cutoffs = list((await revocation.cutoffs(spellings)).values())
+            if not cutoffs:
+                continue
+            # An outright revocation ends every row; cutoffs end rows written before the latest.
+            before = None if None in cutoffs else max(c for c in cutoffs if c is not None)
+        await worker_accounts.erase_subject(owner_org, owner, before=before)
 
 
 async def _source_standing(source: KnowledgeSource, account: ConnectedAccount) -> None:

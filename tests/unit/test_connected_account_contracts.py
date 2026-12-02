@@ -133,7 +133,8 @@ async def test_owner_deletion_erases_the_subjects_source_worker_rows(
             [subject, "person@example.com"] if (org, subject) == ("team", "handle") else [subject]
         )
 
-    async def erase_subject(org: str, subject: str) -> int:
+    async def erase_subject(org: str, subject: str, *, before: int | None = None) -> int:
+        assert before is None
         erased.append((org, subject))
         return 1
 
@@ -150,34 +151,93 @@ async def test_owner_deletion_erases_the_subjects_source_worker_rows(
         assert looked == [] and erased == []
 
 
-async def test_a_failed_worker_erasure_leaves_every_connected_account_for_a_retry(
+async def test_a_failed_worker_erasure_still_stops_and_revokes_every_account(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from contextlib import asynccontextmanager
+
     from server.knowledge.store import pg_mcp_worker_enrollment as worker_accounts
 
-    leased: list[object] = []
+    account = ConnectedAccount(org="team", subject="person", kind="gdrive", connection_id="c")
+    done: list[str] = []
 
     async def owned(subjects: list[str], *, org: str | None = None) -> list[ConnectedAccount]:
-        return [ConnectedAccount(org="team", subject="person", kind="gdrive", connection_id="c")]
+        return [account]
+
+    async def get(*args: object) -> ConnectedAccount:
+        return account
+
+    @asynccontextmanager
+    async def account_lease(*args: object):
+        yield
+
+    async def stop_locked(current: ConnectedAccount) -> ConnectedAccount:
+        done.append("stopped")
+        return current
+
+    async def erase_locked(current: ConnectedAccount, *, keep_marker: bool) -> None:
+        done.append("erased")
+
+    async def revoke(current: ConnectedAccount, **kwargs: object) -> None:
+        done.append("revoked")
 
     async def no_owners(*args: object, **kwargs: object) -> list[tuple[str, str]]:
         return []
 
-    async def erase_subject(org: str, subject: str) -> int:
+    async def erase_subject(org: str, subject: str, *, before: int | None = None) -> int:
         raise RuntimeError("postgres unavailable")
 
-    def account_lease(*args: object) -> object:
-        leased.append(args)
-        raise AssertionError("an account was stopped before the worker rows were erased")
-
     monkeypatch.setattr(store, "owned", owned)
+    monkeypatch.setattr(store, "get", get)
+    monkeypatch.setattr(accounts, "account_lease", account_lease)
+    monkeypatch.setattr(accounts, "_stop_locked", stop_locked)
+    monkeypatch.setattr(accounts, "_erase_locked", erase_locked)
+    monkeypatch.setattr(accounts, "_revoke", revoke)
+    monkeypatch.setattr(accounts, "unseal", lambda *args, **kwargs: "credential")
     monkeypatch.setattr(worker_accounts, "owners", no_owners)
     monkeypatch.setattr(worker_accounts, "owner_identities", no_owners)
     monkeypatch.setattr(worker_accounts, "erase_subject", erase_subject)
-    monkeypatch.setattr(accounts, "account_lease", account_lease)
     with pytest.raises(RuntimeError, match="postgres unavailable"):
         await accounts.stop_subjects(["person"], erase_owner=True)
-    assert leased == []
+    assert done == ["stopped", "erased", "revoked"]
+
+
+@pytest.mark.parametrize(
+    ("cutoffs", "before"),
+    [({}, "kept"), ({"person": 100, "person@example.com": 300}, 300), ({"person": None}, None)],
+)
+async def test_owner_deletion_keeps_worker_rows_written_after_the_cutoff(
+    monkeypatch: pytest.MonkeyPatch, cutoffs: dict[str, int | None], before: object
+) -> None:
+    from server.knowledge.store import pg_mcp_worker_enrollment as worker_accounts
+
+    erased: list[int | None] = []
+
+    async def nothing(*args: object, **kwargs: object) -> list:
+        return []
+
+    async def owners(subjects: list[str], *, org: str | None = None) -> list[tuple[str, str]]:
+        return [("team", "person")]
+
+    async def verified_spellings(org: str, subject: str) -> list[str]:
+        return [subject, "person@example.com"]
+
+    async def read_cutoffs(spellings: list[str], **kwargs: object) -> dict[str, int | None]:
+        return cutoffs
+
+    async def erase_subject(org: str, subject: str, *, before: int | None = None) -> int:
+        erased.append(before)
+        return 1
+
+    monkeypatch.setattr(store, "owned", nothing)
+    monkeypatch.setattr(store, "owner_identities", nothing)
+    monkeypatch.setattr(worker_accounts, "owners", owners)
+    monkeypatch.setattr(worker_accounts, "owner_identities", nothing)
+    monkeypatch.setattr(accounts.aliases, "verified_spellings", verified_spellings)
+    monkeypatch.setattr(accounts.revocation, "cutoffs", read_cutoffs)
+    monkeypatch.setattr(worker_accounts, "erase_subject", erase_subject)
+    await accounts.stop_subjects(["person"], erase_owner=True, respect_cutoff=True)
+    assert erased == ([] if before == "kept" else [before])
 
 
 async def test_owner_scan_refuses_truncation_and_reseal_page_uses_configured_bound(
