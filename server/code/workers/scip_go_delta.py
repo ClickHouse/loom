@@ -374,8 +374,9 @@ async def _record_pass(repo: CodeRepo, cfg: RepoConfig, failed: list[str], held:
 
 
 def _refusal_cause(record: TierHealth | None) -> list[str]:
-    """The refusal's own lines in a `file_refused` record: the cap its delta met."""
-    if record is None or not record.failing or record.kind != "file_refused":
+    """The refusal's own lines in a failing record, whatever its kind: the cap its delta met.
+    A held pass with a module that would not build writes kind `module` and keeps them."""
+    if record is None or not record.failing:
         return []
     return [line for line in record.error.splitlines() if line.startswith("FileRefused: ")]
 
