@@ -34,9 +34,8 @@ def live_grant_seconds(live_timeout_s: float) -> int:
     return math.ceil(live_timeout_s) + 1 + _CLOCK_SKEW_S
 
 
+# Worker statuses with their own outcome; any other is denied, or unavailable from 500.
 _STATUSES: dict[int, WorkerFailure] = {
-    401: "denied",
-    403: "denied",
     409: "reconnect",
     422: "unsupported",
     429: "overloaded",
