@@ -42,12 +42,13 @@ must be a regular file owned by root or the worker UID, with mode `0400` or
 dedicated KV v2 connection prefix. Store each record
 under the worker UUID and opaque connection UUID; the record binds the owner,
 organization, profile and generation to that connection. The generation must
-match the current secret version. Rotate or revoke at the credential backend;
-do not copy the credential into a Loom registration or task. Limit egress to
-the approved credential, DNS and upstream endpoints. The worker rechecks the
-connection record with the credential backend twice before each upstream HTTP
-request and again around each MCP operation and the read, so size the backend's
-rate limits by upstream requests per read rather than by reads.
+match the current secret version. Rotate or revoke at the credential backend; do
+not copy the credential into a Loom registration or task. Limit egress to the
+approved credential, DNS and upstream endpoints. The worker reads the connection
+record from the credential backend when a read starts, rechecks it twice before
+each upstream HTTP request, and again around each MCP operation and after the
+read, so size the backend's rate limits by upstream requests per read rather
+than by reads.
 
 The required configuration fields are `transport` (`tls_proxy_unix`),
 `worker_id`, `issuer`, `vault`, `read_limits` and `profiles`. A profile names

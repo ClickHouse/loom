@@ -4,8 +4,8 @@ in the schema, which a Helm run can skip. */}}
 {{- if not .Values.network.callers }}
 {{- fail "source worker needs at least one approved caller" }}
 {{- end }}
-{{- if not (or .Values.network.dns.nameservers .Values.network.dns.pods) }}
-{{- fail "source worker needs at least one DNS nameserver or DNS Pod" }}
+{{- if not .Values.network.dns.nameservers }}
+{{- fail "source worker needs at least one DNS nameserver" }}
 {{- end }}
 {{- if not (or .Values.network.httpsCidrs .Values.network.httpsPods) }}
 {{- fail "source worker needs at least one HTTPS egress destination" }}

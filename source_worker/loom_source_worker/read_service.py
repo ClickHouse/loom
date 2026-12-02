@@ -146,9 +146,9 @@ class ReadService:
                 self._limits.timeout_seconds, expires_at - time.time()
             )
             async with self._slot(binding.org), asyncio.timeout_at(deadline):
+                # The record this just fetched is current; the reader rechecks it from here.
                 reader = await self._backend.resolve(binding)
                 reader.binding.authorize(grant)
-                await require_current()
                 try:
                     document = await reader.read_exact(
                         binding.resource_id, authorize=require_current, deadline=deadline

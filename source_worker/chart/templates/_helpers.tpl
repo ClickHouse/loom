@@ -18,6 +18,10 @@ capabilities:
 {{- end -}}
 
 {{- define "loom-source-worker.podPeer" -}}
+{{- /* An empty selector would admit every Pod in the namespace. */}}
+{{- if not .matchLabels }}
+{{- fail "source worker peer needs nonempty matchLabels" }}
+{{- end }}
 namespaceSelector:
   matchLabels:
     kubernetes.io/metadata.name: {{ .namespace | quote }}
