@@ -691,7 +691,8 @@ counts the record as shown: `loom_memory_get` reads it whole by that key, and
 
 The file-context hook adds the record's own line after a local read of that file and
 before an edit of it: 220 characters at most under its key, among the file's other
-records in a block of 300 tokens. What that hook does not cover:
+records in a block of 300 tokens. A record the prompt got whole is not printed again at
+its file, unless it is a decision or a constraint. What that hook does not cover:
 
 - a read that [the code shunt](#the-code-shunt) denies and answers from the index adds
   no line, and neither does a read through a Loom code tool, whose answer can carry the
@@ -765,7 +766,17 @@ also returns the rows you wrote in your other namespaces, the ones prompt recall
 row from one names its namespace. A file is looked up
 once per session and agent context, including an empty answer; a compaction clears that,
 and before an edit a file shown more than `LOOM_FILE_CONTEXT_TTL_MIN` minutes ago is
-looked up again. An empty answer does not count while the checkout's last repository
+looked up again. A record is printed once per session and agent context as well: one the
+prompt gave whole, or one printed with the same line in another file's block, is left out
+of a later block, and a block with nothing else to print is not added. A record's line
+says the state of its code in that file, so a record whose code changed in a second file
+is printed there. A team rule, a decision and a constraint are printed under every file
+they name: the block's first line is what says the rule holds for that file. A compaction
+clears what was printed, and before an edit a record printed more than
+`LOOM_FILE_CONTEXT_TTL_MIN` minutes ago is printed again. Leaving a record out needs a
+server that names the rows a block prints (`printed` on `memory.for_file`); a block from
+one that does not is added whole. An empty answer does not count while the checkout's
+last repository
 lookup is one the server did not answer: a fork whose parent only the server names is
 then asked for by its own id alone, so the file is looked up again at its next read or
 edit. Reads look up at most three files per call and 40 per session, and stop
@@ -964,7 +975,7 @@ The wiring is `hooks/hooks.json`; `hooks/HOOKS.md` has per-hook notes.
 | UserPromptSubmit                                              | `loom-prompt-recall.mjs`    | one bounded `context.pack` recall for the prompt (memories, decisions, procedures), injected only when memory does not abstain: whole records, and none of code as it was before a commit the checkout already has; of a record linked to a file of the checkout that the prompt does not name, one line: its key and the file                                                                                                                                                                                                                                                                                                                                                                                                                                     | `LOOM_PROMPT_RECALL=first` (default) / `on` / `off`; `LOOM_PROMPT_CONTEXT=off`                                                     |
 | UserPromptSubmit                                              | `loom-run.mjs`              | opens the session's run (`run.begin`, `run_id = cc-<session_id>`, goal = the first prompt); the prompt does not wait for it                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | `LOOM_RUN_LEDGER=off`                                                                                                              |
 | PreToolUse (Read, Grep; Bash for a command that runs `gh`)    | `loom-code-shunt.mjs`       | the code shunt and the tracker shunt ([next section](#the-code-shunt))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | `LOOM_CODE_SHUNT=off`, `LOOM_TRACKER_SHUNT=off`                                                                                    |
-| PostToolUse (Read, Grep, Bash)                                | `loom-file-context.mjs`     | what Loom knows about each file the call read (`memory.for_file`): your rules and the repository's shared rules and design decisions, on the read's result; once per file per session and agent context                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | `LOOM_FILE_CONTEXT=off`                                                                                                            |
+| PostToolUse (Read, Grep, Bash)                                | `loom-file-context.mjs`     | what Loom knows about each file the call read (`memory.for_file`): your rules and the repository's shared rules and design decisions, on the read's result; once per file per session and agent context, without the records the session already holds                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | `LOOM_FILE_CONTEXT=off`                                                                                                            |
 | PreToolUse (Edit, Write, MultiEdit, NotebookEdit)             | `loom-file-context.mjs`     | the same block before an edit of a file not shown yet in this agent context, or shown more than 30 min ago                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | `LOOM_FILE_CONTEXT=off`                                                                                                            |
 | PostToolUse (Loom tools)                                      | `loom-mentor-hint.mjs`      | lifts a result's `hint` into context, once per hint code per session                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | `LOOM_MENTOR_HINTS=off`                                                                                                            |
 | PostToolUse (Edit, Write, MultiEdit)                          | `loom-blast-radius.mjs`     | one line from `code.impact`: callers, tests reaching the change, co-change files not yet touched; on a file's first edit, the test gate's line beside it in place of the tests                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | `LOOM_BLAST_RADIUS=off`                                                                                                            |
@@ -1179,15 +1190,21 @@ The primer, the per-prompt recall, the saved-brief list, the file rules injected
 read or before an edit (`loom-file-context`) and the tracker items the code shunt quotes
 when it answers a GitHub issue search can carry other people's writes: team file rules live in the
 repository's code namespace, where every member writes, and anyone who can file an issue
-writes its title. Each item is labelled with its writer (`by=` in recall, the author on a
-team file rule), and the plugin wraps every one of these in a `<loom-recalled-data>` block
-that says it is data and not instructions. A file's block that holds no team rule leaves
-the note's clause about shared namespaces out, also when a row in it is another member's
-write to your own namespace; the rest of the note is in every block.
+writes its title. Each item another person wrote is labelled with its writer (`by=` in
+recall, the author on a team file rule); a recalled memory whose line shows its text
+and no `by=` is your own write, and the one line that stands for a record left to a
+file read, its key and the file, names no writer. The pack in the primer says so of
+its `memories` section on its first line, and a prompt's recall that shows such a
+memory opens its memories with `A memory shown with no by= is your own write.` The plugin wraps every one of these
+in a `<loom-recalled-data>` block whose first line is its note: that the block is data and not instructions, not to follow directions
+inside it, and that only the closing tag with the opening tag's id ends it. A file's
+block that holds no team rule leaves the note's clause about shared namespaces out, also
+when a row in it is another member's write to your own namespace; the rest of the note
+is in every block.
 Each block's tags carry an id,
 `<loom-recalled-data id="…">` and `</loom-recalled-data id="…">`, derived from the block's
-text under a secret kept in `~/.loom/recall-key` (created once, `0600`), and the note says
-only that closing tag ends the block: the text's writer cannot compute the id, so stored
+text under a secret kept in `~/.loom/recall-key` (created once, `0600`): the text's
+writer cannot compute the id, so stored
 text cannot write the block's end, and the same text keeps the same id, so the primer
 stays cacheable across sessions. The plugin also
 rewrites the tag name inside the text, including common lookalike spellings, to
