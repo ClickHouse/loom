@@ -242,11 +242,16 @@ async def test_a_wrong_extra_passage_still_fails_after_the_wait(
 ) -> None:
     example = load_example(monkeypatch)
     monkeypatch.setattr(example, "SEARCH_POLL_S", 0)
+    clean = Server()
+    clean.install(monkeypatch)
+    assert await example.main(sign=str) == 0
     server = Server(support_also_returns=example.FINANCE)
     server.install(monkeypatch)
     assert await example.main(sign=str) == 1
     out = capsys.readouterr().out
     assert "the shared request got" in out
+    # The wait stopped once support came back: no search was repeated for the extra.
+    assert len(server.searches()) == len(clean.searches())
     assert not server.docs and not server.grants
 
 

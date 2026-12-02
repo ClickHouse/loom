@@ -323,7 +323,7 @@ async def ask_in_private_then_in_shared(
 
     # 1. In private, the reply may draw on the note and on both shared collections.
     # Wait only for the expected passages: one that should not be there still fails.
-    own = await search_until(host, private, _holding(NOTE, SUPPORT, FINANCE), ACL_WAIT_S)
+    own = await search_until(host, private, _holding(NOTE, SUPPORT, FINANCE))
     print(f"private reply to {person} may draw on:")
     for passage in own:
         print(f"  {passage['content']}")
@@ -331,7 +331,7 @@ async def ask_in_private_then_in_shared(
         failures.append("the private request did not get the note and both collections")
 
     # 2. In the shared conversation, only on the collection its readers may all see.
-    seen = await search_until(host, shared, _holding(SUPPORT), ACL_WAIT_S)
+    seen = await search_until(host, shared, _holding(SUPPORT))
     print("\nshared reply in channel:support may draw on:")
     for passage in seen:
         print(f"  {passage['content']}")
@@ -395,7 +395,7 @@ async def ask_after_a_revoke(host: Host, person: str, lead: str, support: str) -
     drafted = shared.generation  # a reply is drafted here, from the passages held now
     async with host.as_person(lead, support) as loom:
         await loom.call("grants.revoke", {"subject": f"user:{person}"})
-    left = await search_until(host, shared, _empty, ACL_WAIT_S)
+    left = await search_until(host, shared, _empty)
     print(f"\nafter the revoke, channel:support: {len(left)} passage(s)")
     if left:
         failures.append(f"{len(left)} passage(s) still came back after the revoke")
@@ -422,11 +422,10 @@ async def search_until(
     host: Host,
     talk: Conversation,
     done: Callable[[list[dict[str, str]]], bool],
-    wait_s: float,
 ) -> list[dict[str, str]]:
-    """Search until `done` holds for the passages, or `wait_s` passes. A process may lag
+    """Search until `done` holds for the passages, or ACL_WAIT_S passes. A process may lag
     behind a grant or a revoke for about one ACL poll; the caller checks the last result."""
-    deadline = time.monotonic() + wait_s
+    deadline = time.monotonic() + ACL_WAIT_S
     while True:
         found = list(await host.call_tool(talk, "search", {"query": QUESTION}))
         if done(found) or time.monotonic() >= deadline:
