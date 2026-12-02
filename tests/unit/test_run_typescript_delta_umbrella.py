@@ -8,6 +8,8 @@ import os
 import subprocess
 from pathlib import Path
 
+import pytest
+
 _SCRIPT = (
     Path(__file__).resolve().parents[2] / "scripts" / "scip_harness" / "run_typescript_delta.sh"
 )
@@ -21,7 +23,7 @@ _FAKE_SCIP = """#!/usr/bin/env bash
 for a in "$@"; do
   if [[ -n "${FAIL_TARGET:-}" && "$a" == "$FAIL_TARGET" ]]; then
     echo "error TS5023: Unknown compiler option" >&2
-    exit 1
+    exit "${FAIL_RC:-1}"
   fi
 done
 while [[ $# -gt 0 ]]; do [[ "$1" == "--output" ]] && : >"$2"; shift; done
@@ -176,7 +178,9 @@ def test_a_failing_member_leaves_the_others_and_lists_its_files(tmp_path: Path) 
     assert "--full" in _convert_args(log)
 
 
-def test_a_failing_member_in_a_delta_lists_only_its_window_files(tmp_path: Path) -> None:
+def test_a_failing_member_in_a_delta_lists_every_file_it_owns(tmp_path: Path) -> None:
+    """The converter lists only the window's files as skipped; it needs the rest to
+    know which references in the window lost their definition."""
     repo = _repo(tmp_path)
     (repo / "packages/lib/src/c.ts").write_text("export const c = 1;\n")
     _git(repo, "add", "-A")
@@ -189,8 +193,21 @@ def test_a_failing_member_in_a_delta_lists_only_its_window_files(tmp_path: Path)
     head = _git(repo, "rev-parse", "HEAD")
     proc, log = _run_status(tmp_path, repo, base, head, {"FAIL_TARGET": "packages/lib"})
     assert proc.returncode == 0, proc.stderr
-    assert _failed(log) == ["packages/lib/src/b.ts"]
+    assert _failed(log) == ["packages/lib/src/b.ts", "packages/lib/src/c.ts"]
     assert "--changed-files" in _convert_args(log)
+
+
+@pytest.mark.parametrize("rc", [134, 137])
+def test_a_member_killed_by_a_signal_fails_the_pass(tmp_path: Path, rc: int) -> None:
+    """A V8 heap abort (134) or a SIGKILL (137) says nothing about the member's
+    sources: the pass fails, so the watermark stays and the next pass retries it."""
+    repo = _repo(tmp_path)
+    head = _git(repo, "rev-parse", "HEAD")
+    env = {"FAIL_TARGET": "packages/lib", "FAIL_RC": str(rc)}
+    proc, log = _run_status(tmp_path, repo, "--full", head, env)
+    assert proc.returncode == rc
+    assert not any(line.startswith("convert") for line in log.splitlines())
+    assert not (tmp_path / "delta.json").exists()
 
 
 def test_a_pass_whose_every_member_failed_fails(tmp_path: Path) -> None:

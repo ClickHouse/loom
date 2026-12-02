@@ -172,10 +172,16 @@ def main(argv: list[str] | None = None) -> int:
     projects = args.project or None
     known = args.known_project or None
     if args.failed_paths is not None:
-        lines = args.paths.read_text(encoding="utf-8").splitlines() if args.paths else []
+        # git prints a name that is not UTF-8 as its raw bytes
+        text = (
+            args.paths.read_text(encoding="utf-8", errors="surrogateescape") if args.paths else ""
+        )
+        lines = text.splitlines()
         candidates = [line for line in lines if line]
         failed = owned_by(candidates, args.failed_project, known or args.failed_project)
-        args.failed_paths.write_text("".join(f"{path}\n" for path in failed), encoding="utf-8")
+        args.failed_paths.write_text(
+            "".join(f"{path}\n" for path in failed), encoding="utf-8", errors="surrogateescape"
+        )
     merge_indexes(args.indexes, args.output, projects, known)
     return 0
 

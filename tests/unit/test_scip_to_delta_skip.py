@@ -254,6 +254,50 @@ def test_a_document_that_calls_into_a_failed_member_is_skipped_too(tmp_path: Pat
     assert plain["files"][0]["edges"] == []
 
 
+def test_failed_files_are_warned_about_and_counted(tmp_path: Path, capsys) -> None:
+    """A failed member's files are named on stderr in the skipped-document format the
+    server logs, and counted in `skipped_failed`; a window only its own."""
+    conv = _converter()
+    index = _index_with(tmp_path, "g")
+    whole = conv.convert(
+        str(index), None, [], "h" * 40, "b" * 40, source_root="", failed=["pkg/b.ts", "pkg/c.ts"]
+    )
+    assert whole["stats"]["skipped_failed"] == 2
+    err = capsys.readouterr().err
+    assert f"{conv.SKIPPED_WARNING} 'pkg/b.ts'" in err
+    assert f"{conv.SKIPPED_WARNING} 'pkg/c.ts'" in err
+    window = conv.convert(
+        str(index),
+        {"src/a.cpp", "pkg/b.ts"},
+        [],
+        "h" * 40,
+        "b" * 40,
+        source_root="",
+        failed=["pkg/b.ts", "pkg/c.ts"],
+    )
+    assert window["stats"]["skipped_failed"] == 1
+    err = capsys.readouterr().err
+    assert f"{conv.SKIPPED_WARNING} 'pkg/b.ts'" in err
+    assert "pkg/c.ts" not in err
+
+
+def test_a_caller_whose_callee_file_is_outside_the_window_is_skipped(tmp_path: Path) -> None:
+    """The window holds the caller and another file of the failed member, not the
+    callee's file: the caller is skipped all the same, and only the window is listed."""
+    index, root = _ts_index(tmp_path, with_b=False)
+    delta = _converter().convert(
+        str(index),
+        {"pkg/a/a.ts", "pkg/b/other.ts"},
+        [],
+        "h" * 40,
+        "b" * 40,
+        source_root=str(root),
+        failed=["pkg/b/b.ts", "pkg/b/other.ts"],
+    )
+    assert delta["files"] == []
+    assert delta["skipped_files"] == ["pkg/a/a.ts", "pkg/b/other.ts"]
+
+
 def test_a_window_lists_only_its_own_failed_documents(tmp_path: Path) -> None:
     """The index-wide passes meet a bad document the window does not hold: it is warned
     about and counted, but not listed, so the server marks only what the window asked."""

@@ -1314,9 +1314,14 @@ class DeltaStream:
         scip_pb2 = _ensure_scip_pb2()
         data = _read_index(index_path)
         self._skips = _Skips(stop_on_failed_document, whole=changed is None)
-        # files whose indexer run failed: in no index, their rows stay, marked stale
+        # files whose indexer run failed: in no index, their rows stay, marked stale.
+        # The delta's own are warned about and counted as skipped documents; the rest
+        # tell `_ts_needs_failed_kind` which definitions the index lacks.
         self._failed = set(failed or ())
-        self._skips.paths.update(self._failed)
+        failure = RuntimeError("its indexer run failed")
+        for path in sorted(self._failed):
+            if changed is None or path in changed:
+                self._skips.add(path, failure, -1)
         self._changed = changed
         self._run = _prepare(
             data, scip_pb2, source_root, exclude_generated, path_prefix, self._skips
