@@ -58,6 +58,11 @@ Keep the signer and worker profile digest in agreement.
 Any account, profile, selection or authority change requires a current grant.
 An access check returns a content digest and fetch time without the body.
 
+`read_limits` sets `concurrent` (1 to 256 reads), `concurrent_per_org` (1 to
+`concurrent`), `timeout_seconds` (at most 30) and `content_bytes` (1 to
+4,000,000). A document's text is capped by the smaller of `content_bytes` and
+the profile's `max_content_bytes`; a larger one returns `unsupported`.
+
 Read slots stay occupied until the worker sends the response, the deadline
 expires, or the request disconnects. Startup rejects configurations where
 `concurrent × content_bytes` exceeds 8 MiB, or `concurrent × max_wire_bytes`
@@ -310,11 +315,13 @@ exceeds the proxy's limit.
 profile is selected. It needs Docker Engine 28 or later, which provides the
 isolated gateway mode of the `worker-ingress` network. Place the worker
 configuration and public grant verifier, and with `vault.custom_ca` the
-`vault-ca.pem` roots, under `operator/worker/config`, the
-credential service token under `operator/worker/credentials`, and the TLS
-server chain, private key and trusted client CA under `operator/proxy`. Supply
-these files through deployment secret management and keep them out of the
-image and repository.
+`vault-ca.pem` roots, under `operator/worker/config`, the credential service
+token under `operator/worker/credentials`, and the TLS server chain, private key
+and trusted client CA under `operator/proxy`. Supply these files through
+deployment secret management and keep them out of the image and repository. The
+proxy reads `server-chain.pem`, `server-key.pem` and `client-ca.pem` from
+`operator/proxy`; nginx runs as UID `10001`, so make `server-key.pem` readable
+by that UID only, for example owned by `root:10001` with mode `0440`.
 
 The proxy is reachable only from the internal `worker-ingress` network. Attach
 the approved grant issuer to that network and configure it to verify the proxy
