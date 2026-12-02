@@ -970,6 +970,11 @@ def test_the_github_release_notes_start_at_the_previous_final() -> None:
         if step.get("id") == "publish-release"
     ]
     assert create["env"]["PREVIOUS_TAG"] == "${{ needs.version.outputs.previous }}"
+    assert job["outputs"]["previous_version"] == "${{ steps.checks.outputs.previous_version }}"
+    assert 'echo "previous_version=${previous#v}" >> "$GITHUB_OUTPUT"' in checks["run"]
+    # The outside check upgrades from that final.
+    outside = workflow["jobs"]["release-check"]["with"]
+    assert outside["previous_version"] == "${{ needs.version.outputs.previous_version }}"
 
 
 @pytest.mark.parametrize("outcome", ["absent", "draft", "lookup-error", "publish-error"])

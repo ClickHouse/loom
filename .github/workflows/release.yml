@@ -123,8 +123,9 @@ jobs:
           echo "Releasing v$VERSION (prerelease: $PRERELEASE, dry run: $DRY_RUN)"
       # Every version file names the tag's final, the candidate order holds, and the
       # chart's own version moved (release-process.md); check-tag skips off the tag's
-      # commit in a dry run. `previous` is the tag the generated release notes start
-      # from (the release CLI's --notes-start-tag).
+      # commit in a dry run. `previous` is the final the release body's generated list
+      # starts from (release_body.sh) and, as `previous_version`, the release the outside
+      # check upgrades from.
       - name: Version files, the candidate order and the chart
         id: checks
         env:
@@ -140,8 +141,9 @@ jobs:
           echo "previous=$previous" >> "$GITHUB_OUTPUT"
           echo "previous_version=${previous#v}" >> "$GITHUB_OUTPUT"
       # A tag's first run stops here, before any image is tagged, when a final has no
-      # reviewed notes; github-release reads them again. A dispatch on the tag skips
-      # this, so a release made before the notes rule can still be recovered.
+      # reviewed notes; github-release reads them again only to create the release. A
+      # dispatch on the tag skips this, so an edit to the pull request's description
+      # after the tag run cannot fail a recovery of a release that exists.
       - name: The release pull request's reviewed notes
         if: github.event_name == 'push'
         env:

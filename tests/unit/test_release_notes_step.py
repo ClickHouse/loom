@@ -174,6 +174,27 @@ def test_a_release_body_over_githubs_limit_keeps_the_compare_link_of_the_generat
     assert body == f"\n{NOTES}\n{COMPARE}\n"
 
 
+def test_the_release_body_fails_when_github_generates_no_notes(tmp_path: Path) -> None:
+    stubs = tmp_path / "bin"
+    stubs.mkdir()
+    (stubs / "gh").write_text("#!/bin/sh\necho 'HTTP 502' >&2\nexit 1\n")
+    (stubs / "gh").chmod(0o755)
+    (tmp_path / "notes.md").write_text(NOTES)
+    done = subprocess.run(
+        ["bash", str(BODY), str(tmp_path / "notes.md"), str(tmp_path / "body.md")],
+        env={
+            "PATH": f"{stubs}{os.pathsep}{os.environ['PATH']}",
+            "GITHUB_REPOSITORY": "ClickHouse/loom",
+            "GITHUB_REF_NAME": "v1.4.0",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.returncode != 0
+    assert not (tmp_path / "body.md").exists()
+
+
 def test_the_release_is_created_with_the_assembled_body() -> None:
     (create,) = [
         s

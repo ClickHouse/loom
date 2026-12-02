@@ -170,7 +170,7 @@ Release and its files' signatures, the registry publishes, `release-check`, the 
 check (`scripts/release/published_images.sh`) with the skipped-build path it selects, the
 candidate-order check (`prepare.py check-tag`, which a dry run of a branch skips with a notice),
 and the chart check when the version is already tagged on another commit, and the reviewed release
-notes, which only a tag push reads.
+notes, which only a run on a tag reads.
 
 ## Before the first release
 
@@ -437,6 +437,17 @@ A run that stopped in `clickhouse` published nothing.
 
 A recovery dispatch reaches the same registry jobs after the outside checks pass. GitHub
 environment approvals govern each registry upload.
+
+### A bad SDK
+
+A registry never takes a version back, and a version number is never reused: the fix is a new
+patch. Until it is out, keep pinned installs working and steer new ones away:
+
+- **PyPI**: yank the release in the project's settings (the release, then Yank, with the reason).
+- **npm**: `npm deprecate @clickhouse/loom@X.Y.Z "<reason>; use <fixed version>"`, and move each
+  dist-tag it took back to the version that held it before
+  (`npm dist-tag add @clickhouse/loom@<that version> latest`, or `release-X.Y` for a patch line).
+- **crates.io**: `cargo yank --version <crate version> clickhouse-loom`.
 
 ## Installing from a GitHub Release
 
