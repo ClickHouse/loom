@@ -49,9 +49,11 @@ class _Provider:
     validate: Callable[[str], str]
     # (repository id, private, context) from one visibility check.
     observe: Callable[[str, str], Awaitable[tuple[int, bool, str]]]
-    # (rows read, records by table plus the `domain.RETRACTED` item numbers, the stream's
+    # (rows read, records by table, the numbers of items retracted upstream, the stream's
     # next cursor or None to keep it).
-    fetch: Callable[[dict[str, Any], str, Any, str, str], Awaitable[tuple[int, _Records, Any]]]
+    fetch: Callable[
+        [dict[str, Any], str, Any, str, str], Awaitable[tuple[int, _Records, list[int], Any]]
+    ]
 
 
 def _restricts(current: dict[str, Any], proof: _Observation | None) -> bool:
@@ -299,11 +301,11 @@ async def _fetch(
 
 async def _github_fetch(
     row: dict[str, Any], stream: str, state: Any, token: str, context: str
-) -> tuple[int, _Records, str | None]:
+) -> tuple[int, _Records, list[int], str | None]:
     since = domain.timestamp(state) if state is not None else None
     batch, records = await _fetch(row, stream, since, token)
     cursor = domain.next_cursor(batch.items, complete=batch.complete, previous=since)
-    return len(batch.items), records, cursor.isoformat() if cursor is not None else None
+    return len(batch.items), records, [], cursor.isoformat() if cursor is not None else None
 
 
 _PROVIDERS = {
@@ -340,6 +342,7 @@ async def _publish(
     cursor: Any,
     records: _Records,
     proof: _Observation,
+    retracted: tuple[int, ...] | list[int] = (),
 ) -> bool:
     """Publish one stream's records and then its cursor; a None cursor keeps the stored one."""
     async with fenced(_key(target)) as uncertain:
@@ -354,8 +357,7 @@ async def _publish(
         # A retracted item's stored comments are rewritten without text in bounded parts:
         # with more left, the cursor stays and the next turn repeats the scan, which skips
         # the comments already rewritten.
-        retracted = [int(item["number"]) for item in records.get(domain.RETRACTED, [])]
-        stored, more = await store.item_comments(ch, row["org"], row["repository"], retracted)
+        stored, more = await store.item_comments(ch, row["org"], row["repository"], list(retracted))
         if more:
             cursor = None
         # Reset before the first public write so an interrupted replay resumes.
@@ -368,7 +370,7 @@ async def _publish(
         )
         uncertain(True)
         await _put(ch, current, spec.purpose)
-        tables = {table: items for table, items in records.items() if table != domain.RETRACTED}
+        tables = dict(records)
         if stored:
             blank = [comment | {"body": "", "author": ""} for comment in stored]
             tables["feed_comments"] = [*tables.get("feed_comments", []), *blank]
@@ -416,12 +418,14 @@ async def sync(
                     raise domain.FeedInputError("repository identity changed")
                 if row["is_private"] and not proof.private:
                     state = None
-                count, records, cursor = await spec.fetch(row, stream, state, token, proof.context)
+                count, records, retracted, cursor = await spec.fetch(
+                    row, stream, state, token, proof.context
+                )
             except (Exception, asyncio.CancelledError):  # rejected scans invalidate visibility
                 await _hide(ch, row, target, owner_uuid, spec.purpose, proof=proof)
                 raise
             published = await _publish(
-                ch, spec, row, owner_uuid, target, stream, cursor, records, proof
+                ch, spec, row, owner_uuid, target, stream, cursor, records, proof, retracted
             )
             if not published:
                 raise domain.FeedInputError("feed changed while fetching; retry the turn")

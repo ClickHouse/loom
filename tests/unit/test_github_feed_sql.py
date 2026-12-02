@@ -423,7 +423,7 @@ def test_a_trashed_linear_issue_and_its_comments_stop_serving_their_text():
     assert rows == [{"title": "", "body": "\n", "number": 7}]
 
 
-def test_a_rewritten_comment_is_not_read_again_for_rewriting():
+def test_a_rewritten_comment_is_not_read_again_for_rewriting(monkeypatch):
     team = "6f1d3c1e-2b9a-4c47-9a2e-0d6f2f1b8a11"
     identity = app.identity("team", "process:tracker-linear-feed") | {"repository": "acme/ENG"}
     copied = linear_domain.comment_row(
@@ -454,3 +454,9 @@ def test_a_rewritten_comment_is_not_read_again_for_rewriting():
         [],
         False,
     )
+    # Past the bound, one part is read and more are said to be left.
+    second = copied | {"comment_id": copied["comment_id"] + 1}
+    monkeypatch.setattr(store, "MAX_RETRACTED_COMMENTS", 1)
+    two = [*base, _insert_recorded("feed_comments", second | identity)]
+    part, more = asyncio.run(store.item_comments(Reads(two), "team", "acme/ENG", [7]))
+    assert len(part) == 1 and more

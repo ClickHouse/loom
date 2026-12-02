@@ -367,7 +367,11 @@ async def test_a_large_rewrite_keeps_the_cursor_until_it_is_done(env, monkeypatc
         dict(comment_id=11, item_number=3, review=0, created_at=NOW, updated_at=NOW)
     ]
     env.comments_left = True
+    saved = {"since": stamp(1)}
+    env.row = env.row | {"cursors": json.dumps({"items": saved})}
     await sync()
-    # A part was rewritten; the items cursor stays, so the next turn repeats the scan.
+    # A part was rewritten; the items cursor stays, so the next turn repeats the scan,
+    # and the comments stream still runs.
     assert any(rows and rows[0]["body"] == "" for _, rows, _, _ in env.records)
-    assert "items" not in json.loads(env.row["cursors"])
+    assert json.loads(env.row["cursors"])["items"] == saved
+    assert [call.args[1] for call in pages.await_args_list] == ["items", "comments"]
