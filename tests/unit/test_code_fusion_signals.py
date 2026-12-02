@@ -215,6 +215,99 @@ def test_a_report_that_mentions_a_test_and_a_release_keeps_both_path_penalties()
     assert request[-1].path == impl.path
 
 
+def test_an_absolute_path_is_not_what_a_question_asks_for() -> None:
+    """An absolute path says where a file is on a machine, to the end of its run."""
+    assert not asks_for_tests("the linter ignores the option: lint --order=strict /tmp/test.py")
+    assert not asks_for_tests('File "/srv/ci/runner/app.py", line 3, in upload')
+    assert not asks_for_tests("the run with --rcfile=/tmp/tests/lintrc ignores the option")
+    assert not asks_for_docs("open ~/docs/notes.txt and compare the totals")
+    # one of a single segment after an option, a quote or a host
+    assert not asks_for_tests("the run with --rootdir=/tests ignores the option")
+    assert not asks_for_tests('the run with cwd="/tests" ignores the option')
+    assert not asks_for_docs("copy the totals from host:/docs first")
+    # a file mention, and a path that starts at a drive letter
+    assert not asks_for_tests("the linter ignores the option in @/tmp/test.py")
+    assert not asks_for_tests(r"the linter ignores the option: lint C:\tmp\test.py")
+    assert not asks_for_tests("the linter ignores the option: lint C:/tmp/test.py")
+
+
+def test_a_question_asks_by_a_relative_path_a_base_name_or_a_word_outside_a_path() -> None:
+    assert asks_for_tests("why does tests/test_io.py fail")
+    assert asks_for_tests("why does test_io.py fail")
+    assert asks_for_docs("what does docs/conf.py set")
+    assert asks_for_docs("the retry default in README.md is wrong")
+    assert asks_for_tests("the test in /tmp/test.py fails")
+    # two alternatives, not a path
+    assert asks_for_tests("why do test_put()/test_get() both time out")
+    assert asks_for_tests("which of `unit`/`integration` runs first")
+    # a slash after a glob or a placeholder is in a relative path
+    assert asks_for_tests("which files match **/tests/** here")
+    assert asks_for_tests("why does <repo>/tests/test_io.py fail")
+    assert asks_for_docs("what does ${ROOT}/docs/guide.md say about retries")
+
+
+def test_a_reproducer_path_keeps_the_test_path_penalty() -> None:
+    test = _u("tests/functional/wrong_order.py", 0.031)
+    impl = _u("pkg/checkers/imports.py", 0.030)
+    out = _apply_fusion_signals([test, impl], "lint --order=strict /tmp/test.py reports no error")
+    assert out[0].path == impl.path
+    asked = _apply_fusion_signals([test, impl], "which test covers lint --order=strict /tmp/a.py")
+    assert asked[0].path == test.path
+
+
+def test_a_file_an_absolute_path_names_keeps_its_score() -> None:
+    """A path into a checkout asks for no tests, and says which file is meant."""
+    named, other = _u("tests/test_io.py", 0.031), _u("tests/test_cache.py", 0.031)
+    impl = _u("pkg/io.py", 0.030)
+    for spelled in (
+        "/srv/app/tests/test_io.py",
+        '"/srv/app/tests/test_io.py",',
+        "@/srv/app/tests/test_io.py:12",
+        r"C:\srv\app\tests\test_io.py",
+    ):
+        assert not asks_for_tests(f"why does {spelled} fail")
+        out = _apply_fusion_signals([other, impl, named], f"why does {spelled} fail")
+        assert [u.path for u in out] == [named.path, impl.path, other.path], spelled
+    guide, notes = _u("docs/guide.md", 0.031), _u("docs/notes.md", 0.031)
+    out = _apply_fusion_signals(
+        [notes, impl, guide], "what does /srv/app/docs/guide.md say of it", prose_penalty=0.25
+    )
+    assert [u.path for u in out] == [guide.path, impl.path, notes.path]
+    # a path that ends in another file's name, or in one segment of this one, names neither
+    for spelled in (
+        "/srv/app/tests/test_io.py.orig",
+        "/srv/app/tests/test_io.py/x",
+        "/tmp/test_io.py",
+    ):
+        out = _apply_fusion_signals([named, impl], f"compare {spelled} with the upload")
+        assert out[0].path == impl.path, spelled
+    root = _u("test_io.cpp", 0.031)
+    assert _apply_fusion_signals([root, impl], "compare /tmp/test_io.cpp")[0].path == impl.path
+
+
+def test_an_issue_body_names_a_file_by_an_absolute_path_only_in_its_opening(monkeypatch) -> None:
+    monkeypatch.setattr(settings, "code_search_query_max_tokens", 48)
+    test, impl = _u("tests/test_io.py", 0.031), _u("pkg/io.py", 0.030)
+    body, path = " ".join(_WORDS[:56]), "/srv/app/tests/test_io.py"
+    assert _apply_fusion_signals([test, impl], f"fix {path} {body}")[0].path == test.path
+    # a traceback path of a pasted report says where the fault showed
+    assert _apply_fusion_signals([test, impl], f'{body} File "{path}", line 3')[0].path == impl.path
+    last = _INTENT_HEAD_LEXEMES - 1
+    opening, rest = " ".join(_WORDS[:last]), " ".join(_WORDS[last:56])
+    assert _apply_fusion_signals([test, impl], f"{opening} {path} {rest}")[0].path == test.path
+    opening, rest = " ".join(_WORDS[: last + 1]), " ".join(_WORDS[last + 1 : 56])
+    assert _apply_fusion_signals([test, impl], f"{opening} {path} {rest}")[0].path == impl.path
+
+
+def test_the_opening_of_an_issue_body_is_counted_without_its_absolute_paths(monkeypatch) -> None:
+    monkeypatch.setattr(settings, "code_search_query_max_tokens", 48)
+    last = _INTENT_HEAD_LEXEMES - 1
+    opening, body = " ".join(_WORDS[:last]), " ".join(_WORDS[last:])
+    assert asks_for_tests(f"/tmp/repro/check.py:12 {opening} tests {body}")
+    # the words of a relative path are lexemes of the opening
+    assert not asks_for_tests(f"repro/check.py:12 {opening} tests {body}")
+
+
 def test_prose_paths_are_matched_by_file_not_by_directory_word() -> None:
     from server.code.app.search.priors import is_prose_path
 

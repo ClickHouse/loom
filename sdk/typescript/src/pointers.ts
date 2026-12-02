@@ -402,10 +402,26 @@ function camelParts(piece: string): string[] {
   return parts;
 }
 
-/** The index's lexemes of a query that can say what it asks for: each identifier, then
- *  its snake_case, camelCase and letter-digit parts when it has several, lowercased, two
- *  characters or more, in first-seen order; of a long query, the opening ones. */
-function intentLexemes(query: string): string[] {
+// An absolute path of a query, to the end of its run of text without white space, as the
+// index reads one. It starts at a slash, at the `~/` of a home directory or at a drive
+// letter (`C:\`), where the run opens or after `=`, `:`, `@`, a quote or an opening
+// bracket. Neither slash of a URL's `://` starts one, and neither does the slash after a
+// glob or a placeholder (`**/tests/**`, `<repo>/tests/test_io.py`), which is in a
+// relative path, or the slash between two quoted alternatives (`"unit"/"integration"`).
+const ABSOLUTE_PATH_RE = /(?<![^\s=:@"'`([{])(?:~?\/(?![/"'`])|[A-Za-z]:(?:\\|\/(?!\/)))\S*/g;
+
+/** `query` without its absolute paths (`/tmp/test.py`, `--rcfile=/etc/lint/rc`,
+ *  `~/docs/notes`, `C:\tmp\test.py`): one says where a file is on a machine, not what is
+ *  asked. A relative path and a file's base name are kept, so `why does
+ *  tests/test_io.py fail` and `why does test_io.py fail` ask about a test. */
+function askedText(query: string): string {
+  return query.replace(ABSOLUTE_PATH_RE, " ");
+}
+
+/** The index's lexemes of a query: each identifier, then its snake_case, camelCase and
+ *  letter-digit parts when it has several, lowercased, two characters or more, in
+ *  first-seen order. */
+function lexemes(query: string): string[] {
   const seen = new Set<string>();
   const add = (token: string) => {
     if (token.length >= 2) seen.add(token.toLowerCase());
@@ -418,8 +434,14 @@ function intentLexemes(query: string): string[] {
       .flatMap((token) => token.match(/[A-Za-z]+|[0-9]+/g) ?? []);
     if (parts.length > 1) parts.forEach(add);
   }
-  const all = [...seen];
-  return all.length > LONG_QUERY_LEXEMES ? all.slice(0, INTENT_HEAD_LEXEMES) : all;
+  return [...seen];
+}
+
+/** The lexemes of a query that can say what it asks for: those of `askedText(query)`;
+ *  of a long query, the opening ones. */
+function intentLexemes(query: string): string[] {
+  const read = lexemes(askedText(query));
+  return lexemes(query).length > LONG_QUERY_LEXEMES ? read.slice(0, INTENT_HEAD_LEXEMES) : read;
 }
 
 const escapeRe = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -436,10 +458,12 @@ function namesDefinition(text: string, unit: PointerUnit): boolean {
 
 /** Whether `text` names the file at `path`, as the path spells it: by the path or a tail
  *  of two or more of its segments, by its base name after `./`, or by a bare base name
- *  that has an extension. */
+ *  that has an extension. A backslash of `text` is read as a slash, so a Windows path
+ *  names its file. */
 function namesFile(text: string, path: string): boolean {
+  const slashed = text.replace(/\\/g, "/");
   const has = (before: string, name: string) =>
-    new RegExp(`(?<![${before}])${name}(?![A-Za-z0-9_/-]|\\.[A-Za-z0-9_])`).test(text);
+    new RegExp(`(?<![${before}])${name}(?![A-Za-z0-9_/-]|\\.[A-Za-z0-9_])`).test(slashed);
   const segments = path.split("/");
   for (let first = 0; first < segments.length - 1; first++)
     if (has("A-Za-z0-9_.-", escapeRe(segments.slice(first).join("/")))) return true;

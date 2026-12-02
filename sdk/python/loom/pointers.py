@@ -483,11 +483,27 @@ _LETTERS_OR_DIGITS = re.compile(r"[A-Za-z]+|[0-9]+")
 _WORD = "A-Za-z0-9_"
 
 
-def _intent_lexemes(query: str) -> list[str]:
-    """The index's lexemes of a query that can say what it asks for: each identifier,
-    then its snake_case, camelCase and letter-digit parts when it has several,
-    lowercased, two characters or more, in first-seen order; of a long query, the
-    opening ones."""
+# An absolute path of a query, to the end of its run of text without white space, as the
+# index reads one. It starts at a slash, at the `~/` of a home directory or at a drive
+# letter (`C:\`), where the run opens or after `=`, `:`, `@`, a quote or an opening
+# bracket. Neither slash of a URL's `://` starts one, and neither does the slash after a
+# glob or a placeholder (`**/tests/**`, `<repo>/tests/test_io.py`), which is in a
+# relative path, or the slash between two quoted alternatives (`"unit"/"integration"`).
+_ABSOLUTE_PATH = re.compile(r"""(?<![^\s=:@"'`(\[{])(?:~?/(?![/"'`])|[A-Za-z]:(?:\\|/(?!/)))\S*""")
+
+
+def _asked_text(query: str) -> str:
+    """`query` without its absolute paths (`/tmp/test.py`, `--rcfile=/etc/lint/rc`,
+    `~/docs/notes`, `C:\\tmp\\test.py`): one says where a file is on a machine, not what
+    is asked. A relative path and a file's base name are kept, so `why does
+    tests/test_io.py fail` and `why does test_io.py fail` ask about a test."""
+    return _ABSOLUTE_PATH.sub(" ", query)
+
+
+def _lexemes(query: str) -> list[str]:
+    """The index's lexemes of a query: each identifier, then its snake_case, camelCase
+    and letter-digit parts when it has several, lowercased, two characters or more, in
+    first-seen order."""
     seen: dict[str, None] = {}
     for ident in _IDENTIFIER.findall(query):
         parts = [
@@ -499,8 +515,14 @@ def _intent_lexemes(query: str) -> list[str]:
         for token in (ident, *(parts if len(parts) > 1 else ())):
             if len(token) >= 2:
                 seen.setdefault(token.lower())
-    found = list(seen)
-    return found[:INTENT_HEAD_LEXEMES] if len(found) > LONG_QUERY_LEXEMES else found
+    return list(seen)
+
+
+def _intent_lexemes(query: str) -> list[str]:
+    """The lexemes of a query that can say what it asks for: those of
+    `_asked_text(query)`; of a long query, the opening ones."""
+    read = _lexemes(_asked_text(query))
+    return read[:INTENT_HEAD_LEXEMES] if len(_lexemes(query)) > LONG_QUERY_LEXEMES else read
 
 
 def _names_definition(text: str, unit: Mapping[str, Any]) -> bool:
@@ -515,10 +537,12 @@ def _names_definition(text: str, unit: Mapping[str, Any]) -> bool:
 def _names_file(text: str, path: str) -> bool:
     """Whether `text` names the file at `path`, as the path spells it: by the path or a
     tail of two or more of its segments, by its base name after `./`, or by a bare base
-    name that has an extension."""
+    name that has an extension. A backslash of `text` is read as a slash, so a Windows
+    path names its file."""
+    slashed = text.replace("\\", "/")
 
     def has(before: str, name: str) -> bool:
-        return bool(re.search(rf"(?<![{before}]){name}(?![{_WORD}/-]|\.[{_WORD}])", text))
+        return bool(re.search(rf"(?<![{before}]){name}(?![{_WORD}/-]|\.[{_WORD}])", slashed))
 
     segments = path.split("/")
     for first in range(len(segments) - 1):

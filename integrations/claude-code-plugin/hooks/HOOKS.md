@@ -802,7 +802,15 @@ in.
   directory. The hook reads whether a request asks for tests as the search
   ranking does: from every search term (a word or a part of an identifier) of
   a request of at most 48 terms, and from the first 16 of a longer one, so an
-  issue that names a test where the fault showed does not ask for tests.
+  issue that names a test where the fault showed does not ask for tests. The
+  words of an absolute path (`/tmp/test.py`, `--rcfile=/etc/lint/rc`,
+  `@/tmp/test.py`, `C:\tmp\test.py`) count toward the 48 and are not read for
+  what is asked, nor counted among the first 16 of a longer request; those of
+  a relative path (`tests/test_io.py`) and of a file's base name
+  (`test_io.py`) are read. An absolute path still names the file it ends in:
+  `/srv/app/tests/test_io.py` names `tests/test_io.py`, and so does
+  `C:\app\tests\test_io.py`, because a backslash of the prompt is read as a
+  slash.
   Whether a request asks for documentation is read from the same terms: one
   of `doc`, `docs`, `documentation`, `documented`, `readme`, `changelog`,
   `release`, `releases`, `guide`, `tutorial` and `manual`, the words for

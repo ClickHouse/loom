@@ -482,10 +482,29 @@ function lexemes(query) {
   return [...seen];
 }
 
-/** The lexemes of `query` that can say what it asks for. */
+// An absolute path of a query, to the end of its run of text without white
+// space, as the index reads one. It starts at a slash, at the `~/` of a home
+// directory or at a drive letter (`C:\`), where the run opens or after `=`,
+// `:`, `@`, a quote or an opening bracket. Neither slash of a URL's `://`
+// starts one, and neither does the slash after a glob or a placeholder
+// (`**/tests/**`, `<repo>/tests/test_io.py`), which is in a relative path, or
+// the slash between two quoted alternatives (`"unit"/"integration"`).
+const ABSOLUTE_PATH_RE = /(?<![^\s=:@"'`([{])(?:~?\/(?![/"'`])|[A-Za-z]:(?:\\|\/(?!\/)))\S*/g;
+
+/** `query` without its absolute paths (`/tmp/test.py`,
+ *  `--rcfile=/etc/lint/rc`, `~/docs/notes`, `C:\tmp\test.py`): one says where
+ *  a file is on a machine, not what is asked. A relative path and a file's
+ *  base name are kept, so `why does tests/test_io.py fail` and `why does
+ *  test_io.py fail` ask about a test. */
+function askedText(query) {
+  return String(query || "").replace(ABSOLUTE_PATH_RE, " ");
+}
+
+/** The lexemes of `query` that can say what it asks for: those of
+ *  `askedText(query)`, or the opening ones when `query` is an issue body. */
 function intentLexemes(query) {
-  const all = lexemes(query);
-  return all.length > LONG_QUERY_LEXEMES ? all.slice(0, INTENT_HEAD_LEXEMES) : all;
+  const read = lexemes(askedText(query));
+  return lexemes(query).length > LONG_QUERY_LEXEMES ? read.slice(0, INTENT_HEAD_LEXEMES) : read;
 }
 
 /** Whether the index reads `query` as asking for tests. */
@@ -517,9 +536,12 @@ function namesDefinition(text, unit) {
  *  a checkout prefix cannot be told from another directory. Before a bare
  *  base name no directory stands: a path of another directory that ends in
  *  the same name names another file. A base name with no extension
- *  (`CHANGES`) is a word of too many prompts. */
+ *  (`CHANGES`) is a word of too many prompts. A backslash of `text` is read
+ *  as a slash, so a Windows path (`C:\app\docs\howto\retry.rst`) names its
+ *  file. */
 function namesFile(text, path) {
-  const has = (before, name) => new RegExp(`(?<![${before}])${name}(?![A-Za-z0-9_/-]|\\.[A-Za-z0-9_])`).test(text);
+  const slashed = text.replace(/\\/g, "/");
+  const has = (before, name) => new RegExp(`(?<![${before}])${name}(?![A-Za-z0-9_/-]|\\.[A-Za-z0-9_])`).test(slashed);
   const segments = path.split("/");
   for (let first = 0; first < segments.length - 1; first++)
     if (has("A-Za-z0-9_.-", escapeRe(segments.slice(first).join("/")))) return true;

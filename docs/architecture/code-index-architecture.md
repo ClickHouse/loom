@@ -755,13 +755,31 @@ A question asks for tests when it holds a test word (`test`, `pytest`, `fixture`
 `ci`), and for documentation when it holds a documentation word (`docs`, `changelog`,
 `tutorial`). Test intent turns off the test-path penalty, the generated-file penalty, the fan-in
 prior, the kind prior and per-file saturation, and lets the definition leg return a definition on a
-test path; documentation intent turns off the prose penalty. A
-question with more lexemes than `LOOM_CODE_SEARCH_QUERY_MAX_TOKENS` is an issue body,
+test path; documentation intent turns off the prose penalty.
+
+An absolute path asks for neither, because it says where a file is on a machine. It
+starts at a slash, at `~/` or at a drive letter (`C:\`), at the start of a run of text
+without white space or after `=`, `:`, `@`, a quote or an opening bracket
+(`/tmp/test.py`, `--rcfile=/etc/lint/rc`, `"/srv/app/upload.py"`, `@/tmp/test.py`,
+`C:\tmp\test.py`), and is left out to the end of its run. A relative path and a file's
+base name are read, a relative path after a glob or a placeholder among them, so `why
+does tests/test_io.py fail`, `why does test_io.py fail` and `<repo>/tests/test_io.py`
+ask for tests. A slash between two quoted alternatives (`"unit"/"integration"`) starts
+no path.
+
+An absolute path names the file it ends in when it ends in that file's whole path in the
+index and the path has two segments or more: `why does /srv/app/tests/test_io.py fail`
+asks for no tests and names `tests/test_io.py`. The named file takes neither the
+test-path nor the prose penalty, and the definition leg returns a definition in it. Every
+other test stays ranked down, and nothing else that test intent turns off changes.
+
+A question with more lexemes than `LOOM_CODE_SEARCH_QUERY_MAX_TOKENS` is an issue body,
 where such a word names where a fault showed: a traceback path, a version listing, a
 link. Only its first 16 lexemes are read for intent, which hold the title of a report
-or the request a long prompt opens with. They are counted in the question as sent, so a
-template's headings before the title are among them. A long prompt that states its
-request after that opening is ranked as a report.
+or the request a long prompt opens with. They are counted in the question as sent,
+without its absolute paths, so a template's headings before the title are among them.
+An absolute path names a file only when it starts among them. A long prompt that states
+its request after that opening is ranked as a report.
 
 With `LOOM_CODE_SEARCH_REPORT_PROSE` on, a report that long is searched by its prose.
 The lexical leg keeps the 32 rarest lexemes of a long question, and in a report with a
