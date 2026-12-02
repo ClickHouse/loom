@@ -244,7 +244,7 @@ describe("Recent search with one key written by two sessions", () => {
     expect(rows).toHaveLength(2);
     await userEvent.click(rows[1]!);
     expect(useStore.getState().inspectedScope).toEqual({ namespace: "bob", exact: true });
-    expect(document.querySelectorAll('[data-active]')).toHaveLength(1);
+    expect(document.querySelectorAll("[data-active]")).toHaveLength(1);
   });
 
   it("builds a foreign hit's bulk identity in its own namespace, and holds it to that namespace's role", async () => {
@@ -358,7 +358,13 @@ describe("Recent search with one key written by two sessions", () => {
       if (!opts?.prefix)
         return { entries: opts?.contains ? [] : [written("two")], total: 1, today: 0, truncated: false };
       const offset = opts.offset ?? 0;
-      return { entries: all.slice(offset, offset + 10), total: all.length, today: 0, truncated: false };
+      return {
+        entries: all.slice(offset, offset + 10),
+        total: all.length,
+        today: 0,
+        truncated: false,
+        namespace_version: "1",
+      };
     });
     vi.mocked(searchMemory).mockResolvedValue({ results: [ranked("one")], embedding_model: "fake" } as never);
     await search();
@@ -394,7 +400,14 @@ describe("Recent search with one key written by two sessions", () => {
       const offset = opts.offset ?? 0;
       const entries =
         offset === 0 ? [] : [written("one", { sensitivity: "high", version: 2, version_text: "2", value: null })];
-      return { entries, rows_read: offset === 0 ? 10 : 1, total: 11, today: 0, truncated: offset === 0 };
+      return {
+        entries,
+        rows_read: offset === 0 ? 10 : 1,
+        total: 11,
+        today: 0,
+        truncated: offset === 0,
+        namespace_version: "1",
+      };
     });
     vi.mocked(searchMemory).mockResolvedValue({ results: [ranked("one")], embedding_model: "fake" } as never);
     await search();
