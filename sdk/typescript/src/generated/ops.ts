@@ -1088,7 +1088,7 @@ export interface CodeHistoryInput {
   path?: string;
   numbers?: number[];
   limit?: number;
-  /** path / symbol lookups: skip this many of the newest PRs (at most 10,000), to page back `limit` at a time; a ledger change between two pages can shift a row acro */
+  /** Skip this many of the newest PRs (path / symbol lookups, at most 10,000); a ledger change between pages can shift a row. */
   offset?: number;
   /** review comments per PR row on the queried file (0 = none) */
   reviews_per_pr?: number;

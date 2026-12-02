@@ -713,9 +713,8 @@ class CodeHistoryInput(_CodeIdentity):
         ge=0,
         le=10_000,
         description=(
-            "path / symbol lookups: skip this many of the newest PRs (at most 10,000), to"
-            " page back `limit` at a time; a ledger change between two pages can shift a"
-            " row across them. Refused with `numbers`, which returns every match"
+            "Skip this many of the newest PRs (path / symbol lookups, at most 10,000); a ledger"
+            " change between pages can shift a row."
         ),
     )
     # Each PR row carries up to this many human inline review comments on the queried
@@ -731,7 +730,10 @@ class CodeHistoryInput(_CodeIdentity):
     @model_validator(mode="after")
     def _offset_pages_a_path(self) -> CodeHistoryInput:
         if self.numbers and self.offset:
-            raise ValueError("offset pages a path or symbol lookup; numbers returns every match")
+            raise ValueError(
+                "offset pages a path or symbol lookup; a numbers lookup answers in one page"
+                " of up to `limit` PRs, so raise limit instead"
+            )
         return self
 
 

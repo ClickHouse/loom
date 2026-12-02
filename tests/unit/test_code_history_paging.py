@@ -49,9 +49,16 @@ async def test_pages_cover_every_pr_of_the_file_once_newest_first() -> None:
     assert pages == [[5, 4], [3, 2], [1], []]
 
 
-def test_limit_reaches_50_and_offset_stays_within_0_to_10000_on_a_path() -> None:
+def test_limit_reaches_50_and_offset_stays_within_0_to_10000() -> None:
     assert CodeHistoryInput(path="a.py", limit=50, offset=10_000).offset == 10_000
-    assert CodeHistoryInput(numbers=[7], offset=0).numbers == [7]
-    for bad in ({"limit": 51}, {"offset": -1}, {"offset": 10_001}, {"numbers": [7], "offset": 5}):
+    for bad in ({"limit": 51}, {"offset": -1}, {"offset": 10_001}):
         with pytest.raises(ValidationError):
             CodeHistoryInput(path="a.py", **bad)
+
+
+def test_offset_is_refused_with_numbers() -> None:
+    """A numbers lookup answers in one page of up to `limit` PRs: an offset would be
+    dropped, and a pager waiting for an empty page would never get one."""
+    assert CodeHistoryInput(numbers=[7], offset=0).numbers == [7]
+    with pytest.raises(ValidationError, match="raise limit instead"):
+        CodeHistoryInput(numbers=[7], offset=5)
