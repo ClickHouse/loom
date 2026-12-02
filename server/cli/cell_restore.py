@@ -354,11 +354,18 @@ class Restore:
                 }
             except protocol.SnapshotChanged:
                 first = await self.page(None, None)
+                # A verified page that names another configuration or identity is a definite
+                # refusal, as the same change on a 409 page is.
                 try:
                     protocol.compare(descriptor, first["descriptor"])
                 except protocol.SnapshotChanged:
                     pass
-                stores.check_descriptor(first["descriptor"], self.recorded)
+                except ValueError as error:
+                    raise NotRestored(str(error)) from None
+                try:
+                    stores.check_descriptor(first["descriptor"], self.recorded)
+                except ValueError as error:
+                    raise NotRestored(str(error)) from None
                 await self.budget.call(self.control(first["descriptor"]))
 
     async def copy(self, first: dict[str, Any]) -> None:

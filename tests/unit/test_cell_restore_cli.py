@@ -132,7 +132,7 @@ async def _http(monkeypatch, status, answer):
     )
 
 
-async def test_changed_count_restarts_but_changed_configuration_refuses(monkeypatch):
+async def test_changed_count_restarts(monkeypatch):
     old = descriptor()
     new = {**old, "placed": 4}
     await _http(monkeypatch, 409, {"descriptor": new, "sha256": protocol.digest(new)})
@@ -350,6 +350,25 @@ def test_router_refusal_after_the_claim_names_the_rerun(monkeypatch, capsys):
         "metadata may be partly restored; rerun the same command after fixing the cause"
     ) in err
     assert "not restored" not in err and "outcome may be unknown" not in err
+
+
+def test_a_configuration_change_after_the_claim_reports_partly_restored(monkeypatch, capsys):
+    def operator(request, row):
+        return httpx.Response(200, json=row)
+
+    async def finish(self, first):
+        await self.budget.call(self.control(first["descriptor"]))
+        raise cell_restore.NotRestored("directory configuration or identity changed during restore")
+
+    monkeypatch.setattr(stores, "nonces", AsyncMock())
+    monkeypatch.setattr(cell_restore.Restore, "finish", finish)
+    assert _restore_through_control(monkeypatch, operator) == 1
+    err = capsys.readouterr().err
+    assert (
+        "directory configuration or identity changed during restore; "
+        "metadata may be partly restored; rerun the same command after fixing the cause"
+    ) in err
+    assert "outcome may be unknown" not in err
 
 
 def test_unavailable_directory_after_the_claim_keeps_the_unknown_outcome(monkeypatch, capsys):
