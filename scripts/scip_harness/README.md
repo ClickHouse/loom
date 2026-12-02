@@ -272,6 +272,8 @@ An upload applies only when the `code_scip_apply` worker runs — enable it
 (`code_scip_apply_enabled`, off by default), or the harness uploads its
 batches, waits out the status poll and exits nonzero with nothing applied.
 
+In `DELTA_OUT` mode the server's `run_harness` marks the invocation as a repository job, so the whole pass already runs inside the sandbox and the builds run directly. A standalone `DELTA_OUT` run has no outer sandbox: the builds go through `jvm_build.py` just like upload mode, and an operator's `LOOM_CODE_SANDBOX_REQUIRED` is honoured.
+
 A module's producer failure (scip-java nonzero, a merge failure) fails the
 pass BEFORE anything uploads — nothing advances, the next pass retries the
 whole window. The root `mvn install` failing fails a Scala-only module

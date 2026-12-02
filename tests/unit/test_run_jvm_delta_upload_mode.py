@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import os
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -19,7 +18,24 @@ import pytest
 _SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "scip_harness" / "run_jvm_delta.sh"
 
 _FAKE_PYTHON = """#!/usr/bin/env bash
-if [[ "$1" == *jvm_build.py ]]; then exec "__REAL_PYTHON__" "$@"; fi
+if [[ "$1" == *jvm_build.py ]]; then
+  # Model the repository job without bwrap: the harness's own allowlisted
+  # environment is already in place. A required-but-unavailable sandbox is
+  # refused, as jvm_build.py does on such a host.
+  echo "JVM BUILD JOB" >>"$(dirname "$0")/../calls"
+  if [[ -n "${LOOM_CODE_SANDBOX_REQUIRED:-}" && "${LOOM_CODE_SANDBOX_REQUIRED}" != "false" && "${LOOM_CODE_SANDBOX_REQUIRED}" != "0" ]]; then
+    echo "jvm_build.py: sandbox required but unavailable - build refused" >&2
+    exit 2
+  fi
+  cwd=""
+  while [[ $# -gt 0 ]]; do
+    if [[ "$1" == "--cwd" ]]; then cwd="$2"; shift 2; continue; fi
+    if [[ "$1" == "--" ]]; then shift; break; fi
+    shift
+  done
+  [[ -n "$cwd" ]] && cd "$cwd"
+  exec "$@"
+fi
 if [[ "$1" == "-" ]]; then
   cat >/dev/null
   if [[ -n "${FAKE_IDENT_EXIT:-}" ]]; then echo "identity failed" >&2; exit "$FAKE_IDENT_EXIT"; fi
@@ -33,7 +49,6 @@ while [[ $# -gt 0 ]]; do
   shift
 done
 """
-_FAKE_PYTHON = _FAKE_PYTHON.replace("__REAL_PYTHON__", sys.executable)
 
 _FAKE_SCIP_JAVA = """#!/usr/bin/env bash
 echo "scip-java $*" >>"$(dirname "$0")/../calls"
@@ -1263,3 +1278,57 @@ def test_every_sandbox_setting_reaches_the_build_environment(tmp_path: Path) -> 
         "LOOM_CODE_SANDBOX_MAX_FILE_MB",
     ):
         assert name in text, name
+
+
+def _delta_out_build(tmp_path: Path, server_job: bool):
+    work = tmp_path / "w"
+    work.mkdir()
+    _git(work, "init", "-q", "-b", "main")
+    (work / "pom.xml").write_text(_POM.replace("__ARTIFACT__", "root"))
+    (work / "A.java").write_text("class A {}\n")
+    _git(work, "add", "-A")
+    _git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+    head = _git(work, "rev-parse", "HEAD")
+    bins = tmp_path / "bin"
+    bins.mkdir()
+    for name, body in (
+        ("python", _FAKE_PYTHON),
+        ("scip-java", _FAKE_SCIP_JAVA),
+        ("mvn", _FAKE_MVN),
+    ):
+        (bins / name).write_text(body)
+        (bins / name).chmod(0o755)
+    calls = tmp_path / "calls"
+    env = {
+        **os.environ,
+        "CALLS": str(calls),
+        "PYTHON": str(bins / "python"),
+        "SCIP_JAVA": str(bins / "scip-java"),
+        "MAVEN": str(bins / "mvn"),
+        "DELTA_OUT": str(tmp_path / "delta.json"),
+    }
+    if server_job:
+        env["LOOM_REPO_JOB_HARNESS"] = "1"
+    else:
+        env.pop("LOOM_REPO_JOB_HARNESS", None)
+    done = subprocess.run(
+        ["bash", str(_SCRIPT), str(work), "--full", head],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 0, done.stderr
+    return calls.read_text()
+
+
+def test_a_standalone_offline_run_still_sandboxes_its_build(tmp_path: Path) -> None:
+    """DELTA_OUT is documented for standalone offline use. Without the
+    server's repository-job marker the harness must not assume an outer
+    sandbox — every build goes through jvm_build.py."""
+    assert "JVM BUILD JOB" in _delta_out_build(tmp_path, server_job=False)
+
+
+def test_a_server_owned_run_does_not_nest_a_sandbox(tmp_path: Path) -> None:
+    """run_harness marks the server-owned invocation; the whole pass is
+    already inside the repository-job sandbox, so builds run directly."""
+    assert "JVM BUILD JOB" not in _delta_out_build(tmp_path, server_job=True)

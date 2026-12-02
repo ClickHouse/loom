@@ -148,13 +148,15 @@ jvm_maven_opts() {
   esac
 }
 
-# In DELTA_OUT mode the in-server worker has already sandboxed the whole
-# harness (`run_harness`); nesting another sandbox there would fail. Upload
-# mode has no outer sandbox, so route each build through a repository job.
+# `LOOM_REPO_JOB_HARNESS` is set by the server's run_harness: the whole pass
+# already runs inside the repository-job sandbox, so nesting another one
+# would fail. A STANDALONE DELTA_OUT run has no outer sandbox — it must route
+# every repository-controlled build through jvm_build.py just like upload
+# mode, and honour LOOM_CODE_SANDBOX_REQUIRED when no sandbox is available.
 run_build() {
   local cwd=$1 work=$2
   shift 2
-  if [[ -n "${DELTA_OUT:-}" ]]; then
+  if [[ -n "${DELTA_OUT:-}" && -n "${LOOM_REPO_JOB_HARNESS:-}" ]]; then
     (cd "$cwd" && "${BUILD_ENV[@]}" "$@")
   else
     "${BUILD_ENV[@]}" "$PYTHON" "$HARNESS_DIR/jvm_build.py" \

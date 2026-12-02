@@ -26,7 +26,7 @@ def _run(tmp_path: Path, *command: str, extra_env: dict[str, str] | None = None)
     work = tmp_path / "work"
     work.mkdir()
     env = {
-        "PATH": "/usr/bin:/bin",
+        "PATH": "",  # no bwrap on PATH: keep this unit test off the real sandbox
         "HOME": str(tmp_path),
         "MAVEN_OPTS": "",
         "LOOM_ENV_FILE": "",
