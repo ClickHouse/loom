@@ -30,6 +30,7 @@ import time
 from typing import TYPE_CHECKING, Any
 
 from server.auth.directory import ClassificationUnavailable
+from server.core.logging_config import log_value
 
 if TYPE_CHECKING:
     from server.auth.jwt import AuthInfo
@@ -103,12 +104,16 @@ async def restricted_set(org: str) -> frozenset[str]:
             log.warning(
                 "namespace classification lookup failed for org %s; serving the "
                 "last good snapshot (%d restricted): %s",
-                org,
+                log_value(org),
                 len(hit[1]),
-                e,
+                log_value(e),
             )
             return hit[1]
-        log.error("namespace classification lookup failed for org %s with no snapshot: %s", org, e)
+        log.error(
+            "namespace classification lookup failed for org %s with no snapshot: %s",
+            log_value(org),
+            log_value(e),
+        )
         raise ClassificationUnavailable(str(e)) from e
 
     names = frozenset(str(r["namespace"]) for r in rows if r.get("namespace"))

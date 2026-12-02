@@ -159,7 +159,7 @@ class ProvisioningContracts(unittest.TestCase):
         self.assertTrue((mirror / "shallow").is_file())
         self.assertEqual(git(source, "for-each-ref"), "")
 
-    def test_runtime_uses_the_owned_local_model_tag_not_an_image_id_as_repository(self):
+    def test_runtime_build_uses_the_local_model_stage_in_the_same_recipe(self):
         owner = self.provision.owner
         images = {}
 
@@ -169,12 +169,11 @@ class ProvisioningContracts(unittest.TestCase):
                 identifier = "sha256:" + ("d" if tag.endswith("local-models") else "e") * 64
                 images[tag] = images[identifier] = identifier
                 Path(command[command.index("--iidfile") + 1]).write_text(identifier)
-                if tag.endswith("runtime"):
-                    arg = command[command.index("--build-arg") + 1]
-                    self.assertEqual(
-                        arg, "LOCAL_MODELS_IMAGE=" + self.provision.prefix + "-local-models"
-                    )
-                    self.assertNotIn("sha256:", arg)
+                target = command[command.index("--target") + 1]
+                self.assertEqual(
+                    target, "factory-runtime" if tag.endswith("runtime") else "local-models"
+                )
+                self.assertNotIn("--build-arg", command)
                 return SimpleNamespace(stdout="built", stderr="", returncode=0)
             identifier = images[command[-1]]
             return SimpleNamespace(
@@ -189,6 +188,30 @@ class ProvisioningContracts(unittest.TestCase):
         result = self.provision._build_images(self.root)
         self.assertEqual(result.read_text(), "sha256:" + "e" * 64)
         self.assertEqual(len(list((self.provision.output / "logs").glob("build-*.json"))), 2)
+
+    def test_container_create_passes_credentials_through_the_client_environment(self):
+        credential = "opaque-unit-token"
+        self.run.side_effect = [
+            SimpleNamespace(stdout="container-id", stderr="", returncode=0),
+            SimpleNamespace(
+                stdout=json.dumps(
+                    [{"Config": {"Labels": {"loom.factory.owner": self.provision.owner}}}]
+                ),
+                stderr="",
+                returncode=0,
+            ),
+        ]
+
+        name = self.provision._create_with_env(
+            "runtime", ["docker", "create", "image"], {"LOOM_JWT_SECRET": credential}
+        )
+
+        self.assertEqual(name, "container-id")
+        command = self.run.call_args_list[0]
+        self.assertEqual(command.args[0], ["docker", "create", "--env", "LOOM_JWT_SECRET", "image"])
+        self.assertEqual(command.kwargs["env"]["LOOM_JWT_SECRET"], credential)
+        self.assertNotIn(credential, self.provision.journal.read_text())
+        self.assertEqual(list((self.provision.output / "private").iterdir()), [])
 
     def test_cleanup_never_removes_a_resource_with_another_owner(self):
         self.provision._record("created", kind="container", name="exact-owned-name", id="c" * 64)
@@ -497,7 +520,7 @@ class ProvisioningContracts(unittest.TestCase):
                 "harbor/compiler_parity.py",
                 "harbor/index_setup.py",
                 "harbor/source_tree.py",
-                "harbor/Provisioner.Dockerfile",
+                "harbor/runtime-stage.dockerfile.inc",
             )
         ]
         for name in tracked + extras:
@@ -505,12 +528,17 @@ class ProvisioningContracts(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("public source " + name)
         (source / "Dockerfile").write_text(Path("Dockerfile").read_text())
+        stage = Path("examples/software_factory/harbor/runtime-stage.dockerfile.inc")
+        (source / stage).write_text(stage.read_text())
         (source / ".env").write_text("ANTHROPIC_API_KEY=credential-sentinel")
         private = source / ".task-artifacts/private-evaluator.json"
         private.parent.mkdir()
         private.write_text("hidden-answer-sentinel")
         self.run.return_value.stdout = "\0".join(tracked) + "\0"
         context = self.provision._build_context()
+        dockerfile = (context / "Dockerfile").read_text()
+        self.assertIn("FROM py-builder AS local-models\n", dockerfile)
+        self.assertIn("FROM local-models AS factory-runtime\n", dockerfile)
         contents = "".join(path.read_text() for path in context.rglob("*") if path.is_file())
         self.assertNotIn("credential-sentinel", contents)
         self.assertNotIn("hidden-answer-sentinel", contents)

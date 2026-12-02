@@ -24,6 +24,7 @@ from server.auth.sharing import is_collection
 from server.core import grant_cache
 from server.core.ch import CHClient, get_client
 from server.core.errors import BackendUnavailableError
+from server.core.logging_config import log_value
 from server.identity.app import account_admin
 from server.identity.app.namespace_classification import may_administer
 from server.identity.app.registration import namespace_row
@@ -128,9 +129,9 @@ async def release_claim(
             log.warning(
                 "claim_release: %s/%s failed after its row was rewritten; "
                 "retry it to end its bots' tokens: %s",
-                org,
-                namespace,
-                e,
+                log_value(org),
+                log_value(namespace),
+                log_value(e),
             )
         if isinstance(e, BackendUnavailableError):
             raise BackendUnavailableError(
@@ -238,10 +239,10 @@ async def _release(
     aliases.invalidate(org, [previous_owner, str(existing.get("contact_email") or "")])
 
     log.info(
-        "claim_release: %s released by %s (was owned by %r, %d grants revoked)",
-        namespace,
-        actor_subject,
-        previous_owner,
+        "claim_release: %s released by %s (was owned by %s, %d grants revoked)",
+        log_value(namespace),
+        log_value(actor_subject),
+        log_value(repr(previous_owner)),
         grants_count,
     )
 

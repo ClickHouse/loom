@@ -46,7 +46,7 @@ from server.cli import cell_attach_beats as beats
 from server.cli import cell_attach_pg as apg
 from server.cli import cell_control, cell_scan, cell_scim
 from server.cli._ch import writes
-from server.core import cell, cell_sync, cell_triggers
+from server.core import cell, cell_identity, cell_sync, cell_triggers
 from server.core.cell_ch import Refusal, Refused, read_topology
 from server.insights.store import cell_catalog
 from server.settings import settings
@@ -58,7 +58,7 @@ _HEALTH_TIMEOUT = httpx.Timeout(10.0, connect=5.0)  # not a setting: one health 
 
 
 def _args_problem(args: argparse.Namespace) -> str:
-    if not cell.NAME.fullmatch(args.cell or ""):
+    if not cell_identity.is_cell_name(args.cell):
         return f"{args.cell!r} is no cell name (1 to 32 of a-z, 0-9, -)"
     if args.cell != settings.cell:
         return f"LOOM_CELL is {settings.cell!r}: attach runs with LOOM_CELL={args.cell}"
