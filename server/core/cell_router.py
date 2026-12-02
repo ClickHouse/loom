@@ -9,6 +9,10 @@ answered for no state of this cell, or it is late (older than the period it is r
 `LOOM_CELL_ROUTER_TIMEOUT_S`). Once the process has read `serving` it keeps it for its life
 and asks no more: only `loom cell restore` lowers it, and that restarts the processes.
 
+Apart from that, `placement_capacity` reads any cell's own placement limits
+(`GET /cells/v1/cells/<cell>/capacity`) on demand, for `/v1/health?include=capacity`; it
+is not limited to the first cell.
+
 A server process runs one background reader (`start_reader`) that asks every
 `min(LOOM_INSTANCE_HEARTBEAT_SECONDS, LOOM_TENANCY_MODE_CACHE_S)`; nothing awaits it, so a
 slow router never delays a request or a beat. A process without the reader (a CLI, the
