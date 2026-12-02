@@ -97,8 +97,8 @@ def _error_code(error: BaseException) -> ErrorCode:
     return "protocol"
 
 
-# Failures that also stop the closing DELETE: lost authority, or an upstream that already
-# let a request or the session time out, which is not waited on again.
+# Failures that also stop the closing DELETE: lost authority, or a deadline the read
+# already missed, which the close does not wait out again.
 _CLOSE_REFUSALS: frozenset[ErrorCode] = frozenset({"denied", "reconnect", "timeout"})
 # Failures of the closing DELETE that still replace a completed read's result.
 _AUTHORITY_REFUSALS: frozenset[ErrorCode] = frozenset({"denied", "reconnect"})
