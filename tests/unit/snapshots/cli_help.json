@@ -508,7 +508,7 @@
  ],
  "loom tracker-feed configure": [
   "usage: loom tracker-feed configure [-h] --org ORG --writer-user WRITER_USER [--writer-password-env WRITER_PASSWORD_ENV] --source SOURCE --repo REPO [--provider {github,linear}] [--token-env TOKEN_ENV] [--read-only-token] [--max-pages MAX_PAGES]",
-  "options: -h, --help show this help message and exit --org ORG --writer-user WRITER_USER --writer-password-env WRITER_PASSWORD_ENV --source SOURCE --repo REPO A repository in the source's allowlist: owner/name, or workspace/TEAM --provider {github,linear} Where the repository's issues come from; sync reads it from the record --token-env TOKEN_ENV Credential variable; by provider github: LOOM_TRACKER_FEED_GITHUB_TOKEN, linear: LOOM_TRACKER_FEED_LINEAR_API_KEY --read-only-token Attest the token or API key has only read permissions --max-pages MAX_PAGES Pages per stream, from 2 to 100"
+  "options: -h, --help show this help message and exit --org ORG --writer-user WRITER_USER --writer-password-env WRITER_PASSWORD_ENV --source SOURCE --repo REPO A repository in the source's allowlist: owner/name, or workspace/TEAM --provider {github,linear} Where the repository's issues come from; sync reads it from the record --token-env TOKEN_ENV Credential variable; default by provider: github: LOOM_TRACKER_FEED_GITHUB_TOKEN, linear: LOOM_TRACKER_FEED_LINEAR_API_KEY --read-only-token Attest the token or API key has only read permissions --max-pages MAX_PAGES Pages per stream, from 2 to 100"
  ],
  "loom tracker-feed sync": [
   "usage: loom tracker-feed sync [-h] --org ORG --writer-user WRITER_USER [--writer-password-env WRITER_PASSWORD_ENV] --source SOURCE --repo REPO",

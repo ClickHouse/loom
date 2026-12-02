@@ -55,15 +55,15 @@ apart, within the same 120-second turn limit and response size bounds.
 
 ## What is copied
 
-| Contract column       | From Linear                                                                               |
-| --------------------- | ----------------------------------------------------------------------------------------- |
-| `title`, `body`       | title and description, cut at 1,024 and 65,536 characters                                 |
-| `author`, `assignees` | the creator's and assignee's display names, never email addresses                         |
-| `labels`              | up to 100 label names                                                                     |
-| `severity_level`      | priority 1 to 4 as `critical`, `major`, `medium`, `low`; no priority as `''`              |
-| `closed_at`           | the completion or cancellation time; the update time if a closed issue lacks it           |
-| `state_reason`        | `completed`, `not_planned` for canceled, `duplicate` for a duplicate, `''` while open     |
-| `url`                 | built as `https://linear.app/<workspace>/issue/<TEAM>-<number>` from the configured names |
+| Contract column       | From Linear                                                                                             |
+| --------------------- | ------------------------------------------------------------------------------------------------------- |
+| `title`, `body`       | title and description, cut at 1,024 and 65,536 characters                                               |
+| `author`, `assignees` | the creator's and assignee's display names, never email addresses                                       |
+| `labels`              | up to 100 label names                                                                                   |
+| `severity_level`      | priority 1 to 4 as `critical`, `major`, `medium`, `low`; no priority as `''`                            |
+| `closed_at`           | the completion or cancellation time; the update time if a closed issue lacks it                         |
+| `state_reason`        | `completed`, `not_planned` for canceled, `duplicate` for a duplicate, `''` while open                   |
+| `url`                 | built as `https://linear.app/<workspace in lower case>/issue/<TEAM>-<number>` from the configured names |
 
 Other columns keep the contract's defaults, and nothing is written to `github_prs`.
 Comments on the team's issues, replies included, join the issue's searchable body as

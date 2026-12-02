@@ -14451,7 +14451,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "Credential variable; by provider github: LOOM_TRACKER_FEED_GITHUB_TOKEN, linear: LOOM_TRACKER_FEED_LINEAR_API_KEY",
+           "help": "Credential variable; default by provider: github: LOOM_TRACKER_FEED_GITHUB_TOKEN, linear: LOOM_TRACKER_FEED_LINEAR_API_KEY",
            "metavar": null
           },
           {

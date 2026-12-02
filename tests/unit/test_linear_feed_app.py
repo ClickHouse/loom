@@ -37,6 +37,7 @@ def env(monkeypatch):
         version=2,
         writes=[],
         markers=[],
+        events=[],
         records=[],
         purposes=[],
         marks=[],
@@ -47,10 +48,12 @@ def env(monkeypatch):
     )
 
     async def put(ch, row):
+        state.events.append("repository")
         state.row = dict(row)
         state.writes.append(dict(row))
 
     async def put_provider(ch, row):
+        state.events.append("marker")
         state.markers.append(dict(row))
         state.provider = row["provider"]
 
@@ -132,6 +135,8 @@ async def test_configure_seals_the_key_and_marks_the_provider_before_the_row(env
     assert env.row["token_enc"] == "sealed:lin_api_key"
     assert env.row["actor"] == "process:tracker-linear-feed"
     assert set(env.purposes) == {domain.SECRET_PURPOSE}
+    # The marker lands before the repository's configuration.
+    assert env.events[:2] == ["marker", "repository"]
     # The allowlist spelling is what the check sends.
     linear_feed.client.team.assert_awaited_once_with("lin_api_key", "ENG")
 
