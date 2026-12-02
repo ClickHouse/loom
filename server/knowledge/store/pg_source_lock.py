@@ -44,8 +44,8 @@ async def exclusive(org: str, namespace: str, *, wait_s: float) -> AsyncIterator
     cancelling the block cannot end the lock early. The connection is outside the pool,
     so a write whose body needs pooled connections, or nests a second lease, never
     waits on a pool its own locks fill. Closing the connection ends the session, and
-    with it the lock. Opening the connection is bounded as a pooled acquire is, on top of
-    `wait_s`."""
+    with it the lock. Opening the connection and its first statement are each bounded as a
+    pooled acquire is, on top of `wait_s`."""
     wait_ms = max(1, int(wait_s * 1000))
     hold = Hold()
     async with AsyncExitStack() as stack:
