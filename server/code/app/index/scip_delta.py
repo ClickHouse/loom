@@ -303,6 +303,25 @@ async def apply_delta(
     return stats
 
 
+async def _gone_at(org: str, ns: str, commit: str, paths: set[str]) -> set[str]:
+    """The marked `paths` with no file at `commit` in the entry's mirror. Empty when the
+    mirror cannot say (no entry, no mirror, a commit it lacks, a failed or short read),
+    so a failed read keeps every mark."""
+    if not paths or not commit:
+        return set()
+    try:
+        from server.code.app.index import gitrepo
+        from server.code.domain.index.repos import repo_for_namespace
+
+        cfg = repo_for_namespace(org, ns)
+        if cfg is None or not cfg.git_dir or not await gitrepo.has_commit(cfg.git_dir, commit):
+            return set()
+        asked = {p for p in paths if "\n" not in p and "\r" not in p}
+        return asked - await gitrepo.blob_paths_at(cfg.git_dir, commit, asked, strict=True)
+    except Exception:  # noqa: BLE001 — a failed read can only keep a mark
+        return set()
+
+
 async def _mark_stale(
     repo: Any,
     org: str,
@@ -313,15 +332,16 @@ async def _mark_stale(
     refreshed: set[str],
 ) -> None:
     """One write of `tier`'s rows only (`SCIP_STALE_PREFIX`): each skipped file marked at
-    `commit`, and the mark of each file this delta applied or deleted emptied. Another
-    tier's marks are never read or written, so tiers applying side by side keep both."""
+    `commit`, and the mark of each file this delta applied or deleted emptied, as is the
+    mark of a file with no blob at `commit` (one the previous build deleted, which no
+    apply of this build names again). Another tier's marks are never read or written, so
+    tiers applying side by side keep both."""
     refreshed -= skipped
-    if not (skipped or refreshed):
-        return
     prefix = f"{SCIP_STALE_PREFIX}{tier}:"
-    marked = await repo.scip_stale_marks(org, ns, tier) if refreshed else set()
+    marked = await repo.scip_stale_marks(org, ns, tier)
+    gone = await _gone_at(org, ns, commit, marked - refreshed - skipped)
     rows = {prefix + p: commit for p in sorted(skipped)}
-    rows.update({prefix + p: "" for p in sorted(marked & refreshed)})
+    rows.update({prefix + p: "" for p in sorted((marked & refreshed) | gone)})
     if rows:
         check_held()
         await repo.set_states(org, ns, rows)

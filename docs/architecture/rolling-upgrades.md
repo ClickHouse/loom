@@ -1018,10 +1018,14 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     and N keeps counting the mark: after N-1 refreshes the file, and after an N-1 retry
     whose edge insert failed followed by an N-1 watermark write over a window with no
     change, the file reads stale and constructor coverage incomplete until N applies the
-    file again, by a delta that changes it or by N's weekly C++ full run. A rollback and
-    a roll forward do the same. A marked file that N-1 deletes is never applied by N
-    again, so its mark stays until it is deleted by hand
-    (`DELETE FROM loom.code_index_state WHERE state_key = 'scip_stale:<tier>:<path>'`).
+    file again, by a delta that changes it or, for C++, by N's weekly full run. The
+    Python, TypeScript and Go tiers have no weekly full run, so for them the wait has no
+    upper bound: only a delta that changes the file ends it, and a file that never
+    changes reads stale until it does. A rollback and a roll forward do the same. A
+    marked file that N-1 deletes is never applied by N again, so N's next apply of the
+    tier empties its mark when the entry's mirror holds the delta's commit and the
+    commit has no blob at that path; a mirror that cannot be read, or lacks the commit,
+    keeps the mark.
     `tests/integration/test_code_scip_stale_mark.py` applies these orders. A kept delta
     file (`scip-full --apply-delta`) is read by the CLI that applies it: N-1's CLI
     applies a retained version-2 file as version 1, so a skipped file's partial entry

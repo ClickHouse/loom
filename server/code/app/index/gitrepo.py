@@ -1326,8 +1326,12 @@ async def ls_tree(git_dir: str, sha: str, prefixes: tuple[str, ...] = ()) -> lis
     return paths
 
 
-async def blob_paths_at(git_dir: str, sha: str, paths: set[str]) -> set[str]:
-    """Exact blob paths present at a pinned revision, with no blob reads."""
+async def blob_paths_at(
+    git_dir: str, sha: str, paths: set[str], *, strict: bool = False
+) -> set[str]:
+    """Exact blob paths present at a pinned revision, with no blob reads. A reply whose
+    line count does not match the request reads as no blob; `strict` raises GitError
+    instead, for a caller that treats a missing path as proof the file is gone."""
     wanted = sorted(path for path in paths if "\n" not in path and "\r" not in path)
     if not wanted:
         return set()
@@ -1336,5 +1340,7 @@ async def blob_paths_at(git_dir: str, sha: str, paths: set[str]) -> set[str]:
     out = await _git(git_dir, "cat-file", "--batch-check=%(objecttype)", stdin=payload)
     lines = out.splitlines()
     if len(lines) != len(wanted):
+        if strict:
+            raise GitError(f"git cat-file answered {len(lines)} lines for {len(wanted)} paths")
         return set()
     return {path for path, kind in zip(wanted, lines, strict=True) if kind == "blob"}

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -296,3 +297,72 @@ async def test_a_window_with_nothing_to_apply_keeps_the_mark(
     assert not result.errors and not result.skipped
     assert await repo.get_state(org, ns, "scip_commit") == "d" * 40
     assert await _read(repo, org, ns) == ({BAD}, {BAD}, False)
+
+
+def _mirror(tmp_path: Path) -> tuple[str, str, str]:
+    """A git dir whose first commit holds `BAD` and `OTHER` and whose second deletes
+    `BAD`: (git dir, first commit, second commit)."""
+    work = tmp_path / "mirror"
+    work.mkdir()
+
+    def git(*args: str) -> str:
+        done = subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+            cwd=work,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        return done.stdout.strip()
+
+    git("init", "-q")
+    for p in (BAD, OTHER):
+        (work / p).parent.mkdir(parents=True, exist_ok=True)
+        (work / p).write_text("int x;\n")
+    git("add", ".")
+    git("commit", "-q", "-m", "one")
+    first = git("rev-parse", "HEAD")
+    git("rm", "-q", BAD)
+    git("commit", "-q", "-m", "two")
+    return str(work / ".git"), first, git("rev-parse", "HEAD")
+
+
+@pytest.mark.asyncio
+async def test_a_mark_for_a_file_the_previous_build_deleted_is_emptied_by_the_next_apply(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """This build marks a skipped file; the previous build deletes it, which no apply
+    of this build names again. Constructor coverage would stay incomplete for the whole
+    namespace. This build's next apply of any file empties the mark of a path that has
+    no blob at the delta's commit, and keeps it when the mirror cannot say."""
+    org, ns = unique_org("scip-stale-gone"), "code-stale-gone"
+    git_dir, first, second = _mirror(tmp_path)
+    cfg = repo_config(org=org, namespace=ns, git_dir=git_dir)
+    monkeypatch.setattr("server.code.domain.index.repos.repo_for_namespace", lambda o, n: cfg)
+    repo = await _repo(ch_client, org, ns, [BAD, OTHER])
+    await apply_delta(repo, org, ns, ScipDelta(commit=first, skipped_files=[BAD]), tier="clang")
+    await repo.set_state(org, ns, "scip_commit", first)
+    assert await _read(repo, org, ns) == ({BAD}, {BAD}, False)
+
+    async def no_marks(*a: Any) -> None:
+        return None
+
+    with monkeypatch.context() as previous_build:
+        previous_build.setattr(scip_delta, "_mark_stale", no_marks)
+        await apply_delta(
+            repo, org, ns, ScipDelta(commit=second, deleted_files=[BAD]), tier="clang"
+        )
+    await repo.set_state(org, ns, "scip_commit", second)
+    assert await _read(repo, org, ns) == ({BAD}, {BAD}, False)
+
+    # a commit the mirror does not hold: the mark stays
+    await apply_delta(repo, org, ns, ScipDelta(commit="f" * 40, files=[_other()]), tier="clang")
+    assert await _read(repo, org, ns) == ({BAD}, {BAD}, False)
+
+    # the file is still in the tree at the first commit: the mark stays
+    await apply_delta(repo, org, ns, ScipDelta(commit=first, files=[_other()]), tier="clang")
+    assert await _read(repo, org, ns) == ({BAD}, {BAD}, False)
+
+    await apply_delta(repo, org, ns, ScipDelta(commit=second, files=[_other()]), tier="clang")
+    await repo.set_state(org, ns, "scip_commit", second)
+    assert await _read(repo, org, ns) == (set(), set(), True)
