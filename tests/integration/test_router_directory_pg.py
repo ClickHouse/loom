@@ -1175,13 +1175,13 @@ async def test_later_registration_reads_bounded_reservations_and_records_its_key
         assert not await conn.fetchval(
             "SELECT count(*) FROM loom_router.placements WHERE org = $1", f"org-{coded}"
         )
-        # Until it serves, a target naming other orgs refuses at config time, so a finish
-        # is never refused after the cell's own Postgres moved.
+        # A target naming other orgs refuses at config time, so a finish is never
+        # refused after the cell's own Postgres moved.
         narrowed = f"cn-{uuid.uuid4().hex[:8]}"
         both = _fp(narrowed, configured_orgs=[f"{narrowed}-a", f"{narrowed}-b"])
         assert (await directory.register(_later(narrowed, current_fp=both)))[1]
         for orgs in (["a"], ["a", "b", "c"]):
-            with pytest.raises(directory.OperatorRefused, match="must be serving"):
+            with pytest.raises(directory.OperatorRefused, match="fixed at registration"):
                 await directory.update_configuration(
                     narrowed,
                     _fp(narrowed, configured_orgs=[f"{narrowed}-{org}" for org in orgs]),
