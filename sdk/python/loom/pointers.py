@@ -585,15 +585,21 @@ def _places(
     results: list[Mapping[str, Any]], *, query: str, text: str, cap: int
 ) -> list[Mapping[str, Any]]:
     """The pointers a search answer sends: the units that pass the place test, in rank
-    order, at most `cap`, and no range inside another. `query` is the text the search
-    was asked with (it says whether tests or documentation were asked for) and `text`
-    the whole prompt (it says what is named).
+    order, at most `cap`, and no range inside another; the first of them only, when the
+    prompt speaks of none of them. `query` is the text the search was asked with (it
+    says whether tests or documentation were asked for) and `text` the whole prompt (it
+    says what is named).
 
     A range and the ranges inside it (a class and its own methods) send one pointer:
     each innermost definition inside the range that `text` names; else the range when
     `text` names it; else what ranks first of the range and the ranges inside it. What
     that chose, when it is over `LONG_RANGE_LINES` and the answer holds a range inside
-    it, gives way to the first-ranked of those, and that one in turn."""
+    it, gives way to the first-ranked of those, and that one in turn.
+
+    The prompt speaks of a place when `text` names its definition or its file, or when
+    the place is one only because of what `query` asks for (a test, a document,
+    module-level code). An answer with no such place was matched by resemblance alone,
+    and the low-risk label says nothing of a result below the first."""
     lexemes = _intent_lexemes(query)
     tests = any(word in TEST_WORDS for word in lexemes)
     docs = any(word in DOC_WORDS for word in lexemes)
@@ -635,12 +641,19 @@ def _places(
     sent = [by_length(chosen) for unit in outermost for chosen in by_name(unit)]
     # No range inside another: two ranges that overlap without one holding the other can
     # each choose a unit inside both.
-    return [
+    listed = [
         unit
         for unit in ranked
         if any(unit is one for one in sent)
         and not any(other is not unit and _within(unit, other) for other in sent)
     ][:cap]
+    spoken = any(
+        _names_definition(text, unit)
+        or _names_file(text, str(unit.get("path") or ""))
+        or not _is_place(unit, tests=False, docs=False, text=text)
+        for unit in ranked
+    )
+    return listed if spoken else listed[:1]
 
 
 # ---------------------------------------------------------------- the block

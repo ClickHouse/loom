@@ -480,15 +480,21 @@ function pointerOf(unit: PointerUnit): string {
 
 /**
  * The pointers a search answer sends: the units that pass the place test, in rank order,
- * at most `cap`, and no range inside another. `query` is the text the search was asked
- * with (it says whether tests or documentation were asked for) and `text` the whole
- * prompt (it says what is named).
+ * at most `cap`, and no range inside another; the first of them only, when the prompt
+ * speaks of none of them. `query` is the text the search was asked with (it says whether
+ * tests or documentation were asked for) and `text` the whole prompt (it says what is
+ * named).
  *
  * A range and the ranges inside it (a class and its own methods) send one pointer: each
  * innermost definition inside the range that `text` names; else the range when `text`
  * names it; else what ranks first of the range and the ranges inside it. What that
  * chose, when it is over `LONG_RANGE_LINES` and the answer holds a range inside it,
  * gives way to the first-ranked of those, and that one in turn.
+ *
+ * The prompt speaks of a place when `text` names its definition or its file, or when the
+ * place is one only because of what `query` asks for (a test, a document, module-level
+ * code). An answer with no such place was matched by resemblance alone, and the low-risk
+ * label says nothing of a result below the first.
  */
 function places(results: PointerUnit[], query: string, text: string, cap: number): PointerUnit[] {
   const lexemes = intentLexemes(query);
@@ -522,7 +528,10 @@ function places(results: PointerUnit[], query: string, text: string, cap: number
   // No range inside another: two ranges that overlap without one holding the other can
   // each choose a unit inside both.
   const apart = (unit: PointerUnit) => ![...sent].some((other) => other !== unit && within(unit, other));
-  return ranked.filter((unit) => sent.has(unit) && apart(unit)).slice(0, cap);
+  const list = ranked.filter((unit) => sent.has(unit) && apart(unit)).slice(0, cap);
+  const spoken = (unit: PointerUnit) =>
+    named(unit) || namesFile(text, String(unit.path || "")) || !isPlace(unit, { tests: false, docs: false }, text);
+  return ranked.some(spoken) ? list : list.slice(0, 1);
 }
 
 // ---- the block ---------------------------------------------------------------

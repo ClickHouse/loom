@@ -27,9 +27,12 @@
 // a packaging script only when the prompt names the file. A class and its
 // own methods send one pointer, a range over 200 lines gives way to a
 // definition the answer holds inside it, and is otherwise sent as its first
-// line and its length. An answer with no unit that passes sends nothing. The
-// test does not say a pointer is where the fix is made: an answer that holds
-// only other places is sent too.
+// line and its length. When the prompt names none of the answer's places, by
+// a definition or a file, and none is a test, a document or module-level code
+// it asked for, only the first is sent: the index's label says nothing of one
+// rank. A picked answer (`LOOM_PROMPT_PACK_PICK`) is sent whole. An answer
+// with no unit that passes sends nothing. The test does not say a pointer is
+// where the fix is made: an answer that holds only other places is sent too.
 //
 // Below the pointers of a search answer goes one test line, when the first
 // pointer sent whose definition the prompt names is a Python file with exactly one
