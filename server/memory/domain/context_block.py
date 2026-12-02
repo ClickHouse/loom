@@ -37,6 +37,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from server.memory.domain.memory_kinds import kinds_lead, kinds_window
+
 # Token budget for the verbatim-chunk tail. A module constant, NOT a wire knob —
 # context.pack threads its per-section budget down via max_block_tokens. The
 # value mirrors the read-side reference footprint we curate toward. It is a
@@ -302,6 +304,19 @@ def cap_chunk_share(
     return out, replace
 
 
+def serve_kinds_first(hits: list[Any], lead_kinds: frozenset[str]) -> list[Any]:
+    """The served window with the rows of a kind in `lead_kinds` ahead of the other ranked
+    rows, rank order kept within each. A pinned row (derived, computed, observation) and a
+    row under the similarity floor keep their positions, so pinned rows stay on top and
+    sub-floor rows after the confident ones."""
+
+    def movable(h: Any) -> bool:
+        below = (getattr(h, "score_components", None) or {}).get("below_floor")
+        return _source_of(h) not in _TIER0_SOURCES and not below
+
+    return kinds_lead(hits, lead_kinds, movable)
+
+
 def session_of_hit(hit: Any) -> str:
     """The source session a hit came from: the row's
     `session_id` when the leg projected it (facts), else the
@@ -329,6 +344,7 @@ def assemble_context_block(
     per_session_cap: int = 0,
     summary_cap: int = 0,
     bound_component_lifts: bool = False,
+    lead_kinds: frozenset[str] = frozenset(),
 ) -> list[Any]:
     """Curate the pool into a GENTLE, relevance-ordered, token-budgeted block.
 
@@ -368,6 +384,9 @@ def assemble_context_block(
          step aside for the next fact. A digest that dates an event at its session date
          otherwise outranks the anchored fact that dates it right (conversation-QA windows carry
          3–4 digests of 15). Tier-0 rows are not counted.
+     10. With ``lead_kinds`` (``kind:<name>`` tags), the tier-1 rows carrying one take
+         their places in the ``top_k`` slice before any other row, in rank order; the
+         slice keeps rank order (the search serves them first after its verdict).
     """
     if not pool:
         return []
@@ -443,7 +462,7 @@ def assemble_context_block(
     # The curated budget only trims redundant / signal-free chunks WITHIN it; it
     # never imposes a relevance knee.
     if int(top_k) > 0:
-        ranked = ranked[: int(top_k)]
+        ranked = kinds_window(ranked, int(top_k), lead_kinds)
 
     budget = int(max_block_tokens) if int(max_block_tokens) > 0 else DEFAULT_BLOCK_TOKEN_BUDGET
 

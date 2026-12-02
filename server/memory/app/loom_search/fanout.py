@@ -334,6 +334,7 @@ async def search_sections(
     explain: bool,
     repo_namespace: str,
     tracker_plan: TrackerSearchPlan | None,
+    kinds_first: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     """The assembled loom_search payload for `query` addressed to
     (`org`, `namespace`); every leg reads the namespaces `namespaces_to_search`
@@ -360,6 +361,9 @@ async def search_sections(
         namespace_scope=namespace_scope,
         recipe=recipe,
         bodies=bodies,
+        # A summary is read by its head; memory.get holds the rest.
+        short_summaries=True,
+        kinds_first=list(kinds_first),
         # The agent surface always gets the "there is more" affordance.
         paging=True,
         page=page,

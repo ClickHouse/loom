@@ -179,6 +179,11 @@ class MemorySearchInput(BaseModel):
     # agent loop re-reads many of the same keys within minutes; keeping what
     # it saw lets it stop paying for them. Empty = unchanged.
     exclude_keys: list[str] = Field(default_factory=list, max_length=200)
+    # Kinds served first: a row whose `kind:<name>` tag names one of these
+    # (e.g. ["false_positive", "maintainer_preference"]) takes its place in the
+    # window before any other row and is served ahead of them, in rank order; the
+    # rest fill the window after them in rank order. Empty = rank order.
+    kinds_first: list[str] = Field(default_factory=list, max_length=16)
     # Drop stored rows that are not facts (trajectory steps,
     # session narration, tool tips, code-location trivia, probes, one-moment
     # status — server/memory/domain/fact_quality.py) and restatements of a
@@ -328,6 +333,11 @@ class MemorySearchInput(BaseModel):
     # 12,000 cap clips the third to 1,200 chars without its result. The
     # caller sets the budget; bodies="unit" is opt-in.
     body_budget_tokens: int = Field(default=4000, ge=200, le=32000)
+    # A row tagged `kind:summary` is served by its first
+    # LOOM_MEMORY_SEARCH_EXCERPT_CHARS (200) characters under bodies "full" or
+    # "excerpt", with body_truncated=true and its memory.get in `next`; every other
+    # row keeps `bodies`. Off by default; loom_search and context.pack turn it on.
+    short_summaries: bool = False
     # bodies="source": 0 serves the whole linked
     # passage; N serves an N-character window centred on the span the fact
     # was extracted from (memory_belief_sources.char_start/char_end): an
@@ -665,7 +675,8 @@ class _MemorySearchHit(BaseModel):
     # what the text still calls it (`was_path`, `was_symbol`); empty for nearly every hit.
     code_moved: list[CodeLink] = Field(default_factory=list)
     # bodies="unit": true when the whole value did not fit the budget and
-    # content_excerpt is still the clip; `next` is the one call that fetches it.
+    # content_excerpt is still the clip; under `short_summaries`, true on a summary
+    # served by its head. `next` is the one call that fetches the rest.
     body_truncated: bool = False
     next: str = ""
     source_resource_id: str = ""

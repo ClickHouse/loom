@@ -150,7 +150,10 @@ and without a reranker ([results](../benchmarks/results.md#longmemeval-s)).
 
 After ranking, the served window is shaped: `duplicate` and `superseded` rows are hidden
 unless asked for, at most `LOOM_MEMORY_SEARCH_PER_KEY_CAP` rows per key are kept, and
-`exclude_keys` removes rows the caller already holds.
+`exclude_keys` removes rows the caller already holds. `kinds_first` lets the rows of the
+named kinds (their `kind:<name>` tag) take their places in the window first and serves
+them ahead of the rest. It works on the fused order, so a rank term does not undo it, and
+the abstain and confidence gates still read the window in rank order.
 
 ## Abstain
 

@@ -80,6 +80,7 @@ async def handle_search(input: SearchInput) -> SearchOutput:
             explain=input.explain,
             repo_namespace=repo_namespace,
             tracker_plan=tracker_plan,
+            kinds_first=tuple(k for k in input.kinds_first if k),
         )
         result = await live_task if live_task is not None else None
         with private_work() if mirror_marked() else nullcontext():

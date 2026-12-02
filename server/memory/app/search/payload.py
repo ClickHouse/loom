@@ -15,6 +15,7 @@ from server.memory.app.search.tiers import _reader_user_id
 from server.memory.app.search_tag_filter import read_row_tags as _read_row_tags
 from server.memory.domain.decision_schema import is_whole_row
 from server.memory.domain.excerpt import build_excerpt
+from server.memory.domain.memory_kinds import SUMMARY_TAG
 from server.memory.domain.search_types import SHARED_AGENT
 from server.memory.domain.sensitivity import reads_high
 
@@ -551,31 +552,45 @@ async def _expand_source_bodies(
     return (n_served, n_over)
 
 
-def _apply_bodies(hits: list[Any], input: Any) -> None:
+def _apply_bodies(hits: list[Any], input: Any) -> int:
     """Apply the request's `bodies` mode in place. "full" is a no-op. "excerpt" clips each
     body to LOOM_MEMORY_SEARCH_EXCERPT_CHARS; a decision or a constraint keeps its stored
     excerpt, because it is read in full, never by its first sentence. "none" blanks
-    every body. Keys, types and scores are untouched, so a caller can still cite and
-    memory.get what it needs. The wire tier of the per-hit explanation is decided here
-    too — both are "what a hit carries", on the main and the read-your-writes path alike."""
+    every body. Under `short_summaries`, a row tagged `kind:summary` is clipped the same
+    way under "full" too, marked `body_truncated` with its memory.get in `next`: a
+    summary is read by its head. Keys, types and scores are untouched, so a caller can
+    still cite and memory.get what it needs. The wire tier of the per-hit explanation is
+    decided here too — both are "what a hit carries", on the main and the read-your-writes
+    path alike. Returns how many summaries were served short."""
     apply_explain_default(hits, input)
     bodies = getattr(input, "bodies", "full") or "full"
-    if bodies in ("full", "unit", "source") or not hits:
-        return
+    short = bool(getattr(input, "short_summaries", False))
+    if bodies in ("unit", "source") or (bodies == "full" and not short) or not hits:
+        return 0
     from server.settings import settings as _s
 
     limit = int(_s.memory_search_excerpt_chars)
+    shortened = 0
     for h in hits:
         body = getattr(h, "content_excerpt", "") or ""
         tags = getattr(h, "_row_tags", None) or ()
+        summary = short and SUMMARY_TAG in tags
         if bodies == "none":
             new = ""
         elif is_whole_row(str(getattr(h, "memory_type", "") or ""), tags):
             new = body
-        else:
+        elif bodies == "excerpt" or summary:
             new = body if len(body) <= limit else body[: limit - 1] + "…"
-        if new != body:
-            try:
-                h.content_excerpt = new
-            except Exception:  # noqa: BLE001
-                pass
+        else:
+            new = body
+        if new == body:
+            continue
+        try:
+            h.content_excerpt = new
+            if summary and new:
+                h.body_truncated = True
+                h.next = f'memory.get(memory_key="{h.memory_key}")'
+                shortened += 1
+        except Exception:  # noqa: BLE001
+            pass
+    return shortened

@@ -205,6 +205,46 @@ async def test_memory_search_membership_reads_all_agents(detector_agent, validat
 
 
 @pytest.mark.asyncio
+async def test_kinds_first_leads_and_a_summary_is_served_short(agent) -> None:
+    """A review lesson is served ahead of a pull-request summary under `kinds_first`, and
+    `short_summaries` serves the summary by its head, the stored value one memory.get
+    away. The order and the bodies come from the rows' `kind:` tags, not their scores."""
+    summary_key = "review/summary/136432"
+    lesson_key = "review/false_positive/ttl-update"
+    summary = "PR#136432 (SQL): lightweight updates refuse columns that feed a TTL. " + (
+        "supportsLightweightUpdateOfColumns checks the updated columns and the "
+        "materialized columns they recalculate against every TTL expression. " * 4
+    )
+    await agent.memory.set(summary_key, summary, memory_type="semantic", tags=["kind:summary"])
+    await agent.memory.set(
+        lesson_key,
+        "A lightweight update of a TTL column is refused on purpose; reporting it is a "
+        "false positive.",
+        memory_type="semantic",
+        tags=["kind:false_positive"],
+    )
+
+    async def both_served():
+        hits = await agent.memory.search(
+            "lightweight update of TTL columns",
+            top_k=5,
+            kinds_first=["false_positive"],
+            short_summaries=True,
+        )
+        return hits if len(hits) == 2 else None
+
+    hits = await eventually(both_served, description="both embedding rows to be flushed")
+    assert [h.memory_key for h in hits] == [lesson_key, summary_key]
+    short = hits[1]
+    assert "PR#136432" in short.content_excerpt and len(short.content_excerpt) <= 200
+    assert short.body_truncated is True
+    assert short.next == f'memory.get(memory_key="{summary_key}")'
+    assert hits[0].body_truncated is False and "false positive" in hits[0].content_excerpt
+    stored = await agent.memory.get(summary_key)
+    assert stored is not None and stored["value"] == summary
+
+
+@pytest.mark.asyncio
 async def test_memory_search_returns_empty_when_nothing_set(agent) -> None:
     """Fresh namespace → empty search results."""
     hits = await agent.memory.search("anything", top_k=10)

@@ -21,6 +21,7 @@ from server.memory.app.search_tag_filter import enforce_hard_tag_filter as _enfo
 from server.memory.app.search_tag_filter import stamp_row_tags
 from server.memory.app.served_duplicates import hide_pool_duplicates
 from server.memory.app.served_superseded import annotate_pool_superseded
+from server.memory.domain.memory_kinds import kind_tags, kinds_lead
 from server.memory.domain.search_types import RowKey, hit_row_key, names_row
 
 log = logging.getLogger(__package__)
@@ -209,6 +210,7 @@ async def _assemble_final_hits(
     per_session_cap = _diversify_session_cap(input, ctx.query_shape)
     # Digest cap, per request; 0 keeps every digest the band admits.
     summary_cap = int(getattr(input, "summary_cap", None) or 0)
+    lead_kinds = kind_tags(getattr(input, "kinds_first", None) or ())
     await _drop_excluded_and_duplicates(ctx)
     final_hits = assemble_context_block(
         ctx.all_hits,
@@ -219,6 +221,7 @@ async def _assemble_final_hits(
         per_session_cap=per_session_cap,
         summary_cap=summary_cap,
         bound_component_lifts=ctx.input.search_mode != "rrf",  # bounded lifts; not under rrf
+        lead_kinds=lead_kinds,
     )
     # Fact rows first: verbatim chunks hold at most the request's share of the block; surplus
     # chunks give their slots to the best stored fact rows the window did not reach. 0 = off.
@@ -257,6 +260,8 @@ async def _assemble_final_hits(
     from server.memory.app.search_pages import split_tail as _split_tail
 
     ctx.candidates_total, ctx.page_tail = _split_tail(ctx.all_hits, final_hits)
+    # The next page leads with the requested kinds too.
+    ctx.page_tail = kinds_lead(ctx.page_tail, lead_kinds)
     record_page(ctx)
 
 

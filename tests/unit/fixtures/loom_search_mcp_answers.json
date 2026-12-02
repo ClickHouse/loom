@@ -88,7 +88,8 @@
     "bodies": "excerpt",
     "page": "",
     "explain": false,
-    "repo_namespace": ""
+    "repo_namespace": "",
+    "kinds_first": []
    }
   },
   {
@@ -179,7 +180,8 @@
     "bodies": "excerpt",
     "page": "",
     "explain": false,
-    "repo_namespace": ""
+    "repo_namespace": "",
+    "kinds_first": []
    }
   }
  ],
@@ -272,7 +274,8 @@
     "bodies": "excerpt",
     "page": "",
     "explain": false,
-    "repo_namespace": ""
+    "repo_namespace": "",
+    "kinds_first": []
    }
   }
  ],
@@ -367,7 +370,8 @@
     "bodies": "excerpt",
     "page": "",
     "explain": true,
-    "repo_namespace": ""
+    "repo_namespace": "",
+    "kinds_first": []
    }
   }
  ],
@@ -460,7 +464,8 @@
     "bodies": "none",
     "page": "",
     "explain": false,
-    "repo_namespace": ""
+    "repo_namespace": "",
+    "kinds_first": []
    }
   }
  ],
@@ -553,7 +558,8 @@
     "bodies": "excerpt",
     "page": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
     "explain": false,
-    "repo_namespace": ""
+    "repo_namespace": "",
+    "kinds_first": []
    }
   }
  ],
@@ -648,7 +654,8 @@
     "bodies": "excerpt",
     "page": "h",
     "explain": false,
-    "repo_namespace": ""
+    "repo_namespace": "",
+    "kinds_first": []
    }
   }
  ],
@@ -760,7 +767,8 @@
     "bodies": "excerpt",
     "page": "",
     "explain": false,
-    "repo_namespace": ""
+    "repo_namespace": "",
+    "kinds_first": []
    }
   }
  ],
@@ -802,7 +810,8 @@
     "bodies": "excerpt",
     "page": "",
     "explain": false,
-    "repo_namespace": ""
+    "repo_namespace": "",
+    "kinds_first": []
    }
   }
  ],
@@ -876,7 +885,8 @@
     "bodies": "excerpt",
     "page": "",
     "explain": false,
-    "repo_namespace": ""
+    "repo_namespace": "",
+    "kinds_first": []
    }
   }
  ],
@@ -969,7 +979,8 @@
     "bodies": "excerpt",
     "page": "",
     "explain": false,
-    "repo_namespace": ""
+    "repo_namespace": "",
+    "kinds_first": []
    }
   }
  ]

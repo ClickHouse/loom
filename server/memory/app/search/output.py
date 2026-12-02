@@ -301,7 +301,8 @@ async def _shape_final_hits(
     if _source_bodies != (0, 0):
         ctx.actual_work["source_bodies"] = _source_bodies[0]
         ctx.actual_work["source_bodies_over_budget"] = _source_bodies[1]
-    _apply_bodies(final_hits, input)
+    if summaries_short := _apply_bodies(final_hits, input):
+        actual_work["summaries_short"] = summaries_short
     _clock.mark("bodies")
     # A hit that still says "yesterday" beside its resolved event date is re-resolved by every
     # reader; state the date once, in the text, at read time. Applies to the excerpt every

@@ -70,6 +70,8 @@ from server.memory.app.search.telemetry import (
 )
 from server.memory.app.search.vector_legs import _run_vector_legs
 from server.memory.app.search.verdict import _calibrate_final_hits
+from server.memory.domain.context_block import serve_kinds_first
+from server.memory.domain.memory_kinds import kind_tags, of_kind
 
 
 async def _run_retrieval_stages(
@@ -366,11 +368,15 @@ async def handle_memory_search(input: MemorySearchInput) -> MemorySearchOutput:
 async def _verdict(
     ctx: SearchContext, run: _SearchRun, final_hits: list[Any], evidence_support_count: int
 ) -> tuple[list[Any], Any, tuple[bool, str, str]]:
-    """Phase 21: the verdict, then the term leg's governed hits placed first. The verdict
-    and every floor read only the hits that are not governed."""
+    """Phase 21: the verdict, then the requested kinds served first, then the term leg's
+    governed hits placed first. The verdict and every floor read only the hits that are
+    not governed, in rank order."""
     calibration, abstain_verdict = _calibrate_final_hits(
         ctx, run, final_hits, evidence_support_count
     )
+    if lead_kinds := kind_tags(getattr(ctx.input, "kinds_first", None) or ()):
+        final_hits = serve_kinds_first(final_hits, lead_kinds)
+        ctx.actual_work["kinds_first_served"] = sum(of_kind(h, lead_kinds) for h in final_hits)
     final_hits, abstain_verdict = await term_leg.join(
         ctx, run.term_task, final_hits, abstain_verdict
     )

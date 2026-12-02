@@ -753,6 +753,7 @@ async def _pack_memories(st: _PackState) -> None:
         auto_touch=False,
         quality_filter=True,  # facts, not junk
         bodies="full",  # the pack budgets tokens itself, not the excerpt tier
+        short_summaries=True,  # a summary's head, so it leaves the budget to the rest
         recipe=(
             "quality"
             if input.mode == "debug"
