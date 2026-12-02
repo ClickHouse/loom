@@ -895,6 +895,32 @@ async def test_resource_content_respects_tightened_data_caps(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    "contents",
+    [[], [{"uri": _DOCUMENT, "text": 5}], [{"uri": _DOCUMENT, "text": "t", "mimeType": 5}]],
+)
+async def test_a_resource_reply_of_the_wrong_shape_is_a_schema_error(
+    pin: list[str], contents: list[Any]
+) -> None:
+    source = _Source()
+    source.resource_extensions = {"contents": contents}
+    async with _client(source) as client:
+        with pytest.raises(MCPSourceError, match="^MCP source schema$"):
+            await client.read(_DOCUMENT)
+
+
+@pytest.mark.asyncio
+async def test_a_control_character_in_returned_metadata_is_a_schema_error(
+    pin: list[str],
+) -> None:
+    source, mapping = _mapped_source()
+    source.tool_result["structuredContent"]["title"] = "Q3\tplan"
+    async with _client(source, read=mapping) as client:
+        with pytest.raises(MCPSourceError, match="^MCP source schema$"):
+            await client.read(_DOCUMENT)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
     ("extensions", "policy"),
     [
         ({"_meta": {"nested": {"data": {"too": {"deep": True}}}}}, MCPDataPolicy(max_depth=4)),

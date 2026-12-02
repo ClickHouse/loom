@@ -11,7 +11,7 @@ from uuid import UUID
 
 import httpx
 
-from ._syntax import https_origin, visible_ascii
+from ._syntax import MAX_METADATA_BYTES, https_origin, visible_ascii
 from .credential_store import CredentialRecord
 from .mcp_client import ErrorCode, MCPBearer, MCPSourceClient, MCPSourceConfig, MCPSourceError
 from .protocol import ConnectionBinding, ReadBinding
@@ -64,7 +64,7 @@ class ApprovedProfile:
 
 
 def _link_origin(value: str) -> str | None:
-    if not visible_ascii(value, 2048):
+    if not visible_ascii(value, MAX_METADATA_BYTES):
         return None
     try:
         url = httpx.URL(value)

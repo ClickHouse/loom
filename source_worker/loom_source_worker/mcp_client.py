@@ -238,10 +238,15 @@ def _json(value: Any, maximum: int) -> bytes:
     return encoded
 
 
+_MAX_CURSOR_BYTES = 2048
+
+
 def _string(value: Any, maximum: int = MAX_METADATA_BYTES, *, empty: bool = False) -> str:
     if not isinstance(value, str) or (not value and not empty):
         raise MCPSourceError("schema")
-    if len(value.encode()) > maximum or any(ord(c) < 32 or ord(c) == 127 for c in value):
+    if any(ord(c) < 32 or ord(c) == 127 for c in value):
+        raise MCPSourceError("schema")
+    if len(value.encode()) > maximum:
         raise MCPSourceError("limit")
     return value
 
@@ -315,7 +320,9 @@ def _bounded_data(
         if remaining < 0 or depth > policy.max_depth:
             raise MCPSourceError("limit")
         if isinstance(node, dict):
-            if len(node) > 256 or any(not isinstance(key, str) for key in node):
+            if any(not isinstance(key, str) for key in node):
+                raise MCPSourceError("schema")
+            if len(node) > 256:
                 raise MCPSourceError("limit")
             pending.extend((item, depth + 1) for pair in node.items() for item in pair)
         elif isinstance(node, list):
@@ -486,7 +493,9 @@ def _nonfinite(value: str) -> None:
 def _bounded_members(value: Any, maximum: int, policy: MCPDataPolicy) -> None:
     """Bound each member of a reply object on its own, so a member's depth and node
     count are measured from the member, as an operator's schema is at startup."""
-    if not isinstance(value, dict) or len(value) > 256:
+    if not isinstance(value, dict):
+        raise MCPSourceError("schema")
+    if len(value) > 256:
         raise MCPSourceError("limit")
     for key, member in value.items():
         _bounded_data(key, maximum, policy)
@@ -538,12 +547,15 @@ def _resource_value(
     mime_type = "text/plain"
     size = 0
     for part in contents:
-        if not isinstance(part, dict) or part.get("uri") != identity or "blob" in part:
+        if not isinstance(part, dict):
+            raise MCPSourceError("schema")
+        # Another resource's part, or binary content, is not a document this worker serves.
+        if part.get("uri") != identity or "blob" in part:
             raise MCPSourceError("unsupported")
         text = part.get("text")
         mime = part.get("mimeType")
         if not isinstance(text, str) or (mime is not None and not isinstance(mime, str)):
-            raise MCPSourceError("unsupported")
+            raise MCPSourceError("schema")
         mime = mime or "text/plain"
         if texts and mime != mime_type:
             raise MCPSourceError("unsupported")
@@ -1077,7 +1089,9 @@ class MCPSourceClient:
             )
             data = reply.model_dump(by_alias=True, exclude_unset=True)
             tools = data.get("tools") if isinstance(data, dict) else None
-            if not isinstance(tools, list) or len(tools) > limits.max_results:
+            if not isinstance(tools, list):
+                raise MCPSourceError("schema")
+            if len(tools) > limits.max_results:
                 raise MCPSourceError("limit")
             # The page and the approved tool are bounded by the data policy; another tool
             # is held only to the wire and count limits, since it is never read further.
@@ -1100,7 +1114,7 @@ class MCPSourceClient:
             cursor = result.nextCursor
             if cursor is None:
                 break
-            _string(cursor)
+            _string(cursor, _MAX_CURSOR_BYTES)
         else:
             raise MCPSourceError("limit")
         if not found:
