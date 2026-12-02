@@ -19,6 +19,11 @@ _TOKEN_ENV = {
 }
 
 
+def _token_variable(args: Any) -> str:
+    """The credential variable configure reads: the one named, else the provider's."""
+    return str(args.token_env or _TOKEN_ENV[args.provider])
+
+
 def _environment(name: str) -> str:
     value = os.environ.get(name, "")
     if not value:
@@ -153,7 +158,7 @@ async def _run(args: argparse.Namespace) -> dict[str, Any]:
                         org=args.org,
                         owner_uuid=owner,
                         repo=args.repo,
-                        token=_environment(args.token_env or _TOKEN_ENV[args.provider]),
+                        token=_environment(_token_variable(args)),
                         allowed_repos=allowed,
                         provider_name=args.provider,
                         open_repos=open_repos,

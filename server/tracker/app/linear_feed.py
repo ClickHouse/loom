@@ -12,7 +12,7 @@ STREAMS = tuple(client.STREAMS)
 
 async def observe(repo: str, api_key: str) -> tuple[int, bool, str]:
     """(folded team id, private, team id). A workspace team is never public."""
-    _workspace, key = domain.repository(repo).split("/")
+    key = domain.repository(repo).split("/")[1]
     ident, team_id = domain.team_identity(repo, await client.team(api_key, key))
     return ident, True, team_id
 

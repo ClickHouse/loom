@@ -392,3 +392,18 @@ async def test_registered_source_reports_repositories_in_standard_namespaces(mon
         {"acme/OPS"},
         "reader",
     )
+
+
+@pytest.mark.parametrize(
+    ("provider", "named", "read"),
+    [
+        ("github", None, "LOOM_TRACKER_FEED_GITHUB_TOKEN"),
+        ("linear", None, "LOOM_TRACKER_FEED_LINEAR_API_KEY"),
+        ("linear", "OWN_KEY", "OWN_KEY"),
+    ],
+)
+def test_configure_reads_the_provider_s_credential_variable_unless_one_is_named(
+    provider, named, read
+):
+    args = SimpleNamespace(provider=provider, token_env=named)
+    assert cli._token_variable(args) == read
