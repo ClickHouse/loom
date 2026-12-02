@@ -57,6 +57,9 @@ async def test_stale_groups_over_the_bound_are_tombstoned_over_turns(
     now = datetime.now(UTC)
     with pytest.raises(ValueError, match="stale groups left"):
         await crawl_publication.groups(_SOURCE, expansion, now, maximum=2, ch=rows)
-    assert max(len(write) for write in rows.writes) <= 3
+    # The reached group stays live and two stale ones are tombstoned.
+    (first,) = rows.writes
+    assert [row["group"] for row in first if not row["deleted"]] == ["g0@example.com"]
+    assert sum(row["deleted"] for row in first) == 2 and len(rows.live) == 3
     await crawl_publication.groups(_SOURCE, expansion, now, maximum=2, ch=rows)
     assert rows.live == {"g0@example.com"}

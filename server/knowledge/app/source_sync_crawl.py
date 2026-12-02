@@ -130,7 +130,6 @@ async def turn(
     run: sync.Pass,
     *,
     bounds: crawl_expansion.Limits | None = None,
-    membership_bound: int | None = None,
     maximum_files: int | None = None,
 ) -> sync.TurnResult:
     """Publish only a complete observation under the exact retained registration."""
@@ -143,10 +142,6 @@ async def turn(
     authority = await crawl_authority.resolve(
         source, deadline=run.budget.stop_after + _CLOSE_S, bounds=bounds
     )
-    if membership_bound is None:
-        # One row per group address the expansion visits, each counted by the group
-        # bound; stale groups are tombstoned at most as many a turn.
-        membership_bound = bounds.groups
     asked = json_object(state.get("detail", ""))
     known = await mirrors.live_mirror(source.org, source.namespace)
     detail = await mirror_sync._own_state(source, known, asked)
@@ -196,7 +191,7 @@ async def turn(
                 started,
                 run,
                 result,
-                membership_bound,
+                bounds.groups,
             )
     return result
 
@@ -237,7 +232,7 @@ async def _publish(
     started: datetime,
     run: sync.Pass,
     result: sync.TurnResult,
-    membership_bound: int,
+    max_groups: int,
 ) -> None:
     result.documents_seen = len(files)
     # A head ClickHouse does not have yet is not among the copies read, so one owed when
@@ -312,7 +307,7 @@ async def _publish(
         mirror_sync._note(result, mirror_sync._HELD_BACK[held_back], first=True)
         return
     async with crawl_authority.current(source).publication_guard(fresh=True):
-        await crawl_publication.groups(source, expansion, started, maximum=membership_bound)
+        await crawl_publication.groups(source, expansion, started, maximum=max_groups)
         await mirror_store.record_listing(
             source.org,
             source.mirror,

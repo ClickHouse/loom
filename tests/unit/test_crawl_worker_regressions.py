@@ -689,3 +689,17 @@ async def test_a_union_over_its_file_bound_says_so_before_reading_permissions(
     assert (result.status, result.error) == ("failed", "crawl union exceeds its file bound")
     assert not permission_reads
     assert not world.listings and not world.document_writes
+
+
+async def test_stale_groups_left_record_no_listing(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _register(world)
+
+    async def stale_left(*_a: Any, **_k: Any) -> None:
+        raise ValueError("crawl membership has stale groups left")
+
+    monkeypatch.setattr(source_sync_crawl.crawl_publication, "groups", stale_left)
+    with pytest.raises(ValueError, match="stale groups left"):
+        await _work(world)
+    assert not world.listings
