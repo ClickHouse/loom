@@ -293,6 +293,50 @@ def test_the_legs_read_the_definition_by_id_as_the_ops_lead_consumer(monkeypatch
     assert notes == []
 
 
+def test_the_history_leg_reads_past_the_newest_prs_that_miss_the_definition(monkeypatch):
+    """`prs` counts the window's PRs that touch the definition, so the rows the leg shows
+    come from past the newest ones whose diff does not name it."""
+    window = [
+        {
+            "pr_number": 100 - i,
+            "title": f"PR {i}",
+            "merged_at": "2026-11-01",
+            "touches_symbol": "false" if i < 12 else "true",
+        }
+        for i in range(40)
+    ]
+
+    def history(query: Any) -> CodeSymbolHistoryOutput:
+        return CodeSymbolHistoryOutput(
+            prs=window[: query.limit], summary={"prs_total": 28}, tracker_namespace="t"
+        )
+
+    out, _ = _run_leads(monkeypatch, _Ops(**{"code.symbol_history": history}))
+    changed = out[0]["changed_by"]
+    assert (changed["prs"], changed["level"]) == (28, "function")
+    assert [p["pr_number"] for p in changed["top"]] == [88, 87, 86]
+
+
+def test_the_ops_stage_table_holds_each_leg_once_under_its_name(monkeypatch):
+    from server.code.app.spans import code_span, current_stage_ms, start_stage_wall
+
+    async def coverage(query: Any) -> CodeCoverageClaimOutput:
+        with code_span("coverage_claim.resolve"):
+            await asyncio.sleep(0.05)
+        return CodeCoverageClaimOutput(verdict="unknown")
+
+    monkeypatch.setattr(lead, "_ops", _Ops(**{"code.coverage_claim": coverage}))
+    monkeypatch.setattr(lead, "wall_s", lambda op, started: 5.0)
+
+    async def go() -> dict[str, int]:
+        start_stage_wall()
+        await lead.definition_leads("code.symbol", "o", "n", _Identity(), _ROWS, started=0)
+        return current_stage_ms()
+
+    stages = asyncio.run(go())
+    assert "resolve" not in stages and stages["tested"] >= 45
+
+
 def test_a_leg_past_the_wall_or_failed_says_so_and_notes_a_degradation(monkeypatch):
     ops = _Ops(**{"code.coverage_claim": RuntimeError("down"), "code.symbol_history": "hang"})
     out, notes = _run_leads(monkeypatch, ops, wall=0.2)

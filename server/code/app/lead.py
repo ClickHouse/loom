@@ -54,7 +54,7 @@ from typing import Any
 
 from server.code.api.models_grep import CodeGrepInput
 from server.code.api.models_symbol import CodeSymbolInput
-from server.code.app.spans import code_span
+from server.code.app.spans import code_span, start_stage_wall
 from server.code.app.symbol.neighbours import is_doc_path
 from server.code.domain.index.test_gate import is_test_path
 from server.code.domain.units import estimate_json_tokens
@@ -75,8 +75,9 @@ LEAD_SHAPE = "lead"
 LEAD_ROWS = 3
 # Callers one hop reads before it says `truncated` (code.callers' `max_nodes`).
 _CALLER_NODES = 50
-# PR rows the history leg reads to pick `LEAD_ROWS` that touch the definition.
-_HISTORY_ROWS = 10
+# PR rows the history leg reads to pick `LEAD_ROWS` that touch the definition: the op's
+# most, since `prs` counts every PR of its window and the newest may not touch it.
+_HISTORY_ROWS = 60
 _TITLE_CHARS = 80
 # Left of the budget for the answer after the wall: the trims, serialization and, for
 # code.grep, the lessons read that runs after the handler.
@@ -335,6 +336,9 @@ async def _leg(
     query = model(**base, **fields(d))
     claim = ch.BestEffortClaim(_slots(), deadline=deadline, width=width)
     with code_span(f"lead.{name}"):
+        # the leg's spans report into a wall of its own, so the op's stage table holds the
+        # leg once, as its name
+        start_stage_wall()
         try:
             # outside the lane, and to its end if the wall cancels the leg: the gate
             # may flush every request's queued events
