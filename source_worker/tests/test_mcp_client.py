@@ -521,6 +521,18 @@ async def test_a_null_title_reads_under_the_id_and_a_null_uri_cites_it(pin: list
 
 
 @pytest.mark.asyncio
+async def test_absent_optional_keys_read_under_the_id(pin: list[str]) -> None:
+    source, mapping = _mapped_source()
+    document = source.tool_result["structuredContent"]
+    del document["title"]
+    document["uri"] = ""
+    mapping = replace(mapping, revision_path=("revision",))
+    async with _client(source, read=mapping) as client:
+        item = await client.read(_DOCUMENT)
+    assert (item.title, item.uri, item.revision) == (_DOCUMENT, _DOCUMENT, None)
+
+
+@pytest.mark.asyncio
 async def test_a_returned_citation_with_userinfo_is_unsupported(pin: list[str]) -> None:
     source, mapping = _mapped_source()
     source.tool_result["structuredContent"]["uri"] = "https://u:p@docs.example.test/x"

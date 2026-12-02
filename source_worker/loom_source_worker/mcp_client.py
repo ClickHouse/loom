@@ -258,10 +258,12 @@ def _json(value: Any, maximum: int) -> bytes:
 _MAX_CURSOR_BYTES = 2048
 
 
+def _has_control(value: str) -> bool:
+    return any(ord(c) < 32 or ord(c) == 127 for c in value)
+
+
 def _string(value: Any, maximum: int = MAX_METADATA_BYTES, *, empty: bool = False) -> str:
-    if not isinstance(value, str) or (not value and not empty):
-        raise MCPSourceError("schema")
-    if any(ord(c) < 32 or ord(c) == 127 for c in value):
+    if not isinstance(value, str) or (not value and not empty) or _has_control(value):
         raise MCPSourceError("schema")
     if len(value.encode()) > maximum:
         raise MCPSourceError("limit")
@@ -595,14 +597,25 @@ def _check_tool_schema(tool: types.Tool, mapping: MCPToolMapping) -> None:
         raise MCPSourceError("schema")
 
 
-def _path(value: Any, path: tuple[str, ...] | None, default: Any = "") -> Any:
-    if path is None:
-        return default
+def _path(value: Any, path: tuple[str, ...]) -> Any:
     for key in path:
         if not isinstance(value, dict) or key not in value:
             raise MCPSourceError("schema")
         value = value[key]
     return value
+
+
+def _optional(value: Any, path: tuple[str, ...] | None) -> Any:
+    """The value at an optional path: None when the path is unmapped, or its last key is
+    absent, null or empty."""
+    if path is None:
+        return None
+    if path:
+        parent = _path(value, path[:-1])
+        if not isinstance(parent, dict):
+            raise MCPSourceError("schema")
+        value = parent.get(path[-1])
+    return None if value is None or value == "" else value
 
 
 class _LimitedStream(httpx.AsyncByteStream):
@@ -1168,16 +1181,16 @@ class MCPSourceClient:
 
     def _evidence(self, value: Any, mapping: MCPToolMapping) -> MCPEvidence:
         identity = _string(_path(value, mapping.id_path))
-        # An untitled document, empty or null, reads under its id.
-        title = _path(value, mapping.title_path, None)
-        title = (None if title is None else _string(title, empty=True)) or identity
+        # A document without a title reads under its id.
+        title = _optional(value, mapping.title_path)
+        title = identity if title is None else _string(title)
         text = _path(value, mapping.text_path)
         if not isinstance(text, str):
             raise MCPSourceError("schema")
         if len(text.encode()) > self._config.limits.max_content_bytes:
             raise MCPSourceError("limit")
-        # A document without a citation, unmapped or null, cites its id.
-        uri = _path(value, mapping.uri_path, None)
+        # A document without a citation cites its id.
+        uri = _optional(value, mapping.uri_path)
         uri = identity if uri is None else _string(uri)
         try:
             citation = urlsplit(uri)
@@ -1185,10 +1198,9 @@ class MCPSourceClient:
                 raise MCPSourceError("unsupported")
         except ValueError:
             raise MCPSourceError("schema") from None
-        # An empty revision is none.
-        revision = _path(value, mapping.revision_path, None)
+        revision = _optional(value, mapping.revision_path)
         if revision is not None:
-            revision = _string(revision, empty=True) or None
+            revision = _string(revision)
         return MCPEvidence(resource_id=identity, uri=uri, title=title, text=text, revision=revision)
 
     async def _read_tool(self, session: ClientSession, identity: str) -> MCPEvidence:
@@ -1201,8 +1213,9 @@ class MCPSourceClient:
         return evidence
 
     async def read(self, resource_id: str) -> MCPEvidence:
-        # A selected identity no request can carry is content this worker does not serve.
-        if not resource_id or any(ord(c) < 32 or ord(c) == 127 for c in resource_id):
+        # A selected identity no request can carry is content this worker does not serve:
+        # refused before any tool or resource request.
+        if not resource_id or _has_control(resource_id):
             raise MCPSourceError("unsupported")
 
         async def action(session: ClientSession) -> MCPEvidence:

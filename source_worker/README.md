@@ -222,12 +222,12 @@ The optional fields are:
   `json_text` parses the single text block as JSON.
 - `document_path`: the path to the document object in the result, default `[]`.
 - `id_path`, `title_path`, `text_path`, `uri_path`: paths within that object,
-  defaulting to `["id"]`, `["title"]`, `["text"]` and `["uri"]`. A `null`
-  title or URI path, or a `null` value at it, uses the ID, as an empty title
-  does; the text path cannot be `null`. A returned URI with userinfo answers
-  `unsupported`.
-- `revision_path`: the path to a revision string, default `null`; an empty
-  revision counts as none.
+  defaulting to `["id"]`, `["title"]`, `["text"]` and `["uri"]`. The title
+  and URI paths are optional: a `null` path, or a last key that is absent,
+  `null` or empty, uses the ID. The text path cannot be `null`. A returned URI
+  with userinfo answers `unsupported`.
+- `revision_path`: the optional path to a revision string, default `null`; an
+  absent, `null` or empty revision counts as none.
 - `require_output_schema`: default `true`; set `false` only for a tool that
   advertises no `outputSchema`.
 
