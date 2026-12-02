@@ -29,6 +29,10 @@ from server.knowledge.store import mirrors as mirror_store
 from server.knowledge.store import sources as store
 from server.settings import settings
 
+# not a setting: the time the checks closing a cut turn and its listing guard need past
+# the pass's budget.
+_CLOSE_S = 30.0
+
 
 async def observe(
     authority: crawl_authority.Authority,
@@ -42,9 +46,10 @@ async def observe(
     source = authority.source
     expansion = await authority.prepare()
     union = Union(expansion, maximum_files)
-    # A file's permission list is the file's, not the reader's: one good read serves every
-    # person whose listing reaches it.
-    permissions_of: dict[str, Any] = {}
+    # A file's permission list is the file's, not the reader's: one good read of a revision
+    # serves every person whose listing reaches that revision; a failed read is tried
+    # again for the next person.
+    permissions_of: dict[tuple[str, str], Any] = {}
     for person in expansion.people:
         if run.budget.exhausted():
             raise TimeoutError("crawl union exceeds the pass budget")
@@ -70,8 +75,9 @@ async def observe(
             if "permissions" in file:
                 continue
             file_id = str(file["id"])
-            if permissions_of.get(file_id) is not None:
-                file["permissions"] = permissions_of[file_id]
+            seen = (file_id, str(file.get("modifiedTime") or ""))
+            if permissions_of.get(seen) is not None:
+                file["permissions"] = permissions_of[seen]
                 continue
             # Paced and budgeted; one file's failed read reads `unread` this turn, and a
             # rate limit or refusal fails the turn.
@@ -85,7 +91,7 @@ async def observe(
                 file["permissions"] = None
                 if result is not None:
                     mirror_sync._note(result, "permissions: a file's list could not be read")
-            permissions_of[file_id] = file["permissions"]
+            permissions_of[seen] = file["permissions"]
             await token.check()
             await asyncio.sleep(mirror_sync.PERMISSIONS_PACE_S)
         union.add(
@@ -119,8 +125,12 @@ async def turn(
     set_query_tag("knowledge.crawl.sync")
     bounds = bounds or crawl_authority.configured_bounds()
     maximum_files = settings.knowledge_crawl_max_files if maximum_files is None else maximum_files
-    # The options are read only once `resolve` has validated them.
-    authority = await crawl_authority.resolve(source, deadline=run.budget.stop_after, bounds=bounds)
+    # The pass stops new work at its budget; the authority lasts a little longer, so the
+    # checks that close a cut turn and its listing guard still run. The options are read
+    # only once `resolve` has validated them.
+    authority = await crawl_authority.resolve(
+        source, deadline=run.budget.stop_after + _CLOSE_S, bounds=bounds
+    )
     if membership_bound is None:
         # A group can be reached by configured alias, primary address and provider id.
         membership_bound = 3 * bounds.directory.groups + len(source.crawl_options["subjects"])
@@ -209,6 +219,10 @@ async def _publish(
     membership_bound: int,
 ) -> None:
     result.documents_seen = len(files)
+    # A head ClickHouse does not have yet is not among the copies read, so one owed when
+    # they are read leaves the listing vouching for nothing.
+    suffix = mirror_uri_suffix(source.source_id)
+    owed = await documents.publications_owed(source.org, source.mirror, suffix)
     with sequential_reads():
         copies = await store.every_copy(source.org, *home(source))
     stored = sync.index_with_room(result, [c for c in copies if c["searchable"]])
@@ -253,9 +267,8 @@ async def _publish(
         return
     if not result.complete or result.status != "ok":
         return
-    if await documents.publications_owed(
-        source.org, source.mirror, mirror_uri_suffix(source.source_id)
-    ):
+    if await documents.publications_owed(source.org, source.mirror, suffix):
+        mirror_sync._note(result, mirror_sync._HELD_BACK["owed"], first=True)
         return
     # Every unlisted copy already reads `unread`, so retirement that the pass cuts short
     # resumes next pass and never holds back the completed listing. With no eligible
@@ -275,6 +288,10 @@ async def _publish(
                 if await sync.retire(source, copy["source_uri"]):
                     result.removed += 1
     if result.status != "ok":
+        return
+    held_back = await documents.publications_owed(source.org, source.mirror, suffix) or owed
+    if held_back:
+        mirror_sync._note(result, mirror_sync._HELD_BACK[held_back], first=True)
         return
     async with crawl_authority.current(source).publication_guard(fresh=True):
         await crawl_publication.groups(source, expansion, started, maximum=membership_bound)
@@ -297,10 +314,7 @@ async def _gone(
     run: sync.Pass,
 ) -> bool | None:
     """Page movement can omit a reached file: every eligible presenter must confirm its
-    absence, within the pass's time. With no eligible presenter the copy stays, read by
-    nobody (`unread`). None when the pass ran out of time first."""
-    if not expansion.people:
-        return False
+    absence, within the pass's time. None when the pass ran out of time first."""
     for person in expansion.people:
         if run.budget.exhausted():
             result.mark(sync.TurnMark.PASS_BOUND)

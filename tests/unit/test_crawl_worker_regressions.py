@@ -388,17 +388,6 @@ async def test_an_absence_check_stops_when_the_pass_runs_out_of_time(
     assert got is None and asked == ["id-0", "id-1"] and run.left == 5
 
 
-async def test_with_no_eligible_presenter_a_copy_stays_unread() -> None:
-    from server.knowledge.domain.source_crawl import Expansion
-
-    now = time.monotonic()
-    run = sync.Pass(sync.PassBudget(now, now + 20), 5)
-    got = await source_sync_crawl._gone(
-        SimpleNamespace(), Expansion("workspace", (), ()), {}, "f", sync.TurnResult(), run
-    )
-    assert got is False
-
-
 async def test_only_a_changed_list_is_written_again() -> None:
     from server.knowledge.domain import access_list
     from server.knowledge.domain.source_crawl import File
@@ -439,3 +428,20 @@ async def test_a_committed_head_the_store_has_not_published_is_compared() -> Non
     listed = {"c": SimpleNamespace(access=narrow, metadata={"modifiedTime": "r1"})}
     lists = source_sync_crawl._changed_lists(copies, listed, held)  # type: ignore[arg-type]
     assert lists == {"c": narrow}
+
+
+async def test_the_authority_outlasts_the_pass_budget_for_its_closing_checks(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _register(world)
+    deadlines: list[float] = []
+    real = crawl_authority.resolve
+
+    async def recorded(source: Any, *, deadline: float, **kwargs: Any) -> Any:
+        deadlines.append(deadline)
+        return await real(source, deadline=deadline, **kwargs)
+
+    monkeypatch.setattr(crawl_authority, "resolve", recorded)
+    _result, run = await _work(world)
+    # The pass stops new work at its budget; the guards that close a cut turn still run.
+    assert deadlines == [run.budget.stop_after + source_sync_crawl._CLOSE_S]
