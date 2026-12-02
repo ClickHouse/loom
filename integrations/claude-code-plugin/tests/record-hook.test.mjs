@@ -1056,6 +1056,34 @@ test("a file whose memory comes after the hook stopped waiting for it is asked a
   }
 });
 
+test("two tool calls of one turn that read the same file get its memory once", async () => {
+  const box = sandbox();
+  changedCheckout(box);
+  indexed(box);
+  // The file's memory comes after both hooks have started.
+  const loom = await slowLoom({ replies: { "memory.for_file": FOR_FILE }, delays: { "memory.for_file": 500 } });
+  const call = (extra) =>
+    runLauncher(["PostToolUse"], env(box, loom.url), payload("PostToolUse", box, { session_id: "one-turn", ...extra }));
+  try {
+    const both = await Promise.all([
+      call({ tool_input: { command: "cat src/app.py" } }),
+      call({ tool_name: "Read", tool_input: { file_path: path.join(box.cwd, "src", "app.py") } }),
+    ]);
+    assert.deepEqual(
+      both.map((r) => r.stderr),
+      ["", ""],
+    );
+    const shown = both.filter((r) => r.stdout);
+    assert.equal(shown.length, 1, "one hook adds the file's memory");
+    assert.match(context(shown[0]), /f stays pure/);
+    assert.equal(loom.ops.filter((op) => op === "memory.for_file").length, 1, "and one asks for it");
+    assert.ok(await recorded(box), `left behind: ${handedOff(box)}`);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
 test("the recall has the request bound: one that answers after the pointers' bound still arrives", async () => {
   const box = sandbox();
   indexed(box);

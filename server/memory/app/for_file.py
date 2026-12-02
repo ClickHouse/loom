@@ -19,6 +19,7 @@ from server.memory.api.models_for_file import (
     MemoryForFileInput,
     MemoryForFileOutput,
     _MemoryForFileHit,
+    _MemoryForFilePrintedRow,
 )
 from server.memory.app.code_link_reads import relocated
 from server.memory.domain import code_change, fix_record, session_change
@@ -466,7 +467,7 @@ def render_block(
     shown: list[dict[str, Any]] | None = None,
 ) -> tuple[str, int, bool]:
     """Prompt-ready block. Returns (text, tokens, truncated); `shown`, when given, gets
-    each hit whose row the block prints.
+    each hit whose row the block prints, with that row as its `line`.
 
     Decision and constraint rows print whole, in their place in the order, up to
     `memory_for_file_whole_tokens` between them; one that would pass it is left out and
@@ -539,7 +540,7 @@ def render_block(
             hidden.update(_older_ids(h))
             continue
         lines.append(row)
-        printed.append(h)  # `shown` when given: the rows the block prints
+        printed.append(h | {"line": row})  # `shown` when given: the rows the block prints
         said.add(states[i])
         if budgeted[i]:
             used += cost
@@ -1060,13 +1061,17 @@ async def handle_memory_for_file(input: MemoryForFileInput) -> MemoryForFileOutp
     rendered, tokens, truncated = render_block(
         path, to_render, input.token_budget, home=input.namespace, shown=shown
     )
-    out = MemoryForFileOutput(
+    return MemoryForFileOutput(
         path=path,
         total=len(hits),
         hits=hits,
         rendered=rendered,
         tokens_estimate=tokens,
         truncated=truncated,
+        printed=[
+            _MemoryForFilePrintedRow(
+                namespace=str(h["namespace"]), memory_key=str(h["memory_key"]), line=h["line"]
+            )
+            for h in shown
+        ],
     )
-    out._served_rows = [(str(h["namespace"]), str(h["memory_key"])) for h in shown]
-    return out

@@ -358,7 +358,9 @@ row that does not fit is left out whole while the rows after it still get their 
 and a closing `- … <n> more` line, which counts against the budget too, says how many
 were left out and how to list them. The header and the removal footer are always
 printed, and the `… more` line whenever a row is left out, so a budget smaller than those
-can be exceeded.
+can be exceeded. The answer also names the rows the block prints, each with its line
+(`printed`): a reader that keeps what a session was already given, as the coding plugins
+do, takes the line of a held row out and adds no block that holds nothing new.
 
 A [fix record](../features/memory/extraction.md#the-fix-record) states its cause first,
 in the present tense, and what was changed after it, in its "Fixed in" clause. When the

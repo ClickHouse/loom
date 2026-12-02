@@ -2,19 +2,33 @@ import "./temp-home.mjs";
 import { noIds } from "./recalled-block.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import {
+  CLAIM_STALE_MS,
+  FILE_CONTEXT_STATE,
   READ_LOOKUPS_PER_SESSION,
   READ_UNANSWERED_PER_SESSION,
+  claimLookup,
   contextPayload,
   decideInject,
+  holdPromptRecords,
+  holdsRecord,
+  lookupFileContext,
   readContextPayload,
   readLookupsLeft,
   readPaths,
+  recordId,
   relativeForLookup,
+  releaseLookup,
   seenKey,
   targetPath,
+  withHeld,
+  withoutHeld,
 } from "../lib/file-context.mjs";
+import { readSessionState } from "../lib/tmp-state.mjs";
+import { withTmpdir } from "./host-env.mjs";
 
 test("targetPath: only file-editing tools, any of the path field names", () => {
   assert.equal(targetPath("Edit", { file_path: "/r/src/a.cpp" }), "/r/src/a.cpp");
@@ -350,4 +364,169 @@ test("a row where the footer goes adds only the plugin's fixed guidance", () => 
   );
   assert.equal(after, `\n${REMOVAL_GUIDANCE}`);
   assert.doesNotMatch(after, /curl/);
+});
+
+// --- the records a session holds --------------------------------------------
+
+test("holdsRecord: a record handed is held for a read, and before an edit within its window", () => {
+  const key = seenKey(undefined, recordId("lessons", "order"));
+  assert.equal(key, "lessons/order");
+  assert.equal(holdsRecord({}, key, 1_000, Infinity), false);
+  assert.equal(holdsRecord(null, key, 1_000, Infinity), false);
+  const state = withHeld({ seen: { "/r/a.py": 5 }, reads: 2 }, [key], 1_000);
+  assert.deepEqual(state, { seen: { "/r/a.py": 5 }, reads: 2, held: { [key]: 1_000 } });
+  assert.equal(holdsRecord(state, key, 1_000 + 24 * 3600 * 1000, Infinity), true);
+  assert.equal(holdsRecord(state, key, 30_000, 60_000), true);
+  assert.equal(holdsRecord(state, key, 70_000, 60_000), false, "its window has passed: the edit prints it again");
+  assert.equal(holdsRecord(state, seenKey("agent-1", "lessons/order"), 1_000, Infinity), false, "another context");
+  let many = {};
+  for (let i = 0; i < 600; i++) many = withHeld(many, [`lessons/k${i}`], i);
+  assert.equal(Object.keys(many.held).length, 500);
+  assert.equal(holdsRecord(many, "lessons/k599", 600, Infinity), true, "the newest are kept");
+});
+
+const HEADER = "Loom: 3 memories anchored to src/a.py — read before editing:";
+const COMPARED = "code_state and rev describe the repository as indexed, not your checkout.";
+const row = (namespace, key, line) => ({ id: recordId(namespace, key), namespace, line });
+const OWN = row(
+  "lessons",
+  "order",
+  '- order (namespace "lessons") (code_state=fresh rev=3d6f0b4c2a1e): reads the flag…',
+);
+const OTHER = row("lessons", "options", '- options (namespace "lessons") (code_state=fresh rev=3d6f0b4c2a1e): maps…');
+const TEAM = row(
+  "code-x",
+  "rules/a/lock",
+  "- Team rule (by alice, 2 days ago) [constraint]: keep the lock order [id: rules/a/lock]",
+);
+const answerOf = (rows, footer = []) => ({
+  rendered: [HEADER, COMPARED, ...rows.map((r) => r.line), ...footer].join("\n"),
+  rows,
+});
+
+test("withoutHeld: a held row's line is taken out, and a block with no new row is not sent", () => {
+  const answer = answerOf([OWN, OTHER]);
+  assert.equal(
+    withoutHeld(answer, () => false),
+    answer,
+    "nothing held: the server's text as it is",
+  );
+  const one = withoutHeld(answer, (r) => r === OWN);
+  assert.equal(one.rendered, [HEADER, COMPARED, OTHER.line].join("\n"));
+  assert.deepEqual(one.rows, [OTHER]);
+  assert.deepEqual(
+    withoutHeld(answer, () => true),
+    { rendered: "", rows: [] },
+  );
+  // A server that names no rows: its block is sent as it is.
+  const unnamed = { rendered: answer.rendered, rows: [] };
+  assert.equal(
+    withoutHeld(unnamed, () => true),
+    unnamed,
+  );
+  // Two rows with one text: each held row takes one line.
+  const twin = answerOf([OWN, { ...OWN, id: "lessons/twin" }, OTHER]);
+  assert.equal(
+    withoutHeld(twin, (r) => r.id === "lessons/order").rendered,
+    [HEADER, COMPARED, OWN.line, OTHER.line].join("\n"),
+  );
+  // The header is no row, whatever a row's line says.
+  const asHeader = { rendered: [HEADER, OTHER.line].join("\n"), rows: [{ ...OWN, line: HEADER }, OTHER] };
+  assert.equal(withoutHeld(asHeader, (r) => r.line === HEADER).rendered, asHeader.rendered);
+});
+
+test("withoutHeld: a block that names rows it left out is sent without the held rows", () => {
+  const more = '- … 2 more; memory.for_file(path="src/a.py") lists them.';
+  const whole =
+    "- … 1 more decision or constraint left out to keep this block short; memory.get on the key reads each, " +
+    "or loom_search: dec/a.";
+  for (const footer of [[more], [whole], [more, whole]]) {
+    const left = withoutHeld(answerOf([OWN], footer), () => true);
+    assert.equal(left.rendered, [HEADER, COMPARED, ...footer].join("\n"));
+    assert.deepEqual(left.rows, []);
+  }
+});
+
+test("withoutHeld: the removal footer goes with the last team row", () => {
+  const opts = { teamNamespace: "code-x" };
+  const answer = answerOf([TEAM, OWN], [FOOTER]);
+  // The team row is held: the footer is about no row of the block.
+  assert.equal(withoutHeld(answer, (r) => r === TEAM, opts).rendered, [HEADER, COMPARED, OWN.line].join("\n"));
+  assert.equal(withoutHeld(answerOf([TEAM], [FOOTER]), () => true, opts).rendered, "");
+  // A team row is still printed: the footer stays.
+  assert.equal(withoutHeld(answer, (r) => r === OWN, opts).rendered, [HEADER, COMPARED, TEAM.line, FOOTER].join("\n"));
+  const second = row("code-x", "rules/a/io", "- Team rule (by bob, 1 day ago): flush before close [id: rules/a/io]");
+  assert.ok(withoutHeld(answerOf([TEAM, second], [FOOTER]), (r) => r === TEAM, opts).rendered.endsWith(`\n${FOOTER}`));
+  // No team row was held: the server's footer is left as it wrote it.
+  assert.ok(withoutHeld(answerOf([OWN, OTHER], [FOOTER]), (r) => r === OWN, opts).rendered.endsWith(`\n${FOOTER}`));
+  // A row that reads as the footer is a row.
+  const imitation = row("lessons", "x", FOOTER);
+  assert.ok(withoutHeld(answerOf([TEAM, imitation]), (r) => r === TEAM, opts).rendered.endsWith(`\n${FOOTER}`));
+});
+
+test("lookupFileContext: the block and the rows it prints; none from a server that does not name them", async () => {
+  const scope = { org: "o", namespace: "me", tags: ["project:x"] };
+  const ask = (res) =>
+    lookupFileContext({ scope, rel: "src/a.py", tokenBudget: 300, entry: null, repoIds: [], post: async () => res });
+  assert.equal(await ask(null), null, "no answer");
+  assert.deepEqual(await ask({ total: 0, rendered: "" }), { rendered: "", rows: [] });
+  assert.deepEqual(await ask({ total: 1, rendered: HEADER }), { rendered: HEADER, rows: [] });
+  const printed = [
+    { namespace: "lessons", memory_key: "order", line: OWN.line },
+    { namespace: "lessons", memory_key: "", line: "- no key" },
+    { namespace: "lessons", memory_key: "noline" },
+    null,
+  ];
+  assert.deepEqual(await ask({ total: 2, rendered: HEADER, printed }), { rendered: HEADER, rows: [OWN] });
+  assert.deepEqual(await ask({ total: 0, rendered: HEADER, printed }), { rendered: "", rows: [] });
+});
+
+/** `fn` with tmp at a new directory, removed after. */
+function inTmp(fn) {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "loom-fc-lib-"));
+  try {
+    return withTmpdir(tmp, () => fn(tmp));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+test("holdPromptRecords: the records a prompt gave whole are held by the main thread", () => {
+  inTmp(() => {
+    holdPromptRecords("s1", [], 1_000);
+    assert.deepEqual(readSessionState(FILE_CONTEXT_STATE, "s1"), {}, "nothing given, nothing written");
+    holdPromptRecords("s1", ["memory:lessons/scope/kind/id", "decision:code-x/d1", "procedure:me/p1", 7], 1_000);
+    const state = readSessionState(FILE_CONTEXT_STATE, "s1");
+    assert.deepEqual(state, { held: { "lessons/scope/kind/id": 1_000 } });
+    assert.equal(holdsRecord(state, seenKey(undefined, recordId("lessons", "scope/kind/id")), 2_000, Infinity), true);
+    // A citation that also names the record's source is no row's id.
+    holdPromptRecords("s1", ["memory:lessons/doc#docs/a.md"], 2_000);
+    assert.equal(holdsRecord(readSessionState(FILE_CONTEXT_STATE, "s1"), "lessons/doc", 3_000, Infinity), false);
+  });
+});
+
+test("claimLookup: one hook holds a file's lookup; a claim left behind is replaced", () => {
+  inTmp((tmp) => {
+    assert.equal(claimLookup("s1", "/r/a.py"), true);
+    assert.equal(claimLookup("s1", "/r/a.py"), false, "held");
+    assert.equal(claimLookup("s1", "/r/b.py"), true, "another file");
+    assert.equal(claimLookup("s2", "/r/a.py"), true, "another session");
+    assert.equal(claimLookup("s1", seenKey("agent-1", "/r/a.py")), true, "another agent context");
+    releaseLookup("s1", "/r/a.py");
+    assert.equal(claimLookup("s1", "/r/a.py"), true, "given back");
+    // A hook that was ended during its lookup leaves its claim: the next asker takes it.
+    const now = Date.now();
+    assert.equal(claimLookup("s1", "/r/a.py", { now: now + CLAIM_STALE_MS - 1000 }), false);
+    assert.equal(claimLookup("s1", "/r/a.py", { now: now + CLAIM_STALE_MS + 1000 }), true);
+    assert.equal(claimLookup("s1", "/r/a.py"), false);
+    const claims = fs.readdirSync(tmp);
+    assert.equal(claims.length, 4);
+    for (const name of claims)
+      assert.match(name, /^loom-file-context-claim-[0-9a-f]{12}$/, "a name the state sweep removes");
+    // Where the name is not a file a hook can have created, the lookup goes on unclaimed.
+    releaseLookup("s1", "/r/b.py");
+    const [gone] = claims.filter((name) => !fs.existsSync(path.join(tmp, name)));
+    fs.mkdirSync(path.join(tmp, gone));
+    assert.equal(claimLookup("s1", "/r/b.py"), true);
+  });
 });
