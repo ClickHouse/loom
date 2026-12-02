@@ -264,3 +264,88 @@ def test_a_stack_procedure_from_another_namespace_records_there(
         )
     )
     assert out._served_rows == [("ns", "pin"), ("proj-a", "deploy")]
+
+
+def _link(path: str, name: str, state: str) -> dict[str, Any]:
+    return {"code_namespace": "code-a", "path": path, "qualified_name": name, "state": state}
+
+
+def _pack_of_linked_hits(monkeypatch: pytest.MonkeyPatch, links: dict[str, Any]) -> Any:
+    """The pack of a search whose hits are `links`' keys, each annotated with its links."""
+    _stub_all_but_the_stack(monkeypatch, [])
+
+    async def _search(*a: Any, **k: Any) -> Any:
+        hits = [
+            NS(
+                namespace="ns",
+                memory_key=key,
+                parent_memory_key="",
+                content_excerpt=f"about {key}",
+                source="fact",
+                source_resource_id="",
+                rank_score=0.9,
+                temporal_anchor="",
+                valid_at="",
+                memory_type="semantic",
+                _code_links=of_key,
+            )
+            for key, of_key in links.items()
+        ]
+        return NS(
+            results=hits,
+            abstain=False,
+            abstain_reason="",
+            retrieval_confidence=0.9,
+            retrieval_risk="low",
+            route_agreement=1.0,
+        )
+
+    monkeypatch.setattr("server.memory.app.search.handle_memory_search", _search)
+    return asyncio.run(
+        handle_context_pack(
+            ContextPackInput(org="o", namespace="ns", agent="a", query="q", token_budget=2000)
+        )
+    )
+
+
+def test_code_places_lists_where_each_served_record_was_found_in_code(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """By citation, the path and name of each link whose code was found (fresh, moved or
+    changed), once each: what a client that holds the checkout compares a prompt with. A
+    link whose code was not found names no file a read could reach."""
+    out = _pack_of_linked_hits(
+        monkeypatch,
+        {
+            "fix": [
+                _link("src/b.py", "pkg.b::save", "changed"),
+                _link("src/a.py", "pkg.a::load", "fresh"),
+                _link("src/a.py", "pkg.a::load", "fresh"),
+                _link("src/moved.py", "pkg.moved::run", "moved"),
+                _link("src/gone.py", "pkg.gone::old", "missing"),
+                _link("src/guess.py", "pkg.guess::maybe", "unresolved"),
+            ],
+            "many": [_link(f"src/m{i}.py", "", "fresh") for i in range(8)],
+            "gone": [_link("src/gone.py", "pkg.gone::old", "missing")],
+            "plain": None,
+        },
+    )
+    assert out.section_meta["memories"]["code_places"] == {
+        "memory:ns/fix": [
+            {"path": "src/a.py", "name": "pkg.a::load"},
+            {"path": "src/b.py", "name": "pkg.b::save"},
+            {"path": "src/moved.py", "name": "pkg.moved::run"},
+        ],
+        "memory:ns/many": [{"path": f"src/m{i}.py", "name": ""} for i in range(6)],
+    }
+
+
+def test_code_places_is_absent_when_no_served_record_was_found_in_code(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    out = _pack_of_linked_hits(
+        monkeypatch,
+        {"gone": [_link("src/gone.py", "pkg.gone::old", "missing")], "plain": None, "bare": []},
+    )
+    assert "about plain" in out.sections["memories"]
+    assert "code_places" not in out.section_meta["memories"]

@@ -13,6 +13,7 @@ import {
   clearStrayLinks,
   DEFAULT_MAX_CHARS,
   heldCommits,
+  leftToFileHook,
   loadRecallKey,
   neutraliseTagName,
   recalledDataBlock,
@@ -158,6 +159,115 @@ test("a record of code as it was before a change the checkout holds is not recal
     "memory:ns/x": { commit: "HEAD; rm -rf", fixed: "" },
   });
   assert.match(renderRecall(odd, [], { holds: () => assert.fail("asked") }).text, /memory:ns\/x/);
+});
+
+const LINKED =
+  "- [memory:ns/fix source=fact code_state=fresh] `load_rows` dropped the last row. Fixed in src/pkg/loader.py.";
+const PLACES = { "memory:ns/fix": [{ path: "src/pkg/loader.py", name: "pkg.loader::load_rows" }] };
+/** A pack of `lines` whose records are linked to code at `places`, and the
+ *  `defer` the hook builds for `prompt` in a checkout that holds `files`. */
+const linked = (lines, places, prompt, files = ["src/pkg/loader.py"]) => {
+  const pack = memories(lines);
+  pack.section_meta.memories.code_places = places;
+  return { pack, defer: (cite) => leftToFileHook(places[cite], prompt, (rel) => files.includes(rel)) };
+};
+
+test("a record linked to a file of the checkout is left to the read of that file", () => {
+  const { pack, defer } = linked([["memory:ns/fix", LINKED]], PLACES, "why does the nightly import lose a row?");
+  assert.deepEqual(renderRecall(pack, [], { defer }), { text: "", seen: [] });
+  // Without the hook's answer (no checkout, the file hook off, a prompt that asks memory) it is delivered.
+  const whole = renderRecall(pack, []).text;
+  assert.match(whole, /dropped the last row/);
+  // Left to the file hook, it is not the record cut to a cap no record fits either.
+  const maxChars = whole.length - 1;
+  assert.match(renderRecall(pack, [], { maxChars }).text, /cut here: the whole record is under memory:ns\/fix/);
+  assert.deepEqual(renderRecall(pack, [], { defer, maxChars }), { text: "", seen: [] });
+});
+
+test("a prompt that names a record's file or definition gets the record", () => {
+  const vague = linked([["memory:ns/fix", LINKED]], PLACES, "the loader loses a row in pkg");
+  assert.equal(renderRecall(vague.pack, [], { defer: vague.defer }).text, "", "a word of the path is not its name");
+  for (const prompt of [
+    "loader.py loses a row",
+    "fix src/pkg/loader.py",
+    "see /work/repo/src/pkg/loader.py:40",
+    "load_rows drops the last row",
+    "why does `loader.load_rows()` return one row less?",
+  ]) {
+    const { pack, defer } = linked([["memory:ns/fix", LINKED]], PLACES, prompt);
+    const { text, seen } = renderRecall(pack, [], { defer });
+    assert.match(text, /dropped the last row/, prompt);
+    assert.deepEqual(seen, ["memory:ns/fix"], prompt);
+  }
+});
+
+test("a short name, and a name or file inside a longer identifier, do not name the code", () => {
+  const places = (name) => ({ "memory:ns/fix": [{ path: "src/pkg/loader.py", name }] });
+  for (const [name, prompt] of [
+    ["pkg.loader.get", "get the rows the import lost"],
+    ["pkg.loader::load", "reload fails after the upload_rows step"],
+    ["pkg.loader::load_rows", "bulk_load_rows and load_rows_v2 are slow"],
+    ["pkg.loader::load_rows", "tests/test_loader.py fails"],
+    ["pkg.loader::load_rows", "Load_Rows is not how it is spelled"],
+  ]) {
+    const { pack, defer } = linked([["memory:ns/fix", LINKED]], places(name), prompt);
+    assert.equal(renderRecall(pack, [], { defer }).text, "", `${name}: ${prompt}`);
+  }
+  // Four characters name it.
+  const { pack, defer } = linked([["memory:ns/fix", LINKED]], places("pkg.loader::load"), "load fails");
+  assert.match(renderRecall(pack, [], { defer }).text, /dropped the last row/);
+});
+
+test("a record whose file the checkout does not hold is delivered at the prompt", () => {
+  const { pack, defer } = linked([["memory:ns/fix", LINKED]], PLACES, "why does the import lose a row?", []);
+  assert.deepEqual(renderRecall(pack, [], { defer }).seen, ["memory:ns/fix"]);
+  // One of its places in the checkout is enough: that file's read delivers it.
+  const two = { "memory:ns/fix": [{ path: "gone/old.py", name: "" }, ...PLACES["memory:ns/fix"]] };
+  const held = linked([["memory:ns/fix", LINKED]], two, "why does the import lose a row?");
+  assert.equal(renderRecall(held.pack, [], { defer: held.defer }).text, "");
+  // A prompt that names any of them gets it, in the checkout or not.
+  const named = linked([["memory:ns/fix", LINKED]], two, "old.py was removed, where did its rows go?");
+  assert.match(renderRecall(named.pack, [], { defer: named.defer }).text, /dropped the last row/);
+});
+
+test("a record without a place in code, a decision and a procedure are never left to the file hook", () => {
+  const rule = "- [memory:ns/rule source=fact] Changelog entries only for user-visible changes.";
+  const { pack, defer } = linked([["memory:ns/rule", rule]], PLACES, "why does the import lose a row?");
+  assert.deepEqual(renderRecall(pack, [], { defer }).seen, ["memory:ns/rule"]);
+  assert.equal(
+    leftToFileHook(undefined, "any prompt", () => true),
+    false,
+  );
+  assert.equal(
+    leftToFileHook([], "any prompt", () => true),
+    false,
+  );
+  // A decision or a procedure is delivered even when the hook would leave its citation out.
+  const { text, seen } = renderRecall(PACK, [], { defer: () => true });
+  assert.doesNotMatch(text, /deploys are Tue/);
+  assert.match(text, /<governance\.decisions>/);
+  assert.match(text, /<skill\.procedures>/);
+  assert.deepEqual(seen, ["decision:ns/d1", "procedure:ns/p1"]);
+});
+
+test("the records beside one left to the file hook are recalled under the header", () => {
+  const rule = "- [memory:ns/rule source=fact] Changelog entries only for user-visible changes.";
+  const { pack, defer } = linked(
+    [
+      ["memory:ns/fix", LINKED],
+      ["memory:ns/rule", rule],
+    ],
+    PLACES,
+    "why does the nightly import lose a row?",
+  );
+  const { text, seen } = renderRecall(pack, [], { defer });
+  assert.match(text, /^Loom recall for this prompt \(confidence 0\.80;/);
+  assert.match(text, /<recall\.memories>\n- \[memory:ns\/rule source=fact\] Changelog entries/);
+  assert.doesNotMatch(text, /dropped the last row/);
+  assert.deepEqual(seen, ["memory:ns/rule"]);
+  // The record left out is still new to the session: a later prompt that names its code gets it.
+  const later = linked([["memory:ns/fix", LINKED]], PLACES, "now fix load_rows");
+  assert.deepEqual(renderRecall(later.pack, seen, { defer: later.defer }).seen, ["memory:ns/rule", "memory:ns/fix"]);
 });
 
 const CUT_MARK = (key) => ` ...[cut here: the whole record is under ${key}]`;

@@ -307,3 +307,64 @@ test("a pack cut at the deadline adds the sections that finished", async (t) => 
   assert.equal(first.err, "");
   assert.match(JSON.parse(first.out).hookSpecificOutput.additionalContext, /use the unit suite/);
 });
+
+const LINKED_PACK = {
+  section_meta: {
+    memories: {
+      abstain: false,
+      retrieval_confidence: 0.8,
+      code_places: { "memory:n/k": [{ path: "src/loader.py", name: "pkg.loader::load_rows" }] },
+    },
+  },
+  blocks: PACK.blocks,
+};
+
+/** A fixture whose session runs in a git checkout that holds src/loader.py,
+ *  a clone of `remote` when it names one. */
+async function checkoutFixture(t, switches = {}, remote = "https://git.example/acme/app.git") {
+  const made = await fixture(t, LINKED_PACK, "first", switches);
+  execFileSync("git", ["init", "-q"], { cwd: made.tmp });
+  if (remote) execFileSync("git", ["remote", "add", "origin", remote], { cwd: made.tmp });
+  fs.mkdirSync(path.join(made.tmp, "src"));
+  fs.writeFileSync(path.join(made.tmp, "src/loader.py"), "def load_rows(): ...\n");
+  return made;
+}
+
+test("a record linked to a file of the checkout is left to the read of that file", async (t) => {
+  const { requests, run, tmp } = await checkoutFixture(t);
+  assert.deepEqual(await run(QUESTIONS[0]), SILENT);
+  assert.equal(requests.length, 1, "the pack is still asked for: it holds decisions and procedures too");
+  // Left out, the record is still new to the session.
+  const seen = fs.readdirSync(tmp).filter((name) => /prompt-recall-(?!first)/.test(name));
+  assert.deepEqual(
+    seen.map((name) => JSON.parse(fs.readFileSync(path.join(tmp, name), "utf8"))),
+    [[]],
+  );
+});
+
+for (const [name, prompt, switches] of [
+  ["a prompt that names its file", "why does loader.py drop a row?", {}],
+  ["a prompt that names its definition", "why does load_rows drop a row?", {}],
+  ["a prompt that asks memory", "what did we decide about the row loader?", {}],
+  ["the file hook off", QUESTIONS[0], { LOOM_FILE_CONTEXT: "off" }],
+]) {
+  test(`a record linked to a file of the checkout is recalled at the prompt: ${name}`, async (t) => {
+    const { run } = await checkoutFixture(t, switches);
+    const { out, err } = await run(prompt);
+    assert.equal(err, "");
+    assert.match(JSON.parse(out).hookSpecificOutput.additionalContext, /use the unit suite/);
+  });
+}
+
+test("outside a clone of a repository, or without its file, a linked record is recalled at the prompt", async (t) => {
+  const outside = await fixture(t, LINKED_PACK);
+  fs.mkdirSync(path.join(outside.tmp, "src"));
+  fs.writeFileSync(path.join(outside.tmp, "src/loader.py"), "def load_rows(): ...\n");
+  assert.match((await outside.run(QUESTIONS[0])).out, /use the unit suite/);
+  // A checkout with no remote names no repository: the file hook's lookup follows no link.
+  const unnamed = await checkoutFixture(t, {}, "");
+  assert.match((await unnamed.run(QUESTIONS[0])).out, /use the unit suite/);
+  const without = await checkoutFixture(t);
+  fs.rmSync(path.join(without.tmp, "src/loader.py"));
+  assert.match((await without.run(QUESTIONS[0])).out, /use the unit suite/);
+});

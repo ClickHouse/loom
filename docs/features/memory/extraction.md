@@ -445,6 +445,19 @@ this checkout holds`), and a marked record with no commit, or one the checkout d
 have, is added after the records that are not marked. `memory.search` and `loom_search`
 serve the memory as written.
 
+Beside it, `section_meta.memories.code_places` lists, by citation, the code each record
+served is linked to and was found at (a link in state `fresh`, `moved` or `changed`):
+`path` and `name`, each place once, six at most for a record. The key is absent when no
+record served has such a link. Before a prompt, the plugins leave a listed record to the
+read of its file: when the checkout holds one of its paths as a file and the prompt
+names none of its places, the record is not added to the prompt, and
+[`memory.for_file`](../../reference/operations/memory.md#memoryfor_file) gives it, as
+one line under its key, when the session reads that file. A prompt names a place by its path, its file name, or the
+last segment of its definition's name when that has four characters or more, written as
+it is spelled and not inside a longer identifier. A prompt that asks memory, a session
+with `LOOM_FILE_CONTEXT=off` and a directory that is no checkout with a remote get the
+record at the prompt.
+
 What the mark does not cover:
 
 - The tag is the extractor's reading of the session. A cause it does not tag is served

@@ -589,6 +589,31 @@ def _session_changes(served: list[tuple[str, Any, tuple[str, ...]]]) -> dict[str
     return {"session_changes": changes} if changes else {}
 
 
+# The most places listed for one record: the list rides every pack that serves it.
+_PLACES_PER_RECORD = 6
+
+
+def _code_places(served: list[tuple[str, Any]]) -> dict[str, Any]:
+    """`code_places` for the memories section's meta, absent when it lists nothing: by
+    citation, the `path` and `name` of the code each record served is linked to and was
+    found at (`code_change.LOCATED`, read from the hit's `_code_links`), each place once,
+    in path order, `_PLACES_PER_RECORD` at most. A client that holds the checkout reads
+    from it which records `memory.for_file` gives it at the read of one of those files.
+    `served` is (citation, hit) in line order."""
+    places: dict[str, list[dict[str, str]]] = {}
+    for cite, hit in served:
+        found = sorted(
+            {
+                (str(link["path"]), str(link.get("qualified_name") or ""))
+                for link in getattr(hit, "_code_links", None) or ()
+                if link["state"] in code_change.LOCATED and link["path"]
+            }
+        )
+        if found:
+            places[cite] = [{"path": p, "name": n} for p, n in found[:_PLACES_PER_RECORD]]
+    return {"code_places": places} if places else {}
+
+
 async def _pack_decisions_from_hits(
     st: _PackState, decision_hits: list[Any], actors: _KeyWriters, *, abstained: bool
 ) -> None:
@@ -789,6 +814,7 @@ async def _pack_memories(st: _PackState) -> None:
                 **_session_changes(
                     [(c, hit_of[c], tags_of[id(hit_of[c])]) for c in packed.citations]
                 ),
+                **_code_places([(c, hit_of[c]) for c in packed.citations]),
             },
         )
 

@@ -676,7 +676,22 @@ in.
   the test commands), and a record whose
   commit is not known, or not in this clone, follows the records the pack
   does not list, with its `changed_in` label. A record the pack does not
-  list is added as written, whatever its session changed. A sentence that
+  list is added as written, whatever its session changed. The pack also
+  lists the code each record is linked to and was found at
+  (`section_meta.memories.code_places`: `path` and `name`). A record with a
+  place whose path is a file of the checkout is left to
+  **loom-file-context**, which adds it when the session reads that file
+  (one line under its key, where the prompt would get the whole record),
+  unless the prompt names one of its places: the path, the file name, or
+  the last segment of the definition's name when it has four characters or
+  more, each as it is spelled and not inside a longer identifier. Left out,
+  the record stays new to the session. The hook asks git for the checkout
+  only when the pack lists a place, and leaves no record out for a prompt
+  that asks memory, with `LOOM_FILE_CONTEXT=off`, outside a checkout, in a
+  checkout with no remote (`memory.for_file` follows a record's links only
+  into the repository its request names), or against a server that sends
+  no `code_places`. A decision or a procedure is never left out. A sentence
+  that
   explains a label (`unlinked`, `code_state`, `changed_in`) stays only while
   a line that carries the label does, and of a sentence on two labels each
   part stays by its own: with only `code_state=unlinked` lines left, the

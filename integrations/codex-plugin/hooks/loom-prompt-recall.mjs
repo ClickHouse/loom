@@ -7,7 +7,9 @@
 // memory is not abstaining and its retrieval_confidence clears the bar. Whole
 // records (one is cut, at a sentence and with its key, only when it is the one
 // record there is to give), and none that states code as it was before a
-// change the checkout's HEAD already holds (lib/prompt-recall.mjs).
+// change the checkout's HEAD already holds, and none that is linked to a file
+// of the checkout the prompt does not name: loom-file-context adds that one
+// when the session reads the file (lib/prompt-recall.mjs).
 //
 //   LOOM_PROMPT_RECALL=first           (default) one attempt, on the first qualifying prompt
 //   LOOM_PROMPT_RECALL=on|off          every qualifying prompt | never
@@ -23,8 +25,12 @@
 //                                      when none fits
 
 import fs from "node:fs";
+import path from "node:path";
 import {
   envNumber,
+  envSwitch,
+  gitToplevel,
+  pathUnder,
   planeEnabled,
   postBounded,
   promptRecallMode,
@@ -41,6 +47,7 @@ import {
   acceptPack,
   DEFAULT_MAX_CHARS,
   heldCommits,
+  leftToFileHook,
   recallBody,
   recallPayload,
   renderRecall,
@@ -51,6 +58,8 @@ import { readJsonFile, sessionStatePath, writeCursor, writeJsonFile } from "../l
 // the model: one bounded call per session.
 const MODE = promptRecallMode();
 const ENABLED = planeEnabled("memory") && MODE !== "off";
+// loom-file-context's own switch: off, no read of a file adds a record.
+const FILE_HOOK = envSwitch("LOOM_FILE_CONTEXT", true);
 const MIN_CONF = envNumber("LOOM_PROMPT_RECALL_MIN_CONF", 0.5, { min: 0, max: 1 });
 const TOP_K = Math.round(envNumber("LOOM_PROMPT_RECALL_TOP_K", 3, { min: 1, max: 5 }));
 const BUDGET = Math.round(envNumber("LOOM_PROMPT_RECALL_BUDGET", 600, { min: 200, max: 2000 }));
@@ -60,6 +69,31 @@ const MAX_CHARS = Math.round(envNumber("LOOM_PROMPT_RECALL_MAX_CHARS", DEFAULT_M
 const MAX_DEADLINE_MS = 60000;
 
 const firstMarkerPath = (sessionId) => sessionStatePath("prompt-recall-first", sessionId, { ext: "" });
+
+/** Whether `rel` is a file of the checkout at `root`, as the file hook reads one. */
+function checkoutFile(root, rel) {
+  const abs = path.resolve(root, rel);
+  try {
+    return fs.statSync(abs).isFile() && pathUnder(root, abs) !== null;
+  } catch {
+    return false;
+  }
+}
+
+/** `defer` for renderRecall: the records of the pack that the file hook adds
+ *  when the session reads their file, so the prompt does not get them on
+ *  likeness alone (leftToFileHook). None where no file hook follows, for a
+ *  prompt that asks memory, and outside a checkout whose repository the
+ *  scope names (`scope.repo`: memory.for_file follows a record's links only
+ *  into the repository its request names); git is asked for the checkout only
+ *  when the pack lists a place in code. */
+function fileHookDefers(res, prompt, cwd, scope, asksMemory) {
+  const places = res.section_meta?.memories?.code_places;
+  if (!FILE_HOOK || asksMemory || !scope.repo || !places || !Object.keys(places).length) return undefined;
+  const root = gitToplevel(cwd);
+  if (!root) return undefined;
+  return (cite) => leftToFileHook(places[cite], prompt, (rel) => checkoutFile(root, rel));
+}
 
 export function firstPromptDone(sessionId) {
   return fs.existsSync(firstMarkerPath(sessionId));
@@ -100,7 +134,8 @@ async function main() {
   }
   if (MODE === "first") markFirstPromptDone(payload.session_id);
 
-  const scope = resolveScope(payload.cwd || process.cwd());
+  const cwd = payload.cwd || process.cwd();
+  const scope = resolveScope(cwd);
   // One number for both ends: the hook stops waiting at `bound`, and the server
   // answers with the sections that finished by three quarters of it (`deadline_ms`).
   const bound = Math.min(MAX_DEADLINE_MS, Math.max(1, Math.round(requestTimeoutMs())));
@@ -117,9 +152,15 @@ async function main() {
   const sp = sessionStatePath("prompt-recall", payload.session_id);
   // The commits the pack lists that HEAD has, asked of git together and beside
   // the event's other scripts: the prompt waits a second for them at most.
-  const held = await heldCommits(res, payload.cwd || process.cwd());
+  const held = await heldCommits(res, cwd);
   const holds = (commit) => held.has(commit);
-  const { text, seen: nextSeen } = renderRecall(res, readJsonFile(sp, []), { cap: 3, maxChars: MAX_CHARS, holds });
+  const defer = fileHookDefers(res, prompt, cwd, scope, asksMemory);
+  const { text, seen: nextSeen } = renderRecall(res, readJsonFile(sp, []), {
+    cap: 3,
+    maxChars: MAX_CHARS,
+    holds,
+    defer,
+  });
   writeJsonFile(sp, nextSeen);
   scheduleExit(0);
   return text ? recallPayload(text) : undefined;

@@ -21,6 +21,11 @@
 // <commit>, which this checkout holds`). A record the pack does not list is
 // delivered as written, whatever its session changed.
 //
+// The pack also lists the code each record is linked to and was found at
+// (section_meta.memories.code_places). A record about a file of the checkout
+// is the file hook's to give, at the read of that file (loom-file-context):
+// the prompt gets it only when it names that code (leftToFileHook).
+//
 // Active retrieval as a hook: the model gets what memory knows about the
 // prompt, tagged by plane, without having to ask. Pull (the agent calling
 // memory.search itself) stays the correctness lever; this is the cost lever.
@@ -306,6 +311,48 @@ export async function heldCommits(res, cwd, timeoutMs = 1000) {
   return new Set(commits.filter((_, i) => answers[i] === ""));
 }
 
+const WORD_CHAR = /[\p{L}\p{N}_]/u;
+
+/** Whether `text` holds `word` as a token of its own: with no letter, digit or
+ *  `_` on either side, so never as a part of a longer identifier. */
+function namesWhole(text, word) {
+  for (let at = text.indexOf(word); at !== -1; at = text.indexOf(word, at + 1)) {
+    const before = text[at - 1];
+    const after = text[at + word.length];
+    if (!(before && WORD_CHAR.test(before)) && !(after && WORD_CHAR.test(after))) return true;
+  }
+  return false;
+}
+
+// The shortest last segment of a definition's name that names it in a prompt:
+// a shorter one (`get`, `run`) is a word of most prompts.
+const MIN_NAME_CHARS = 4;
+
+/** What a prompt names a place in code by: its path, the path's last segment,
+ *  and the last segment of its definition's name (`pkg.mod::Class.method` is
+ *  `method`) when that has MIN_NAME_CHARS characters. */
+function placeWords(place) {
+  const file = String(place.path || "");
+  const name = String(place.name || "")
+    .split(/::|\./)
+    .pop();
+  return [file, file.split("/").pop(), name.length >= MIN_NAME_CHARS ? name : ""].filter(Boolean);
+}
+
+/** Whether a record is left to the file hook, which adds it when the session
+ *  reads its file (loom-file-context): `places` is the pack's list of the code
+ *  the record is linked to (section_meta.memories.code_places), `isFile(path)`
+ *  says whether a path is a file of the checkout. It is left when the checkout
+ *  holds one of its files and `prompt` names none of its places (placeWords,
+ *  each as a token of its own and as it is spelled). A record with no place,
+ *  or with none in the checkout, has no read to wait for. */
+export function leftToFileHook(places, prompt, isFile) {
+  const linked = Array.isArray(places) ? places.filter((place) => place?.path) : [];
+  const text = String(prompt || "");
+  if (linked.some((place) => placeWords(place).some((word) => namesWhole(text, word)))) return false;
+  return linked.some((place) => isFile(String(place.path)));
+}
+
 // What the server ends a block with when it cut it to its section's budget.
 const SERVER_CUT = /\s*\.\.\.\[truncated\]$/;
 
@@ -428,11 +475,18 @@ function cutRecord(text, max, key) {
  * record fits, the first is added cut to the room the same way, so that a
  * record longer than the cap still reaches the model under its key.
  * `holds(commit)` says whether the checkout holds a commit, and is asked once
- * for each commit; see promptRecord for what that leaves out.
+ * for each commit; see promptRecord for what that leaves out. `defer(cite)`
+ * says whether a record of the memories block is left to the file hook
+ * (leftToFileHook): one that is is not added, stays new to the session, and
+ * is never the record that is cut. A decision or a procedure is never left.
  * Returns {text, seen}; "" when no record is new, or the room is too small
  * for the first one's labels.
  */
-export function renderRecall(res, seen, { cap = 3, maxChars = DEFAULT_MAX_CHARS, holds = () => false } = {}) {
+export function renderRecall(
+  res,
+  seen,
+  { cap = 3, maxChars = DEFAULT_MAX_CHARS, holds = () => false, defer = () => false } = {},
+) {
   const seenSet = new Set(Array.isArray(seen) ? seen : []);
   const next = [...seenSet];
   const shown = (cites) => {
@@ -456,9 +510,11 @@ export function renderRecall(res, seen, { cap = 3, maxChars = DEFAULT_MAX_CHARS,
     if (!RECALL_SECTIONS.includes(b.section)) continue;
     const { lead, cites, items } = blockItems(b);
     const seenBlock = cites.length && cites.every((c) => seenSet.has(c));
+    const memories = b.section === "memories";
     const records = items
       .filter((item) => (item.cite ? !seenSet.has(item.cite) : !seenBlock))
-      .map((item) => promptRecord(item, b.section === "memories" ? changes[item.cite] : null, holdsOnce))
+      .filter((item) => !(memories && item.cite && defer(item.cite)))
+      .map((item) => promptRecord(item, memories ? changes[item.cite] : null, holdsOnce))
       .filter(Boolean);
     const part = { tag: b.label || b.section, lead, lines: [] };
     for (const record of [...records.filter((r) => !r.later), ...records.filter((r) => r.later)]) {
