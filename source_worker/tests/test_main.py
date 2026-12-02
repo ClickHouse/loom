@@ -16,7 +16,7 @@ from cryptography.hazmat.primitives.serialization import (
     PrivateFormat,
     PublicFormat,
 )
-from loom_source_worker.direct_backend import DirectBackend
+from loom_source_worker.direct_backend import ApprovedProfile, DirectBackend
 from loom_source_worker.main import (
     _CONFIG_BYTES,
     StartupError,
@@ -27,6 +27,7 @@ from loom_source_worker.main import (
     _vault_tls,
     profile_digests,
 )
+from loom_source_worker.mcp_client import MCPSourceConfig
 from loom_source_worker.protocol import ReadBinding
 from loom_source_worker.read_service import ReadFailure
 from starlette.applications import Starlette
@@ -209,7 +210,11 @@ def test_only_object_result_formats_load(config, result_format):
         (("read_limits", "extra"), 1),
         (("profiles",), []),
         (("profiles", 0, "organizations"), ["tenant", "tenant"]),
+        (("profiles", 0, "organizations"), []),
+        (("profiles", 0, "organizations"), ["tenant-é"]),
         (("profiles", 0, "link_origins"), ["https://docs.example/path"]),
+        (("profiles", 0, "link_origins"), ["https://docs.example"] * 2),
+        (("profiles", 0, "link_origins"), ["https://user@docs.example"]),
         (("profiles", 0, "config", "endpoint"), "http://mcp.example/rpc"),
         (("profiles", 0, "config", "bearer_audience"), "https://other.example"),
         (("profiles", 0, "config", "approved_resource_ids"), []),
@@ -225,6 +230,25 @@ def test_refuses_invalid_configuration_without_echo(config, path, value):
     target[path[-1]] = value
     with pytest.raises(StartupError, match="^invalid worker configuration$"):
         _parse_settings(json.dumps(config).encode())
+
+
+@pytest.mark.parametrize(
+    ("organizations", "link_origins"),
+    [
+        ((), ()),
+        (tuple(f"org-{n}" for n in range(257)), ()),
+        (("o" * 256,), ()),
+        (("tenant", "tenant"), ()),
+        (("tenant",), tuple(f"https://docs{n}.example" for n in range(33))),
+        (("tenant",), ("https://docs.example", "https://docs.example")),
+        (("tenant",), ("https://docs.example?q=1",)),
+        (("tenant",), ("https://docs.example/",)),
+    ],
+)
+def test_approved_profile_refuses_invalid_scope(organizations, link_origins):
+    config = MCPSourceConfig("https://mcp.example/rpc")
+    with pytest.raises(ValueError, match="^invalid approved "):
+        ApprovedProfile(config, organizations, link_origins)
 
 
 def test_transport_is_required_and_duplicate_profiles_are_refused(config):

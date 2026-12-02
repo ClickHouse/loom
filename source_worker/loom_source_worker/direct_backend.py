@@ -11,7 +11,7 @@ from uuid import UUID
 
 import httpx
 
-from .credential_store import CredentialRecord
+from .credential_store import CredentialRecord, https_origin, visible_ascii
 from .mcp_client import MCPBearer, MCPSourceClient, MCPSourceConfig, MCPSourceError
 from .protocol import ConnectionBinding, ReadBinding
 from .read_service import BoundReader, CurrentAccess, Document, FailureCode, ReadFailure
@@ -48,29 +48,8 @@ class ApprovedProfile:
         return hashlib.sha256(payload).hexdigest()
 
 
-def visible_ascii(value: str, maximum: int) -> bool:
-    return 0 < len(value) <= maximum and all(33 <= ord(char) <= 126 for char in value)
-
-
-def https_origin(value: str) -> bool:
-    """Whether value is written exactly as an `https://host[:port]` origin."""
-    if not visible_ascii(value, 2048) or any(char in value for char in "%\\?#@"):
-        return False
-    try:
-        url = httpx.URL(value)
-    except httpx.InvalidURL:
-        return False
-    return (
-        url.scheme == "https"
-        and bool(url.host)
-        and (url.port is None or 1 <= url.port <= 65_535)
-        and url.raw_path == b"/"
-        and str(url).removesuffix("/") == value
-    )
-
-
 def _link_origin(value: str) -> str | None:
-    if not value or not value.isascii() or any(not 33 <= ord(char) <= 126 for char in value):
+    if not visible_ascii(value, 2048):
         return None
     try:
         url = httpx.URL(value)

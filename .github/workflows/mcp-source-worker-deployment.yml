@@ -41,7 +41,7 @@ jobs:
       # Only a dispatched run fails on a fixed critical CVE; a pull request reports it.
       - name: Scan the worker image with the release's scan settings
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
-        continue-on-error: ${{ github.event_name != 'schedule' && github.event_name != 'workflow_dispatch' }}
+        continue-on-error: ${{ github.event_name != 'workflow_dispatch' }}
         with:
           image-ref: loom-source-worker:smoke
           severity: CRITICAL

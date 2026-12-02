@@ -52,8 +52,25 @@ class _Reply(BaseModel):
     data: _Data
 
 
-def _secret_token(value: str) -> bool:
-    return 0 < len(value) <= _MAX_TOKEN_BYTES and all(33 <= ord(char) <= 126 for char in value)
+def visible_ascii(value: str, maximum: int) -> bool:
+    return 0 < len(value) <= maximum and all(33 <= ord(char) <= 126 for char in value)
+
+
+def https_origin(value: str) -> bool:
+    """Whether value is written exactly as an `https://host[:port]` origin."""
+    if not visible_ascii(value, 2048) or any(char in value for char in "%\\?#@"):
+        return False
+    try:
+        url = httpx.URL(value)
+    except httpx.InvalidURL:
+        return False
+    return (
+        url.scheme == "https"
+        and bool(url.host)
+        and (url.port is None or 1 <= url.port <= 65_535)
+        and url.raw_path == b"/"
+        and str(url).removesuffix("/") == value
+    )
 
 
 class VaultCredentialStore:
@@ -68,17 +85,9 @@ class VaultCredentialStore:
         tls: ssl.SSLContext | None = None,
         _transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
-        target = httpx.URL(origin)
-        if (
-            not origin.isascii()
-            or target.scheme != "https"
-            or not target.host
-            or target.userinfo
-            or target.raw_path != b"/"
-            or target.fragment
-            or not re.fullmatch(r"[a-z][a-z0-9_-]{0,62}", mount)
-        ):
+        if not https_origin(origin) or not re.fullmatch(r"[a-z][a-z0-9_-]{0,62}", mount):
             raise ValueError("invalid credential backend origin or mount")
+        target = httpx.URL(origin)
         if not math.isfinite(timeout_seconds) or not 0 < timeout_seconds <= 10:
             raise ValueError("invalid credential backend deadline")
         if tls is not None and (tls.verify_mode != ssl.CERT_REQUIRED or not tls.check_hostname):
@@ -102,7 +111,7 @@ class VaultCredentialStore:
             token = self._token().get_secret_value()
         except OSError:
             raise ReadFailure("unavailable") from None
-        if not _secret_token(token):
+        if not visible_ascii(token, _MAX_TOKEN_BYTES):
             raise ReadFailure("unavailable")
         headers = {
             "X-Vault-Token": token,
@@ -152,7 +161,7 @@ class VaultCredentialStore:
                 raise ReadFailure("denied")
         elif (
             record.token is None
-            or not _secret_token(record.token.get_secret_value())
+            or not visible_ascii(record.token.get_secret_value(), _MAX_TOKEN_BYTES)
             or record.audience is None
             or record.expires_at is None
             or record.expires_at <= time.time()

@@ -27,8 +27,8 @@ from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat,
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from starlette.applications import Starlette
 
-from .credential_store import VaultCredentialStore
-from .direct_backend import ApprovedProfile, DirectBackend, https_origin, visible_ascii
+from .credential_store import VaultCredentialStore, https_origin, visible_ascii
+from .direct_backend import ApprovedProfile, DirectBackend
 from .http_service import create_app
 from .mcp_client import (
     MCPBearer,
