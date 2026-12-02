@@ -56,7 +56,8 @@ async def read_selected_live(
     retain: RetainPublication,
     deadline: float,
 ) -> KnowledgeSourceLiveDocument:
-    """Return to the protected transport. The caller installs its publication barrier."""
+    """Read the resource, check its wire size, and retain its publication fence before
+    returning it."""
     try:
         with private_work():
             async with asyncio.timeout_at(deadline):

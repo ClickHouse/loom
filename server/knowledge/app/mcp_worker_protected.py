@@ -12,6 +12,7 @@ from server.auth.session_protection import protected_for
 from server.core import request_tail, request_work
 from server.core.ch import query_tag, sequential_reads
 from server.core.diagnostics import private_work
+from server.core.errors import AuthInsufficientError, ValidationError
 from server.identity.domain.read_scope import effective_read_scope
 from server.knowledge.api.models_source_live import KnowledgeSourceLiveDocument
 from server.knowledge.app import connected_accounts, session_admission
@@ -101,7 +102,12 @@ class _ProtectedRead:
         await session_admission.require(self.auth)
         if not await authz.row_in_scope(target.org, target.namespace, Role.VIEWER):
             return None
-        _, subject = await connected_accounts.own_subject(self.auth)
+        try:
+            _, subject = await connected_accounts.own_subject(self.auth)
+        except (AuthInsufficientError, ValidationError):
+            # A token with no account standing (a service account, an expired session)
+            # answers the op's closed status, not a transport error.
+            raise WorkerReadRefused("denied") from None
         return ReaderStanding(subject)
 
     async def source(self, org: str, namespace: str, name: str) -> KnowledgeSource | None:

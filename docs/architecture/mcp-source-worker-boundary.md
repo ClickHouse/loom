@@ -29,11 +29,11 @@ revocation that commits before a frame's handoff withholds that frame.
 The operator mounts a worker routes file and sets
 `LOOM_KNOWLEDGE_SOURCE_WORKER_ROUTES_FILE` to its path. An empty setting leaves the
 worker directory disabled. Live reads and worker metadata also require Postgres
-knowledge authority so the store that serves the metadata erases it, required
+knowledge authority so the store that serves the metadata erases it; without the routes
+file or that authority a live read answers `unavailable`. They also require
 authentication (`LOOM_AUTH_REQUIRED`) and mirrored sources
-(`LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED`, off by default); without any of them every
-live read answers `denied`. Version 1 of the
-JSON file contains a `workers` list. Each entry names a `worker_id`, HTTPS `origin`,
+(`LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED`, off by default); without either a live read
+answers `denied`. Version 1 of the JSON file contains a `workers` list. Each entry names a `worker_id`, HTTPS `origin`,
 grant `issuer`, and a `profiles` map from exact organization names to lists of profile
 entries. Each entry lists a `digest`, approved `modes` (any of `live`, `snapshot` and
 `selected_refresh`), and optional `team_access`. A collection approval cannot add an

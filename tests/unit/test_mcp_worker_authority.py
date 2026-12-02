@@ -536,3 +536,30 @@ class TestCurrentRead(unittest.IsolatedAsyncioTestCase):
             await request_tail.RequestTailMiddleware(downstream)(scope, None, AsyncMock())
         self.assertEqual(approval.await_count, 2 if enrolled else 0)
         worker.assert_not_called()
+
+
+async def test_a_caller_with_no_account_standing_answers_denied() -> None:
+    from unittest.mock import AsyncMock, Mock, patch
+
+    from server.core.errors import AuthInsufficientError, ValidationError
+    from server.knowledge.app import mcp_worker_protected as protected
+    from server.knowledge.app.mcp_worker_authority import RequestedResource
+
+    target = RequestedResource("org", "team", "source", "urn:resource:exact")
+    read = protected._ProtectedRead(Mock(), target, Mock())
+    refusals = (AuthInsufficientError("service account"), ValidationError("expired", code="X"))
+    for refusal in refusals:
+        with (
+            patch.object(protected, "_require_context"),
+            patch.object(protected.session_admission, "require", AsyncMock()),
+            patch.object(protected.authz, "row_in_scope", AsyncMock(return_value=True)),
+            patch.object(
+                protected.connected_accounts, "own_subject", AsyncMock(side_effect=refusal)
+            ),
+        ):
+            try:
+                await read.standing(target)
+            except WorkerReadRefused as refused:
+                assert str(refused) == "denied"
+            else:
+                raise AssertionError("standing answered without account standing")
