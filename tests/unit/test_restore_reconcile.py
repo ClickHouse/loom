@@ -277,6 +277,20 @@ def test_a_dry_run_writes_nothing(
     assert "to ingest again (its datasets may miss rows): org o" in capsys.readouterr().out
 
 
+def test_a_failed_step_prints_its_type_and_code_never_its_message(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from server.core.errors import ValidationError
+
+    async def failing() -> None:
+        raise ValidationError("a stored value: secret-marker", code="SOURCE_WORKER_OWNED")
+
+    assert asyncio.run(cli_restore._step(failing())) == "failed"
+    err = capsys.readouterr().err
+    assert "ValidationError" in err and "SOURCE_WORKER_OWNED" in err
+    assert "secret-marker" not in err
+
+
 @pytest.mark.parametrize("history", [True, None])
 @pytest.mark.parametrize("apply", [False, True])
 def test_worker_source_history_refuses_before_anything_is_held(

@@ -176,7 +176,8 @@ A deployment holding any source worker history refuses `loom reconcile`, dry run
 `--apply`, before it holds anything, and the script above, dry run included: this build
 cannot restore worker sources and no rerun clears the refusal; restore such a deployment
 with a build that recognizes worker sources
-([document sources](../architecture/document-sources.md)).
+([document sources](../architecture/document-sources.md)). A worker history that cannot
+be read refuses the same way, and a rerun clears it once ClickHouse answers.
 
 This step does not certify erasure of every mirror document, chunk, head or original.
 The [mirror restore procedure](../architecture/document-sources.md#rolling-upgrades)
@@ -410,7 +411,7 @@ recovery worker would resume that row with a census.
 It refuses before writing anything when the point is later than now, when a worker
 reported a pass within two workers-lease terms (`LOOM_SUPERVISOR_LEASE_TTL_S`, a minute
 by default), when the point is older than `LOOM_ERASURE_LEDGER_DAYS` (ClickHouse's
-ledger reads keep 89 days), when the deployment holds source worker history
+ledger reads keep 89 days), when the deployment holds source worker history or it cannot be read
 ([above](#connected-account-authority-after-a-restore)), and for `--restored both`:
 erasures and redactions made after both restore points are in neither store, and must be
 issued again from the audit export. Both ledgers keep an erasure by when it was

@@ -110,12 +110,13 @@ async def _refusal(restored: str, point: datetime, *, live: bool, ch: Any) -> st
             return why
     from server.knowledge.store import sources as source_store
 
-    # Checked before anything is held: no rerun of this build clears it.
+    # Checked before anything is held.
     try:
         held = await source_store.worker_history_exists(ch=ch)
     except Exception:  # noqa: BLE001 — unverified worker history refuses reconcile
-        return "source worker history could not be verified; reconcile refused"
+        return "source worker history could not be verified"
     if held:
+        # No rerun of this build clears it.
         return (
             "the deployment holds source worker history, which this build cannot restore; "
             "reconcile it with a build that recognizes worker sources"
