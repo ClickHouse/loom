@@ -34,8 +34,12 @@ class KnowledgeReportsSubmitInput(BaseModel):
     target_key: str = Field(
         default="", max_length=512, description="The memory key, or the document's source URI."
     )
+    # The column is UInt64: a larger number must fail here, not at the insert.
     target_version: int = Field(
-        default=0, ge=0, description="The memory version or document revision you read."
+        default=0,
+        ge=0,
+        le=2**64 - 1,
+        description="The memory version or document revision you read.",
     )
     target_sha256: str = Field(
         default="",

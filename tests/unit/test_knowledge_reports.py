@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from pydantic import ValidationError as PydanticValidationError
 
 from server.auth.jwt import AuthInfo
 from server.core import grant_cache
@@ -301,6 +302,15 @@ def test_submit_refuses_a_broken_report(
     with pytest.raises(ValidationError, match=message):
         _submit(**body)
     assert store.inserts == []
+
+
+def test_a_target_version_above_uint64_is_refused_before_any_write() -> None:
+    body = {"org": ORG, "namespace": NS, "kind": "incorrect", "problem": "Wrong."}
+    target = {"target_kind": "memory", "target_key": "pricing/plan"}
+    top = 2**64 - 1  # loom.knowledge_reports.target_version is UInt64
+    assert KnowledgeReportsSubmitInput(**body, **target, target_version=top).target_version == top
+    with pytest.raises(PydanticValidationError, match="target_version"):
+        KnowledgeReportsSubmitInput(**body, **target, target_version=top + 1)
 
 
 def test_a_missing_knowledge_report_names_no_target(
