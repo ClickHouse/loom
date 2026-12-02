@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import time
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
@@ -337,8 +338,6 @@ async def test_configured_file_bound_refuses_the_whole_native_turn_before_public
 async def test_only_the_completed_listing_guard_re_reads_grants_in_a_turn(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from contextlib import asynccontextmanager
-
     await _register(world)
     guards: list[bool] = []
     real = crawl_authority.Authority.publication_guard
@@ -450,36 +449,50 @@ async def test_the_authority_outlasts_the_pass_budget_for_its_closing_checks(
 async def test_a_turn_cut_by_time_in_retirement_still_records_its_listing(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import asyncio
-
     await _register(world)
     assert world.source is not None
     _copies(world, monkeypatch, 1)
     now = time.monotonic()
-    run = sync.Pass(sync.PassBudget(now, now + 10), 10)
+    run = sync.Pass(sync.PassBudget(now, now + 20), 10)
 
     async def out_of_time(*args: Any) -> None:
         # The pass's budget runs out while an absence is asked, as `_gone` reports it.
-        await asyncio.sleep(max(0.0, run.budget.stop_after - time.monotonic()) + 0.2)
+        run.budget = sync.PassBudget(now, time.monotonic())
         args[4].mark(sync.TurnMark.PASS_BOUND)
         return None
 
     monkeypatch.setattr(source_sync_crawl, "_gone", out_of_time)
     with acting_as(None), pipeline_actor(SYNC_WORKER_ACTOR), private_sync.scope():
         result = await source_sync_crawl.turn(world.source, {"detail": "{}"}, run, bounds=_BOUNDS)
-    # The authority outlasts the budget, so the cut turn closes and records its listing.
+    # The authority's deadline came from the budget plus its margin, so the cut turn's
+    # closing checks still run and it records its listing.
     assert result.status == "ok" and sync.TurnMark.PASS_BOUND in result.marks
     assert world.listings
 
 
 async def test_a_publication_owed_when_the_copies_are_read_holds_the_listing(
-    world: _World,
+    world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     await _register(world)
     world.owed_answers = ["owed", ""]
+    order: list[str] = []
+    owed, copies = documents.publications_owed, source_sync_crawl.store.every_copy
+
+    async def owed_read(*args: Any) -> str:
+        order.append("owed")
+        return await owed(*args)
+
+    async def copies_read(*args: Any, **kwargs: Any) -> Any:
+        order.append("copies")
+        return await copies(*args, **kwargs)
+
+    monkeypatch.setattr(documents, "publications_owed", owed_read)
+    monkeypatch.setattr(source_sync_crawl.store, "every_copy", copies_read)
     result, _ = await _work(world, asked={"requested_at": "explicit-request", "full": True})
     assert not world.listings
     assert "publication: a write is not in ClickHouse yet" in result.note
+    # A head ClickHouse lacks is not among the copies, so owed is read before them.
+    assert order[:2] == ["owed", "copies"]
 
 
 async def test_a_parked_publication_names_the_backlog(world: _World) -> None:
@@ -494,7 +507,7 @@ async def test_a_permission_read_serves_its_revision_and_a_failed_one_is_tried_a
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     reads: list[str] = []
-    answers = {"a": [{"emailAddress": "x@example.com"}], "b": None}
+    answers = {"a": [{"emailAddress": "x@example.com"}], "b": [{"emailAddress": "y@example.com"}]}
 
     async def file_permissions(_token: Any, file_id: str) -> Any:
         reads.append(file_id)
@@ -526,3 +539,5 @@ async def test_a_permission_read_serves_its_revision_and_a_failed_one_is_tried_a
     # "a" r1 is read once for both people, "b" again after its failed read, "a" r2 anew.
     assert reads == ["a", "b", "b", "a"]
     assert first[1]["permissions"] is None and "could not be read" in result.note
+    assert second[0]["permissions"] == answers["a"] and second[1]["permissions"] == answers["b"]
+    assert second[2]["permissions"] == answers["a"]

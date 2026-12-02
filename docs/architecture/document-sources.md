@@ -1045,20 +1045,21 @@ unchanged file takes no checkout or Drive grant; and one good read of a file rev
 permission list serves every person who lists that revision, and a failed read is tried
 again for the next person. A listing is held back while a publication is owed when the
 copies are read or at the end of the turn, and the crawl authority keeps a short margin
-past the pass's budget so a cut turn still closes and records its listing. A removed or
-retired source queues its copies for retirement under its mirror and source id, and its
-row keeps no credential, selection or approval. An offline restore retires every crawl
-source the same way and clears every stored approval, so no restored row admits a reader
-until an administrator registers the source again. Every listed file is checked against
-the source row, the registrant's cached approval and each presenter's standing before
-and after its write, under the namespace's sources lease, which the file's write takes
-twice; a turn at `knowledge_crawl_max_files` therefore makes on the order of a million
-local reads and competes with that namespace's other source writes for the lease. Every
-selected person must see every selected folder or shared drive: an item one of them
-cannot see stops the turn, so adding someone without that access to a selected group
-stops the source until the item is shared with them or they leave the selection. A turn
-lists every eligible person within one pass and keeps no cursor between passes, so a
-selection is bounded by what one pass can list as well as by the 2000-person ceiling.
+past the pass's budget so a turn cut during retirement still closes and records its
+listing. A removed or retired source queues its copies for retirement under its mirror
+and source id, and its row keeps no credential, selection or approval. An offline
+restore retires every crawl source the same way and clears every stored approval, so no
+restored row admits a reader until an administrator registers the source again. Every
+listed file is checked against the source row, the registrant's cached approval and each
+presenter's standing before and after its write, under the namespace's sources lease,
+which the file's write takes twice; a turn at `knowledge_crawl_max_files` therefore
+makes on the order of a million local reads and competes with that namespace's other
+source writes for the lease. Every selected person must see every selected folder or
+shared drive: an item one of them cannot see stops the turn, so adding someone without
+that access to a selected group stops the source until the item is shared with them or
+they leave the selection. A turn lists every eligible person within one pass and keeps
+no cursor between passes, so a selection is bounded by what one pass can list as well as
+by the 2000-person ceiling.
 
 ### Threat model
 
