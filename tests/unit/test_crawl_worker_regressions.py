@@ -445,3 +445,84 @@ async def test_the_authority_outlasts_the_pass_budget_for_its_closing_checks(
     _result, run = await _work(world)
     # The pass stops new work at its budget; the guards that close a cut turn still run.
     assert deadlines == [run.budget.stop_after + source_sync_crawl._CLOSE_S]
+
+
+async def test_a_turn_cut_by_time_in_retirement_still_records_its_listing(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+
+    await _register(world)
+    assert world.source is not None
+    _copies(world, monkeypatch, 1)
+    now = time.monotonic()
+    run = sync.Pass(sync.PassBudget(now, now + 10), 10)
+
+    async def out_of_time(*args: Any) -> None:
+        # The pass's budget runs out while an absence is asked, as `_gone` reports it.
+        await asyncio.sleep(max(0.0, run.budget.stop_after - time.monotonic()) + 0.2)
+        args[4].mark(sync.TurnMark.PASS_BOUND)
+        return None
+
+    monkeypatch.setattr(source_sync_crawl, "_gone", out_of_time)
+    with acting_as(None), pipeline_actor(SYNC_WORKER_ACTOR), private_sync.scope():
+        result = await source_sync_crawl.turn(world.source, {"detail": "{}"}, run, bounds=_BOUNDS)
+    # The authority outlasts the budget, so the cut turn closes and records its listing.
+    assert result.status == "ok" and sync.TurnMark.PASS_BOUND in result.marks
+    assert world.listings
+
+
+async def test_a_publication_owed_when_the_copies_are_read_holds_the_listing(
+    world: _World,
+) -> None:
+    await _register(world)
+    world.owed_answers = ["owed", ""]
+    result, _ = await _work(world, asked={"requested_at": "explicit-request", "full": True})
+    assert not world.listings
+    assert "publication: a write is not in ClickHouse yet" in result.note
+
+
+async def test_a_parked_publication_names_the_backlog(world: _World) -> None:
+    await _register(world)
+    world.owed_answers = ["", "parked"]
+    result, _ = await _work(world, asked={"requested_at": "explicit-request", "full": True})
+    assert not world.listings
+    assert "see the knowledge delivery backlog" in result.note
+
+
+async def test_a_permission_read_serves_its_revision_and_a_failed_one_is_tried_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    reads: list[str] = []
+    answers = {"a": [{"emailAddress": "x@example.com"}], "b": None}
+
+    async def file_permissions(_token: Any, file_id: str) -> Any:
+        reads.append(file_id)
+        if file_id == "b" and reads.count("b") == 1:
+            raise gdrive.VendorError("permissions unavailable")
+        return answers[file_id]
+
+    async def no_pause(_s: float) -> None:
+        return None
+
+    async def checked() -> None:
+        return None
+
+    monkeypatch.setattr(gdrive, "file_permissions", file_permissions)
+    monkeypatch.setattr(source_sync_crawl.asyncio, "sleep", no_pause)
+    token = SimpleNamespace(check=checked)
+    now = time.monotonic()
+    run = sync.Pass(sync.PassBudget(now, now + 20), 5)
+    cache: dict[tuple[str, str], Any] = {}
+    result = sync.TurnResult()
+
+    def listing() -> list[dict[str, Any]]:
+        return [{"id": "a", "modifiedTime": "r1"}, {"id": "b", "modifiedTime": "r1"}]
+
+    first = listing()
+    await source_sync_crawl._read_permissions(token, first, cache, run, result)  # type: ignore[arg-type]
+    second = listing() + [{"id": "a", "modifiedTime": "r2"}]
+    await source_sync_crawl._read_permissions(token, second, cache, run, result)  # type: ignore[arg-type]
+    # "a" r1 is read once for both people, "b" again after its failed read, "a" r2 anew.
+    assert reads == ["a", "b", "b", "a"]
+    assert first[1]["permissions"] is None and "could not be read" in result.note

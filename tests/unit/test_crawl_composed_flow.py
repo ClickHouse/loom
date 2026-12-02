@@ -48,6 +48,7 @@ class _World(_CrawlWorld, _PublicationWorld):
         self.states: list[dict[str, Any]] = []
         self.lose_during_embedding = False
         self.lose_during_proof = False
+        self.owed_answers: list[str] = []
         self.unhandled_reads: list[tuple[str, tuple[str, ...]]] = []
         monkeypatch.setattr(crawl_sources, "get_client", lambda: self)
         monkeypatch.setattr(instances, "read_live", self.read_live)
@@ -96,10 +97,11 @@ class _World(_CrawlWorld, _PublicationWorld):
                         found[name] = {"state_value": row["state_value"], "detail": row["detail"]}
         return found
 
-    async def publications_owed(self, org: str, mirror: str, suffix: str) -> bool:
+    async def publications_owed(self, org: str, mirror: str, suffix: str) -> str:
         assert self.source is not None
         assert (org, mirror, suffix) == ("team", _MIRROR, "#" + self.source.source_id)
-        return False
+        # "" (nothing owed), "owed" or "parked", one answer per read when a test sets them.
+        return self.owed_answers.pop(0) if self.owed_answers else ""
 
     async def mirror_rows(self, org: str, namespaces: list[str], **kwargs: Any):
         assert org == "team" and kwargs == {"live_only": True}

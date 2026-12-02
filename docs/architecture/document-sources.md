@@ -1043,9 +1043,9 @@ on the next pass and the completed listing does not wait for it. A copy whose li
 unchanged, compared with the list the storage authority holds, is not written again; an
 unchanged file takes no checkout or Drive grant; and one good read of a file revision's
 permission list serves every person who lists that revision, and a failed read is tried
-again for the next person. A listing is held back while a publication is owed, whether
-when the copies were read or at the end of the turn, and the pass's guards keep a short
-margin past its budget so a cut turn still closes and records its listing. A removed or
+again for the next person. A listing is held back while a publication is owed when the
+copies are read or at the end of the turn, and the crawl authority keeps a short margin
+past the pass's budget so a cut turn still closes and records its listing. A removed or
 retired source queues its copies for retirement under its mirror and source id, and its
 row keeps no credential, selection or approval. An offline restore retires every crawl
 source the same way and clears every stored approval, so no restored row admits a reader

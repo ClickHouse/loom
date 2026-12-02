@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from server.clients import gdrive
+from server.clients._checked_access import CheckedAccess
 from server.clients._vendor import VendorError
 from server.core.ch import sequential_reads, set_query_tag
 from server.knowledge.app import crawl_authority, mirrors, private_sync
@@ -71,29 +72,7 @@ async def observe(
             raise VendorError("crawl selected items unavailable")
         if observations is not None:
             observations[person.id] = listing
-        for file in listing.files:
-            if "permissions" in file:
-                continue
-            file_id = str(file["id"])
-            seen = (file_id, str(file.get("modifiedTime") or ""))
-            if permissions_of.get(seen) is not None:
-                file["permissions"] = permissions_of[seen]
-                continue
-            # Paced and budgeted; one file's failed read reads `unread` this turn, and a
-            # rate limit or refusal fails the turn.
-            if run.budget.exhausted():
-                raise TimeoutError("crawl union exceeds the pass budget")
-            try:
-                file["permissions"] = await gdrive.file_permissions(token, file_id)
-            except (gdrive.RateLimited, gdrive.CredentialRefused):
-                raise
-            except gdrive.VendorError:
-                file["permissions"] = None
-                if result is not None:
-                    mirror_sync._note(result, "permissions: a file's list could not be read")
-            permissions_of[seen] = file["permissions"]
-            await token.check()
-            await asyncio.sleep(mirror_sync.PERMISSIONS_PACE_S)
+        await _read_permissions(token, listing.files, permissions_of, run, result)
         union.add(
             person,
             listing.files,
@@ -110,6 +89,39 @@ async def observe(
     if len(addresses) != len(files) or any(not uri.startswith("https://") for uri in addresses):
         raise ValueError("crawl file address is unavailable or ambiguous")
     return expansion, files
+
+
+async def _read_permissions(
+    token: CheckedAccess,
+    files: list[dict[str, Any]],
+    permissions_of: dict[tuple[str, str], Any],
+    run: sync.Pass,
+    result: sync.TurnResult | None,
+) -> None:
+    """Fill each listed file's missing permission list, paced and budgeted. One good read
+    of a revision serves every later person who lists it; a failed read reads `unread`
+    and is tried again for the next person; a rate limit or refusal fails the turn."""
+    for file in files:
+        if "permissions" in file:
+            continue
+        file_id = str(file["id"])
+        seen = (file_id, str(file.get("modifiedTime") or ""))
+        if permissions_of.get(seen) is not None:
+            file["permissions"] = permissions_of[seen]
+            continue
+        if run.budget.exhausted():
+            raise TimeoutError("crawl union exceeds the pass budget")
+        try:
+            file["permissions"] = await gdrive.file_permissions(token, file_id)
+        except (gdrive.RateLimited, gdrive.CredentialRefused):
+            raise
+        except gdrive.VendorError:
+            file["permissions"] = None
+            if result is not None:
+                mirror_sync._note(result, "permissions: a file's list could not be read")
+        permissions_of[seen] = file["permissions"]
+        await token.check()
+        await asyncio.sleep(mirror_sync.PERMISSIONS_PACE_S)
 
 
 async def turn(
@@ -266,9 +278,6 @@ async def _publish(
         result.mark(sync.TurnMark.PASS_BOUND)
         return
     if not result.complete or result.status != "ok":
-        return
-    if await documents.publications_owed(source.org, source.mirror, suffix):
-        mirror_sync._note(result, mirror_sync._HELD_BACK["owed"], first=True)
         return
     # Every unlisted copy already reads `unread`, so retirement that the pass cuts short
     # resumes next pass and never holds back the completed listing. With no eligible
