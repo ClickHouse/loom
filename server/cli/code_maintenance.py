@@ -101,7 +101,7 @@ async def _export_pairs(args: argparse.Namespace) -> int:
 
 async def _reconcile(args: argparse.Namespace) -> int:
     from server.code.app.index import gitrepo
-    from server.code.app.index.dependents import OWED_FIELD, read_pending
+    from server.code.app.index.dependents import read_owed
     from server.code.app.index.reconcile import find_stale_paths
     from server.code.store.index import CodeRepo
     from server.core.ch import get_client
@@ -145,7 +145,7 @@ async def _reconcile(args: argparse.Namespace) -> int:
         return 0
     # A record a killed or failed heal left is run even when nothing is stale: once
     # healed, its files no longer are.
-    owed = dict((await read_pending(repo, cfg.org, cfg.namespace))[1].get(OWED_FIELD) or {})
+    owed = await read_owed(repo, cfg.org, cfg.namespace)
     if not found.stale and not owed:
         return 0
     from server.embedding.embedder import get_embedder

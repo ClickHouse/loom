@@ -312,11 +312,11 @@ commit, up to `LOOM_CODE_INGEST_DEPENDENTS_MAX_FILES`. The overflow waits in
 `code_index_state` (`dependents_pending`) and drains through reconciliation. A
 reconciliation that re-ingests, backfills or tombstones files at the branch head changes
 the name table the same way, so it runs the same step over the files it changed, under
-the same caps. Before each write it records those files' symbols in the
-`dependents_pending` row, adding to any record already there, and the step reads the
-change from the rows against that record, then drops the files it ran over from it; a
-worker that dies between the writes and the step, or a step that fails, leaves them for
-the next reconciliation.
+the same caps. Before each write it records those files' symbols in their own
+`code_index_state` row (`dependents_owed`), which no queue writer rewrites, adding to any
+record already there. The step reads the change from the rows against that record, then
+drops the files it ran over from it; a worker that dies between the writes and the step,
+or a step that fails, leaves them for the next reconciliation.
 
 ### Embeddings and vector tables
 

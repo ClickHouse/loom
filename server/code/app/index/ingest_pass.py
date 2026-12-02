@@ -608,7 +608,7 @@ async def _maybe_reconcile(
             detail = {}
         if time.time() - float(detail.get("at") or 0) < settings.code_reconcile_interval_seconds:
             return
-        from server.code.app.index.dependents import OWED_FIELD, read_pending
+        from server.code.app.index.dependents import read_owed
         from server.code.app.index.reconcile import (
             find_stale_paths,
             heal,
@@ -618,7 +618,7 @@ async def _maybe_reconcile(
         from server.embedding.embedder import get_embedder
 
         unindexable = detail.get("unindexable") or {}
-        owed = dict((await read_pending(repo, cfg.org, cfg.namespace))[1].get(OWED_FIELD) or {})
+        owed = await read_owed(repo, cfg.org, cfg.namespace)
         found = await find_stale_paths(
             repo,
             cfg.git_dir,

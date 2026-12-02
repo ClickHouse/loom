@@ -62,11 +62,13 @@ if TYPE_CHECKING:
 logger = logging.getLogger("loom.code_index.dependents")
 
 PENDING_KEY = "dependents_pending"
-# Beside the queue, the reconcile's record of the symbols its writers are about to change
-# (path -> `[name, symbol_id]` pairs as they were before the write), kept until the
-# dependents step over them has run. Once a write lands its path is no longer stale, so
-# this record is all that tells the next reconcile the step is still owed.
-OWED_FIELD = "owed"
+# The reconcile's record of the symbols its writers are about to change (path ->
+# `[name, symbol_id]` pairs as they were before the write), kept until the dependents
+# step over them has run. Once a write lands its path is no longer stale, so this record
+# is all that tells the next reconcile the step is still owed. It has its own row: the
+# queue's writers, this build's and the previous one's, rewrite `PENDING_KEY` whole from
+# what they read before they worked.
+OWED_KEY = "dependents_owed"
 
 
 @dataclass
@@ -215,23 +217,39 @@ async def write_pending(
     *,
     head: str,
     dropped_total: int = 0,
-    owed: Any = None,
 ) -> None:
-    detail: dict[str, Any] = {
-        "at": int(time.time()),
-        "head": head[:12],
-        "paths": paths,
-        "dropped_total": int(dropped_total),
-    }
-    if owed:
-        detail[OWED_FIELD] = owed
-    await repo.set_state(org, ns, PENDING_KEY, str(len(paths)), detail=json.dumps(detail))
+    await repo.set_state(
+        org,
+        ns,
+        PENDING_KEY,
+        str(len(paths)),
+        detail=json.dumps(
+            {
+                "at": int(time.time()),
+                "head": head[:12],
+                "paths": paths,
+                "dropped_total": int(dropped_total),
+            }
+        ),
+    )
+
+
+async def read_owed(repo: Any, org: str, ns: str) -> dict[str, Any]:
+    """The reconcile's record of owed dependents (`OWED_KEY`): path -> the
+    `[name, symbol_id]` pairs it had before the write the step is owed for."""
+    state = await repo.all_state(org, ns)
+    row = state.get(OWED_KEY) or {}
+    try:
+        detail = json.loads(str(row.get("detail") or "{}"))
+    except ValueError:
+        detail = {}
+    return dict(detail.get("paths") or {})
 
 
 async def owe(repo: Any, org: str, ns: str, owed: Mapping[str, Any]) -> None:
-    """Add `owed` to the reconcile's record (`OWED_FIELD`) in the queue's row, the queue
-    kept. A path the row already owes keeps the record it has, which is older (a
-    reconcile left it behind, or another one is running past a stale lease)."""
+    """Add `owed` to the reconcile's record (`OWED_KEY`). A path the row already owes
+    keeps the record it has, which is older (a reconcile left it behind, or another one
+    is running past a stale lease)."""
     await _rewrite_owed(repo, org, ns, lambda record: {**owed, **record})
 
 
@@ -249,15 +267,13 @@ async def settle_owed(repo: Any, org: str, ns: str, resolved: Mapping[str, Any])
 async def _rewrite_owed(
     repo: Any, org: str, ns: str, change: Callable[[dict[str, Any]], dict[str, Any]]
 ) -> None:
-    paths, detail = await read_pending(repo, org, ns)
-    await write_pending(
-        repo,
+    record = change(await read_owed(repo, org, ns))
+    await repo.set_state(
         org,
         ns,
-        paths,
-        head=str(detail.get("head") or ""),
-        dropped_total=int(detail.get("dropped_total") or 0),
-        owed=change(dict(detail.get(OWED_FIELD) or {})),
+        OWED_KEY,
+        str(len(record)),
+        detail=json.dumps({"at": int(time.time()), "paths": record}),
     )
 
 
@@ -277,7 +293,6 @@ async def enqueue_pending(
         merged,
         head=head,
         dropped_total=int(detail.get("dropped_total") or 0) + dropped,
-        owed=detail.get(OWED_FIELD),
     )
     return queued, len(merged), dropped
 
@@ -669,6 +684,5 @@ async def drain_pending(
         rest,
         head=head,
         dropped_total=int(detail.get("dropped_total") or 0),
-        owed=detail.get(OWED_FIELD),
     )
     return out

@@ -602,7 +602,7 @@ def test_the_cli_heal_re_resolves_the_dependents_of_what_it_healed(
     assert asyncio.run(code_maintenance._reconcile(args)) == 0
     assert (seen["cfg"], seen["head"]) == (cfg, head)
     assert [s.path for s in seen["stats"]] == ["src/a.py"], "the healed path, from the record"
-    assert dependents.OWED_FIELD not in json.loads(repo.state["dependents_pending"]["detail"])
-    assert events == ["dependents_pending", "heal", "step", "dependents_pending"], (
+    assert json.loads(repo.state[dependents.OWED_KEY]["detail"])["paths"] == {}
+    assert events == ["dependents_owed", "heal", "step", "dependents_owed"], (
         "recorded before the heal, cleared after the step"
     )

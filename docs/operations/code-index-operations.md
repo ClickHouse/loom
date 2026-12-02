@@ -1214,7 +1214,7 @@ namespace, as for the first index.
 `loom code reconcile --namespace NS` lists indexed paths whose chunks predate their last
 change at the branch head; `--heal` re-ingests them without moving the watermark, then
 re-resolves the dependents of what it healed the way a commit does. It records each batch
-of `LOOM_CODE_RECONCILE_HEAL_PER_PASS` paths in the `dependents_pending` row before it
+of `LOOM_CODE_RECONCILE_HEAL_PER_PASS` paths in the `dependents_owed` row before it
 heals them, as a reconciliation does, so a run stopped between a heal and that step, or
 whose step fails, leaves them for the next `--heal` or reconciliation, which runs the step
 even with nothing stale. It exits 1 when that step fails. Paths past the step's cap wait

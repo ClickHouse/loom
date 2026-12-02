@@ -313,10 +313,55 @@ async def test_a_worker_killed_between_the_heal_and_its_dependents_refreshes_the
     )
     assert await _declined(repo, cfg, "src/caller0.cpp") == [], "the declined site is retired"
     assert restarted.closure_resolved == 1
-    assert (
-        dependents.OWED_FIELD
-        not in (await dependents.read_pending(repo, cfg.org, cfg.namespace))[1]
+    assert await dependents.read_owed(repo, cfg.org, cfg.namespace) == {}
+
+
+async def test_the_previous_builds_queue_write_keeps_a_killed_heals_record(
+    env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """During a rolling upgrade the previous build still drains and enqueues the
+    dependents queue, and its writer rewrites the queue's row knowing nothing of the
+    record. A worker of this build killed between its heal and its step keeps its
+    record through that write, and the restart binds the caller from it."""
+    import json
+    import time
+
+    from server.code.app.index import dependents, ingest_pass, reconcile
+    from server.code.app.index.pass_budget import CodeIngestResult, git_text_source
+    from server.settings import settings
+
+    repo, cfg, work, embedder = env
+    first = _commit(work, {"src/lib.cpp": _LIB, "src/caller0.cpp": _caller(0)})
+    await _index(repo, cfg, embedder, first, ["src/lib.cpp", "src/caller0.cpp"])
+    head = _commit(work, {"src/lib.cpp": _LIB_HELPER})  # caller0.cpp untouched
+
+    async def killed(*_a: Any, **_k: Any) -> Any:
+        raise _Killed
+
+    with monkeypatch.context() as m:
+        m.setattr(reconcile, "resolve_heal_dependents", killed)
+        with git_text_source(cfg.git_dir, head), pytest.raises(_Killed):
+            await ingest_pass._maybe_reconcile(repo, cfg, head, CodeIngestResult())
+    # The previous build's `write_pending`, as its drain or enqueue writes the row.
+    await repo.set_state(
+        cfg.org,
+        cfg.namespace,
+        dependents.PENDING_KEY,
+        "0",
+        detail=json.dumps(
+            {"at": int(time.time()), "head": head[:12], "paths": [], "dropped_total": 0}
+        ),
     )
+    helper = await _helper_id(repo, cfg)
+    assert await _declined(repo, cfg, "src/caller0.cpp") == [("helper", "unresolved", 2, first)]
+
+    monkeypatch.setattr(settings, "code_reconcile_interval_seconds", 0)
+    restarted = await _reconcile(repo, cfg, head)
+
+    assert restarted.healed == 0, "lib.cpp is no longer stale: the restart heals nothing"
+    edges = await _edges_to(repo, cfg, "src/caller0.cpp", helper)
+    assert len(edges) == 1, "the restart binds the caller's declined site from the record"
+    assert await _declined(repo, cfg, "src/caller0.cpp") == [], "the declined site is retired"
 
 
 async def test_a_dependents_step_that_fails_is_run_again_by_the_next_reconcile(
@@ -350,10 +395,7 @@ async def test_a_dependents_step_that_fails_is_run_again_by_the_next_reconcile(
     assert await _edges_to(repo, cfg, "src/caller0.cpp", helper) == [], "no edge outlives it"
     assert await _declined(repo, cfg, "src/caller0.cpp") == [("helper", "unresolved", 2, head)]
     assert again.dependents_reingested == 1
-    assert (
-        dependents.OWED_FIELD
-        not in (await dependents.read_pending(repo, cfg.org, cfg.namespace))[1]
-    )
+    assert await dependents.read_owed(repo, cfg.org, cfg.namespace) == {}
 
 
 async def test_a_cli_heal_killed_before_its_dependents_leaves_them_to_the_next_run(
@@ -398,7 +440,4 @@ async def test_a_cli_heal_killed_before_its_dependents_leaves_them_to_the_next_r
         pytest.approx(0.6),
     )
     assert await _declined(repo, cfg, "src/caller0.cpp") == [], "the declined site is retired"
-    assert (
-        dependents.OWED_FIELD
-        not in (await dependents.read_pending(repo, cfg.org, cfg.namespace))[1]
-    )
+    assert await dependents.read_owed(repo, cfg.org, cfg.namespace) == {}

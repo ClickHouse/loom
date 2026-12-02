@@ -173,8 +173,8 @@ class _Repo:
 
 
 def _owed(repo: _Repo) -> dict[str, Any]:
-    row = repo.state.get(d.PENDING_KEY) or {}
-    return dict(json.loads(str(row.get("detail") or "{}")).get(d.OWED_FIELD) or {})
+    row = repo.state.get(d.OWED_KEY) or {}
+    return dict(json.loads(str(row.get("detail") or "{}")).get("paths") or {})
 
 
 def _fakes(missing: set[str] | None = None):
@@ -1094,7 +1094,7 @@ async def test_a_dependents_step_that_fails_before_it_runs_is_recorded_and_keeps
         "src/a.cpp": [{"name": "kept", "symbol_id": "idK"}, {"name": "added", "symbol_id": "idA"}]
     }
     owed = {"src/a.cpp": [["kept", "idK"]]}
-    await d.write_pending(repo, "o", "n", [], head=SHA, owed=owed)
+    await d.owe(repo, "o", "n", owed)
 
     async def denylist_fails(*a: Any, **k: Any) -> Any:
         raise OSError("denylist read")
@@ -1123,6 +1123,49 @@ async def test_a_dependents_step_that_fails_before_it_runs_is_recorded_and_keeps
         "the error's kind is kept, its text only logged"
     )
     assert any("denylist read" in r.getMessage() for r in caplog.records), "logged"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("writer", ["enqueue", "drain"])
+async def test_a_queue_write_keeps_a_record_made_while_it_ran(writer: str) -> None:
+    """The queue's writers read the queue, re-extract or merge, and write it back whole.
+    A heal that records its files in that window (`loom code reconcile --heal` beside
+    the worker, or a reconcile past a stale lease) keeps its record: the queue write
+    carries no copy of it to put back."""
+    repo = _Repo()
+    repo.state[d.PENDING_KEY] = {
+        "value": "1",
+        "detail": json.dumps({"paths": ["src/q.cpp"], "dropped_total": 0}),
+    }
+    owed = {"src/h.cpp": [["helper", "idH"]]}
+    read = repo.all_state
+    first = True
+
+    async def all_state(org: str, ns: str) -> dict[str, Any]:
+        nonlocal first
+        state: dict[str, Any] = json.loads(json.dumps(await read(org, ns)))
+        if first:
+            first = False
+            await d.owe(repo, org, ns, owed)  # the heal records after the writer's read
+        return state
+
+    repo.all_state = all_state  # type: ignore[method-assign]
+    if writer == "enqueue":
+        await d.enqueue_pending(repo, "o", "n", ["src/r.cpp"], head=SHA, pending_max=10)
+    else:
+        _seen, show_file, ingest_file = _fakes()
+        await d.drain_pending(
+            repo,
+            "o",
+            "n",
+            head=SHA,
+            git_dir="/g",
+            budget=1,
+            show_file=show_file,
+            ingest_file=ingest_file,
+            embedding_model="m",
+        )
+    assert _owed(repo) == owed, "the record made while the queue was written stays"
 
 
 @pytest.mark.asyncio

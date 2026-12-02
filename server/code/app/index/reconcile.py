@@ -339,7 +339,7 @@ async def resolve_owed_dependents(
     stop_after: float | None = None,
 ) -> DependentsResult | None:
     """The dependents step over the files a reconcile changed, from `owed`: each
-    path's `symbol_keys` as the reconcile recorded them (`dependents.OWED_FIELD`) before
+    path's `symbol_keys` as the reconcile recorded them (`dependents.OWED_KEY`) before
     writing the path. The delta is what the rows say changed since, so the record, not
     memory, carries the work: its paths are cleared once the step has run, and a
     reconcile that died after its writes, or whose step failed, leaves them for the next
@@ -368,7 +368,7 @@ async def resolve_owed_dependents(
 async def owe_dependents(repo: Any, cfg: Any, owed: dict[str, Any], paths: list[str]) -> None:
     """Before a writer changes `paths` (the reconcile's heal, backfill and tombstones,
     `loom code reconcile --heal`), record their symbols as they are (`symbol_keys`)
-    beside the dependents queue (`dependents.OWED_FIELD`) and in `owed`. Once the write
+    in their own row (`dependents.OWED_KEY`) and in `owed`. Once the write
     lands a path is no longer stale, so this record is what tells the next run the
     dependents step is still owed when this one dies before it. A path already owed
     keeps its older record."""
