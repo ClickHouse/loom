@@ -17,6 +17,7 @@ import asyncpg
 from server.core import pg
 from server.core.background import TaskSet
 from server.core.errors import OverloadedError
+from server.settings import settings
 
 # Connections kept past their block (`Hold.keep_s`), referenced until released.
 _kept = TaskSet()
@@ -43,13 +44,18 @@ async def exclusive(org: str, namespace: str, *, wait_s: float) -> AsyncIterator
     cancelling the block cannot end the lock early. The connection is outside the pool,
     so a write whose body needs pooled connections, or nests a second lease, never
     waits on a pool its own locks fill. Closing the connection ends the session, and
-    with it the lock."""
+    with it the lock. Opening the connection is bounded as a pooled acquire is, on top of
+    `wait_s`."""
     wait_ms = max(1, int(wait_s * 1000))
     hold = Hold()
     async with AsyncExitStack() as stack:
-        conn = await stack.enter_async_context(pg.dedicated())
         try:
-            # The pool's statement timeout must not end the wait before lock_timeout does.
+            async with asyncio.timeout(settings.pg_statement_timeout_ms / 1000):
+                conn = await stack.enter_async_context(pg.dedicated())
+        except TimeoutError:
+            raise pg.PostgresUnavailableError("Postgres did not accept a connection") from None
+        try:
+            # A server-side bound just past lock_timeout, so lock_timeout decides.
             # The session holds the lock while it idles, so keepalives let Postgres drop it
             # within about a minute if this replica's host disappears.
             await conn.execute(

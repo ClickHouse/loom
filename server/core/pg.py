@@ -766,7 +766,8 @@ async def retirement_settled(
 async def dedicated(*, statement_timeout_ms: int = 0, marked: bool = True) -> AsyncIterator[Any]:
     """A connection of its own, outside the pool, with no client timeout and no server
     statement timeout unless `statement_timeout_ms` asks for one: for work that runs as
-    long as it takes (migrations, an erasure's deletes).
+    long as it takes (migrations, an erasure's deletes), and for a session the pool must
+    not hold (a source write's advisory lock).
     A CLI process's first one checks the deployment (`expect_deployment`).
     `statement_timeout_ms` bounds its statements as a startup value (a RESET ALL keeps
     it); `marked` False leaves the tenancy marker out (`loom doctor` reads a session

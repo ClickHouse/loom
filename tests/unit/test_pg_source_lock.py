@@ -35,7 +35,7 @@ def _no_pool():
     raise AssertionError("the source lock never takes a pooled connection")
 
 
-def _pool(monkeypatch: pytest.MonkeyPatch, conn: _Conn) -> None:
+def _lock_session(monkeypatch: pytest.MonkeyPatch, conn: _Conn) -> None:
     @asynccontextmanager
     async def dedicated(**kwargs):
         yield conn
@@ -47,7 +47,7 @@ def _pool(monkeypatch: pytest.MonkeyPatch, conn: _Conn) -> None:
 @pytest.mark.asyncio
 async def test_a_busy_source_lock_is_overloaded_not_a_statement_timeout(monkeypatch):
     conn = _Conn(busy=True)
-    _pool(monkeypatch, conn)
+    _lock_session(monkeypatch, conn)
     with pytest.raises(OverloadedError, match="document sources of 'docs'"):
         async with pg_source_lock.exclusive("org", "docs", wait_s=2.5):
             pytest.fail("the lock was not held")
@@ -70,7 +70,7 @@ async def test_a_busy_source_lock_is_overloaded_not_a_statement_timeout(monkeypa
 @pytest.mark.asyncio
 async def test_the_source_lock_is_held_for_the_block(monkeypatch):
     conn = _Conn(busy=False)
-    _pool(monkeypatch, conn)
+    _lock_session(monkeypatch, conn)
     async with pg_source_lock.exclusive("org", "docs", wait_s=0):
         assert len(conn.statements) == 2
     assert conn.statements[0][1] == ("1ms", "1001ms")
@@ -80,7 +80,7 @@ async def test_the_source_lock_is_held_for_the_block(monkeypatch):
 # A failover can surface on the session's first statement or on the lock itself.
 @pytest.mark.parametrize("statement", ["set_config(", "pg_advisory_lock("])
 async def test_a_lost_connection_while_locking_is_a_postgres_outage(monkeypatch, statement):
-    _pool(monkeypatch, _Conn(busy=False, lost=statement))
+    _lock_session(monkeypatch, _Conn(busy=False, lost=statement))
     with pytest.raises(pg.PostgresUnavailableError):
         async with pg_source_lock.exclusive("org", "docs", wait_s=1):
             pytest.fail("the lock was not held")
@@ -199,3 +199,17 @@ async def test_plain_worker_authority_reads_answer_an_outage_with_503(monkeypatc
     }
     with pytest.raises(pg.PostgresUnavailableError):
         await calls[read]()
+
+
+@pytest.mark.asyncio
+async def test_a_lock_connection_that_never_opens_is_a_postgres_outage(monkeypatch):
+    @asynccontextmanager
+    async def dedicated(**kwargs):
+        await asyncio.Event().wait()
+        yield _Conn(busy=False)
+
+    monkeypatch.setattr(pg_source_lock.pg, "dedicated", dedicated)
+    monkeypatch.setattr(pg_source_lock.settings, "pg_statement_timeout_ms", 50)
+    with pytest.raises(pg_source_lock.pg.PostgresUnavailableError):
+        async with pg_source_lock.exclusive("org", "docs", wait_s=0.05):
+            pytest.fail("a lock was held without a connection")
