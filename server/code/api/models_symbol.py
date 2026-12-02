@@ -264,10 +264,9 @@ class CodeSymbolOutput(BaseModel):
     # tier}]} is code.coverage_claim; `changed_by` {prs, level: function | file, fixes,
     # reverts, top: [{pr_number, title, merged_at, touches_symbol, is_fix, is_revert}]}
     # is code.symbol_history. A leg that did not answer is {unread: deadline | busy |
-    # failed | policy | ambiguous | unresolved}; one the neighbours block or a uses brief
-    # serves for the definition is left out. Absent when `lead` is false, no definition
-    # qualifies, the answer does not serve it, or the block does not fit what the
-    # definitions leave of `token_budget`.
+    # failed | policy | ambiguous | unresolved}. Absent when `lead` is false, no definition
+    # qualifies, the answer does not serve it, or the block does not fit what the uses
+    # brief and the definitions leave of `token_budget`.
     lead: list[dict[str, Any]] = Field(default_factory=list)
     # Up to 10 name matches, or the members matched by file clues, fitted to
     # `token_budget`. Empty when only candidates or presence were found.

@@ -383,34 +383,6 @@ def _retrieved(task: asyncio.Future[Any]) -> None:
         task.exception()
 
 
-def served_beside(
-    d: dict[str, Any], *, neighbours: list[dict[str, Any]], brief: dict[str, Any] | None
-) -> set[str]:
-    """The legs another block of the same answer serves for definition `d`: the neighbours
-    block its callers and tests when it holds an entry for `d`, a served uses brief its
-    callers unless its read failed (a `note`)."""
-    out: set[str] = set()
-    if any(
-        n.get("qualified_name") == d["symbol"] and n.get("path") == d["path"] for n in neighbours
-    ):
-        out |= {"callers", "tested"}
-    if brief and "note" not in brief:
-        out.add("callers")
-    return out
-
-
-def beside(
-    lead: list[dict[str, Any]], *, neighbours: list[dict[str, Any]], brief: dict[str, Any] | None
-) -> list[dict[str, Any]]:
-    """`lead` without the legs another block of the answer serves (`served_beside`), for an
-    answer whose other blocks were read beside the legs."""
-    out = []
-    for entry in lead:
-        skip = served_beside(entry, neighbours=neighbours, brief=brief)
-        out.append({k: v for k, v in entry.items() if k not in skip})
-    return out
-
-
 def fit(
     lead: list[dict[str, Any]], served_units: list[Any], token_budget: int, spent: int
 ) -> tuple[list[Any], int]:
@@ -454,18 +426,15 @@ async def definition_leads(
     *,
     started: float,
     cap_s: float = math.inf,
-    neighbours: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """The block for `rows`: one entry, for their `lead_definition`, with each leg's
-    answer but those `neighbours` serves (the answer's neighbours block, when it was read
-    first); [] when no leg starts. `identity` is the op's input, whose `agent` and
+    answer; [] when no leg starts. `identity` is the op's input, whose `agent` and
     `user_id` the legs carry; `cap_s` is a caller's own deadline. Never raises but on
     cancellation, which cancels every leg."""
     picked = lead_definition(rows)
     wall = min(wall_s(op_name, started), cap_s)
     if picked is None or wall <= 0:
         return []
-    skip = served_beside(picked, neighbours=neighbours or [], brief=None)
     base = {
         "org": org,
         "namespace": ns,
@@ -477,7 +446,7 @@ async def definition_leads(
     deadline = time.monotonic() + wall + _MARGIN_S
     width = asyncio.Semaphore(call_slots())
     with _unshaped():
-        for name in (name for name in LEGS if name not in skip):
+        for name in LEGS:
             tasks[name] = asyncio.ensure_future(_leg(name, base, picked, deadline, width))
             tasks[name].add_done_callback(_retrieved)
     try:

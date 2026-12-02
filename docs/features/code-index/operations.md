@@ -135,11 +135,8 @@ and the rest of the response is served:
 | `ambiguous`  | the op refused an ambiguous name                                 |
 | `unresolved` | the op did not resolve the definition                            |
 
-An answer another block of the same response serves for the definition is left
-out: the `callers` and `tested` keys when the `neighbours` block has an entry
-for it, `callers` when a `uses_brief` block is served and its read did not fail.
-The definitions are fitted to `token_budget` first; a block that does not fit
-what they leave is withheld whole. When no answer can start in time the block is
+The uses brief and the definitions are fitted to `token_budget` first; a block
+that does not fit what they leave is withheld whole. When no answer can start in time the block is
 left out. `lead: false` leaves the block out. `code.edit_context` has no `lead`
 block; it reads the definition's tests itself.
 

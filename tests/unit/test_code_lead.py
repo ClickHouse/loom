@@ -83,24 +83,6 @@ def test_the_pool_share_is_an_eighth_of_the_pool(monkeypatch):
         assert lead.lead_slots() == share
 
 
-def test_a_leg_another_block_serves_is_left_out():
-    from server.code.app.symbol_uses import unread_block
-
-    d = {"symbol": "A::f", "path": "src/a.cpp", "line": 3}
-    anchor = {"qualified_name": "A::f", "path": "src/a.cpp", "callers": [], "tests": []}
-    other = {"qualified_name": "A::g", "path": "src/a.cpp", "callers": ["x"], "tests": []}
-    brief = {"count": 0, "files": 0, "top": [], "epistemic": "lower_bound"}
-    assert lead.served_beside(d, neighbours=[], brief=None) == set()
-    assert lead.served_beside(d, neighbours=[other], brief={}) == set()
-    assert lead.served_beside(d, neighbours=[anchor], brief=None) == {"callers", "tested"}
-    assert lead.served_beside(d, neighbours=[], brief=brief) == {"callers"}
-    assert lead.served_beside(d, neighbours=[], brief=unread_block()) == set()
-    entry = {**d, "callers": {"count": 1}, "tested": {"tests": 0}, "changed_by": {"prs": 0}}
-    (kept,) = lead.beside([entry], neighbours=[anchor], brief=brief)
-    assert list(kept) == ["symbol", "path", "line", "changed_by"]
-    assert lead.beside([entry], neighbours=[other], brief={}) == [entry]
-
-
 def _unit(symbol: str, line: int) -> CodeUnit:
     return CodeUnit(path="src/a.cpp", start_line=line, symbol=symbol, body="void f() {}\n" * 20)
 
@@ -381,17 +363,6 @@ def test_the_legs_statements_stop_near_the_wall_outside_caller_shaped_ceilings(m
     assert "read_overflow_mode" not in seen["settings"]
 
 
-def test_a_neighbours_block_read_first_spares_the_legs_it_serves(monkeypatch):
-    ops = _Ops()
-    served = [{"qualified_name": "A::f", "path": "src/a.cpp", "callers": [], "tests": []}]
-    out, _ = _run_leads(monkeypatch, ops, neighbours=served)
-    assert set(ops.queries) == {"code.symbol_history"}
-    assert list(out[0]) == ["symbol", "path", "line", "changed_by"]
-    ops = _Ops()
-    _run_leads(monkeypatch, ops, neighbours=[{**served[0], "qualified_name": "A::g"}])
-    assert len(ops.queries) == 3
-
-
 def test_no_time_left_starts_no_leg_and_serves_no_block(monkeypatch):
     ops = _Ops()
     out, notes = _run_leads(monkeypatch, ops, wall=0.0, op_name="code.grep")
@@ -577,10 +548,8 @@ _LED = {"symbol": "DB::Foo::bar", "path": "src/Foo.cpp", "line": 10, **_LEGS}
 
 
 def _recorder(seen: list[dict[str, Any]]) -> Any:
-    async def leads(op_name, org, ns, identity, rows, *, started, cap_s=math.inf, neighbours=None):
-        names = [n["qualified_name"] for n in neighbours] if neighbours is not None else None
-        seen.append({"op": op_name, "rows": [r["qualified_name"] for r in rows]})
-        seen[-1].update(cap_s=cap_s, neighbours=names)
+    async def leads(op_name, org, ns, identity, rows, *, started, cap_s=math.inf):
+        seen.append({"op": op_name, "rows": [r["qualified_name"] for r in rows], "cap_s": cap_s})
         first = rows[0]
         return [
             {
@@ -661,9 +630,7 @@ def _symbol(
 @pytest.mark.usefixtures("_intel_on")
 def test_code_symbol_leads_by_default_and_prices_the_lead_shape(monkeypatch):
     out, seen, shape = _symbol(monkeypatch, name="DB::Foo::bar")
-    assert [(s["op"], s["rows"], s["neighbours"]) for s in seen] == [
-        ("code.symbol", ["DB::Foo::bar"], None),
-    ]
+    assert [(s["op"], s["rows"]) for s in seen] == [("code.symbol", ["DB::Foo::bar"])]
     dump = out.model_dump()
     assert list(dump)[0] == "lead"
     assert dump["lead"] == [_LED]
@@ -679,28 +646,10 @@ def test_lead_false_and_the_edit_read_run_no_leg(monkeypatch):
 
 
 @pytest.mark.usefixtures("_intel_on")
-def test_code_symbol_drops_a_leg_only_when_another_block_serves_it(monkeypatch):
-    from server.code.app import symbol_uses
-    from server.code.app.symbol import symbol as h
-
-    def legs(**fields: Any) -> list[str]:
+def test_code_symbol_serves_every_leg_beside_its_other_blocks(monkeypatch):
+    for fields in ({"neighbours": True}, {"uses_brief": True}):
         out, seen, _ = _symbol(monkeypatch, name="DB::Foo::bar", **fields)
-        assert len(seen) == 1 and seen[0]["neighbours"] is None
-        return [k for k in out.model_dump()["lead"][0] if k in _LEGS]
-
-    assert legs(neighbours=True) == ["changed_by"]
-    assert legs(uses_brief=True) == ["tested", "changed_by"]
-
-    async def no_neighbours(*_a: Any) -> tuple[list[Any], int]:
-        return [], 0
-
-    async def failed_brief(*_a: Any, **_k: Any) -> tuple[dict[str, Any], dict[str, Any]]:
-        return symbol_uses.unread_block(), {}
-
-    monkeypatch.setattr(h, "_symbol_neighbours", no_neighbours)
-    monkeypatch.setattr(h._uses_brief, "uses_brief", failed_brief)
-    assert legs(neighbours=True) == list(_LEGS)
-    assert legs(uses_brief=True) == list(_LEGS)
+        assert len(seen) == 1 and out.model_dump()["lead"] == [_LED], fields
 
 
 @pytest.mark.usefixtures("_intel_on")
@@ -952,9 +901,7 @@ def _grep(monkeypatch, **fields: Any) -> tuple[Any, list[dict[str, Any]], str]:
 
 def test_code_grep_leads_with_the_definition_its_pattern_names(monkeypatch):
     out, seen, shape = _grep(monkeypatch)
-    assert [(s["op"], s["rows"], s["neighbours"]) for s in seen] == [
-        ("code.grep", ["B::parseInput", "B::h"], []),
-    ]
+    assert [(s["op"], s["rows"]) for s in seen] == [("code.grep", ["B::parseInput", "B::h"])]
     assert seen[0]["cap_s"] == math.inf
     dump = out.model_dump()
     assert list(dump)[0] == "lead" and dump["lead"][0]["symbol"] == "B::parseInput"
@@ -964,8 +911,6 @@ def test_code_grep_leads_with_the_definition_its_pattern_names(monkeypatch):
 def test_code_grep_caps_the_lead_at_the_callers_deadline_less_the_reserve(monkeypatch):
     out, seen, _ = _grep(monkeypatch, deadline_ms=5000, neighbours=True)
     assert 0 < seen[0]["cap_s"] <= 5.0 - lead.RESERVE_S
-    # the neighbours block is read first, so the legs it serves never start
-    assert seen[0]["neighbours"] == [n["qualified_name"] for n in out.neighbours]
 
 
 def test_code_grep_leads_only_a_first_page_of_bodies(monkeypatch):
@@ -982,7 +927,7 @@ def test_code_grep_leads_no_continuation_or_related_answer(monkeypatch):
     bodies = {"definitions": [dict(_DEF, symbol="bar")]}
     query = CodeGrepInput(org="o", namespace="n", pattern="bar")
     for offset, related in ((10, ""), (0, "bar")):
-        args = ("o", "n", query, bodies, 0.0, None, offset, related, [])
+        args = ("o", "n", query, bodies, 0.0, None, offset, related)
         assert asyncio.run(grep._grep_lead(*args)) == []
     assert seen == []
 

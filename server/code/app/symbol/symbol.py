@@ -210,8 +210,7 @@ class _SymbolLegs:
             else None
         )
         # the lead block (callers through overrides, coverage, the PRs that changed it)
-        # under the `lead` shape's wall; the legs the brief or the neighbours block serve
-        # are dropped once those are read. An edit read builds no block.
+        # under the `lead` shape's wall. An edit read builds no block.
         self.lead = (
             asyncio.ensure_future(
                 _staged(
@@ -1031,7 +1030,7 @@ async def handle_code_symbol(
         hierarchy = await legs.hierarchy
         # the neighbours block on the definitions themselves
         block, block_tokens = await legs.block
-        lead = await legs.lead if legs.lead is not None else []
+        ran = await legs.lead if legs.lead is not None else []
         uses_leg = legs.uses
         uses_read = await uses_leg if uses_leg is not None else (None, False, "")
     except BaseException:
@@ -1043,13 +1042,12 @@ async def handle_code_symbol(
 
     from server.code.domain.units import estimate_json_tokens, remaining_token_budget
 
-    # the compact block is budgeted before the bodies are trimmed, the lead block after
-    # them, in what the definitions leave
+    # the uses brief is budgeted first, the definitions in what it leaves and the lead
+    # block in what both leave
     uses_tokens = estimate_json_tokens(brief) if brief else 0
     brief_omitted = bool(input.token_budget and uses_tokens > input.token_budget)
     if brief_omitted:
         brief, uses_tokens = {}, 0
-    ran = code_lead.beside(lead, neighbours=block, brief=brief)
     with code_span("symbol.budget"):
         budgeted, tokens, lessons_left_out = _budget_definitions(
             units, remaining_token_budget(input.token_budget, uses_tokens)
