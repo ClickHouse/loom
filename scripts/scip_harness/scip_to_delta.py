@@ -765,6 +765,11 @@ def _ctor_overloads(data, scip_pb2, skips: _Skips) -> dict[str, list[str]]:
     return {k: sorted(v) for k, v in out.items()}
 
 
+class _OverloadsIncomplete(Exception):
+    """A factory call in a run whose constructor scan skipped a document: the skipped
+    document may declare the type's only constructor, so the call's edge is unknown."""
+
+
 class _SourceLines:
     """Lines of the checkout's files, read on demand — the factory test needs
     the text before the type token on its line. `None` for a file the root
@@ -893,10 +898,12 @@ class _Skips:
         self.stop, self.whole = stop, whole
         self.labels: set[str] = set()
         self.paths: set[str] = set()
+        self.failures = 0  # every skip, repeats included: a pass can tell it missed one
 
     def add(self, path: str, err: Exception, index: int) -> None:
         if self.stop:
             raise err
+        self.failures += 1
         if self.whole and not path:
             raise ValueError(f"document {index} failed and its path cannot be read") from err
         # a document whose path cannot be read is told apart by its place in the index
@@ -1029,12 +1036,14 @@ class _Run:
         exclude_generated: bool,
         *,
         is_python: bool = False,
+        ctors_complete: bool = True,
     ) -> None:
         self.src = src
         self.is_ts = is_ts
         self.is_cxx = is_cxx
         self.is_python = is_python
         self.ctors = ctors
+        self.ctors_complete = ctors_complete
         self.ancestors = ancestors
         self.exclude_generated = exclude_generated
         self.factory_edges = 0
@@ -1078,11 +1087,21 @@ def _prepare(
     ctors: dict[str, list[str]] = {}
     # constructor calls through factories are a C++ form (`std::make_shared<T>`)
     is_cxx = scheme == CXX_SCHEME
+    complete = True  # only the C++ scan's own skips count, not another pass's
     if src.available and is_cxx:
+        failed = skips.failures
         ctors = _ctor_overloads(data, scip_pb2, skips)
+        complete = skips.failures == failed
     ancestors = _implementation_targets(data, scip_pb2, skips)
     return _Run(
-        src, is_ts, is_cxx, ctors, ancestors, exclude_generated, is_python=scheme == "scip-python"
+        src,
+        is_ts,
+        is_cxx,
+        ctors,
+        ancestors,
+        exclude_generated,
+        is_python=scheme == "scip-python",
+        ctors_complete=complete,
     )
 
 
@@ -1097,11 +1116,11 @@ def _edge(kind: str, encl: tuple[str, str], to_q: str, to_sig: str, line: int) -
     }
 
 
-def _factory_ends(doc, lines: list[str] | None, ctors: dict[str, list[str]]) -> list:
+def _factory_ends(doc, lines: list[str] | None, wanted: bool) -> list:
     """(0-based line, end col) of every factory call in the document, sorted,
     for a type argument that sits on a later line than its factory."""
     out: list[tuple[int, int]] = []
-    if lines is None or not ctors:
+    if lines is None or not wanted:
         return out
     for occ in doc.occurrences:
         parsed = _parse_symbol(occ.symbol)
@@ -1145,7 +1164,7 @@ def _convert_document(doc, run: _Run) -> dict | None:
     type_refs: list[tuple[int, str]] = []  # TypeScript only
     factory_refs: list[tuple[int, str]] = []  # (line, class qname) under a factory
     seen_defs: set[str] = set()
-    factory_ends = _factory_ends(doc, lines, ctors)
+    factory_ends = _factory_ends(doc, lines, bool(ctors) or not run.ctors_complete)
     for occ in doc.occurrences:
         parsed = _parse_symbol(occ.symbol)
         if parsed is None:
@@ -1156,7 +1175,7 @@ def _convert_document(doc, run: _Run) -> dict | None:
             kind == "class"
             and not occ.symbol_roles & 0x1
             and occ.symbol.rstrip().endswith("#")
-            and qname in ctors
+            and (qname in ctors or not run.ctors_complete)
         ):
             if _factory_type_ref(lines, occ.range):
                 # `std::make_shared<T>(...)`: the type token is the only trace
@@ -1208,6 +1227,10 @@ def _convert_document(doc, run: _Run) -> dict | None:
             # unit is a `uses_type` edge (the compiler resolved it)
             type_refs.append((line, occ.symbol))
 
+    if factory_refs and not run.ctors_complete:
+        # converted without the type's constructors, the call would have no edge and the
+        # apply would retire the one the file had; skipped, the file keeps its rows, marked
+        raise _OverloadsIncomplete("a factory call, and the constructor scan skipped a document")
     fn_defs.sort()
     # innermost-first when spans exist: sort widest-first per start so a
     # later (narrower) containing span overwrites a wider one

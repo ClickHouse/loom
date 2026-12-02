@@ -39,7 +39,10 @@ A document the converter cannot parse or convert (a string that is not UTF-8,
 say) is skipped: it is named once on stderr (`scip_to_delta: warning: skipped
 document …`) and counted in the summary line. It is listed in the delta's
 `skipped_files` when it is one of the files the delta converts (a window's
-own, or any in a full run). The rest of the index converts. In a run over
+own, or any in a full run). The rest of the index converts. The constructor
+scan reads every document, so after it skips one, a converted file with a factory
+call (`std::make_shared<T>`) is skipped too: the skipped document may declare
+`T`'s only constructor, and without it the call would have no edge. In a run over
 every document (no `--changed-files`), a failed document whose path cannot be
 read (one that is not UTF-8, say) fails the run: the server would read its
 file as gone. The server keeps

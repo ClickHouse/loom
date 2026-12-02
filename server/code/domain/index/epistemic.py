@@ -26,7 +26,9 @@ in fact exact. Both are knowable from what the handler already holds:
                                          the fast tier rewrote after the compiler
                                          tier's last run, or whose document that
                                          run skipped: its line and caller come
-                                         from content that tier never saw
+                                         from content that tier never saw; or a
+                                         seed in such a file, whose own calls
+                                         and callers may be missing
                  truncated               the walk stopped short of the graph (a node
                                          cap, a hop read cut at its row limit, a
                                          page): the answer lists part of it

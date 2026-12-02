@@ -387,7 +387,8 @@ async def _floor_reads(
     walk's blind spot: sites named like the seed for callers, the seed's own declined call
     sites for callees."""
     coverage = _scip_coverage(repo, org, ns, seed_paths, seeds)
-    stale = _scip_stale(repo, org, ns, edges_out)
+    stale = _scip_stale(repo, org, ns, edges_out, seed_paths)
+    dispatch_missing = False
     if direction == "callers":
         declined, scip_paths, dispatch_missing, stale_paths = await asyncio.gather(
             _declined_safe(repo, org, ns, seeds),
@@ -395,11 +396,14 @@ async def _floor_reads(
             _dispatch_missing(repo, org, ns, seeds, dispatch_rows, attempted=dispatch_attempted),
             stale,
         )
-        return declined, scip_paths, dispatch_missing, stale_paths
-    declined, scip_paths, stale_paths = await asyncio.gather(
-        _declined_outgoing_safe(repo, org, ns, seeds), coverage, stale
-    )
-    return declined, scip_paths, False, stale_paths
+    else:
+        declined, scip_paths, stale_paths = await asyncio.gather(
+            _declined_outgoing_safe(repo, org, ns, seeds), coverage, stale
+        )
+    # a seed path the compiler tier does not cover is `treesitter_only_files` already
+    served = {e.path for e in edges_out if e.tier == "scip"}
+    stale_paths = {p for p in stale_paths if p in served or p in scip_paths}
+    return declined, scip_paths, dispatch_missing, stale_paths
 
 
 def _not_found(input: CodeCallersInput, overlay: Any) -> str:

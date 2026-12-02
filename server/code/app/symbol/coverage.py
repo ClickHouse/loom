@@ -76,11 +76,16 @@ async def _scip_coverage(
     return covered
 
 
-async def _scip_stale(repo: CodeRepo, org: str, ns: str, edges: list[Any]) -> set[str]:
-    """Served compiler-tier edge paths the compiler tier has not seen since they
-    changed. Fail-open to UNPROVEN: a failed read counts every one of them stale, so
-    the answer can only fall to a lower bound, never claim exact."""
-    paths = list(dict.fromkeys(e.path for e in edges if e.tier == "scip"))
+async def _scip_stale(
+    repo: CodeRepo, org: str, ns: str, edges: list[Any], seed_paths: list[str]
+) -> set[str]:
+    """Served compiler-tier edge paths, and seed paths, the compiler tier has not seen
+    since they changed. The seed's own path counts with no edge served from it: a seed
+    that gained its first call (or its first caller in its file) in a revision the tier
+    skipped has none. Fail-open to UNPROVEN: a failed read counts every one of them
+    stale, so the answer can only fall to a lower bound, never claim exact."""
+    edge_paths = (e.path for e in edges if e.tier == "scip")
+    paths = list(dict.fromkeys([*edge_paths, *(p for p in seed_paths if p)]))
     if not paths:
         return set()
     try:
