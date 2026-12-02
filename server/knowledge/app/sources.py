@@ -1261,6 +1261,8 @@ async def deactivate_namespace_sources(org: str, namespace: str) -> list[str]:
 
     for src in found:
         if domain.is_worker_source(src):
+            # Its push setup holds no worker payload, so its secret is cleared like any.
+            await retire(src)
             await store.insert_source(_retired(src, src.pending_delete))
             continue
         pending = await _queue_retirement(src) if src.access == domain.MIRRORED_ACCESS else False

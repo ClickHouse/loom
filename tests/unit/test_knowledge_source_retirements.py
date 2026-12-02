@@ -15,8 +15,8 @@ import pytest
 
 from server.core.errors import ValidationError
 from server.knowledge.api.models_sources import KnowledgeSourceRemoveInput
+from server.knowledge.app import source_push, sources
 from server.knowledge.app import source_retirements as cleanup
-from server.knowledge.app import sources
 from server.knowledge.domain.sources import MIRRORED_ACCESS, WorkerSourceHistory
 from server.knowledge.store import source_retirements as queue
 from server.knowledge.store import sources as store
@@ -108,8 +108,16 @@ def test_namespace_retirement_retires_a_worker_row_in_place(
         raise AssertionError("native retirement cannot queue worker cleanup")
 
     monkeypatch.setattr(sources, "_queue_retirement", forbidden)
+    push_retired: list[str] = []
+
+    async def retire_push(src: Any) -> None:
+        push_retired.append(src.name)
+
+    monkeypatch.setattr(source_push, "retire", retire_push)
     # A namespace that goes away retires its worker row in place, so erasure proceeds.
     retired = asyncio.run(sources.deactivate_namespace_sources(ORG, NS))
+    assert sorted(push_retired) == retired, "every row's push setup is retired"
+
     assert retired == sorted([native_key[2], worker_key[2]])
     worker = fake.rows[worker_key]
     assert not worker.active and not fake.rows[native_key].active
