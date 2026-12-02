@@ -30,6 +30,8 @@ REPOSITORY = "owner/project"
 REPOSITORY_ID = 1234
 BASE = "a" * 40
 HEAD = "b" * 40
+MERGE = "c" * 40
+ANCESTOR = "d" * 40
 ENDPOINT = f"https://api.github.com/repos/{REPOSITORY}/dependency-graph/compare/{BASE}...{HEAD}"
 CANONICAL = (
     f"https://api.github.com/repositories/{REPOSITORY_ID}/dependency-graph/compare/{BASE}...{HEAD}"
@@ -79,7 +81,9 @@ class Opener:
 
 
 def review(*responses):
-    return POLICY.review(REPOSITORY, BASE, HEAD, "test-token", Opener(*responses), REPOSITORY_ID)
+    return POLICY.review(
+        REPOSITORY, BASE, HEAD, MERGE, "test-token", Opener(*responses), REPOSITORY_ID
+    )
 
 
 def missing_head(data):
@@ -97,6 +101,10 @@ def comparison(paths, *, merge_base=BASE):
             "files": [{"filename": path, "status": "modified"} for path in paths],
         }
     )
+
+
+def merge_commit(*parents):
+    return Response({"sha": MERGE, "parents": [{"sha": sha} for sha in parents]})
 
 
 class DependencyReviewTests(unittest.TestCase):
@@ -119,7 +127,7 @@ class DependencyReviewTests(unittest.TestCase):
             Response([], headers={"Link": f'<{ENDPOINT}?page=2&per_page=100>; rel="next"'}),
             Response([change()]),
         )
-        result = POLICY.review(REPOSITORY, BASE, HEAD, "test-token", opener, REPOSITORY_ID)
+        result = POLICY.review(REPOSITORY, BASE, HEAD, MERGE, "test-token", opener, REPOSITORY_ID)
         self.assertEqual(result["blocked_advisories"], 1)
         self.assertEqual(len(opener.requests), 2)
         self.assertEqual(opener.requests[1][0].full_url, ENDPOINT + "?per_page=100&page=2")
@@ -131,14 +139,14 @@ class DependencyReviewTests(unittest.TestCase):
             Response([], headers={"Link": f'<{CANONICAL}?per_page=100&page=2>; rel="next"'}),
             Response([change()]),
         )
-        result = POLICY.review(REPOSITORY, BASE, HEAD, "test-token", opener, REPOSITORY_ID)
+        result = POLICY.review(REPOSITORY, BASE, HEAD, MERGE, "test-token", opener, REPOSITORY_ID)
         self.assertEqual(result["blocked_advisories"], 1)
         self.assertEqual(opener.requests[1][0].full_url, ENDPOINT + "?per_page=100&page=2")
 
     def test_invalid_numeric_repository_identity_fails(self):
         for repository_id in (None, True, "1234", -1, 2**63):
             with self.subTest(repository_id=repository_id), self.assertRaises(POLICY.ReviewError):
-                POLICY.review(REPOSITORY, BASE, HEAD, "token", Opener(), repository_id)
+                POLICY.review(REPOSITORY, BASE, HEAD, MERGE, "token", Opener(), repository_id)
 
     def test_empty_snapshot_header_and_encoded_empty_list_pass(self):
         for header in ("", base64.b64encode(b"[]").decode()):
@@ -173,7 +181,7 @@ class DependencyReviewTests(unittest.TestCase):
             missing_head([change()]),
             comparison(["frontend/src/example.ts", "sdk/java/src/main/java/example.java"]),
         )
-        result = POLICY.review(REPOSITORY, BASE, HEAD, "test-token", opener, REPOSITORY_ID)
+        result = POLICY.review(REPOSITORY, BASE, HEAD, MERGE, "test-token", opener, REPOSITORY_ID)
         self.assertEqual(result["blocked_advisories"], 1)
         self.assertEqual(
             opener.requests[1][0].full_url,
@@ -183,20 +191,54 @@ class DependencyReviewTests(unittest.TestCase):
     def test_missing_snapshot_requires_a_complete_diff_on_both_sides(self):
         with self.assertRaises(POLICY.ReviewError):
             review(missing_head([]), comparison(["docs/example.md"] * 300))
-        with self.assertRaises(POLICY.ReviewError):
-            review(
-                missing_head([]),
-                comparison(["docs/example.md"], merge_base="c" * 40),
-                comparison(["sdk/rust/Cargo.toml"], merge_base="c" * 40),
-            )
-        self.assertEqual(
-            review(
-                missing_head([]),
-                comparison(["docs/example.md"], merge_base="c" * 40),
-                comparison(["README.md"], merge_base="c" * 40),
-            )["blocked_advisories"],
-            0,
+        for diff in (
+            comparison(["sdk/rust/Cargo.toml"]),
+            comparison(["docs/example.md"] * 300),
+            comparison(["docs/example.md"], merge_base=ANCESTOR),
+        ):
+            with self.subTest(diff=diff), self.assertRaises(POLICY.ReviewError):
+                review(
+                    missing_head([]),
+                    comparison(["docs/example.md"], merge_base=ANCESTOR),
+                    merge_commit(BASE, HEAD),
+                    diff,
+                )
+
+    def test_base_changes_use_the_tested_merge_and_keep_advisory_findings(self):
+        opener = Opener(
+            missing_head([change()]),
+            comparison(["docs/example.md"], merge_base=ANCESTOR),
+            merge_commit(BASE, HEAD),
+            comparison(["docs/example.md"]),
         )
+        result = POLICY.review(REPOSITORY, BASE, HEAD, MERGE, "test-token", opener, REPOSITORY_ID)
+        self.assertEqual(result["snapshot_inputs"], "unchanged")
+        self.assertEqual(result["blocked_advisories"], 1)
+        repository_url = f"https://api.github.com/repos/{REPOSITORY}"
+        self.assertEqual(
+            [request.full_url for request, _ in opener.requests],
+            [
+                ENDPOINT + "?per_page=100&page=1",
+                f"{repository_url}/compare/{BASE}...{HEAD}?per_page=1",
+                f"{repository_url}/git/commits/{MERGE}",
+                f"{repository_url}/compare/{BASE}...{MERGE}?per_page=1",
+            ],
+        )
+
+    def test_missing_snapshot_refuses_an_unbound_merge(self):
+        for commit in (
+            merge_commit(BASE, ANCESTOR),
+            merge_commit(ANCESTOR, HEAD),
+            merge_commit(HEAD, BASE),
+            Response({"sha": HEAD, "parents": [{"sha": BASE}, {"sha": HEAD}]}),
+        ):
+            with (
+                self.subTest(commit=commit),
+                self.assertRaisesRegex(
+                    POLICY.ReviewError, "Cannot verify the pull request merge commit"
+                ),
+            ):
+                review(missing_head([]), comparison([], merge_base=ANCESTOR), commit)
 
     def test_missing_snapshot_refuses_modified_build_inputs(self):
         for path in (
@@ -319,7 +361,7 @@ class DependencyReviewTests(unittest.TestCase):
         for code in (403, 404, 429, 503):
             opener = Opener(urllib.error.HTTPError(ENDPOINT, code, "failure", {}, None))
             with self.subTest(code=code), self.assertRaises(POLICY.ReviewError):
-                POLICY.review(REPOSITORY, BASE, HEAD, "test-token", opener, REPOSITORY_ID)
+                POLICY.review(REPOSITORY, BASE, HEAD, MERGE, "test-token", opener, REPOSITORY_ID)
             self.assertEqual(len(opener.requests), 1)
         with self.assertRaises(POLICY.ReviewError):
             review(TimeoutError("fixture timeout"))
@@ -377,7 +419,7 @@ class DependencyReviewTests(unittest.TestCase):
         for link in links:
             opener = Opener(Response([], headers={"Link": link}))
             with self.subTest(link=link), self.assertRaises(POLICY.ReviewError):
-                POLICY.review(REPOSITORY, BASE, HEAD, "test-token", opener, REPOSITORY_ID)
+                POLICY.review(REPOSITORY, BASE, HEAD, MERGE, "test-token", opener, REPOSITORY_ID)
             self.assertEqual(len(opener.requests), 1)
 
     def test_page_limit_fails_instead_of_truncating_successfully(self):
@@ -390,7 +432,7 @@ class DependencyReviewTests(unittest.TestCase):
             )
         )
         with self.assertRaisesRegex(POLICY.ReviewError, "page limit"):
-            POLICY.review(REPOSITORY, BASE, HEAD, "test-token", opener, REPOSITORY_ID)
+            POLICY.review(REPOSITORY, BASE, HEAD, MERGE, "test-token", opener, REPOSITORY_ID)
         self.assertEqual(len(opener.requests), POLICY.MAX_PAGES)
 
     def test_complete_response_can_exceed_requested_page_size(self):
@@ -423,9 +465,10 @@ class DependencyReviewTests(unittest.TestCase):
 
     def test_invalid_request_inputs_fail_before_network(self):
         for args in (
-            ("https://example.invalid", BASE, HEAD, "token"),
-            (REPOSITORY, "main", HEAD, "token"),
-            (REPOSITORY, BASE, HEAD, ""),
+            ("https://example.invalid", BASE, HEAD, MERGE, "token"),
+            (REPOSITORY, "main", HEAD, MERGE, "token"),
+            (REPOSITORY, BASE, HEAD, "main", "token"),
+            (REPOSITORY, BASE, HEAD, MERGE, ""),
         ):
             opener = Opener()
             with self.subTest(args=args), self.assertRaises(POLICY.ReviewError):
@@ -446,6 +489,7 @@ class DependencyReviewTests(unittest.TestCase):
             env = {
                 "GITHUB_EVENT_PATH": str(event_path),
                 "GITHUB_REPOSITORY": REPOSITORY,
+                "GITHUB_SHA": MERGE,
                 "GITHUB_TOKEN": "test-token",
             }
             for response, expected in (
