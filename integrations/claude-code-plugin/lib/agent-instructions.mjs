@@ -163,6 +163,7 @@ function agentsFile(root) {
  *  file's folder, from the home folder (`~/`) or whole. A line inside a
  *  fenced code block is none: Claude Code evaluates no import there. */
 function imports(file, target) {
+  const want = realPath(target);
   let fence = "";
   return read(file)
     .split(/\r?\n/)
@@ -173,9 +174,7 @@ function imports(file, target) {
       if (mark && !fence) fence = mark;
       else if (mark?.startsWith(fence)) fence = "";
       const to = !mark && !fence && /^@(\S+)$/.exec(text)?.[1];
-      return (
-        Boolean(to) && realPath(resolve(dirname(file), to.replace(/^~(?=\/)/, homedir()))) === realPath(resolve(target))
-      );
+      return Boolean(to) && realPath(resolve(dirname(file), to.replace(/^~(?=\/)/, homedir()))) === want;
     });
 }
 

@@ -38,14 +38,12 @@ const scratch = () => realPath(fs.mkdtempSync(path.join(os.tmpdir(), "loom-instr
 // own, and the scratch checkouts are under the temporary folder: a file with
 // text outside comments above it would change the layouts below, so it is
 // named here. (The home folder is a scratch one: `temp-home.mjs`.)
-for (const tmp of new Set([os.tmpdir(), fs.realpathSync(os.tmpdir())])) {
-  for (let dir = tmp, last = ""; dir !== last; last = dir, dir = path.dirname(dir)) {
-    for (const name of ["CLAUDE.md", path.join(".claude", "CLAUDE.md"), "CLAUDE.local.md"]) {
-      const file = path.join(dir, name);
-      const text = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
-      const held = text.split(/<!--[\s\S]*?-->/).some((part) => part.trim());
-      assert.equal(held, false, `${file} holds text: run these tests with a TMPDIR that has no such file above it`);
-    }
+for (let dir = realPath(os.tmpdir()), last = ""; dir !== last; last = dir, dir = path.dirname(dir)) {
+  for (const name of ["CLAUDE.md", path.join(".claude", "CLAUDE.md"), "CLAUDE.local.md"]) {
+    const file = path.join(dir, name);
+    const text = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
+    const held = text.split(/<!--[\s\S]*?-->/).some((part) => part.trim());
+    assert.equal(held, false, `${file} holds text: run these tests with a TMPDIR that has no such file above it`);
   }
 }
 const words = (block) =>
@@ -941,38 +939,42 @@ test("a CLAUDE.md in Claude Code's own configuration folder above the checkout l
   assert.equal(fs.readFileSync(claude, "utf8"), "@AGENTS.md\n");
 });
 
-test("a home folder spelled another way than the checkout's root still names the same files", (t) => {
+test("a home folder spelled another way than the checkout's root still names the same files", () => {
   const home = scratch();
-  // Another spelling of the same folder, as an 8.3 name is on Windows: letter case, where the file
-  // system ignores it (macOS, Windows).
-  const other = home.toUpperCase();
-  if (other === home || !fs.existsSync(other)) return t.skip("the file system tells letter case apart here");
+  // Other spellings of the same folder, as an 8.3 name is on Windows: letter case, where the file
+  // system ignores it (macOS, Windows; a lowercase drive letter there). Linux keeps `home` alone.
+  const spellings = [...new Set([home, home.toUpperCase(), home.toLowerCase()])].filter((at) => fs.existsSync(at));
   const root = path.join(home, "work", "checkout");
-  const [agents, claude, mine] = [
+  const [agents, claude, mine, above] = [
     path.join(root, "AGENTS.md"),
     path.join(root, "CLAUDE.md"),
     path.join(home, ".claude", "CLAUDE.md"),
+    path.join(home, "work", "CLAUDE.md"),
   ];
-  for (const dir of [root, path.dirname(mine)]) fs.mkdirSync(dir, { recursive: true });
+  fs.mkdirSync(root, { recursive: true });
   execFileSync("git", ["init", "-q"], { cwd: root });
-  fs.writeFileSync(mine, "Mine.\n");
-  // The configuration folder's CLAUDE.md, through HOME and through CLAUDE_CONFIG_DIR.
-  for (const [env, at] of [
-    [{}, other],
-    [{ CLAUDE_CONFIG_DIR: path.join(other, ".claude") }, scratch()],
-  ]) {
+  for (const at of spellings) {
+    // The configuration folder's CLAUDE.md, through HOME and through CLAUDE_CONFIG_DIR.
+    fs.mkdirSync(path.dirname(mine), { recursive: true });
+    fs.writeFileSync(mine, "Mine.\n");
+    for (const [env, tmp] of [
+      [{}, at],
+      [{ CLAUDE_CONFIG_DIR: path.join(at, ".claude") }, scratch()],
+    ]) {
+      fs.writeFileSync(agents, RULES);
+      const wrote = setup(root, [], { LOOM_MODE: "code", ...env }, tmp);
+      assert.equal(wrote.stdout, `loom: wrote the Loom block to ${agents}\n`, `${at}: ${wrote.stderr}`);
+      assert.equal(fs.existsSync(claude), false);
+    }
+    // A CLAUDE.md above the checkout that imports AGENTS.md from the home folder.
+    fs.rmSync(path.dirname(mine), { recursive: true });
+    fs.writeFileSync(above, "@~/work/checkout/AGENTS.md\n");
     fs.writeFileSync(agents, RULES);
-    const wrote = setup(root, [], { LOOM_MODE: "code", ...env }, at);
-    assert.equal(wrote.stdout, `loom: wrote the Loom block to ${agents}\n`, wrote.stderr);
+    const read = setup(root, [], { LOOM_MODE: "code" }, at);
+    assert.equal(read.stdout, `loom: wrote the Loom block to ${agents}\n`, `${at}: ${read.stderr}`);
     assert.equal(fs.existsSync(claude), false);
+    fs.rmSync(above);
   }
-  // A CLAUDE.md above the checkout that imports AGENTS.md from the home folder.
-  fs.rmSync(path.dirname(mine), { recursive: true });
-  fs.writeFileSync(path.join(home, "work", "CLAUDE.md"), "@~/work/checkout/AGENTS.md\n");
-  fs.writeFileSync(agents, RULES);
-  const read = setup(root, [], { LOOM_MODE: "code" }, other);
-  assert.equal(read.stdout, `loom: wrote the Loom block to ${agents}\n`, read.stderr);
-  assert.equal(fs.existsSync(claude), false);
 });
 
 test("loom-setup writes nothing where no code index answers, and still removes there", () => {
