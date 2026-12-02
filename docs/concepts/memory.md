@@ -360,19 +360,29 @@ were left out and how to list them. The header and the removal footer are always
 printed, and the `… more` line whenever a row is left out, so a budget smaller than those
 can be exceeded.
 
-The capped line of a [fix record](../features/memory/extraction.md#the-fix-record) opens
-with a lead, `fixed earlier in Reader.load_rows (lines 12-40); before the fix: `, and the
-record's text follows it inside the same 220 characters. A record states its cause
-first, in the present tense, and its "Fixed in" clause falls after the cut, so without
-the lead the line reads as a defect the file still has. The lead names up to two
-definitions of the file that the record is linked to and that the index finds (state
-`fresh`, `moved` or `changed`), in the file's order, each by its name in the file and
-its lines as indexed. It names them without their lines when the lines would take it to
-90 characters, and is `fixed earlier; before the fix: ` for a record with no such link.
-A record that opens with "Fixed in" states no cause and prints as stored. The lead says
-that a session recorded the fix; whether the caller's checkout holds it is the
-[second comparison](../features/memory/extraction.md#facts-the-sessions-change-ended)
-only the caller can make.
+A [fix record](../features/memory/extraction.md#the-fix-record) states its cause first,
+in the present tense, and what was changed after it, in its "Fixed in" clause. When the
+cut at 220 characters falls before the end of that clause, the line opens with a lead and
+the record's text follows it inside the same 220 characters, so the cause does not read
+as a defect the file still has. A record whose line holds the clause, one that opens
+with "Fixed in", and a row tagged `fix-record` whose text has no such clause print as
+stored. The lead is one of two:
+
+- `fixed earlier in Reader.load_rows (lines 12-40); before the fix: ` when the record is
+  linked to a definition that its "Fixed in" clause names and the index finds it in the
+  file (state `fresh`, `moved` or `changed`). Those names are linked only once the
+  indexed repository shows the record's change. A definition that only the cause names
+  is never in the lead. It names up to two definitions, in the file's order, each by its
+  name in the file and its lines as indexed, and without their lines when the lines
+  would take it to 90 characters.
+- `fix recorded in commit 0123456789ab, not seen in the file as indexed; before the fix: `
+  otherwise, with the first twelve characters of the commit the record names, or
+  `fix recorded, not seen …` for a record that names none. The change has not reached
+  the indexed repository, or it is in another file, or the block read the record only
+  up to a point before the end of its clause (it reads 600 bytes of a row that is no
+  decision or constraint). Whether the caller's checkout holds that commit is the
+  [second comparison](../features/memory/extraction.md#facts-the-sessions-change-ended)
+  only the caller can make.
 
 Decisions and constraints share one ceiling, `memory_for_file_whole_tokens` (1,500
 tokens, about 6,000 characters), so a file governed by dozens of them cannot flood the

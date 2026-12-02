@@ -149,6 +149,8 @@ _CREATED = re.compile(r'\s*\{\s*"type"\s*:\s*"create"')
 # Text of a patch or of code: a fence, a hunk or file header, an added or removed line.
 _PATCH_TEXT = re.compile(r"```|^(?:@@ |diff --git |\+\+\+ |--- |[+-]\s*\S)", re.M)
 _FIXED_IN = re.compile(r"\bfixed in\b", re.I)
+# What a record ends with, after what its "Fixed in" clause says was changed (`_closed`).
+_TESTS_PASSED = " Tests passed after the change: "
 
 
 @dataclass(frozen=True)
@@ -484,6 +486,16 @@ def fixed_clause(value: str) -> str:
     return value[found[-1].start() :].strip() if found else ""
 
 
+def change_stated(value: str) -> str:
+    """A record's text through what its "Fixed in" clause says was changed, without the
+    test commands that follow it; '' for a text without the phrase."""
+    found = list(_FIXED_IN.finditer(value))
+    if not found:
+        return ""
+    end = value.find(_TESTS_PASSED, found[-1].end())
+    return value if end < 0 else value[:end]
+
+
 def opens_fixed(value: str) -> bool:
     """Whether a record's text opens with "Fixed in": it states no cause before the
     clause, as the record stated from the client's names does (`written`)."""
@@ -610,7 +622,7 @@ def _closed(value: str, activity: Activity | None) -> str:
     commands = activity.commands if activity else ()
     ran = ", ".join(f"`{c.replace('`', chr(39))}`" for c in commands)
     ending = "" if value.endswith((".", "!", "?")) else "."
-    return f"{value}{ending} Tests passed after the change: {ran}."
+    return f"{value}{ending}{_TESTS_PASSED}{ran}."
 
 
 def _places(activity: Activity) -> list[tuple[str, list[str]]]:

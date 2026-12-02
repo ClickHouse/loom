@@ -6,11 +6,12 @@ import asyncio
 import json
 import logging
 from collections import defaultdict
+from collections.abc import Collection
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from server.code.app.common import repo_relative
-from server.code.domain.anchor import local_name
+from server.code.domain.anchor import local_name, names_symbol
 from server.core.ch import get_client, statement_timeout
 from server.core.datetimes import naive_utc_now
 from server.core.repo_base import query_all_sliced
@@ -20,7 +21,7 @@ from server.memory.api.models_for_file import (
     _MemoryForFileHit,
 )
 from server.memory.app.code_link_reads import relocated
-from server.memory.domain import code_change, fix_record
+from server.memory.domain import code_change, fix_record, session_change
 from server.memory.domain.decision_schema import (
     CONSTRAINT_TAG,
     DECISION_TAG,
@@ -213,38 +214,58 @@ def _is_whole(hit: dict[str, Any]) -> bool:
     return is_whole_row(str(hit.get("memory_type") or ""), hit.get("tags") or [])
 
 
+def _fix_places(hit: dict[str, Any], names: Collection[str]) -> list[tuple[str, str]]:
+    """The first `_FIX_PLACES` definitions, in the file's order, that one of `names` names
+    and a link of the row is at (`code_change.LOCATED`): each once, by its name in the
+    file, alone and with the lines the index has it at. A link without lines is last."""
+    at = sorted(
+        (
+            (
+                int(a.get("start_line") or 0),
+                int(a.get("end_line") or 0),
+                local_name(str(a["qualified_name"]), str(a.get("path") or "")),
+            )
+            for a in hit.get("links") or []
+            if a.get("state") in code_change.LOCATED
+            and a.get("qualified_name")
+            and any(names_symbol(n, a["qualified_name"], str(a.get("path") or "")) for n in names)
+        ),
+        key=lambda place: (place[0] <= 0, place),
+    )
+    places: dict[str, str] = {}
+    for start, end, name in at:
+        places.setdefault(name, f"{name} (lines {start}-{end})" if 0 < start <= end else name)
+    return list(places.items())[:_FIX_PLACES]
+
+
 def _fix_lead(hit: dict[str, Any], text: str) -> str:
-    """What the capped line of a fix record opens with: that the fix is past, the
-    definitions of this file it is linked to, and that the `text` after it states the code
-    before the fix. A record states its cause first, in the present tense, so a line cut
-    before its "Fixed in" reads as a defect the file still has (`session_change`). The
-    definitions are the first `_FIX_PLACES` in the file's order that a link of the row is
-    at (`code_change.LOCATED`), each by its name in the file and the lines the index has
-    it at; the names alone when the lines would take the lead to `_FIX_LEAD_CHARS`, and
-    cut when they still do. '' for any other row, and for a record that opens with
-    "Fixed in" (`fix_record.written`), which states no cause."""
+    """What opens a fix record's capped line when the cut falls before the end of what its
+    "Fixed in" clause says was changed, so that its cause does not read as a defect the
+    file still has: `fixed earlier in` the clause's definitions the row's links are at
+    (trunk has then shown the change, `code_links.change_shown`), else that a fix is
+    recorded, with its commit, and not seen. '' for any other row."""
     if not fix_record.is_fix_record(hit) or fix_record.opens_fixed(text):
         return ""
-    located = sorted(
-        (
-            int(a.get("start_line") or 0),
-            int(a.get("end_line") or 0),
-            local_name(str(a["qualified_name"]), str(a.get("path") or "")),
-        )
-        for a in hit.get("links") or []
-        if a.get("state") in code_change.LOCATED and a.get("qualified_name")
-    )[:_FIX_PLACES]
-    names = [name for _, _, name in located]
-    lined = [
-        f"{name} (lines {start}-{end})" if 0 < start <= end else name
-        for start, end, name in located
-    ]
+    cut = bool(hit.get("value_truncated"))
+    stated = fix_record.change_stated(text)
+    # The clause is all in the text read: no cut, or what follows the clause is there.
+    whole = bool(stated) and (not cut or len(stated) < len(text))
+    shown = whole and _one_line(text, _LINE_CHARS).startswith(" ".join(stated.split()))
+    if shown or not (stated or cut):
+        return ""
     before = "; before the fix: "
-    for places in (lined, names):
-        lead = f"fixed earlier{' in ' + ' and '.join(places) if places else ''}{before}"
+    names = fix_record.waiting_names(hit.get("tags") or [], text) if whole else ()
+    places = _fix_places(hit, names)
+    if not places:
+        commit = session_change.commit_of(hit.get("tags"))[:12]
+        recorded = f"fix recorded in commit {commit}" if commit else "fix recorded"
+        return f"{recorded}, not seen in the file as indexed{before}"
+    plain = [name for name, _ in places]
+    for named in ([lined for _, lined in places], plain):
+        lead = f"fixed earlier in {' and '.join(named)}{before}"
         if len(lead) < _FIX_LEAD_CHARS:
             return lead
-    said = f"fixed earlier in {' and '.join(names)}"
+    said = f"fixed earlier in {' and '.join(plain)}"
     return _one_line(said, _FIX_LEAD_CHARS - len(before) - 1) + before
 
 

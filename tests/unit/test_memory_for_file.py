@@ -1290,11 +1290,10 @@ _CAUSE = (
     "`Reader.load_rows` in src/store/reader.py returns the rows of a closed cursor when"
     " the batch ends on a page boundary, so the caller reads a stale page"
 ) + ", then the next page" * 8
-_FIXED = (
-    " Fixed in `Reader.load_rows` in src/store/reader.py."
-    " Tests passed after the change: `pytest tests/test_reader.py`."
-)
+_TESTS = " Tests passed after the change: `pytest tests/test_reader.py`."
+_FIXED = " Fixed in `Reader.load_rows` in src/store/reader.py." + _TESTS
 _BEFORE = "; before the fix: "
+_UNSEEN = "fix recorded, not seen in the file as indexed" + _BEFORE
 
 
 def _link(name: str, start: int = 0, end: int = 0, state: str = "fresh") -> dict[str, Any]:
@@ -1308,14 +1307,16 @@ def _link(name: str, start: int = 0, end: int = 0, state: str = "fresh") -> dict
     }
 
 
-def _fix(*links: dict[str, Any], cause: str = _CAUSE + ".", **over: Any) -> dict[str, Any]:
+def _fix(
+    *links: dict[str, Any], cause: str = _CAUSE + ".", fixed: str = _FIXED, **over: Any
+) -> dict[str, Any]:
     fields: dict[str, Any] = {
         "tags": ["fix-record", "code", "session-change"],
         "namespace": "me",
         "links": list(links),
         "code_state": code_change.worst([a["state"] for a in links]),
     }
-    return _row("fix/load_rows_1a2b3c4d", json.dumps(cause + _FIXED), **(fields | over))
+    return _row("fix/load_rows_1a2b3c4d", json.dumps(cause + fixed), **(fields | over))
 
 
 def _fix_body(*links: dict[str, Any], **over: Any) -> str:
@@ -1323,6 +1324,11 @@ def _fix_body(*links: dict[str, Any], **over: Any) -> str:
     notes of a row with a code state close with a bracket, and may hold a colon."""
     hit = _fix(*links, **over)
     return _lines([hit])[-1].split("): " if hit["code_state"] else ": ", 1)[1]
+
+
+def _fixed_in(*names: str) -> str:
+    """The "Fixed in" clause of a record whose session changed `names`, and its tests."""
+    return f" Fixed in {' and '.join(f'`{n}`' for n in names)} in src/store/reader.py." + _TESTS
 
 
 def test_a_fix_record_opens_with_where_the_fix_was_and_that_it_is_past() -> None:
@@ -1337,24 +1343,42 @@ def test_a_fix_record_opens_with_where_the_fix_was_and_that_it_is_past() -> None
     )
 
 
+def test_a_fix_record_names_only_the_definitions_its_fixed_in_clause_names() -> None:
+    """The cause names `_advance` too, and the link pass links every name of the text."""
+    cause = _CAUSE.replace("when the batch", "because `_advance` closes it when the batch") + "."
+    advance, close = _link("_advance", 5, 9), _link("Reader.close", 10, 11)
+    fixed = _link("Reader.load_rows", 12, 40)
+    # the fixed name waits for trunk to show the change: only the cause's is linked
+    assert _fix_body(advance, cause=cause).startswith(_UNSEEN + "`Reader.load_rows` in")
+    # and once it is linked, it is the one named, whatever the file holds above it
+    lead = "fixed earlier in Reader.load_rows (lines 12-40)" + _BEFORE
+    assert _fix_body(advance, close, fixed, cause=cause).startswith(lead + "`Reader.load_rows`")
+
+
 def test_a_fix_record_names_two_of_its_definitions_in_the_files_order() -> None:
     rows, close, stop = _link("load_rows", 12, 40), _link("close", 44, 60), _link("stop", 70, 90)
+    three = _fixed_in("stop", "load_rows", "close")
     both = "fixed earlier in load_rows (lines 12-40) and close (lines 44-60)" + _BEFORE
-    assert _fix_body(close, rows).startswith(both + "`Reader.load_rows`")
-    assert _fix_body(stop, close, rows).startswith(both + "`Reader.load_rows`")
+    assert _fix_body(close, rows, fixed=three).startswith(both + "`Reader.load_rows`")
+    assert _fix_body(stop, close, rows, fixed=three).startswith(both + "`Reader.load_rows`")
     # two names whose lines would take the lead to its length are named without them
     methods = [_link("Reader.load_rows", 2268, 2331), _link("Reader.close_cursor", 2340, 2390)]
     lead = "fixed earlier in Reader.load_rows and Reader.close_cursor" + _BEFORE
-    assert _fix_body(*methods).startswith(lead + "`Reader.load_rows`")
-    # a link the index gives no lines for is named alone
-    assert _fix_body(_link("Reader.load_rows")).startswith(
-        "fixed earlier in Reader.load_rows" + _BEFORE
+    two = _fixed_in("Reader.load_rows", "Reader.close_cursor")
+    assert _fix_body(*methods, fixed=two).startswith(lead + "`Reader.load_rows`")
+    # a link the index gives no lines for is named alone, after the ones it gives lines for
+    assert _fix_body(_link("stop"), close, fixed=three).startswith(
+        "fixed earlier in close (lines 44-60) and stop" + _BEFORE
+    )
+    # a definition two trunks both hold is named once
+    assert _fix_body(rows, rows, fixed=three).startswith(
+        "fixed earlier in load_rows (lines 12-40)" + _BEFORE
     )
 
 
 def test_a_fix_record_lead_is_cut_under_its_length() -> None:
-    long = [_link("Reader." + "load_rows_" * 6, 12, 40), _link("Reader." + "close_" * 9, 44, 60)]
-    body = _fix_body(*long)
+    names = ["Reader." + "load_rows_" * 6, "Reader." + "close_" * 9]
+    body = _fix_body(_link(names[0], 12, 40), _link(names[1], 44, 60), fixed=_fixed_in(*names))
     lead = body[: body.index(_BEFORE) + len(_BEFORE)]
     assert lead.startswith("fixed earlier in Reader.load_rows_load_rows_") and "…" in lead
     assert len(lead) < mff._FIX_LEAD_CHARS and len(body) <= mff._LINE_CHARS
@@ -1371,21 +1395,64 @@ def test_a_fix_record_lead_is_cut_under_its_length() -> None:
         [{"path": "src/store/reader.py", "qualified_name": "", "state": "fresh"}],
     ],
 )
-def test_a_fix_record_with_no_located_definition_says_only_that_the_fix_is_past(
+def test_a_fix_record_the_links_do_not_show_is_a_recorded_fix_with_its_commit(
     links: list[dict[str, Any]],
 ) -> None:
+    """Between a session's end and its merge the indexed repository still has the defect."""
     body = _fix_body(*links)
-    assert body.startswith("fixed earlier" + _BEFORE + "`Reader.load_rows` in src/store/reader.py")
-    assert len(body) <= mff._LINE_CHARS
+    assert body.startswith(_UNSEEN + "`Reader.load_rows` in src/store/reader.py")
+    assert len(body) <= mff._LINE_CHARS and "fixed earlier" not in body
+    commit = "0123456789ab" + "c" * 28
+    tags = ["fix-record", "code", "session-change", f"change:{commit}"]
+    lead = "fix recorded in commit 0123456789ab, not seen in the file as indexed" + _BEFORE
+    assert len(lead) < mff._FIX_LEAD_CHARS
+    assert _fix_body(*links, tags=tags).startswith(lead + "`Reader.load_rows` in")
+
+
+def test_a_fix_record_cut_at_the_read_names_a_place_only_with_its_whole_clause() -> None:
+    link = _link("Reader.load_rows", 12, 40)
+    # the cut falls in the cause: the names after "Fixed in" were not read
+    long = _fix(link, cause=_CAUSE + ", then the next page" * 20 + ".")
+    cut = long | {"value": long["value"][: mff._VALUE_BYTES], "value_truncated": True}
+    assert "Fixed in" not in cut["value"]
+    assert _lines([cut])[-1].split("): ", 1)[1].startswith(_UNSEEN + "`Reader.load_rows` in")
+    # the cut falls in the test commands: the clause was read whole
+    tests = _fix(link, fixed=_FIXED[:-2] + " -k page" * 40 + "`.")
+    cut = tests | {"value": tests["value"][: mff._VALUE_BYTES], "value_truncated": True}
+    assert "Tests passed after the change: `pytest" in cut["value"]
+    assert (
+        _lines([cut])[-1]
+        .split("): ", 1)[1]
+        .startswith("fixed earlier in Reader.load_rows (lines 12-40)" + _BEFORE)
+    )
 
 
 def test_a_fix_record_reads_the_columns_of_a_link_row() -> None:
-    assert _fix_body(_moved_row()).startswith("fixed earlier in DB.Reader.loadRows (lines 12-40);")
+    fixed = " Fixed in `DB::Reader::loadRows` in src/a.cpp." + _TESTS
+    assert _fix_body(_moved_row(), fixed=fixed).startswith(
+        "fixed earlier in DB.Reader.loadRows (lines 12-40);"
+    )
 
 
 def test_a_fix_record_that_opens_with_fixed_in_prints_as_stored() -> None:
     """The record stated from the client's names has no cause: its text says the fix itself."""
     assert _fix_body(_link("Reader.load_rows", 12, 40), cause="") == _FIXED.strip()
+
+
+def test_a_fix_record_whose_line_holds_its_fixed_in_clause_prints_as_stored() -> None:
+    """Its own text says where the fix was: a lead would only push that out of the line."""
+    link = _link("Reader.load_rows", 12, 40)
+    short = "`Reader.load_rows` in src/store/reader.py returns a closed cursor's rows."
+    assert len(short + _FIXED) < mff._LINE_CHARS
+    assert _fix_body(link, cause=short) == short + _FIXED
+    # cut in its test commands: the line is the one `main` prints
+    text = short + _FIXED[:-2] + " -k page_boundary" * 4 + "`."
+    assert len(text) > mff._LINE_CHARS
+    line = text[: mff._LINE_CHARS - 1].rstrip() + "…"
+    assert "Tests passed after the change: `pytest" in line
+    assert _fix_body(link, cause=short, fixed=text[len(short) :]) == line
+    # a row someone tagged by hand states no fix: nothing says it is one
+    assert _fix_body(link, fixed="") == (_CAUSE + ".")[: mff._LINE_CHARS - 1].rstrip() + "…"
 
 
 def test_rows_that_are_no_capped_fix_record_print_as_before() -> None:
@@ -1407,16 +1474,19 @@ def test_rows_that_are_no_capped_fix_record_print_as_before() -> None:
 
 
 def test_a_cut_fix_record_takes_no_more_of_the_block() -> None:
-    """The lead is inside the line: the block of a record that was cut is as long as the
-    block of the same text without the record's tag."""
+    """The lead is inside the line: the body of a record that was cut is as long as the
+    body of the same text without the record's tag, to the space a cut trims."""
     link = _link("Reader.load_rows", 12, 40)
     other = _row("notes/n", json.dumps("Keep 64."))
-    fixed, tokens, _ = mff.render_block("src/store/reader.py", [_fix(link), other], 300, home="me")
-    plain, was, _ = mff.render_block(
+    fixed, _, _ = mff.render_block("src/store/reader.py", [_fix(link), other], 300, home="me")
+    plain, _, _ = mff.render_block(
         "src/store/reader.py", [_fix(link, tags=["code"]), other], 300, home="me"
     )
     assert "…" in plain and "Fixed in" not in plain
-    assert len(fixed) <= len(plain) and tokens <= was
+    for block in (fixed, plain):
+        body = block.splitlines()[-2].split("): ", 1)[1]
+        assert mff._LINE_CHARS - 1 <= len(body) <= mff._LINE_CHARS
+    assert abs(len(fixed) - len(plain)) <= 1
     assert fixed.splitlines()[-1] == "- notes/n: Keep 64."
 
 
@@ -1442,7 +1512,8 @@ async def test_the_served_block_names_the_definition_a_fix_record_is_linked_to(
     from server.memory.store import code_links as store_links
     from tests.unit.ch_fake import RecordingCH
 
-    row = _fix(matched_files=[], namespace="code-a")
+    fixed = " Fixed in `DB::Reader::loadRows` in src/a.cpp." + _TESTS
+    row = _fix(fixed=fixed, matched_files=[], namespace="code-a")
     RecordingCH().on("FROM loom.memory FINAL", [row]).install(
         monkeypatch, "server.memory.app.for_file"
     )
