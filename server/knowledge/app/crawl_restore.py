@@ -8,14 +8,15 @@ from typing import Any
 from server.core.ch import get_client, set_query_tag
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.connected_restore import offline_refusal
-from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.domain.sources import KnowledgeSource, is_worker_source
 from server.knowledge.store import sources as source_store
 from server.settings import settings
 
 
 async def _retire(source: KnowledgeSource, *, ch: Any) -> None:
     async with source_ops.sources_lease(source.org, source.namespace):
-        pending = await source_ops._queue_retirement(source)
+        # A worker row queues no mirror cleanup, as in namespace retirement.
+        pending = False if is_worker_source(source) else await source_ops._queue_retirement(source)
         current = await source_store.latest_source(source.org, source.namespace, source.name, ch=ch)
         if (
             current is not None

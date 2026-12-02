@@ -353,3 +353,13 @@ async def test_crawl_restore_refuses_a_different_target_before_storage_access(mo
     with pytest.raises(RuntimeError, match="crawl_restore_target_mismatch"):
         await crawl_restore.restore_all(apply=True, ch=object())
     assert (world.sources, world.retirements, world.executed, world.queries) == before
+
+
+async def test_crawl_restore_queues_no_mirror_cleanup_for_a_worker_marked_row(monkeypatch):
+    from server.knowledge.domain import sources as domain
+
+    world = _HistoryWorld(monkeypatch)
+    history = domain.WorkerSourceHistory("mcp", "gdrive", "{}", "[]", "{}")
+    await world.seed(active=False, worker_history=history)
+    await crawl_restore.restore_all(apply=True, ch=world)
+    assert not world.retirements
