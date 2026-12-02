@@ -16,16 +16,24 @@ import pytest
 from server.clients.github import GitHubError, MergedPR, RateLimited
 from server.code.workers import pr_history as w
 from server.settings import settings
+from tests.unit.clock_fake import ManualClock
 from tests.unit.code_fixtures import repo_config
 
 NOW = datetime(2026, 12, 2, 12, 0, 0)
 
 
 @pytest.fixture(autouse=True)
-def _fresh_hour() -> Iterator[None]:
-    w._walked.clear()
-    yield
-    w._walked.clear()
+def clock() -> Iterator[ManualClock]:
+    """The walk's hour, back-off and search pacing, on a manual clock and fresh per test."""
+    clock = ManualClock(t=10_000.0)
+    with (
+        patch.object(w, "time", SimpleNamespace(monotonic=clock.monotonic)),
+        patch.object(w, "asyncio", SimpleNamespace(sleep=clock.async_sleep)),
+        patch.object(w, "_walked", []),
+        patch.object(w, "_walk_failed", {}),
+        patch.object(w, "_searched", {}),
+    ):
+        yield clock
 
 
 class _Open:
@@ -71,9 +79,14 @@ def _two_a_day(asked: list[tuple[str, str]]) -> Any:
     return window
 
 
-async def _pass(repos: list[Any], repo: Any, window: Any, *, down: str = "") -> Any:
+async def _pass(
+    repos: list[Any], repo: Any, window: Any, *, down: str = "", erased: str = ""
+) -> Any:
     async def _sync(cfg: Any, *_: Any) -> bool:
         return cfg.namespace != down  # False: the forge did not answer this pass's sync
+
+    async def _erasing(_org: str, ns: str) -> bool:
+        return ns == erased
 
     async def _noop(*_: Any) -> None:
         return None
@@ -83,7 +96,7 @@ async def _pass(repos: list[Any], repo: Any, window: Any, *, down: str = "") -> 
         patch("server.code.domain.index.repos.configured_repos", return_value=repos),
         patch("server.clients.github.merged_prs_window", window),
         patch.object(w, "naive_utc_now", return_value=NOW),
-        patch.object(w.asyncio, "sleep", AsyncMock()),
+        patch("server.code.app.index.erasing.being_erased", _erasing),
         patch.object(w, "_pass_budget", return_value=_Open()),
         patch.object(w, "_sync_repo", _sync),
         patch.object(w, "_sync_items", _noop),
@@ -94,7 +107,9 @@ async def _pass(repos: list[Any], repo: Any, window: Any, *, down: str = "") -> 
 
 
 @pytest.mark.asyncio
-async def test_the_walk_reads_its_hourly_share_and_the_next_hour_resumes() -> None:
+async def test_the_walk_reads_its_hourly_share_and_the_next_hour_resumes(
+    clock: ManualClock,
+) -> None:
     state = _indexed("code-a", "code-b")
     repo, written = _repo(state)
     asked: list[tuple[str, str]] = []
@@ -111,7 +126,7 @@ async def test_the_walk_reads_its_hourly_share_and_the_next_hour_resumes() -> No
     assert (await _pass(entries, repo, _two_a_day(asked))).prs_backfilled == 0
     assert len(asked) == 3
 
-    w._walked[:] = [(t - 3600, n) for t, n in w._walked]  # an hour later
+    clock.advance(3600)
     await _pass(entries, repo, _two_a_day(asked))
     assert [d for _, d in asked[3:]] == ["2026-11-29", "2026-11-28", "2026-11-27"]
 
@@ -133,16 +148,23 @@ async def test_a_rate_limit_stops_the_walk_on_that_token_only() -> None:
     # code-b shares code-a's token; code-c has its own.
     assert asked[0] == "Org/code-a" and "Org/code-b" not in asked and "Org/code-c" in asked
     assert ("code-a", "pr_backfill_date") not in state
-    assert "backfill rate limited" in result.note and result.errors == []
+    assert result.note == "o/code-a backfill: rate limited until 1796210000"
+    assert result.errors == []
     assert set(written) == {7}
 
 
 @pytest.mark.asyncio
-async def test_a_failed_walk_is_recorded_and_the_next_entry_is_walked() -> None:
-    state = _indexed("code-a", "code-b", "code-c")
+async def test_a_failed_walk_is_recorded_and_waits_an_hour_while_the_next_is_walked(
+    clock: ManualClock,
+) -> None:
+    # code-c's walk has two days left to read, the 359th and 360th back.
+    near_end = date.fromordinal(NOW.date().toordinal() - 359).isoformat()
+    state = {**_indexed("code-a", "code-b", "code-c"), ("code-c", "pr_backfill_date"): near_end}
     repo, written = _repo(state)
+    asked: list[str] = []
 
     async def window(name: str, _token: str, day: str, **_: Any) -> list[MergedPR]:
+        asked.append(name)
         if name == "Org/code-a":
             raise GitHubError("GET /search/issues -> 502")
         return [_merged(day, 8 if name == "Org/code-b" else 9)]
@@ -161,14 +183,45 @@ async def test_a_failed_walk_is_recorded_and_the_next_entry_is_walked() -> None:
     ]
     assert ("code-a", "pr_backfill_date") not in state
     assert ("code-b", "pr_backfill_date") not in state
-    assert set(written) == {9}
+    assert written == [9, 9]
+
+    # With 3 of the hour's 5 left, the failed two wait the hour out; code-c is done.
+    asked.clear()
+    await _pass(entries, repo, window)
+    assert asked == []
+    clock.advance(3600)
+    asked.clear()
+    await _pass(entries, repo, window)
+    assert {"Org/code-a", "Org/code-b"} <= set(asked)
 
 
 @pytest.mark.asyncio
-async def test_a_finished_tokenless_forgejo_or_unanswered_entry_reads_nothing() -> None:
+async def test_a_walk_that_fails_after_writing_days_is_charged_for_them() -> None:
+    state = _indexed("code-a", "code-b")
+    repo, written = _repo(state)
+    asked: list[tuple[str, str]] = []
+    two = _two_a_day(asked)
+
+    async def window(name: str, token: str, day: str, **kw: Any) -> list[MergedPR]:
+        if name == "Org/code-a" and day == "2026-11-30":
+            raise RuntimeError("connection reset")
+        return await two(name, token, day, **kw)
+
+    result = await _pass([_entry("code-a"), _entry("code-b")], repo, window)
+    # code-a wrote 4 of the hour's 5 before it failed, so code-b reads one day.
+    assert [n for n, _ in asked] == ["Org/code-a", "Org/code-a", "Org/code-b"]
+    assert result.prs_backfilled == len(written) == 6
+    assert result.errors == ["o/code-a backfill: RuntimeError"]
+
+
+@pytest.mark.asyncio
+async def test_a_finished_tokenless_forgejo_unanswered_or_erased_entry_reads_nothing() -> None:
     # The window's oldest day is 360 days back; the finished walk's cursor is past it.
     done = date.fromordinal(NOW.date().toordinal() - 361).isoformat()
-    state = {**_indexed("done", "anon", "forge", "down"), ("done", "pr_backfill_date"): done}
+    state = {
+        **_indexed("done", "anon", "forge", "down", "erased"),
+        ("done", "pr_backfill_date"): done,
+    }
     repo, written = _repo(state)
     window = AsyncMock(return_value=[])
     forgejo = _entry(
@@ -177,32 +230,37 @@ async def test_a_finished_tokenless_forgejo_or_unanswered_entry_reads_nothing() 
         git_remote="https://forgejo.example.org/acme/widgets.git",
         forge="forgejo",
     )
-    entries = [_entry("done"), _entry("anon", github_token=""), forgejo, _entry("down")]
+    entries = [
+        _entry("done"), _entry("anon", github_token=""), forgejo, _entry("down"), _entry("erased")
+    ]  # fmt: skip
 
-    result = await _pass(entries, repo, window, down="down")
+    result = await _pass(entries, repo, window, down="down", erased="erased")
     window.assert_not_called()
     assert written == [] and result.prs_backfilled == 0 and result.errors == []
 
 
 @pytest.mark.asyncio
-async def test_a_walk_paces_its_searches_and_stops_between_days_when_asked() -> None:
+async def test_one_tokens_searches_are_paced_across_walks_and_a_walk_stops_when_asked(
+    clock: ManualClock,
+) -> None:
     state: dict[tuple[str, str], str] = {}
     repo, written = _repo(state)
     asked: list[tuple[str, str]] = []
     checks = iter([False, False, True])
-    sleep = AsyncMock()
     with (
         patch("server.clients.github.merged_prs_window", _two_a_day(asked)),
         patch.object(w, "naive_utc_now", return_value=NOW),
-        patch.object(w.asyncio, "sleep", sleep),
     ):
         step = await w.walk_window(
             _entry("code-a"), repo, months=12, max_prs=100, stop=lambda: next(checks)
         )
-    assert [d for _, d in asked] == ["2026-12-02", "2026-12-01"] and len(written) == 4
+        await w.walk_window(_entry("code-b"), repo, months=12, max_prs=1)
+        await w.walk_window(_entry("code-c", github_token="other"), repo, months=12, max_prs=1)
+    assert [n for n, _ in asked] == ["Org/code-a", "Org/code-a", "Org/code-b", "Org/code-c"]
     assert step.resume_day == state[("code-a", "pr_backfill_date")] == "2026-11-30"
-    first, second = (c.args[0] for c in sleep.call_args_list)
-    assert first == 0 and 1.5 < second <= w._SEARCH_GAP_S
+    assert len(written) == 8
+    # The token's second and third searches wait; the other token's first does not.
+    assert clock.sleeps == [w._SEARCH_GAP_S, w._SEARCH_GAP_S]
 
 
 async def _backfill_prs(args: Any, repo: Any, window: Any) -> int:
@@ -213,7 +271,6 @@ async def _backfill_prs(args: Any, repo: Any, window: Any) -> int:
         patch("server.code.store.index.CodeRepo", return_value=repo),
         patch("server.clients.github.merged_prs_window", window),
         patch.object(w, "naive_utc_now", return_value=NOW),
-        patch.object(w.asyncio, "sleep", AsyncMock()),
     ):
         return await code_prs._backfill_prs(args)
 

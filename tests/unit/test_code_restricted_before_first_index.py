@@ -52,7 +52,8 @@ async def _pr_history_pass(cfg: Any, repo: AsyncMock) -> list[str]:
         patch("server.clients.github.merged_prs_since", _prs),
         patch("server.clients.github.github_items_since", _items),
         patch("server.clients.github.merged_prs_window", _window),
-        patch.object(w.asyncio, "sleep", AsyncMock()),  # the walk's search pacing
+        patch.object(w, "asyncio", SimpleNamespace(sleep=AsyncMock())),  # search pacing
+        patch("server.code.app.index.erasing.being_erased", AsyncMock(return_value=False)),
     ):
         await w.run_pass()
     return called

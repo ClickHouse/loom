@@ -17,12 +17,12 @@ incident records join in through a linked [tracker](../tracker/overview.md).
 
 ## The PR plane
 
-| Table                     | Holds                                                                                                              | Filled by                                                                       |
-| ------------------------- | ------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------- |
-| `loom.code_pr_history`    | one row per merged PR of the namespace's branch: number, title, author, labels, files, linked issues, merge commit | the `code_pr_history` worker, back to `LOOM_CODE_PR_BACKFILL_MONTHS`            |
-| `loom.code_pr_reviews`    | inline review comments of merged PRs                                                                               | the same worker (`LOOM_CODE_PR_REVIEWS_ENABLED`, default on; needs a token)     |
-| `loom.code_gh_items`      | issues and PRs in any state, open PRs with the files their head touches                                            | the same worker (`LOOM_CODE_GH_ITEMS_ENABLED`, default on; skipped anonymously) |
-| `loom.code_backport_gaps` | the nightly set-wide backport report                                                                               | the `code_backport_gaps` worker                                                 |
+| Table                     | Holds                                                                                                              | Filled by                                                                                   |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------- |
+| `loom.code_pr_history`    | one row per merged PR of the namespace's branch: number, title, author, labels, files, linked issues, merge commit | the `code_pr_history` worker, back to `LOOM_CODE_PR_BACKFILL_MONTHS` (GitHub: with a token) |
+| `loom.code_pr_reviews`    | inline review comments of merged PRs                                                                               | the same worker (`LOOM_CODE_PR_REVIEWS_ENABLED`, default on; needs a token)                 |
+| `loom.code_gh_items`      | issues and PRs in any state, open PRs with the files their head touches                                            | the same worker (`LOOM_CODE_GH_ITEMS_ENABLED`, default on; skipped anonymously)             |
+| `loom.code_backport_gaps` | the nightly set-wide backport report                                                                               | the `code_backport_gaps` worker                                                             |
 
 The worker uses `LOOM_CODE_GITHUB_TOKEN` or the entry's `github_token`, else GitHub's
 anonymous rate limit. A release-branch namespace holds the PRs merged into that branch,
@@ -34,9 +34,10 @@ walk stopped. The walk reads at most `LOOM_CODE_PR_BACKFILL_PRS_PER_HOUR` (800) 
 hour across all entries (a day is read whole, so an hour can run over by one day's PRs),
 which leaves most of a token's 5,000 requests an hour to the syncs, and paces its day
 searches to GitHub's 30 a minute. A rate limit stops the walk on that token until the
-next pass. An entry synced before it had a walk cursor re-reads the months its sync already
-holds once, and the rows come back as the same versions. `loom code backfill-prs` runs
-the same walk to its end in one go
+next pass, a day that fails is read again an hour later, and a namespace being erased is
+not walked. A walk without a cursor starts at today, so it re-reads the days the sync
+already holds; the rows come back as the same versions. A GitHub entry without a token is
+not walked: `loom code backfill-prs` runs the same walk to its end in one go
 ([code index operations](../../operations/code-index-operations.md#first-index)).
 
 ### History stays inside the indexed head
