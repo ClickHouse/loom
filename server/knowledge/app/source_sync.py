@@ -1267,7 +1267,7 @@ async def require_current(src: KnowledgeSource) -> None:
     """Raise SourceGone before a write if the native registration is no longer active."""
     with sequential_reads():
         fresh = await source_ops.current_native_source(src)
-    if fresh is None or not fresh.active:
+    if fresh is None:
         raise SourceGone(_cursor_of(src))
     if src.credential_mode == "connected":
         from server.knowledge.app import connected_accounts

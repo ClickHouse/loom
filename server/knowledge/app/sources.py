@@ -1207,7 +1207,8 @@ async def current_native_source(src: KnowledgeSource) -> KnowledgeSource | None:
 async def request_full_sync(src: KnowledgeSource) -> None:
     """Record a full sync request for `src`, as `sync_now(full=true)` does, unless
     one is already waiting: `loom knowledge sync --full` run again while a turn
-    has not finished the request goes on with it rather than starting over."""
+    has not finished the request goes on with it rather than starting over. It
+    records nothing when the source is gone, replaced or a worker source."""
     async with sources_lease(src.org, src.namespace):
         with sequential_reads():
             fresh = await current_native_source(src)

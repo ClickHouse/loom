@@ -268,10 +268,12 @@ async def test_erasure_follows_a_retry_that_stopped_the_account_again(monkeypatc
     key = ("team", "person", "gdrive")
 
     async def restopped_meanwhile(account, **_kw):
-        # A retried delete stops the stopped marker again: new connection id and fence.
+        # A retried delete stops the stopped marker again: the same fence key, a new
+        # stopped generation, so the first call's copy no longer matches its fence.
         world.events.append(("provider", account.kind))
         current = world.accounts[key]
-        moved = replace(current, connection_id="9" * 32 + "/1" + "b" * 31)
+        prefix = current.connection_id.partition("/")[0]
+        moved = replace(current, connection_id=prefix + "/0" + "b" * 31)
         world.accounts[key] = moved
         world.fences[connections._fence_key(moved.connection_id)] = moved.connection_id
 
