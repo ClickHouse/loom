@@ -47,8 +47,8 @@ application's dependencies. The crate name is `clickhouse-loom`; Rust imports it
 as `clickhouse_loom`.
 
 The crate uses reqwest with Rustls and HTTP/2. It also depends on
-serde, serde_json, Tokio, rand, uuid, httpdate, log, derive_more, base64 and
-unicode-general-category.
+serde, serde_json, Tokio, rand, uuid, httpdate, log, derive_more, base64,
+unicode-general-category, tempfile, filetime, hostname and, on Unix, libc.
 
 ## Use
 

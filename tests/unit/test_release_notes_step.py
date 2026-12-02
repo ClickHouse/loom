@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -68,6 +67,15 @@ def test_the_notes_end_at_the_marker_and_leave_the_template_after_it_out(tmp_pat
     assert notes == f"\n{NOTES}\n"
 
 
+def test_headings_and_comments_inside_the_section_are_part_of_the_notes(tmp_path: Path) -> None:
+    notes = f"{NOTES}\n## Upgrade first\n\n<!-- checked -->\n- Then this.\n"
+    done, read = run_script(
+        tmp_path, f"## Release notes for v1.4.0\n\n{notes}\n<!-- end release notes -->{TEMPLATE}"
+    )
+    assert done.returncode == 0, done.stdout
+    assert read == f"\n{notes}\n"
+
+
 def test_a_body_with_crlf_line_ends_reads_the_same_notes(tmp_path: Path) -> None:
     done, notes = run_script(tmp_path, (SECTION + TEMPLATE).replace("\n", "\r\n"))
     assert done.returncode == 0, done.stdout
@@ -115,14 +123,67 @@ def test_a_tags_first_run_checks_the_notes_before_any_image_is_tagged() -> None:
     assert read["if"] == "steps.existing.outputs.release == 'false'"
 
 
-def test_the_release_takes_the_reviewed_notes_only_when_there_are_some() -> None:
+BODY = ROOT / "scripts/release/release_body.sh"
+COMPARE = "**Full Changelog**: https://github.com/ClickHouse/loom/compare/v1.3.0...v1.4.0"
+
+
+def run_body(tmp: Path, notes: str, generated: str, previous: str = "v1.3.0") -> tuple[str, str]:
+    stubs = tmp / "bin"
+    stubs.mkdir()
+    (tmp / "generated.md").write_text(generated)
+    (stubs / "gh").write_text(
+        f'#!/bin/sh\nprintf "%s\\n" "$@" > "{tmp}/args"\ncat "{tmp}/generated.md"\n'
+    )
+    (stubs / "gh").chmod(0o755)
+    (tmp / "notes.md").write_text(notes)
+    subprocess.run(
+        ["bash", str(BODY), str(tmp / "notes.md"), str(tmp / "body.md")],
+        env={
+            "PATH": f"{stubs}{os.pathsep}{os.environ['PATH']}",
+            "GITHUB_REPOSITORY": "ClickHouse/loom",
+            "GITHUB_REF_NAME": "v1.4.0",
+            "PREVIOUS_TAG": previous,
+        },
+        check=True,
+    )
+    return (tmp / "body.md").read_text(), (tmp / "args").read_text()
+
+
+def test_the_release_body_puts_the_reviewed_notes_above_the_generated_ones(tmp_path: Path) -> None:
+    generated = f"## What's Changed\n* One change in #1\n\n{COMPARE}"
+    body, args = run_body(tmp_path, f"\n{NOTES}", generated)
+    assert body == f"\n{NOTES}\n{generated}\n"
+    assert "tag_name=v1.4.0\n" in args and "previous_tag_name=v1.3.0\n" in args
+
+
+def test_a_release_without_reviewed_notes_or_a_previous_final_takes_the_generated_ones(
+    tmp_path: Path,
+) -> None:
+    body, args = run_body(tmp_path, "", "## What's Changed\n* One change", previous="")
+    assert body == "## What's Changed\n* One change\n"
+    assert "previous_tag_name" not in args
+
+
+def test_a_release_body_over_githubs_limit_keeps_the_compare_link_of_the_generated_list(
+    tmp_path: Path,
+) -> None:
+    generated = (
+        "## What's Changed\n" + "* A change by someone in a pull request\n" * 4000 + f"\n{COMPARE}"
+    )
+    body, _ = run_body(tmp_path, f"\n{NOTES}", generated)
+    assert body == f"\n{NOTES}\n{COMPARE}\n"
+
+
+def test_the_release_is_created_with_the_assembled_body() -> None:
     (create,) = [
         s
         for s in JOBS["github-release"]["steps"]
         if s.get("name") == "Create or update the release with notes and files"
     ]
-    notes = re.escape('"$RUNNER_TEMP/reviewed-release-notes.md"')
-    assert re.search(
-        rf"if \[ -s {notes} \]; then\s+notes\+=\(--notes-file {notes}\)", create["run"]
+    body = '"$RUNNER_TEMP/release-body.md"'
+    assert (
+        f'scripts/release/release_body.sh "$RUNNER_TEMP/reviewed-release-notes.md" {body}'
+        in create["run"]
     )
-    assert create["run"].count("--notes-file") == 1
+    assert f"--notes-file {body}" in create["run"]
+    assert "--generate-notes" not in create["run"]

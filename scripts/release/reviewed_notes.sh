@@ -23,7 +23,6 @@ if [ -n "$pull" ] && git merge-base --is-ancestor "$(jq -r '.mergeCommit.oid' <<
     { sub(/\r$/, "") }
     $0 == heading { found = 1; next }
     found && $0 == end { ended = 1; exit }
-    found && (/^## / || /^<!-- /) { exit }
     found { text = text $0 "\n" }
     END { if (ended) printf "%s", text }
   ' "$body" >"$out"

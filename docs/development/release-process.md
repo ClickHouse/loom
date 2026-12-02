@@ -57,7 +57,8 @@ The run that creates the GitHub Release generates its notes from the commits sin
 release's tag (`prepare.py previous`), so a final on its candidate's commit lists them too;
 a re-run keeps the published notes. What commits cannot say goes in a
 "Release notes" section of the release pull request's description, so it is reviewed before the tag.
-The run puts that section above the generated notes. It reads the section from the merged pull
+The run puts that section above the generated notes; when the two would pass GitHub's limit of
+125,000 characters for a release body, the generated list gives way to its compare link. It reads the section from the merged pull
 request titled exactly `Release X.Y.Z` whose merge commit is in the tag's history, from the line
 `## Release notes for vX.Y.Z` to the line `<!-- end release notes -->`, which `prepare.py` writes.
 A tag's run checks it in its `version` job, before any image is tagged: a final without such a
@@ -168,7 +169,8 @@ as a warning instead of failing. What only a published release exercises, a dry 
 Release and its files' signatures, the registry publishes, `release-check`, the published-images
 check (`scripts/release/published_images.sh`) with the skipped-build path it selects, the
 candidate-order check (`prepare.py check-tag`, which a dry run of a branch skips with a notice),
-and the chart check when the version is already tagged on another commit.
+and the chart check when the version is already tagged on another commit, and the reviewed release
+notes, which only a tag push reads.
 
 ## Before the first release
 
@@ -210,6 +212,8 @@ there costs a candidate number, not a final version.
    - `prepare.py check-tag`: a candidate `vX.Y.Z-rc.N` before `vX.Y.Z` is tagged, and a final
      `vX.Y.Z` on the commit of its highest-numbered candidate;
    - `prepare.py check-chart`: the chart's version is above the previous release's;
+   - on a tag push, `scripts/release/reviewed_notes.sh`: the merged release pull request holds
+     the [release notes](#release-notes) (a candidate only warns);
 2. `preflight` fails the run on a missing [prerequisite](#before-the-first-release);
 3. `clickhouse` names the ClickHouse release the Compose bundle runs
    (`scripts/release/release_clickhouse.sh`), migrates a fresh server of that release and runs
@@ -266,7 +270,7 @@ there costs a candidate number, not a final version.
    `rust-package` has passed, with the
    reviewed [release notes](#release-notes) above notes generated from the commits since the
    previous final release (`prepare.py previous`, an output of `version`; a candidate's notes
-   start there too), or updates it on a re-run, keeping
+   start there too; `scripts/release/release_body.sh`), or updates it on a re-run, keeping
    its notes as they are, and attaches the verified files. A bundle the release already
    carries is kept, and so is its checksum (one the release lost is written again from
    it): replacing an asset deletes it first, and a failed upload would leave an installed
@@ -391,7 +395,10 @@ repository's artifact retention limit is shorter) and before any dispatch: a dis
 jobs" or a second push of the tag rebuilds the stack bundle and checksum but keeps the ones the
 release carries, which then no run can sign. Past that, release a new version.
 
-A `release-check` that fails on a listing or a download: "Re-run failed jobs". One that finds a
+A `release-check` that fails on a listing or a download: "Re-run failed jobs". To check a published
+release again, dispatch it: `gh workflow run release-check.yml -R ClickHouse/loom -f version=X.Y.Z
+-f previous_version=<the release before>`, with `-f installer=false` or `-f sdks=false` to skip
+those checks and `-f rust_sdk_version=<crate version>` to install the crate from crates.io. One that finds a
 Sigstore bundle that does not verify after the latest release run's `sign-files` and
 `attach-signatures` passed means the release changed after it was signed: a security incident
 ([SECURITY.md](../../SECURITY.md)). A run whose signing failed is recovered as above instead.

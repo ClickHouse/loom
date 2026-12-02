@@ -1006,6 +1006,11 @@ fi
 """
     )
     gh.chmod(0o755)
+    # release_body.sh has its own tests (test_release_notes_step.py).
+    body = tmp_path / "scripts/release/release_body.sh"
+    body.parent.mkdir(parents=True)
+    body.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$GH_CALLS"\n')
+    body.chmod(0o755)
     calls = tmp_path / "calls"
     env = dict(
         os.environ,
@@ -1018,6 +1023,7 @@ fi
         GITHUB_OUTPUT=str(tmp_path / "output"),
         PRERELEASE="false",
         LATEST="true",
+        RUNNER_TEMP=str(tmp_path),
     )
     found = subprocess.run(
         ["bash", "-e", "-c", probe["run"]], env=env, cwd=tmp_path, capture_output=True
@@ -1032,7 +1038,7 @@ fi
         ["bash", "-e", "-c", publish["run"]], env=env, cwd=tmp_path, capture_output=True
     )
     assert result.returncode == int(outcome == "publish-error"), result.stderr
-    assets, edit = calls.read_text().splitlines()
+    *notes, assets, edit = calls.read_text().splitlines()
     assert edit.startswith("release edit v1.3.0 ")
     assert "--latest=true" in edit
     assert "--draft=false" in edit
@@ -1040,12 +1046,14 @@ fi
     if outcome == "draft":
         assert assets.startswith("release upload v1.3.0 ")
         assert "--clobber" in assets
+        assert notes == []
         assert "--notes" not in assets + edit
     else:
+        body = f"{tmp_path}/release-body.md"
+        assert notes == [f"{tmp_path}/reviewed-release-notes.md {body}"]
         assert assets.startswith("release create v1.3.0 ")
         assert "--draft --verify-tag" in assets
-        assert "--notes-start-tag v1.2.9" in assets
-        assert "--generate-notes" in assets
+        assert f"--notes-file {body}" in assets
 
 
 def test_a_tag_whose_files_name_another_release_is_an_error_on_the_server_file(

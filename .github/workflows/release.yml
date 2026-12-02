@@ -3,8 +3,8 @@ name: release
 # A `v*` tag publishes both images, the signed GitHub Release, the SDKs, and
 # the MCP Registry listing. The installer and signatures must pass the outside
 # check before registries publish. A dispatch on the same tag resumes
-# publication using existing images. A dry run builds and checks without
-# publishing.
+# publication, reusing the tag's images when they are out and building them
+# when not. A dry run builds and checks without publishing.
 # docs/development/release-process.md is the maintainer procedure.
 #
 # Jobs: version (derive and gate the version) -> preflight (the owner-granted
@@ -24,7 +24,7 @@ name: release
 # and a run on a tag whose images are published builds and tags none. A tag
 # run whose file signing failed is the exception: re-run its failed jobs
 # before any dispatch (docs/development/release-process.md).
-#
+
 on:
   push:
     tags: ["v*"]
@@ -905,13 +905,9 @@ jobs:
             # Keep the existing notes, which may include edits from maintainers.
             gh release upload "$GITHUB_REF_NAME" "${files[@]}" --clobber --repo "$GITHUB_REPOSITORY"
           else
-            notes=(--generate-notes)
-            if [ -n "$PREVIOUS_TAG" ]; then notes+=(--notes-start-tag "$PREVIOUS_TAG"); fi
-            if [ -s "$RUNNER_TEMP/reviewed-release-notes.md" ]; then
-              notes+=(--notes-file "$RUNNER_TEMP/reviewed-release-notes.md")
-            fi
+            scripts/release/release_body.sh "$RUNNER_TEMP/reviewed-release-notes.md" "$RUNNER_TEMP/release-body.md"
             gh release create "$GITHUB_REF_NAME" "${files[@]}" --draft --verify-tag --title "$GITHUB_REF_NAME" \
-              "${notes[@]}" --prerelease="$PRERELEASE" --repo "$GITHUB_REPOSITORY"
+              --notes-file "$RUNNER_TEMP/release-body.md" --prerelease="$PRERELEASE" --repo "$GITHUB_REPOSITORY"
           fi
           # Publish separately so a failed response leaves the release and its assets available.
           gh release edit "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --draft=false \
