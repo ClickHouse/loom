@@ -50,9 +50,8 @@ class Server:
         self.keeps_collections = keeps_collections
         self.keeps_notes = keeps_notes
         self.lists_revoked = lists_revoked  # collection.list lags behind a revoke
-        # collection.list calls, and knowledge.search calls the person may make,
-        # counted from 0, that a process lagging behind the grant of the `lagging`
-        # collection answers: the listing leaves it out and a search naming it is refused
+        # Indexes of the collection.list calls, and of the searches that pass the grant
+        # check, that a process lagging behind the `lagging` collection's grant answers.
         self.lagging_prefix = f"col-example-{lagging}-"
         self.stale_listings = stale_listings
         self.stale_searches = stale_searches
@@ -203,7 +202,7 @@ async def test_a_grant_that_never_arrives_fails_the_private_request(
     example = load_example(monkeypatch)
     monkeypatch.setattr(example, "GRANT_WAIT_S", 0)
     # More listings than one run makes: the finance grant never reaches the process.
-    server = Server(stale_listings=frozenset(range(100)))
+    server = Server(lagging="finance", stale_listings=frozenset(range(100)))
     server.install(monkeypatch)
     assert await example.main(sign=str) == 1
     out = capsys.readouterr().out
