@@ -201,6 +201,45 @@ def test_a_state_write_moves_the_generation_past_a_writer_whose_clock_runs_ahead
         return before, after, await repo.get_state("acme", "code-a", "name_table")
 
     before, after, value = asyncio.run(run())
-    assert before == ahead
+    assert before == 2 * ahead, "one version per key"
     assert after > before
     assert value == "h1-repaired"
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_a_handoff_back_to_the_previous_build_keeps_its_git_head_writes(tmp_path: Path) -> None:
+    """A `clone_head` row an hour ahead, `git_head` written now. This build's `git_head`
+    write takes no version from `clone_head`, so the previous build's next write, on its
+    own clock, replaces it under FINAL. Each write still moves the generation, though
+    both sit behind `clone_head`."""
+    ch = clickhouse_local.KeptCH(tmp_path, clickhouse_local.ddl("code_index_state"))
+    repo = CodeRepo(ch)  # type: ignore[arg-type]
+
+    def row(key: str, value: str, version: int) -> dict[str, Any]:
+        return {
+            "org": "acme",
+            "namespace": "code-a",
+            "state_key": key,
+            "state_value": value,
+            "detail": "",
+            "updated_at": "2026-01-01 00:00:00",
+            "version": version,
+        }
+
+    async def run() -> tuple[list[int], str]:
+        now = time.time_ns()
+        await ch.insert(
+            "loom.code_index_state",
+            [row("clone_head", "c1", now + 3600 * 10**9), row("git_head", "h1", now)],
+        )
+        seen = [await repo.state_generation("acme", "code-a")]
+        await repo.set_state("acme", "code-a", "git_head", "h2")  # this build
+        seen.append(await repo.state_generation("acme", "code-a"))
+        previous = row("git_head", "h3", time.time_ns() + 10**6)  # the previous build's clock
+        await ch.insert("loom.code_index_state", [previous])
+        seen.append(await repo.state_generation("acme", "code-a"))
+        return seen, await repo.get_state("acme", "code-a", "git_head")
+
+    seen, head = asyncio.run(run())
+    assert head == "h3", "the previous build's later write wins"
+    assert seen[0] != seen[1] != seen[2], "each write moves the generation"

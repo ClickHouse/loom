@@ -76,10 +76,11 @@ class CodeRepoBase:
         return str(row["state_value"] or "") if row else None
 
     async def state_generation(self, org: str, ns: str) -> int:
-        """The newest version among the namespace's state rows, 0 when it has none. Each
-        `set_state` writes past it (`set_state`), whatever the writer's clock, and every
-        writer of the name table records state after its write: the stream's `git_head`,
-        a bootstrap's or backfill's cursor and `git_head`, every heal and a
+        """The sum of the versions of the namespace's live state rows, one per key, 0
+        when it has none. Each `set_state` writes past its key's newest row
+        (`set_state`), so the sum moves on every write that FINAL reads, whatever another
+        key's clock, and every writer of the name table records state after its write: the
+        stream's `git_head`, a bootstrap's or backfill's cursor and `git_head`, every heal and a
         `--paths-file` repair (`name_table`, so the server's reconcile and re-chunk and
         `loom code reconcile --heal`), the dependents drain (`dependents_pending`), and
         the compiler tier's watermarks. So the value moves when the name table does,
@@ -88,7 +89,7 @@ class CodeRepoBase:
         read on the namespace's few rows."""
         row = await self._ch.query_one(
             """
-            SELECT max(version) AS generation FROM loom.code_index_state
+            SELECT sum(toUInt128(version)) AS generation FROM loom.code_index_state FINAL
             WHERE org = {org:String} AND namespace = {ns:String}
             """,
             {"org": org, "ns": ns},
@@ -167,12 +168,14 @@ class CodeRepoBase:
         return out
 
     async def set_state(self, org: str, ns: str, key: str, value: str, detail: str = "") -> None:
-        """Write the `key` row at a version past the namespace's newest state row, on
-        ClickHouse's clock (`next_version`). Workers on several hosts write one
-        namespace's state, and a row written on a clock behind another's would neither
-        move `state_generation` nor, under FINAL, replace a newer row of its key."""
+        """Write the `key` row at a version past that key's newest row, on ClickHouse's
+        clock (`next_version`). Workers on several hosts write one namespace's state, and
+        a row written on a clock behind its key's newest would neither move
+        `state_generation` nor, under FINAL, replace that row. The floor is the key's
+        alone: a previous build still writes on its own clock, and another key's row
+        ahead of it must not put this build's rows past that build's next write."""
         version = await next_version(
-            self._ch, "loom.code_index_state", {"org": org, "namespace": ns}
+            self._ch, "loom.code_index_state", {"org": org, "namespace": ns, "state_key": key}
         )
         await self._ch.insert(
             "loom.code_index_state",
