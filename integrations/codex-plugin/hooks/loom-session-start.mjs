@@ -2,8 +2,12 @@
 // SessionStart primer: one token-budgeted context block per session,
 // printed to stdout, which the host injects as context. Never per turn.
 //
-// The block is `context.pack` (a curated, sectioned primer: pinned slots,
-// profile, relevant memories, procedures, recent runs), plus the checkout's
+// The block is `context.pack` (a curated, sectioned primer: the working-memory
+// note, profile, the session's memory stack, recent runs, and the memories,
+// decisions and procedures a search for the project finds; a new conversation
+// whose prompt recall is ahead gets the pinned and newest memories instead,
+// listed with no search: `recallFollows` in lib/session-start.mjs), plus the
+// checkout's
 // line (its code namespace and memory tag), the task inbox line, the recording
 // line for a wiring whose MCP entry may list the conversation tools, and
 // first-session notices. Each part is one plane's (`planeEnabled`): the code
@@ -59,6 +63,7 @@ import {
   notIndexedLine,
   opensConversation,
   ownsMcpEntry,
+  recallFollows,
   staleMirrorLine,
   startPackBody,
 } from "../lib/session-start.mjs";
@@ -195,14 +200,18 @@ async function main() {
 /** The session-start pack. A new or cleared conversation in a checkout on
  *  another branch than the project's bookmark names is not that note's
  *  session: the pack is asked again without it, and the first answer stands
- *  when the second fails. */
+ *  when the second fails. Such a conversation has had no prompt, so where the
+ *  prompt recall follows (`recallFollows`) the pack runs no search and lists
+ *  the pinned and newest memories; a continued one keeps the search, since
+ *  under `first` its recall may be spent. */
 async function startPack(scope, payload, { tokenBudget, token, serverUrl }) {
+  const recallAhead = opensConversation(payload) && recallFollows();
+  const runId = sessionRunId(payload.session_id) || "";
   const ask = (bookmark) =>
-    postBounded(
-      "context.pack",
-      startPackBody(scope, payload, { tokenBudget, runId: sessionRunId(payload.session_id) || "", bookmark }),
-      { token, serverUrl },
-    );
+    postBounded("context.pack", startPackBody(scope, payload, { tokenBudget, runId, bookmark, recallAhead }), {
+      token,
+      serverUrl,
+    });
   const result = await ask(true);
   const noted = opensConversation(payload) ? bookmarkBranch(result, scope.project) : "";
   // symbolic-ref reads HEAD alone and names nothing when it is detached. The
