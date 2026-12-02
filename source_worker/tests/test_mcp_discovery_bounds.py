@@ -114,8 +114,9 @@ def _mapped_client(source: _Source, policy: MCPDataPolicy) -> MCPSourceClient:
         ("page", {"extension": list(range(64))}, MCPDataPolicy(max_nodes=48)),
         (
             "unapproved",
+            # Depth is measured from the schema itself, as at startup: True sits at 6.
             {"outputSchema": {"type": "object", "examples": [[[[[True]]]]]}},
-            MCPDataPolicy(max_depth=7),
+            MCPDataPolicy(max_depth=5),
         ),
     ],
 )
@@ -138,6 +139,26 @@ async def test_discovery_bounds_complete_page_before_filtering(
 
     assert source.cursors == [None]
     assert source.closed
+
+
+@pytest.mark.asyncio
+async def test_a_page_of_max_results_realistic_tools_is_within_budget() -> None:
+    source = _Source()
+    tool = {
+        "name": "other",
+        "description": "Lists records. " * 4,
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                name: {"type": "string", "description": f"The {name} to match."}
+                for name in ("query", "owner", "label", "state", "cursor", "since", "until", "sort")
+            },
+        },
+    }
+    others = [{**tool, "name": f"other-{n}"} for n in range(99)]
+    source.pages[None] = {"tools": [*others, _APPROVED_TOOL]}
+    async with _mapped_client(source, MCPDataPolicy()) as client:
+        assert (await client.read(_DOCUMENT)).resource_id == _DOCUMENT
 
 
 @pytest.mark.asyncio

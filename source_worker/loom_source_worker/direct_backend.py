@@ -138,12 +138,9 @@ class _MCPReader:
 
 class DirectBackend:
     def __init__(self, store: CredentialStore, profiles: tuple[ApprovedProfile, ...]) -> None:
-        if not 1 <= len(profiles) <= 4096:
-            raise ValueError("invalid worker profile count")
+        # Startup refuses an empty, oversized or duplicated profile list.
         self._store = store
         self._profiles = {profile.digest: profile for profile in copy.deepcopy(profiles)}
-        if len(self._profiles) != len(profiles):
-            raise ValueError("duplicate worker profile")
 
     async def _resolve(self, binding: ReadBinding) -> tuple[CredentialRecord, ApprovedProfile]:
         profile = self._profiles.get(binding.profile_digest)

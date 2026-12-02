@@ -470,6 +470,16 @@ def _nonfinite(value: str) -> None:
     raise MCPSourceError("schema")
 
 
+def _bounded_members(value: Any, maximum: int, policy: MCPDataPolicy) -> None:
+    """Bound each member of a reply object on its own, so a member's depth and node
+    count are measured from the member, as an operator's schema is at startup."""
+    if not isinstance(value, dict) or len(value) > 256:
+        raise MCPSourceError("limit")
+    for key, member in value.items():
+        _bounded_data(key, maximum, policy)
+        _bounded_data(member, maximum, policy)
+
+
 def _text_json(text: str, maximum: int, policy: MCPDataPolicy) -> Any:
     _bounded_data(text, maximum, policy)
     try:
@@ -483,7 +493,7 @@ def _tool_value(
 ) -> Any:
     if result.isError:
         raise MCPSourceError("protocol")
-    _bounded_data(result.model_dump(mode="json"), limits.max_wire_bytes, policy)
+    _bounded_members(result.model_dump(mode="json"), limits.max_wire_bytes, policy)
     if any(not isinstance(block, types.TextContent) for block in result.content):
         raise MCPSourceError("unsupported")
     if mapping.result_format == "structured":
@@ -494,8 +504,7 @@ def _tool_value(
         if result.structuredContent is not None or len(result.content) != 1:
             raise MCPSourceError("protocol")
         block = result.content[0]
-        if not isinstance(block, types.TextContent):
-            raise MCPSourceError("unsupported")
+        assert isinstance(block, types.TextContent)  # every block was checked above
         value = _text_json(block.text, limits.max_content_bytes, policy)
     _validate(mapping.output_schema, value, limits.max_content_bytes, policy)
     return value
@@ -1051,10 +1060,16 @@ class MCPSourceClient:
                 types.Result,
             )
             data = reply.model_dump(by_alias=True, exclude_unset=True)
-            _bounded_data(data, limits.max_wire_bytes, policy)
-            result = types.ListToolsResult.model_validate(data)
-            if len(result.tools) > limits.max_results:
+            tools = data.get("tools") if isinstance(data, dict) else None
+            if not isinstance(tools, list) or len(tools) > limits.max_results:
                 raise MCPSourceError("limit")
+            # Each tool is bounded on its own: a page of max_results tools is in budget.
+            _bounded_members(
+                {k: v for k, v in data.items() if k != "tools"}, limits.max_wire_bytes, policy
+            )
+            for tool in tools:
+                _bounded_members(tool, limits.max_wire_bytes, policy)
+            result = types.ListToolsResult.model_validate(data)
             for tool in result.tools:
                 if tool.name in seen:
                     raise MCPSourceError("schema")
