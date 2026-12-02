@@ -517,6 +517,7 @@ async def test_operator_capacity_projection_reuses_existing_row_without_rotation
     monkeypatch.setattr(
         router_app, "_attach_answer", lambda _found: {"cell": "eu-1", "placed_orgs": 7}
     )
+    # The rest of the row's projection is pinned in test_router_attach.
     request = Request(
         {
             "type": "http",
@@ -535,7 +536,6 @@ async def test_operator_capacity_projection_reuses_existing_row_without_rotation
         and answer["placements_max"] is None
     )
     assert answer["placed_orgs"] == 7
-    assert "next_credential_pending" not in answer and "credential_sha256" not in answer
     read.assert_awaited_once_with("eu-1", audited=True)
 
 
@@ -617,6 +617,8 @@ def test_every_writer_memory_operation_is_a_counted_write() -> None:
     } <= set(single)
     assert not {"memory.promote", "memory.definitions.list"} & set(single + bulk)
     assert set(bulk) == capacity.BULK_WRITES and not set(single) & set(bulk)
+    # One request of each can write many rows (touch: up to 1000 keys).
+    assert {"memory.touch", "memory.apply", "memory.consolidate"} <= set(bulk)
     # Every bulk name is a live write-class operation, so a renamed one cannot fall out.
     for name in capacity.BULK_WRITES:
         assert not OPERATIONS_BY_NAME[name].read_only, name

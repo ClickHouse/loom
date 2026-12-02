@@ -77,6 +77,7 @@ BULK_WRITES = frozenset(
         "memory.import_evidence",
         "memory.resolve_orphan_duplicates",
         "memory.set_from_messages",
+        "memory.touch",
     }
 )
 
@@ -121,12 +122,13 @@ async def _rates(ch: _CHClient | None) -> dict[str, object]:
         single, bulk = row["single_requests"], row["bulk_requests"]
         if any(type(n) is not int or n < 0 for n in (single, bulk)):
             raise ValueError("invalid request count")
+        window_s = (end - start).total_seconds()  # the window the statement chose
         return {
             "status": "known",
             "source": source,
             "unit": "successful_requests_per_second",
-            "single": single / 300,
-            "bulk": bulk / 300,
+            "single": single / window_s,
+            "bulk": bulk / window_s,
             "single_requests": single,
             "bulk_requests": bulk,
             "window_start": start.isoformat(),
