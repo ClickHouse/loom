@@ -12,6 +12,7 @@ import pytest
 
 from server.core.errors import ValidationError
 from server.knowledge.api.models_sources import (
+    KnowledgeSourceAddInput,
     KnowledgeSourceRemoveInput,
     KnowledgeSourceSyncNowInput,
 )
@@ -247,13 +248,28 @@ async def test_a_non_operator_learns_nothing_of_the_items_from_an_update(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("kind", "options"), [("notion", {"subjects": []}), ("gdrive", None)])
-async def test_a_malformed_crawl_add_is_a_bad_config(kind: str, options: Any) -> None:
-    from server.knowledge.api.models_sources import KnowledgeSourceAddInput
+@pytest.mark.parametrize(
+    ("kind", "options", "credential", "code"),
+    [
+        ("notion", {"subjects": []}, "key", "BAD_CONFIG"),
+        ("gdrive", None, "key", "BAD_CONFIG"),
+        ("gdrive", {"subjects": []}, "", "CREDENTIAL_REFUSED"),
+    ],
+)
+async def test_a_malformed_crawl_add_is_a_bad_config_and_a_missing_key_is_refused(
+    kind: str, options: Any, credential: str, code: str
+) -> None:
+    from server.core import request_work
 
     request = KnowledgeSourceAddInput.model_construct(
-        org="org", namespace="team", credential="key", crawl_options=options
+        org="org", namespace="team", credential=credential, crawl_options=options
     )
-    with pytest.raises(ValidationError) as caught:
-        await crawl_sources.add(request, name="workspace", kind=kind, config={}, items=[])
-    assert caught.value.to_detail()["code"] == "BAD_CONFIG"
+    # Inside a request, so the refusal of a missing key is the add's own check.
+    marker = request_work._current.set(None)
+    request_work.begin()
+    try:
+        with pytest.raises(ValidationError) as caught:
+            await crawl_sources.add(request, name="workspace", kind=kind, config={}, items=[])
+    finally:
+        request_work._current.reset(marker)
+    assert caught.value.to_detail()["code"] == code

@@ -145,32 +145,30 @@ resolve to the UUID the store's API takes, in one lookup before the probe.
 
 ### Wire shape
 
-`knowledge.source.add` takes `items`, or `links` it parses (an unreadable link refuses
-the call naming the first 10 with their reasons and counting the rest, `BAD_LINK`), and
-still takes `config`, which it turns into items (`folder_ids` into `folder` items, and
-so on), so an N-1 client keeps working. `list` and `inspect` answer `items`, and
-`config` in today's form when the items can be written in it, else `{}`; a mirrored
-source answers `config` `{}` to everyone, and its audit rows carry every field of its
-items and a crawl's `subjects` as keyed hashes only (below). A filter has no owner field:
-it would keep a person's address in the registry, which outlives their erasure. Its
-`name_contains` is an admin's text and, like the source's name, stays in the registry
-and the audit log after an erasure.
+`knowledge.source.add` takes `items`, or `links` it parses (an unreadable link refuses the
+call naming the first 10 with their reasons and counting the rest, `BAD_LINK`), and still
+takes `config`, which it turns into items (`folder_ids` into `folder` items, and so on),
+so an N-1 client keeps working. `list` and `inspect` answer `items`, and `config` in
+today's form when the items can be written in it, else `{}`; a mirrored source answers
+`config` `{}` to everyone. A filter has no owner field: it would keep a person's address
+in the registry, which outlives their erasure. Its `name_contains` is an admin's text and,
+like the source's name, stays in the registry and the audit log after an erasure.
 
-`knowledge.source.update` takes `add_items`, `remove_items` (each also as links) and a
-new `include`, probes what it adds with the stored credential (the same sample rule),
-and writes the source at its next version under the namespace's source lease. Its audit
-row names the namespace, the name and the items added and removed, with every field of a
-mirrored source's items as keyed hashes (below). `add`'s row names a shared source's
-items, none of a connected source's, and for a crawl only its delegation proof, with the
-`subjects` as keyed hashes.
-Removing every item is refused (`BAD_CONFIG`); `remove` ends a source. Changing `access`
-is a new source. For a `crawl`, `update` also takes `crawl_options` (its new `subjects`
-and `directory_subject`). A crawl update proves the operator before it compares the
-change, probes the delegation and the directory instead of the items, and its audit row
-counts the items added and removed instead of naming them. Every `update` and `rotate`
-of a crawl needs the same roles as `add`, since its credential reads every listed person's
-drive: a namespace admin without an org-wide role cannot change whose drives it reads,
-what it reads of them (items, `include`) or the key it reads with.
+`knowledge.source.update` takes `add_items`, `remove_items` (each also as links) and a new
+`include`, probes what it adds with the stored credential (the same sample rule), and
+writes the source at its next version under the namespace's source lease. Its audit row
+names the namespace and the name; a shared source's also names the items added and removed
+and the new `include`, and a crawl's counts the items beside its delegation proof. `add`'s
+row names a shared source's items, none of a connected source's, and for a crawl only its
+delegation proof, with the `subjects` as keyed hashes. Removing every item is refused
+(`BAD_CONFIG`); `remove` ends a source. Changing `access` is a new source. For a `crawl`,
+`update` also takes `crawl_options` (its new `subjects` and `directory_subject`). A crawl
+update proves the operator before it compares the change, probes the delegation and the
+directory instead of the items, and its audit row counts the items added and removed
+instead of naming them. Every `update` and `rotate` of a crawl needs the same roles as
+`add`, since its credential reads every listed person's drive: a namespace admin without
+an org-wide role cannot change whose drives it reads, what it reads of them (items,
+`include`) or the key it reads with.
 
 ### One document, one owner
 
