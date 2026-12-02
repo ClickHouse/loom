@@ -679,17 +679,27 @@ def test_doctor_placement_shows_the_operator_routers_refusal(
     assert doctor_capacity._placement() == ("capacity_placement", "WARN", f"unavailable: {refusal}")
 
 
-def test_a_selected_scope_leaves_the_restricted_access_row(
-    app: FastAPI, observed: _CH, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("held", [True, False])
+def test_a_selected_restricted_scope_leaves_one_audit_row_and_a_refused_one_none(
+    app: FastAPI, observed: _CH, monkeypatch: pytest.MonkeyPatch, held: bool
 ) -> None:
-    from server.identity.app import restricted_access
+    import server.identity.app.namespace_classification as nc
 
-    note = AsyncMock(return_value=True)
-    monkeypatch.setattr(restricted_access, "note_restricted_access", note)
-    _selected(app)
-    assert note.await_args.kwargs == {
-        "op": "health.capacity",
-        "org": "org",
-        "namespace": "private",
-        "transport": "http",
-    }
+    monkeypatch.setattr(nc, "_cache", {"org": (1e12, frozenset({"private"}))})
+    monkeypatch.setattr(settings, "restricted_audit_inline", True)
+    monkeypatch.setattr(tenancy, "is_held", AsyncMock(return_value=held))
+    rows: list[tuple[str, dict[str, Any]]] = []
+
+    async def emit(event_type: str, **kw: Any) -> str:
+        rows.append((event_type, kw))
+        return "hash"
+
+    monkeypatch.setattr("server.observability.audit.emit", emit)
+    _capacity(app, "&capacity_org=org&capacity_namespace=private")
+    audited = [kw for event, kw in rows if event == "namespace.restricted_access"]
+    if not held:
+        assert audited == []
+        return
+    assert len(audited) == 1
+    assert audited[0]["subject"]["op"] == "health.capacity"
+    assert audited[0]["subject"]["transport"] == "http"

@@ -2333,12 +2333,13 @@ remain unavailable. Telemetry can lose events; an absent rollup or a watermark o
 `LOOM_CAPACITY_ROLLUP_MAX_LAG_S` is unknown. That freshness bound defaults to five minutes;
 it does not change the five-minute rate window.
 
-Adding both `capacity_org=<org>` and `capacity_namespace=<namespace>` observes one
-scope. Both selectors must be explicit names of at most 255 UTF-8 bytes; wildcards
-and partial selectors are refused. The server checks read-only cell tenancy,
-namespace authorization, restricted-namespace grants and the token's read scope
-before counting. It never records or places an org for this diagnostic. Omitting
-selectors performs no namespace enumeration.
+Adding both `capacity_org=<org>` and `capacity_namespace=<namespace>` observes one scope.
+Both selectors must be explicit names of at most 255 UTF-8 bytes; wildcards and partial
+selectors are refused. The server checks read-only cell tenancy, namespace authorization,
+restricted-namespace grants and the token's read scope before counting. It never records or
+places an org for this diagnostic. An admitted restricted namespace leaves the
+`namespace.restricted_access` audit row, with `op` `health.capacity`. Omitting selectors
+performs no namespace enumeration.
 
 The scope block separates current served memory heads from physical rows in
 `memory_embeddings`. The latter includes tombstones and the versions ClickHouse merges have
