@@ -820,14 +820,18 @@ async def ref_tips(git_dir: str, *refs: str) -> dict[str, str]:
 
 
 async def merge_base(git_dir: str, a: str, b: str, *, timeout_s: float | None = None) -> str:
-    """`git merge-base a b`, '' when unrelated or unknown."""
+    """`git merge-base a b`, '' when unrelated or unknown. A caller that sets `timeout_s`
+    gets the GitError of a read that ran out of it, so it can tell a timeout from no
+    merge-base."""
     try:
         return (
             await _git(
                 git_dir, "merge-base", "--end-of-options", _rev(a), _rev(b), timeout_s=timeout_s
             )
         ).strip()
-    except GitError:
+    except GitError as e:
+        if timeout_s is not None and "timed out" in str(e):
+            raise
         return ""
 
 

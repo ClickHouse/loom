@@ -935,3 +935,18 @@ async def test_a_stalled_mirror_lookup_stays_inside_the_divergence_budget(
     out = await asyncio.wait_for(branch_diff.handle_code_branch_diff(call()), 5)
     assert (out.divergence.state, out.divergence.reason) == ("unknown", "git_timeout")
     assert out.files_changed == ["lib.py"]
+
+
+@pytest.mark.asyncio
+async def test_a_merge_base_timeout_is_reported_as_a_timeout(mirror, monkeypatch) -> None:
+    """`merge-base` runs out of the divergence budget while the count answers."""
+    from server.code.app.index import gitrepo
+
+    async def slow_merge_base(git_dir: str, *args: str, timeout_s=None, **_kw: object) -> str:
+        if args[0] == "merge-base":
+            raise gitrepo.GitError(f"git merge-base timed out after {timeout_s}s")
+        return "1\t1\n" if args[0] == "rev-list" else ""
+
+    monkeypatch.setattr(gitrepo, "_git", slow_merge_base)
+    out = await branch_diff.handle_code_branch_diff(call())
+    assert (out.divergence.state, out.divergence.reason) == ("unknown", "git_timeout")
