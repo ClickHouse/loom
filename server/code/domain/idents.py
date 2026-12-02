@@ -58,11 +58,28 @@ _EXTENSION_RE = re.compile(r"\.\w+(?![\w(])")  # `query.py`, not the call `obj.s
 _PYTHON_FENCE_RE = re.compile(
     r"^[ \t]*(```|~~~)[ \t]*py(?:thon)?3?[ \t\r]*\n.*?(?:^[ \t]*\1|\Z)", re.I | re.M | re.S
 )
-# A line that leads with an exception's class and a colon, as the interpreter and
-# pytest (`E   `) print what was raised: output pasted under the code, where `save()`
-# is again the message's spelling. An annotated assignment (`rows: list = load()`) has
-# the same shape, so its call is read as one outside a block.
-_RAISED_LINE_RE = re.compile(r"^[ \t]*(?:E[ \t]+)?[A-Za-z_][\w.]*:.*", re.M)
+# What a Python block holds that is not its code, where `save()` is the text's spelling
+# of a method as in any sentence: a comment, a string literal and a line of output
+# pasted under the code. A string runs to its closing quote, and one that has none to
+# the end of its line, or of the block when it opens with three quotes. A call inside
+# an f-string is in a string. A line of output is one that leads with a dotted name or
+# a path and a colon, as the interpreter and pytest (`E   `) print what was raised
+# (`ValueError: save() prohibited`) and a warning prints its place
+# (`/app/x.py:3: DeprecationWarning: save() is deprecated`); output that leads with
+# anything else is read as code. Code has that shape too: an `else:`, `try:` or
+# `finally:` one-liner, a line of a dict literal (`key: load(path),`), an annotated
+# assignment and a dataclass field (`rows: list = load()`). A call in any of these is
+# read as one outside a block. A string always ends, at its quote or where its line or
+# the block does, so no opening quote is read twice.
+_NOT_CODE_RE = re.compile(
+    r"^[ \t]*(?:E[ \t]+)?[\w./-]+:[^\n]*"
+    r'|""".*?(?:"""|\Z)'
+    r"|'''.*?(?:'''|\Z)"
+    r'|"(?:\\.?|[^"\\\n])*(?:"|$)'
+    r"|'(?:\\.?|[^'\\\n])*(?:'|$)"
+    r"|#[^\n]*",
+    re.M | re.S,
+)
 _DEFINES_RE = re.compile(r"\b(?:def|class)[ \t]+$")  # `def save(` defines, it does not call
 
 
@@ -82,13 +99,13 @@ def _path_runs(query: str) -> list[tuple[int, int]]:
 
 def _pasted_python(query: str) -> list[tuple[int, int]]:
     """The spans of the code a query pastes as Python, in text order: each block of
-    `_PYTHON_FENCE_RE` without its lines of `_RAISED_LINE_RE`."""
+    `_PYTHON_FENCE_RE` without what `_NOT_CODE_RE` takes out of it."""
     spans = []
     for block in _PYTHON_FENCE_RE.finditer(query):
         at = block.start()
-        for raised in _RAISED_LINE_RE.finditer(query, at, block.end()):
-            spans.append((at, raised.start()))
-            at = raised.end()
+        for cut in _NOT_CODE_RE.finditer(query, at, block.end()):
+            spans.append((at, cut.start()))
+            at = cut.end()
         spans.append((at, block.end()))
     return spans
 
@@ -124,10 +141,10 @@ def spelled_names(
     calls without an owner or a receiver, inside fenced blocks marked as Python
     (`len(rows)` in a reproducer), up to its end and not only up to the last name
     kept. A call like that reaches a function or a class of a module and never a
-    method. A name the prose spells too, or the code calls on a receiver
-    (`self.len()`) or defines (`def len(self):`), is not one, and neither is one a
-    line of the block calls in the message of an exception
-    (`ValueError: save() prohibited`)."""
+    method. A name the prose spells too, or the code calls on `self` or `cls`
+    (`self.len()`) or defines (`def len(self):`), is not one, and neither is one the
+    block spells in a comment, a string or a line of output
+    (`ValueError: save() prohibited`), as `_NOT_CODE_RE` reads them."""
     found: dict[tuple[str, ...], bool] = {}
     paths, at = _path_runs(query), 0
     python = _pasted_python(query)

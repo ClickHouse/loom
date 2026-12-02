@@ -2,10 +2,10 @@
 unit of the ranking. They are the functions of the innermost stack frames of a pasted
 Python traceback, read by file and name, and the definitions of the names the rest of
 the query spells out as code, read from the symbol table: each name written with its
-owner, then the first other name. A name the text only calls from pasted Python names
-no method. The lexical leg scores a chunk that defines a name like any chunk that
-calls it. A caller that searches with the opening of a longer text hands the leg the
-whole text (`report`)."""
+owner, then the first other name. A name the text only calls in a fenced Python block
+names no method of a Python file. The lexical leg scores a chunk that defines a name
+like any chunk that calls it. A caller that searches with the opening of a longer
+text hands the leg the whole text (`report`)."""
 
 from __future__ import annotations
 

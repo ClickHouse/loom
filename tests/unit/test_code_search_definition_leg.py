@@ -213,28 +213,58 @@ def test_only_a_fenced_block_marked_as_python_is_pasted_python() -> None:
     assert _pasted_calls("len(rows) fails") == []
 
 
-def test_the_message_of_an_exception_in_a_python_block_is_no_pasted_python() -> None:
-    def raised(line: str, indent: str = "") -> list[str]:
+def test_what_a_python_block_holds_besides_its_code_is_no_pasted_python() -> None:
+    def block(line: str, indent: str = "") -> list[str]:
         lines = ["```python", ">>> obj.save(force=True)", line, "```"]
         return _pasted_calls("\n".join(indent + each for each in lines))
 
     # a session or an error pasted under the reproducer: the interpreter's line, one
     # with the module of its class, pytest's, and each in a block under a list item
-    assert raised("ValueError: save() prohibited to prevent data loss") == []
-    assert raised("pkg.errors.Unsaved: save() prohibited") == []
-    assert raised("E   ValueError: save() prohibited") == []
-    assert raised("ValueError: save() prohibited", indent="  ") == []
+    assert block("ValueError: save() prohibited to prevent data loss") == []
+    assert block("pkg.errors.Unsaved: save() prohibited") == []
+    assert block("E   ValueError: save() prohibited") == []
+    assert block("ValueError: save() prohibited", indent="  ") == []
     # a traceback with no frame in a file is not taken out before the names are read
     stdin = 'Traceback (most recent call last):\n  File "<stdin>", line 1, in <module>'
-    assert raised(f"{stdin}\nValueError: save() prohibited") == []
-    # the code around such a line is still pasted Python, and so is a call in a line
-    # that only has a colon further in
-    assert raised("ValueError: save() prohibited\nlen(rows)") == ["len"]
-    assert raised("for row in rows: save(row)") == ["save"]
-    assert raised("print(f'saved: {save(row)}')") == ["print", "save"]
-    # an annotated assignment has the shape of such a line: its call is read as one
-    # outside a block
-    assert raised("rows: list = load(path)") == []
+    assert block(f"{stdin}\nValueError: save() prohibited") == []
+    # a warning leads with the path of its line
+    assert block("/app/x.py:3: DeprecationWarning: save() is deprecated") == []
+    assert block("  ./x-y/x.py:3: UserWarning: save() is deprecated") == []
+    # a comment and a string spell a method like a sentence does; the code beside them
+    # is still pasted Python, and so is a call in a line that only has a colon further in
+    assert block("obj.save()  # save() should not raise") == []
+    assert block('print("save() failed")') == ["print"]
+    assert block("log('save() failed', len(rows))") == ["len", "log"]
+    assert block('"""\nsave() must not raise.\n"""\nlen(rows)') == ["len"]
+    assert block("ValueError: save() prohibited\nlen(rows)") == ["len"]
+    assert block("for row in rows: save(row)") == ["save"]
+    assert block("rows = {'key': load(path)}") == ["load"]
+    # a quote in a comment opens no string, a `#` in a string no comment, and an
+    # escaped quote does not close its string
+    assert block("# don't\nsave(row)  # isn't") == ["save"]
+    assert block('print("# of rows", len(rows))') == ["len", "print"]
+    assert block(r'print("a \" save() b", len(rows))') == ["len", "print"]
+    # a string that never closes ends with its line, or with the block when it opens
+    # with three quotes; one continued over a line end goes on
+    assert block("print('save() failed\nlen(rows)") == ["len", "print"]
+    assert block('"""save() failed\nlen(rows)') == []
+    assert block("print('a\\\nsave() b', len(rows))") == ["len", "print"]
+    # a call inside an f-string is in a string: it is read as one outside a block
+    assert block("print(f'saved: {save(row)}')") == ["print"]
+    # code has the shape of a line of output in these, and its call is read as one
+    # outside a block too
+    for code in (
+        "rows: list = load(path)",
+        "rows: list = field(default_factory=load)",
+        "else: load(path)",
+        "try: load(path)",
+        "finally: load(path)",
+        "    key: load(path),",
+    ):
+        assert block(code) == [], code
+    assert block("file.py:12: UserWarning: load() is slow") == []
+    # output that leads with no name and colon cannot be told from code
+    assert block("save() was called twice") == ["save"]
 
 
 # ---- the definitions read for them --------------------------------------------------
@@ -432,9 +462,12 @@ def test_a_name_only_called_from_pasted_python_names_no_method() -> None:
     assert _reached("```\nlen(rows)\n```", symbols) == method
     assert _reached("`len` is off by one\n```python\nlen(rows)\n```", symbols) == method
     assert _reached("```python\nself.len()\n```", symbols) == method
-    # and so does the message of an exception pasted under the code
+    # and so does the message of an exception pasted under the code, a comment and a
+    # string
     session = "```python\n>>> rows.len()\nTypeError: len() takes no arguments\n```"
     assert _reached(session, symbols) == method
+    assert _reached("```python\nrows.len()  # len() must not raise\n```", symbols) == method
+    assert _reached('```python\nprint("len() failed")\n```', symbols) == method
     # a function nested in another, or a class in a class, is not reached either
     nested = [
         _sym("helper", "pkg.a::outer::helper", "pkg/a.py"),
