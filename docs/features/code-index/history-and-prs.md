@@ -30,10 +30,11 @@ so "what changed on 2.4" reads the 2.4 namespace. A Forgejo entry's first sync s
 at the oldest day of `LOOM_CODE_PR_BACKFILL_MONTHS` (12) and reads forward. A GitHub
 entry's sync reads the newest PRs since its cursor, so after the syncs each pass walks a
 GitHub entry with a token back through that window, a day at a time from where the last
-walk stopped. The walk spends at most `LOOM_CODE_PR_BACKFILL_PRS_PER_HOUR` (800) PRs an
-hour across all entries, spread over the passes, which leaves most of a token's 5,000
-requests an hour to the syncs; a rate limit stops the walk on that token until the next
-pass. An entry synced before it had a walk cursor re-reads the months its sync already
+walk stopped. The walk reads at most `LOOM_CODE_PR_BACKFILL_PRS_PER_HOUR` (800) PRs an
+hour across all entries (a day is read whole, so an hour can run over by one day's PRs),
+which leaves most of a token's 5,000 requests an hour to the syncs, and paces its day
+searches to GitHub's 30 a minute. A rate limit stops the walk on that token until the
+next pass. An entry synced before it had a walk cursor re-reads the months its sync already
 holds once, and the rows come back as the same versions. `loom code backfill-prs` runs
 the same walk to its end in one go
 ([code index operations](../../operations/code-index-operations.md#first-index)).

@@ -554,8 +554,8 @@ The code index's network git (clone, fetch, ls-remote, submodule update) through
 
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
-| `LOOM_CODE_PR_BACKFILL_MONTHS` | `int` | `12` |  | Months of merged PRs the code_pr_history worker walks back through for a GitHub entry with a token, and `loom code backfill-prs` loads in one run; matches the churn window in code/app/risk.py. |
-| `LOOM_CODE_PR_BACKFILL_PRS_PER_HOUR` | `int` | `800` |  | Merged PRs an hour the code_pr_history worker walks back through, across every GitHub entry, spread over the hour's passes (a PR costs two or three requests of the token's 5,000 an hour); 0 leaves the window to `loom code backfill-prs`. |
+| `LOOM_CODE_PR_BACKFILL_MONTHS` | `int` | `12` |  | Months of merged-PR history the code_pr_history worker and `loom code backfill-prs` read back to; matches the churn window in code/app/risk.py. |
+| `LOOM_CODE_PR_BACKFILL_PRS_PER_HOUR` | `int` | `800` |  | Merged PRs an hour the code_pr_history worker walks back through for GitHub entries (two or three requests each); 0 leaves the window to `loom code backfill-prs`. |
 
 ### Embedding recovery
 

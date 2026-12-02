@@ -1,16 +1,17 @@
 """Merged-PR history sync from the GitHub REST API, or a Forgejo host's (cursor-resumable).
 
 Keeps `loom.code_pr_history` current so code.history / code.examples /
-context packs can rank by ownership and recency. The cursor is the max
-`updated_at` seen (monotone under GitHub's sort=updated&direction=asc);
-re-seeing the tail is absorbed by deterministic RMT upserts. A rate-limit
-or 5xx leaves the cursor unmoved — pass over, never a gap.
+context packs can rank by ownership and recency. Each pass syncs the PRs updated
+since `pr_cursor` (the max `updated_at` seen; re-seeing the tail is absorbed by
+deterministic RMT upserts), then walks GitHub entries back through
+`code_pr_backfill_months` from `pr_backfill_date`, a day at a time. A rate limit
+or 5xx leaves the cursor it hit unmoved.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
-import math
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -114,16 +115,13 @@ async def _backfill_windows(
     in order, once every entry's sync has answered. GitHub's sync reads the newest PRs
     since its cursor, so without the walk a repository's ledger starts on the day of its
     first pass; Forgejo's sync starts at the window's oldest day and needs none. The
-    pass's share is `code_pr_backfill_prs_per_hour` spread over the passes of an hour,
-    and a rate limit stops the walk of every entry on that token until the next pass."""
+    walk spends what is left of `code_pr_backfill_prs_per_hour` over the last hour, and a
+    rate limit stops it for every entry on that token until the next pass."""
     from server.clients.github import RateLimited
 
-    share = math.ceil(
-        settings.code_pr_backfill_prs_per_hour * settings.code_pr_history_interval_seconds / 3600
-    )
     limited: set[str] = set()
     for cfg in repos:
-        left = share - result.prs_backfilled
+        left = _hour_left(time.monotonic())
         if left <= 0 or budget.exhausted():
             return
         if cfg.pr_source != "github" or not cfg.github_token or cfg.github_token in limited:
@@ -138,25 +136,41 @@ async def _backfill_windows(
                 stop=budget.exhausted,
             )
         except Exception as e:  # one entry's walk must not stop the others'
-            result.errors.append(f"{cfg.label} backfill: {type(e).__name__}: {e}")
+            result.errors.append(f"{cfg.label} backfill: {type(e).__name__}")
             logger.exception("code_pr_history: backfill of %s failed", cfg.label)
             pass_context.note_failure(e, cfg.namespace)
             continue
+        _walked.append((time.monotonic(), step.prs))
         result.prs_backfilled += step.prs
         if isinstance(step.error, RateLimited):
             limited.add(cfg.github_token)
             result.note = f"{cfg.label}: backfill rate limited: {step.error}"
         elif step.error is not None:
             logger.warning(
-                "code_pr_history: %s backfill stopped at %s: %s", cfg.label, step.at, step.error
+                "code_pr_history: %s backfill stopped at %s: %s",
+                cfg.label,
+                step.resume_day,
+                step.error,
             )
             result.errors.append(f"{cfg.label} backfill: {step.error}")
+
+
+# PRs the walk wrote, with when: this process's last hour. The worker runs under one
+# lease, so a restart or a lease handover can spend one more hour's worth once.
+_walked: list[tuple[float, int]] = []
+# not a setting: GitHub's search API allows 30 requests a minute, one per day window
+_SEARCH_GAP_S = 2.0
+
+
+def _hour_left(now: float) -> int:
+    _walked[:] = [(t, n) for t, n in _walked if now - t < 3600]
+    return settings.code_pr_backfill_prs_per_hour - sum(n for _, n in _walked)
 
 
 @dataclass
 class WindowStep:
     prs: int = 0
-    at: str = ""  # the day the next step reads first
+    resume_day: str = ""  # the day the next step reads first
     error: Exception | None = None  # the GitHub read that stopped the step, cursor kept
 
 
@@ -180,15 +194,18 @@ async def walk_window(
     """GitHub's merged PRs one calendar day at a time, backward from `pr_backfill_date`
     (today on the first step) to the window's oldest day. merged_at is immutable, so the
     walk is gapless and resumable, and `loom code backfill-prs` runs the same walk to
-    its end. A day is written whole, so `max_prs` is checked between days."""
+    its end. A day is written whole, so `max_prs` is checked between days, and the day
+    searches are paced to GitHub's search limit."""
     from server.clients.github import GitHubError, merged_prs_window
 
     org, ns = cfg.org, cfg.namespace
     oldest = naive_utc_now().date() - timedelta(days=30 * months)
     cursor = await repo.get_state(org, ns, "pr_backfill_date")
     day = date.fromisoformat(cursor) if cursor else naive_utc_now().date()
-    out = WindowStep()
+    out, searched = WindowStep(), -_SEARCH_GAP_S
     while day >= oldest and out.prs < max_prs and not stop():
+        await asyncio.sleep(max(0.0, searched + _SEARCH_GAP_S - time.monotonic()))
+        searched = time.monotonic()
         try:
             prs = await merged_prs_window(
                 cfg.repo, cfg.github_token, day.isoformat(), base=cfg.git_branch
@@ -204,7 +221,7 @@ async def walk_window(
         progress(f"  {day}: {len(prs)} merged PRs (total {out.prs})")
         day -= timedelta(days=1)
         await repo.set_state(org, ns, "pr_backfill_date", day.isoformat())
-    out.at = day.isoformat()
+    out.resume_day = day.isoformat()
     return out
 
 

@@ -43,13 +43,13 @@ async def _backfill_prs(args: argparse.Namespace) -> int:
         progress=print,
     )
     if isinstance(step.error, RateLimited):
-        print(f"{step.error}; resume later — cursor kept at {step.at}", file=sys.stderr)
+        print(f"{step.error}; resume later — cursor kept at {step.resume_day}", file=sys.stderr)
         return 1
     if step.error is not None:
-        print(f"github error on {step.at}: {step.error}", file=sys.stderr)
+        print(f"github error on {step.resume_day}: {step.error}", file=sys.stderr)
         return 1
-    print(f"backfill-prs: {step.prs} PRs; next resume day {step.at}")
-    _note(prs=step.prs, resume_day=step.at)
+    print(f"backfill-prs: {step.prs} PRs; next resume day {step.resume_day}")
+    _note(prs=step.prs, resume_day=step.resume_day)
     return 0
 
 
