@@ -238,7 +238,7 @@ async def _fenced_insert(row: dict[str, Any], started_s: int, people: set[str]) 
     """Insert a report version inside the write fence both report erasers take, refusing
     while an erasure reaching the report is unfinished or has finished since `started_s`.
     A send whose outcome is unknown keeps the fence until it settles, so an eraser never
-    runs before it lands. `people`: the reporter, the row's user and its maintainers."""
+    runs before it lands. `people`: everyone the version names (`_named`) and its writer."""
     from server.knowledge.app.gaps import erasure_since
 
     org, namespace = row["org"], row["namespace"]
@@ -250,6 +250,12 @@ async def _fenced_insert(row: dict[str, Any], started_s: int, people: set[str]) 
         uncertain(True)
         await reports_store.insert_version(row)
         uncertain(False)
+
+
+def _named(row: dict[str, Any]) -> set[str]:
+    """The people a stored version names, whose erasure a write carrying it forward must
+    wait for: the reporter, the row's user, the assignee and the reason's author."""
+    return {row["reporter"], row["user_id"], row["assignee"], row["reason_by"]}
 
 
 def _claim(org: str, namespace: str, report_id: str) -> AbstractAsyncContextManager[bool]:
@@ -455,8 +461,7 @@ async def handle_knowledge_reports_update(
             )
         next_row["version"] = int(row["version"]) + 1
         next_row["updated_at"] = naive_utc_now()
-        people = {row["reporter"], row["user_id"], row["assignee"], maintainer}
-        await _fenced_insert(_stamped(next_row, "-"), started_s, people)
+        await _fenced_insert(_stamped(next_row, "-"), started_s, {*_named(row), maintainer})
     return KnowledgeReportsUpdateOutput(
         report_id=row["report_id"], state=next_row["state"], version=next_row["version"]
     )
@@ -490,11 +495,7 @@ async def handle_knowledge_reports_evidence(
             "version": int(row["version"]) + 1,
             "updated_at": naive_utc_now(),
         }
-        await _fenced_insert(
-            _stamped(next_row, row["agent"]),
-            started_s,
-            {row["reporter"], row["user_id"], row["assignee"]},
-        )
+        await _fenced_insert(_stamped(next_row, row["agent"]), started_s, _named(row))
     return KnowledgeReportsEvidenceOutput(
         report_id=row["report_id"], state=state, version=next_row["version"]
     )

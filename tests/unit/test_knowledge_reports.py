@@ -468,6 +468,37 @@ def test_a_reason_names_the_maintainer_who_wrote_it(
     assert (store.rows[rid]["reason"], store.rows[rid]["reason_by"]) == ("", "")
 
 
+def test_a_write_carrying_a_reason_stops_at_its_author_s_erasure(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _as(monkeypatch, "alice")
+    _target(monkeypatch, (3, "a" * 64))
+    rid = _submit().report_id
+    linked = _submit(problem="Also the currency.").report_id
+    _as(monkeypatch, "maria", Role.ADMIN)
+    _update(report_id=rid, action="request_evidence", reason="Which invoice?")
+
+    async def maria_erased(org: str, ns: str, since_s: int, people: set[str] | None) -> bool:
+        return people is None or "maria" in people
+
+    monkeypatch.setattr("server.knowledge.app.gaps.erasure_since", maria_erased)
+    before = len(store.inserts)
+    # Both writes copy maria's reason forward: landing after her erasure would restore it.
+    _as(monkeypatch, "alice")
+    with pytest.raises(ErasureRunningError):
+        asyncio.run(
+            reports_app.handle_knowledge_reports_evidence(
+                KnowledgeReportsEvidenceInput(
+                    org=ORG, namespace=NS, report_id=rid, evidence=["run:r2"]
+                )
+            )
+        )
+    _as(monkeypatch, "mark", Role.ADMIN)
+    with pytest.raises(ErasureRunningError):
+        _update(report_id=rid, related=[linked])
+    assert len(store.inserts) == before
+
+
 def test_a_reference_is_checked_on_write_and_on_every_read(
     store: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
