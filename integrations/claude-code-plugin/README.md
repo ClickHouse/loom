@@ -30,29 +30,26 @@ calls that name no namespace. Context or lookup misses leave the scope header ab
 pass org and namespace explicitly then. `LOOM_MCP_CODE_SCOPE=off` disables it.
 
 For the plugin profile outside memory mode, the helper sends
-`X-Loom-Tool-Loading: on-demand`. The server then loads one schema up front,
-`loom_code_edit_context`, where the connection carries the checkout's scope, and none
-elsewhere. The agent finds the other tools through tool search, whether or not the
-prompt carries code pointers or the project has a Loom instruction block. Memory mode
-sends no loading header. The `mode` query narrows the default `coding` listing to one
-plane ([modes](#modes)). Use `?toolset=coding+tracker&schema_profile=plugin` to add
-tracker tools. Operations outside the listing are still callable through
+`X-Loom-Tool-Loading: on-demand`. The server then marks no tool schema to load up front.
+The agent finds the tools through tool search, whether or not the prompt carries code
+pointers or the project has a Loom instruction block. Memory mode sends no loading
+header. The `mode` query narrows the default `coding` listing to one plane
+([modes](#modes)). Use `?toolset=coding+tracker&schema_profile=plugin` to add tracker
+tools. Operations outside the listing are still callable through
 `loom_op {op, arguments}`. See [MCP
 clients](https://loom.clickhouse.com/docs/features/integrations/mcp-clients/).
 
 `coding` is the coding-agent toolset, and the plugin's entry lists 19 of its 23 tools
 (save / revise / read / delete, the eight code tools, the ranged read and the pre-edit
 context, bisect candidates, PR check and blast radius, `loom_search`, `loom_op`), about
-5k tokens per `tools/list` in the plugin's compact shapes, of which a session whose
-connection carries the checkout's scope loads one schema up front
-(`loom_code_edit_context`) and any other session none; every other op runs through
-`loom_op {op, arguments}`. The entry leaves out three tools whose op a hook runs for the
-session: `loom_context_pack` (SessionStart and the prompt hook load the pack),
-`loom_working_memory_set` (Stop and PreCompact write the note) and
-`loom_tracker_duplicate_check` (the issue-search redirect asks the tracker record; it
-needs the code plane, so memory mode keeps the tool). Each op still runs through
-`loom_op`, for example `{"op": "working_memory.set", "arguments": {…}}`. The listing
-follows the entry's URL, not the session's hooks: where a hook is switched off
+5k tokens per `tools/list` in the plugin's compact shapes, of which a session loads none
+up front; every other op runs through `loom_op {op, arguments}`. The entry leaves out
+three tools whose op a hook runs for the session: `loom_context_pack` (SessionStart and
+the prompt hook load the pack), `loom_working_memory_set` (Stop and PreCompact write the
+note) and `loom_tracker_duplicate_check` (the issue-search redirect asks the tracker
+record; it needs the code plane, so memory mode keeps the tool). Each op still runs
+through `loom_op`, for example `{"op": "working_memory.set", "arguments": {…}}`. The
+listing follows the entry's URL, not the session's hooks: where a hook is switched off
 (`LOOM_INJECT_CONTEXT=false`, `LOOM_PROMPT_RECALL=off`, `LOOM_WORKING_MEMORY=off`,
 `LOOM_TRACKER_SHUNT=off`, `LOOM_CODE_SHUNT=off`), and for the redirect in a checkout
 that is not indexed or under `claude --bare`, no hook runs the op and `loom_op` is the

@@ -381,42 +381,41 @@ yet) it is:
 ## Loom
 
 - Call `loom_code_search` only when your own search misses the code or the task names no file or symbol.
-- To read two or more definitions you can name, call `loom_code_edit_context` once with `names` (`path:symbol` where you know the file): one reply holds their bodies and tests.
+- `loom_code_edit_context` with `names` (`symbol` or `path:symbol`) reads two or more definitions you can name, and their tests, in one call.
 - `loom_code_callers` and `loom_code_impact` give a symbol's callers and tests.
 - The index holds committed code: check what it returns against the files.
 
 <!-- loom:end -->
 ```
 
-The block is 67 words and 537 bytes. Claude Code does not pass the two marker comments
-to the model; what it does pass is 445 bytes, read by every request of a session.
+The block is 60 words and 502 bytes. Claude Code does not pass the two marker comments
+to the model; what it does pass is 410 bytes, read by every request of a session.
 
 The block asks for no first call. The first line says when a search of the index is
 worth a request: after the agent's own search has missed the code, or for a task that
-names no file or symbol to search for. The entry does not load the search's schema up
-front, so that call costs one tool-search request first
+names no file or symbol to search for. The entry loads no tool schema up front, so a
+Loom call costs one tool-search request first
 ([below](#the-mcp-entry-and-its-header-helper)), and a session told to search the index
 ahead of its own lookup pays both requests on every task, also where its own first
-command finds the code. The second line names the one call whose schema a session holds
-from its first request where its connection carries the checkout's scope (an indexed
-checkout whose session context the helper found): `loom_code_edit_context` with the
-names of two or more definitions returns their bodies and linked tests in one reply, in
-place of one request that locates them and another that reads them. It asks for no call
-for a single definition, which costs the agent one command of its own. The third line
-names the tools that answer with a symbol's callers and the tests linked to it.
+command finds the code. The second line names the call that reads several definitions at
+once: `loom_code_edit_context` with the names of two or more definitions returns their
+bodies and linked tests in one reply, in place of one request that locates them and
+another that reads them. It asks for no call for a single definition, which costs the
+agent one command of its own. The third line names the tools that answer with a symbol's
+callers and the tests linked to it.
 
 **Where prompts get the code index's pointers** ([`prompt_pack`](#what-a-prompt-gets):
-at its default in an indexed checkout, or `on`) setup writes another text, 73 words and
-538 bytes (446 passed to the model):
+at its default in an indexed checkout, or `on`) setup writes another text, 55 words and
+451 bytes (359 passed to the model):
 
 ```markdown
 <!-- loom:start (managed by Loom setup: edits here are overwritten) -->
 
 ## Loom
 
-- Loom's code index sends its pointers for a prompt with the prompt, when it has any: paths and line ranges to read.
-- Call `loom_code_search` only when none came or none fits the task.
-- To read two or more definitions you can name, call `loom_code_edit_context` once with `names` (`path:symbol` where you know the file): one reply holds their bodies and tests.
+- Loom's code pointers come with a prompt: paths and line ranges to read.
+- Call `loom_code_search` only when none came or none fits.
+- `loom_code_edit_context` with `names` (`symbol` or `path:symbol`) reads two or more definitions you can name, and their tests, in one call.
 - The index holds committed code: check what it returns against the files.
 
 <!-- loom:end -->
@@ -562,21 +561,16 @@ own search misses and for a task that names no file or symbol, or, where the pro
 brings the index's pointers with the prompt, for a task they miss, and the pre-edit
 read for two or more definitions the agent can name. Every request of a session
 re-reads each schema loaded up front, called or not, so the entry's header helper asks
-the server to load its schemas on demand (`X-Loom-Tool-Loading: on-demand`). The server
-then loads one schema up front, `loom_code_edit_context`, and only on a connection that
-names an indexed checkout (`X-Loom-Code-Scope`): that call stands in for one request
-that locates the definitions and another that reads them, and a tool search before it
-would cost one of the two back. Every tool stays listed
-for tool search, a call to any other Loom tool costs one tool-search request first, and
+the server to load none up front (`X-Loom-Tool-Loading: on-demand`). Every tool stays listed
+for tool search, a Loom call costs one tool-search request first, and
 the startup instructions say nothing about the code tools (in code mode there are none).
-Measured on a scripted session in an indexed checkout whose prompt carried
-three pointers, in a project that holds the pointers block, the plugin adds
-about 2,800 bytes to the first request in code mode: the three skill
-descriptions, the tool names, the pointers, the block, the checkout's line and
-the one schema (about 730 bytes).
+In an indexed checkout whose connection carries it, in a project that holds the
+pointers block, the plugin's text in the first request in code mode is about
+1,400 bytes before a prompt's pointers: the three skill descriptions, the tool
+names and the block.
 With `prompt_pack` off, or in a checkout no index holds, no pointers are added
 to that request. The
-other two schemas would be about 3,400 bytes more. A server that does not read the
+three schemas would be about 4,000 bytes more. A server that does not read the
 header keeps its own loading and its own startup instructions.
 
 `LOOM_MCP_ALWAYS_LOAD_TOOLS=auto` selects the defaults above. Supply a comma-separated
@@ -644,11 +638,13 @@ README by its name (`CHANGES`, `HISTORY` and `NEWS` as written, `changelog`,
 `release notes` and `readme` in any letter case), and a `.txt` file of a `doc`, `docs`
 or `documentation` directory that is not a requirements, constraints or CMake file. A
 unit of another file a fix is not made in is a place only when the prompt names the
-file: a Python migration file named by its number under `migrations`, and at the top of
-the repository the `extern` and `release` directories, their documents too, and
-`setup.py`, `fabfile.py` and `noxfile.py`. A migration written by hand in SQL or another
-language is source. Generated and vendored files are kept out of the index by its
-denylist. A file is named, spelled as its path spells it, by the path or a tail of two
+file: a Python migration file named by its number under `migrations`, a C or C++ file
+in a directory below a directory named `external`, at any depth
+(`lib/external/zlib/inflate.h`), and at the top of the repository the `extern` and
+`release` directories, their documents too, and `setup.py`, `fabfile.py`, `noxfile.py`
+and `pyproject.toml`. Any other file under an `external` directory is source. A
+migration written by hand in SQL or another language is source. A file is
+named, spelled as its path spells it, by the path or a tail of two
 or more of its segments under any directory, by its base name after `./`, or by a bare
 base name that has an extension and no directory before it: `CHANGES` as a word names no
 file. A mention anywhere in the prompt counts, also in a sentence that tells the agent
@@ -667,7 +663,7 @@ request asks for documentation is read from the same terms: one of `doc`, `docs`
 `tutorial` and `manual`, the words for which the search ranking lifts its penalty on
 documents. A request to change a page that holds none of them gets no pointer to a
 document it does not name. A test is a
-file under a `test`, `tests`, `__tests__`, `spec` or `specs` directory or with a test-style name, so source a framework keeps in a directory named
+file under a `test`, `tests`, `__tests__`, `spec`, `specs`, `test-data`, `testdata` or `test_data` directory or with a test-style name, so source a framework keeps in a directory named
 `test` and design documents in a directory named `specs` count only for such a request
 or by name.
 No pointer's range lies inside another's. A range and the ranges the answer holds inside
@@ -987,10 +983,8 @@ than its working directory. It sends:
   the model does not have to pass one. `LOOM_MCP_CODE_SCOPE=off` disables it, and an
   entry in memory mode sends none and looks no repository up.
 - `X-Loom-Tool-Loading: on-demand` for a `schema_profile=plugin` endpoint outside memory
-  mode. The server then marks one tool schema to load up front,
-  `loom_code_edit_context`, where the request also carries the checkout's
-  `X-Loom-Code-Scope` (which needs the session context below), and none where it does
-  not. This header does not depend on the presence of a Loom instruction block.
+  mode. The server then marks no tool schema to load up front. This header does not
+  depend on checkout context or the presence of a Loom instruction block.
 
 The MCP header helper uses the latest SessionStart checkout directory, held with the
 session identifier, client PID, parent PID, process name and OS process creation marker
