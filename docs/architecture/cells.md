@@ -2356,14 +2356,15 @@ ceiling, so a count past the threshold reports `at_least` rather than failing. T
 time budget can still stop a read before the threshold, notably at the one-million default,
 which reports `unknown` (`scan_limit_hit`); a lower threshold reaches `at_least` on a larger
 scope. A read refused by the server's or the user's shared memory reports `unavailable`,
-since raising the diagnostic's budget would not help. Postgres uses a read-only transaction, the same native deadline, reported as
-`scan_limit_hit` when it cancels the statement, and `LOOM_CAPACITY_PG_WORK_MEM_MIB`, default
-4 MiB, for working memory. `LOOM_CAPACITY_OBSERVATION_TIMEOUT_S` bounds each read and scope
-authorization outside the store, default three seconds; a read stopped by it, not by a
-native budget, reports `timeout`. A failed budget reports `unknown` rather than a false
-zero. `FINAL` can scan more physical versions than its logical output, and native limits can
-overshoot by processing blocks. Separate point-in-time observations are not a commit
-admission count or a quota decision.
+since raising the diagnostic's budget would not help. Postgres uses a read-only transaction,
+the same native deadline, reported as `scan_limit_hit` when it cancels the statement, and
+`LOOM_CAPACITY_PG_WORK_MEM_MIB`, default 4 MiB, for working memory.
+`LOOM_CAPACITY_OBSERVATION_TIMEOUT_S` bounds each read and scope authorization outside the
+store, default three seconds; a read stopped by it, not by a native budget, reports
+`timeout`. A failed budget reports `unknown` rather than a false zero. `FINAL` can scan more
+physical versions than its logical output, and native limits can overshoot by processing
+blocks. Separate point-in-time observations are not a commit admission count or a quota
+decision.
 
 Capacity observations draw one fixed rate bucket sized like `insights.query` and permit one
 expensive observation per process. A concurrent request receives unavailable evidence

@@ -210,17 +210,24 @@ def test_scan_budget_failure_is_unknown_while_independent_vector_count_survives(
     assert "private-store-secret" not in json.dumps(scope)
 
 
-def test_shared_clickhouse_memory_pressure_is_not_the_scan_budget(
-    app: FastAPI,
-    observed: _CH,
+@pytest.mark.parametrize(
+    ("limit", "reason"),
+    [
+        ("Memory limit (for query) exceeded", "scan_limit_hit"),  # the diagnostic's own
+        ("Memory limit (total) exceeded", "unavailable"),
+        ("User memory limit exceeded", "unavailable"),
+    ],
+)
+def test_only_the_diagnostics_own_memory_limit_is_its_scan_budget(
+    app: FastAPI, observed: _CH, limit: str, reason: str
 ) -> None:
     from clickhouse_connect.driver.exceptions import DatabaseError
 
     observed.head_error = DatabaseError(
-        "Code: 241. DB::Exception: Memory limit (total) exceeded. (MEMORY_LIMIT_EXCEEDED)"
+        f"Code: 241. DB::Exception: {limit}. (MEMORY_LIMIT_EXCEEDED)"
     )
     heads = _selected(app)["live_heads"]
-    assert (heads["status"], heads["reason"]) == ("unknown", "unavailable")
+    assert (heads["status"], heads["reason"]) == ("unknown", reason)
 
 
 @pytest.mark.parametrize("refusal", ["unheld", "restricted"])
