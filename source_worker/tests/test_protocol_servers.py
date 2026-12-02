@@ -66,6 +66,7 @@ class _SyntheticAccounts:
     def __init__(self, binding: ReadBinding) -> None:
         self.records: dict[UUID, CredentialRecord] = {}
         self.reads = 0
+        self.fail_next: ReadFailure | None = None
         self.add(binding, "synthetic-alice")
 
     def add(self, binding: ReadBinding, token: str) -> None:
@@ -87,6 +88,9 @@ class _SyntheticAccounts:
 
     async def get(self, connection_id: UUID) -> CredentialRecord:
         self.reads += 1
+        failure, self.fail_next = self.fail_next, None
+        if failure is not None:
+            raise failure
         return self.records[connection_id]
 
 
@@ -409,6 +413,8 @@ async def test_upstream_http_refusal_at_sdk_boundary(
         # Revoked while the upstream fails: the current refusal outranks the failure.
         ("revoked-at-upstream-503", 403, "denied"),
         ("revoked-at-expired-session", 403, "denied"),
+        # One credential lookup fails during the read, the next succeeds.
+        ("backend-blip", 503, "unavailable"),
     ],
 )
 async def test_signed_route_distinguishes_transport_failure_from_unsupported(
@@ -453,6 +459,8 @@ async def test_signed_route_distinguishes_transport_failure_from_unsupported(
         body = await Request(scope, receive).body()
         method = json.loads(body)["method"]
         session = dict(scope["headers"]).get(b"mcp-session-id")
+        if faulted and fault == "backend-blip" and method == "initialize":
+            accounts.fail_next = ReadFailure("unavailable")
         if faulted and fault != upstream_fault:
             # A reconnect elsewhere: the next generation replaces this grant's connection.
             record = accounts.records[binding.connection_id]

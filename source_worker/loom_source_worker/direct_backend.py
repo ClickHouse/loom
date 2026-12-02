@@ -13,7 +13,7 @@ import httpx
 
 from ._syntax import https_origin, visible_ascii
 from .credential_store import CredentialRecord
-from .mcp_client import MCPBearer, MCPSourceClient, MCPSourceConfig, MCPSourceError
+from .mcp_client import ErrorCode, MCPBearer, MCPSourceClient, MCPSourceConfig, MCPSourceError
 from .protocol import ConnectionBinding, ReadBinding
 from .read_service import BoundReader, CurrentAccess, Document, FailureCode, ReadFailure
 
@@ -24,6 +24,13 @@ _FAILURES: dict[str, FailureCode] = {
     "session_ended": "unavailable",
     "unavailable": "unavailable",
     "timeout": "timeout",
+}
+# A credential check's refusal, carried through the client unchanged.
+_CHECK_CODES: dict[FailureCode, ErrorCode] = {
+    "denied": "denied",
+    "reconnect": "reconnect",
+    "timeout": "timeout",
+    "unavailable": "unavailable",
 }
 
 
@@ -94,9 +101,9 @@ class _MCPReader:
         async def require_current() -> None:
             try:
                 await authorize()
-            except ReadFailure:
-                # The read service reports the current refusal once the client has closed.
-                raise MCPSourceError("denied") from None
+            except ReadFailure as failure:
+                # Keep the check's own code: a backend outage is not a revocation.
+                raise MCPSourceError(_CHECK_CODES.get(failure.code, "denied")) from None
 
         try:
             async with MCPSourceClient(
