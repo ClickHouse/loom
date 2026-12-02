@@ -33,7 +33,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 from typing import Any
 
-from server.code.app.index import commit_coverage, gitrepo, history_bound, mirrors
+from server.code.app.index import commit_coverage, gitrepo, mirrors
 from server.code.app.index.bootstrap import history_enabled
 from server.code.app.spans import code_span
 from server.code.app.symbol.test_links import Links
@@ -124,8 +124,8 @@ async def resolve(repo: Any, org: str, ns: str, at: str, *, op: str) -> AtCommit
     when the namespace has no indexed head or no mirror, the mirror places the commit
     outside the head, or it lacks the head and this host fetches nothing into it; a 503
     while an entry's mirror clones, retries a clone or fetches the head, and when git
-    does not answer (`commit_coverage.covered` answers the ancestry, the question
-    `history_bound.contains` asks, with its unknown kept)."""
+    does not answer (`commit_coverage.covered` answers the ancestry with its unknown
+    kept)."""
     at = at.lower()
     if not at:
         return None
@@ -169,20 +169,28 @@ async def files_at(
     try:
         ids = await gitrepo.blob_ids_at(at.git_dir, (at.sha, at.head), compared)
     except gitrepo.GitError as e:
-        raise BackendUnavailableError(
-            f"{op}: the mirror did not read the files at {at.sha[:12]}", operation=op
-        ) from e
+        raise _catching_up(op, f"git did not read the files at {at.sha[:12]}") from e
     then, now = ids[at.sha], ids[at.head]
     absent = {p for p in wanted if p not in then}
     return Seen(absent, {p for p in compared - absent if then.get(p) != now.get(p)})
 
 
-async def _runs_at(at: AtCommit, commits: Iterable[str]) -> set[str]:
+async def _runs_at(at: AtCommit, commits: Iterable[str], *, op: str) -> set[str]:
     """The coverage-run commits among `commits` that `at` contains: one ancestry question
-    per distinct commit, remembered per pair (`commit_coverage.covered`)."""
+    per distinct commit, remembered per pair (`commit_coverage.covered`). A commit the
+    mirror lacks is not one, since the mirror holds all of `at`'s history: a run at a
+    parsing commit a force push left off the head (an unchanged file keeps its parsing
+    commit). An unanswered question about a commit the mirror holds is a retry."""
     wanted = list(dict.fromkeys(c for c in commits if c))
-    held = await asyncio.gather(*(history_bound.contains(at.git_dir, at.sha, c) for c in wanted))
-    return {c for c, ok in zip(wanted, held, strict=True) if ok}
+    placed = await asyncio.gather(*(commit_coverage.covered(at.git_dir, c, at.sha) for c in wanted))
+    unknown = [c for c, ok in zip(wanted, placed, strict=True) if ok is None]
+    try:
+        held = await gitrepo.commit_ids(at.git_dir, unknown) if unknown else {}
+    except gitrepo.GitError as e:
+        raise _catching_up(op, "git did not answer") from e
+    if held:
+        raise _catching_up(op, "git did not answer")
+    return {c for c, ok in zip(wanted, placed, strict=True) if ok}
 
 
 async def gate_inputs(
@@ -209,7 +217,7 @@ async def gate_inputs(
             op=op,
             compare_only=(p for p in paths if p not in sent),
         ),
-        _runs_at(at, (str(m.get("commit") or "") for m in measured.values())),
+        _runs_at(at, (str(m.get("commit") or "") for m in measured.values()), op=op),
     )
     kept = {sid: m for sid, m in measured.items() if str(m.get("commit") or "") in runs}
     executed = {sid for sid, m in kept.items() if m.get("executed")}

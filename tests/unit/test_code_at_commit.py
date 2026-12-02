@@ -158,8 +158,9 @@ async def test_a_batch_the_mirror_does_not_answer_is_a_retry(mirror, monkeypatch
 
     monkeypatch.setattr(gitrepo, "blob_ids_at", short)
     at = at_commit.AtCommit(mirror["old"], mirror["head"], mirror["git_dir"])
-    with pytest.raises(BackendUnavailableError, match="did not read the files"):
+    with pytest.raises(BackendUnavailableError, match="did not read the files") as e:
         await at_commit.files_at(at, [MAPPED], op="code.test_gate")
+    assert e.value.extra["retry_after_s"] == 30
     # at the head nothing is read, so nothing can fail
     head = at_commit.AtCommit(mirror["head"], mirror["head"], mirror["git_dir"])
     assert await at_commit.files_at(head, [MAPPED], op="code.test_gate") == at_commit.Seen()
@@ -451,6 +452,31 @@ async def test_a_coverage_run_the_commit_does_not_contain_is_left_out(mirror) ->
     assert past.named == {} and test_map == []
     # the source files are compared, never dropped or counted
     assert seen.dropped == 1 and seen.changed == {MAPPED, SOURCE}
+
+
+async def test_a_run_whose_ancestry_git_does_not_answer_is_a_retry(mirror, monkeypatch) -> None:
+    """A run at a commit the mirror holds is never left out for a git call that failed."""
+
+    async def timed_out(*a: Any, **k: Any) -> Any:
+        raise gitrepo.GitError("git merge-base --is-ancestor timed out")
+
+    monkeypatch.setattr(gitrepo, "is_ancestor", timed_out)
+    at = at_commit.AtCommit(mirror["old"], mirror["head"], mirror["git_dir"])
+    links = Links(measured={"s2": {"executed": True, "commit": mirror["head"], "body": []}})
+    with pytest.raises(BackendUnavailableError, match="git did not answer") as e:
+        await at_commit.gate_inputs(at, links, [], [SOURCE], op="code.test_gate")
+    assert e.value.extra["retry_after_s"] == 30
+
+
+async def test_a_run_at_a_commit_the_mirror_lacks_is_left_out(mirror) -> None:
+    """A parsing commit a force push left off the head: the mirror, which holds all of
+    the commit's history, does not hold it, so the commit does not contain it."""
+    old = mirror["old"]
+    at = at_commit.AtCommit(old, mirror["head"], mirror["git_dir"])
+    gone = {"executed": True, "commit": "f" * 40, "body": []}
+    links = Links(measured={"s1": {"executed": True, "commit": old, "body": []}, "s9": gone})
+    past, _, _ = await at_commit.gate_inputs(at, links, [], [SOURCE], op="code.test_gate")
+    assert past.measured == {"s1": links.measured["s1"]}
 
 
 # ---- code.tests_for ----------------------------------------------------------------

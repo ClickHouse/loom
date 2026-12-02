@@ -105,7 +105,7 @@ async def handle_code_test_gate(input: CodeTestGateInput) -> CodeTestGateOutput:
             span_attrs(sp, at_dropped=seen.dropped)
 
     gate = gate_of(links, changed, touched, test_map, limit=input.limit)
-    # `untested` needs a run at the indexed head, which an older commit does not contain
+    # a test or unlinked row whose file differs between the commit and the head says so
     gate.tests = seen.flag(gate.tests, "test_path")
     gate.unlinked = seen.flag(gate.unlinked, "path")
 
