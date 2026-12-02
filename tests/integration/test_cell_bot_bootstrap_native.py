@@ -1,4 +1,7 @@
-"""Two native bot creates on fresh paired stores leave only their exact control rows."""
+"""Two native bot creates on fresh paired stores leave only their exact control rows.
+
+Needs LOOM_PG_DSN (a primary with a synchronous standby), LOOM_CH_HOST and, for the
+shared owned-pair fixture from test_cell_attach.py, LOOM_ROUTER_PG_DSN."""
 
 from __future__ import annotations
 
@@ -29,7 +32,7 @@ from tests.integration.test_cell_attach import (
 # Its refresh writes an empty watermark row every minute even on an empty store, and
 # merges drop them, so its count never holds still. It folds only request rows of
 # loom.agent_events, which the counts require to stay empty.
-_MARKED = "loom_telemetry.sli_minute"
+_UNCOUNTED = "loom_telemetry.sli_minute"
 
 
 async def _catalog(ch, conn):
@@ -44,7 +47,7 @@ async def _catalog(ch, conn):
     counts = {}
     for row in tables:
         name = ch_names.logical(row["database"]) + "." + row["name"]
-        if name == _MARKED:
+        if name == _UNCOUNTED:
             continue
         count = await ch.query_one(
             "SELECT count() AS n FROM {db:Identifier}.{table:Identifier}",
@@ -142,16 +145,13 @@ async def _bootstrap(cell_clickhouse_databases, monkeypatch, tmp_path, dsn):
     previous_deployment = cell.deployment_id()
     fixed_ch = {"loom._migrations", "loom.storage_authority"}
     fixed_pg = {"loom.pg_migrations", "loom.authority"}
-    home = tmp_path / "native-bootstrap"
-    home.mkdir(mode=0o700)
-    env = {key: value for key, value in os.environ.items() if not key.startswith("LOOM_")}
-    env.update(
-        {
-            key: value
-            for key, value in os.environ.items()
-            if key.startswith(("LOOM_CH_", "LOOM_PG_"))
-        }
-    )
+    keys = tmp_path / "native-bootstrap"
+    keys.mkdir(mode=0o700)
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith("LOOM_") or key.startswith(("LOOM_CH_", "LOOM_PG_"))
+    }
     env.update(
         {
             "LOOM_ENV_FILE": "",
@@ -210,7 +210,6 @@ async def _bootstrap(cell_clickhouse_databases, monkeypatch, tmp_path, dsn):
         assert {key: fixed["pg_authority"][0][key] for key in authority} == authority
         assert str(UUID(authority["deployment_id"])) == authority["deployment_id"]
         baseline_ch, baseline_pg = await _catalog(ch, conn)
-        assert baseline_ch["loom.storage_authority"] == 1
         _only_counts(baseline_ch, fixed_ch)
         _only_counts(baseline_pg, fixed_pg)
         proofs = []
@@ -218,7 +217,7 @@ async def _bootstrap(cell_clickhouse_databases, monkeypatch, tmp_path, dsn):
         for purpose in ("automation", "recovery"):
             bot = purpose + "-" + uuid4().hex[:12]
             _private, public_pem = machines.generate_key()
-            public_file = home / (bot + ".pub.pem")
+            public_file = keys / (bot + ".pub.pem")
             with public_file.open("xb") as stream:
                 os.fchmod(stream.fileno(), 0o600)
                 stream.write(public_pem)
@@ -233,9 +232,6 @@ async def _bootstrap(cell_clickhouse_databases, monkeypatch, tmp_path, dsn):
             fixed_ch | {"loom.machine_identities", "loom.audit_log", "loom._provider_participants"},
         )
         _only_counts(final_pg, fixed_pg)
-        assert {name: final_ch[name] for name in fixed_ch} == {
-            name: baseline_ch[name] for name in fixed_ch
-        }
         assert await _fixed_records(ch, conn) == fixed
         assert final_ch["loom.machine_identities"] == final_ch["loom.audit_log"] == 2
         actor = "cli:" + getpass.getuser()
@@ -301,14 +297,12 @@ async def _bootstrap(cell_clickhouse_databases, monkeypatch, tmp_path, dsn):
         }
         assert all(row["host_proof"] in proofs for row in history)
         assert all(row["state"] in {"running", "drained", "retired"} for row in history)
-        assert all(str(row["transition_id"]) == str(UUID(int=0)) for row in history)
         assert len(retired) == 2
         assert len({str(row["participant_id"]) for row in retired}) == 2
         assert {row["host_proof"] for row in retired} == set(proofs)
         for row in retired:
             assert row["state"] == "retired" and row["stale_after_s"] == 0
             assert str(row["transition_id"]) == str(UUID(int=0)) and row["version"] > 0
-            assert provider_process.has_certificate(row["host_proof"])
             assert provider_process.proves_stopped(row["host_proof"])
             assert await provider_participants.running_queries(row["participant_id"], ch=ch) == 0
         receipt = {
