@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -216,8 +217,10 @@ async def merged_prs_window(
     *,
     max_prs: int = 1000,
     base: str = "",
+    stop: Callable[[], bool] = lambda: False,
 ) -> list[MergedPR]:
-    """All PRs MERGED on one calendar day (UTC), via the search API.
+    """All PRs MERGED on one calendar day (UTC), via the search API, or the ones
+    read before `stop` said so: it is asked before each PR.
 
     merged_at is immutable, so day windows are a gapless, resumable
     backfill cursor (walk backward one day at a time). GitHub search caps
@@ -246,6 +249,8 @@ async def merged_prs_window(
             number = int(item.get("number") or 0) if isinstance(item, dict) else 0
             if not number:
                 continue
+            if stop():
+                return out
             pr = await _get_object(f"{_API}/repos/{repo}/pulls/{number}", token)
             merged = _parse_dt(pr.get("merged_at"))
             if merged is None:

@@ -80,7 +80,14 @@ def _two_a_day(asked: list[tuple[str, str]]) -> Any:
 
 
 async def _pass(
-    repos: list[Any], repo: Any, window: Any, *, down: str = "", erased: str = ""
+    repos: list[Any],
+    repo: Any,
+    window: Any,
+    *,
+    down: str = "",
+    erased: str = "",
+    budget: Any = None,
+    per_hour: int = 5,
 ) -> Any:
     async def _sync(cfg: Any, *_: Any) -> bool:
         return cfg.namespace != down  # False: the forge did not answer this pass's sync
@@ -97,11 +104,11 @@ async def _pass(
         patch("server.clients.github.merged_prs_window", window),
         patch.object(w, "naive_utc_now", return_value=NOW),
         patch("server.code.app.index.erasing.being_erased", _erasing),
-        patch.object(w, "_pass_budget", return_value=_Open()),
+        patch.object(w, "_pass_budget", return_value=budget or _Open()),
         patch.object(w, "_sync_repo", _sync),
         patch.object(w, "_sync_items", _noop),
         patch.object(w, "_fill_pr_heads", _noop),
-        patch.object(settings, "code_pr_backfill_prs_per_hour", 5),
+        patch.object(settings, "code_pr_backfill_prs_per_hour", per_hour),
     ):
         return await w.run_pass()
 
@@ -185,10 +192,11 @@ async def test_a_failed_walk_is_recorded_and_waits_an_hour_while_the_next_is_wal
     assert ("code-b", "pr_backfill_date") not in state
     assert written == [9, 9]
 
-    # With 3 of the hour's 5 left, the failed two wait the hour out; code-c is done.
+    # With 3 of the hour's 5 left, code-a waits the hour out after GitHub's error, the
+    # failed insert is tried again at the next pass, and code-c is done.
     asked.clear()
     await _pass(entries, repo, window)
-    assert asked == []
+    assert asked == ["Org/code-b"]
     clock.advance(3600)
     asked.clear()
     await _pass(entries, repo, window)
@@ -239,6 +247,91 @@ async def test_a_finished_tokenless_forgejo_unanswered_or_erased_entry_reads_not
     assert written == [] and result.prs_backfilled == 0 and result.errors == []
 
 
+class _Cut:
+    """A pass budget that runs out when the test says so."""
+
+    seconds = 675.0
+    over = False
+
+    def exhausted(self) -> bool:
+        return self.over
+
+
+@pytest.mark.asyncio
+async def test_a_day_the_budget_cuts_writes_what_it_read_and_is_read_again() -> None:
+    state = _indexed("code-a")
+    repo, written = _repo(state)
+    budget = _Cut()
+    asked: list[str] = []
+
+    async def window(_name: str, _token: str, day: str, *, stop: Any, **_: Any) -> Any:
+        asked.append(day)
+        if day == "2026-12-01":
+            budget.over = True  # runs out while the day's first PR is read
+        out = [_merged(day, 100 + len(asked))]
+        return out if stop() else [*out, _merged(day, 200 + len(asked))]
+
+    result = await _pass([_entry("code-a")], repo, window, budget=budget)
+    assert asked == ["2026-12-02", "2026-12-01"]
+    assert result.prs_backfilled == len(written) == 3  # the cut day's one PR is charged
+    assert state[("code-a", "pr_backfill_date")] == "2026-12-01"
+
+    budget.over = False
+    await _pass([_entry("code-a")], repo, window, budget=budget)
+    assert asked[2] == "2026-12-01"
+
+
+@pytest.mark.asyncio
+async def test_a_zero_hourly_share_leaves_the_window_to_the_command() -> None:
+    repo, written = _repo(_indexed("code-a"))
+    window = AsyncMock(return_value=[])
+    result = await _pass([_entry("code-a")], repo, window, per_hour=0)
+    window.assert_not_called()
+    assert written == [] and result.prs_backfilled == 0
+
+
+@pytest.mark.asyncio
+async def test_a_lost_lease_stops_the_walk_before_it_writes() -> None:
+    state: dict[tuple[str, str], str] = {}
+    repo, written = _repo(state)
+
+    def lost() -> None:
+        raise w.pass_context.PassStopped
+
+    with (
+        patch("server.clients.github.merged_prs_window", _two_a_day([])),
+        patch.object(w, "naive_utc_now", return_value=NOW),
+        patch.object(w.pass_context, "check_stop", lost),
+        pytest.raises(w.pass_context.PassStopped),
+    ):
+        await w.walk_window(_entry("code-a"), repo, months=12, max_prs=100)
+    assert written == [] and state == {}
+
+
+@pytest.mark.asyncio
+async def test_a_day_window_read_stops_before_the_next_pr_when_asked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.clients import github
+
+    pulled: list[int] = []
+
+    async def get_object(url: str, _token: str, _params: Any = None) -> dict[str, Any]:
+        if url.endswith("/search/issues"):
+            return {"items": [{"number": 1}, {"number": 2}, {"number": 3}]}
+        pulled.append(int(url.rsplit("/", 1)[1]))
+        at = "2026-12-01T10:00:00Z"
+        return {"number": pulled[-1], "merged_at": at, "updated_at": at}
+
+    async def files(*_: Any, **__: Any) -> list[str]:
+        return ["a.py"]
+
+    monkeypatch.setattr(github, "_get_object", get_object)
+    monkeypatch.setattr(github, "pr_files", files)
+    prs = await github.merged_prs_window("o/r", "tok", "2026-12-01", stop=lambda: len(pulled) == 2)
+    assert [pr.number for pr in prs] == pulled == [1, 2]
+
+
 @pytest.mark.asyncio
 async def test_one_tokens_searches_are_paced_across_walks_and_a_walk_stops_when_asked(
     clock: ManualClock,
@@ -246,7 +339,7 @@ async def test_one_tokens_searches_are_paced_across_walks_and_a_walk_stops_when_
     state: dict[tuple[str, str], str] = {}
     repo, written = _repo(state)
     asked: list[tuple[str, str]] = []
-    checks = iter([False, False, True])
+    checks = iter([False] * 4 + [True])  # asked before and after each day
     with (
         patch("server.clients.github.merged_prs_window", _two_a_day(asked)),
         patch.object(w, "naive_utc_now", return_value=NOW),

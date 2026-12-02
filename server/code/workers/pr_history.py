@@ -30,7 +30,7 @@ _BUDGET_FRACTION = 0.75
 # The history walk's state, this process's: the worker runs under one lease, so a
 # restart or a lease handover can spend one more hour's share once.
 _walked: list[tuple[float, int]] = []  # (when, PRs written)
-_walk_failed: dict[tuple[str, str], float] = {}  # (org, namespace) -> when its walk failed
+_walk_failed: dict[tuple[str, str], float] = {}  # (org, namespace) -> when GitHub failed it
 _searched: dict[str, float] = {}  # token -> when its last day search went out
 # not a setting: GitHub's search API allows 30 requests a minute, one per day window
 _SEARCH_GAP_S = 2.0
@@ -119,12 +119,13 @@ async def _backfill_windows(
     repos: list[Any], repo: Any, budget: Any, result: CodePrHistoryResult
 ) -> None:
     """A bounded step of each GitHub entry's walk back through `code_pr_backfill_months`,
-    in order, once every entry's sync has answered. GitHub's sync reads the newest PRs
-    since its cursor, so without the walk a repository's ledger starts on the day of its
-    first pass; Forgejo's sync starts at the window's oldest day and needs none. The
-    walk spends what is left of `code_pr_backfill_prs_per_hour` over the last hour, each
-    day charged as it is written, and a rate limit stops it for every entry on that
-    token until the next pass."""
+    in order, after the syncs, for each entry whose sync answered. GitHub's sync reads
+    the newest PRs since its cursor, so without the walk a repository's ledger starts on
+    the day of its first pass; Forgejo's sync starts at the window's oldest day and
+    needs none. The walk spends what is left of `code_pr_backfill_prs_per_hour` over the
+    last hour, each write charged as it lands. A rate limit stops it for every entry on
+    that token until the next pass, and a GitHub error stops that entry's walk for an
+    hour."""
     from server.clients.github import RateLimited
 
     def spend(n: int) -> None:
@@ -149,7 +150,6 @@ async def _backfill_windows(
                 spent=spend,
             )
         except Exception as e:  # one entry's walk must not stop the others'
-            _walk_failed[(cfg.org, cfg.namespace)] = time.monotonic()
             result.errors.append(f"{cfg.label} backfill: {type(e).__name__}")
             logger.exception("code_pr_history: backfill of %s failed", cfg.label)
             pass_context.note_failure(e, cfg.namespace)
@@ -183,7 +183,7 @@ async def _walkable(cfg: Any, limited: set[str]) -> bool:
         return False  # the anonymous 60 requests an hour belong to the sync
     failed = _walk_failed.get((cfg.org, cfg.namespace))
     if failed is not None and time.monotonic() - failed < 3600:
-        return False  # a day that fails is read again an hour later, not every pass
+        return False  # a day GitHub fails is read again an hour later, not every pass
     return not await erasing.being_erased(cfg.org, cfg.namespace)
 
 
@@ -219,9 +219,10 @@ async def walk_window(
     """GitHub's merged PRs one calendar day at a time, backward from `pr_backfill_date`
     (today on the first step) to the window's oldest day. merged_at is immutable, so the
     walk is gapless and resumable, and `loom code backfill-prs` runs the same walk to
-    its end. A day is written whole, so `max_prs` is checked between days, and `spent`
-    hears each written day's count. One token's day searches are paced to GitHub's
-    search limit."""
+    its end. `max_prs` is checked between days and `stop` between PRs: a day cut by
+    `stop` writes the PRs it read and is read again whole by the next step. `spent`
+    hears each write's count. One token's day searches are paced to GitHub's search
+    limit."""
     from server.clients.github import GitHubError, merged_prs_window
 
     org, ns = cfg.org, cfg.namespace
@@ -236,17 +237,23 @@ async def walk_window(
         _searched[cfg.github_token] = time.monotonic()
         try:
             prs = await merged_prs_window(
-                cfg.repo, cfg.github_token, day.isoformat(), base=cfg.git_branch
+                cfg.repo, cfg.github_token, day.isoformat(), base=cfg.git_branch, stop=stop
             )
         except GitHubError as e:
             out.error = e
             break
+        # A stop that comes after the day's last PR still reads the day again: harmless.
+        # ponytail: a day too long for one pass's budget (some 600 PRs at about a second
+        # each) is never finished; a page cursor inside the day would finish it.
+        whole = not stop()
         if prs:
             rows = await pr_rows(repo, org, ns, prs)
             pass_context.check_stop()  # after the reads: a lost lease writes nothing
             await repo.insert_rows("code_pr_history", rows)
             out.prs += len(rows)
             spent(len(rows))
+        if not whole:
+            break
         progress(f"  {day}: {len(prs)} merged PRs (total {out.prs})")
         day -= timedelta(days=1)
         await repo.set_state(org, ns, "pr_backfill_date", day.isoformat())
