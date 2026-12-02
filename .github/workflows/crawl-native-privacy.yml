@@ -19,11 +19,18 @@ on:
       - "tests/integration/crawl_native_privacy.py"
       - ".github/workflows/crawl-native-privacy.yml"
 
+# A new push to a pull request cancels its superseded run; each push to main
+# runs to completion in its own group.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
 jobs:
   crawl-native-privacy:
+    name: crawl native privacy
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
