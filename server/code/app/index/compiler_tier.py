@@ -31,6 +31,7 @@ from server.code.app.index.sandbox import JobOptions, run_job, sandbox_available
 from server.code.app.index.untrusted_files import FileRefused
 from server.code.domain.index import tier_health as tier_health_rules
 from server.code.domain.index.repos import checkout_for
+from server.code.domain.index.tier_health import REFUSAL_HELD
 from server.core.errors import caller_text
 from server.settings import settings
 from server.workers import pass_context
@@ -56,7 +57,7 @@ class BaseUnknown(RuntimeError):
 class TierDegraded(tier_health.ToolOutputError):
     """The entry's run finished and moved its watermark, but part of it failed (a Go
     module that would not build): the tier's record says failing, the pass is no error.
-    Raised with kind `module`: the failed modules are picked from the output as printed."""
+    Raised with the record's kind (`module`, or `file_refused` for a run a refusal holds)."""
 
 
 class TierResult(Protocol):
@@ -500,6 +501,26 @@ def _refusal_hold(base: str, target: str, caps: DeltaCaps, shape: Mapping[str, o
     )
 
 
+def _holds(raw: str | None) -> dict[str, str]:
+    """The refusals a tier holds (`open_tier_delta`), each with its target: a JSON list
+    of `_refusal_hold` values, or the one value an earlier build wrote."""
+    try:
+        held = json.loads(raw) if raw else []
+    except ValueError:
+        return {}
+    out: dict[str, str] = {}
+    for hold in held if isinstance(held, list) else [raw]:
+        if not isinstance(hold, str):
+            continue
+        try:
+            fields = json.loads(hold)
+        except (TypeError, ValueError):
+            continue
+        if isinstance(fields, dict):
+            out[hold] = str(fields.get("target", ""))
+    return out
+
+
 async def refusal_held(
     repo: CodeRepo,
     cfg: RepoConfig,
@@ -518,11 +539,9 @@ async def refusal_held(
     from server.code.app.index.delta_file import delta_caps
 
     held = await repo.get_state(cfg.org, cfg.namespace, f"{watermark}_refused")
-    if held != _refusal_hold(base, target, delta_caps(), shape):
+    if _refusal_hold(base, target, delta_caps(), shape) not in _holds(held):
         return False
-    result.skipped.append(
-        f"{cfg.namespace}: delta refused at {target[:12]}; held until its inputs change"
-    )
+    result.skipped.append(f"{cfg.namespace}: delta refused at {target[:12]}; {REFUSAL_HELD}")
     return True
 
 
@@ -549,8 +568,13 @@ async def open_tier_delta(
     except FileRefused as e:
         if not e.changed:
             check_held()
-            hold = _refusal_hold(base, target, caps, shape)
-            await repo.set_state(cfg.org, cfg.namespace, f"{watermark}_refused", hold)
+            key = f"{watermark}_refused"
+            # A pass that runs from several bases (the Go tier's retries) holds each
+            # refused run: one hold alone would release the other's on alternate passes.
+            held = await repo.get_state(cfg.org, cfg.namespace, key)
+            holds = {h for h, at in _holds(held).items() if at == target}
+            holds.add(_refusal_hold(base, target, caps, shape))
+            await repo.set_state(cfg.org, cfg.namespace, key, json.dumps(sorted(holds)))
         raise
 
 

@@ -102,8 +102,8 @@ def failed(
     prev: TierHealth | None, tier: str, error: str, now: datetime, *, kind: str = ""
 ) -> TierHealth:
     """The record after a failed pass: the run of failures goes on from `prev`. Its
-    kind is `kind` when given (read from a tool's output as printed, where `error` holds
-    it masked), else `error`'s."""
+    kind is `kind` when given (the tier knows it from what it ran, or reads it from a
+    tool's output as printed, where `error` holds it masked), else `error`'s."""
     text = redact(error)
     kind = kind or classify(text)
     kept = text[-ERROR_CHARS:]
@@ -209,6 +209,12 @@ def redact(text: str) -> str:
 # ssh's refusal, which names the methods it offered: (publickey), (password,...)
 _SSH_REFUSED = re.compile(r"permission denied \([a-z-]+(?:,[a-z-]+)*\)", re.IGNORECASE)
 
+# What a refusal that holds a run says of it (`refusal_held`): the words a held run's
+# record is fixed by when it does not carry the refusal's own words.
+REFUSAL_HELD = "held until its inputs change"
+# A refused file's own line in a record (`error_text` of a `FileRefused`).
+_REFUSAL_LINE = re.compile(r"^FileRefused: ", re.MULTILINE)
+
 # The Go harness's line for a module it skipped because it would not build.
 _MODULE_FAILED = re.compile(r"go mod download failed|scip-go failed", re.IGNORECASE)
 
@@ -239,7 +245,7 @@ _KINDS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("submodule_url", re.compile(r"transport 'file' not allowed", re.IGNORECASE)),
     # a file the server refused to read (`untrusted_files`): over its cap, a link, not a
     # regular file, or changed while read
-    ("file_refused", re.compile(r"^FileRefused: ", re.MULTILINE)),
+    ("file_refused", _REFUSAL_LINE),
     # A full disk also cuts a transfer short ("the remote end hung up"): before network.
     ("disk", re.compile(r"no space left on device|disk quota exceeded", re.IGNORECASE)),
     # the C/C++ harness's CMake configure failed: CMake's own last lines come before
@@ -466,6 +472,15 @@ def fix_for(kind: str, text: str, *, name_where: bool = True) -> str:
             "A file the tier reads changed while it was read: something was still writing "
             "it. The tier retries next pass; nothing in the repository needs to change."
         )
+    if kind == "file_refused" and REFUSAL_HELD in text and not _REFUSAL_LINE.search(text):
+        return (
+            "The compiler tier refused a delta and holds its run until its inputs change; "
+            "this record does not keep which cap it exceeded. Raise "
+            "LOOM_CODE_SCIP_DELTA_FILE_MAX_MB with "
+            "LOOM_CODE_SCIP_DELTA_MAX_NODES, or LOOM_CODE_SCIP_DELTA_ROUND_MAX_NODES, "
+            "within the memory the sizing in code-index-operations.md gives: a raised cap "
+            "releases the hold."
+        )
     if kind == "file_refused" and not _OVER_CAP.search(text):
         return (
             "The tier refused a file it reads because it is a link or not a regular file "
@@ -482,8 +497,8 @@ def fix_for(kind: str, text: str, *, name_where: bool = True) -> str:
     if kind == "module":
         return (
             "A Go module did not build: the error names it and why. The rest of the "
-            "repository is indexed; the record clears on the next run that builds the "
-            "modules it changes."
+            "repository is indexed; every pass runs the module again, and the record "
+            "clears once it builds."
         )
     if kind == "cmake":
         return (

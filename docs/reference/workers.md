@@ -132,10 +132,9 @@ Turning on an LLM-backed worker (`profile_consolidation`, `reflection_distill`,
 Each namespace has a rolling 24-hour spend cap, `LOOM_DEFAULT_DAILY_COST_CAP_USD`
 (default `1.0`; `0` disables it), overridden per namespace by
 `daily_cost_cap_usd` (editable on the dashboard's **Usage** view). Over the
-cap, LLM-backed workers skip the namespace, and LLM-backed request paths stop
-spending instead of failing: `memory.ask` and `knowledge.synthesize` abstain
-with `budget_capped`, and `code.search` query expansion and `code.ask`
-synthesis are skipped. Plain reads and writes are never refused for cost.
+cap, the [guarded workers and request paths](../features/observability/cost-and-usage.md#daily-spend-caps)
+skip their model work or refuse. Plain reads and writes are never refused for
+cost.
 `cost.summary` and `cost.budget_status` report spend; see
 [Cost and usage](../features/observability/cost-and-usage.md).
 
@@ -212,7 +211,7 @@ adding its row.
 | `code_embed_recovery` | Embedding recovery for the code plane (mirror of the memory plane's embedding worker). | `LOOM_CODE_EMBED_RECOVERY_ENABLED` | False | `LOOM_CODE_EMBED_RECOVERY_INTERVAL_SECONDS` | 30 |
 | `code_graph_stats` | Weekly graph statistics: PageRank over the include graph, per-file degrees, and the test↔source map. | `LOOM_CODE_GRAPH_STATS_ENABLED` | False | `LOOM_CODE_GRAPH_STATS_INTERVAL_SECONDS` | 604800 |
 | `code_ingest` | Per-merge fast-tier ingest for the code plane. | `LOOM_CODE_INGEST_ENABLED` | True | `LOOM_CODE_INGEST_INTERVAL_SECONDS` | 120 |
-| `code_pr_history` | Merged-PR history sync from the GitHub REST API (cursor-resumable). | `LOOM_CODE_PR_HISTORY_ENABLED` | False | `LOOM_CODE_PR_HISTORY_INTERVAL_SECONDS` | 900 |
+| `code_pr_history` | Merged-PR history sync from the GitHub REST API, or a Forgejo host's (cursor-resumable). | `LOOM_CODE_PR_HISTORY_ENABLED` | False | `LOOM_CODE_PR_HISTORY_INTERVAL_SECONDS` | 900 |
 | `code_scip_apply` | Apply staged SCIP deltas to the compiler-grade tier. | `LOOM_CODE_SCIP_APPLY_ENABLED` | False | `LOOM_CODE_SCIP_APPLY_INTERVAL_SECONDS` | 60 |
 | `code_scip_delta` | Per-merge compiler-tier freshness: scip-clang deltas. | `LOOM_CODE_SCIP_DELTA_ENABLED` | True | `LOOM_CODE_SCIP_DELTA_INTERVAL_SECONDS` | 300 |
 | `code_scip_full` | C++ full re-index, one entry per pass. | `LOOM_CODE_SCIP_FULL_ENABLED` | True | `LOOM_CODE_SCIP_FULL_INTERVAL_SECONDS` | 900 |

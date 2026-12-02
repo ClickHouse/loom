@@ -796,8 +796,9 @@ HTTP_PHASES = (
     "_read_body",
     "_authorize",
     "_bind_context_and_policy",
+    "_stamp_admitted_tenant",
     "_idempotency_gate",
-    "_start_telemetry",
+    "_grant_capture_level",
     "_run_handler",
     "_finish_success",
 )

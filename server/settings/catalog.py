@@ -68,7 +68,7 @@ class AssistantSettings(BaseModel):
     # Seconds one assistant answer may run, and how long its delegated token lives.
     assistant_answer_ttl_s: int = Field(default=600, ge=60, le=3600)
     # The share of a namespace's daily model cost cap the assistant may spend, so
-    # questions cannot spend what extraction and the conflict resolver need.
+    # questions cannot spend what the capped workers and request steps need.
     assistant_budget_share: float = Field(default=0.5, gt=0, le=1)
     # Answers one web process runs at once per namespace (a replica runs its web
     # workers' count times this); bounds how far answers that each passed the cap check
@@ -166,7 +166,8 @@ class AuthSettings(BaseModel):
     auth_required: bool = True
     # The one namespace auth-off mode serves (SPA identity, dashboard bootstrap,
     # MCP/SDK caller defaults). Ignored when auth is required; `personal-*` and a
-    # mirror's name (`acl-` and 24 hex digits) are reserved and rejected.
+    # mirror's or code store's name (`acl-` or `crs-` and 24 hex digits) are reserved and
+    # rejected.
     default_namespace: str = "local"
 
     @field_validator("default_namespace")
@@ -188,14 +189,15 @@ class AuthSettings(BaseModel):
         `namespace.register` and the create dialog accept). `personal-*` is
         additionally reserved for per-subject auto-provisioning: reusing it
         collides with that scheme and skews the `NOT LIKE 'personal-%'`
-        analytics split in the dashboard. A mirror's name (`acl-` and 24 hex
-        digits) is refused too: the gate refuses every request that names one.
+        analytics split in the dashboard. A mirror's or a code store's name (`acl-` or
+        `crs-` and 24 hex digits) is refused too: the gate refuses every request that
+        names one.
 
         Auth-ON deployments never read the setting, so a stale value left in
         a shared .env must not crash-loop the server/CLI/migrations for a
         mode that ignores it — warn and carry on instead.
         """
-        from server.core.naming import is_mirror_name, validate_namespace_name
+        from server.core.naming import is_reserved_name, validate_namespace_name
 
         v = self.default_namespace
         error: str | None = None
@@ -205,10 +207,11 @@ class AuthSettings(BaseModel):
                 "prefix, which belongs to per-subject auto-provisioning. "
                 "Pick a name that doesn't start with 'personal-'."
             )
-        elif is_mirror_name(v):
+        elif is_reserved_name(v):
             error = (
-                f"LOOM_DEFAULT_NAMESPACE={v!r} has the form 'acl-' and 24 hex digits, which "
-                "is reserved for mirrors and refused on every request. Pick another name."
+                f"LOOM_DEFAULT_NAMESPACE={v!r} has the form 'acl-' or 'crs-' and 24 hex "
+                "digits, which is reserved for mirrors and code stores and refused on every "
+                "request. Pick another name."
             )
         else:
             try:
@@ -944,8 +947,8 @@ class CodeSettings(BaseModel):
     code_result_path_hint_rows: Annotated[int, LIVE] = Field(default=512, ge=1, le=2**32 - 2)
     # --- repository access ---
     # True lets every authenticated principal of the org read every configured
-    # code namespace (right for public or org-internal repos); false leaves reads
-    # to the namespace's own visibility and grants.
+    # standard (not restricted) code namespace (right for public or org-internal
+    # repos); false leaves reads to the namespace's own visibility and grants.
     # Writes stay grant-driven. Per-entry "org_readable" in LOOM_CODE_REPOS_JSON.
     code_org_readable: bool = False
     # The scalar repo entry is public: its namespace registers join_policy=open
@@ -1112,7 +1115,8 @@ class CodeSettings(BaseModel):
     # Max PR heads fetched per shared mirror per ingest pass.
     code_git_pr_head_batch: int = 200
     # PEM bundle git verifies https remotes with, in place of its default roots (a server
-    # under a private authority); under /etc/ssl, which the job sandbox mounts.
+    # under a private authority); under /etc/ssl, which the job sandbox mounts. The
+    # Forgejo REST client verifies a Forgejo host against it too.
     # code_git_proxy_ca_file takes its place through the proxy. Empty = default roots.
     code_git_ca_file: str = ""
     # The code index's network git (clone, fetch, ls-remote, submodule update) through
@@ -1346,9 +1350,10 @@ class CodeSettings(BaseModel):
     code_crossref_enabled: bool = True
     # Seconds between crossref passes.
     code_crossref_interval_seconds: int = 1800
-    # Directory of the per-entry lock files every compiler-tier pass on this
-    # host takes (`scip.<org>.<namespace>.lock`): a full re-index and a delta
-    # never work on one entry at once; different entries run side by side.
+    # Directory of the per-entry lock files the C/C++ code_scip_full and
+    # code_scip_delta passes on this host take (`scip.<org>.<namespace>.lock`): a
+    # full re-index and a delta never work on one entry at once; different
+    # entries run side by side.
     # `loom code entry-lock` takes the same lock.
     code_scip_lock_dir: str = "var/cron/locks"
     # TypeScript compiler-tier deltas: scip-typescript over an entry with
@@ -1402,7 +1407,8 @@ class CodeSettings(BaseModel):
     code_scip_go_private: str = ""
 
     # --- PR history ---
-    # Merged-PR history sync (GitHub REST, cursor-resumable).
+    # Merged-PR history sync (GitHub REST, or the REST API of a Forgejo host;
+    # cursor-resumable).
     code_pr_history_enabled: bool = False
     # Seconds between PR-history sync passes.
     code_pr_history_interval_seconds: int = 900
@@ -1782,6 +1788,14 @@ class CodeSettings(BaseModel):
     # unless the query asks for documentation or the search is constrained to paths;
     # 1.0 = off.
     code_search_prose_penalty: float = 0.25
+    # Fusion multiplier for generated files (the path shapes code.symbol ranks last, such
+    # as `*.pb.go`, `*_pb2.py` and `generated/`, plus code_search_generated_globs) unless
+    # the search is constrained to paths or is a symbol lookup; 1.0 = off.
+    code_search_generated_penalty: float = Field(default=1.0, ge=0.0, le=1.0)
+    # CSV of rg-style globs (`clients/**`, `**/openapi.json`) naming more generated files
+    # for code_search_generated_penalty; a comma inside `{...}` stays in its glob
+    # (`clients/{web,mobile}/api.py`); empty = the built-in path shapes only.
+    code_search_generated_globs: str = ""
     # Chunk-kind ranking prior when the request names none: structural boosts the
     # kind named by the question; flat/default apply fixed tables; functions_first
     # applies flat's and ranks an issue body functions first; off disables it.
@@ -4497,6 +4511,8 @@ class ObservabilitySettings(BaseModel):
     # Comma-separated path regexes the FastAPI instrumentation opens no span
     # for (health polls). "" = instrument every path but the sign-in routes
     # (/oauth/ and /v1/connect/), which are always left out: their URLs carry codes.
+    # Call spans (an HTTP op or an MCP `tools/call`) are still recorded on an
+    # excluded path.
     otel_excluded_urls: str = "/v1/health"
 
     # Scales every op's p99 budget (OP_BUDGETS_P99_MS in server/settings/catalog.py,
@@ -5481,9 +5497,9 @@ class RuntimeSettings(BaseModel):
     # How long a namespace's registry class is kept in the process cache.
     traffic_class_registry_ttl_seconds: int = 300
 
-    # Daily LLM spend cap per namespace, USD: extraction workers skip a
-    # namespace whose rolling 24 h cost reached it. Overridden per namespace by
-    # loom.namespaces.daily_cost_cap_usd; 0.0 disables on both tiers.
+    # Daily LLM spend cap per namespace, USD: the workers and request steps that check it
+    # skip or refuse their model work once the rolling 24 h cost reaches it. Overridden per
+    # namespace by loom.namespaces.daily_cost_cap_usd; 0.0 disables on both tiers.
     default_daily_cost_cap_usd: float = 1.0
     # Separate rolling-24h cap per named user_id within a namespace, USD; 0 disables it.
     # A namespace's daily_user_cost_cap_usd overrides this default when positive.

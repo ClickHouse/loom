@@ -28,6 +28,7 @@ from server.core.errors import (
 from server.core.principals import personal_name
 from server.transport import mcp
 from server.transport.mcp_refusals import classify_tool_errors
+from tests.unit._mcp_request import handle_request
 from tests.unit.mcp_probe import FLAT_PATH, FLAT_TOOL, PATH, TOOL, serve_probe
 
 
@@ -184,7 +185,7 @@ def test_an_mcp_role_refusal_carries_its_class(
         "method": "tools/call",
         "params": {"name": FLAT_TOOL, "arguments": {"org": "acme", "namespace": "team"}},
     }
-    out = asyncio.run(mcp._handle_request(payload, auth=probe["tokens"]["intruder"]))
+    out = asyncio.run(handle_request(payload, auth=probe["tokens"]["intruder"]))
     assert out is not None
     body = out["result"]["structuredContent"]
     assert out["result"]["isError"] is True
@@ -205,7 +206,7 @@ def test_a_code_index_refusal_gets_no_namespace_step(
         "method": "tools/call",
         "params": {"name": TOOL, "arguments": {"org": "acme", "namespace": "team"}},
     }
-    out = asyncio.run(mcp._handle_request(payload, auth=probe["tokens"]["intruder"]))
+    out = asyncio.run(handle_request(payload, auth=probe["tokens"]["intruder"]))
     assert out is not None
     body = out["result"]["structuredContent"]
     assert (body["reason"], body["retryable"]) == ("NO_REPO_ACCESS", False)
