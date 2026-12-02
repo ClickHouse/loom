@@ -27,7 +27,8 @@ Mount these files and directories in the worker:
 - `/etc/loom-source-worker/config.json`: identity, issuer, profiles and limits.
 - `/etc/loom-source-worker/grant-verifier.pem`: public key used to verify grants.
 - `/etc/loom-source-worker/vault-ca.pem`: credential service CA roots, read
-  only when `vault.custom_ca` is `true`; otherwise the bundled public CA set applies.
+  only when `vault.custom_ca` is `true`; otherwise the bundled public CA set
+  applies.
 - `/run/loom-source-worker/credentials/vault-token`: credential service token.
 - `/run/loom-source-worker/socket`: directory mounted by the worker and proxy.
 
@@ -130,8 +131,8 @@ its default first:
   and each upstream request. A read never runs longer than
   `read_limits.timeout_seconds` (at most 30) or its grant.
 - `max_pages` (8, 32): `tools/list` discovery pages.
-- `max_results` (100, 1000): tools in discovery, per page and in total, content parts of a
-  `resources/read` reply, and approved resource IDs.
+- `max_results` (100, 1000): tools in discovery, per page and in total, content
+  parts of a `resources/read` reply, and approved resource IDs.
 - `max_content_bytes` (1,000,000, 4,000,000): the document text.
 - `max_wire_bytes` (4,000,000, 16,000,000): all upstream response bytes in one
   read. At the default, the 16 MiB budget above allows at most four concurrent
@@ -309,12 +310,12 @@ The handler's `429 overloaded` means no read slot is available. The listener
 enforces a separate connection and task limit before the handler runs. When
 that limit is reached, the listener returns a plain-text `503` that the TLS
 proxy passes through. Callers must handle that `503` without expecting the
-worker's JSON envelope. The TLS proxy also answers in plain text without that
-envelope: `404` for query strings and request targets outside the two routes,
-`400` for a body, chunked transfer encoding, a duplicate `Authorization`
-header, an oversized header or a missing client certificate, `413` when a body
-exceeds the proxy's limit, and `502` while the worker is stopped or
-restarting.
+worker's JSON envelope. The TLS proxy also answers with nginx's HTML error
+page, without that envelope: `404` for query strings and request targets
+outside the two routes, `413` for a body over one byte, `400` for a one-byte
+body, chunked transfer encoding, a duplicate `Authorization` header, an
+oversized header or a missing client certificate, `414` for a request line over
+the header buffer, and `502` while the worker is stopped or restarting.
 
 ## Docker Compose
 

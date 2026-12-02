@@ -34,14 +34,14 @@ or credential syntax stops the worker; invalid proxy TLS files stop nginx.
 - `inputs.proxyTlsSecret`: a separate Secret with `server-chain.pem`,
   `server-key.pem` and `client-ca.pem`. Proxy only, read-only at `/etc/nginx/tls`.
 
-Use the [worker config and grant contract](../README.md). Set
-`transport: tls_proxy_unix` in the worker config. Mount the Vault CA bundle and
-set `vault.custom_ca` when the worker must trust that bundle instead of the
-bundled public CA set (certifi). The chart requires the `vault-ca.pem` key even
-when the worker uses the bundled set. Give the Vault token only read authority on the worker's
-dedicated KV v2 connection prefix. The worker reads the token from the mounted
-file, not an environment variable. Neither Loom nor nginx gets this token or
-the upstream credentials.
+Use the [worker config and grant contract](../README.md). Set `transport:
+tls_proxy_unix` in the worker config. Mount the Vault CA bundle and set
+`vault.custom_ca` when the worker must trust that bundle instead of the bundled
+public CA set (certifi). The chart requires the `vault-ca.pem` key even when the
+worker uses the bundled set. Give the Vault token only read authority on the
+worker's dedicated KV v2 connection prefix. The worker reads the token from the
+mounted file, not an environment variable. Neither Loom nor nginx gets this
+token or the upstream credentials.
 
 Provision Secrets from the operator's encrypted secret backend. Configure
 encryption at rest for Kubernetes Secrets, restrict API and node access, and
