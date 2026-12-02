@@ -81,7 +81,8 @@ not cover. Anywhere else no prompt text is sent to the code index.
 `LOOM_PROMPT_PACK=off` stops the pointers, and the block then says
 `loom_code_search` is for code the agent's own search misses and for a task
 that names no file or symbol: run the skill again after setting or unsetting
-it. Codex has no install option, so the variable is the setting: unset or
+it. Either text names `loom_code_edit_context` for reading two or more
+definitions the agent can name in one call. Codex has no install option, so the variable is the setting: unset or
 `auto`, `on` (search whatever index Loom matched to the checkout, a fork's
 parent's or the configured repository's too), or `off`. The `loom-status`
 skill's `pointers` line says why a prompt does or does not get them. `LOOM_PROMPT_CONTEXT=off` stops everything the hooks

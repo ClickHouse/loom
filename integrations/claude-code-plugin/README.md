@@ -32,7 +32,7 @@ revise / read / delete, the working-memory scratchpad, `context.pack`, the
 eight code tools, the ranged read and the pre-edit context, the duplicate
 check, bisect candidates, PR check and blast
 radius, `loom_search`, `loom_activate`, `loom_op`), about 6k
-tokens per `tools/list` in the plugin's compact shapes, of which a session loads none up front; every other op runs through `loom_op {op, arguments}`. The
+tokens per `tools/list` in the plugin's compact shapes, of which a session in an indexed checkout loads one schema up front (`loom_code_edit_context`) and any other session none; every other op runs through `loom_op {op, arguments}`. The
 `mode` plugin setting narrows the listing to one plane ([modes](#modes)). A session that wants another roster, such as the tracker plane, mounts a second MCP entry on it (`?toolset=tracker`). See
 [MCP clients](https://loom.clickhouse.com/docs/features/integrations/mcp-clients/).
 
