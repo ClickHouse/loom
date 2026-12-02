@@ -131,12 +131,13 @@ async def turn(
 ) -> sync.TurnResult:
     """Publish only a complete observation under the exact retained registration."""
     set_query_tag("knowledge.crawl.sync")
-    bounds = crawl_authority.configured_bounds()
     # The pass stops new work at its budget; the authority lasts a little longer, so the
     # checks that close a cut turn and its listing guard still run. The options are read
     # only once `resolve` has validated them.
     authority = await crawl_authority.resolve(
-        source, deadline=run.budget.stop_after + _CLOSE_S, bounds=bounds
+        source,
+        deadline=run.budget.stop_after + _CLOSE_S,
+        bounds=crawl_authority.configured_bounds(),
     )
     asked = json_object(state.get("detail", ""))
     known = await mirrors.live_mirror(source.org, source.namespace)
@@ -191,7 +192,6 @@ async def turn(
                 started,
                 run,
                 result,
-                bounds.groups,
             )
     return result
 
@@ -232,7 +232,6 @@ async def _publish(
     started: datetime,
     run: sync.Pass,
     result: sync.TurnResult,
-    max_groups: int,
 ) -> None:
     result.documents_seen = len(files)
     # A head ClickHouse does not have yet is not among the copies read, so one owed when
@@ -307,7 +306,7 @@ async def _publish(
         mirror_sync._note(result, mirror_sync._HELD_BACK[held_back], first=True)
         return
     async with crawl_authority.current(source).publication_guard(fresh=True):
-        await crawl_publication.groups(source, expansion, started, maximum=max_groups)
+        await crawl_publication.groups(source, expansion, started, maximum=authority.bounds.groups)
         await mirror_store.record_listing(
             source.org,
             source.mirror,
