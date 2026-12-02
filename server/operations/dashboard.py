@@ -253,13 +253,5 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         "knowledge.source.live": (
             "Requires a protected live result view; the dashboard reads stored copies"
         ),
-        "knowledge.source.update": (
-            "agents and `loom knowledge source update` change a source's items; the source "
-            "dialog registers a source with knowledge.source.add"
-        ),
-        "knowledge.source.parse_links": (
-            "agents preview pasted links with it; add and update take links directly; the "
-            "source dialog takes ids"
-        ),
     },
 )
