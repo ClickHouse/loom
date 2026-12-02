@@ -120,7 +120,11 @@ export const SYNC_OFF = "Sync is off on this deployment: sources are stored and 
 
 /** Each kind by the store it reads, as the add form names it; a recording keeps its generic
  *  label, since stored ones may predate the Zoom-only provider. */
-const KIND_LABEL: Record<string, string> = { ...PROVIDER_LABELS, recording: "meeting transcripts" };
+const KIND_LABEL: Record<string, string> = {
+  ...PROVIDER_LABELS,
+  recording: "meeting transcripts",
+  mcp: "worker source",
+};
 
 export function kindLabel(kind: string): string {
   return KIND_LABEL[kind] ?? kind;

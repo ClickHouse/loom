@@ -85,32 +85,39 @@ def candidate(**changes):
     return {"namespace": MIRROR, "source_uri": URI, "doc_version": 10, "revision": 0, **changes}
 
 
-@pytest.mark.parametrize("marked_at_discovery", [True, False])
-async def test_shared_source_with_worker_history_is_never_admitted(
-    world, monkeypatch, marked_at_discovery
-):
-    worker_history = marked_at_discovery
+def _registry(marked: dict[str, bool]) -> AsyncMock:
+    """A registry whose one shared source carries a worker marker once `marked["now"]`."""
 
-    async def registry(statement, *, params):
+    async def answer(statement, *, params):
         assert params == {"org": "acme", "names": ["docs"]}
-        if worker_history and "AND NOT (source_kind = 'mcp' OR kind = 'mcp'" in statement:
+        if marked["now"] and "AND NOT (source_kind = 'mcp' OR kind = 'mcp'" in statement:
             return []
         return [
             {"namespace": "docs", "name": "source", "credential_mode": "shared", "source_id": SID}
         ]
 
-    async def read_registry(org, namespaces):
-        return await active_sources(org, namespaces, ch=ch)
-
     ch = AsyncMock()
-    ch.query_all.side_effect = registry
-    monkeypatch.setattr(app.store, "active_sources", read_registry)
+    ch.query_all.side_effect = answer
+    return ch
+
+
+async def test_a_source_marked_before_discovery_is_never_admitted(world, monkeypatch):
+    ch = _registry({"now": True})
+    monkeypatch.setattr(app.store, "active_sources", lambda org, ns: active_sources(org, ns, ch=ch))
     plan = await app.prepare("acme", ["docs"])
-    if not marked_at_discovery:
-        assert len(await plan.check([candidate()], chunks=True)) == 1
-        worker_history = True
     assert await plan.check([candidate()], chunks=True) == []
-    assert plan.marked is not marked_at_discovery
+    assert not plan.marked
+
+
+async def test_a_source_marked_after_discovery_is_refused_at_the_next_check(world, monkeypatch):
+    marked = {"now": False}
+    ch = _registry(marked)
+    monkeypatch.setattr(app.store, "active_sources", lambda org, ns: active_sources(org, ns, ch=ch))
+    plan = await app.prepare("acme", ["docs"])
+    assert len(await plan.check([candidate()], chunks=True)) == 1
+    marked["now"] = True
+    assert await plan.check([candidate()], chunks=True) == []
+    assert plan.marked
 
 
 async def test_owner_resolution_is_shared_within_one_batch_and_fresh_in_the_next(world):

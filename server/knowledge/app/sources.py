@@ -1156,7 +1156,7 @@ async def handle_knowledge_source_remove(
     return KnowledgeSourceRemoveOutput(name=src.name, documents_pending=pending)
 
 
-async def _require_sync_operator(src: KnowledgeSource) -> None:
+async def _require_syncable(src: KnowledgeSource) -> None:
     _require_native(src)
     if src.credential_mode == "connected":
         from server.knowledge.app.connected_sources import require_operator
@@ -1176,7 +1176,7 @@ async def handle_knowledge_source_sync_now(
     input: KnowledgeSourceSyncNowInput,
 ) -> KnowledgeSourceSyncNowOutput:
     src = await _source_or_404(input.org, input.namespace, input.name)
-    await _require_sync_operator(src)
+    await _require_syncable(src)
     _require_supported_recording_provider(src)
     await _require_source_namespace(input.org, input.namespace)
     async with sources_lease(input.org, input.namespace):
@@ -1189,7 +1189,7 @@ async def handle_knowledge_source_sync_now(
                 f"source {src.name!r} was removed and added again; call "
                 "knowledge.source.sync_now again for the current source"
             )
-        await _require_sync_operator(fresh)
+        await _require_syncable(fresh)
         state = await _read_state(fresh)
         # A full request waiting (an update's) already asks for more: a plain sync now
         # leaves it as it is, neither narrowed nor started over.

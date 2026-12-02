@@ -40,9 +40,11 @@ A source ends with its namespace: `code.repo.remove`, `namespace.delete`,
 its source lease, clearing their credentials, as `code.repo.remove` does today, so no
 source outlives its namespace with a sealed credential or writes back what an erasure
 took. A worker source registration goes inactive with its stored bytes and no queued
-cleanup, since this build has no worker cleanup: copies a later build wrote for it in a
-mirror namespace outlive its namespace's erasure on this build, until a build with
-worker cleanup removes them. `knowledge.source.check`, `remove`, `update`, `rotate`
+cleanup, since this build has no worker cleanup: native mirror retirement finds a
+source's copies from its decoded registration, which this build cannot read for a
+worker row, so it could neither find all of them nor tell them from another source's.
+Copies a later build wrote for it in a mirror namespace therefore outlive its
+namespace's erasure on this build, until a build with worker cleanup removes them. `knowledge.source.check`, `remove`, `update`, `rotate`
 and `sync_now` refuse a worker source with `SOURCE_WORKER_OWNED`, which does not clear
 on retry.
 
