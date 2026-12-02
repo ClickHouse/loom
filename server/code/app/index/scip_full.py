@@ -22,7 +22,7 @@ from server.code.app.index.gitrepo import git_config_env
 from server.code.app.index.output_mask import Unmasked
 from server.code.app.index.sandbox import tool_mounts
 from server.code.app.index.scip_delta import ScipApplyStats, apply_delta
-from server.code.app.index.tier_health import ToolOutputError
+from server.code.app.index.tier_health import ToolOutputError, error_text
 from server.code.app.index.untrusted_files import changed_while_read, open_regular
 from server.core.paths import SCIP_HARNESS_DIR
 from server.settings import settings
@@ -141,7 +141,9 @@ async def run_full_harness(
             readonly=tool_mounts(scip_clang),
         )
     except RuntimeError as e:  # run_harness names its timeout this way
-        return 124, str(e), Unmasked(str(e).encode())
+        logger.warning("scip-full %s: harness stopped: %s", cfg.namespace, e)
+        text = error_text(e)  # the tier's own words for a timeout, else the kind only
+        return 124, text, Unmasked(text.encode())
 
 
 async def full_index(
