@@ -457,6 +457,7 @@ def cmd_restore(args: argparse.Namespace) -> int:
         # A native exit carries its own text; print it before the outcome, as for a failure.
         if isinstance(error, SystemExit) and isinstance(error.code, str):
             print(f"loom cell restore: {error.code}", file=sys.stderr)
+            error.code = 1  # printed once here; the interpreter would print it again
         print(f"loom cell restore: {_UNKNOWN}", file=sys.stderr)
         raise
     except RefusedAfterClaim as error:

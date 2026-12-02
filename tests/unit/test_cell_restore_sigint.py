@@ -222,6 +222,8 @@ async def test_public_restore_transports_identical_native_fatal_after_cleanup(ph
             cell_restore.cmd_restore(argparse.Namespace(cell='first', wait=10))
         except {kind} as caught:
             assert caught is fatal
+            # A native exit's text is printed once, by restore, not again on exit.
+            assert not isinstance(caught, SystemExit) or caught.code == 1
             print('IDENTICAL_FATAL_AT_BOUNDARY', flush=True)
     """)
     process = await asyncio.create_subprocess_exec(
@@ -241,6 +243,8 @@ async def test_public_restore_transports_identical_native_fatal_after_cleanup(ph
         assert b"never retrieved" not in stderr
         # Either fatal leaves an unknown outcome the operator is told about.
         assert b"the outcome is unknown; run the same command again" in stderr
+        if kind == "SystemExit":
+            assert b"loom cell restore: native restore child failure\n" in stderr
     finally:
         if process.returncode is None:
             process.kill()
