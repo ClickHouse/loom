@@ -18,3 +18,14 @@ async def test_a_held_row_is_the_store_s_busy_error() -> None:
     conn.fetchrow.assert_awaited_once_with(
         "SELECT 1 FROM loom.t WHERE k = $1 FOR SHARE NOWAIT", "k"
     )
+
+
+@pytest.mark.asyncio
+async def test_a_free_row_comes_back_and_no_lock_is_taken_outside_a_transaction() -> None:
+    row = {"k": "k"}
+    conn = Mock(is_in_transaction=Mock(return_value=True), fetchrow=AsyncMock(return_value=row))
+    assert await fetchrow_for_share(conn, "SELECT k FROM loom.t", "k") is row
+    conn.is_in_transaction.return_value = False
+    with pytest.raises(RuntimeError, match="requires an authority transaction"):
+        await fetchrow_for_share(conn, "SELECT k FROM loom.t", "k")
+    assert conn.fetchrow.await_count == 1

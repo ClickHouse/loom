@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-import re
 import ssl
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import TYPE_CHECKING, get_args
+from typing import TYPE_CHECKING
 
 from server.knowledge.app.mcp_worker_read import WorkerReadChannel, live_grant_seconds
 from server.knowledge.domain.mcp_worker_source import WorkerMode
@@ -22,8 +21,6 @@ if TYPE_CHECKING:
 _MAX_PROFILES_PER_WORKER = 4096  # not a setting: bounds profile lookup for one worker
 # not a setting: a 4,000,000-byte document at worst-case JSON escaping, plus its envelope
 _MAX_WORKER_RESPONSE_BYTES = 25_000_000
-_DIGEST = re.compile(r"[0-9a-f]{64}")
-_MODES = frozenset(get_args(WorkerMode.__value__))
 
 
 @dataclass(frozen=True, repr=False)
@@ -33,14 +30,9 @@ class WorkerProfile:
     modes: frozenset[WorkerMode]
     team_access: bool = False
 
+    # The strict routes model fixes each field's shape; a profile never names every org.
     def __post_init__(self) -> None:
-        if not (
-            0 < len(self.org) <= 255
-            and self.org != "*"
-            and _DIGEST.fullmatch(self.digest)
-            and self.modes
-            and self.modes <= _MODES
-        ):
+        if self.org == "*":
             raise ValueError("invalid source worker profile")
 
 
@@ -60,7 +52,6 @@ class WorkerRoute:
             and self.tls.check_hostname
             and self.tls.verify_mode == ssl.CERT_REQUIRED
             and self.issuer.isascii()
-            and 0 < len(self.issuer) <= 255
             and 0 < len(self.profiles) <= _MAX_PROFILES_PER_WORKER
             and len({(profile.org, profile.digest) for profile in self.profiles})
             == len(self.profiles)

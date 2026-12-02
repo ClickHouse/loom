@@ -80,9 +80,6 @@ async def current_on(
     conn: Connection, key: ApprovalKey, *, lock: bool = False
 ) -> WorkerApproval | None:
     """The caller uses a transaction for a read it will rely on during a write."""
-    if lock and not conn.is_in_transaction():
-        raise RuntimeError("worker approval lock requires an authority transaction")
-    # Like the account and link rows: a change in progress withholds the frame at once.
     if lock:
         return _result(await fetchrow_for_share(conn, _CURRENT, *key.arguments()))
     return _result(await conn.fetchrow(_CURRENT, *key.arguments()))

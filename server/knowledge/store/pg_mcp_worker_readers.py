@@ -72,8 +72,6 @@ async def current(key: LinkKey) -> Link | None:
 
 
 async def current_on(conn: Connection, key: LinkKey, *, lock: bool = False) -> Link | None:
-    if lock and not conn.is_in_transaction():
-        raise RuntimeError("source reader lock requires an authority transaction")
     if lock:
         return _link(await fetchrow_for_share(conn, _GET, *key.parameters()))
     return _link(await conn.fetchrow(_GET, *key.parameters()))

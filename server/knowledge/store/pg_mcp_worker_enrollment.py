@@ -236,8 +236,6 @@ async def reader_account_on(
     *,
     lock: bool = False,
 ) -> tuple[str, AccountState] | None:
-    if lock:
-        _require_transaction(conn)
     args = (org, namespace, owner, worker_id, connection_id)
     if lock:
         return _reader_account(await fetchrow_for_share(conn, _CURRENT_READER, *args))
