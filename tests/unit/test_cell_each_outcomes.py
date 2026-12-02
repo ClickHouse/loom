@@ -215,3 +215,26 @@ def test_outcome_state_omits_credential_material() -> None:
     encoded = json.dumps(state)
     assert "private_key" not in encoded and "bearer" not in encoded and "credentials" not in encoded
     assert "deployment_id" in encoded and RUN_ID in encoded
+
+
+def test_the_state_file_bounds_arguments_as_the_parser_does(tmp_path: Path) -> None:
+    import hashlib
+
+    module = _module()
+    directory = tmp_path / "private"
+    directory.mkdir(mode=0o700)
+    state = _state(module)
+    command = state["command"]
+
+    def sized(size: int) -> dict[str, Any]:
+        arguments = {**command["arguments"], "value": ""}
+        arguments["value"] = "v" * (size - len(module._json(arguments)))
+        intent = {"action": command["action"], "arguments": arguments}
+        digest = hashlib.sha256(module._json(intent)).hexdigest()
+        return {**state, "command": {**command, "arguments": arguments, "digest": digest}}
+
+    module.write_state(directory / "at.json", sized(module.ARGUMENTS_BYTES), exclusive=True)
+    with pytest.raises(ValueError):
+        module.write_state(
+            directory / "over.json", sized(module.ARGUMENTS_BYTES + 1), exclusive=True
+        )

@@ -41,7 +41,7 @@ DISPATCH_NEEDS_S = _ACTION_WAIT_S + _DISPATCH_MARGIN_S  # not a setting: derived
 # The lifetime a bot's token request asks for: MIN_TOKEN_TTL in server/auth/machines.py,
 # which a cell's bot, allowed at least that, is issued in full.
 TOKEN_LIFETIME_S = 60  # not a setting: the shortest lifetime the server issues
-_BODY_LIMIT = 65536  # not a setting: a cell reporting a smaller one refuses
+_BODY_LIMIT = history.BODY_BYTES
 _CAPABILITIES_LIMIT = 65536  # not a setting: a capabilities answer is far smaller
 # Read rows print only when they carry these fields; newer cells may add more.
 _READ_ROWS = {
@@ -681,7 +681,8 @@ async def _cell(
         preview = _context(target, state)
         preview["attempt"] += 1
         # Unreachable while the state file bounds arguments by ARGUMENTS_BYTES; kept so a
-        # change to either bound cannot send a body the cell refuses unread.
+        # change to either bound records PREFLIGHT_REFUSED, not an unsettled outcome for a
+        # body request_json would refuse to send.
         if len(_encoded({"context": preview, **state["command"]["arguments"]})) > _BODY_LIMIT:
             raise _refuse()
     except Exception as e:  # noqa: BLE001 — preflight has invoked no administration business helper

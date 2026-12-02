@@ -211,8 +211,10 @@ def _settings_set_near_limit() -> list[str]:
         return len(json.dumps(arguments, sort_keys=True, separators=(",", ":")).encode())
 
     # Each control character is sent as a 6-byte escape.
-    value = "\x01" * ((65536 - encoded("")) // 6)
-    assert 65536 - 655 < encoded(value) <= 65536
+    from server.cli.cell_each_state import ARGUMENTS_BYTES, BODY_BYTES
+
+    value = "\x01" * ((BODY_BYTES - encoded("")) // 6)
+    assert ARGUMENTS_BYTES < encoded(value) <= BODY_BYTES
     return ["settings", "set", "name", value]
 
 

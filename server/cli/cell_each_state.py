@@ -82,7 +82,8 @@ _ARGUMENT_TYPES = {
 # The largest `"context":{...},` member has a 32-byte cell name, 64-byte identities sent
 # as \uXXXX escapes and a seven-digit attempt (test_cell_each_command_extensions.py).
 CONTEXT_BYTES = 655  # not a setting: derived from the identity bounds
-ARGUMENTS_BYTES = 65536 - CONTEXT_BYTES  # not a setting: derived
+BODY_BYTES = 65536  # not a setting: a cell reporting a smaller one refuses
+ARGUMENTS_BYTES = BODY_BYTES - CONTEXT_BYTES  # not a setting: derived
 
 
 def _bad() -> ValueError:
