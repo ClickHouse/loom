@@ -19,6 +19,7 @@ from server.core import leases
 from server.erasure.store import steps_ledgers
 from server.erasure.store.predicates import LABEL_ACTOR
 from server.memory.app import run_feedback
+from server.memory.store import usage_credit
 from server.memory.workers import usage_fold
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, migration, view
 
@@ -169,6 +170,15 @@ async def test_a_window_holds_a_credit_and_its_cancellation_together(kept: KeptC
     # r2's label (Jan 7) only; the Jan 8 label is past `until`, bob's is bob's.
     assert (done.used, done.evidence, done.events_written) == (1, 0, 1)
     assert await _totals(kept) == {M1: (0, 1, 1, 4), M2: (1, 0, 0, 0)}
+
+
+async def test_a_run_has_labels_while_any_names_it_netted_or_not(kept: KeptCH) -> None:
+    await _seed_run(kept)
+    assert await usage_credit.run_has_labels("o", "n", "r1", ch=kept)
+    assert not await usage_credit.run_has_labels("o", "n", "r9", ch=kept)
+    assert not await usage_credit.run_has_labels("o", "n2", "r1", ch=kept)
+    await _retract(kept, run_id="r2", ts_from=STARTED, actors=[ALICE])
+    assert await usage_credit.run_has_labels("o", "n", "r2", ch=kept)
 
 
 async def test_a_window_nets_a_compensation_a_clock_behind_wrote(kept: KeptCH) -> None:

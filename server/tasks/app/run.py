@@ -1015,19 +1015,25 @@ async def _caller_actors(org: str) -> list[str]:
 
 
 async def _retract_run(input: RunRetractCreditInput, run_id: str) -> run_feedback.CreditRetraction:
-    """The run's labels: the caller's own, or every principal's for a namespace admin."""
+    """The run's labels: the caller's own, or every principal's for a namespace admin.
+    An admin also reaches labels whose run has no ledger row in the namespace (a
+    `X-Loom-Run-Id` or a search trace's run names any id); with neither a row nor a
+    label, the run answers as missing."""
     from server.auth.authz import row_in_scope
     from server.operations.base import Role
 
+    missing = NotFoundError(
+        f"run {run_id!r} not found in {input.org}/{input.namespace}", run_id=run_id
+    )
     with sequential_reads():
         run = await runs_store.fetch_run(get_client(), input.org, input.namespace, run_id)
-    if run is None or not _run_in_scope(run):
-        raise NotFoundError(
-            f"run {run_id!r} not found in {input.org}/{input.namespace}", run_id=run_id
-        )
+    if run is not None and not _run_in_scope(run):
+        raise missing
     admin = await row_in_scope(input.org, input.namespace, Role.ADMIN, hides_answer=False)
-    started = run.get("started_at")
-    return await run_feedback.retract_credit(
+    if run is None and not admin:
+        raise missing
+    started = (run or {}).get("started_at")
+    done = await run_feedback.retract_credit(
         input.org,
         input.namespace,
         run_id=run_id,
@@ -1039,6 +1045,15 @@ async def _retract_run(input: RunRetractCreditInput, run_id: str) -> run_feedbac
         dry_run=input.dry_run,
         limit=RETRACT_MAX_LABELS,
     )
+    found = done.used or done.evidence or done.harm or done.events_written or done.more
+    # Read after the retraction landed this process's buffer, so a label just posted counts.
+    if (
+        run is None
+        and not found
+        and not await run_feedback.run_has_labels(input.org, input.namespace, run_id)
+    ):
+        raise missing
+    return done
 
 
 async def _retract_window(input: RunRetractCreditInput) -> run_feedback.CreditRetraction:

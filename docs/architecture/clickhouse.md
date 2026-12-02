@@ -689,10 +689,10 @@ with `purge=true`, stale vector caches, runner state, and the supersession rows
   `bumped_at`, SHA-256 digests of `org` and `namespace`, and `memory_id` pages through
   ties. Fixed-width digests fit supported identity sizes within the cursor limit.
   `worker_status` stores the cursor when a pass stops at its time budget, and a complete
-  pass that pending mutations did not skip stores its watermark as `(watermark + 1 s, "",
-"", "")`. An epoch cursor resets the scan only when the totals table is empty, and an
-  empty cursor tells the supervisor to keep its previous value. A cold start resumes from
-  the earlier of the earliest discrepancy and the saved watermark.
+  pass that pending mutations did not skip stores its watermark as
+  `(watermark + 1 s, "", "", "")`. An epoch cursor resets the scan only when the totals
+  table is empty, and an empty cursor tells the supervisor to keep its previous value. A
+  cold start resumes from the earlier of the earliest discrepancy and the saved watermark.
 
   A full-version insert can carry counters read before a fold and replace its result.
   Every pass therefore compares the absolute totals and last-recall time with the live

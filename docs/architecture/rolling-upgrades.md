@@ -1058,7 +1058,10 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     columns, and its census does not count them, so it verifies clean while it leaves the
     namespace's events, or the user's principal and run on the labels N stamped; step 19 of
     the [upgrade procedure](../operations/upgrades.md#upgrade-procedure) and the rollback
-    note run those erasures again once N serves alone.
+    note run those erasures again once N serves alone. N-1 ignores
+    `run.complete`'s `memories_delivered` and credits every `memories_used` key, so the
+    Python SDK's `RunScope` sends as `memories_used` only the used keys among those it
+    delivered (or an answer cited), and N-1 credits the same keys as N.
     `tests/unit/test_usage_credit_retraction_sql.py` and `tests/unit/test_usage_fold_sql.py`
     check N's side, and the mixed-version gate does not check this rule.
 

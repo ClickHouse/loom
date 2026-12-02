@@ -115,6 +115,49 @@ async def test_a_missing_or_out_of_scope_run_answers_not_found(env, monkeypatch,
     assert calls == []
 
 
+async def test_an_admin_reaches_labels_whose_run_has_no_ledger_row(env) -> None:
+    """A label's run may be any id a header or a search trace named: a namespace admin
+    cancels every principal's labels on it with no ledger row to start the read from."""
+    h, state, calls = env
+    state["run"], state["admin"] = None, True
+    out = await h.handle_run_retract_credit(
+        RunRetractCreditInput(org="o", namespace="n", run_id="r1")
+    )
+    assert (out.used_retracted, out.events_written) == (2, 3)
+    (call,) = calls
+    assert (call["run_id"], call["actors"], call["ts_from"]) == ("r1", None, datetime(1970, 1, 1))
+
+
+@pytest.mark.parametrize("labelled", [False, True])
+async def test_an_admin_finds_a_run_with_no_row_missing_only_without_labels(
+    env, monkeypatch, labelled
+) -> None:
+    """No ledger row and no label answers as a missing run; labels already netted to
+    zero answer zero, as a second retraction of a run does."""
+    from server.memory.app import run_feedback
+
+    h, state, calls = env
+    state["run"], state["admin"] = None, True
+
+    async def retract(org, namespace, **kw):
+        calls.append(kw)
+        return CreditRetraction(used=0, evidence=0, harm=0, events_written=0, more=False)
+
+    async def run_has_labels(org, namespace, run_id, *, ch=None):
+        return labelled
+
+    monkeypatch.setattr(run_feedback, "retract_credit", retract)
+    monkeypatch.setattr(run_feedback, "run_has_labels", run_has_labels)
+    body = RunRetractCreditInput(org="o", namespace="n", run_id="r1", dry_run=True)
+    if labelled:
+        out = await h.handle_run_retract_credit(body)
+        assert (out.used_retracted, out.events_written) == (0, 0)
+    else:
+        with pytest.raises(NotFoundError):
+            await h.handle_run_retract_credit(body)
+    assert len(calls) == 1
+
+
 async def test_the_window_form_keeps_to_the_callers_labels_even_for_an_admin(env) -> None:
     h, state, calls = env
     state["admin"] = True
@@ -675,16 +718,20 @@ async def test_the_sdk_retracts_a_run_or_a_window(agent) -> None:
     ]
 
 
-async def test_the_sdk_run_scope_sends_what_it_delivered(agent) -> None:
+async def test_a_server_without_delivered_credits_what_the_scope_delivered(agent) -> None:
+    """A server that predates `memories_delivered` (build N-1) credits every
+    `memories_used` key: the scope sends only the used keys it delivered, keeps sending
+    `memories_delivered`, and counts the rest itself."""
     a, sent = agent
-    async with a.run.scope(goal="g") as run:
-        run.used("shown", "capped")
-        run.delivered("shown")
+    async with a.run.scope(goal="g") as bounded:
+        bounded.used("shown", "capped")
+        bounded.delivered("shown")
     async with a.run.scope(goal="g") as run:
         run.used("shown")
     completes = [p for path, p in sent if path == "/v1/run.complete"]
-    assert completes[0]["memories_delivered"] == ["shown"]
-    assert completes[0]["memories_used"] == ["shown", "capped"]
+    assert completes[0]["memories_used"] == completes[0]["memories_delivered"] == ["shown"]
+    assert bounded.completed is not None and bounded.completed["undelivered"] == 1
+    assert completes[1]["memories_used"] == ["shown"]
     assert "memories_delivered" not in completes[1]
 
 
@@ -709,8 +756,8 @@ async def test_the_keys_an_answer_cited_count_as_delivered(agent) -> None:
 
 
 async def test_a_scope_that_delivered_more_than_complete_takes_still_closes(agent) -> None:
-    """run.complete takes at most 500 delivered keys; the scope sends only the used keys
-    among those it delivered, which the server credits the same."""
+    """run.complete takes at most 500 keys in each list; the scope sends only the used
+    keys among those it delivered, in both."""
     from server.tasks.api.models_run import RunCompleteInput
 
     a, sent = agent
@@ -718,7 +765,7 @@ async def test_a_scope_that_delivered_more_than_complete_takes_still_closes(agen
         run.delivered(*(f"k{i}" for i in range(600)))
         run.used("k7", "never-shown", "k599")
     (complete,) = [p for path, p in sent if path == "/v1/run.complete"]
-    assert complete["memories_delivered"] == ["k7", "k599"]
+    assert complete["memories_used"] == complete["memories_delivered"] == ["k7", "k599"]
     RunCompleteInput.model_validate(complete)
 
 

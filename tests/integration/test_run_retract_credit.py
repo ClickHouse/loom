@@ -2,8 +2,8 @@
 its own principal posted on a run, a namespace admin's dry run sees every principal's, a
 second call writes nothing, a run the namespace does not hold answers 404, and an admin
 and a writer retracting one run at once cancel each label once. A `memory.outcome` label
-bound to a run by `X-Loom-Run-Id` goes with the run, and the window form cancels only the
-caller's own labels.
+bound to a run by `X-Loom-Run-Id` goes with the run, an admin cancels one bound to a run
+the ledger never held, and the window form cancels only the caller's own labels.
 
 Needs a server that enforces auth (the isolation step of CI); skips otherwise, and without
 LOOM_BASE_URL (tests/integration/conftest.py).
@@ -12,6 +12,7 @@ LOOM_BASE_URL (tests/integration/conftest.py).
 from __future__ import annotations
 
 import asyncio
+import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -193,3 +194,50 @@ async def test_a_run_bound_outcome_and_a_window_of_own_labels_are_retracted(
         assert _labels_by_actor(ch_client, org) == {mine: 0, theirs: 1}
         again = await _ok(c, alice, "run.retract_credit", window)
         assert again["events_written"] == 0
+
+
+@pytest.mark.asyncio
+async def test_an_admin_retracts_a_run_the_ledger_never_held(
+    control_plane_url: str, ch_client: Any, mint_test_token: Any
+) -> None:
+    """`X-Loom-Run-Id` names any run: a label bound to one the namespace's ledger never
+    began is out of a writer's run form, an admin cancels it, and a run with neither a
+    ledger row nor a label answers 404 to the admin too."""
+    org, ns = unique_org("retract-unledgered"), "credit"
+    alice = mint_test_token(org=org, namespaces=[ns], subject=ALICE)
+    bob = mint_test_token(org=org, namespaces=[ns], subject=BOB)
+    admin = mint_test_token(org=org, namespaces=[ns], roles=["admin"], subject=ADMIN)
+    base = {"org": org, "namespace": ns, "agent": "bot"}
+    run_id = f"client-run-{uuid.uuid4().hex[:8]}"
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=30) as c:
+        r = await c.post("/v1/run.get", json={**base, "run_id": "r"})
+        if r.status_code == 200:
+            pytest.skip("the server does not enforce auth")
+        await _ok(c, alice, "memory.set", {**base, "memory_key": "ci/runner", "value": "drifted"})
+        bound = await c.post(
+            "/v1/memory.outcome",
+            json={**base, "memory_key": "ci/runner", "outcome": "used"},
+            headers={"Authorization": f"Bearer {bob}", "X-Loom-Run-Id": run_id},
+        )
+        assert bound.status_code == 200 and bound.json()["recorded"], bound.text[:400]
+
+        async def labelled() -> bool:
+            return _net(ch_client, org, run_id) == {f"process:{BOB}": 1}
+
+        await eventually(labelled, description="the bound outcome to flush")
+
+        async def status(token: str, rid: str) -> int:
+            r = await c.post(
+                "/v1/run.retract_credit",
+                json={**base, "run_id": rid},
+                headers={"Authorization": f"Bearer {token}"},
+            )
+            return r.status_code
+
+        assert await status(alice, run_id) == 404
+        out = await _ok(c, admin, "run.retract_credit", {**base, "run_id": run_id})
+        assert (out["used_retracted"], out["events_written"]) == (1, 1)
+        assert _net(ch_client, org, run_id) == {f"process:{BOB}": 0}
+        again = await _ok(c, admin, "run.retract_credit", {**base, "run_id": run_id})
+        assert (again["used_retracted"], again["events_written"]) == (0, 0)
+        assert await status(admin, "never-posted") == 404

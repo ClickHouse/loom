@@ -558,19 +558,20 @@ class RunScope:
                 outcome = "negative"
             elif status == "completed" and self.used_keys:
                 outcome = "positive"
-        delivered = None
+        used, delivered = list(self.used_keys), None
         if self.delivered_keys is not None:
-            # The server credits only the used keys among the delivered ones: sending
-            # just those keeps the list within run.complete's bound.
+            # Only the used keys among the delivered ones earn credit. Sending just those
+            # as memories_used keeps the list within run.complete's bound, and a server
+            # that does not know memories_delivered credits the same keys.
             shown = {k.strip() for k in (*self.delivered_keys, *self.cited_keys)}
-            delivered = [k for k in self.used_keys if k.strip() in shown]
+            delivered = [k for k in used if k.strip() in shown]
         try:
             self.completed = await self._client.complete(
                 self.run_id,
                 status=status,
                 final_response=self.final_response,
                 confidence=self.confidence,
-                memories_used=list(self.used_keys),
+                memories_used=used if delivered is None else delivered,
                 memories_delivered=delivered,
                 outcome=outcome,
                 duration_ms=int((time.perf_counter() - self._t0) * 1000),
@@ -578,4 +579,7 @@ class RunScope:
             )
         except Exception:  # noqa: BLE001 — the ledger never masks the block's outcome
             self.completed = None
+        if isinstance(self.completed, dict) and delivered is not None:
+            # The server saw only the delivered keys: the client counts the rest.
+            self.completed["undelivered"] = len(used) - len(delivered)
         return False

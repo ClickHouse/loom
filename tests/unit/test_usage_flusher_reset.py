@@ -150,3 +150,44 @@ async def test_a_drain_waits_for_the_flush_already_sending_its_labels(
         assert [len(rows) for _, rows in ch.inserted] == [1]
     finally:
         usage._reset_for_tests()
+
+
+@pytest.mark.asyncio
+async def test_a_full_buffer_flushes_beside_a_flush_already_sending(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The flush loop's insert is in flight: the request whose event fills the buffer
+    sends its own batch at once instead of waiting behind it."""
+    sent = asyncio.Event()
+    answer = asyncio.Event()
+
+    class _Slow(_CH):
+        async def insert(self, table, rows, settings=None, **_):
+            if not sent.is_set():
+                sent.set()
+                await answer.wait()
+            await super().insert(table, rows, settings)
+
+    ch = _Slow()
+    monkeypatch.setattr(usage, "_ensure_usage_flusher_started", lambda: None)
+    monkeypatch.setattr(usage, "_default_client", lambda: ch)
+    usage._reset_for_tests()
+    try:
+        await usage.record_usage_event(memory_id="m", org="o", namespace="n", event_type="recall")
+        loop_flush = asyncio.create_task(usage._flush_usage_buffer_now(background=True))
+        await sent.wait()
+
+        async def fill() -> None:
+            for _ in range(usage._USAGE_BUFFER_MAX):
+                await usage.record_usage_event(
+                    memory_id="m", org="o", namespace="n", event_type="recall", ch=ch
+                )
+
+        await asyncio.wait_for(fill(), timeout=5)
+        assert not loop_flush.done()
+        assert [len(rows) for _, rows in ch.inserted] == [usage._USAGE_BUFFER_MAX]
+        answer.set()
+        assert await loop_flush is True
+        assert [len(rows) for _, rows in ch.inserted] == [usage._USAGE_BUFFER_MAX, 1]
+    finally:
+        usage._reset_for_tests()

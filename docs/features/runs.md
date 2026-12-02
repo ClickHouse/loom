@@ -116,8 +116,11 @@ to its newest credit or recall that still counts, or to its own write when none 
 the decay a boost fades by does not restart.
 
 - `run_id` addresses one run. A writer cancels the labels its own principal posted on
-  it, and a namespace admin cancels every principal's labels. A run the caller cannot see
-  answers as not found.
+  it, and needs the run's row in the namespace's run ledger: a run the writer cannot see
+  answers as not found. A namespace admin cancels every principal's labels, and also
+  reaches labels whose run has no ledger row in the namespace, since `X-Loom-Run-Id` and
+  `memory.outcome_run` can name a run that `run.begin` never opened there. With neither a
+  ledger row nor a label of the run, the call answers as not found.
 - `since` and `until`, instead of `run_id`, address a window of at most 30 days, in any
   run or none. They cancel only the caller's own labels, admin or not. `until` defaults
   to now. A label's credit time is a whole second, and an `until` inside a second takes
@@ -269,7 +272,9 @@ run, for callers that grade in bulk rather than naming keys.
 The Python SDK's `run.scope` opens the run on entry and closes it on exit. The keys a
 `memory.ask` answer cited inside the block, plus any passed to `used()`, become
 `memories_used`. Once `delivered()` names the keys the client put in front of the model,
-only the used keys among them and the cited ones earn credit. An exception closes the run
+only the used keys among them and the cited ones earn credit: the scope sends just those
+as `memories_used`, so a server that predates `memories_delivered` credits the same
+keys, and `run.completed["undelivered"]` counts the rest. An exception closes the run
 as `failed` (outcome negative) and then propagates. Writes inside the block carry the
 run's id.
 

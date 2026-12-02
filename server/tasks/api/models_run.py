@@ -240,12 +240,14 @@ class RunRetractCreditInput(BaseModel):
     org: str
     namespace: str
     # The run whose credit to cancel ("" = none; set it or `since`, not both): the
-    # caller's own labels on it, or every principal's for an admin of the namespace.
+    # caller's own labels on it, or every principal's for an admin of the namespace, who
+    # also reaches a run with labels but no ledger row there.
     run_id: str = Field(default="", max_length=128)
     # Start of the window (UTC), at most 30 days before `until`; set it or `run_id`, not
     # both: the caller's own labels credited at or after it, in any run or none.
     since: datetime | None = None
-    # End of the window, exclusive (UTC); unset or later than now means now.
+    # End of the window, exclusive (UTC); unset or later than now means now, and an
+    # `until` inside a second covers that whole second (a credit time is whole seconds).
     until: datetime | None = None
     # True reports what would be cancelled and writes nothing.
     dry_run: bool = False

@@ -534,11 +534,14 @@ async def _derive_watermark(ch: _CHClient, hwm: datetime) -> datetime:
 # beside run.retract_credit's compensations (its negative labels): their count, so a
 # memory whose every credit a retraction cancelled is refolded with every total at 0, and
 # the newest time of a credit that still counts, which stands for the totals'
-# `bumped_at` (a compensation's own time) as the memory's last activity. Events are netted
-# per label first, under the keys a compensation copies, so a cancelled label adds no
-# time; a credit's time is its `credited_at`. A server event (no run and no principal,
-# such as an answer's citation) is out of a retraction's reach, so its events are summed
-# once per keys rather than per second, which keeps a much-cited memory to a few groups.
+# `bumped_at` (a compensation's own time) as the memory's last activity. A label a
+# compensation names (its keys, which the compensation copies, are among the batch's
+# negative events') is netted on its own first, so a cancelled label adds no time; every
+# other event is never cancelled and is summed once per memory and kind with its newest
+# time. A memory cited or labelled in thousands of runs then takes a few groups plus one
+# per label a retraction cancelled, not one per label. A credit's time is its
+# `credited_at`. The match leaves out the org and namespace: another scope's events of a
+# shared memory id are at most netted on their own too, which is always right.
 # `written_at` is the memory's own write, the clock of a retracted memory nothing else
 # counts for. Recalls, most of a namespace's events, are dropped in PREWHERE before the
 # scope test and the aggregation: none is a credit or a compensation, and their newest
@@ -565,14 +568,20 @@ IDENTITY_STATEMENT = f"""
                    maxIf(newest, net > 0) AS last_credited
             FROM (
                 SELECT org, namespace, memory_id, event_type,
-                       if(run_id = '' AND actor = '', toDateTime(0), credited_at) AS label_at,
                        max(credited_at) AS newest,
                        sum(event_count) AS net, countIf(event_count < 0) AS cancels
                 FROM loom.memory_usage_events
                 PREWHERE event_type != 'recall'
                 WHERE {_FOLD_SCOPE}
-                GROUP BY org, namespace, memory_id, event_type, label_at,
-                         run_id, actor, agent, consumer
+                GROUP BY org, namespace, memory_id, event_type,
+                         if((memory_id, event_type, credited_at, run_id, actor, agent, consumer)
+                                IN (SELECT memory_id, event_type, credited_at, run_id, actor,
+                                           agent, consumer
+                                    FROM loom.memory_usage_events
+                                    PREWHERE event_count < 0
+                                    WHERE {_FOLD_SCOPE}),
+                            (credited_at, run_id, actor, agent, consumer),
+                            (toDateTime(0), '', '', '', ''))
             )
             GROUP BY org, namespace, memory_id
         ) AS c ON c.org = m.org AND c.namespace = m.namespace AND c.memory_id = m.memory_id

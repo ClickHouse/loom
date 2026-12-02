@@ -173,9 +173,9 @@ Cancel the usage credit of one run, or of the caller's labels over at most 30 da
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
-| `run_id` | `str` | `''` | The run whose credit to cancel ("" = none; set it or `since`, not both): the caller's own labels on it, or every principal's for an admin of the namespace. |
+| `run_id` | `str` | `''` | The run whose credit to cancel ("" = none; set it or `since`, not both): the caller's own labels on it, or every principal's for an admin of the namespace, who also reaches a run with labels but no ledger row there. |
 | `since` | `datetime \| None` | `None` | Start of the window (UTC), at most 30 days before `until`; set it or `run_id`, not both: the caller's own labels credited at or after it, in any run or none. |
-| `until` | `datetime \| None` | `None` | End of the window, exclusive (UTC); unset or later than now means now. |
+| `until` | `datetime \| None` | `None` | End of the window, exclusive (UTC); unset or later than now means now, and an `until` inside a second covers that whole second (a credit time is whole seconds). |
 | `dry_run` | `bool` | `False` | True reports what would be cancelled and writes nothing. |
 
 | Output field | Type | Meaning |

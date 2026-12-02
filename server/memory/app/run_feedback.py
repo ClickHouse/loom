@@ -134,6 +134,11 @@ async def retract_credit(
     )
 
 
+async def run_has_labels(org: str, namespace: str, run_id: str, *, ch: Any = None) -> bool:
+    """Whether any label a retraction could reach names the run in the namespace."""
+    return await usage_credit.run_has_labels(org, namespace, run_id, ch=ch)
+
+
 async def record_procedure_run(
     *,
     org: str,

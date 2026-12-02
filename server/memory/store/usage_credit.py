@@ -94,6 +94,31 @@ async def net_credit(
         return await (ch or _default_client()).query_all(sql, params=params)
 
 
+async def run_has_labels(
+    org: str, namespace: str, run_id: str, *, ch: _CHClient | None = None
+) -> bool:
+    """Whether a label of a kind a retraction cancels names `run_id` in the namespace,
+    netted to zero or not."""
+    from server.core.ch import sequential_reads
+
+    with sequential_reads():
+        rows = await (ch or _default_client()).query_all(
+            f"""
+            SELECT 1 AS hit FROM {TABLE}
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND run_id = {{run_id:String}} AND event_type IN {{kinds:Array(String)}}
+            LIMIT 1
+            """,
+            params={
+                "org": org,
+                "ns": namespace,
+                "run_id": run_id,
+                "kinds": list(RETRACTABLE_EVENT_TYPES),
+            },
+        )
+    return bool(rows)
+
+
 def compensating_rows(
     org: str, namespace: str, groups: list[dict[str, Any]], *, now: datetime
 ) -> list[dict[str, Any]]:

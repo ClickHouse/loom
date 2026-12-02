@@ -10,6 +10,7 @@ per event would block the read path. Events buffer here and flush periodically
 from __future__ import annotations
 
 import asyncio
+import itertools
 import logging
 from typing import Any
 
@@ -40,9 +41,13 @@ AGENT_LABEL_EVENT_TYPES: tuple[str, ...] = (USED_EVENT, ACTED_EVENT, HARM_EVENT)
 # (back-pressure, not drop). The flush loop drains on cancellation at shutdown.
 _USAGE_BUFFER: list[dict[str, Any]] = []
 _USAGE_BUFFER_LOCK: asyncio.Lock | None = None
-# One flush at a time, from the swap to the insert's answer: a drain that starts while
-# the flush loop's insert is in flight waits for it instead of finding the buffer empty.
-_USAGE_FLUSH_LOCK: asyncio.Lock | None = None
+# The flushes between their swap and their inserts' answer, and the condition (on the
+# buffer's lock) each one's end notifies. Flushes run side by side; only a request's
+# drain waits, for those already in flight at its own swap, so a retraction never reads
+# before the labels the flush loop took are in.
+_IN_FLIGHT: set[int] = set()
+_FLUSH_SEQ = itertools.count()
+_FLUSH_ENDED: asyncio.Condition | None = None
 _USAGE_BUFFER_MAX = 100
 _USAGE_FLUSH_INTERVAL_S = 0.5
 _USAGE_FLUSH_TASK: asyncio.Task[None] | None = None
@@ -62,18 +67,33 @@ async def _flush_usage_buffer_now(ch: _CHClient | None = None, *, background: bo
     agents' labels. No-op when empty. `background=False` for the flush a request waits
     on (the buffer is full, a retraction reads right after). False when agents' labels
     did not land and were queued again."""
-    async with _flush_lock():
-        return await _flush_once(ch, background=background)
+    landed, _ = await _flush_once(ch, background=background)
+    return landed
 
 
-async def _flush_once(ch: _CHClient | None, *, background: bool) -> bool:
+async def _flush_once(ch: _CHClient | None, *, background: bool) -> tuple[bool, set[int]]:
+    """This flush's answer, and the flushes already in flight when it swapped."""
     global _USAGE_BUFFER, _LABEL_RETRY
     async with _buffer_lock():
+        earlier = set(_IN_FLIGHT)
         if not _USAGE_BUFFER and not _LABEL_RETRY:
-            return True
+            return True, earlier
         batch, _USAGE_BUFFER = _USAGE_BUFFER, []
         retry, _LABEL_RETRY = _LABEL_RETRY, []
-    ch = ch or _default_client()
+        me = next(_FLUSH_SEQ)
+        _IN_FLIGHT.add(me)
+    try:
+        return await _insert_batch(ch or _default_client(), batch, retry, background), earlier
+    finally:
+        async with _flush_ended():
+            _IN_FLIGHT.discard(me)
+            _flush_ended().notify_all()
+
+
+async def _insert_batch(
+    ch: _CHClient, batch: list[dict[str, Any]], retry: list[dict[str, Any]], background: bool
+) -> bool:
+    global _USAGE_BUFFER, _LABEL_RETRY
     landed = True
     labels = retry + [e for e in batch if e["actor"]]
     events = [e for e in batch if not e["actor"]]
@@ -108,9 +128,16 @@ async def _flush_once(ch: _CHClient | None, *, background: bool) -> bool:
 async def drain(*, background: bool = True) -> bool:
     """Shutdown: the buffered labels land before the ClickHouse client goes
     (`boot.drain_writes`); the flush loop's own cancel-path flush runs too late. A
-    request that reads its own labels next passes `background=False`, and reads them
-    only when this answers True: every label this process buffered has landed."""
-    return await _flush_usage_buffer_now(background=background)
+    request that reads its own labels next passes `background=False`: it also waits for
+    the flushes in flight when it swapped, and reads the labels only when this answers
+    True: every label this process buffered has landed."""
+    landed, earlier = await _flush_once(None, background=background)
+    if background:
+        return landed
+    async with _flush_ended():
+        await _flush_ended().wait_for(lambda: not earlier & _IN_FLIGHT)
+        # A label an earlier flush could not land is queued again, not in.
+        return landed and not _LABEL_RETRY
 
 
 # The flush loop runs in a detached (empty) context; the tag names its inserts
@@ -144,12 +171,12 @@ def _buffer_lock() -> asyncio.Lock:
     return _USAGE_BUFFER_LOCK
 
 
-def _flush_lock() -> asyncio.Lock:
-    """The flush's lock, created on first use."""
-    global _USAGE_FLUSH_LOCK
-    if _USAGE_FLUSH_LOCK is None:
-        _USAGE_FLUSH_LOCK = asyncio.Lock()
-    return _USAGE_FLUSH_LOCK
+def _flush_ended() -> asyncio.Condition:
+    """The condition a flush's end notifies, on the buffer's lock, created on first use."""
+    global _FLUSH_ENDED
+    if _FLUSH_ENDED is None:
+        _FLUSH_ENDED = asyncio.Condition(_buffer_lock())
+    return _FLUSH_ENDED
 
 
 def _ensure_usage_flusher_started() -> None:
@@ -175,13 +202,14 @@ def _reset_for_tests() -> None:
     client; the lock and task are dropped so the next recorder starts a
     fresh flusher.
     """
-    global _USAGE_BUFFER, _USAGE_BUFFER_LOCK, _USAGE_FLUSH_LOCK, _USAGE_FLUSH_TASK, _LABEL_RETRY
+    global _USAGE_BUFFER, _USAGE_BUFFER_LOCK, _FLUSH_ENDED, _USAGE_FLUSH_TASK, _LABEL_RETRY
     _USAGE_BUFFER = []
     _LABEL_RETRY = []
+    _IN_FLIGHT.clear()
     task = _USAGE_FLUSH_TASK
     _USAGE_FLUSH_TASK = None
     _USAGE_BUFFER_LOCK = None
-    _USAGE_FLUSH_LOCK = None
+    _FLUSH_ENDED = None
     if task is not None and not task.done():
         task.cancel()
 
