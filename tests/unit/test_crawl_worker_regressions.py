@@ -606,3 +606,32 @@ async def test_a_drive_rate_limit_while_listing_reads_as_rate_limited(world: _Wo
     world.handle = provider
     result, _ = await _work(world)
     assert result.status == "rate_limited" and not world.listings
+
+
+async def test_a_refused_drive_credential_while_listing_reads_as_invalid(world: _World) -> None:
+    await _register(world)
+    original = world.handle
+
+    async def provider(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "www.googleapis.com" and request.url.path == "/drive/v3/files":
+            return httpx.Response(401, json={"error": {"status": "UNAUTHENTICATED"}})
+        return await original(request)
+
+    world.handle = provider
+    result, _ = await _work(world)
+    assert result.status == "credential_invalid" and not world.listings
+
+
+async def test_an_incomplete_listing_fails_the_turn_as_incomplete(world: _World) -> None:
+    await _register(world)
+    original = world.handle
+
+    async def provider(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "www.googleapis.com" and request.url.path == "/drive/v3/files":
+            return httpx.Response(200, json={"files": [], "incompleteSearch": True})
+        return await original(request)
+
+    world.handle = provider
+    result, _ = await _work(world)
+    assert (result.status, result.error) == ("failed", "crawl observation incomplete")
+    assert not world.listings and not world.document_writes

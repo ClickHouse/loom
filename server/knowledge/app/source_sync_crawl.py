@@ -40,8 +40,8 @@ async def observe(
     run: sync.Pass,
     *,
     maximum_files: int,
-    observations: dict[str, items.Listing] | None = None,
-    result: sync.TurnResult | None = None,
+    observations: dict[str, items.Listing],
+    result: sync.TurnResult,
 ) -> tuple[Expansion, tuple[File, ...]]:
     """No partial person's listing, membership or ACL reaches persistent storage."""
     source = authority.source
@@ -66,28 +66,21 @@ async def observe(
         await token.check()
         if listing.ran_out:
             raise TimeoutError("crawl union exceeds the pass budget")
-        if result is not None:
-            sync._note_listing(result, listing)
-        visibility = result if result is not None else sync.TurnResult()
-        if not await sync._items_visible(token, source.items, visibility, run.budget.exhausted):
-            if sync.TurnMark.PASS_BOUND in visibility.marks:
+        # A crawl publishes only a whole union, so a listing the store could not search
+        # whole, one that cut its walk, or one whose item listed nothing stops the turn.
+        if not listing.whole or listing.lost_item or listing.walk_cut:
+            raise ValueError("crawl listing is incomplete")
+        for note in listing.notes:
+            mirror_sync._note(result, note)
+        if not await sync._items_visible(token, source.items, result, run.budget.exhausted):
+            if sync.TurnMark.PASS_BOUND in result.marks:
                 raise TimeoutError("crawl union exceeds the pass budget")
             raise VendorError("crawl selected items unavailable")
-        if not visibility.complete:
+        if not result.complete:
             raise VendorError("crawl selected items unavailable")
-        if observations is not None:
-            observations[person.id] = listing
+        observations[person.id] = listing
         await _read_permissions(token, listing.files, permissions_of, run, result)
-        union.add(
-            person,
-            listing.files,
-            whole=(
-                listing.whole
-                and not listing.ran_out
-                and not listing.lost_item
-                and not listing.walk_cut
-            ),
-        )
+        union.add(person, listing.files)
     await authority.validate()
     files = union.complete()
     addresses = {sync.source_uri_of(file.metadata) for file in files}
@@ -101,7 +94,7 @@ async def _read_permissions(
     files: list[dict[str, Any]],
     permissions_of: dict[tuple[str, str], Any],
     run: sync.Pass,
-    result: sync.TurnResult | None,
+    result: sync.TurnResult,
 ) -> None:
     """Fill each listed file's missing permission list, paced and budgeted. One good read
     of a revision serves every later person who lists it; a failed read reads `unread`
@@ -125,8 +118,7 @@ async def _read_permissions(
             raise
         except gdrive.VendorError:
             file["permissions"] = None
-            if result is not None:
-                mirror_sync._note(result, "permissions: a file's list could not be read")
+            mirror_sync._note(result, "permissions: a file's list could not be read")
         permissions_of[seen] = file["permissions"]
         await token.check()
         await asyncio.sleep(mirror_sync.PERMISSIONS_PACE_S)

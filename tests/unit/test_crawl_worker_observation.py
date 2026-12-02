@@ -24,7 +24,6 @@ pytestmark = [pytest.mark.asyncio, pytest.mark.claim_cap]
 def _file(id: str = "file") -> dict[str, Any]:
     return {
         "id": id,
-        "version": "1",
         "name": "Private meeting",
         "mimeType": "application/vnd.google-apps.document",
         "modifiedTime": "2026-01-01T00:00:00.000Z",
@@ -60,7 +59,9 @@ async def test_actual_native_single_item_observation_keeps_ownership_without_own
 
     crawl_world.handle = provider
     authority = await _authority(crawl_world)
-    expansion, files = await source_sync_crawl.observe(authority, _run(), maximum_files=2)
+    expansion, files = await source_sync_crawl.observe(
+        authority, _run(), maximum_files=2, observations={}, result=sync.TurnResult()
+    )
     (file,) = files
     assert file.id == "file" and file.access.emails == ("one@example.com",)
     assert not file.access.owner and expansion.people[0].id == "provider-one"
@@ -112,7 +113,13 @@ async def test_incomplete_search_or_global_file_cap_never_produces_union(
 
     crawl_world.handle = provider
     with pytest.raises(ValueError if incomplete else TooLarge):
-        await source_sync_crawl.observe(await _authority(crawl_world), _run(), maximum_files=1)
+        await source_sync_crawl.observe(
+            await _authority(crawl_world),
+            _run(),
+            maximum_files=1,
+            observations={},
+            result=sync.TurnResult(),
+        )
     assert len(crawl_world.native_requests) == (1 if incomplete else 2)
     assert not crawl_world.writes
 
@@ -133,5 +140,11 @@ async def test_native_response_after_registrant_loss_is_not_a_complete_observati
 
     crawl_world.handle = provider
     with pytest.raises(PermissionError):
-        await source_sync_crawl.observe(await _authority(crawl_world), _run(), maximum_files=2)
+        await source_sync_crawl.observe(
+            await _authority(crawl_world),
+            _run(),
+            maximum_files=2,
+            observations={},
+            result=sync.TurnResult(),
+        )
     assert len(crawl_world.native_requests) == 1 and not crawl_world.writes

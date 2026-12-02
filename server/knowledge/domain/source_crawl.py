@@ -173,8 +173,9 @@ class Union:
         if type(self.maximum_files) is not int or self.maximum_files <= 0:
             raise ValueError("crawl file bound refused")
 
-    def add(self, person: Person, files: list[dict[str, Any]], *, whole: bool) -> None:
-        if person not in self.expansion.people or person.id in self._done or not whole:
+    def add(self, person: Person, files: list[dict[str, Any]]) -> None:
+        """Add one person's whole listing."""
+        if person not in self.expansion.people or person.id in self._done:
             raise ValueError("crawl listing is incomplete or changed")
         observed: set[str] = set()
         next_files = dict(self._files)
@@ -182,9 +183,7 @@ class Union:
             identifier = file.get("id")
             if not isinstance(identifier, str) or not identifier or identifier in observed:
                 raise ValueError("crawl file identity is ambiguous")
-            if not any(
-                isinstance(file.get(k), str) and file[k] for k in ("version", "modifiedTime")
-            ):
+            if not isinstance(file.get("modifiedTime"), str) or not file["modifiedTime"]:
                 raise ValueError("crawl file revision is unavailable")
             observed.add(identifier)
             access = crawl_access(person, file)
