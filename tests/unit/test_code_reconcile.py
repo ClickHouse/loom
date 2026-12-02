@@ -606,3 +606,68 @@ def test_the_cli_heal_re_resolves_the_dependents_of_what_it_healed(
     assert events == ["dependents_owed", "heal", "step", "dependents_owed"], (
         "recorded before the heal, cleared after the step"
     )
+
+
+@pytest.mark.parametrize("outright", [False, True])
+def test_a_cli_heal_whose_step_queues_failed_paths_heals_its_next_batch(
+    monkeypatch: pytest.MonkeyPatch, outright: bool
+) -> None:
+    """A dependents step that ran but failed on some of its paths queued them and
+    cleared the batch's record, so `loom code reconcile --heal` goes on to its next
+    batch; it still exits 1. Only a step that failed outright stops the run, its
+    record kept for the next."""
+    import argparse
+    import types
+    from unittest.mock import AsyncMock
+
+    from server.cli import code_maintenance
+    from server.code.app.index import dependents, gitrepo, reconcile
+    from server.code.store import index as code_index
+    from server.core import ch as ch_mod
+    from server.embedding import embedder as embedder_mod
+    from server.settings import settings
+
+    head = "h" * 40
+    cfg = types.SimpleNamespace(org="o", namespace="n", git_dir="/g", git_branch="main")
+    heals: list[list[str]] = []
+
+    async def find(*_a: Any, **_k: Any) -> Any:
+        return reconcile.ReconcileResult(head=head, stale=["src/a.py", "src/b.py"])
+
+    async def do_heal(_repo: Any, _cfg: Any, _head: str, paths: list[str], **_k: Any) -> Any:
+        heals.append(list(paths))
+        return types.SimpleNamespace(
+            files=len(paths), chunks_new=0, chunks_moved=0, symbols_moved=0, errors=0
+        )
+
+    async def resolve(_repo: Any, _cfg: Any, _head: str, _stats: Any, **kw: Any) -> Any:
+        if outright:
+            kw["result"].errors.append(f"{head[:12]} dependents: RuntimeError")
+            raise RuntimeError("ch down")
+        kw["result"].errors.append(f"{head[:12]} dependents: 1 path(s) failed")
+        return dependents.DependentsResult(candidates=2, reingested=1, queued=1)
+
+    monkeypatch.setattr(settings, "code_reconcile_heal_per_pass", 1)
+    monkeypatch.setattr(code_maintenance, "_repo_cfg", lambda _a: cfg)
+    monkeypatch.setattr(code_maintenance, "connect_declared", AsyncMock())
+    monkeypatch.setattr(ch_mod, "get_client", lambda: object())
+    repo = _Repo([])
+    monkeypatch.setattr(code_index, "CodeRepo", lambda: repo)
+    monkeypatch.setattr(gitrepo, "head_sha", AsyncMock(return_value=head))
+    monkeypatch.setattr(reconcile, "find_stale_paths", find)
+    monkeypatch.setattr(reconcile, "heal", do_heal)
+    monkeypatch.setattr(reconcile, "resolve_heal_dependents", resolve, raising=False)
+    monkeypatch.setattr(
+        embedder_mod, "get_embedder", lambda: types.SimpleNamespace(model_name="m-real")
+    )
+    args = argparse.Namespace(heal=True, no_fetch=True, max_commits=10, show=0, limit=0)
+
+    assert asyncio.run(code_maintenance._reconcile(args)) == 1, "the failure is reported"
+    if outright:
+        assert heals == [["src/a.py"]], "the run stops at the failed step"
+        assert list(json.loads(repo.state[dependents.OWED_KEY]["detail"])["paths"]) == [
+            "src/a.py"
+        ], "its record stays"
+    else:
+        assert heals == [["src/a.py"], ["src/b.py"]], "the second batch is healed"
+        assert json.loads(repo.state[dependents.OWED_KEY]["detail"])["paths"] == {}

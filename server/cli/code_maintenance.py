@@ -183,11 +183,15 @@ async def _heal_owing(
         if batch:
             res = await heal(repo, cfg, head, batch, embedder=embedder)
             healed = {k: n + int(getattr(res, k)) for k, n in healed.items()}
-        failed = len(outcome.errors)
-        deps = await resolve_owed_dependents(repo, cfg, head, owed, result=outcome)
+        # A step that ran and failed on some paths queued them and cleared the record;
+        # only a step that failed outright stops the run.
+        try:
+            deps = await resolve_owed_dependents(
+                repo, cfg, head, owed, result=outcome, reraise=True
+            )
+        except Exception:  # noqa: BLE001 — recorded in outcome.errors
+            break  # its record stays for the next run
         ran = {k: n + (int(getattr(deps, k)) if deps else 0) for k, n in ran.items()}
-        if len(outcome.errors) > failed:
-            break  # the step failed: its record stays for the next run
         owed = {}
     print(
         f"healed files={healed['files']} chunks_new={healed['chunks_new']} "

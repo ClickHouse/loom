@@ -337,13 +337,14 @@ async def resolve_owed_dependents(
     *,
     result: CodeIngestResult,
     stop_after: float | None = None,
+    reraise: bool = False,
 ) -> DependentsResult | None:
     """The dependents step over the files a reconcile changed, from `owed`: each
     path's `symbol_keys` as the reconcile recorded them (`dependents.OWED_KEY`) before
     writing the path. The delta is what the rows say changed since, so the record, not
     memory, carries the work: its paths are cleared once the step has run, and a
     reconcile that died after its writes, or whose step failed, leaves them for the next
-    one."""
+    one. With `reraise`, a failed step raises once it is recorded."""
     if not owed:
         return None
     from server.code.app.index.dependents import settle_owed
@@ -359,7 +360,9 @@ async def resolve_owed_dependents(
             stop_after=stop_after,
             reraise=True,
         )
-    except Exception:  # noqa: BLE001 — recorded in result.errors; the record stays
+    except Exception:  # recorded in result.errors; the record stays
+        if reraise:
+            raise
         return None
     await settle_owed(repo, cfg.org, cfg.namespace, owed)
     return deps
