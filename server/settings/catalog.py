@@ -6911,15 +6911,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
 # Budgets for the request shapes an op prices separately: a handler that notes a
 # shape (`server.observability.budget_shape`) is held to that shape's budget.
 OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
-    # "lead" (code.grep and code.symbol): the answer with its `lead` block, whose legs
-    # (code.callers, code.coverage_claim, code.symbol_history, run together) get what
-    # the budget leaves after the time spent. Not measured: each adds to the base about
-    # what code.callers (400 ms) takes, so the block costs a few hundred ms. code.symbol's
-    # legs start with its body reads (+350 ms), code.grep's once its page is read
-    # (+400 ms). code.coverage_claim (1200 ms) and code.symbol_history (1800 ms) answer
-    # when they are fast and say `unread: deadline` otherwise. A deployment whose legs
-    # need longer raises the op's budget: `latency_budget_overrides` ("2x" scales the
-    # base and the shapes) or `admin/budget.set`.
+    # "lead": the answer with its `lead` block (docs/features/code-index/operations.md).
+    # Not measured; a leg past it reads `unread: deadline`. Raise it with
+    # `latency_budget_overrides` or `admin/budget.set`.
     "code.grep": {
         "files": 600,
         "lead": 1000,
@@ -6931,8 +6925,7 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     },
     # A lookup ranked by the change at hand (near_paths / pr_number) reads the
     # PR's files and the candidates' neighbourhoods; the compact uses block adds a
-    # mention leg. Those two are priced from their served p99; `lead` (above) is
-    # priced from its legs' declared budgets until a served p99 replaces it.
+    # mention leg. Each is priced from its served p99; `lead` is described above.
     "code.symbol": {
         "lead": 600,
         "ranked": 3000,

@@ -58,18 +58,20 @@ def create_deferred_task[T](
     coro: Coroutine[Any, Any, T], *, name: str | None = None
 ) -> asyncio.Task[T]:
     """A finite child of a request/pass, visible after its parent returns."""
-    return register_deferred_task(asyncio.create_task(coro, name=name, context=_deferred()))
+    return register_deferred_task(asyncio.create_task(coro, name=name, context=_outside_lane()))
 
 
 def detached_task[T](coro: Coroutine[Any, Any, T], *, name: str) -> asyncio.Task[T]:
     """Schedule `coro` on the running loop with an empty context: no query
     tag, no request id, no auth, no capture level inherited from the caller.
-    For process-lifetime tasks only; a per-request write keeps `create_task`."""
+    For process-lifetime tasks only; a per-request write is `create_deferred_task` or
+    `TaskSet.spawn`, which keep the request's context outside a best-effort block (a bare
+    `create_task` would keep the block too)."""
     return asyncio.get_running_loop().create_task(coro, name=name, context=contextvars.Context())
 
 
-def _deferred() -> contextvars.Context:
-    from server.core.ch import shared_context  # deferred: ch loads the driver
+def _outside_lane() -> contextvars.Context:
+    from server.core.ch import shared_context  # imported here: ch loads the driver
 
     return shared_context()
 
@@ -102,7 +104,7 @@ class TaskSet:
         if detached:
             t = detached_task(coro, name=name)
         else:
-            t = asyncio.get_running_loop().create_task(coro, name=name, context=_deferred())
+            t = asyncio.get_running_loop().create_task(coro, name=name, context=_outside_lane())
         self._tasks.add(t)
         t.add_done_callback(self._tasks.discard)
         # Keep the task visible even if its short-lived TaskSet owner is collected.

@@ -598,7 +598,7 @@ Before editing, read source, tests and notes.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `lead` | `list[dict[str, Any]]` | First on the wire when `lead` read it: for the first definition outside test files, what a text search cannot answer. {symbol, path, line, callers, tested, changed_by}: `callers` {count, files, through_overrides, dispatch, top: [{path… |
+| `lead` | `list[dict[str, Any]]` | code.symbol only (code.edit_context never reads it), first on the wire: for the first definition outside test files, what a text search cannot answer. {symbol, path, line, callers, tested, changed_by}: `callers` {count, files… |
 | `definitions` | `list[CodeUnit]` | Up to 10 name matches, or the members matched by file clues, fitted to `token_budget`. |
 | `lessons_left_out` | `int` | Whole linked lessons omitted to preserve definitions within an explicit request budget. |
 | `ambiguous` | `bool` | True when the served definitions carry more than one distinct name/signature pair. |
@@ -1672,7 +1672,7 @@ Find an exact definition by name or path:line.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `lead` | `list[dict[str, Any]]` | First on the wire when `lead` read it: for the first definition outside test files, what a text search cannot answer. {symbol, path, line, callers, tested, changed_by}: `callers` {count, files, through_overrides, dispatch, top: [{path… |
+| `lead` | `list[dict[str, Any]]` | code.symbol only (code.edit_context never reads it), first on the wire: for the first definition outside test files, what a text search cannot answer. {symbol, path, line, callers, tested, changed_by}: `callers` {count, files… |
 | `definitions` | `list[CodeUnit]` | Up to 10 name matches, or the members matched by file clues, fitted to `token_budget`. |
 | `lessons_left_out` | `int` | Whole linked lessons omitted to preserve definitions within an explicit request budget. |
 | `ambiguous` | `bool` | True when the served definitions carry more than one distinct name/signature pair. |

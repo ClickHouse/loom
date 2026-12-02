@@ -475,12 +475,13 @@ def statement_class(sql: str) -> str:
 
 def class_timeout_s(cls: str) -> float:
     """The deadline for `cls` in seconds; 0 means unbounded. A
-    `statement_timeout()` scope wins over the class default, and a `best_effort()`
-    block's deadline lowers either."""
+    `statement_timeout()` scope wins over the class default, and what is left of a
+    `best_effort()` block's deadline lowers either."""
     scoped = statement_timeout_var.get()
     claim = _best_effort_var.get()
-    if claim is not None and claim.deadline_s > 0:
-        scoped = min(scoped, claim.deadline_s) if scoped > 0 else claim.deadline_s
+    if claim is not None and claim.deadline > 0:
+        left = max(claim.deadline - time.monotonic(), _PAST_DEADLINE_S)
+        scoped = min(scoped, left) if scoped > 0 else left
     if scoped > 0:
         return scoped
     if cls == "write":
@@ -560,6 +561,10 @@ class BusyError(OverloadedError):
     already held its share of the pool, or the pool had no slot free at once."""
 
 
+# The bound of a best-effort statement sent once its block's deadline has passed.
+_PAST_DEADLINE_S = 0.001
+
+
 @dataclass
 class BestEffortSlots:
     """The pool slots one kind of best-effort work holds at once, process-wide."""
@@ -570,13 +575,19 @@ class BestEffortSlots:
 
 @dataclass
 class BestEffortClaim:
-    """One best-effort task's share of its kind's slots. `deadline_s` (0 = none) bounds
-    each of its statements on the server and in the client, so work cut at its caller's
-    wall stops on ClickHouse too. `refused` is set once one of its statements found no
-    slot, so a caller whose op swallowed the BusyError still knows the answer is short."""
+    """One best-effort task's share of its kind's slots.
+
+    - `deadline` (a `time.monotonic()` instant, 0 = none): each statement is bounded on
+      the server and in the client by what is left of it, so work cut at its caller's wall
+      stops on ClickHouse too.
+    - `width`: shared by the claims of one caller, the slots they hold at once; a
+      statement past it waits for one of them, never for the pool's.
+    - `refused` is set once one of its statements found no slot, so a caller whose op
+      swallowed the BusyError still knows the answer is short."""
 
     slots: BestEffortSlots
-    deadline_s: float = 0.0
+    deadline: float = 0.0
+    width: asyncio.Semaphore | None = None
     refused: bool = False
 
 
@@ -586,9 +597,10 @@ _best_effort_var: ContextVar[BestEffortClaim | None] = ContextVar("ch_best_effor
 @contextmanager
 def best_effort(claim: BestEffortClaim) -> Iterator[None]:
     """Every statement in this block is best effort: work a request adds beside its own
-    reads, such as the code ops' lead block. It takes a pool slot only when one is free at
-    once and its kind holds fewer than `claim.slots.limit`; otherwise it raises BusyError
-    before it is sent, so it never waits for a slot a request's own read could take."""
+    reads, such as the code ops' lead block. Once one of its caller's slots is free
+    (`claim.width`), it takes a pool slot only when one is free at once and its kind holds
+    fewer than `claim.slots.limit`; otherwise it raises BusyError before it is sent, so it
+    never waits for a slot a request's own read could take."""
     token = _best_effort_var.set(claim)
     try:
         yield
@@ -597,14 +609,26 @@ def best_effort(claim: BestEffortClaim) -> Iterator[None]:
 
 
 def shared_context() -> Context:
-    """A copy of the current context without its `best_effort()` block, for work that
-    outlives the block or is shared beyond it: a load other requests join, a deferred
-    write, a flush of the process's queue. Its statements hold no slot of the block's
-    share, are never refused for it and keep no deadline of the block's; a
-    `statement_timeout()` around the block (a claim's bound) still applies."""
+    """A copy of the current context without its `best_effort()` block, for a task whose
+    work outlives the block or is shared beyond it: a load other requests join, a
+    deferred write. Its statements hold no slot of the block's share, are never refused
+    for it and keep no deadline of the block's; a `statement_timeout()` around the block
+    (a claim's bound) still applies."""
     ctx = copy_context()
     ctx.run(_best_effort_var.set, None)
     return ctx
+
+
+@contextmanager
+def shared_work() -> Iterator[None]:
+    """`shared_context()` for work awaited inline: a fill of a process-wide cache or
+    snapshot, whose answer every request reads. Its statements run outside the
+    `best_effort()` block, so a refusal is never kept as everyone's answer."""
+    token = _best_effort_var.set(None)
+    try:
+        yield
+    finally:
+        _best_effort_var.reset(token)
 
 
 def _short_of_memory(op_name: str, e: BaseException) -> OverloadedError:
@@ -1258,16 +1282,20 @@ class CHClient:
     async def _guard_schema(
         self, op_name: str, sql: str, cls: str, *, insert_table: str | None = None
     ) -> None:
+        # The pending set's ledger refresh is the process's: outside a best-effort block,
+        # whose refusal would leave the guard idle for every request until its next refresh.
         session = _coordination_session.get()
         if session is None:
-            await guard_pending_schema(op_name, sql, cls, insert_table=insert_table)
+            with shared_work():
+                await guard_pending_schema(op_name, sql, cls, insert_table=insert_table)
             return
         try:
             session.check(self)
             # The advisory ledger refresh uses the global client, outside the proof.
             token = _coordination_session.set(None)
             try:
-                await guard_pending_schema(op_name, sql, cls, insert_table=insert_table)
+                with shared_work():
+                    await guard_pending_schema(op_name, sql, cls, insert_table=insert_table)
             finally:
                 _coordination_session.reset(token)
             session.check(self)
@@ -1288,7 +1316,7 @@ class CHClient:
         retried batch lands once); a replica-bound server error gets up to two
         more connections; a class deadline and every other error raise at once."""
         self._ensure_state()
-        held = self._hold_best_effort(op_name)
+        held = await self._hold_best_effort(op_name)
         session = _coordination_session.get()
         took = False
         if session is not None:
@@ -1314,16 +1342,22 @@ class CHClient:
                 self._release_slot()
             if held is not None:
                 held.slots.in_use -= 1
+                if held.width is not None:
+                    held.width.release()
 
-    def _hold_best_effort(self, op_name: str) -> BestEffortClaim | None:
-        """Count a statement of a `best_effort()` block against its kind's slots, or raise
-        BusyError, before it is sent, when they are held or the pool has no slot free at
-        once. None outside such a block."""
+    async def _hold_best_effort(self, op_name: str) -> BestEffortClaim | None:
+        """Count a statement of a `best_effort()` block against its kind's slots, once one
+        of its caller's (`width`) is free, or raise BusyError, before it is sent, when its
+        kind's are held or the pool has no slot free at once. None outside such a block."""
         claim = _best_effort_var.get()
         if claim is None:
             return None
+        if claim.width is not None:
+            await claim.width.acquire()
         pool = self._slots
         if claim.slots.in_use >= claim.slots.limit or (pool is not None and pool.locked()):
+            if claim.width is not None:
+                claim.width.release()
             claim.refused = True
             raise BusyError(f"no ClickHouse slot free for best-effort work ({op_name})")
         claim.slots.in_use += 1

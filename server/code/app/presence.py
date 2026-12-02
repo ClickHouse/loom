@@ -98,6 +98,7 @@ async def grep_presence(
                 "namespaces": [],
                 "mode": "files",
                 "limit": 1,
+                "lead": False,
             }
         )
 

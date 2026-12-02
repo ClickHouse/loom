@@ -10,6 +10,7 @@ from typing import Any
 from server.code.app.candidates import overrides_of
 from server.code.app.ttl_cache import TtlCache
 from server.code.store.index import CodeRepo
+from server.core.ch import shared_work
 
 
 async def _widen_dispatch(
@@ -91,13 +92,15 @@ async def _namespace_has_override_edges(repo: CodeRepo, org: str, ns: str) -> bo
     """Cached (1h) per namespace: does the compiler tier carry live `overrides`
     edges at all? Fail-closed to False so a query error keeps the heuristics; that
     answer is kept only `PROBE_ERROR_TTL_S`, so one transient error does not hold the
-    namespace on the slow heuristics for the hour."""
+    namespace on the slow heuristics for the hour. The probe is every request's, so it
+    runs outside a best-effort block."""
     hit = _OVR_CACHE.get((org, ns))
     if hit is not None:
         return hit
     ttl: float | None = None
     try:
-        has = await repo.has_live_scip_override_edges(org, ns)
+        with shared_work():
+            has = await repo.has_live_scip_override_edges(org, ns)
     except Exception:  # noqa: BLE001 — fail closed to False: the heuristics stay on
         has, ttl = False, PROBE_ERROR_TTL_S
     _OVR_CACHE.put((org, ns), has, ttl_s=ttl)

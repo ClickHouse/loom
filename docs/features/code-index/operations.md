@@ -116,26 +116,32 @@ the common case, while `code.coverage_claim` and `code.symbol_history` answer
 when they are fast and read `deadline` otherwise. A deployment whose answers need
 longer raises the op's budget with `LOOM_LATENCY_BUDGET_OVERRIDES` (for example
 `{"code.symbol": "2x"}`, which scales the `lead` budget too) or
-`POST /v1/admin/budget.set`. The block is best effort: its statements hold at
-most an eighth of the server's ClickHouse pool (`ch_pool_maxsize`) and never
-wait for a slot. An answer that does not come back reads `{"unread": why}`, and
-the rest of the response is served:
+`POST /v1/admin/budget.set`. The block is best effort: the three answers'
+statements hold at most an eighth of the server's ClickHouse pool
+(`ch_pool_maxsize`) between all calls and never wait for a pool slot. One
+call's answers hold at most half of that share at once and wait for their own
+call's slots past it, so two calls fit. The history policy gate's statements
+and the reads whose answer the whole process keeps (a shared grant load, the
+schema guard's ledger read, a namespace's probe) run outside that share and are
+not counted in it. An answer that does not come back reads `{"unread": why}`,
+and the rest of the response is served:
 
-| `unread`     | Why                                                       |
-| ------------ | --------------------------------------------------------- |
-| `deadline`   | still running when the budget ran out                     |
-| `busy`       | no ClickHouse slot was free at once for best-effort reads |
-| `failed`     | the op raised                                             |
-| `policy`     | a history policy rule denies the op                       |
-| `ambiguous`  | the op refused an ambiguous name                          |
-| `unresolved` | the op did not resolve the definition                     |
+| `unread`     | Why                                                                         |
+| ------------ | --------------------------------------------------------------------------- |
+| `deadline`   | still running when the budget ran out                                       |
+| `busy`       | other calls held the share, or the pool had no slot free at once            |
+| `failed`     | the op raised                                                               |
+| `policy`     | a history policy rule denies the op                                         |
+| `ambiguous`  | the op refused an ambiguous name                                            |
+| `unresolved` | the op did not resolve the definition                                       |
 
-An answer another block of the same response reads is left out: with `neighbours`, the
-`callers` and `tested` keys; with a `uses_brief` block, `callers`. A
-`token_budget` the block does not fit beside the uses block and the first
-definition's card withholds it whole. When no answer can start in time the
-block is left out. `lead: false` leaves the block out. `code.edit_context` has
-no `lead` block; it reads the definition's tests itself.
+An answer another block of the same response serves for the definition is left
+out: the `callers` and `tested` keys when the `neighbours` block has an entry
+for it, `callers` when a `uses_brief` block is served and its read did not fail.
+The definitions are fitted to `token_budget` first; a block that does not fit
+what they leave is withheld whole. When no answer can start in time the block is
+left out. `lead: false` leaves the block out. `code.edit_context` has no `lead`
+block; it reads the definition's tests itself.
 
 Pass `pattern` as a list of exact strings to find any of them in one scan. For
 example, `["parse(", "parse_async("]` matches both fragments without escaping

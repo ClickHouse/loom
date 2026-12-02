@@ -16,6 +16,7 @@ from server.code.domain.index.compiler_tiers import state_value
 from server.code.domain.index.epistemic import Envelope, scip_coverage_from_rows
 from server.code.domain.index.verdicts import GRAPHED_LANGS as _GRAPHED_LANGS
 from server.code.store.index import CodeRepo
+from server.core.ch import shared_work
 
 logger = logging.getLogger(__name__)
 
@@ -152,7 +153,8 @@ async def _ctor_edge_coverage(repo: CodeRepo, org: str, ns: str) -> tuple[bool, 
     compiler tier says so when a full index converted with its source was applied
     (`scip_ctor_calls`); the parser tier when the namespace's edge stage has converged on
     the running extractor stamp (or was indexed by it). Fail closed to (False, False): an
-    error can only lower an answer, and that answer is kept only PROBE_ERROR_TTL_S."""
+    error can only lower an answer, and that answer is kept only PROBE_ERROR_TTL_S. The
+    read is every request's, so it runs outside a best-effort block."""
     hit = _CTOR_CACHE.get((org, ns))
     if hit is not None:
         return hit
@@ -161,7 +163,8 @@ async def _ctor_edge_coverage(repo: CodeRepo, org: str, ns: str) -> tuple[bool, 
         from server.code.app.index.scip_delta import STATE_SCIP_CTOR_CALLS
         from server.code.domain.extract.extractor_stamp import stage_stamps
 
-        state = await repo.all_state(org, ns)
+        with shared_work():
+            state = await repo.all_state(org, ns)
         scip_ok = state_value(state, STATE_SCIP_CTOR_CALLS) == "1"
         edge_stamp = state_value(state, "extractor_stamp_edge")
         ts_ok = bool(edge_stamp) and edge_stamp == stage_stamps()["edge"]

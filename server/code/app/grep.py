@@ -637,7 +637,9 @@ async def _grep_lines(
             match_commits=scan.match_commits,
             scope=scope,
         )
-    lead = await _grep_lead(org, ns, input, bodies, started, page_budget, offset, related_pattern)
+    lead = await _grep_lead(
+        org, ns, input, bodies, started, page_budget, offset, related_pattern, neighbours
+    )
     # one entry per matched FILE (ids and paths alike — grep has no unit ids,
     # so the outcome fold skips this op; the paths still feed opened_file)
     returned = matches + (extra_related.matches if extra_related is not None else [])
@@ -731,14 +733,15 @@ async def _grep_lead(
     budget: code_deadline.Budget | None,
     offset: int,
     related_pattern: str,
+    neighbours: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
     """The `lead` block (`server.code.app.lead`) of a first page's enclosing definitions,
     read once the page's other reads are done, within what the op's `lead` budget and the
     caller's `deadline_ms` leave less the reserve for the lessons read after the handler.
     A definition the pattern names leads before one that only holds a match. [] on a
     continuation page (`offset`), a related answer (`related_pattern`), a page without
-    bodies, `lead: false`, or when no leg started; the `neighbours` block's callers and
-    tests are not read twice."""
+    bodies, `lead: false`, or when no leg started; the callers and tests the `neighbours`
+    block lists for the definition are not read twice."""
     definitions = bodies.get("definitions") or []
     if not (input.lead and definitions) or offset or related_pattern:
         return []
@@ -748,10 +751,9 @@ async def _grep_lead(
     patterns = [input.pattern] if isinstance(input.pattern, str) else input.pattern
     rows = code_lead.named_first(definitions, patterns)
     cap_s = budget.left_ms() / 1000.0 - code_lead.RESERVE_S if budget is not None else math.inf
-    legs = code_lead.legs_beside(neighbours=bool(input.neighbours), brief=False)
     with code_span("grep.lead", results=len(definitions)):
         lead = await code_lead.definition_leads(
-            "code.grep", org, ns, input, rows, started=started, cap_s=cap_s, legs=legs
+            "code.grep", org, ns, input, rows, started=started, cap_s=cap_s, neighbours=neighbours
         )
     if lead:
         note_budget_shape(code_lead.LEAD_SHAPE)

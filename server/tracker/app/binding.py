@@ -107,20 +107,21 @@ async def refresh_overrides(*, force: bool = False) -> None:
     older than `code_repos_refresh_seconds` (or `force`, which callers pass right after
     their own write, so it reads with sequential consistency, and reads once more when
     `forget_links` discards the first read); never raises — a directory that cannot be
-    read keeps the last snapshot."""
+    read keeps the last snapshot. The snapshot is every request's, so the read runs outside
+    a best-effort block."""
     global _OVERRIDES, _BRANCH_OF, _OVERRIDES_AT, _AFTER_WRITE
     now = time.monotonic()
     if not force and now - _OVERRIDES_AT < float(settings.code_repos_refresh_seconds):
         return
     try:
         from server.code.app.reads import code_index
-        from server.core.ch import get_client, own_write_reads
+        from server.core.ch import get_client, own_write_reads, shared_work
 
         if getattr(get_client(), "_client", "absent") is None:
             return
         for _attempt in range(2 if force else 1):
             forgotten, after_write = _FORGOTTEN, force or _AFTER_WRITE
-            with own_write_reads() if after_write else contextlib.nullcontext():
+            with shared_work(), own_write_reads() if after_write else contextlib.nullcontext():
                 rows = await code_index().state_values_for_keys([OVERRIDE_KEY, BRANCH_OF_KEY])
             if forgotten != _FORGOTTEN:
                 _OVERRIDES_AT = -math.inf  # the next call reads again

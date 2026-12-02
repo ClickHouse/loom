@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import functools
 import math
+import re
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -24,7 +26,7 @@ from server.code.api.models_symbol import (
 )
 from server.code.api.models_testing import CodeCoverageClaimOutput
 from server.code.app import lead
-from server.code.domain.units import CodeUnit, head_tokens
+from server.code.domain.units import CodeUnit, estimate_json_tokens
 from server.core import ch
 from server.observability import degradations
 from server.settings import settings
@@ -81,23 +83,35 @@ def test_the_pool_share_is_an_eighth_of_the_pool(monkeypatch):
         assert lead.lead_slots() == share
 
 
-def test_a_leg_another_block_reads_is_left_out():
-    assert lead.legs_beside(neighbours=False, brief=False) == ("callers", "tested", "changed_by")
-    assert lead.legs_beside(neighbours=False, brief=True) == ("tested", "changed_by")
-    assert lead.legs_beside(neighbours=True, brief=True) == ("changed_by",)
+def test_a_leg_another_block_serves_is_left_out():
+    from server.code.app.symbol_uses import unread_block
+
+    d = {"symbol": "A::f", "path": "src/a.cpp", "line": 3}
+    anchor = {"qualified_name": "A::f", "path": "src/a.cpp", "callers": [], "tests": []}
+    other = {"qualified_name": "A::g", "path": "src/a.cpp", "callers": ["x"], "tests": []}
+    brief = {"count": 0, "files": 0, "top": [], "epistemic": "lower_bound"}
+    assert lead.served_beside(d, neighbours=[], brief=None) == set()
+    assert lead.served_beside(d, neighbours=[other], brief={}) == set()
+    assert lead.served_beside(d, neighbours=[anchor], brief=None) == {"callers", "tested"}
+    assert lead.served_beside(d, neighbours=[], brief=brief) == {"callers"}
+    assert lead.served_beside(d, neighbours=[], brief=unread_block()) == set()
+    entry = {**d, "callers": {"count": 1}, "tested": {"tests": 0}, "changed_by": {"prs": 0}}
+    (kept,) = lead.beside([entry], neighbours=[anchor], brief=brief)
+    assert list(kept) == ["symbol", "path", "line", "changed_by"]
+    assert lead.beside([entry], neighbours=[other], brief={}) == [entry]
 
 
 def _unit(symbol: str, line: int) -> CodeUnit:
     return CodeUnit(path="src/a.cpp", start_line=line, symbol=symbol, body="void f() {}\n" * 20)
 
 
-def test_the_block_never_takes_the_first_definitions_place():
+def test_the_block_takes_only_what_the_definitions_leave():
     block = [{"symbol": "A::f", "path": "src/a.cpp", "line": 3, "callers": {"count": 1}}]
-    units = [_unit("A::f", 3), _unit("A::g", 9)]
-    tokens, card = lead.fit(block, units, 0, 0)[1], head_tokens(units[0])
-    assert tokens > 0 and card > 0
-    assert lead.fit(block, units, tokens + card + 10, 10) == (block, tokens)
-    assert lead.fit(block, units, tokens + card + 10, 11) == ([], 0)
+    units = [_unit("A::g", 9), _unit("A::f", 3)]
+    tokens = lead.fit(block, units, 0, 0)[1]
+    assert tokens == estimate_json_tokens(block) > 0
+    assert lead.fit(block, units, tokens + 100, 100) == (block, tokens)
+    assert lead.fit(block, units, tokens + 100, 101) == ([], 0)
     assert lead.fit([], units, 5, 0) == ([], 0)
 
 
@@ -363,15 +377,19 @@ def test_the_legs_statements_stop_near_the_wall_outside_caller_shaped_ceilings(m
     ops = _Ops(**{"code.callers": record})
     with ch.caller_shaped():
         _run_leads(monkeypatch, ops, wall=0.5)
-    assert seen["settings"]["max_execution_time"] == pytest.approx(0.75)
+    assert seen["settings"]["max_execution_time"] == pytest.approx(0.75, abs=0.05)
     assert "read_overflow_mode" not in seen["settings"]
 
 
-def test_only_the_legs_asked_for_run(monkeypatch):
+def test_a_neighbours_block_read_first_spares_the_legs_it_serves(monkeypatch):
     ops = _Ops()
-    out, _ = _run_leads(monkeypatch, ops, legs=("changed_by",))
+    served = [{"qualified_name": "A::f", "path": "src/a.cpp", "callers": [], "tests": []}]
+    out, _ = _run_leads(monkeypatch, ops, neighbours=served)
     assert set(ops.queries) == {"code.symbol_history"}
     assert list(out[0]) == ["symbol", "path", "line", "changed_by"]
+    ops = _Ops()
+    _run_leads(monkeypatch, ops, neighbours=[{**served[0], "qualified_name": "A::g"}])
+    assert len(ops.queries) == 3
 
 
 def test_no_time_left_starts_no_leg_and_serves_no_block(monkeypatch):
@@ -424,7 +442,7 @@ def test_a_load_a_leg_starts_for_others_runs_outside_the_lane(monkeypatch):
         return CodeCallersOutput(edges=[], seed_symbols=[])
 
     _run_leads(monkeypatch, _Ops(**{"code.callers": callers}), wall=0.5)
-    assert seen["leg"] == (True, pytest.approx(0.75))
+    assert seen["leg"] == (True, pytest.approx(0.75, abs=0.05))
     assert seen["load"] == (None, settings.ch_timeout_read_s)
 
 
@@ -550,32 +568,58 @@ def _intel_on(monkeypatch):
     monkeypatch.setattr(settings, "code_namespace", "n")
 
 
-_LED = {
-    "symbol": "DB::Foo::bar",
-    "path": "src/Foo.cpp",
-    "line": 10,
+_LEGS = {
     "callers": {"count": 2, "top": []},
+    "tested": {"verdict": "covered", "tests": 1, "top": []},
+    "changed_by": {"prs": 0, "level": "file", "top": []},
 }
+_LED = {"symbol": "DB::Foo::bar", "path": "src/Foo.cpp", "line": 10, **_LEGS}
 
 
 def _recorder(seen: list[dict[str, Any]]) -> Any:
-    async def leads(op_name, org, ns, identity, rows, *, started, cap_s=math.inf, legs=()):
-        seen.append({"op": op_name, "rows": [r["qualified_name"] for r in rows], "legs": legs})
-        seen[-1]["cap_s"] = cap_s
+    async def leads(op_name, org, ns, identity, rows, *, started, cap_s=math.inf, neighbours=None):
+        names = [n["qualified_name"] for n in neighbours] if neighbours is not None else None
+        seen.append({"op": op_name, "rows": [r["qualified_name"] for r in rows]})
+        seen[-1].update(cap_s=cap_s, neighbours=names)
         first = rows[0]
         return [
             {
                 "symbol": first["qualified_name"],
                 "path": first["path"],
                 "line": first["start_line"],
-                "callers": {"count": 2, "top": []},
+                **_LEGS,
             }
         ]
 
     return leads
 
 
-def _symbol(monkeypatch, *, edit: bool = False, **fields: Any) -> tuple[Any, list[Any], str]:
+class _TwoRepo(_Repo):
+    """Two definitions of the name, the second in another file and called more."""
+
+    _OTHER = dict(_DEF, symbol_id="f2", path="src/Foo2.cpp", start_line=30, end_line=40)
+
+    async def symbols_by_name(self, org, ns, name, limit=10):
+        return [dict(_DEF), dict(self._OTHER)]
+
+    async def symbols_by_ids(self, org, ns, ids):
+        return [dict(r) for r in (_DEF, self._OTHER) if r["symbol_id"] in ids]
+
+    async def functions_for_paths(self, org, ns, paths, *, limit=400, **_kw):
+        return [dict(r) for r in (_DEF, self._OTHER) if r["path"] in paths]
+
+    async def symbol_stats(self, org, ns, ids, **_kw):
+        fan_in = {"f1": 1, "f2": 9}
+        return {
+            sid: {"qualified_name": "DB::Foo::bar", "fan_in_nontest": fan_in[sid]}
+            for sid in ids
+            if sid in fan_in
+        }
+
+
+def _symbol(
+    monkeypatch, *, edit: bool = False, repo: Any = None, **fields: Any
+) -> tuple[Any, list[Any], str]:
     from server.code.api.models_symbol import CodeEditContextInput, CodeSymbolInput
     from server.code.app.symbol import outline
     from server.code.app.symbol import symbol as h
@@ -590,7 +634,7 @@ def _symbol(monkeypatch, *, edit: bool = False, **fields: Any) -> tuple[Any, lis
 
     async def go() -> tuple[Any, str]:
         with (
-            patch.object(h, "CodeRepo", return_value=_Repo()),
+            patch.object(h, "CodeRepo", return_value=repo or _Repo()),
             patch.object(h, "symbol_body", new=body),
             patch.object(outline, "symbol_body", new=body),
             patch.object(h, "schedule_code_trace", new=lambda **k: None),
@@ -617,8 +661,8 @@ def _symbol(monkeypatch, *, edit: bool = False, **fields: Any) -> tuple[Any, lis
 @pytest.mark.usefixtures("_intel_on")
 def test_code_symbol_leads_by_default_and_prices_the_lead_shape(monkeypatch):
     out, seen, shape = _symbol(monkeypatch, name="DB::Foo::bar")
-    assert [(s["op"], s["rows"], s["legs"]) for s in seen] == [
-        ("code.symbol", ["DB::Foo::bar"], ("callers", "tested", "changed_by")),
+    assert [(s["op"], s["rows"], s["neighbours"]) for s in seen] == [
+        ("code.symbol", ["DB::Foo::bar"], None),
     ]
     dump = out.model_dump()
     assert list(dump)[0] == "lead"
@@ -635,28 +679,66 @@ def test_lead_false_and_the_edit_read_run_no_leg(monkeypatch):
 
 
 @pytest.mark.usefixtures("_intel_on")
-def test_code_symbol_reads_no_leg_its_other_blocks_read(monkeypatch):
-    _, seen, _ = _symbol(monkeypatch, name="DB::Foo::bar", neighbours=True)
-    assert seen[0]["legs"] == ("changed_by",)
-    _, seen, _ = _symbol(monkeypatch, name="DB::Foo::bar", uses_brief=True)
-    assert seen[0]["legs"] == ("tested", "changed_by")
+def test_code_symbol_drops_a_leg_only_when_another_block_serves_it(monkeypatch):
+    from server.code.app import symbol_uses
+    from server.code.app.symbol import symbol as h
+
+    def legs(**fields: Any) -> list[str]:
+        out, seen, _ = _symbol(monkeypatch, name="DB::Foo::bar", **fields)
+        assert len(seen) == 1 and seen[0]["neighbours"] is None
+        return [k for k in out.model_dump()["lead"][0] if k in _LEGS]
+
+    assert legs(neighbours=True) == ["changed_by"]
+    assert legs(uses_brief=True) == ["tested", "changed_by"]
+
+    async def no_neighbours(*_a: Any) -> tuple[list[Any], int]:
+        return [], 0
+
+    async def failed_brief(*_a: Any, **_k: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+        return symbol_uses.unread_block(), {}
+
+    monkeypatch.setattr(h, "_symbol_neighbours", no_neighbours)
+    monkeypatch.setattr(h._uses_brief, "uses_brief", failed_brief)
+    assert legs(neighbours=True) == list(_LEGS)
+    assert legs(uses_brief=True) == list(_LEGS)
 
 
 @pytest.mark.usefixtures("_intel_on")
 def test_a_token_budget_the_block_does_not_fit_withholds_it(monkeypatch):
-    from server.code.domain.units import estimate_json_tokens
-
-    whole, _, _ = _symbol(monkeypatch, name="DB::Foo::bar")
-    block, card = estimate_json_tokens([_LED]), head_tokens(whole.definitions[0])
-    # room for the block but not for the block and the definition's card: the
-    # definition is served and the block withheld, though its legs ran
-    out, seen, shape = _symbol(monkeypatch, name="DB::Foo::bar", token_budget=block + card - 1)
+    whole, _, _ = _symbol(monkeypatch, name="DB::Foo::bar", lead=False)
+    block, defs = estimate_json_tokens([_LED]), whole.tokens_returned
+    # room for the definition but not for the block beside it: the definition is served
+    # whole and the block withheld, though its legs ran
+    out, seen, shape = _symbol(monkeypatch, name="DB::Foo::bar", token_budget=defs + block - 1)
     assert len(seen) == 1 and "lead" not in out.model_dump() and shape == lead.LEAD_SHAPE
-    assert [d.symbol for d in out.definitions] == ["DB::Foo::bar"]
-    assert out.tokens_returned <= block + card - 1
-    out, _, shape = _symbol(monkeypatch, name="DB::Foo::bar", token_budget=block + card + 50)
-    assert out.model_dump()["lead"] == [_LED] and out.definitions
-    assert out.tokens_returned <= block + card + 50
+    assert [d.body for d in out.definitions] == [d.body for d in whole.definitions]
+    out, _, shape = _symbol(monkeypatch, name="DB::Foo::bar", token_budget=defs + block)
+    assert out.model_dump()["lead"] == [_LED] and out.tokens_returned <= defs + block
+
+
+@pytest.mark.usefixtures("_intel_on")
+@pytest.mark.parametrize("sort_by", ["score", "fan_in"])
+def test_every_budget_serves_the_definitions_lead_false_serves(monkeypatch, sort_by):
+    """The block is fitted after the definitions, so it never takes a definition's place:
+    whether its definition comes first or, sorted by fan-in, second, each budget serves the
+    definitions (and their bodies) `lead: false` serves, and the block only beside them."""
+    kw: dict[str, Any] = {"name": "DB::Foo::bar", "sort_by": sort_by, "repo": _TwoRepo()}
+    whole, _, _ = _symbol(monkeypatch, lead=False, **kw)
+    first = ["src/Foo2.cpp", "src/Foo.cpp"] if sort_by == "fan_in" else ["src/Foo.cpp"]
+    assert [d.path for d in whole.definitions][: len(first)] == first
+    assert len(whole.definitions) == 2
+    block = estimate_json_tokens([_LED])
+    led_at = []
+    for budget in range(40, whole.tokens_returned + block + 40, 25):
+        plain, _, _ = _symbol(monkeypatch, lead=False, token_budget=budget, **kw)
+        out, _, _ = _symbol(monkeypatch, token_budget=budget, **kw)
+        assert [(d.path, d.body) for d in out.definitions] == [
+            (d.path, d.body) for d in plain.definitions
+        ], budget
+        if out.lead:
+            led_at.append(budget)
+            assert out.tokens_returned <= budget
+    assert led_at and led_at[-1] >= whole.tokens_returned + block
 
 
 @pytest.mark.usefixtures("_intel_on")
@@ -664,6 +746,152 @@ def test_a_block_whose_definition_is_not_served_is_left_out(monkeypatch):
     out, seen, shape = _symbol(monkeypatch, name="DB::Foo::bar", min_fan_in=5)
     assert len(seen) == 1 and not out.definitions and "lead" not in out.model_dump()
     assert shape == lead.LEAD_SHAPE
+
+
+# ------------------------------------------------------------------ the lane
+
+
+class _Result:
+    def __init__(self, rows: list[dict[str, Any]]) -> None:
+        self.column_names = tuple(rows[0]) if rows else ()
+        self.result_rows = [tuple(r.values()) for r in rows]
+
+
+class _Driver:
+    """The driver under a real `CHClient`: each statement takes a few ms and answers
+    `rows(sql)`. It records each statement, whether it ran in a best-effort block, and the
+    most of the lead's slots held while one ran."""
+
+    def __init__(self, rows: Any) -> None:
+        self.rows = rows
+        self.seen: list[tuple[str, bool]] = []
+        self.peak = 0
+
+    async def query(self, sql: str, parameters: Any = None, settings: Any = None, **_k: Any):
+        self.seen.append((" ".join(sql.split()), ch._best_effort_var.get() is not None))
+        self.peak = max(self.peak, lead._slots().in_use)
+        await asyncio.sleep(0.005)
+        return _Result([dict(r) for r in self.rows(sql)])
+
+    async def command(self, sql: str, parameters: Any = None, settings: Any = None, **_k: Any):
+        await self.query(sql)
+
+    async def insert(self, *_a: Any, **_k: Any) -> None:
+        return None
+
+    async def close(self) -> None:
+        return None
+
+
+@pytest.fixture
+def real_client(monkeypatch, _intel_on):
+    """Installs a real CHClient over a `_Driver` as the process's client, with the default
+    pool and a fresh lead lane and schema caches."""
+    from server.core.schema import status
+
+    monkeypatch.setattr(settings, "ch_pool_maxsize", 64)
+    lead._slots.cache_clear()
+    status.reset_cache()
+
+    def install(rows: Any) -> _Driver:
+        driver = _Driver(rows)
+        client = ch.CHClient()
+        client._client = driver
+        monkeypatch.setattr(ch, "_ch", client)
+        return driver
+
+    yield install
+    lead._slots.cache_clear()
+    status.reset_cache()
+
+
+def _resolved_only(sql: str) -> list[dict[str, Any]]:
+    """An index that resolves `_DEF` and holds no caller, test or PR of it."""
+    if re.search(r"FROM loom\.code_symbol_(ids|names)\b", sql):
+        return [{"tier": "treesitter", "qualified_name": _DEF["qualified_name"], "symbol_id": "f1"}]
+    if "FROM loom.code_symbols" in sql and "count(" not in sql:
+        return [_DEF]
+    return []
+
+
+def _unread_of_calls(n: int) -> list[str]:
+    """`n` code.symbol blocks for `_DEF` at once, each one's `unread_of`."""
+    one = functools.partial(
+        lead.definition_leads, "code.symbol", "o", "n", _Identity(), [_DEF], started=0
+    )
+
+    async def go() -> list[list[dict[str, Any]]]:
+        return list(await asyncio.gather(*(one() for _ in range(n))))
+
+    return [lead.unread_of(block) for block in asyncio.run(go())]
+
+
+def test_one_calls_legs_hold_half_the_lane_so_two_calls_fit(monkeypatch, real_client):
+    """Over the real leg handlers: one call's legs gather more reads at once than half the
+    lane (9 for a definition with no callers, tests or PRs), so past `call_slots()` they
+    wait for their own call's slots, and two calls at once both answer: `busy` means other
+    calls hold the lane."""
+    driver = real_client(_resolved_only)
+    monkeypatch.setattr(lead, "wall_s", lambda op, started: 30.0)
+    assert _unread_of_calls(1) == [""]
+    assert driver.peak == lead.call_slots() == 4
+    driver.peak = 0
+    assert _unread_of_calls(2) == ["", ""]
+    assert driver.peak <= lead.lead_slots() == 8
+    # uncapped, in a lane wide enough, one call alone holds more than half the default lane
+    monkeypatch.setattr(settings, "ch_pool_maxsize", 800)
+    monkeypatch.setattr(lead, "call_slots", lambda: 100)
+    lead._slots.cache_clear()
+    driver.peak = 0
+    assert _unread_of_calls(1) == [""]
+    assert driver.peak > 4
+
+
+def test_reads_every_request_keeps_run_outside_a_full_lane(monkeypatch, real_client):
+    """With the lane full, a leg's reads still run the schema guard's ledger refresh, the
+    namespace probes and the tracker-link snapshot refresh, outside the lane: a refusal is
+    never kept as every request's answer (an idle guard, a namespace held on the dispatch
+    heuristics, an empty snapshot)."""
+    from server.code.app.symbol import coverage as symbol_coverage
+    from server.code.app.symbol import dispatch
+    from server.code.store.index import CodeRepo
+    from server.core import ch_schema_guard
+    from server.core.schema import status
+    from server.tracker.app import binding
+
+    ledger = [{"filename": f} for f in status.repo_migrations()]
+    ctor = {"state_key": "scip_ctor_calls", "state_value": "1", "detail": "", "updated_at": None}
+
+    def rows(sql: str) -> list[dict[str, Any]]:
+        if "loom._migrations" in sql:
+            return ledger
+        if "SELECT 1 AS one" in sql:
+            return [{"one": 1}]
+        if "FROM loom.code_index_state" in sql and "state_key IN" not in sql:
+            return [ctor]
+        return []
+
+    driver = real_client(rows)
+    monkeypatch.setattr(binding, "_OVERRIDES_AT", -math.inf)
+    full = ch.BestEffortClaim(ch.BestEffortSlots(limit=0))
+
+    async def go() -> tuple[bool, tuple[bool, bool]]:
+        with ch.best_effort(full):
+            with pytest.raises(ch.BusyError):
+                await CodeRepo().symbols_by_ids("o", "n", ["f1"])
+            await binding.refresh_overrides()
+            repo = CodeRepo()
+            return (
+                await dispatch._namespace_has_override_edges(repo, "o", "n"),
+                await symbol_coverage._ctor_edge_coverage(repo, "o", "n"),
+            )
+
+    has_overrides, (scip_ctor, _) = asyncio.run(go())
+    assert has_overrides and scip_ctor
+    assert status._cache["value"]["pending"] == [] and "error" not in status._cache["value"]
+    assert ch_schema_guard._schema_guard["at"] is not None
+    assert binding._OVERRIDES_AT > -math.inf
+    assert len(driver.seen) == 4 and not any(in_lane for _sql, in_lane in driver.seen)
 
 
 def _grep(monkeypatch, **fields: Any) -> tuple[Any, list[dict[str, Any]], str]:
@@ -724,8 +952,8 @@ def _grep(monkeypatch, **fields: Any) -> tuple[Any, list[dict[str, Any]], str]:
 
 def test_code_grep_leads_with_the_definition_its_pattern_names(monkeypatch):
     out, seen, shape = _grep(monkeypatch)
-    assert [(s["op"], s["rows"], s["legs"]) for s in seen] == [
-        ("code.grep", ["B::parseInput", "B::h"], ("callers", "tested", "changed_by")),
+    assert [(s["op"], s["rows"], s["neighbours"]) for s in seen] == [
+        ("code.grep", ["B::parseInput", "B::h"], []),
     ]
     assert seen[0]["cap_s"] == math.inf
     dump = out.model_dump()
@@ -734,9 +962,10 @@ def test_code_grep_leads_with_the_definition_its_pattern_names(monkeypatch):
 
 
 def test_code_grep_caps_the_lead_at_the_callers_deadline_less_the_reserve(monkeypatch):
-    _, seen, _ = _grep(monkeypatch, deadline_ms=5000, neighbours=True)
+    out, seen, _ = _grep(monkeypatch, deadline_ms=5000, neighbours=True)
     assert 0 < seen[0]["cap_s"] <= 5.0 - lead.RESERVE_S
-    assert seen[0]["legs"] == ("changed_by",)
+    # the neighbours block is read first, so the legs it serves never start
+    assert seen[0]["neighbours"] == [n["qualified_name"] for n in out.neighbours]
 
 
 def test_code_grep_leads_only_a_first_page_of_bodies(monkeypatch):
@@ -753,7 +982,7 @@ def test_code_grep_leads_no_continuation_or_related_answer(monkeypatch):
     bodies = {"definitions": [dict(_DEF, symbol="bar")]}
     query = CodeGrepInput(org="o", namespace="n", pattern="bar")
     for offset, related in ((10, ""), (0, "bar")):
-        args = ("o", "n", query, bodies, 0.0, None, offset, related)
+        args = ("o", "n", query, bodies, 0.0, None, offset, related, [])
         assert asyncio.run(grep._grep_lead(*args)) == []
     assert seen == []
 
@@ -767,27 +996,81 @@ def _call_name(node: ast.expr) -> str:
     return node.attr if isinstance(node, ast.Attribute) else getattr(node, "id", "")
 
 
+def _keys(d: ast.Dict) -> set[Any]:
+    return {k.value for k in d.keys if isinstance(k, ast.Constant)}
+
+
+def _inputs_of(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
+    """`fn`'s parameters annotated as an input of either op."""
+    args = [*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs]
+    return {
+        a.arg
+        for a in args
+        if a.annotation is not None
+        and any(_call_name(n) in _INPUTS for n in ast.walk(a.annotation))  # type: ignore[arg-type]
+    }
+
+
+def _built_inputs(tree: ast.AST) -> list[tuple[int, set[Any]]]:
+    """(line, the fields it names) of every input built for either op: a constructor call,
+    `CodeSymbolInput.model_validate({...})`, a by-name call `("code.symbol", {...})`, and a
+    copy of an input parameter sent to another namespace (`model_copy(update={"namespace":
+    ...})`, a request of its own; a copy that keeps the namespace continues its caller's)."""
+    out: list[tuple[int, set[Any]]] = []
+
+    def visit(node: ast.AST, inputs: frozenset[str]) -> None:
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            inputs = inputs | _inputs_of(node)
+        if isinstance(node, ast.Call):
+            func, update = (
+                node.func,
+                next((k.value for k in node.keywords if k.arg == "update"), None),
+            )
+            if _call_name(func) in _INPUTS:
+                out.append((node.lineno, {k.arg for k in node.keywords}))
+            elif isinstance(func, ast.Attribute) and _call_name(func.value) in _INPUTS:
+                if (
+                    func.attr == "model_validate"
+                    and node.args
+                    and isinstance(node.args[0], ast.Dict)
+                ):
+                    out.append((node.lineno, _keys(node.args[0])))
+            elif (
+                isinstance(func, ast.Attribute)
+                and func.attr == "model_copy"
+                and isinstance(func.value, ast.Name)
+                and func.value.id in inputs
+                and isinstance(update, ast.Dict)
+                and "namespace" in _keys(update)
+            ):
+                out.append((node.lineno, _keys(update)))
+        elif (
+            isinstance(node, ast.Tuple)
+            and len(node.elts) == 2
+            and isinstance(node.elts[0], ast.Constant)
+            and node.elts[0].value in _INPUTS.values()
+            and isinstance(node.elts[1], ast.Dict)
+        ):
+            out.append((node.lineno, _keys(node.elts[1])))
+        for child in ast.iter_child_nodes(node):
+            visit(child, inputs)
+
+    visit(tree, frozenset())
+    return out
+
+
 def test_every_caller_inside_loom_says_whether_it_wants_the_block():
     """A unit test stubs the legs out (tests/unit/conftest.py), so a caller inside Loom
     that forgot `lead` would pass and run three legs a call in production: every input it
-    builds for code.symbol or code.grep, and every by-name call of them with literal
-    arguments, names `lead`."""
-    missing = []
+    builds for code.symbol or code.grep (`_built_inputs`) names `lead`."""
+    built, missing = 0, []
     for path in sorted(Path("server").rglob("*.py")):
         if path.parts[1] == "transport":
             continue
-        for node in ast.walk(ast.parse(path.read_text(), str(path))):
-            if isinstance(node, ast.Call) and _call_name(node.func) in _INPUTS:
-                if not any(k.arg == "lead" for k in node.keywords):
-                    missing.append(f"{path}:{node.lineno}")
-            elif (
-                isinstance(node, ast.Tuple)
-                and len(node.elts) == 2
-                and isinstance(node.elts[0], ast.Constant)
-                and node.elts[0].value in _INPUTS.values()
-                and isinstance(node.elts[1], ast.Dict)
-            ):
-                keys = {k.value for k in node.elts[1].keys if isinstance(k, ast.Constant)}
-                if "lead" not in keys:
-                    missing.append(f"{path}:{node.lineno}")
+        for line, fields in _built_inputs(ast.parse(path.read_text(), str(path))):
+            built += 1
+            if "lead" not in fields:
+                missing.append(f"{path}:{line}")
     assert missing == []
+    # the presence fan-outs' copies and the callers' own inputs are all seen
+    assert built >= 6

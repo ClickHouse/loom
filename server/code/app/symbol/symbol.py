@@ -210,17 +210,14 @@ class _SymbolLegs:
             else None
         )
         # the lead block (callers through overrides, coverage, the PRs that changed it)
-        # under the `lead` shape's wall, less the legs the brief or the neighbours block
-        # already reads; an edit's read leads with its own tests
-        legs = code_lead.legs_beside(
-            neighbours=bool(input.neighbours), brief=self.brief is not None
-        )
+        # under the `lead` shape's wall; the legs the brief or the neighbours block serve
+        # are dropped once those are read. An edit read builds no block.
         self.lead = (
             asyncio.ensure_future(
                 _staged(
                     "symbol.lead",
                     code_lead.definition_leads(
-                        "code.symbol", org, ns, input, head, started=started, legs=legs
+                        "code.symbol", org, ns, input, head, started=started
                     ),
                 )
             )
@@ -1046,20 +1043,19 @@ async def handle_code_symbol(
 
     from server.code.domain.units import estimate_json_tokens, remaining_token_budget
 
-    # the compact block and the lead are budgeted before the bodies are trimmed, the
-    # lead after the first definition's card
+    # the compact block is budgeted before the bodies are trimmed, the lead block after
+    # them, in what the definitions leave
     uses_tokens = estimate_json_tokens(brief) if brief else 0
     brief_omitted = bool(input.token_budget and uses_tokens > input.token_budget)
     if brief_omitted:
         brief, uses_tokens = {}, 0
-    ran = lead
-    lead, lead_tokens = code_lead.fit(lead, units, input.token_budget, uses_tokens)
+    ran = code_lead.beside(lead, neighbours=block, brief=brief)
     with code_span("symbol.budget"):
         budgeted, tokens, lessons_left_out = _budget_definitions(
-            units, remaining_token_budget(input.token_budget, uses_tokens + lead_tokens)
+            units, remaining_token_budget(input.token_budget, uses_tokens)
         )
-    lead = code_lead.served(lead, budgeted)
-    tokens += uses_tokens + (lead_tokens if lead else 0)
+    lead, lead_tokens = code_lead.fit(ran, budgeted, input.token_budget, uses_tokens + tokens)
+    tokens += uses_tokens + lead_tokens
     if documented_in:
         tokens += estimate_json_tokens(documented_in)
     tokens += block_tokens

@@ -17,18 +17,22 @@ callers and history legs read the definition by its symbol id.
 The block is best effort, and its share of the request's resources is bounded:
 
 - One definition, so a call runs at most three legs.
-- Its statements hold at most `lead_slots()` ClickHouse pool slots between them,
-  process-wide, and never wait for one (`server.core.ch.best_effort`): a leg that finds
-  none free reads `unread: busy`.
+- The legs' statements hold at most `lead_slots()` ClickHouse pool slots, process-wide,
+  and never wait for a pool slot (`server.core.ch.best_effort`). One call's legs hold at
+  most half of them at once (`call_slots`), a statement past that waiting for one of its
+  own call's, so two calls fit: a leg reads `unread: busy` when other calls hold the lane
+  or the pool has no slot free.
 - The legs share one wall: what the op's latency budget for its `lead` shape leaves after
   the time already spent, less a reserve for the rest of the answer. Each statement is
-  bounded near the wall on the server and in the client (the lane's deadline), so a leg
-  cancelled at the wall does not keep ClickHouse working; a cancelled leg reads
+  bounded on the server and in the client by what is left of the wall and a margin, so a
+  leg cancelled at the wall does not keep ClickHouse working; a cancelled leg reads
   `unread: deadline`, one that raised `unread: failed`.
-- The policy gate runs outside the lane and its deadline, and runs to its end when the
-  wall cancels its leg: it may flush the process's queued events, which are every
-  request's. Work a leg starts for others (a shared load, a deferred write) leaves the
-  lane too (`server.core.ch.shared_context`).
+- The policy gate runs before its leg enters the lane: its statements hold ordinary
+  slots and are not counted in the lane, since an authorization step is never refused for
+  best-effort work. It runs to its end when the wall cancels its leg, since it may flush
+  the process's queued events, which are every request's. Work a leg does for others (a
+  shared load, a deferred write, a fill of a process-wide cache) runs outside the lane too
+  (`server.core.ch.shared_context`, `shared_work`).
 - The legs run their ops' own reads, never under code.grep's caller-shaped ceilings.
 
 A leg that did not answer is noted on the request's degradations and named in the
@@ -53,7 +57,7 @@ from server.code.api.models_symbol import CodeSymbolInput
 from server.code.app.spans import code_span
 from server.code.app.symbol.neighbours import is_doc_path
 from server.code.domain.index.test_gate import is_test_path
-from server.code.domain.units import estimate_json_tokens, head_tokens
+from server.code.domain.units import estimate_json_tokens
 from server.core import ch, request_work
 from server.core.errors import NotFoundError
 from server.core.logging_config import request_id_var
@@ -110,6 +114,13 @@ def lead_slots() -> int:
     is unbounded."""
     size = int(settings.ch_pool_maxsize)
     return max(1, size // 8) if size > 0 else 8
+
+
+def call_slots() -> int:
+    """The slots one call's legs hold at once: half the lane, so two calls fit in it. The
+    legs gather more reads than that (9 at once for a definition with no callers, tests or
+    PRs), so the rest wait for their own call's slots."""
+    return max(1, lead_slots() // 2)
 
 
 @functools.cache
@@ -315,14 +326,14 @@ async def _policy(op: str, query: Any) -> None:
 
 
 async def _leg(
-    name: str, base: dict[str, Any], d: dict[str, Any], deadline_s: float
+    name: str, base: dict[str, Any], d: dict[str, Any], deadline: float, width: asyncio.Semaphore
 ) -> dict[str, Any]:
     from server.identity.app.policy_gate import PolicyForbiddenError
 
     op, fields, compact = LEGS[name]
     model, handler = _ops()[op]
     query = model(**base, **fields(d))
-    claim = ch.BestEffortClaim(_slots(), deadline_s=deadline_s)
+    claim = ch.BestEffortClaim(_slots(), deadline=deadline, width=width)
     with code_span(f"lead.{name}"):
         try:
             # outside the lane, and to its end if the wall cancels the leg: the gate
@@ -372,32 +383,52 @@ def _retrieved(task: asyncio.Future[Any]) -> None:
         task.exception()
 
 
-def legs_beside(*, neighbours: bool, brief: bool) -> tuple[str, ...]:
-    """The legs to read beside an answer's other blocks: the neighbours block already lists
-    the definition's callers and tests, the uses brief its callers, so the lead leaves
-    those legs out rather than read them twice."""
-    skip = {"callers", "tested"} if neighbours else ({"callers"} if brief else set())
-    return tuple(name for name in LEGS if name not in skip)
+def served_beside(
+    d: dict[str, Any], *, neighbours: list[dict[str, Any]], brief: dict[str, Any] | None
+) -> set[str]:
+    """The legs another block of the same answer serves for definition `d`: the neighbours
+    block its callers and tests when it holds an entry for `d`, a served uses brief its
+    callers unless its read failed (a `note`)."""
+    out: set[str] = set()
+    if any(
+        n.get("qualified_name") == d["symbol"] and n.get("path") == d["path"] for n in neighbours
+    ):
+        out |= {"callers", "tested"}
+    if brief and "note" not in brief:
+        out.add("callers")
+    return out
+
+
+def beside(
+    lead: list[dict[str, Any]], *, neighbours: list[dict[str, Any]], brief: dict[str, Any] | None
+) -> list[dict[str, Any]]:
+    """`lead` without the legs another block of the answer serves (`served_beside`), for an
+    answer whose other blocks were read beside the legs."""
+    out = []
+    for entry in lead:
+        skip = served_beside(entry, neighbours=neighbours, brief=brief)
+        out.append({k: v for k, v in entry.items() if k not in skip})
+    return out
 
 
 def fit(
-    lead: list[dict[str, Any]], units: list[Any], token_budget: int, spent: int
+    lead: list[dict[str, Any]], served_units: list[Any], token_budget: int, spent: int
 ) -> tuple[list[Any], int]:
-    """The block and its tokens within `token_budget` (0 = none) after `spent` and the
-    card of the first of `units` (the definitions before the budget trims them): withheld
-    whole when it does not fit, as the uses brief is, so it never takes a definition's
-    place; [] when the answer does not serve its definition (`served`)."""
-    lead = served(lead, units)
+    """The block and its tokens when the answer serves its definition (`served`) and the
+    block fits what `token_budget` (0 = none) leaves after `spent`: the tokens of the
+    definitions served and of the blocks budgeted before it. Else [], withheld whole as the
+    uses brief is. The definitions are budgeted first, so the block takes only what they
+    leave."""
+    lead = served(lead, served_units)
     tokens = estimate_json_tokens(lead) if lead else 0
-    card = head_tokens(units[0]) if token_budget and units else 0
-    if token_budget and spent + card + tokens > token_budget:
+    if token_budget and spent + tokens > token_budget:
         return [], 0
     return lead, tokens
 
 
 def served(lead: list[dict[str, Any]], units: list[Any]) -> list[dict[str, Any]]:
-    """The block when the answer serves its definition, else []: the legs start with the
-    body reads, before `min_fan_in` and `token_budget` pick the definitions served."""
+    """The block when `units`, the definitions served, hold its definition, else []: the
+    legs start with the body reads, before `min_fan_in` and `token_budget` pick them."""
     at = [(e["symbol"], e["path"], e["line"]) for e in lead]
     return lead if any((u.symbol, u.path, u.start_line) in at for u in units) else []
 
@@ -423,17 +454,18 @@ async def definition_leads(
     *,
     started: float,
     cap_s: float = math.inf,
-    legs: tuple[str, ...] = tuple(LEGS),
+    neighbours: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
-    """The block for `rows`: one entry, for their `lead_definition`, with each of `legs`'
-    answer (a leg another block of the same answer already reads is left out by the
-    caller); [] when no leg starts. `identity` is the op's input, whose `agent` and
+    """The block for `rows`: one entry, for their `lead_definition`, with each leg's
+    answer but those `neighbours` serves (the answer's neighbours block, when it was read
+    first); [] when no leg starts. `identity` is the op's input, whose `agent` and
     `user_id` the legs carry; `cap_s` is a caller's own deadline. Never raises but on
     cancellation, which cancels every leg."""
     picked = lead_definition(rows)
     wall = min(wall_s(op_name, started), cap_s)
-    if picked is None or not legs or wall <= 0:
+    if picked is None or wall <= 0:
         return []
+    skip = served_beside(picked, neighbours=neighbours or [], brief=None)
     base = {
         "org": org,
         "namespace": ns,
@@ -442,9 +474,11 @@ async def definition_leads(
         "consumer": f"{op_name.removeprefix('code.')}_lead",
     }
     tasks: dict[str, asyncio.Future[dict[str, Any]]] = {}
+    deadline = time.monotonic() + wall + _MARGIN_S
+    width = asyncio.Semaphore(call_slots())
     with _unshaped():
-        for name in legs:
-            tasks[name] = asyncio.ensure_future(_leg(name, base, picked, wall + _MARGIN_S))
+        for name in (name for name in LEGS if name not in skip):
+            tasks[name] = asyncio.ensure_future(_leg(name, base, picked, deadline, width))
             tasks[name].add_done_callback(_retrieved)
     try:
         await asyncio.wait(tasks.values(), timeout=wall)
