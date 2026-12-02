@@ -582,13 +582,14 @@ def options_in(kind: str, config: dict[str, Any]) -> dict[str, Any]:
     return {"include": include_in(config)} if kind == "gdrive" else {}
 
 
-def worker_source_marker(kind: str, mode: str) -> bool:
-    """Recognize either marker; a partially written worker row is never native."""
-    return kind == "mcp" or mode == "worker"
+def worker_source_marker(source_kind: str, legacy_kind: str, mode: str) -> bool:
+    """Recognize any marker on the raw columns, as `WORKER_HISTORY` does; a partially
+    written worker row is never native."""
+    return "mcp" in (source_kind, legacy_kind) or mode == "worker"
 
 
 def is_worker_source(src: KnowledgeSource) -> bool:
-    return src.worker_history is not None or worker_source_marker(src.kind, src.credential_mode)
+    return src.worker_history is not None or worker_source_marker(src.kind, "", src.credential_mode)
 
 
 def served(src: KnowledgeSource) -> bool:
