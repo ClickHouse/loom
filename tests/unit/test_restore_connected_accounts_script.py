@@ -1,4 +1,4 @@
-"""dev/restore_connected_accounts.py names a restore refusal and nothing else."""
+"""dev/restore_connected_accounts.py names a refusal, and only the type of any other error."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ from server.knowledge.domain.restore import RestoreRefused
         (ValueError("a stored value: secret-marker"), False),
     ],
 )
-def test_the_script_names_a_refusal_and_never_another_error(
+def test_the_script_names_a_refusal_and_only_the_type_of_another_error(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     error: Exception,
@@ -31,4 +31,5 @@ def test_the_script_names_a_refusal_and_never_another_error(
     err = capsys.readouterr().err
     assert "restore cleanup failed" in err
     assert (str(error) in err) is shown
-    assert "secret-marker" not in err
+    # Any other error shows its type only: its message can quote a stored value.
+    assert "secret-marker" not in err and (shown or "ValueError" in err)

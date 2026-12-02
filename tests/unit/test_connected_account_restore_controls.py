@@ -10,7 +10,7 @@ import pytest
 
 from server.cli import restore as cli_restore
 from server.knowledge.app import connected_accounts as accounts
-from server.knowledge.app import connected_restore
+from server.knowledge.app import connected_restore, crawl_restore
 from server.knowledge.domain.restore import RestoreRefused
 from tests.unit.test_connected_account_restore import (
     _RestoreWorld,
@@ -177,8 +177,6 @@ async def test_failed_final_residue_verification_holds_publication_and_remote_re
 
 @pytest.mark.asyncio
 async def test_a_restore_against_another_target_is_a_shown_refusal() -> None:
-    from server.knowledge.app import crawl_restore
-
     for restore in (connected_restore.restore_all, crawl_restore.restore_all):
         with pytest.raises(RestoreRefused, match="restore_target_mismatch"):
             await restore(apply=False, ch=object())

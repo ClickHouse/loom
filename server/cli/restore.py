@@ -120,16 +120,9 @@ async def _refusal(restored: str, point: datetime, *, live: bool, ch: Any) -> st
 
 
 def _why(e: BaseException) -> str:
-    """A restore refusal as it reads; anything else as its type and Loom's own error code,
-    never its message, which can quote a stored value."""
-    from server.core.error_summary import error_summary
-    from server.core.errors import LoomServerError
-    from server.knowledge.domain.restore import RestoreRefused
+    from server.knowledge.app.connected_restore import failure_text
 
-    if isinstance(e, RestoreRefused):
-        return str(e)
-    code = e.to_detail()["code"] if isinstance(e, LoomServerError) else ""
-    return f"{error_summary(e)} {code}".strip()
+    return failure_text(e)
 
 
 async def _dry_run_private_sources(ch: Any) -> int:

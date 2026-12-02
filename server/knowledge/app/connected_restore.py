@@ -28,6 +28,19 @@ Owner = tuple[str, str, str]
 Registration = tuple[str, str, str, str]
 
 
+def failure_text(e: BaseException) -> str:
+    """A restore failure as the restore tools print it: a refusal as it reads, anything
+    else as its type and Loom's own error code, never its message, which can quote a
+    stored value."""
+    from server.core.error_summary import error_summary
+    from server.core.errors import LoomServerError
+
+    if isinstance(e, RestoreRefused):
+        return str(e)
+    code = e.to_detail()["code"] if isinstance(e, LoomServerError) else ""
+    return f"{error_summary(e)} {code}".strip()
+
+
 async def offline_refusal(ch: Any) -> str:
     try:
         recent = await account_store.restore_workers_recent(ch=ch)

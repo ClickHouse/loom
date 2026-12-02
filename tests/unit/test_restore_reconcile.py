@@ -330,6 +330,42 @@ def test_a_dry_run_reports_a_private_source_failure_without_a_traceback(
         assert "ValueError" in err and "secret-marker" not in err
 
 
+@pytest.mark.parametrize("raised", ["refusal", "store"])
+def test_apply_reports_a_private_source_failure_and_holds_publication(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], raised: str
+) -> None:
+    from server.knowledge.app import connected_restore
+    from server.memory.app import restore_reconcile
+
+    async def none(*a: Any, **k: Any) -> list[Any]:
+        return []
+
+    async def zero(*a: Any, **k: Any) -> int:
+        return 0
+
+    async def failing(ch: Any, *, apply: bool) -> None:
+        assert apply
+        if raised == "refusal":
+            raise RestoreRefused(await connected_restore.offline_refusal(_CH(live=1)))
+        raise ValueError("a stored value: secret-marker")
+
+    monkeypatch.setattr(replay, "completed_since", none)
+    monkeypatch.setattr(replay, "still_open", none)
+    monkeypatch.setattr(restore_reconcile, "redactions_lost_by", none)
+    monkeypatch.setattr(restore_reconcile, "hold", zero)
+    monkeypatch.setattr(restore_reconcile, "hold_heads_behind", zero)
+    monkeypatch.setattr(knowledge_reconcile, "hold", zero)
+    monkeypatch.setattr(knowledge_reconcile, "hold_documents_behind", zero)
+    monkeypatch.setattr(cli_restore, "_restore_private_sources", failing)
+    rc = asyncio.run(cli_restore.reconcile("clickhouse", _now(), apply=True, live=True, ch=_CH()))
+    err = capsys.readouterr().err
+    assert rc == 1 and "publication remains held" in err
+    if raised == "refusal":
+        assert "cleanup failed: a worker reported a recent pass" in err
+    else:
+        assert "cleanup failed: ValueError" in err and "secret-marker" not in err
+
+
 def test_the_ledger_row_is_written_before_the_clickhouse_checkpoint(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
