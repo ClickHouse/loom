@@ -91,6 +91,13 @@ class TestCredentialStore(unittest.IsolatedAsyncioTestCase):
             await store.get(self.binding.connection_id)
         self.assertLess(asyncio.get_running_loop().time() - started, 2)
 
+    async def test_a_version_due_for_automatic_deletion_is_still_live(self) -> None:
+        self.metadata = {**self.metadata, "deletion_time": "2999-01-01T00:00:00.123456789Z"}
+        store = self._store()
+        self.addAsyncCleanup(store.aclose)
+        credential = await store.get(self.binding.connection_id)
+        self.assertEqual(credential.binding, self.binding)
+
     async def test_reads_only_configured_worker_and_exact_connection_path(self) -> None:
         store = self._store()
         self.addAsyncCleanup(store.aclose)
@@ -107,7 +114,13 @@ class TestCredentialStore(unittest.IsolatedAsyncioTestCase):
     async def test_refuses_old_versions_mismatched_ids_and_deletion(self) -> None:
         store = self._store()
         self.addAsyncCleanup(store.aclose)
-        for metadata_patch in ({"version": 3}, {"destroyed": True}, {"deletion_time": "deleted"}):
+        past = "2000-01-01T00:00:00.000000000Z"
+        for metadata_patch in (
+            {"version": 3},
+            {"destroyed": True},
+            {"deletion_time": past},
+            {"deletion_time": "not a time"},
+        ):
             original = self.metadata
             self.metadata = {**original, **metadata_patch}
             with self.assertRaisesRegex(ReadFailure, "^denied$"):

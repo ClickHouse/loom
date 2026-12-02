@@ -8,6 +8,7 @@ import re
 import ssl
 import time
 from collections.abc import Callable
+from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -51,6 +52,18 @@ class _Reply(BaseModel):
     model_config = ConfigDict(strict=True, hide_input_in_errors=True)
 
     data: _Data
+
+
+def _deleted(deletion_time: str) -> bool:
+    """Whether a KV v2 version's deletion time has passed. Automatic version deletion
+    gives every live version a future time; an unreadable one counts as deleted."""
+    if not deletion_time:
+        return False
+    try:
+        when = datetime.fromisoformat(deletion_time)
+    except ValueError:
+        return True
+    return when.tzinfo is None or when.timestamp() <= time.time()
 
 
 class VaultCredentialStore:
@@ -138,7 +151,7 @@ class VaultCredentialStore:
             or record.binding.generation != metadata.version
         ):
             raise ReadFailure("denied")
-        if record.state != "active" or metadata.destroyed or metadata.deletion_time:
+        if record.state != "active" or metadata.destroyed or _deleted(metadata.deletion_time):
             raise ReadFailure("denied")
         if record.auth == "anonymous":
             attributes = (record.token, record.audience, record.expires_at)
