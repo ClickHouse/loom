@@ -649,7 +649,8 @@ async function askIndexedRepo(
 ) {
   const slugs = remotes.map((r) => r.slug);
   const branch = root ? git(["rev-parse", "--abbrev-ref", "HEAD"], root) : "";
-  let entry = { ts: now(), indexed: false };
+  const started = now();
+  let entry = { ts: started, indexed: false };
   if (slugs.length && bearer) {
     // Name the repository so the server answers with that
     // entry alone, give the once-per-window lookup its own bound, and never
@@ -690,9 +691,11 @@ async function askIndexedRepo(
   const asked = { serverUrl, token: bearer };
   if (key && cache) {
     // A lookup that timed out does not replace an answer another process
-    // wrote meanwhile (the hook beside a slower headers helper): it takes it.
+    // wrote while it asked (the hook beside a slower headers helper): it takes
+    // it. An answer from before the lookup began is not one.
     const current = entry.unresolved ? readCache(key, now(), tmp, asked) : null;
-    if (current && !current.unresolved) return { entry: current, status: current.status || null, remotes };
+    if (current && !current.unresolved && current.ts >= started)
+      return { entry: current, status: current.status || null, remotes };
     writeCache(key, entry, tmp, asked);
   }
   return { entry, status: entry.status || null, remotes };

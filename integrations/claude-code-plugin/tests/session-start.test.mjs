@@ -944,6 +944,12 @@ test("a lookup that times out keeps the answer another process wrote meanwhile",
   const { entry } = await lookupIndexedRepo(dir, { tmp: home, token: TOKEN, post, timeoutMs: 1000 });
   assert.equal(entry.namespace, "code-shared");
   assert.equal(readCache(dir, Date.now(), home, { token: TOKEN }).namespace, "code-shared");
+  // An answer cached before the lookup began is not one written meanwhile: the
+  // timeout is recorded, so the next call asks again.
+  writeCache(dir, { ts: Date.now() - 60 * 1000, indexed: false }, home, { token: TOKEN });
+  const stale = await lookupIndexedRepo(dir, { tmp: home, token: TOKEN, post: async () => null, timeoutMs: 1000 });
+  assert.equal(stale.entry.unresolved, true);
+  assert.equal(readCache(dir, Date.now(), home, { token: TOKEN }).unresolved, true);
 });
 
 test("a dead claim is removed while it is the one that was read, and a claim taken since stays", (t) => {
