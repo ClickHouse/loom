@@ -80,10 +80,11 @@ fall back to an older API.
 Each action calls the code that `loom settings`, `loom signing-key`, `loom revoke-token`,
 `/v1/admin/budget.set`, `/v1/admin/ratelimit.set` and `blacklist.add` call, with the same
 checks. The cell runs it inside one bounded context: a thirty-second deadline for the whole
-action, a two-second limit on each ClickHouse statement, and fixed memory, rows-read and
-result ceilings on each ClickHouse read. Inserts, the audits included, get only the time
-limit. Postgres statements keep the cell's statement timeout. A read that hits a ceiling
-fails the action rather than returning part of an answer. The answer is capped at 2 MiB.
+action, a two-second limit on each ClickHouse statement that sets no limit of its own, and
+fixed memory, rows-read and result ceilings on each ClickHouse read. Inserts, the audits
+included, get only the time limit. Postgres statements keep the cell's statement timeout. A
+read that hits a ceiling fails the action rather than returning part of an answer. The
+answer is capped at 2 MiB.
 
 Long text is shortened only in what an action answers, never in what it reads or stores.
 `blacklist global list` shows the first 512 characters of each reason and 256 of each
