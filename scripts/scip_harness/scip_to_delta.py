@@ -394,9 +394,9 @@ def _ts_definition_unseen(symbol: str) -> bool:
 
 
 def _held_edges(held: list[tuple[str, int, str]], enclosing) -> list[dict]:
-    """The edges a reference to an unseen term would be if the term is a function,
-    each marked `target_unresolved`: the apply keeps it when the stored compiler-tier
-    row of the target is a function, and drops it otherwise."""
+    """The edges a reference to an unseen term would be if the term is a function. They
+    go in the file's `held_edges`, apart from `edges`: the apply moves one into `edges`
+    when the stored compiler-tier row of the target is a function, and drops it otherwise."""
     out: list[dict] = []
     for edge_kind, line, sym in held:
         encl = enclosing(line)
@@ -405,7 +405,9 @@ def _held_edges(held: list[tuple[str, int, str]], enclosing) -> list[dict]:
             continue
         tq, _tkind, tsig = target
         if (tq, tsig) != encl:
-            out.append({**_edge(edge_kind, encl, tq, tsig, line), "target_unresolved": True})
+            edge = _edge(edge_kind, encl, tq, tsig, line)
+            if edge not in out:
+                out.append(edge)
     return out
 
 
@@ -1184,7 +1186,7 @@ def _convert_document(doc, run: _Run) -> dict | None:
             # render(double) calling render(int) is a real edge
             if (tq, tsig) != encl:
                 edges.append(_edge(edge_kind, encl, tq, tsig, line))
-    edges.extend(_held_edges(held_refs, _enclosing))
+    held_edges = _held_edges(held_refs, _enclosing)
     # Factory constructions: one `calls` edge per known constructor overload
     # of the type argument. The compiler resolved the TYPE exactly; which
     # overload the factory forwards to is not in the index (the hash carries
@@ -1228,7 +1230,10 @@ def _convert_document(doc, run: _Run) -> dict | None:
         if k not in seen:
             seen.add(k)
             uniq_edges.append(e)
-    return {"path": rel, "deleted": False, "symbols": symbols, "edges": uniq_edges}
+    entry = {"path": rel, "deleted": False, "symbols": symbols, "edges": uniq_edges}
+    if held_edges:
+        entry["held_edges"] = held_edges
+    return entry
 
 
 class DeltaStream:

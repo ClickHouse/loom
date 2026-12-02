@@ -3,9 +3,10 @@ the arrow-function constants of members it did not index.
 
 The converter reads definition kinds from the index it converts; a delta that
 indexed only member `a` holds no definition of `f`, an arrow const of member
-`b`, so it cannot tell `f` from a plain const. It marks the edge as held on the
-target's kind, and the apply keeps it when the stored compiler-tier row of the
-target is a function."""
+`b`, so it cannot tell `f` from a plain const. It lists the edge apart, in the
+file's `held_edges`, and the apply moves it into the file's edges when the
+stored compiler-tier row of the target is a function. A server that does not know
+`held_edges` ignores the list and writes no edge, as it did before."""
 
 from __future__ import annotations
 
@@ -149,17 +150,19 @@ def test_a_full_pass_writes_the_edges_into_both_arrow_consts(tmp_path: Path) -> 
         ("calls", "a.src.index::run", "index::f"),
         ("calls", "a.src.index::run", "index::g"),
     }
-    assert not any("target_unresolved" in e for e in edges)
+    (entry,) = [f for f in _full(tmp_path)["files"] if f["path"] == "a/src/index.ts"]
+    assert "held_edges" not in entry
 
 
 def test_a_one_member_delta_holds_the_edge_into_a_member_it_did_not_index(tmp_path: Path) -> None:
     _checkout(tmp_path)
-    edges = _edges(_delta(tmp_path))
-    by_target = {e["to_qualified_name"].rsplit("::", 1)[-1]: e for e in edges}
-    assert set(by_target) == {"f", "g"}  # main: `g` only
-    assert by_target["f"]["edge_kind"] == "calls"
-    assert by_target["f"]["target_unresolved"] is True
-    assert "target_unresolved" not in by_target["g"]  # `g` is defined in the delta's index
+    delta = _delta(tmp_path)
+    # `edges` is what main writes: `g`, defined in the delta's index
+    assert _pairs(_edges(delta)) == {("calls", "a.src.index::run", "index::g")}
+    (entry,) = [f for f in delta["files"] if f["path"] == "a/src/index.ts"]
+    (held,) = entry["held_edges"]
+    assert (held["edge_kind"], held["to_qualified_name"]) == ("calls", "b.src.index::f")
+    assert "target_unresolved" not in held
 
 
 class _Cfg:
@@ -235,6 +238,19 @@ def test_a_held_edge_into_a_const_or_an_unknown_symbol_is_dropped(
     repo, stats = _applied(_delta(tmp_path), kinds)
     assert {to for _k, _f, to, _l in _written(repo)} == {"a.src.index::g"}
     assert stats.edges_dropped_unresolved == 1
+
+
+def test_a_server_that_ignores_held_edges_writes_the_edges_main_writes(tmp_path: Path) -> None:
+    """A previous-build server validates the file without `held_edges` (Pydantic drops an
+    unknown key), so it writes `g` only, whatever the store holds for `f`."""
+    _checkout(tmp_path)
+    delta = _delta(tmp_path)
+    assert any(f.get("held_edges") for f in delta["files"])
+    for f in delta["files"]:
+        f.pop("held_edges", None)
+    repo, stats = _applied(delta, {"b.src.index::f": "function"})
+    assert {to for _k, _f, to, _l in _written(repo)} == {"a.src.index::g"}
+    assert repo.key_reads == [] and stats.edges_dropped_unresolved == 0
 
 
 class _CH:

@@ -54,12 +54,6 @@ class ScipEdge(BaseModel):
     # the type is exact, the overload is not, so the converter emits one edge per
     # overload at 0.8. Absent from the wire when 1.0.
     confidence: float = Field(default=1.0, ge=0.0, le=1.0)
-    # A TypeScript reference to a term whose definition the converted index does not hold
-    # (a member the pass did not index): the converter cannot tell an arrow-function const
-    # from a plain one, so it writes the edge it would write for a function and holds it
-    # here. The apply keeps it when the stored compiler-tier row of the target is a
-    # function. Absent from the wire when false.
-    target_unresolved: bool = False
 
 
 class ScipFile(BaseModel):
@@ -67,6 +61,13 @@ class ScipFile(BaseModel):
     deleted: bool = False
     symbols: list[ScipSymbol] = Field(default_factory=list)
     edges: list[ScipEdge] = Field(default_factory=list)
+    # TypeScript references to a term whose definition the converted index does not hold
+    # (a member the pass did not index): the converter cannot tell an arrow-function const
+    # from a plain one, so it lists the edge it would write for a function apart from
+    # `edges`. The apply moves one into `edges` when the stored compiler-tier row of its
+    # target is a function. A build that does not know the list ignores it and writes no
+    # such edge. Absent from the wire when empty.
+    held_edges: list[ScipEdge] = Field(default_factory=list)
 
 
 # Producer capabilities a delta may declare. `ctor_calls`: a FULL index converted with
@@ -308,20 +309,19 @@ def _target_key(edge: ScipEdge) -> tuple[str, str]:
 async def _settle_held_edges(
     repo: Any, org: str, ns: str, files: list[ScipFile], stats: ScipApplyStats
 ) -> None:
-    """The edges a round holds on their target's kind (`ScipEdge.target_unresolved`): one
-    read of the targets' stored compiler-tier kinds, then the edge stays when its target
-    is a function. A target the store does not hold, or holds as anything else, takes its
-    edge with it, as a full pass writes no edge to it."""
-    keys = sorted({_target_key(e) for f in files for e in f.edges if e.target_unresolved})
+    """The edges a round holds on their target's kind (`ScipFile.held_edges`): one read of
+    the targets' stored compiler-tier kinds, then the edge joins its file's `edges` when its
+    target is a function. A target the store does not hold, or holds as anything else, takes
+    its edge with it, as a full pass writes no edge to it."""
+    keys = sorted({_target_key(e) for f in files for e in f.held_edges})
     if not keys:
         return
     kinds = await repo.scip_kinds_for_keys(org, ns, keys)
     for f in files:
-        kept = [
-            e for e in f.edges if not e.target_unresolved or kinds.get(_target_key(e)) == "function"
-        ]
-        stats.edges_dropped_unresolved += len(f.edges) - len(kept)
-        f.edges = kept
+        kept = [e for e in f.held_edges if kinds.get(_target_key(e)) == "function"]
+        stats.edges_dropped_unresolved += len(f.held_edges) - len(kept)
+        f.edges = [*f.edges, *kept]
+        f.held_edges = []
 
 
 async def _publish(repo: Any, table: str, rows: list[dict[str, Any]]) -> None:
