@@ -271,6 +271,28 @@ def test_a_dry_run_writes_nothing(
     assert "to ingest again (its datasets may miss rows): org o" in capsys.readouterr().out
 
 
+def test_a_dry_run_reports_a_private_source_refusal_without_a_traceback(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from server.memory.app import restore_reconcile
+
+    async def none(*a: Any) -> list[Any]:
+        return []
+
+    async def refused(ch: Any, *, apply: bool) -> None:
+        assert not apply
+        raise RuntimeError("worker source history requires worker-aware restore")
+
+    monkeypatch.setattr(replay, "completed_since", none)
+    monkeypatch.setattr(replay, "still_open", none)
+    monkeypatch.setattr(restore_reconcile, "redactions_lost_by", none)
+    monkeypatch.setattr(knowledge_reconcile, "dataset_sources_lost", none)
+    monkeypatch.setattr(cli_restore, "_restore_private_sources", refused)
+    rc = asyncio.run(cli_restore.reconcile("clickhouse", _now(), apply=False, live=True, ch=_CH()))
+    assert rc == 1
+    assert "worker source history requires worker-aware restore" in capsys.readouterr().err
+
+
 def test_the_ledger_row_is_written_before_the_clickhouse_checkpoint(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

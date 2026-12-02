@@ -155,7 +155,11 @@ async def reconcile(
                 f"namespace {s['namespace']}, source_uri {s['source_uri']}"
             )
     if not apply:
-        await _restore_private_sources(ch, apply=False)
+        try:
+            await _restore_private_sources(ch, apply=False)
+        except Exception as e:  # noqa: BLE001 — a dry run reports its refusal, not a traceback
+            print(f"loom reconcile: connected-account or crawl check refused: {e}", file=sys.stderr)
+            return 1
         return 0
     from server.code.app.index import repo_registry
 
