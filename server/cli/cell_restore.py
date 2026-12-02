@@ -6,6 +6,7 @@ import argparse
 import asyncio
 import json
 import math
+import re
 import sys
 import time
 from collections.abc import Awaitable, Coroutine
@@ -117,7 +118,7 @@ def _refusal(status: int, answer: Any) -> ValueError:
 def _reason(error: BaseException) -> str:
     """The cause alone: restore names its own next step, so cell control's shared advice
     ("stop and rerun ...") is dropped."""
-    return str(error).split(": stop and rerun")[0]
+    return re.split(r"[:;] stop and rerun", str(error))[0]
 
 
 def _args_problem(args: argparse.Namespace) -> str:
@@ -186,8 +187,8 @@ async def _page(
 async def _migrate(conn: Any, seconds: float) -> None:
     from server.core.schema import pg_migrate
 
-    # Migration statements get the --wait left when they start, and the server cancels the
-    # running one once the session closes at the deadline, so none outlives the restore.
+    # Migration statements get the --wait left when migration starts, and the server cancels
+    # the running one once the session closes at the deadline, so none outlives the restore.
     # Postgres takes at most 2**31 - 1 ms; a longer --wait is that bound.
     await conn.execute(f"SET statement_timeout = {min(max(1, int(seconds * 1000)), 2**31 - 1)}")
     await conn.execute("SET client_connection_check_interval = '1s'")

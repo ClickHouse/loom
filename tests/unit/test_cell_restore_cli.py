@@ -778,3 +778,20 @@ def test_a_lost_router_reply_after_the_claim_names_one_next_step(monkeypatch, ca
     err = capsys.readouterr().err
     assert "router reply unknown (ConnectError); outcome may be unknown; rerun" in err
     assert "stop and rerun" not in err
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "operator lock lost: stop and rerun with a fresh claim",
+        "lock session lost (OSError): stop and rerun with a fresh claim",
+        "claim returned a different registration or fingerprint pair: stop and rerun",
+        "cell control phase deadline expired; outcome unknown; stop and rerun",
+        "router reply unknown (ConnectError): stop and rerun",
+        "the directory is unavailable (/claim, 503); the change may have committed: stop and rerun",
+    ],
+)
+def test_restore_drops_cell_controls_own_next_step(reason):
+    from server.cli import cell_control
+
+    assert "stop and rerun" not in cell_restore._reason(cell_control.Refused(reason))

@@ -1596,9 +1596,11 @@ a second signal does not extend the deadline. A lost connection or an expired de
 the claim request leaves an unknown outcome: repeat the same command, as does an interrupt
 at any point. Any other failure before the claim request reports the cell as not restored,
 because nothing before it changes cell metadata. A refusal the router answers names its
-reason and code; fix the cause and run the command again. After verifying the ClickHouse
-authority, restore checks the first-cell write policy before probes or repair, within the
-same deadline.
+reason and code; fix the cause and run the command again. After the claim answers, such a
+refusal, or a change restore finds between the router's answers, reports that metadata may
+be partly restored, while a directory 503 from cell control reports an unknown outcome.
+After verifying the ClickHouse authority, restore checks the first-cell write policy before
+probes or repair, within the same deadline.
 
 Each directory page uses the shared callback session owner with its own seven-statement
 budget. The owner begins and commits one audited transaction, closes that proxy before pool
