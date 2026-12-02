@@ -650,15 +650,10 @@ def test_plugin_eval_cases_carry_the_task_bodies_and_trace_graders() -> None:
             for g in absent
         ), [g["tool"] for g in absent]
         assert any(g["tool"].endswith("loom_memory_set") for g in absent)
-    # The plugin's entry lists no working-memory tool: the lease write is a `loom_op` call.
-    lease = se.parse_frontmatter(
-        (EVALS / "sre_alert_investigation" / "graders" / "lease-in-working-memory.md").read_text(
-            encoding="utf-8"
-        )
-    )[0]
-    assert lease["tool"].endswith("loom_op") and "working_memory" in lease["input_match"]
     mocks = PLUGIN / "evals" / "mocks" / "loom"
-    assert (mocks / "loom_memory_set.md").is_file() and (mocks / "loom_op.md").is_file()
+    assert (mocks / "loom_memory_set.md").is_file() and (
+        mocks / "loom_working_memory_set.md"
+    ).is_file()
 
 
 def test_plugin_manifests_bumped_and_codex_copy_in_sync() -> None:

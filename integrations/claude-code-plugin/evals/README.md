@@ -27,9 +27,8 @@ under `loom-memory/` and `loom-mentor/`. Each memory case's `prompt.md` body is 
   server, so no server is touched and nothing is written. Each reply is a
   valid instance of that op's output model (`server/<domain>/api/models_*.py`,
   named by the op in `server/operations/registry.py`; for
-  `loom_search` and `loom_op`, the synthetic tool's structured
-  content in `server/transport/`). `loom_op` answers every call with its
-  `help` reply, whatever op the call routes. A tool with no mock is denied.
+  `loom_search` and `loom_activate`, the synthetic tool's structured
+  content in `server/transport/`). A tool with no mock is denied.
 - **Determinism.** Mocks and graders are fixed; the model is not, so a run
   takes `--runs 3 --threshold 1.0`.
 - **Owner.** The plugin's maintainers; a change to a skill's write guidance
