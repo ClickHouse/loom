@@ -1063,9 +1063,10 @@ eligible person within one pass and keeps no cursor between passes, so a selecti
 bounded by what one pass can list as well as by the 2000-person ceiling. Registration, and
 every `update` and `rotate`, expand the whole selection within
 `LOOM_KNOWLEDGE_SOURCE_PROBE_TIMEOUT_S`, one Directory read and one SCIM read for each
-member in turn, so the selection they can admit is bounded by that timeout too, at a size
-not yet measured against a live Workspace; one over it answers `BACKEND_UNAVAILABLE`,
-which a retry after raising the timeout can pass.
+member in turn, with the registrant's standing checked again around each member's reads,
+so the selection they can admit is bounded by that timeout too, at a size not yet measured
+against a live Workspace. The timeout rises to at most 25 seconds; a selection over what
+it allows answers `BACKEND_UNAVAILABLE`.
 
 ### Threat model
 

@@ -15,6 +15,7 @@ from server.core import request_work
 from server.core.errors import ValidationError
 from server.knowledge.api.models_sources import (
     KnowledgeSourceAddInput,
+    KnowledgeSourceCrawlOptions,
     KnowledgeSourceRemoveInput,
     KnowledgeSourceSyncNowInput,
 )
@@ -240,22 +241,65 @@ async def test_a_non_operator_learns_nothing_of_the_items_from_an_update(
     assert caught.value.to_detail()["code"] == "CREDENTIAL_REFUSED"
 
 
+def _crawl_options(*emails: str) -> KnowledgeSourceCrawlOptions:
+    return KnowledgeSourceCrawlOptions(
+        directory_subject="directory@example.com",
+        subjects=[{"type": "person", "email": address} for address in emails],
+    )
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("kind", "options", "credential", "code"),
     [
-        ("notion", {"subjects": []}, "key", "BAD_CONFIG"),
+        ("notion", _crawl_options("one@example.com"), "key", "BAD_CONFIG"),
         ("gdrive", None, "key", "BAD_CONFIG"),
-        ("gdrive", {"subjects": []}, "", "CREDENTIAL_REFUSED"),
+        ("gdrive", _crawl_options("one@example.com"), "", "CREDENTIAL_REFUSED"),
+        ("gdrive", _crawl_options("not-an-address"), "key", "BAD_CONFIG"),
+        ("gdrive", _crawl_options("one@example.com", "One@Example.com"), "key", "BAD_CONFIG"),
     ],
 )
 async def test_a_malformed_crawl_add_is_a_bad_config_and_a_missing_key_is_refused(
     in_request: None, kind: str, options: Any, credential: str, code: str
 ) -> None:
-
     request = KnowledgeSourceAddInput.model_construct(
         org="org", namespace="team", credential=credential, crawl_options=options
     )
     with pytest.raises(ValidationError) as caught:
         await crawl_sources.add(request, name="workspace", kind=kind, config={}, items=[])
     assert caught.value.to_detail()["code"] == code
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operator", [False, True])
+async def test_malformed_update_options_are_judged_only_for_an_operator(
+    in_request: None, monkeypatch: pytest.MonkeyPatch, operator: bool
+) -> None:
+    from server.knowledge.api.models_sources import KnowledgeSourceUpdateInput
+
+    async def draft(*_a: Any) -> None:
+        if not operator:
+            raise crawl_sources.unavailable()
+
+    async def nothing(*_a: Any, **_k: Any) -> None:
+        return None
+
+    def opened(*_a: Any) -> str:
+        raise AssertionError("the credential opened for a refused change")
+
+    monkeypatch.setattr(crawl_sources, "_draft", draft)
+    monkeypatch.setattr(crawl_sources.crawl_authority, "validate_indexed", nothing)
+    monkeypatch.setattr(crawl_sources.crawl_authority, "open_credential", opened)
+    with pytest.raises(ValidationError) as caught:
+        await crawl_sources.update(
+            _SOURCE,
+            KnowledgeSourceUpdateInput(
+                org="org",
+                namespace="team",
+                name="workspace",
+                crawl_options=_crawl_options("not-an-address"),
+            ),
+        )
+    detail = caught.value.to_detail()
+    assert detail["code"] == ("BAD_CONFIG" if operator else "CREDENTIAL_REFUSED")
+    assert ("crawl_options" in detail["message"]) is operator

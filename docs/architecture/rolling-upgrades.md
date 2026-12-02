@@ -1020,20 +1020,21 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
 69. **Workspace crawl sources** (migration `119_workspace_crawl.sql`): N adds a source's
     approval, registrant, selection and credential hash columns and a listing's source
     generation. A crawl source is stored with `credential_mode` `crawl`, mirrored access
-    and the legacy kind and credential columns empty. N's `add`, `update` and `rotate` of
-    a crawl answer 503 `OVERLOADED` while any live process reports a schema version below
-    119, so N-1 never serves beside a crawl row N wrote during a rollout. N-1 that meets
-    one anyway refuses it before any provider request: its `credential_for` admits only
-    `shared` and `connected` rows, so its sync turn fails as `credential_invalid` and
-    writes and retires nothing, and its `check` and `rotate` answer `SOURCE_NOT_SERVED`
-    for a mirrored row. An N-1 `remove` retires the row and queues its copies'
-    retirement, but carries the new columns forward (rule 2), so the inactive row keeps
-    its selected addresses, approval and registrant until the namespace's erasure. N-1
-    has no mirror leg, so it answers none of a crawl's copies. A rollback follows the
-    mirrored-source procedure ([document sources](document-sources.md#rolling-upgrades)):
-    stop every mirrored source and erase every mirror before an N-1 replica starts.
-    `tests/unit/test_crawl_fleet_migration.py` checks N's side, and the mixed-version gate
-    does not check this rule.
+    and the legacy kind and credential columns empty. N's `add`, `update` and `rotate`
+    of a crawl answer 503 `OVERLOADED` while any live process reports a schema version
+    below 119, so N-1 never serves beside a crawl row N wrote during a rollout. N-1 that
+    meets one anyway refuses it: its `credential_for` admits only `shared` and
+    `connected` rows, so its sync turn fails as `credential_invalid` before any provider
+    request, writing only its sync state, and its `check` and `rotate` answer
+    `SOURCE_NOT_SERVED` for a mirrored row. An N-1 `remove` retires the row and queues
+    its copies' retirement, but carries the new columns forward (rule 2), so the
+    inactive row keeps its selected addresses, approval and registrant until the
+    namespace's erasure. N-1 has no mirror leg, so it answers none of a crawl's copies.
+    A rollback follows the mirrored-source procedure ([document
+    sources](document-sources.md#rolling-upgrades)): stop every mirrored source and
+    erase every mirror before an N-1 replica starts.
+    `tests/unit/test_crawl_fleet_migration.py` checks N's side, and the mixed-version
+    gate does not check this rule.
 
 ## What checks them
 
