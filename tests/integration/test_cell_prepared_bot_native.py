@@ -153,8 +153,7 @@ def _drop(cleanup, kind, name, action, *args):
     births = cleanup["births"]
     attempted = False
     try:
-        # A live child could still write: its stores stay. A DROP without FORCE also
-        # refuses while any backend is open, so no session is ever terminated.
+        # A live child could still write: its stores stay.
         assert all(item["process"].poll() is not None for item in births), (
             "Owned runtime remains: its stores must be retained"
         )
@@ -352,10 +351,8 @@ def _token_writes(node):
     return {"machine_rows": 2, "assertion_replay_marks": 2, "token_audits": 2}
 
 
-def _directory_after_provision(case, later, registered):
-    """The stored row after provisioning: still prepared, only the public pair written."""
-    import asyncpg
-
+def _operator_row(case):
+    """The later cell's row as the operator API serves it."""
     with httpx.Client(
         verify=ssl.create_default_context(cafile=str(case.certificate[0])),
         trust_env=False,
@@ -367,7 +364,13 @@ def _directory_after_provision(case, later, registered):
             headers={"Authorization": "Bearer " + case.operator},
         )
     assert response.status_code == 200
-    after = response.json()
+    return response.json()
+
+
+def _directory_after_provision(case, later, registered, after):
+    """The stored row after provisioning: still prepared, only the public pair written."""
+    import asyncpg
+
     assert (after["state"], after["mode"], after["placed_orgs"]) == ("attaching", "enforced", 0)
     assert (after["current_fp"], after["next_fp"]) == (
         registered["current_fp"],
@@ -647,18 +650,7 @@ def _prove_normal_cycle(case):
         end = _prepare(later, case.router, case.operator, later=True)
         _ready(later, case.certificate[0], end)
         own = asyncio.run(_local_prepared(later["env"]["LOOM_PG_DSN"]))
-        with httpx.Client(
-            verify=ssl.create_default_context(cafile=str(case.certificate[0])),
-            trust_env=False,
-            follow_redirects=False,
-            timeout=15,
-        ) as client:
-            response = client.get(
-                case.router + "/cells/v1/operator/cells/later",
-                headers={"Authorization": "Bearer " + case.operator},
-            )
-        assert response.status_code == 200
-        registered = response.json()
+        registered = _operator_row(case)
         assert registered["state"] == "attaching" and registered["mode"] == "enforced"
         assert registered["upstream_url"] == later["upstream"]
         assert (registered["current_fp"], registered["next_fp"]) == (
@@ -672,7 +664,7 @@ def _prove_normal_cycle(case):
             case.certificate[0],
         )
         assert asyncio.run(_local_prepared(later["env"]["LOOM_PG_DSN"])) == own
-        directory = _directory_after_provision(case, later, registered)
+        directory = _directory_after_provision(case, later, registered, _operator_row(case))
         token_writes = _token_writes(later)
         # Normal provisioning proves both keys through OAuth, whoami and bots.list.
         receipt = {
