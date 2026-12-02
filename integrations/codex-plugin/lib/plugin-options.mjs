@@ -245,7 +245,8 @@ function givenToken(env, keyFileToken = "") {
  *  the content of the token file the helper reads. `envHidden`
  *  (`helperEnvHidden`): LOOM_API_KEY and `keyFileToken`, the content of the
  *  file LOOM_API_KEY_FILE names, are saved like the option; where the helper
- *  reads LOOM_API_KEY itself, it rules the option out. Pure. */
+ *  reads LOOM_API_KEY itself, it rules the option out. Writes nothing; under Claude
+ *  Code's entry an invalid endpoint throws EndpointError. */
 export function planMaterialize(env, { configExists, configToken, fileToken, keyFileToken = "", envHidden = false }) {
   if (!givenToken(env, keyFileToken)) return { write: false, reason: "no token to save" };
   if (!envHidden && String(env.LOOM_API_KEY || "").trim()) return { write: false, reason: "LOOM_API_KEY set" };

@@ -1463,10 +1463,7 @@ settings:
   # code_ingest_lanes: 1
 
   # Worker processes of a `loom code backfill` index phase that passes no `--workers`. 0
-  # = sized from the host: one per two CPUs and per GiB of free memory, at most 8, one
-  # per 50 files, and one when a hosted embedder embeds inline or the host's free memory
-  # cannot be read (no /proc/meminfo and no cgroup memory limit). Set it on a host the
-  # backfill shares with a busy server. [restart]
+  # = sized from the host's CPUs and free memory and the run's files. [restart]
   # code_backfill_workers: 0
 
   # --- vector table compaction ---
@@ -5076,7 +5073,8 @@ settings:
 
   # Comma-separated path regexes the FastAPI instrumentation opens no span for (health
   # polls). "" = instrument every path but the sign-in routes (/oauth/ and
-  # /v1/connect/), which are always left out: their URLs carry codes. [restart]
+  # /v1/connect/), which are always left out: their URLs carry codes. Call spans (an
+  # HTTP op or an MCP `tools/call`) are still recorded on an excluded path. [restart]
   # otel_excluded_urls: "/v1/health"
 
   # Scales every op's p99 budget (OP_BUDGETS_P99_MS in server/settings/catalog.py, tuned

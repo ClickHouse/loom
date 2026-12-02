@@ -72,6 +72,19 @@ A transition also requires its exact source revision and payload hash to remain 
 A refused job ends through a control-only update bound to that same source; its transcript
 is never copied into the terminal update. A missing source cannot be recreated.
 
+An extraction also checks the facts it is about to write, before the write. A transcript
+can pass admission while the model states a fact whose value is, or contains, content its
+writer deleted. The write fence refuses a whole batch that holds one such value, and a
+queued capture would repeat that refusal on every attempt. A deletion is a decision, not
+a failure: the extraction skips that fact, reports it in `refused` with the verdict
+`forgotten`, and writes the other facts, so the capture ends `done` with no attempt spent.
+The check costs one policy read per extraction write, and one more per fact only when the
+batch matches. A value too large to verify and an erasure in progress still fail the
+write. The fence remains the authority: a deletion that lands between this check and the
+insert refuses the batch once, and the next replay skips the fact. `memory.set`,
+`memory.bulk_set` and `memory.import` state their values themselves and answer 422 with
+the reason `forgotten`.
+
 An owed `memory.delete_version` check carries a hash of the exact checked state.
 Recovery compares that hash before writing a missing tombstone. A numeric version
 collision cannot turn a different fact into the target of permanent refusal.

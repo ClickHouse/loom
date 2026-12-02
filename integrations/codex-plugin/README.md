@@ -106,6 +106,15 @@ Everything else — the environment knobs, the safety model (fire-and-forget,
 hard-bounded, fail-open), the project scoping, the skills — is documented
 once, in the [Claude Code plugin README](https://github.com/ClickHouse/loom/tree/main/integrations/claude-code-plugin).
 
+## Invocation attribution
+
+As in the Claude Code build, MCP calls and hook requests say where they came
+from: the MCP entry declares `tool` origin for the agent's calls, and hook
+requests declare `hook` origin, the hook script and, when Codex supplies
+them, the conversation, `turn_id` and hook event. The headers carry no prompt
+text. See [Loom call
+observations](../../docs/operations/monitoring.md#loom-call-observations).
+
 ## Skills
 
 `skills/` carries the same eight skills as the Claude Code plugin:

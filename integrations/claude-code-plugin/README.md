@@ -429,13 +429,10 @@ An origin-only `server_url` must be set to the complete endpoint, such as
 hook reports an invalid endpoint. Hooks make no requests until the endpoint is valid,
 but the client may still attempt an unauthenticated MCP connection.
 
-The header helper gets the session checkout from a private temporary file written
-from SessionStart's structured payload, rather than from shell arguments. The file
-contains the cwd, session identifier, client PID, parent PID, process name and
-OS process creation marker; it contains no token. It survives session end, and a later
-Claude Code SessionStart removes it once its client has exited. If context or the
-repository lookup is unavailable, no implicit code scope is sent; pass org and
-namespace explicitly.
+The header helper gets the session checkout from the private context file SessionStart
+writes ([data handling](#data-handling)), not from shell arguments. If the context or the
+repository lookup is unavailable, no implicit code scope is sent; pass org and namespace
+explicitly.
 
 ### What a prompt gets
 
@@ -572,7 +569,7 @@ path.
 | `LOOM_MODE`                           | `both`                                                                                   | Hook mode for Codex and hand-wired clients. The Claude Code plugin uses its `server_url` query.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `LOOM_INJECT_CONTEXT`                 | `true`                                                                                   | SessionStart context primer (once per session). Set `false` to disable.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `LOOM_TASK_INBOX_LINE`                | `on`                                                                                     | SessionStart task inbox line: one `task.counts`, cached a minute, and one line when inboxes the namespace owns hold tasks in triage or todo — `Loom task inbox: N in triage, M to do in <inbox> (oldest 40 min) — pull with the loom `tasks` toolset (task.pull)`. Silent on an empty board or when the server does not answer. Set `off` to disable.                                                                                                                                                                                                                                                                                                                                            |
-| `LOOM_COLLECTIONS_LINE`               | `on`                                                                                     | At session start, one `collection.list` call and a few lines naming up to six shared collections the token can read, with your role and each one's description inside the recalled-data block (their creators' words); how to write one only when you write one and the toolset allows writes. Silent when there are none or the server does not answer. Set `off` to disable.                                                                                                                                                                                                                                                                                                                   |
+| `LOOM_COLLECTIONS_LINE`               | `on`                                                                                     | At session start, one `collection.list` call and a few lines naming up to six shared collections the token can read, with your role and each one's description inside the recalled-data block (their creators' words); how to write one only when you write one and the toolset allows writes. Silent when there are none, when the server does not answer, and under the Claude Code plugin when the endpoint's toolset is `assistant` or one the URL leaves to the server. Set `off` to disable.                                                                                                                                                                                               |
 | `LOOM_SETUP_LINE`                     | `on`                                                                                     | SessionStart setup line: one line, once a day for each checkout, when the instruction file lacks the block `/loom:loom-setup` writes. `off` drops it, for a repository that declines the block or a harness that runs each session in a fresh directory.                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `LOOM_AUTO_SIGNUP`                    | `on`                                                                                     | First session with no credential: sign this machine up via `/v1/auth/agent-signup`, save the token to `~/.loom/config.json` and the claim code to `~/.loom/claim-<namespace>.txt`, both 0600. `off` never signs up. Needs `LOOM_SELF_SIGNUP=open` on the server; otherwise the primer says how to get a token by hand.                                                                                                                                                                                                                                                                                                                                                                           |
 | `LOOM_OBSERVE_DEDUPE_S`               | `60`                                                                                     | A read-shaped observation (`file_read`) of the same file or grep within this many seconds is not posted again — the sensory filter. `0` disables. Edits, commands and errors always post.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
@@ -821,3 +818,19 @@ Captures POST to the `observe.record` wire op and crystallization to
 `observe.crystallize`. A failed POST is swallowed — the primer (`context.pack`)
 and the safety model work regardless. See
 [Claude Code](https://loom.clickhouse.com/docs/features/integrations/claude-code/).
+
+## Invocation attribution
+
+The plugin's MCP calls and hook requests say where they came from, so a trace
+can tell the agent's own tool calls from the plugin's hooks; its setup and
+status commands send no origin. The MCP entry declares `tool` origin for the
+agent's calls. Hook requests declare `hook` origin and the hook script that
+sent them, also for detached work. When the host supplies them, a hook
+request also carries the conversation ID, `prompt_id` or `turn_id`, tool-call
+ID and hook event. Missing IDs stay absent and conflicting prompt and turn
+IDs are dropped. The headers carry no prompt text, and an identifier the
+secret redaction would change is not sent. A server that does not read the
+headers ignores them.
+
+See [Loom call observations](../../docs/operations/monitoring.md#loom-call-observations)
+for the fields and how to count calls.

@@ -17,6 +17,38 @@ Installed for one of the two, memory or the code index, it does only that one's 
 Source: `integrations/claude-code-plugin/`, Node ESM scripts with no dependencies. The
 Codex build runs the same scripts; see [codex.md](codex.md).
 
+## Project instructions for MCP-only sessions
+
+An MCP connection makes tools available; it does not require the agent to choose
+them. When using Loom without the plugin's routing hooks, add retrieval guidance
+to the project's existing `CLAUDE.md`. Preserve its other instructions and name
+the paths the index actually covers:
+
+```markdown
+When Loom MCP is configured, use its tools for supported context lookups:
+
+- loom_code_search for behavior; loom_code_symbol for a definition or path:line;
+  loom_code_outline for structure; loom_code_grep for text; loom_code_callers for callers.
+- Read returned bodies and linked lessons before retrieving more. Follow named
+  callees with loom_code_symbol. Discover deferred tools with ToolSearch.
+- Use loom_search for relevant history, decisions and documents. Check source
+  references, freshness and code-link state before relying on a recalled fact.
+- Avoid repeating a successful Loom lookup locally. Explain missing context
+  before falling back. Use local tools for unindexed or edited files, editing,
+  tests, builds and Git, or when Loom is unavailable.
+  When Loom is absent, use the available local tools. Skip retrieval when the
+  conversation already contains the evidence needed.
+```
+
+This guidance leaves the agent in charge of its solution and verification. It
+does not guarantee tool selection or fewer calls. Inspect the session trajectory
+to distinguish successful retrieval, tool errors and local fallback.
+
+The [software factory template](../../../examples/software_factory/harbor/project-guidance.md)
+is shared across its five arms, including the baseline without Loom. Its protocol
+retains the exact instructions and their hash. Keep these instructed measurements
+separate from measurements with no project guidance.
+
 ## Data handling
 
 This section covers the Claude Code plugin and the Codex plugin, which run the same
@@ -182,7 +214,10 @@ reproduction with its queries, symbols and file names.
 - A reachable Loom server ([quickstart](../../getting-started/quickstart.md)).
 - Claude Code 2.1.139 or newer, the first that runs a hook's `args` with no shell. An
   older one drops them and runs `node` with the hook's payload as its program: every hook
-  fails with a `SyntaxError`.
+  fails with a `SyntaxError`. Claude Code reads a repository's `AGENTS.md` from 2.1.277
+  (2.1.281 on every model provider): on an older client, a repository that keeps
+  [the instruction block](#the-instruction-block) in `AGENTS.md` needs a `CLAUDE.md` that
+  imports it.
 - Node.js 18 or newer as `node` on the `PATH` Claude Code starts with. Every hook is
   `node` with the script's path as its argument, which Claude Code spawns with no shell,
   and the MCP header helper is `node "${CLAUDE_PLUGIN_ROOT}/bin/loom-mcp-headers.mjs"`.
@@ -293,6 +328,17 @@ its own, the session-start line and `/loom:loom-status` say that `AGENTS.md` is 
 and the next `/loom:loom-setup` deletes that `CLAUDE.md` and puts the block in
 `AGENTS.md`. A `CLAUDE.md` with a line of your own stays, and so does the rule that it
 replaces `AGENTS.md`: import `AGENTS.md` from it to have both read.
+
+Claude Code has that rule from 2.1.277, and from 2.1.281 on every model provider and with
+telemetry off, as the default of its **Project instructions** setting in `/config`. An
+older client reads `AGENTS.md` only through a `CLAUDE.md` that imports it, and so does one
+whose setting reads `CLAUDE.md` alone (`claude-md` on Claude Code 2.1.333). Setup and
+`/loom:loom-status` read the repository's files, not the client's version or that setting:
+on such a client they still write the block into `AGENTS.md` and report it as held. There,
+add a `CLAUDE.md` at the root holding the line `@AGENTS.md` and commit it: every client
+then reads both files, and the block stays in `AGENTS.md`. Where the setting drops project
+instructions (`managed-only`), Claude Code loads no instruction file of the repository, so
+no block in it reaches a session.
 
 A file of your own ends the reading of `AGENTS.md` in the same way: a `CLAUDE.local.md` in
 the repository, or a `CLAUDE.md`, `.claude/CLAUDE.md` or `CLAUDE.local.md` in a folder

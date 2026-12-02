@@ -625,7 +625,7 @@
           "default": 0,
           "minimum": 0,
           "type": "integer",
-          "description": "Worker processes of a `loom code backfill` index phase that passes no `--workers`. 0 = sized from the host: one per two CPUs and per GiB of free memory, at most 8, one per 50 files, and one when a hosted embedder embeds inline or the host's free memory cannot be read (no /proc/meminfo and no cgroup memory limit). Set it on a host the backfill shares with a busy server."
+          "description": "Worker processes of a `loom code backfill` index phase that passes no `--workers`. 0 = sized from the host's CPUs and free memory and the run's files."
         },
         "code_backport_gaps_budget_s": {
           "default": 1800.0,
@@ -6068,7 +6068,7 @@
         "otel_excluded_urls": {
           "default": "/v1/health",
           "type": "string",
-          "description": "Comma-separated path regexes the FastAPI instrumentation opens no span for (health polls). \"\" = instrument every path but the sign-in routes (/oauth/ and /v1/connect/), which are always left out: their URLs carry codes."
+          "description": "Comma-separated path regexes the FastAPI instrumentation opens no span for (health polls). \"\" = instrument every path but the sign-in routes (/oauth/ and /v1/connect/), which are always left out: their URLs carry codes. Call spans (an HTTP op or an MCP `tools/call`) are still recorded on an excluded path."
         },
         "otel_exporter": {
           "default": "",
