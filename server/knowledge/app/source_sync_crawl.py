@@ -106,8 +106,8 @@ async def _read_permissions(
         seen = (file_id, str(file.get("modifiedTime") or ""))
         if "permissions" in file:
             # A list the listing carried (a sharer's) serves the readers who list it later.
-            if file["permissions"] is not None:
-                permissions_of.setdefault(seen, file["permissions"])
+            if file["permissions"] is not None and permissions_of.get(seen) is None:
+                permissions_of[seen] = file["permissions"]
             continue
         if permissions_of.get(seen) is not None:
             file["permissions"] = permissions_of[seen]

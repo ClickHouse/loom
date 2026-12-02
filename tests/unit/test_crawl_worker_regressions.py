@@ -450,13 +450,21 @@ async def test_a_turn_cut_by_time_in_retirement_still_records_its_listing(
     now = time.monotonic()
     run = sync.Pass(sync.PassBudget(now, now + 20), 10)
 
-    async def out_of_time(*args: Any) -> None:
+    stopped = run.budget.stop_after
+
+    async def out_of_time(
+        authority: Any,
+        expansion: Any,
+        observations: Any,
+        file_id: str,
+        result: sync.TurnResult,
+        run_: sync.Pass,
+    ) -> None:
         # The pass's budget runs out while an absence is asked, as `_gone` reports it, and
         # the authority's clock is past the budget's stop but inside its margin.
-        run.budget = sync.PassBudget(now, time.monotonic())
-        stopped = now + 20
+        run_.budget = sync.PassBudget(now, time.monotonic())
         monkeypatch.setattr(crawl_authority, "_now", lambda: stopped + 1)
-        args[4].mark(sync.TurnMark.PASS_BOUND)
+        result.mark(sync.TurnMark.PASS_BOUND)
         return None
 
     monkeypatch.setattr(source_sync_crawl, "_gone", out_of_time)
@@ -559,9 +567,11 @@ async def test_a_listing_s_own_permission_list_serves_later_readers(
     cache: dict[tuple[str, str], Any] = {}
     shared = [{"emailAddress": "x@example.com"}]
     token = SimpleNamespace(check=checked)
+    failed = [{"id": "a", "modifiedTime": "r1"}]
     sharer = [{"id": "a", "modifiedTime": "r1", "permissions": shared}]
     viewer = [{"id": "a", "modifiedTime": "r1"}]
-    await source_sync_crawl._read_permissions(token, sharer, cache, run, None)  # type: ignore[arg-type]
-    await source_sync_crawl._read_permissions(token, viewer, cache, run, None)  # type: ignore[arg-type]
-    # The sharer's listing carried the list, so the viewer's needs no read.
-    assert reads == [] and viewer[0]["permissions"] == shared
+    for listed in (failed, sharer, viewer):
+        await source_sync_crawl._read_permissions(token, listed, cache, run, None)  # type: ignore[arg-type]
+    # The first reader's read gave nothing; the sharer's listing carried the list, so the
+    # viewer after it needs no read.
+    assert reads == ["a"] and viewer[0]["permissions"] == shared
