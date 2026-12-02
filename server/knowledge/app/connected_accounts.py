@@ -585,8 +585,6 @@ async def _erase_stopped_owners(
                 current = await store.get(account.org, account.subject, account.kind)
                 if current is None:
                     continue
-                if current.active or current.credential_enc:
-                    raise unavailable()
                 try:
                     await _erase_locked(current, keep_marker=False)
                 except PreconditionFailedError:

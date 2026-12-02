@@ -8,7 +8,7 @@ from uuid import UUID
 
 import pytest
 
-from server.core.errors import PreconditionFailedError
+from server.core.errors import PreconditionFailedError, ValidationError
 from server.erasure.store import census
 from server.knowledge.app import connected_accounts as connections
 from server.knowledge.app import source_push, sources
@@ -259,6 +259,40 @@ async def test_an_account_a_retry_already_erased_is_skipped(monkeypatch):
     monkeypatch.setattr(connections, "_revoke", erased_meanwhile)
     await connections.stop_subjects(["person"], org="team", erase_owner=True)
     assert ("team", "person", "gdrive") not in world.accounts
+
+
+@pytest.mark.asyncio
+async def test_erasure_follows_a_retry_that_stopped_the_account_again(monkeypatch):
+    world = _World(monkeypatch)
+    _held(monkeypatch, set())
+    key = ("team", "person", "gdrive")
+
+    async def restopped_meanwhile(account, **_kw):
+        # A retried delete stops the stopped marker again: new connection id and fence.
+        world.events.append(("provider", account.kind))
+        current = world.accounts[key]
+        moved = replace(current, connection_id="9" * 32 + "/1" + "b" * 31)
+        world.accounts[key] = moved
+        world.fences[connections._fence_key(moved.connection_id)] = moved.connection_id
+
+    monkeypatch.setattr(connections, "_revoke", restopped_meanwhile)
+    await connections.stop_subjects(["person"], org="team", erase_owner=True)
+    assert key not in world.accounts
+
+
+@pytest.mark.asyncio
+async def test_an_account_active_again_before_erasure_is_refused(monkeypatch):
+    world = _World(monkeypatch)
+    _held(monkeypatch, set())
+    key = ("team", "person", "gdrive")
+
+    async def reconnected_meanwhile(account, **_kw):
+        world.accounts[key] = replace(world.accounts[key], active=True)
+
+    monkeypatch.setattr(connections, "_revoke", reconnected_meanwhile)
+    with pytest.raises(ValidationError, match="connected account is unavailable"):
+        await connections.stop_subjects(["person"], org="team", erase_owner=True)
+    assert world.accounts[key].active
 
 
 @pytest.mark.asyncio
