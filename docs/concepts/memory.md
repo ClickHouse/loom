@@ -360,6 +360,20 @@ were left out and how to list them. The header and the removal footer are always
 printed, and the `… more` line whenever a row is left out, so a budget smaller than those
 can be exceeded.
 
+The capped line of a [fix record](../features/memory/extraction.md#the-fix-record) opens
+with a lead, `fixed earlier in Reader.load_rows (lines 12-40); before the fix: `, and the
+record's text follows it inside the same 220 characters. A record states its cause
+first, in the present tense, and its "Fixed in" clause falls after the cut, so without
+the lead the line reads as a defect the file still has. The lead names up to two
+definitions of the file that the record is linked to and that the index finds (state
+`fresh`, `moved` or `changed`), in the file's order, each by its name in the file and
+its lines as indexed. It names them without their lines when the lines would take it to
+90 characters, and is `fixed earlier; before the fix: ` for a record with no such link.
+A record that opens with "Fixed in" states no cause and prints as stored. The lead says
+that a session recorded the fix; whether the caller's checkout holds it is the
+[second comparison](../features/memory/extraction.md#facts-the-sessions-change-ended)
+only the caller can make.
+
 Decisions and constraints share one ceiling, `memory_for_file_whole_tokens` (1,500
 tokens, about 6,000 characters), so a file governed by dozens of them cannot flood the
 prompt. They print in the block's order; one that would pass the ceiling is left out,

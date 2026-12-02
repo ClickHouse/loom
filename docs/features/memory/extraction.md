@@ -443,7 +443,9 @@ to the prompt, a fix record
 whose commit it has is added as its `fixed` text in one line (`fixed_in=<commit>, which
 this checkout holds`), and a marked record with no commit, or one the checkout does not
 have, is added after the records that are not marked. `memory.search` and `loom_search`
-serve the memory as written.
+serve the memory as written. `memory.for_file` opens a fix record's capped line by saying
+that the fix is past and which definitions of the file it was in
+([tags, entities and files](../../concepts/memory.md#tags-entities-and-files)).
 
 What the mark does not cover:
 

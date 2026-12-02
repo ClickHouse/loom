@@ -484,6 +484,12 @@ def fixed_clause(value: str) -> str:
     return value[found[-1].start() :].strip() if found else ""
 
 
+def opens_fixed(value: str) -> bool:
+    """Whether a record's text opens with "Fixed in": it states no cause before the
+    clause, as the record stated from the client's names does (`written`)."""
+    return bool(_FIXED_IN.match(value.lstrip()))
+
+
 def _definitions(clause: str) -> list[str]:
     """The definitions a "Fixed in" clause names, in one order for every wording."""
     return sorted({m.name.lower() for m in mentions(clause, cap=64) if not m.in_prose})

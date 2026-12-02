@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from server.code.app.common import repo_relative
+from server.code.domain.anchor import local_name
 from server.core.ch import get_client, statement_timeout
 from server.core.datetimes import naive_utc_now
 from server.core.repo_base import query_all_sliced
@@ -19,7 +20,7 @@ from server.memory.api.models_for_file import (
     _MemoryForFileHit,
 )
 from server.memory.app.code_link_reads import relocated
-from server.memory.domain import code_change
+from server.memory.domain import code_change, fix_record
 from server.memory.domain.decision_schema import (
     CONSTRAINT_TAG,
     DECISION_TAG,
@@ -47,6 +48,10 @@ _VALUE_BYTES = 600
 # not a setting: the bound of an additive read, under the plugins' own
 _OWN_ROWS_SECONDS = 0.5
 _LINE_CHARS = 220
+# A fix record's line opens by naming this many of its definitions, in fewer characters
+# than this: the cause after it keeps most of the line.
+_FIX_PLACES = 2
+_FIX_LEAD_CHARS = 90
 # The length of a `\uXXXX` escape in the stored JSON: a cut leaves at most five of one.
 _ESCAPE_CHARS = 6
 # A character outside the Basic Multilingual Plane (an emoji) is two escapes.
@@ -208,14 +213,51 @@ def _is_whole(hit: dict[str, Any]) -> bool:
     return is_whole_row(str(hit.get("memory_type") or ""), hit.get("tags") or [])
 
 
+def _fix_lead(hit: dict[str, Any], text: str) -> str:
+    """What the capped line of a fix record opens with: that the fix is past, the
+    definitions of this file it is linked to, and that the `text` after it states the code
+    before the fix. A record states its cause first, in the present tense, so a line cut
+    before its "Fixed in" reads as a defect the file still has (`session_change`). The
+    definitions are the first `_FIX_PLACES` in the file's order that a link of the row is
+    at (`code_change.LOCATED`), each by its name in the file and the lines the index has
+    it at; the names alone when the lines would take the lead to `_FIX_LEAD_CHARS`, and
+    cut when they still do. '' for any other row, and for a record that opens with
+    "Fixed in" (`fix_record.written`), which states no cause."""
+    if not fix_record.is_fix_record(hit) or fix_record.opens_fixed(text):
+        return ""
+    located = sorted(
+        (
+            int(a.get("start_line") or 0),
+            int(a.get("end_line") or 0),
+            local_name(str(a["qualified_name"]), str(a.get("path") or "")),
+        )
+        for a in hit.get("links") or []
+        if a.get("state") in code_change.LOCATED and a.get("qualified_name")
+    )[:_FIX_PLACES]
+    names = [name for _, _, name in located]
+    lined = [
+        f"{name} (lines {start}-{end})" if 0 < start <= end else name
+        for start, end, name in located
+    ]
+    before = "; before the fix: "
+    for places in (lined, names):
+        lead = f"fixed earlier{' in ' + ' and '.join(places) if places else ''}{before}"
+        if len(lead) < _FIX_LEAD_CHARS:
+            return lead
+    said = f"fixed earlier in {' and '.join(names)}"
+    return _one_line(said, _FIX_LEAD_CHARS - len(before) - 1) + before
+
+
 def _body(hit: dict[str, Any], *, decision: bool, whole: bool = True) -> str:
     """The value on one line, capped unless the row prints whole (`whole` lets a decision
-    or constraint do so); a decision's source follows it whole, so the citation still
-    resolves through knowledge.get."""
+    or constraint do so), a fix record's capped line behind its lead (`_fix_lead`); a
+    decision's source follows it whole, so the citation still resolves through
+    knowledge.get."""
     if whole and _is_whole(hit):
         text = " ".join(value_text(hit).split())
     else:
-        text = _one_line(value_text(hit), _LINE_CHARS)
+        text = value_text(hit)
+        text = _one_line(_fix_lead(hit, text) + text, _LINE_CHARS)
     # Only a line break would break the one-line-per-row layout; spaces stay as cited.
     source = " ".join(str(hit.get("source_resource_id") or "").splitlines())
     if decision and source:
@@ -946,14 +988,16 @@ def _with_ids(hit: _MemoryForFileHit, row: dict[str, Any]) -> dict[str, Any]:
     """The hit with the row fields a reader needs that are not on the wire: `memory_id` and
     `supersedes_ids` (to leave a superseded row out with its superseder),
     `code_changed_since` (the commit that put its worst link in a changed, unresolved or
-    missing state), `code_rev` (the commit that link was anchored at) and `created_at`
-    (when the row was first written)."""
+    missing state), `code_rev` (the commit that link was anchored at), `created_at`
+    (when the row was first written) and `links` (its links to code in the file, which
+    the line of a fix record names)."""
     return hit.model_dump() | {
         "memory_id": str(row.get("memory_id") or ""),
         "supersedes_ids": row.get("supersedes_ids") or [],
         "code_changed_since": row.get("code_changed_since", ""),
         "code_rev": row.get("code_rev", ""),
         "created_at": row.get("created_at"),
+        "links": row.get("links") or [],
     }
 
 
