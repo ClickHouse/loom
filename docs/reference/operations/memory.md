@@ -1905,7 +1905,7 @@ Semantic search over the agent's own memory.
 | `session_id` | `str \| None` | `None` | Filter by session_id. |
 | `session_ids` | `list[str]` | *(computed)* | Restrict to a set of sessions: a caller may pin its own. |
 | `exclude_keys` | `list[str]` | *(computed)* | Keys the caller already holds and does not want served again: dropped from the ranked pool BEFORE the window is assembled, so the window fills from the next-best candidates instead of returning a shorter list. |
-| `kinds_first` | `list[str]` | *(computed)* | Kinds served first: the served rows whose `kind:<name>` tag names one of these (e.g. ["false_positive", "maintainer_preference"]) come ahead of the others, each group in rank order. |
+| `kinds_first` | `list[str]` | *(computed)* | The first page's rows whose `kind:<name>` tag names one of these come first, each group in rank order, without changing which rows are served; empty = rank order. |
 | `quality_filter` | `bool` | `False` | Drop stored rows that are not facts (trajectory steps, session narration, tool tips, code-location trivia, probes, one-moment status — server/memory/domain/fact_quality.py) and restatements of a higher-ranked fact from the pool before the… |
 | `read_scope` | `Literal['namespace', 'own_user', 'own_session']` | `'namespace'` | How far this read may reach inside each namespace: "namespace" — every row the token can access (membership is the read boundary; the default). "own_user" — only rows written under `user_id`, which must be set. "own_session" — only rows… |
 | `entity_filter` | `list[str]` | *(computed)* | Up to 64 names; if non-empty, OR-match against extracted entities — rows whose `entities` array intersects this list are boosted alongside cosine matches. |
@@ -1933,7 +1933,7 @@ Semantic search over the agent's own memory.
 | `key_axis` | `bool \| None` | `None` | Key-embedding axis. |
 | `bodies` | `Literal['full', 'excerpt', 'none', 'unit', 'source']` | `'full'` | What each hit carries back. |
 | `body_budget_tokens` | `int` | `4000` | Cap 32,000: a run trace is ~4,000 tokens whole, and a constraint that cites three earlier steps needs three whole traces plus the base; a 12,000 cap clips the third to 1,200 chars without its result. |
-| `short_summaries` | `bool` | `False` | A row tagged `kind:summary` is served by its first LOOM_MEMORY_SEARCH_EXCERPT_CHARS (200) characters under bodies "full" or "excerpt", with body_truncated=true and its memory.get in `next`; every other row keeps `bodies`. |
+| `short_summaries` | `bool` | `False` | True serves a `kind:summary` row by its first LOOM_MEMORY_SEARCH_EXCERPT_CHARS characters under bodies "full" and "excerpt" and a decision or constraint summary whole; false = `bodies` alone. |
 | `source_span_chars` | `int` | `0` | bodies="source": 0 serves the whole linked passage; N serves an N-character window centred on the span the fact was extracted from (memory_belief_sources.char_start/char_end): an evidence capsule at a fraction of the trace-sized window. |
 | `paging` | `bool \| None` | `None` | Paging. |
 | `page` | `str` | `''` | A `next_page` handle from an earlier call; serves that list's next slice with no retrieval. |
@@ -1959,7 +1959,7 @@ Semantic search over the agent's own memory.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `results` | `list[_MemorySearchHit]` | The served hits in rank order with the rows of `kinds_first` ahead, or in date order for a question about order in time; empty when nothing passed the noise floor. |
+| `results` | `list[_MemorySearchHit]` | The served hits in rank order, with the rows of `kinds_first` ahead on the first page; empty when nothing passed the noise floor. |
 | `code_note` | `str` | What the search compared, of the `results` this output was built with: no code for an `unlinked` hit, and for any other `code_state` the repository as indexed, not the caller's checkout. '' when no hit names code. |
 | `reader_block` | `str` | render="reader" only: the results as one prompt block ("[date] [key] (type) excerpt", ordered as memory.ask would read them) and the synthesizer's instructions, so an external reader scores what the ask reader scores on the same hits. |
 | `reader_instructions` | `str` | render="reader" only: the synthesizer instructions memory.ask pairs with `reader_block`; empty otherwise. |
@@ -2038,7 +2038,7 @@ Same shape as memory.search; returns the vector leg's per-candidate scoring brea
 | `session_id` | `str \| None` | `None` | Filter by session_id. |
 | `session_ids` | `list[str]` | *(computed)* | Restrict to a set of sessions: a caller may pin its own. |
 | `exclude_keys` | `list[str]` | *(computed)* | Keys the caller already holds and does not want served again: dropped from the ranked pool BEFORE the window is assembled, so the window fills from the next-best candidates instead of returning a shorter list. |
-| `kinds_first` | `list[str]` | *(computed)* | Kinds served first: the served rows whose `kind:<name>` tag names one of these (e.g. ["false_positive", "maintainer_preference"]) come ahead of the others, each group in rank order. |
+| `kinds_first` | `list[str]` | *(computed)* | The first page's rows whose `kind:<name>` tag names one of these come first, each group in rank order, without changing which rows are served; empty = rank order. |
 | `quality_filter` | `bool` | `False` | Drop stored rows that are not facts (trajectory steps, session narration, tool tips, code-location trivia, probes, one-moment status — server/memory/domain/fact_quality.py) and restatements of a higher-ranked fact from the pool before the… |
 | `read_scope` | `Literal['namespace', 'own_user', 'own_session']` | `'namespace'` | How far this read may reach inside each namespace: "namespace" — every row the token can access (membership is the read boundary; the default). "own_user" — only rows written under `user_id`, which must be set. "own_session" — only rows… |
 | `entity_filter` | `list[str]` | *(computed)* | Up to 64 names; if non-empty, OR-match against extracted entities — rows whose `entities` array intersects this list are boosted alongside cosine matches. |
@@ -2066,7 +2066,7 @@ Same shape as memory.search; returns the vector leg's per-candidate scoring brea
 | `key_axis` | `bool \| None` | `None` | Key-embedding axis. |
 | `bodies` | `Literal['full', 'excerpt', 'none', 'unit', 'source']` | `'full'` | What each hit carries back. |
 | `body_budget_tokens` | `int` | `4000` | Cap 32,000: a run trace is ~4,000 tokens whole, and a constraint that cites three earlier steps needs three whole traces plus the base; a 12,000 cap clips the third to 1,200 chars without its result. |
-| `short_summaries` | `bool` | `False` | A row tagged `kind:summary` is served by its first LOOM_MEMORY_SEARCH_EXCERPT_CHARS (200) characters under bodies "full" or "excerpt", with body_truncated=true and its memory.get in `next`; every other row keeps `bodies`. |
+| `short_summaries` | `bool` | `False` | True serves a `kind:summary` row by its first LOOM_MEMORY_SEARCH_EXCERPT_CHARS characters under bodies "full" and "excerpt" and a decision or constraint summary whole; false = `bodies` alone. |
 | `source_span_chars` | `int` | `0` | bodies="source": 0 serves the whole linked passage; N serves an N-character window centred on the span the fact was extracted from (memory_belief_sources.char_start/char_end): an evidence capsule at a fraction of the trace-sized window. |
 | `paging` | `bool \| None` | `None` | Paging. |
 | `page` | `str` | `''` | A `next_page` handle from an earlier call; serves that list's next slice with no retrieval. |

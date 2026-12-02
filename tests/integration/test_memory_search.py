@@ -16,6 +16,7 @@ import re
 import sys
 import uuid
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -278,10 +279,20 @@ async def test_a_summary_served_short_names_the_get_that_reads_it(agent) -> None
     rows = await eventually(both_served, description="both embedding rows to be flushed")
     for row in rows:
         assert row["body_truncated"] is True, row["memory_key"]
-        call = dict(re.findall(r'(\w+)="([^"]*)"', row["next"]))
-        got = await agent.memory.get(call["memory_key"], user_id=call.get("user_id"))
+        got = await _follow(agent, row["next"])
         assert got is not None, row["next"]
         assert got["value"] == summaries[row["memory_key"]][1]
+
+
+async def _follow(agent: Any, call_text: str) -> dict[str, Any] | None:
+    """The `memory.get` a hit's `next` names, called with every field it names."""
+    call = dict(re.findall(r'(\w+)="([^"]*)"', call_text))
+    return await agent.memory.get(
+        call["memory_key"],
+        agent_id=call.get("agent"),
+        user_id=call.get("user_id"),
+        session_id=call.get("session_id"),
+    )
 
 
 @pytest.mark.asyncio
@@ -311,14 +322,24 @@ async def test_each_row_of_one_key_names_the_get_that_reads_that_row(agent) -> N
     served = await eventually(all_served, description="the three embedding rows to be flushed")
     for row in served:
         marker = next(m for m in texts if m in row["content_excerpt"])
-        call = dict(re.findall(r'(\w+)="([^"]*)"', row["next"]))
-        got = await agent.memory.get(
-            key,
-            agent_id=call.get("agent"),
-            user_id=call.get("user_id"),
-            session_id=call.get("session_id"),
-        )
+        got = await _follow(agent, row["next"])
         assert got is not None and got["value"] == texts[marker], row["next"]
+
+    # a search narrowed to the writer, the user or the session names the same calls
+    narrowed = {
+        "agent": ({"agent_id": "pr-bot"}, {"PR#136432", "PR#136433", "PR#136434"}),
+        "user": ({"user_id": "u2"}, {"PR#136434"}),
+        "session": ({"session_id": "s1"}, {"PR#136432"}),
+    }
+    for name, (narrowing, expected) in narrowed.items():
+        hits = await agent.memory.search(query, top_k=5, short_summaries=True, **narrowing)
+        mine = [h for h in hits if h.memory_key == key]
+        markers = {next(m for m in texts if m in h.content_excerpt) for h in mine}
+        assert expected <= markers, (name, markers)
+        for h in mine:
+            marker = next(m for m in texts if m in h.content_excerpt)
+            got = await _follow(agent, h.next)
+            assert got is not None and got["value"] == texts[marker], (name, h.next)
 
 
 @pytest.mark.asyncio

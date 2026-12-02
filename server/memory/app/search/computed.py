@@ -237,10 +237,9 @@ async def _floor_and_computed_evidence(
     input = ctx.input
     _clock = ctx.clock
     # The noise floor runs last, on the fused and assembled window.
-    ctx.noise_floor = _noise_floor(input, run.ns_calibration)
     final_hits = _apply_min_similarity_floor(
         final_hits,
-        ctx.noise_floor,
+        _noise_floor(input, run.ns_calibration),
         top_k=int(input.top_k),
         mode=_floor_mode(input),
     )

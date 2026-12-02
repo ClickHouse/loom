@@ -40,8 +40,8 @@ class SearchInput(BaseModel):
     top_k: int = Field(default=5, ge=1, le=100)
     # Tag filter for the memory and knowledge legs; profile and conversations ignore it.
     tags: list[str] = Field(default_factory=list)
-    # Memory rows whose `kind:<name>` tag names one of these lead the memory section,
-    # each group in rank order (`memory.search` `kinds_first`); empty = rank order.
+    # The first page's memory rows whose `kind:<name>` tag names one of these come first,
+    # each group in rank order; empty = rank order.
     kinds_first: list[str] = Field(default_factory=list, max_length=16)
     # Memory, knowledge, profile and conversation scope: `this` reads the addressed
     # namespace; `all_mine` (default) adds readable memory-kind namespaces.

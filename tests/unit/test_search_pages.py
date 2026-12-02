@@ -222,8 +222,9 @@ async def test_serve_parked_page_slices_and_hands_back_the_next_handle(monkeypat
 
 @pytest.mark.asyncio
 async def test_a_page_shapes_its_rows_by_the_tags_parked_with_them(monkeypatch) -> None:
-    """A parked row keeps the tags its leg read: the page that serves it applies `bodies`,
-    `short_summaries` and `kinds_first` as the first page did."""
+    """A parked row keeps the tags its leg read: the page that serves it applies `bodies`
+    and `short_summaries` as the first page did, and serves its rows in their parked rank
+    order, `kinds_first` or not."""
     from server.memory.api.models_search import MemorySearchInput
     from server.memory.app import search as h
 
@@ -247,8 +248,8 @@ async def test_a_page_shapes_its_rows_by_the_tags_parked_with_them(monkeypatch) 
             **base, bodies="full", short_summaries=True, kinds_first=["false_positive"]
         )
     )
-    assert [r.memory_key for r in out.results] == ["fp", "pr/1", "x"]
-    assert out.results[1].body_truncated is True and len(out.results[1].content_excerpt) <= 200
+    assert [r.memory_key for r in out.results] == ["pr/1", "fp", "x"]
+    assert out.results[0].body_truncated is True and len(out.results[0].content_excerpt) <= 200
     assert out.results[2].content_excerpt == plain.content_excerpt  # `full` keeps it whole
     excerpt = await h.handle_memory_search(MemorySearchInput(**base, bodies="excerpt"))
     assert [len(r.content_excerpt) <= 200 for r in excerpt.results] == [True, True, True]
@@ -284,46 +285,6 @@ async def test_a_row_parked_without_its_tags_keeps_its_stored_excerpt(monkeypatc
     assert kept == [True, False, False, False]
     blank = await _serve_page(monkeypatch, content, top_k=4, bodies="none")
     assert [r.content_excerpt for r in blank.results] == ["", "", "", ""]
-
-
-@pytest.mark.asyncio
-async def test_a_later_page_keeps_a_lesson_under_the_threshold_where_it_is(monkeypatch) -> None:
-    """The tail is parked with the first page's marks, so on a later page `kinds_first`
-    lifts no row under the abstain threshold or the similarity floor either."""
-    from types import SimpleNamespace
-
-    from server.memory.app.search.output import _mark_parked_tail
-
-    summary, weak, faint = (
-        _hit("s", 0.40, ns="n"),
-        _hit("fp", 0.25, ns="n"),
-        _hit("mp", 0.12, ns="n"),
-    )
-    summary._row_tags, weak._row_tags = ("kind:summary",), ("kind:false_positive",)
-    faint._row_tags = ("kind:false_positive",)
-    tail = [summary, weak, faint]
-    _mark_parked_tail(SimpleNamespace(page_tail=tail, abstain_threshold=0.30, noise_floor=0.15))
-    assert [bool(h.below_threshold) for h in tail] == [False, True, True]
-    assert [bool(h.score_components.get("below_floor")) for h in tail] == [False, False, True]
-    out = await _serve_page(
-        monkeypatch, _encode(3, 3, tail), top_k=3, kinds_first=["false_positive"]
-    )
-    assert [r.memory_key for r in out.results] == ["s", "fp", "mp"]
-
-
-@pytest.mark.asyncio
-async def test_a_page_in_date_order_keeps_it_under_kinds_first(monkeypatch) -> None:
-    older, lesson = _hit("x", 0.8, ns="n"), _hit("fp", 0.6, ns="n")
-    older._row_tags, lesson._row_tags = (), ("kind:false_positive",)
-    tail = [older, lesson]
-    lists = {"namespaces_searched": ["n"], "namespaces_skipped": []}
-    dated = sp.encode_page(
-        query="q", top_k=2, candidates_total=2, tail=tail, date_ordered=True, **lists
-    )
-    ranked = _encode(2, 2, tail)
-    for content, keys in ((dated, ["x", "fp"]), (ranked, ["fp", "x"])):
-        out = await _serve_page(monkeypatch, content, top_k=2, kinds_first=["false_positive"])
-        assert [r.memory_key for r in out.results] == keys
 
 
 def _callers_namespaces(monkeypatch: pytest.MonkeyPatch, mine: list[str]) -> list[str]:

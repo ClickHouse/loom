@@ -156,23 +156,44 @@ def test_a_summary_from_another_namespace_names_it_in_next(excerpt_chars: int):
     assert foreign.next == 'memory.get(namespace="other", memory_key="pr/1")'
 
 
-def test_a_summary_names_the_identity_of_its_row_in_next(excerpt_chars: int):
-    """One key holds a row per writer and session, and memory.get's first read is of the
-    identity it is given: the call names each part of the row's that is not the reader's,
-    a '-' too, and none for a shared row."""
-    other, own, dashed, shared = (_hit(k, 0.9, "kind:summary", text=LONG_SUMMARY) for k in "abcd")
+@pytest.mark.parametrize(
+    "reader",
+    [
+        {},
+        {"agent": "writer"},
+        {"agent": "*", "user_id": "u2"},
+        {"agent": "writer", "user_id": "u2", "session_id": "s1"},
+    ],
+    ids=["every-row", "agent", "user", "session"],
+)
+def test_a_summary_names_the_identity_of_its_row_in_next(
+    excerpt_chars: int, reader: dict[str, str]
+):
+    """One key holds a row per writer and session, and memory.get reads as the caller's
+    agent with user and session '-' unless told otherwise: the call names the row's agent,
+    and its user and session where they are not '-', however the search was narrowed. A
+    shared row names none."""
+    other, dashed, shared = (_hit(k, 0.9, "kind:summary", text=LONG_SUMMARY) for k in "acd")
     other._row_identity = ("writer", "u2", "s1")
-    own._row_identity = ("me", "-", "s9")
-    dashed._row_identity = ("me", "-", "-")
+    dashed._row_identity = ("writer", "-", "-")
     shared._row_identity = (SHARED_AGENT, "-", "-")
-    reader = SimpleNamespace(**vars(_input("full", True)), agent="me", session_id="s9")
-    assert _apply_bodies([other, own, dashed, shared], reader) == 4
+    search = SimpleNamespace(**{**vars(_input("full", True)), **reader})
+    assert _apply_bodies([other, dashed, shared], search) == 3
     assert other.next == (
         'memory.get(memory_key="a", agent="writer", user_id="u2", session_id="s1")'
     )
-    assert own.next == 'memory.get(memory_key="b")'
-    assert dashed.next == 'memory.get(memory_key="c", session_id="-")'
+    assert dashed.next == 'memory.get(memory_key="c", agent="writer")'
     assert shared.next == 'memory.get(memory_key="d")'
+
+
+def test_a_summary_the_retry_pass_served_short_is_counted(excerpt_chars: int):
+    """The iterative retry's pass clips its rows before they are merged: the merged
+    summary is counted where it is served short."""
+    summary = _hit("pr/1", 0.9, "kind:summary", text=LONG_SUMMARY)
+    assert _apply_bodies([summary], _input("full", True)) == 1
+    clipped = summary.content_excerpt
+    assert _apply_bodies([summary], _input("full", True)) == 1
+    assert summary.content_excerpt == clipped
 
 
 def test_under_excerpt_every_row_is_clipped_and_only_a_summary_is_marked(excerpt_chars: int):
@@ -323,7 +344,11 @@ def test_a_lesson_moved_for_stale_code_is_not_lifted(search_state, monkeypatch):
     assert _keys(lead.results) == ["fp", "s0", "s1", "stale", "s2"]
 
 
-def test_an_answer_in_date_order_keeps_it(search_state, monkeypatch):
+def test_a_question_about_order_in_time_leads_with_the_kinds(search_state, monkeypatch):
+    """The window of a question about which came first is in rank order too, so the kinds
+    lead it; a lesson whose code changed, which such a search leaves unmoved, stays where
+    it is."""
+    from server.memory.app import code_link_reads
     from server.memory.app.search import handler
 
     enrich = handler._resolve_query_enrichment
@@ -332,15 +357,23 @@ def test_an_answer_in_date_order_keeps_it(search_state, monkeypatch):
         obs, parsed, (dates, _intent, *rest) = await enrich(input, work)
         return obs, parsed, (dates, "asc", *rest)
 
+    async def annotate(input: Any, pool: list[Any]) -> None:
+        for h in pool:
+            h._code_ranked_down = h.memory_key == "stale"
+
     monkeypatch.setattr(handler, "_resolve_query_enrichment", dated)
+    monkeypatch.setattr(code_link_reads, "annotate_hits", annotate)
     search_state.hits_by_ns["ns"] = [
         _svc("s0", 0.62, "kind:summary"),
-        _svc("fp", 0.55, "kind:false_positive"),
+        _svc("stale", 0.60, "kind:false_positive"),
+        _svc("s1", 0.58, "kind:summary"),
+        _svc("fp", 0.50, "kind:false_positive"),
     ]
-    dated = _search(top_k=2)
-    out = _search(top_k=2, kinds_first=["false_positive"])
-    assert _keys(out.results) == _keys(dated.results) == ["s0", "fp"]
-    assert out._date_ordered is True and "kinds_first_served" not in out.retrieval_work
+    ranked = _search(top_k=4)
+    out = _search(top_k=4, kinds_first=["false_positive"])
+    assert _keys(ranked.results) == ["s0", "stale", "s1", "fp"]
+    assert _keys(out.results) == ["fp", "stale", "s0", "s1"]
+    assert out.retrieval_work["kinds_first_served"] == 2
 
 
 def test_the_unit_body_budget_follows_the_served_order(search_state, monkeypatch):
@@ -522,22 +555,16 @@ def test_loom_search_keeps_the_home_fact_that_leads_first(monkeypatch):
     assert _keys(payload["memory"]["results"]) == ["home/fact", "fp"]
 
 
-def test_loom_search_keeps_an_answer_in_date_order(monkeypatch):
-    out = MemorySearchOutput(
-        results=[_hit("older", 0.50, ns="other"), _hit("fp", 0.45, "kind:false_positive")],
-        embedding_model="fake",
-    )
-    out._date_ordered = True
-    _memory_leg(monkeypatch, out)
-    assert _keys(_sections(["false_positive"])["memory"]["results"]) == ["older", "fp"]
+def test_loom_search_leaves_a_lesson_whose_place_the_search_settled(monkeypatch):
+    settled = _hit("stale", 0.45, "kind:false_positive", ns="other")
+    settled._code_settled = True
+    rows = [_hit("other/fact", 0.50, ns="other"), settled, _hit("fp", 0.40, "kind:false_positive")]
+    _memory_leg(monkeypatch, MemorySearchOutput(results=rows, embedding_model="fake"))
+    payload = _sections(["false_positive"])
+    assert _keys(payload["memory"]["results"]) == ["fp", "stale", "other/fact"]
 
 
-@pytest.mark.parametrize(
-    ("date_ordered", "keys"), [(True, ["older", "fp"]), (False, ["fp", "older"])]
-)
-def test_loom_search_keeps_a_later_page_in_date_order(
-    search_state, monkeypatch, date_ordered: bool, keys: list[str]
-):
+def test_loom_search_serves_a_later_page_in_its_parked_order(search_state, monkeypatch):
     from server.memory.app import search_pages as sp
 
     tail = [_hit("older", 0.50, ns="ns"), _hit("fp", 0.45, "kind:false_positive", ns="ns")]
@@ -548,7 +575,6 @@ def test_loom_search_keeps_a_later_page_in_date_order(
         tail=tail,
         namespaces_searched=["ns"],
         namespaces_skipped=[],
-        date_ordered=date_ordered,
     )
 
     async def load_page(*a: Any, **k: Any) -> dict[str, Any]:
@@ -558,7 +584,7 @@ def test_loom_search_keeps_a_later_page_in_date_order(
     _stub_loom_search_legs(monkeypatch, [])
     page = sp.make_handle(sp.page_blob_key(content), 0)
     payload = _sections(["false_positive"], page=page, namespace_scope="this", top_k=2)
-    assert _keys(payload["memory"]["results"]) == keys
+    assert _keys(payload["memory"]["results"]) == ["older", "fp"]
 
 
 def test_loom_search_serves_a_summary_by_its_head(search_state, monkeypatch):

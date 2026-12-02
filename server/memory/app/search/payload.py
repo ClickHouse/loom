@@ -9,6 +9,7 @@ import logging
 from typing import Any
 
 from server.core.ch import get_client
+from server.core.naming import SENTINEL
 from server.identity.app.request_scope import request_scope
 from server.memory.app.search.request import apply_explain_default
 from server.memory.app.search.tiers import _reader_user_id
@@ -269,25 +270,24 @@ async def _fill_hit_tags(
 
 
 def _get_call(h: Any, input: Any) -> str:
-    """The `memory.get` call that reads `h`'s row. It names the row's namespace, agent, user
-    and session where they are not the reader's: memory.get reads the addressed namespace,
-    and its first read is of the identity it is given (`handlers._point_lookup`); its
-    fallback reads the newest row of the key, which one key's other writers and sessions
-    can hold. A shared row, which no loom.memory identity holds, names its namespace only."""
+    """The `memory.get` call that reads `h`'s row. memory.get reads the addressed namespace
+    as the caller's agent, user '-' and session '-' unless the call names others, and its
+    first read is of that identity (`handlers._point_lookup`); its fallback reads the
+    newest row of the key, which one key's other writers and sessions can hold. So the call
+    names the row's namespace where it is not the addressed one, its agent, and its user
+    and session where they are not '-'. A shared row, which no loom.memory identity holds,
+    names its namespace only."""
     args = [f'memory_key="{h.memory_key}"']
     ns = str(getattr(h, "namespace", "") or "")
     if ns and ns != str(getattr(input, "namespace", "") or ""):
         args.insert(0, f'namespace="{ns}"')
     who = getattr(h, "_row_identity", None)
     if who is not None and who[0] != SHARED_AGENT:
-        reader = (
-            str(getattr(input, "agent", "") or "*"),
-            str(getattr(input, "user_id", None) or "-"),
-            str(getattr(input, "session_id", None) or "-"),
-        )
-        for name, theirs, mine in zip(("agent", "user_id", "session_id"), who, reader, strict=True):
-            if str(theirs) != mine:
-                args.append(f'{name}="{theirs}"')
+        agent, user_id, session_id = (str(v) for v in who)
+        args.append(f'agent="{agent}"')
+        for name, value in (("user_id", user_id), ("session_id", session_id)):
+            if value != SENTINEL:
+                args.append(f'{name}="{value}"')
     return f"memory.get({', '.join(args)})"
 
 
@@ -606,11 +606,11 @@ def _apply_bodies(hits: list[Any], input: Any) -> int:
             new = body if len(body) <= limit else body[: limit - 1] + "…"
         else:
             new = body
-        if new == body:
-            continue
-        h.content_excerpt = new
-        if summary and new:
-            h.body_truncated = True
-            h.next = _get_call(h, input)
-            shortened += 1
+        if new != body:
+            h.content_excerpt = new
+            if summary and new:
+                h.body_truncated = True
+                h.next = _get_call(h, input)
+        # a summary the iterative retry's pass clipped is served short here too
+        shortened += bool(summary and getattr(h, "body_truncated", False))
     return shortened

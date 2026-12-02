@@ -139,25 +139,25 @@ A row's kind is the name in its `kind:<name>` tag (`kind:false_positive`,
 retrieved on, so rows of one type differ by kind only in their tags. Two fields read it,
 from the tags the search legs already read with each hit:
 
-- `kinds_first`: the served rows of the named kinds come ahead of the others, each group
-  in rank order. A pull-request review that passes
+- `kinds_first`: on the first page, the served rows of the named kinds come ahead of the
+  others, each group in rank order. A pull-request review that passes
   `["false_positive", "maintainer_preference"]` reads its lessons before the summaries
   that outrank them. It orders the rows and picks none: the window, the similarity floor,
   the abstain and confidence gates and the stale-code move are those of the same search
-  without it, so a lesson ranked past `top_k` stays on a later page, which leads with
-  the named kinds too. Rows placed by something other than their rank (computed evidence
+  without it, so a lesson ranked past `top_k` stays on a later page, which serves its
+  rows in rank order. Rows placed by something other than their rank (computed evidence
   and observations, governed definitions, tier and identifier-match rows), rows under the
-  similarity floor or the abstain threshold, and rows the stale-code move served lower
-  stay where the search put them. An answer in date order (a question about which came
-  first) keeps its date order, on every page. Under `bodies="unit"` the body budget goes
-  to the rows in the order they are served. A `tags` filter serves only the named kinds
-  instead.
+  similarity floor or the abstain threshold, and rows the stale-code move applies to
+  (served lower, or left in place for a question about which came first) stay where the
+  search put them. Under `bodies="unit"`, `memory.search` spends the body budget on the
+  rows in the order they are served; `search.query` spends it in rank order. A `tags`
+  filter serves only the named kinds instead.
 - `short_summaries`: a `kind:summary` row, the summary of something longer such as a pull
   request, is served by its first `LOOM_MEMORY_SEARCH_EXCERPT_CHARS` (200) characters under
   `bodies` `full` and `excerpt`, with `body_truncated: true` and its `memory.get` in
-  `next`. The call names the row's `namespace`, `agent`, `user_id` and `session_id` where
-  they are not the reader's, so it reads that row: one key holds a row per writer and
-  session. Every other row keeps
+  `next`. The call names the row's `agent`, its `namespace` where it is not the addressed
+  one, and its `user_id` and `session_id` where they are not `-`, so it reads that row:
+  one key holds a row per writer and session. Every other row keeps
   `bodies`, a decision or constraint is served as stored, and `unit` and `source` serve
   whole values as asked. The stored row is not changed. `loom_search` and `context.pack`
   (the coding plugins' per-prompt recall) turn it on; `memory.search` and `memory.ask`
@@ -239,8 +239,8 @@ per writer and session, so a search can serve several rows of one key, each with
 `session_id` and text. `LOOM_MEMORY_SEARCH_PER_KEY_CAP` bounds how many, except for
 aggregational and `temporal_diff` queries; 0 means no bound. With `paging=true` (the
 `loom_search` tool always asks), a larger pool is parked and `next_page` returns a
-handle to pass as `page=`. A page serves its rows with the `bodies`, `short_summaries`
-and `kinds_first` of the call that reads it, and keeps a date order.
+handle to pass as `page=`. A page serves its rows in their parked rank order, with the
+`bodies` and `short_summaries` of the call that reads it.
 
 ### Example
 

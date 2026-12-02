@@ -179,12 +179,8 @@ class MemorySearchInput(BaseModel):
     # agent loop re-reads many of the same keys within minutes; keeping what
     # it saw lets it stop paying for them. Empty = unchanged.
     exclude_keys: list[str] = Field(default_factory=list, max_length=200)
-    # Kinds served first: the served rows whose `kind:<name>` tag names one of
-    # these (e.g. ["false_positive", "maintainer_preference"]) come ahead of the
-    # others, each group in rank order. It picks no row: the window, the floors
-    # and the verdict are those of the search without it. A row placed by
-    # something other than its rank keeps its position, and an answer in date
-    # order stays in date order. Empty = rank order.
+    # The first page's rows whose `kind:<name>` tag names one of these come first, each
+    # group in rank order, without changing which rows are served; empty = rank order.
     kinds_first: list[str] = Field(default_factory=list, max_length=16)
     # Drop stored rows that are not facts (trajectory steps,
     # session narration, tool tips, code-location trivia, probes, one-moment
@@ -335,10 +331,9 @@ class MemorySearchInput(BaseModel):
     # 12,000 cap clips the third to 1,200 chars without its result. The
     # caller sets the budget; bodies="unit" is opt-in.
     body_budget_tokens: int = Field(default=4000, ge=200, le=32000)
-    # A row tagged `kind:summary` is served by its first
-    # LOOM_MEMORY_SEARCH_EXCERPT_CHARS (200) characters under bodies "full" or
-    # "excerpt", with body_truncated=true and its memory.get in `next`; every other
-    # row keeps `bodies`. Off by default; loom_search and context.pack turn it on.
+    # True serves a `kind:summary` row by its first LOOM_MEMORY_SEARCH_EXCERPT_CHARS
+    # characters under bodies "full" and "excerpt" and a decision or constraint summary
+    # whole; false = `bodies` alone.
     short_summaries: bool = False
     # bodies="source": 0 serves the whole linked
     # passage; N serves an N-character window centred on the span the fact
@@ -564,6 +559,8 @@ class _MemorySearchHit(BaseModel):
     # and nobody holds it: `code_change.rank_down` moves it unless something other than
     # score places it (a date-ordered search spends the mark).
     _code_ranked_down: bool = False
+    # Its mark is spent (`code_change.spend_marks`): a later reorder leaves it in place.
+    _code_settled: bool = False
 
     memory_key: str
     memory_type: MemoryType
@@ -733,10 +730,8 @@ class MemorySearchOutput(BaseModel):
 
     # The settled input this search ran (None for a parked page); private, never on the wire.
     _settled_input: MemorySearchInput | None = None
-    # The rows are in date order (a question about order in time); private, never on the wire.
-    _date_ordered: bool = False
-    # The served hits in rank order with the rows of `kinds_first` ahead, or in date order
-    # for a question about order in time; empty when nothing passed the noise floor.
+    # The served hits in rank order, with the rows of `kinds_first` ahead on the first page;
+    # empty when nothing passed the noise floor.
     results: list[_MemorySearchHit]
     # What the search compared, of the `results` this output was built with: no code
     # for an `unlinked` hit, and for any other `code_state` the repository as indexed,

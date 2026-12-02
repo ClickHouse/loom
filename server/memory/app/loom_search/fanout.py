@@ -470,7 +470,8 @@ async def search_sections(
             payload["conversations"] = {**conv_dump, "results": conv_hits}
 
         payload = answer_first(payload, namespace, explain=explain, moved=moved)
-        served = _kinds_first(payload, models, kinds_first, mem_result)
+        # A later page is served in its parked rank order.
+        served = _kinds_first(payload, models, [] if page else kinds_first)
         _note_code_of_served(payload["memory"])
         if settled is not None:
             # The block is rendered from the rows left after trimming, through their models:
@@ -487,17 +488,15 @@ def _kinds_first(
     payload: dict[str, Any],
     models: dict[int, tuple[dict[str, Any], _MemorySearchHit]],
     kinds_first: list[str],
-    searched: object,
 ) -> list[_MemorySearchHit]:
     """The search models of the memory rows kept (`models`, by the dumped row's id), in the
     order they are served, with the rows of the named kinds first; the section's rows take
     the same order. A row `keeps_served_place` names keeps its position, as does the home
-    fact `answer_first` leads with (`withheld.lead`). The rows of a search that served
-    them in date order (`searched`, its output) keep that order."""
+    fact `answer_first` leads with (`withheld.lead`)."""
     memory = payload["memory"]
     served = [models[id(d)][1] for d in memory.get("results") or []]
     lead = kind_tags(kinds_first)
-    if not lead or not served or getattr(searched, "_date_ordered", False):
+    if not lead or not served:
         return served
     withheld = payload.get("withheld") or {}
     key = withheld.get("lead") if withheld.get("reason") == "home_fact_leads" else ""

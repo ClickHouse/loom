@@ -127,11 +127,9 @@ def encode_page(
     namespaces_searched: list[str],
     namespaces_skipped: list[str],
     replay: bool = False,
-    date_ordered: bool = False,
 ) -> str:
     """`replay`: the search was an `as_of` replay, whose pages the Postgres authority does
-    not check (`pg_validation`). `date_ordered`: the rows are in date order, which a page
-    keeps (`kinds_first` does not reorder them)."""
+    not check (`pg_validation`)."""
     hits = [_parked(h) for h in tail]
     page: dict[str, Any] = {
         "v": PAGE_VERSION,
@@ -144,8 +142,6 @@ def encode_page(
     }
     if replay:
         page["replay"] = True
-    if date_ordered:
-        page["date_ordered"] = True
     return json.dumps(
         page,
         ensure_ascii=False,

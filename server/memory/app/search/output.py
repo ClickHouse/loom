@@ -14,7 +14,7 @@ from server.embedding import get_embedder
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput, _MemorySearchHit
 from server.memory.app.search import pg_validation, term_leg
 from server.memory.app.search.context import SearchContext
-from server.memory.app.search.evidence import _decorate_hits, _floor_exempt
+from server.memory.app.search.evidence import _decorate_hits
 from server.memory.app.search.knobs import _ground_relative_excerpts_enabled
 from server.memory.app.search.payload import (
     _apply_bodies,
@@ -38,7 +38,6 @@ from server.memory.app.search.tiers import (
     _prepend_anchor,
     _prepend_recent,
 )
-from server.memory.app.search.verdict import _flag_below_threshold
 from server.memory.app.search_tag_filter import tagged_row_hit
 from server.memory.domain import code_change
 from server.memory.domain.context_block import keeps_served_place
@@ -110,9 +109,6 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
     # from a decision or a constraint, so only `none` reaches it.
     _apply_bodies([h for h in hits if _shaped_on_a_page(h, input)], input)
     apply_explain_default(hits, input)
-    date_ordered = bool(payload.get("date_ordered"))
-    if not date_ordered:
-        hits = _kinds_first(hits, input)
     verdict = _page_verdict(hits, nxt, offset)
     out = MemorySearchOutput(
         results=hits,
@@ -135,19 +131,7 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
         retrieval_risk=verdict.retrieval_risk,
         score_explanation=verdict.score_explanation,
     )
-    out._date_ordered = date_ordered
     return out
-
-
-def _mark_parked_tail(ctx: SearchContext) -> None:
-    """Mark the rows a page parks as the served rows are marked: under the abstain
-    threshold (`below_threshold`) and under the similarity floor (`below_floor`). The tail
-    is split off before either mark, and a later page's `kinds_first` keeps a marked row
-    where it is."""
-    _flag_below_threshold(ctx.page_tail, ctx.abstain_threshold)
-    for h in ctx.page_tail:
-        if 0.0 < 1.0 - h.distance < ctx.noise_floor and not _floor_exempt(h):
-            h.score_components = {**h.score_components, "below_floor": 1.0}
 
 
 def _shaped_on_a_page(hit: _MemorySearchHit, input: MemorySearchInput) -> bool:
@@ -301,7 +285,7 @@ def move_stale(hits: list[Any], input: Any) -> list[Any]:
 
 
 def _kinds_first(
-    hits: list[_MemorySearchHit], input: Any, work: dict[str, Any] | None = None
+    hits: list[_MemorySearchHit], input: Any, work: dict[str, Any]
 ) -> list[_MemorySearchHit]:
     """`hits` with the rows of the request's `kinds_first` ahead of the others. Last of
     the steps that order rows: the window, the floors, the verdict and the stale-code move
@@ -309,8 +293,7 @@ def _kinds_first(
     lead = kind_tags(getattr(input, "kinds_first", None) or ())
     if not lead:
         return hits
-    if work is not None:
-        work["kinds_first_served"] = sum(of_kind(h, lead) for h in hits)
+    work["kinds_first_served"] = sum(of_kind(h, lead) for h in hits)
     return serve_kinds_first(hits, lead, keeps_served_place)
 
 
@@ -339,7 +322,9 @@ async def _shape_final_hits(
         if ctx.chronological_intent:
             code_change.spend_marks(final_hits)
         else:
-            final_hits = _kinds_first(move_stale(final_hits, input), input, actual_work)
+            final_hits = move_stale(final_hits, input)
+        # last: a row whose place either branch settled keeps it (`holds_place`)
+        final_hits = _kinds_first(final_hits, input, actual_work)
     _unit_bodies = await _expand_unit_bodies(
         final_hits, input, prefer_entities=list(ctx.effective_entity_filter)
     )
@@ -470,7 +455,6 @@ async def _finish_search_output(
     _output.candidates_total = max(int(ctx.candidates_total), len(final_hits))
     # What a caller re-renders the reader block with, or credits a merged pass with.
     _output._settled_input = input
-    _output._date_ordered = bool(ctx.chronological_intent)
     if getattr(input, "_merged_into_parent", False):
         # Only this pass's hits reach the caller, through the parent that merges them: the
         # page, the trace log, the exposure record and the hints are the parent's.
@@ -480,7 +464,6 @@ async def _finish_search_output(
             from server.memory.app import search_pages as _pages
             from server.settings import settings as _pg_settings
 
-            _mark_parked_tail(ctx)
             _content = _pages.encode_page(
                 query=input.query,
                 top_k=int(input.top_k),
@@ -489,7 +472,6 @@ async def _finish_search_output(
                 namespaces_searched=_output.namespaces_searched,
                 namespaces_skipped=_output.namespaces_skipped,
                 replay=input.as_of is not None,
-                date_ordered=bool(ctx.chronological_intent),
             )
             _blob_key = await _pages.store_page(
                 get_client(),

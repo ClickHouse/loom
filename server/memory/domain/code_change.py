@@ -258,10 +258,12 @@ def _placed(hit: Any) -> bool:
 
 
 def spend_marks(hits: list[Any]) -> list[Any]:
-    """The hits marked `_code_ranked_down`, their marks cleared: no later merge moves them."""
+    """The hits marked `_code_ranked_down`, their marks cleared: no later merge moves them,
+    and no later reorder lifts them (`_code_settled`, read by `holds_place`)."""
     marked = [h for h in hits if getattr(h, "_code_ranked_down", False)]
     for hit in marked:
         hit._code_ranked_down = False
+        hit._code_settled = True
     return marked
 
 
@@ -279,9 +281,15 @@ def _below_the_floor(hit: Any) -> bool:
 
 def holds_place(hit: Any) -> bool:
     """A row a later step that reorders the served rows leaves where it is: placed by an
-    identifier match or a tier, served only as filler (`_below_the_floor`), or moved for
-    stale code (`moved_for_stale_code`)."""
-    return _placed(hit) or _below_the_floor(hit) or moved_for_stale_code(hit)
+    identifier match or a tier, served only as filler (`_below_the_floor`), or one whose
+    code changed and whose place the stale-code step settled, moved down or not
+    (`moved_for_stale_code`, `spend_marks`)."""
+    return (
+        _placed(hit)
+        or _below_the_floor(hit)
+        or moved_for_stale_code(hit)
+        or bool(getattr(hit, "_code_settled", False))
+    )
 
 
 def rank_down(hits: list[Any], places: int, *, rescore: bool = True) -> list[Any]:
