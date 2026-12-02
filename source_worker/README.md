@@ -223,8 +223,9 @@ The optional fields are:
 - `document_path`: the path to the document object in the result, default `[]`.
 - `id_path`, `title_path`, `text_path`, `uri_path`: paths within that object,
   defaulting to `["id"]`, `["title"]`, `["text"]` and `["uri"]`. A `null`
-  title or URI path uses the ID, as an empty title does; the text path cannot
-  be `null`.
+  title or URI path, or a `null` value at it, uses the ID, as an empty title
+  does; the text path cannot be `null`. A returned URI with userinfo answers
+  `unsupported`.
 - `revision_path`: the path to a revision string, default `null`; an empty
   revision counts as none.
 - `require_output_schema`: default `true`; set `false` only for a tool that

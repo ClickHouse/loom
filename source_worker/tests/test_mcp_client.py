@@ -512,6 +512,36 @@ async def test_an_empty_title_reads_under_the_id_and_an_empty_revision_is_none(
 
 
 @pytest.mark.asyncio
+async def test_a_null_title_reads_under_the_id_and_a_null_uri_cites_it(pin: list[str]) -> None:
+    source, mapping = _mapped_source()
+    source.tool_result["structuredContent"].update(title=None, uri=None)
+    async with _client(source, read=mapping) as client:
+        item = await client.read(_DOCUMENT)
+    assert (item.title, item.uri) == (_DOCUMENT, _DOCUMENT)
+
+
+@pytest.mark.asyncio
+async def test_a_returned_citation_with_userinfo_is_unsupported(pin: list[str]) -> None:
+    source, mapping = _mapped_source()
+    source.tool_result["structuredContent"]["uri"] = "https://u:p@docs.example.test/x"
+    async with _client(source, read=mapping) as client:
+        with pytest.raises(MCPSourceError, match="^MCP source unsupported$"):
+            await client.read(_DOCUMENT)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("identity", ["a\tb", "a\x7f"])
+async def test_an_identity_no_request_can_carry_reaches_no_tool(
+    pin: list[str], identity: str
+) -> None:
+    source, mapping = _mapped_source()
+    async with _client(source, read=mapping) as client:
+        with pytest.raises(MCPSourceError, match="^MCP source unsupported$"):
+            await client.read(identity)
+    assert "tools/call" not in [method for _, method in source.calls]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("failure", ["schema", "content limit", "wire limit"])
 async def test_failed_read_still_terminates_the_session(pin: list[str], failure: str) -> None:
     source, mapping = _mapped_source()

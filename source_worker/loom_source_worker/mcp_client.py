@@ -237,7 +237,7 @@ class MCPEvidence:
     resource_id: str
     uri: str
     title: str
-    text: str = ""
+    text: str
     mime_type: str = "text/plain"
     revision: str | None = None
 
@@ -1168,18 +1168,21 @@ class MCPSourceClient:
 
     def _evidence(self, value: Any, mapping: MCPToolMapping) -> MCPEvidence:
         identity = _string(_path(value, mapping.id_path))
-        # An untitled document reads under its id.
-        title = _string(_path(value, mapping.title_path, identity), empty=True) or identity
+        # An untitled document, empty or null, reads under its id.
+        title = _path(value, mapping.title_path, None)
+        title = (None if title is None else _string(title, empty=True)) or identity
         text = _path(value, mapping.text_path)
         if not isinstance(text, str):
             raise MCPSourceError("schema")
         if len(text.encode()) > self._config.limits.max_content_bytes:
             raise MCPSourceError("limit")
-        uri = _string(_path(value, mapping.uri_path, identity))
+        # A document without a citation, unmapped or null, cites its id.
+        uri = _path(value, mapping.uri_path, None)
+        uri = identity if uri is None else _string(uri)
         try:
             citation = urlsplit(uri)
             if citation.username is not None or citation.password is not None:
-                raise MCPSourceError("schema")
+                raise MCPSourceError("unsupported")
         except ValueError:
             raise MCPSourceError("schema") from None
         # An empty revision is none.
@@ -1198,6 +1201,10 @@ class MCPSourceClient:
         return evidence
 
     async def read(self, resource_id: str) -> MCPEvidence:
+        # A selected identity no request can carry is content this worker does not serve.
+        if not resource_id or any(ord(c) < 32 or ord(c) == 127 for c in resource_id):
+            raise MCPSourceError("unsupported")
+
         async def action(session: ClientSession) -> MCPEvidence:
             identity = _string(resource_id)
             if self._config.read is not None:
