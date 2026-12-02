@@ -240,8 +240,9 @@ class DependencyReviewTests(unittest.TestCase):
 
     def test_missing_snapshot_accepts_only_the_rust_sdk_version_bump_and_its_markdown(self):
         patch = (
-            '@@ -1,5 +1,5 @@\n [package]\n name = "clickhouse-loom"\n-version = "0.1.1"\n'
-            '+version = "0.1.2"\n edition = "2021"\n rust-version = "1.85"'
+            '@@ -1,6 +1,6 @@\n [package]\n name = "clickhouse-loom"\n-version = "0.1.1"\n'
+            '+version = "0.1.2"\n edition = "2021"\n rust-version = "1.85"\n'
+            ' description = "Rust SDK for ClickHouse Loom."'
         )
         file = {
             "filename": "sdk/rust/Cargo.toml",
@@ -254,7 +255,8 @@ class DependencyReviewTests(unittest.TestCase):
         data = {"merge_base_commit": {"sha": BASE}, "files": [file, readme]}
         self.assertEqual(review(missing_head([]), Response(data))["snapshot_inputs"], "unchanged")
         dependency = (
-            '@@ -20,2 +20,2 @@\n [dependencies.base64]\n-version = "0.22"\n+version = "0.23"'
+            '@@ -1,3 +1,3 @@\n [package]\n [dependencies.base64]\n-version = "0.22"\n'
+            '+version = "0.23"'
         )
         # The removal under [package] and an added `version` dependency in a later hunk.
         two_hunks = (
@@ -266,17 +268,23 @@ class DependencyReviewTests(unittest.TestCase):
             '@@ -1,3 +1,3 @@\n [package]\n   [dependencies.base64]\n-version = "0.22"\n'
             '+version = "0.23"'
         )
-        # A dependency's `version` below a multi-line string holding a line that reads as a header.
+        # A dependency's `version` inside a multi-line string holding a line that reads as a header.
         in_string = (
-            '@@ -2,4 +2,4 @@\n note = """\n [package]\n """\n-version = "0.22"\n+version = "0.23"'
+            '@@ -1,6 +1,6 @@\n [package]\n [dependencies.base64]\n note = """\n [package]\n'
+            '-version = "0.22"\n+version = "0.23"\n """'
         )
+        # A string opened on line 1 can hold the `[package]` line a later hunk starts with.
+        below_line_one = patch.replace("@@ -1,6 +1,6 @@", "@@ -2,6 +2,6 @@")
+        no_change = '@@ -1,2 +1,2 @@\n [package]\n name = "clickhouse-loom"'
         for changes in (
             {"patch": None},
             {"additions": 2},
             {"filename": "sdk/rust/examples/Cargo.toml"},
             {"status": "renamed", "previous_filename": "sdk/rust/Cargo.toml"},
             {"patch": patch.replace("version", "rust-version", 1)},
-            {"patch": patch.replace("@@ -1,5 +1,5 @@\n [package]\n", "@@ -2,4 +2,4 @@\n")},
+            {"patch": patch.replace("@@ -1,6 +1,6 @@\n [package]\n", "@@ -2,5 +2,5 @@\n")},
+            {"patch": below_line_one},
+            {"patch": no_change},
             {"patch": dependency},
             {"patch": two_hunks},
             {"patch": indented},

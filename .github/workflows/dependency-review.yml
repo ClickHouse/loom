@@ -159,8 +159,10 @@ jobs:
               patch = file.get("patch")
               if not isinstance(patch, str) or (file.get("additions"), file.get("deletions")) != (1, 1):
                   return False
-              # A multi-line string can hold a line that reads as a header; its closing
-              # quotes fall inside the hunk whenever it hides one above the change.
+              # The hunk opens at the file's first line, so a multi-line string that could
+              # hold a line reading as a header opens inside it, quotes and all.
+              if not patch.startswith("@@ -1,") or patch.split("\n")[1:2] != [" [package]"]:
+                  return False
               if '"""' in patch or "'''" in patch:
                   return False
               table, changed = None, []
