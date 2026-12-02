@@ -374,18 +374,18 @@ directory, so it expands no group ([below](#who-may-read)).
 
 ### Org-wide crawl
 
-A `crawl` source's credential is a service-account key whose client id the org's
-workspace administrator granted domain-wide delegation for `drive.readonly`,
+A `crawl` source's credential is a service-account key whose client id the org's workspace
+administrator granted domain-wide delegation for `drive.readonly`,
 `admin.directory.group.member.readonly` and `admin.directory.user.readonly`. Its
 `crawl_options` field holds `directory_subject` (a workspace administrator the directory
 reads impersonate) and `subjects`: people (emails) and groups (group emails), whose
 members the directory read lists at each turn, at most 2000 people, and at most 2000
-member rows of any type in one group (neither a setting). For
-each person the sync exchanges the key for a token that impersonates them (the JWT
-bearer grant with `sub`) and lists the source's items as them. A typical config is one
-`meet_recordings` item and a `filter` with `kinds: [docs]`, over a group: every member's
-meeting notes, without anyone connecting. Each turn's expansion leaves out every person
-SCIM has deactivated or deleted ([erasure](#erasure-and-audit)).
+member rows of any type in one group (neither a setting). For each person the sync
+exchanges the key for a token that impersonates them (the JWT bearer grant with `sub`) and
+lists the source's items as them. A typical config is one `meet_recordings` item and a
+`filter` with `kinds: [docs]`, over a group: every member's meeting notes, without anyone
+connecting. Each turn's expansion leaves out every person SCIM has deactivated or deleted
+([erasure](#erasure-and-audit)).
 
 The probe checks that the delegation grants no write on what the crawl reads: it asks
 for each of the three scopes, which must be granted, and for

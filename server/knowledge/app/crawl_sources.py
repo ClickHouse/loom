@@ -15,7 +15,7 @@ from typing import Any
 from server.auth import login, machines, source_registration
 from server.auth.context import current_auth, current_caller
 from server.clients import gdrive
-from server.clients._vendor import CredentialRefused, RateLimited, Unreachable, VendorError
+from server.clients._vendor import RateLimited, Unreachable, VendorError
 from server.core import request_work
 from server.core.ch import get_client, own_write_reads, set_query_tag
 from server.core.diagnostics import private_work
@@ -294,10 +294,7 @@ async def update(
                 else source.crawl_options
             ),
         )
-        try:
-            credential = crawl_authority.open_credential(source)
-        except CredentialRefused:
-            raise unavailable() from None
+        credential = crawl_authority.open_credential(source)
         changed, draft = await _approve(_renew(candidate, credential), credential, expected=source)
         await _commit(changed, draft)
         return KnowledgeSourceUpdateOutput(
