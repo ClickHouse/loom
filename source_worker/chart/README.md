@@ -37,8 +37,8 @@ or credential syntax stops the worker; invalid proxy TLS files stop nginx.
 Use the [worker config and grant contract](../README.md). Set
 `transport: tls_proxy_unix` in the worker config. Mount the Vault CA bundle and
 set `vault.custom_ca` when the worker must trust that bundle instead of the
-system roots. The chart requires the `vault-ca.pem` key even when the worker
-uses system roots. Give the Vault token only read authority on the worker's
+bundled public CA set (certifi). The chart requires the `vault-ca.pem` key even
+when the worker uses the bundled set. Give the Vault token only read authority on the worker's
 dedicated KV v2 connection prefix. The worker reads the token from the mounted
 file, not an environment variable. Neither Loom nor nginx gets this token or
 the upstream credentials.

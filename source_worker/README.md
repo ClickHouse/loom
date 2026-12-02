@@ -27,7 +27,7 @@ Mount these files and directories in the worker:
 - `/etc/loom-source-worker/config.json`: identity, issuer, profiles and limits.
 - `/etc/loom-source-worker/grant-verifier.pem`: public key used to verify grants.
 - `/etc/loom-source-worker/vault-ca.pem`: credential service CA roots, read
-  only when `vault.custom_ca` is `true`; otherwise the system roots apply.
+  only when `vault.custom_ca` is `true`; otherwise the bundled public CA set applies.
 - `/run/loom-source-worker/credentials/vault-token`: credential service token.
 - `/run/loom-source-worker/socket`: directory mounted by the worker and proxy.
 
@@ -61,7 +61,10 @@ An access check returns a content digest and fetch time without the body.
 `read_limits` sets `concurrent` (1 to 256 reads), `concurrent_per_org` (1 to
 `concurrent`), `timeout_seconds` (at most 30) and `content_bytes` (1 to
 4,000,000). A document's text is capped by the smaller of `content_bytes` and
-the profile's `max_content_bytes`; a larger one returns `unsupported`.
+the profile's `max_content_bytes`, and each text string in a reply by
+`data_policy.max_string_bytes` (at most 1,000,000); a larger one returns
+`unsupported`. Text over 1,000,000 bytes therefore arrives only as a
+`resources/read` reply split into several parts.
 
 Read slots stay occupied until the worker sends the response, the deadline
 expires, or the request disconnects. Startup rejects configurations where
@@ -117,7 +120,8 @@ Save the worker configuration as `config.json`:
 
 `vault` also takes `timeout_seconds`, the deadline for one credential lookup
 (default 3, at most 10), and `custom_ca`, which switches the credential service
-TLS roots from the system store to `vault-ca.pem` (default `false`).
+TLS roots from the bundled public CA set (certifi) to `vault-ca.pem` (default
+`false`). The worker does not read the image's or host's system trust store.
 
 A profile's `config` may set these `limits` up to the ceiling shown, each with
 its default first:
@@ -305,9 +309,12 @@ The handler's `429 overloaded` means no read slot is available. The listener
 enforces a separate connection and task limit before the handler runs. When
 that limit is reached, the listener returns a plain-text `503` that the TLS
 proxy passes through. Callers must handle that `503` without expecting the
-worker's JSON envelope. The TLS proxy rejects query strings and other request
-targets outside the two routes with `404`, and may return `413` when a body
-exceeds the proxy's limit.
+worker's JSON envelope. The TLS proxy also answers in plain text without that
+envelope: `404` for query strings and request targets outside the two routes,
+`400` for a body, chunked transfer encoding, a duplicate `Authorization`
+header, an oversized header or a missing client certificate, `413` when a body
+exceeds the proxy's limit, and `502` while the worker is stopped or
+restarting.
 
 ## Docker Compose
 
@@ -320,8 +327,9 @@ token under `operator/worker/credentials`, and the TLS server chain, private key
 and trusted client CA under `operator/proxy`. Supply these files through
 deployment secret management and keep them out of the image and repository. The
 proxy reads `server-chain.pem`, `server-key.pem` and `client-ca.pem` from
-`operator/proxy`; nginx runs as UID `10001`, so make `server-key.pem` readable
-by that UID only, for example owned by `root:10001` with mode `0440`.
+`operator/proxy`; nginx runs as UID and GID `10001`, so make `server-key.pem`
+readable only by root and GID `10001`, for example owned by `root:10001` with
+mode `0440`.
 
 The proxy is reachable only from the internal `worker-ingress` network. Attach
 the approved grant issuer to that network and configure it to verify the proxy
