@@ -721,8 +721,11 @@ async def too_soon(activate_in_s: float, *, ch: _CHClient) -> str | None:
             f"--activate-in must be at least {2 * refresh_s:g} s (twice {whose} "
             "LOOM_JWT_KEYRING_REFRESH_SECONDS)"
         )
-    if activate_in_s > (_LATEST_ACTIVATION - datetime.now(UTC)).total_seconds():
-        return "--activate-in falls on or after 2299-12-31, past what a key's activation can hold"
+    if activate_in_s >= (_LATEST_ACTIVATION - datetime.now(UTC)).total_seconds():
+        return (
+            f"--activate-in reaches {_LATEST_ACTIVATION:%Y-%m-%d}, the last day a key's "
+            "activation holds, or later"
+        )
     return None
 
 
