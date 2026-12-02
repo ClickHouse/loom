@@ -115,16 +115,17 @@ class TestCredentialStore(unittest.IsolatedAsyncioTestCase):
         store = self._store()
         self.addAsyncCleanup(store.aclose)
         past = "2000-01-01T00:00:00.000000000Z"
-        for metadata_patch in (
-            {"version": 3},
-            {"destroyed": True},
-            {"deletion_time": past},
-            {"deletion_time": "not a time"},
-            {"deletion_time": "2999-01-01T00:00:00.123456789"},
+        # A mismatched version is denied; a deleted one reconnects, as Vault's 404 does.
+        for metadata_patch, expected in (
+            ({"version": 3}, "denied"),
+            ({"destroyed": True}, "reconnect"),
+            ({"deletion_time": past}, "reconnect"),
+            ({"deletion_time": "not a time"}, "reconnect"),
+            ({"deletion_time": "2999-01-01T00:00:00.123456789"}, "reconnect"),
         ):
             original = self.metadata
             self.metadata = {**original, **metadata_patch}
-            with self.assertRaisesRegex(ReadFailure, "^denied$"):
+            with self.assertRaisesRegex(ReadFailure, f"^{expected}$"):
                 await store.get(self.binding.connection_id)
             self.metadata = original
         with self.assertRaisesRegex(ReadFailure, "^denied$"):

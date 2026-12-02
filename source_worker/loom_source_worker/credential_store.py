@@ -151,8 +151,12 @@ class VaultCredentialStore:
             or record.binding.generation != metadata.version
         ):
             raise ReadFailure("denied")
-        if record.state != "active" or metadata.destroyed or _deleted(metadata.deletion_time):
+        if record.state != "active":
             raise ReadFailure("denied")
+        # Vault answers 404 (reconnect) once a version is deleted; a clock ahead of Vault's
+        # sees the same deletion first and answers the same.
+        if metadata.destroyed or _deleted(metadata.deletion_time):
+            raise ReadFailure("reconnect")
         if record.auth == "anonymous":
             attributes = (record.token, record.audience, record.expires_at)
             if any(value is not None for value in attributes):

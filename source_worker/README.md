@@ -33,22 +33,21 @@ Mount these files and directories in the worker:
 - `/run/loom-source-worker/credentials/vault-token`: credential service token.
 - `/run/loom-source-worker/socket`: directory mounted by the worker and proxy.
 
-Run the proxy and worker under the same numeric UID, `10001` in the image.
-The worker requires an owned `0700` directory and creates the socket with
-mode `0600`. Share only the socket directory with the proxy. Keep the
-credential mount out of the proxy and Loom containers. The Vault token file
-must be a regular file owned by root or the worker UID, with mode `0400` or
-`0440` and readable by the worker. Give that token read access only to its
-dedicated KV v2 connection prefix. Store each record
-under the worker UUID and opaque connection UUID; the record binds the owner,
-organization, profile and generation to that connection. The generation must
-match the current secret version. Rotate or revoke at the credential backend; do
-not copy the credential into a Loom registration or task. Limit egress to the
-approved credential, DNS and upstream endpoints. The worker reads the connection
-record from the credential backend when a read starts, rechecks it twice before
-each upstream HTTP request, and again around each MCP operation and after the
-read, so size the backend's rate limits by upstream requests per read rather
-than by reads.
+Run the proxy and worker under the same numeric UID, `10001` in the image. The
+worker requires an owned `0700` directory and creates the socket with mode
+`0600`. Share only the socket directory with the proxy. Keep the credential
+mount out of the proxy and Loom containers. The Vault token file must be a
+regular file owned by root or the worker UID, with mode `0400` or `0440` and
+readable by the worker. Give that token read access only to its dedicated KV v2
+connection prefix. Store each record under the worker UUID and opaque connection
+UUID; the record binds the owner, organization, profile and generation to that
+connection. The generation must match the current secret version. Rotate or
+revoke at the credential backend; do not copy the credential into a Loom
+registration or task. Limit egress to the approved credential, DNS and upstream
+endpoints. The worker reads the connection record from the credential backend
+when a read starts, rechecks it twice before each upstream HTTP request, and
+again around each MCP operation and after the read, so size the backend's rate
+limits by upstream requests per read rather than by reads.
 
 The required configuration fields are `transport` (`tls_proxy_unix`),
 `worker_id`, `issuer`, `vault`, `read_limits` and `profiles`. A profile names
@@ -56,10 +55,9 @@ the permitted organizations, optional HTTPS citation origins and the approved
 client configuration. Write `vault.origin` and each `link_origins` entry exactly
 as `https://host[:port]`: a lowercase host, no default `:443`, and no trailing
 slash, path, query or userinfo. A mapped read must return the exact selected
-identity.
-Keep the signer and worker profile digest in agreement.
-Any account, profile, selection or authority change requires a current grant.
-An access check returns a content digest and fetch time without the body.
+identity. Keep the signer and worker profile digest in agreement. Any account,
+profile, selection or authority change requires a current grant. An access check
+returns a content digest and fetch time without the body.
 
 `read_limits` sets `concurrent` (1 to 256 reads), `concurrent_per_org` (1 to
 `concurrent`), `timeout_seconds` (at most 30) and `content_bytes` (1 to
@@ -305,12 +303,13 @@ for `unavailable`, and `504` for `timeout`. DNS resolver outages, connection
 errors, upstream 408, 429 and 5xx and an expired stateful MCP session return
 `unavailable`. A credential backend 401 or 403, which refuses the worker's own
 token or policy, and any other backend error return `unavailable`; a missing
-record returns `reconnect`, and a revoked or mismatched one `denied`. DNS
-timeouts and a credential lookup past `vault.timeout_seconds` return `timeout`.
-Prohibited addresses return `denied`, as does an endpoint name that does not
-resolve or resolves to no address. Any retry needs current authority and a new
-session; the worker does not retry inside the failed read. The handler refuses a
-body or query with `400`.
+record, a deleted or destroyed version, an expired bearer token and a bearer
+record without its token or audience return `reconnect`, and a revoked or
+mismatched record `denied`. DNS timeouts and a credential lookup past
+`vault.timeout_seconds` return `timeout`. Prohibited addresses return `denied`,
+as does an endpoint name that does not resolve or resolves to no address. Any
+retry needs current authority and a new session; the worker does not retry
+inside the failed read. The handler refuses a body or query with `400`.
 
 The handler's `429 overloaded` means no read slot is available. The listener
 enforces a separate connection and task limit before the handler runs. When that

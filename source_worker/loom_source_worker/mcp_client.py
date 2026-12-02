@@ -803,7 +803,6 @@ class MCPSourceClient:
         self._resources = False
         self._tool_epoch = 0
         self._tool_dispatch_epoch: int | None = None
-        self._tool_dispatch_lock = asyncio.Lock()
         if len(config.approved_resource_ids) > config.limits.max_results:
             raise MCPSourceError("config")
         self._selected_ids = frozenset(
@@ -1107,24 +1106,22 @@ class MCPSourceClient:
         arguments = dict(mapping.fixed_arguments)
         arguments[mapping.argument_name] = _string(value, 4096)
         _validate(mapping.input_schema, arguments, 32_768, self._config.data_policy)
-        async with self._tool_dispatch_lock:
-            self._check_state(require_session=True)
-            self._tool_dispatch_epoch = epoch
-            try:
-                self._check_tool_dispatch()
-                # Public SDK RPC path lets independent data bounds precede schema validation.
-                result = await session.send_request(
-                    types.ClientRequest(
-                        types.CallToolRequest(
-                            params=types.CallToolRequestParams(
-                                name=mapping.name, arguments=arguments
-                            )
-                        )
-                    ),
-                    types.CallToolResult,
-                )
-            finally:
-                self._tool_dispatch_epoch = None
+        # Methods run one at a time (see the class), so one dispatch window is open at most.
+        self._check_state(require_session=True)
+        self._tool_dispatch_epoch = epoch
+        try:
+            self._check_tool_dispatch()
+            # Public SDK RPC path lets independent data bounds precede schema validation.
+            result = await session.send_request(
+                types.ClientRequest(
+                    types.CallToolRequest(
+                        params=types.CallToolRequestParams(name=mapping.name, arguments=arguments)
+                    )
+                ),
+                types.CallToolResult,
+            )
+        finally:
+            self._tool_dispatch_epoch = None
         if self._tool_epoch != epoch:
             raise MCPSourceError("schema")
         return _tool_value(result, mapping, self._config.limits, self._config.data_policy)
