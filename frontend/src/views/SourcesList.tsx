@@ -243,7 +243,8 @@ function ScopedSourcesList({
   );
 
   const menu = (s: KnowledgeSource): RowMenuItem[] => {
-    const owned = !!subject && s.credential_mode === "connected" && s.owned_by_caller === true;
+    const connected = s.credential_mode === "connected";
+    const owned = !!subject && connected && s.owned_by_caller === true;
     const act = (verb: Verb) => () => setActing({ verb, source: s });
     const check: RowMenuItem = { label: "Check", icon: "check", onSelect: act("check") };
     const sync: RowMenuItem = { label: "Sync now", icon: "refresh", onSelect: act("sync") };
@@ -261,7 +262,6 @@ function ScopedSourcesList({
       }));
     // The namespace's admin may check, sync or retire another person's connected source; only
     // its owner edits its items or manages its connection.
-    const connected = s.credential_mode === "connected";
     if (connected && !(connectedManageable && owned))
       return manageable ? disable(closed ? [check, retire] : [check, sync, retire]) : [];
     // Apart from a connected source, the server serves only a shared source its namespace

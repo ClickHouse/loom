@@ -259,10 +259,10 @@ class KnowledgeSourceAddOutput(BaseModel):
 class KnowledgeSourceUpdateInput(BaseModel):
     """Add items to a registered document source or remove them, or change a gdrive
     source's file kinds. A namespace admin may for a shared source, and its owner, with
-    writer, for a connected one. The added items are probed with the stored credential
-    (every one, or the 20 given last) before anything is stored, and a changed `include`
-    probes the file items the source keeps; a probe that fails stores nothing. Removing
-    every item is refused: remove the source instead."""
+    writer, for a connected one. The added items are probed with the source's credential
+    or its owner's connection (every one, or the 20 given last) before anything is
+    stored, and a changed `include` probes the file items the source keeps; a probe that
+    fails stores nothing. Removing every item is refused: remove the source instead."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")

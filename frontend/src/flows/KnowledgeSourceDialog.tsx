@@ -133,7 +133,7 @@ function SourceRegistration({
   const [busy, setBusy] = useState<"check" | "add" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const set: SetField = (key, value) => {
-    // The credential and last error belong to the kind they were entered for.
+    // The credential and last error belong to the kind and account mode they were entered for.
     const switched = (key === "kind" && value !== form.kind) || key === "credentialMode";
     if (switched) setError(null);
     setForm((f) => ({
