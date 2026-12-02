@@ -21,7 +21,8 @@ them (or when there was only one definition to begin with).
 A named `code.edit_context` batch has its own context: the files its other
 names resolve to. There a bare name's definitions are cut to the one that
 `same_file` or `same_dir` places (`placed_definition`), and the rest are
-listed without their bodies.
+listed without their bodies. The cut never keeps a test helper over a source
+definition.
 """
 
 from __future__ import annotations
@@ -30,6 +31,7 @@ import logging
 import posixpath
 from typing import Any
 
+from server.code.store.index import is_noise_path
 from server.core.relative_paths import without_dot_slashes
 
 logger = logging.getLogger("loom.code_symbol_context")
@@ -98,6 +100,11 @@ def rank_definitions(
     return [t[2] for t in keyed], picked_by
 
 
+def _demoted(rows: list[dict[str, Any]]) -> bool:
+    """Every row is in a path the default order puts after the source paths."""
+    return all(is_noise_path(str(r.get("path") or "")) for r in rows)
+
+
 def placed_definition(
     rows: list[dict[str, Any]], near_paths: list[str]
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], str]:
@@ -105,16 +112,19 @@ def placed_definition(
     order, picked_by). A definition is the rows that share a qualified name: its
     compiler and parser rows, or its overloads. Every row, no others and "" unless a
     file or a directory separates the best definition from the next: that reads no
-    history, and path distance alone names no place."""
+    history, and path distance alone names no place. Nor does a test beside the batch's
+    other names: a definition in a path the default order demotes is not kept while
+    a source path defines the name."""
     ranked, _ = rank_definitions(rows, near_paths)
     if not ranked:
         return rows, [], ""
     name = ranked[0].get("qualified_name")
     others = [r for r in ranked if r.get("qualified_name") != name]
     _, picked_by = rank_definitions([ranked[0], *others], near_paths)
-    if picked_by not in PICKED_BY[:2]:
+    kept = [r for r in rows if r.get("qualified_name") == name]
+    if picked_by not in PICKED_BY[:2] or (_demoted(kept) and not _demoted(others)):
         return rows, [], ""
-    return [r for r in rows if r.get("qualified_name") == name], others, picked_by
+    return kept, others, picked_by
 
 
 async def context_paths(

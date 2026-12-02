@@ -67,6 +67,11 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# A name returns the source of this many definitions, and a name a batch placed lists
+# this many others.
+# not a setting: the cap the operations page states for the candidates of a placed name
+MAX_DEFINITIONS = 10
+
 
 async def _symbol_neighbours(
     repo: CodeRepo, org: str, ns: str, rows: list[dict[str, Any]], input: CodeSymbolInput
@@ -176,7 +181,7 @@ class _SymbolLegs:
         matched_members: bool,
         related_test_names: tuple[str, ...],
     ) -> None:
-        head = rows if matched_members else rows[:10]
+        head = rows if matched_members else rows[:MAX_DEFINITIONS]
         self.hashes = asyncio.ensure_future(_chunk_hashes(repo, org, ns, head))
         # uses leg: the grep for the name's mentions runs beside the body reads, never
         # after them; additive, never fatal.
@@ -676,15 +681,16 @@ def _edit_batch_names(names: list[str]) -> tuple[str, ...]:
     )
 
 
-def _batch_near_paths(resolved: dict[str, list[dict[str, Any]]]) -> list[str]:
+def _batch_near_paths(
+    resolved: dict[str, list[dict[str, Any]]], spelled: dict[str, str]
+) -> list[str]:
     """The files that place a named batch: every path a name spells, and the files of
     every name with one definition. A bare name several files define names no file."""
     near: list[str] = []
     for name, rows in resolved.items():
-        spelled = _parse_location(name) or _parse_file_symbol(name)
-        if spelled:
-            near.append(spelled[0])
-        if spelled or _uses_brief.single_declaration(rows):
+        if name in spelled:
+            near.append(spelled[name])
+        if name in spelled or _uses_brief.single_declaration(rows):
             near.extend(str(row["path"]) for row in rows)
     return near
 
@@ -706,21 +712,24 @@ async def _named_edit_targets(
             *(_resolve_symbols(repo, org, ns, symbol_id="", name=name) for name in names)
         )
     resolved = dict(zip(names, found, strict=True))
-    near = _batch_near_paths(resolved)
+    # `path:line` and `path:symbol` name their file; every other name is bare.
+    spelled = {
+        name: at[0] for name in names if (at := _parse_location(name) or _parse_file_symbol(name))
+    }
+    near = _batch_near_paths(resolved, spelled)
     targets: dict[str, EditTarget] = {}
     for name, rows in resolved.items():
         target = targets[name] = EditTarget(name=name, rows=rows)
-        if _parse_location(name) or _parse_file_symbol(name):
+        if name in spelled:
             continue
         target.rows, others, target.picked_by = placed_definition(rows, near)
-        # As many as a bare name returns bodies for.
         target.candidates = [
             {
                 "path": str(row["path"]),
                 "qualified_name": str(row["qualified_name"]),
                 "start_line": int(row.get("start_line") or 0),
             }
-            for row in others[:10]
+            for row in others[:MAX_DEFINITIONS]
         ]
     return targets
 
@@ -961,7 +970,7 @@ async def handle_code_symbol(
     # hashes, the uses legs, the enrichment, the citing documents and the neighbours
     # block) and the bodies are read side by side too, so none of them waits on the
     # bodies. Each leg stays fail-open on its own.
-    head = rows if matched_members else rows[:10]
+    head = rows if matched_members else rows[:MAX_DEFINITIONS]
     legs = _SymbolLegs(
         repo,
         org,
