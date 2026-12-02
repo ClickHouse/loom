@@ -2306,11 +2306,11 @@ An integration test with two cells and a router in CI's Postgres job:
 
 ### Capacity observations
 
-`GET /v1/health?include=capacity` reports placement evidence, a labelled storage
-model and successful memory write requests per second. A verified, unscoped
-platform-admin token is required even when ordinary authentication is disabled.
-Detailed responses use `Cache-Control: no-store`. Ordinary liveness and readiness
-probes do not perform these observations.
+`GET /v1/health?include=capacity` reports placement evidence, a labelled storage model and
+successful memory write requests per second. A verified, unscoped platform-admin token is
+required even when ordinary authentication is disabled. Detailed responses use
+`Cache-Control: no-store`. Ordinary liveness and readiness probes do not perform these
+observations.
 
 The storage model uses approximate historical baselines of 13.6 decimal KB per ClickHouse
 key and 6.8 decimal KB per Postgres key. They come from [Memory at
@@ -2353,8 +2353,8 @@ bytes and memory and `LOOM_CAPACITY_READ_MAX_EXECUTION_S` for execution (never l
 the outer `LOOM_CAPACITY_OBSERVATION_TIMEOUT_S`, so no statement outlives its observation),
 with throw semantics; their defaults are 64 MiB and two seconds. They set no physical-row
 ceiling, so a count past the threshold reports `at_least` rather than failing. The byte or
-time budget can still stop a read before the threshold, notably at the one-million default,
-which reports `unknown` (`scan_limit_hit`); a lower threshold reaches `at_least` on a larger
+time budget can still stop a read before the threshold, which reports `unknown`
+(`scan_limit_hit`); a lower threshold or a larger budget reaches `at_least` on a larger
 scope. A read refused by the server's or the user's shared memory reports `unavailable`,
 since raising the diagnostic's budget would not help. Postgres uses a read-only transaction,
 the same native deadline, reported as `scan_limit_hit` when it cancels the statement, and
@@ -2371,10 +2371,10 @@ expensive observation per process. A concurrent request receives unavailable evi
 immediately; it does not join a diagnostic queue. A failed count does not change liveness or
 readiness.
 
-`loom doctor --capacity` reads the same model and request-rate evidence using its
-configured deployment stores. `--capacity-org <org> --capacity-namespace <namespace>`
-selects one scope. The command verifies paired stores and the configured cell
-before reading scope rows. Placement evidence uses the existing operator directory
-read and its operator credential; it does not give that credential to a server.
-An unlimited quota, a missing quota field and an unavailable directory are distinct
-answers, and unavailable evidence is a warning rather than a passing check.
+`loom doctor --capacity` reads the same model and request-rate evidence using its configured
+deployment stores. `--capacity-org <org> --capacity-namespace <namespace>` selects one
+scope. The command verifies paired stores and the configured cell before reading scope rows.
+Placement evidence uses the existing operator directory read and its operator credential; it
+does not give that credential to a server. An unlimited quota, a missing quota field and an
+unavailable directory are distinct answers, and unavailable evidence is a warning rather
+than a passing check.
