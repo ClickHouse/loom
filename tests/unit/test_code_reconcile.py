@@ -325,7 +325,9 @@ def test_a_cli_heal_moves_the_state_generation(monkeypatch: pytest.MonkeyPatch) 
     before = asyncio.run(repo.state_generation("o", "n"))
     assert asyncio.run(code_maintenance._reconcile(args)) == 0
     assert asyncio.run(repo.state_generation("o", "n")) > before
-    assert repo.writes == ["name_table"], "no watermark moves: a repair proves nothing else"
+    # The dependents step's own rows (its queue) are its tests' to pin.
+    writes = [k for k in repo.writes if not k.startswith("dependents_")]
+    assert writes == ["name_table"], "no watermark moves: a repair proves nothing else"
     row = repo.state["name_table"]
     detail = json.loads(row["detail"])
     assert row["value"] == HEAD and (detail["by"], detail["files"]) == ("heal", 2)
