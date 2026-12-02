@@ -159,7 +159,10 @@ BUILD_ENV=(
   "PATH=$PATH"
   "HOME=${HOME:-/tmp}"
   "JAVA_HOME=${JAVA_HOME:-}"
-  "MAVEN_OPTS=${MAVEN_OPTS:-}"
+  # An operator's MAVEN_OPTS (the worker's per-entry cache) wins; a manual
+  # run without one still installs into the pass's shared cache, never the
+  # host's ~/.m2. Both the sandboxed and the worker path use this same env.
+  "MAVEN_OPTS=${MAVEN_OPTS:--Dmaven.repo.local=$M2}"
   "LANG=${LANG:-C}"
   "TMPDIR=${TMPDIR:-/tmp}"
 )

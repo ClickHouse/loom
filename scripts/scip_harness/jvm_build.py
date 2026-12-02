@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -71,9 +72,16 @@ def main() -> int:
     env = dict(os.environ)
     # Every build in the pass shares one local repository: the root
     # `mvn install` publishes sibling artifacts there for module builds to
-    # resolve. An operator's MAVEN_OPTS (the worker's per-entry cache) wins.
-    if "maven.repo.local" not in env.get("MAVEN_OPTS", ""):
-        env["MAVEN_OPTS"] = (env.get("MAVEN_OPTS", "") + f" -Dmaven.repo.local={args.m2}").strip()
+    # resolve. An operator's MAVEN_OPTS (the worker's per-entry cache) wins —
+    # and that path must be mounted too, or the sandbox hides it from Maven.
+    opts = env.get("MAVEN_OPTS", "")
+    if "maven.repo.local" not in opts:
+        env["MAVEN_OPTS"] = (opts + f" -Dmaven.repo.local={args.m2}").strip()
+        writable.append(Path(args.m2))
+    else:
+        match = re.search(r"-Dmaven\.repo\.local=(\S+)", opts)
+        if match:
+            writable.append(Path(match.group(1)))
     try:
         result = asyncio.run(
             run_job(
