@@ -6,7 +6,8 @@ It runs the supervisor and only what the workers use: the ClickHouse client,
 the provider configuration (and the participant row a provider transition
 waits for), the event emitter, the tracker and repository registries and the
 similarity gates, and, with `LOOM_CELL` set, the cell's own rows (its passes verify
-tokens). No port, no instance row, no migrations, no token state.
+tokens) and its cell heartbeat (`instances.start_cell_heartbeat`). No port, no instance
+row, no migrations, no token state.
 """
 
 from __future__ import annotations
@@ -117,13 +118,9 @@ async def _finish_child(
         _, failure = failures.pop(0)
     if failure is not None:
         for phase, cleanup_error in failures:
-            try:
-                BaseException.add_note(
-                    failure,
-                    f"workers child {phase} cleanup also failed: {type(cleanup_error).__name__}",
-                )
-            except BaseException:  # noqa: BLE001 — diagnostics cannot replace the failure.
-                pass
+            failure.add_note(
+                f"workers child {phase} cleanup also failed: {type(cleanup_error).__name__}"
+            )
         if original is None:
             raise failure
 

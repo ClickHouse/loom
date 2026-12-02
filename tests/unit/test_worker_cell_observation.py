@@ -174,39 +174,36 @@ class _FalseFailure(RuntimeError):
         return False
 
 
+_FIRST = RuntimeError("first cell write failed")
+_CANCELLED = asyncio.CancelledError("first cell write cancelled")
+_FALSE = _FalseFailure("first cell write false-valued failure")
+_LEAVE = asyncio.CancelledError("leave cancelled")
+_CLOSE = RuntimeError("pool close failed")
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "fault",
+    ("original", "leave_error", "close_error", "expected"),
     [
-        "error-close",
-        "cancel-close",
-        "false-close",
-        "error-leave-cancel",
-        "healthy-close",
-        "healthy-both",
+        pytest.param(_FIRST, None, _CLOSE, _FIRST, id="error-close"),
+        pytest.param(_CANCELLED, None, _CLOSE, _CANCELLED, id="cancel-close"),
+        pytest.param(_FALSE, None, _CLOSE, _FALSE, id="false-close"),
+        pytest.param(_FIRST, _LEAVE, None, _FIRST, id="error-leave-cancel"),
+        pytest.param(None, None, _CLOSE, _CLOSE, id="healthy-close"),
+        pytest.param(None, _LEAVE, _CLOSE, _LEAVE, id="healthy-both"),
     ],
 )
 async def test_worker_cleanup_preserves_first_failure_and_attempts_both_closings(
-    worker_boot, fault
+    worker_boot, original, leave_error, close_error, expected
 ):
     value = worker_boot
-    healthy = fault.startswith("healthy")
-    original = (
-        asyncio.CancelledError("first cell write cancelled")
-        if fault == "cancel-close"
-        else _FalseFailure("first cell write false-valued failure")
-        if fault == "false-close"
-        else value.expected
-    )
-    leave_error = asyncio.CancelledError("leave cancelled")
-    close_error = RuntimeError("pool close failed")
+    healthy = original is None
     value.fail[0] = not healthy
     value.first_error[0] = original
-    if fault in {"error-leave-cancel", "healthy-both"}:
+    if leave_error is not None:
         value.cleanup_errors["leave"] = leave_error
-    if fault != "error-leave-cancel":
+    if close_error is not None:
         value.cleanup_errors["close"] = close_error
-    expected = leave_error if fault == "healthy-both" else close_error if healthy else original
     try:
         async with asyncio.timeout(1.0):
             with pytest.raises(BaseException) as caught:

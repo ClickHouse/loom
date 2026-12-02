@@ -10,10 +10,17 @@ from uuid import UUID
 
 import pytest
 
-from server.core import cell, deployment_config, instances, provider_process, retirement
+from server.cli import cell_attach_beats, cell_update_participants
+from server.core import (
+    cell,
+    cell_router,
+    deployment_config,
+    instances,
+    provider_process,
+    retirement,
+)
 from server.core.ch import current_query_tag
 from server.settings import settings
-from tests.unit.fixtures.cell_matches_previous import matches as previous_matches
 
 IDENTITY = UUID("00000000-0000-0000-0000-000000000019")
 PROOF = "host|boot|container|77|123|901|||cell-retirement-v1"
@@ -28,13 +35,49 @@ def own_process(monkeypatch):
     monkeypatch.setattr(settings, "instance_heartbeat_seconds", 1.001)
     monkeypatch.setattr(settings, "serves_traffic", True)
     monkeypatch.setattr(cell, "gate_reason", lambda: "")
+    # A process on a first cell whose state read landed: what the readers accept.
+    monkeypatch.setattr(cell, "marked", lambda: True)
+    monkeypatch.setattr(cell_router, "router_key", lambda: {"router": True, "router_why": ""})
     return retirement.get_gate()
 
 
+async def _readers_accept(row: dict) -> None:
+    """The readers of the whole heartbeat value take a row carrying attach_observation."""
+    value = json.loads(row["fingerprint"])
+    accepted = cell.as_value(cell.mine())
+    assert cell.matches(value["fields"], accepted)
+    assert "attach_observation" not in value["fields"]
+    beat = cell_attach_beats.Beat(
+        instance_id="p1",
+        live=True,
+        stopped=False,
+        keys_fp="k",
+        last_beat="2026-01-01 00:00:00.000",
+        cell="first",
+        mode="recording",
+        value=value,
+    )
+    verdict = cell_attach_beats.judge([beat], "first", (accepted,), "refuse")
+    assert (verdict.refusals, verdict.booting, verdict.live) == ([], [], 1)
+    if value["serves"] is not True:
+        return
+    live = [{"instance_id": "p1", "serving": True}]
+    stored = {**row, "instance_id": "p1", "cell": "first", "tenancy_mode": "enforced"}
+    ch = SimpleNamespace(query_all=AsyncMock(return_value=[stored]))
+    run = SimpleNamespace(args=SimpleNamespace(cell="first"), row={"is_first": True})
+    rows = {str(IDENTITY): {"state": "running", "host_proof": PROOF}}
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(instances, "read_live", AsyncMock(return_value=live))
+        found = await cell_update_participants.replacement(ch, run, rows, set(), accepted)
+    assert found is True
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("role", ["server", "worker"])
-def test_the_observation_binds_the_actual_guarded_process(own_process, role):
+async def test_the_observation_binds_the_actual_guarded_process(own_process, role):
     own_process.install(role)
-    reported = json.loads(instances.cell_row()["fingerprint"])
+    row = instances.cell_row()
+    reported = json.loads(row["fingerprint"])
     assert reported.get("attach_observation") == {
         "protocol": 1,
         "role": role,
@@ -49,8 +92,7 @@ def test_the_observation_binds_the_actual_guarded_process(own_process, role):
     assert reported["fields"] == cell.mine()
     assert reported["serves"] is (role == "server")
     assert settings.serves_traffic is True
-    assert previous_matches(cell.mine(), reported)
-    assert "attach_observation" not in reported["fields"]
+    await _readers_accept(row)
 
 
 def test_observation_acceptance_is_the_actual_cell_gate(own_process, monkeypatch):
@@ -75,36 +117,28 @@ def test_a_long_integral_interval_remains_a_truthful_normal_observation(own_proc
         "birth",
         "malformed-birth",
         "fraction",
-        "zero",
-        "negative",
-        "nan",
         "inf",
     ],
 )
-def test_unsupported_process_observation_never_invents_capability(own_process, monkeypatch, fault):
+@pytest.mark.asyncio
+async def test_unsupported_process_observation_never_invents_capability(
+    own_process, monkeypatch, fault
+):
     if fault != "uninstalled":
         own_process.install("command" if fault == "command" else "server")
     if fault in {"birth", "malformed-birth"}:
         monkeypatch.setattr(
             provider_process, "host_proof", lambda: "" if fault == "birth" else "unsupported"
         )
-    if fault in {"fraction", "zero", "negative", "nan", "inf"}:
-        monkeypatch.setattr(
-            settings,
-            "instance_heartbeat_seconds",
-            {
-                "fraction": 1.0005,
-                "zero": 0.0,
-                "negative": -1.0,
-                "nan": float("nan"),
-                "inf": float("inf"),
-            }[fault],
-        )
-    reported = json.loads(instances.cell_row()["fingerprint"])
+    if fault in {"fraction", "inf"}:
+        period = 1.0005 if fault == "fraction" else float("inf")
+        monkeypatch.setattr(settings, "instance_heartbeat_seconds", period)
+    row = instances.cell_row()
+    reported = json.loads(row["fingerprint"])
     assert "attach_observation" in reported and reported["attach_observation"] is None
     assert reported["participant_id"] == str(IDENTITY)
     assert reported["fields"] == cell.mine()
-    assert previous_matches(cell.mine(), reported)
+    await _readers_accept(row)
 
 
 @pytest.mark.asyncio

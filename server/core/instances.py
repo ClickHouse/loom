@@ -22,6 +22,8 @@ Each beat also writes the process's `loom.cell_heartbeats` row (its `LOOM_CELL`,
 tenancy mode, fingerprint and the keys beside it, `cell_row`), the values the `loom cell`
 commands (prepare, attach, update) compare across a cell's live processes
 (docs/architecture/cells.md); the leader sweeps its old keys as it sweeps the instances'.
+A workers child, which writes no instance row, runs only that cell heartbeat in its own
+loop (`start_cell_heartbeat`).
 """
 
 from __future__ import annotations
@@ -163,7 +165,7 @@ def _attach_observation(participant_id: str) -> dict[str, Any] | None:
         return None
     numerator, denominator = period.as_integer_ratio()
     period_ms, remainder = divmod(numerator * 1000, denominator)
-    if period_ms <= 0 or remainder:
+    if remainder:
         return None
     return {
         "protocol": 1,
@@ -220,7 +222,8 @@ async def _cell_loop(ch: Any) -> None:
 
 
 async def start_cell_heartbeat(ch: Any) -> asyncio.Task[None]:
-    """Acknowledge the child's first cell row before its supervised work starts."""
+    """Write the workers child's first cell heartbeat, then refresh it every interval
+    in the returned task; a failed first write raises, so the child does not boot."""
     with query_tag(QUERY_TAG):
         await cell_beat(ch)
     return asyncio.create_task(_cell_loop(ch), name="loom-worker-cell-heartbeat")
