@@ -119,8 +119,10 @@ async def _person(org: str) -> str:
         return await folded_person(org, person) or person
     except PersonUnresolved as e:
         if e.tied:
-            raise AuthInsufficientError(f"{e}; a report needs one person behind it") from e
-        raise BackendUnavailableError(f"{e}; retry") from e
+            raise AuthInsufficientError(
+                "the directory ties the token to two accounts; a report needs one person"
+            ) from e
+        raise BackendUnavailableError("the directory could not be read; retry") from e
 
 
 async def _caller(org: str, agent: str) -> str:
