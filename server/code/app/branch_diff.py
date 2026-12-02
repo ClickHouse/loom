@@ -161,13 +161,18 @@ async def _published_heads(
     writer sets the slice cursor before the commit's first row and clears it only after
     `git_head` moves, so while it names the current head the rows may hold files that
     head does not; a cursor naming another base is one a pass left behind after moving
-    `git_head`. A writer of an earlier build sets no cursor for a commit of one round and
-    clears it before `git_head` moves, so a missing cursor proves nothing alone:
-    `_settled` reads the rows too. One read of the namespaces' state rows."""
+    `git_head`. Each state write lands past its key's newest row whatever the writer's
+    clock (`set_state`), and the read is sequentially consistent, so a worker on a slower
+    clock than the last one, or a replica behind the writer's, still shows the cursor. A
+    writer of an earlier build sets no cursor for a commit of one round and clears it
+    before `git_head` moves, so a missing cursor proves nothing alone: `_settled` reads
+    the rows too. One read of the namespaces' state rows."""
     from server.code.app.index.bootstrap import CURSOR_KEY
     from server.code.app.index.pass_stream import SLICE_KEY
+    from server.core.ch import own_write_reads
 
-    states = await repo.all_state_many([(org, n) for n in namespaces])
+    with own_write_reads():
+        states = await repo.all_state_many([(org, n) for n in namespaces])
     sides = [states.get((org, n)) or {} for n in namespaces]
 
     def value(state: IndexState, key: str) -> str:

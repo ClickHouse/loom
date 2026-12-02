@@ -1045,6 +1045,11 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     rows under the prefix that were written after `git_head` for another commit,
     whichever build wrote them, and reads them as a publish in progress. The chunk rows
     count because N-1 flushes a round's chunk rows before its symbol and file rows.
+    N writes every state row past its key's newest one, so its cursor holds whatever
+    the worker clocks. The row count compares N-1's clock with the head's version: an
+    N-1 row whose clock trails that version by more than the time since the head was
+    written reads as older and is missed, and a worker hand-over leaves at least a
+    third of the supervisor lease between the two writers.
     `tests/unit/test_code_branch_diff.py` replays N-1's write order. The mixed-version
     gate does not check this rule.
 

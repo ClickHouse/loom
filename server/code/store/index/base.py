@@ -13,10 +13,10 @@ from server.code.store.index.rows import (
     VERSION_INVARIANT_COLS,
     _mirror_row,
     namespace_blocks,
-    version_now,
 )
 from server.core.datetimes import naive_utc_now as _now
 from server.core.repo_base import _CHClient, _default_client
+from server.core.versions import next_version
 
 
 class CodeRepoBase:
@@ -147,6 +147,15 @@ class CodeRepoBase:
         return out
 
     async def set_state(self, org: str, ns: str, key: str, value: str, detail: str = "") -> None:
+        """Write the `key` row at a version past that key's newest row, on ClickHouse's
+        clock (`next_version`). Workers on several hosts write one namespace's state, and
+        a row written on a clock behind its key's newest would neither move
+        `state_generation` nor, under FINAL, replace that row. The floor is the key's
+        alone: a previous build still writes on its own clock, and another key's row
+        ahead of it must not put this build's rows past that build's next write."""
+        version = await next_version(
+            self._ch, "loom.code_index_state", {"org": org, "namespace": ns, "state_key": key}
+        )
         await self._ch.insert(
             "loom.code_index_state",
             [
@@ -157,7 +166,7 @@ class CodeRepoBase:
                     "state_value": value,
                     "detail": detail,
                     "updated_at": _now(),
-                    "version": version_now(),
+                    "version": version,
                 }
             ],
         )

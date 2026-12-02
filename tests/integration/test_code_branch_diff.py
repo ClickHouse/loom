@@ -476,6 +476,65 @@ async def test_rows_of_a_commit_the_head_does_not_name_make_the_pair_unstable(
     assert (await handle_code_branch_diff(ask)).heads_stable
 
 
+async def test_a_handoff_to_a_worker_on_a_slower_clock_keeps_its_commit_fenced(
+    ch_client, tmp_path, monkeypatch
+) -> None:
+    """The worker that published `main`'s head ran two minutes ahead of the one that
+    takes over, which ingests the next commit: its slice cursor, its rows and then its
+    `git_head`, each on its own clock. The cursor fences the commit until `git_head`
+    names it, whatever the clocks: every state write lands past its key's newest row."""
+    import time
+
+    from server.code.api.models_branch import CodeBranchDiffInput
+    from server.code.app.branch_diff import handle_code_branch_diff
+    from server.code.app.index.pass_stream import SLICE_KEY
+    from server.code.store.index import CodeRepo
+    from server.code.store.index.rows import build_row, version_now
+    from server.core.ch import get_client
+    from server.core.datetimes import naive_utc_now
+
+    await get_client().connect()
+    root, commits = await _two_branches(tmp_path, "handoff", "\n\ndef later():\n    return 8\n")
+    ns = await _index_branches(monkeypatch, root, "handoff", commits)
+    _all_readable(monkeypatch)
+    ask = CodeBranchDiffInput(org=ORG, namespace=ns["feature"], against=ns["main"])
+    ahead = time.time_ns() + 120 * 10**9
+    await get_client().insert(
+        "loom.code_index_state",
+        [
+            {
+                "org": ORG,
+                "namespace": ns["main"],
+                "state_key": key,
+                "state_value": value,
+                "detail": "",
+                "updated_at": naive_utc_now(),
+                "version": ahead,
+            }
+            for key, value in (("git_head", commits["main"]), (SLICE_KEY, ""))
+        ],
+    )
+    assert (await handle_code_branch_diff(ask)).heads_stable
+    repo, nxt = CodeRepo(), "e" * 40
+    await repo.set_state(ORG, ns["main"], SLICE_KEY, f"{commits['main']}..{nxt}:0")
+    file_row = build_row(
+        "code_files",
+        org=ORG,
+        namespace=ns["main"],
+        path="src/half.py",
+        indexed_commit=nxt,
+        version=version_now(),
+    )
+    await repo.insert_rows("code_files", [file_row])
+    out = await handle_code_branch_diff(ask)
+    assert out.base.git_head == commits["main"] and "src/half.py" in out.files_removed
+    assert not out.heads_stable
+    await repo.set_state(ORG, ns["main"], "git_head", nxt)
+    await repo.set_state(ORG, ns["main"], SLICE_KEY, "")
+    out = await handle_code_branch_diff(ask)
+    assert out.base.git_head == nxt and out.heads_stable
+
+
 async def test_a_commit_that_only_deletes_files_written_at_the_head_is_not_stable(
     ch_client, tmp_path, monkeypatch
 ) -> None:

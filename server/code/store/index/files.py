@@ -453,9 +453,13 @@ class FilesMixin(CodeRepoBase):
         includes the ones a reconcile writes at the head, which read as unstable until the
         next commit (a lower bound). A chunk an embedding pass rewrites after the head keeps
         the commit it was written at, which can be an older one, so it reads the same way.
-        Versions are the writers' clocks, as every ReplacingMergeTree row of the index is.
-        Two reads: the head's version, then one count over the three tables. `code_files`
-        and `code_chunks` are ranges of their keys. `code_symbols` is ordered (org,
+        Row versions are the writers' clocks and the head's is past its key's newest row
+        (`set_state`), so this build's commits are fenced by their slice cursor, not by
+        this check. A previous-build row on a clock that trails the head's by more than
+        the gap since that head was written reads as older and is not counted; a worker
+        hand-over leaves at least a third of the supervisor lease between them. Two reads:
+        the head's version, then one count over the three tables. `code_files` and
+        `code_chunks` are ranges of their keys. `code_symbols` is ordered (org,
         namespace, tier, qualified_name, symbol_id), so the prefix does not narrow it: the
         count scans the namespace's tree-sitter rows (three columns), once per call and
         side, and not measured at scale."""
