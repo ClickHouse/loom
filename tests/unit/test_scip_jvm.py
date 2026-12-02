@@ -403,3 +403,23 @@ def test_a_field_initializer_between_methods_does_not_emit_a_call_edge():
     run = c._prepare(data, pb, source_root=None, exclude_generated=False, path_prefix="")
     out = c._convert_document(doc, run)
     assert out["edges"] == []  # no enclosing callable for the initializer call
+
+
+def test_same_line_methods_attribute_calls_by_column():
+    """`class A { void a() { target(); } void z() {} void target() {} }` puts
+    every definition on one line. The fallback must attribute the call to
+    `a` (the callable whose body contains it) — by column, not by picking the
+    last callable on the line."""
+    occs = [
+        _occ(_JAVA + "example/A#a().", 3, 20, 21, 1),  # void a()
+        _occ(_JAVA + "example/A#target().", 3, 25, 31, 0),  # target() call inside a()
+        _occ(_JAVA + "example/A#z().", 3, 40, 41, 1),  # void z()
+        _occ(_JAVA + "example/A#target().", 3, 55, 61, 1),  # void target()
+    ]
+    doc = _document("src/main/java/example/A.java", occs)
+    data = _index(doc)
+    run = c._prepare(data, pb, source_root=None, exclude_generated=False, path_prefix="")
+    out = c._convert_document(doc, run)
+    (edge,) = out["edges"]
+    assert edge["from_qualified_name"].endswith("::A.a")
+    assert edge["to_qualified_name"].endswith("::A.target")

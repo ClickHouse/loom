@@ -717,6 +717,10 @@ def _line_of(rng) -> int:
     return int(rng[0]) + 1 if rng else 0
 
 
+def _col_of(rng) -> int:
+    return int(rng[1]) if rng and len(rng) > 1 else 0
+
+
 _INHERIT_KINDS = frozenset({"class", "struct", "interface", "type", "enum"})  # incl. struct
 
 
@@ -1295,10 +1299,10 @@ def _convert_document(doc, run: _Run) -> dict | None:
     #    nearest-preceding-definition (correct for sequential C++ TUs,
     #    noise only for globals between function bodies). Spans win when
     #    present: the fallback misattributes calls between nested defs.
-    fn_defs: list[tuple[int, str, str]] = []  # (line, qname, sig)
+    fn_defs: list[tuple[int, int, str, str]] = []  # (line, column, qname, sig)
     all_def_lines: list[int] = []  # every definition, any kind — a barrier for the fallback
     fn_spans: list[tuple[int, int, str, str]] = []  # (start, end, qname, sig)
-    refs: list[tuple[int, str]] = []
+    refs: list[tuple[int, int, str]] = []
     type_refs: list[tuple[int, str]] = []  # TypeScript only
     factory_refs: list[tuple[int, str]] = []  # (line, class qname) under a factory
     seen_defs: set[str] = set()
@@ -1358,7 +1362,7 @@ def _convert_document(doc, run: _Run) -> dict | None:
                 }
             )
             if kind == "function":
-                fn_defs.append((line, qname, sig))
+                fn_defs.append((line, _col_of(occ.range), qname, sig))
                 if span[0]:
                     fn_spans.append((span[0], span[1], qname, sig))
         elif kind == "function" and is_ts and _ts_typeof_ref(lines, occ.range):
@@ -1368,7 +1372,7 @@ def _convert_document(doc, run: _Run) -> dict | None:
         elif kind == "function":
             # only function-shaped refs become call edges; type refs
             # (Widget#) and namespace refs are not calls
-            refs.append((line, occ.symbol))
+            refs.append((line, _col_of(occ.range), occ.symbol))
         elif is_ts and kind in _TS_TYPE_KINDS and not occ.symbol_roles & 0x2:
             # A TypeScript type reference from inside a
             # unit is a `uses_type` edge (the compiler resolved it)
@@ -1379,7 +1383,7 @@ def _convert_document(doc, run: _Run) -> dict | None:
     # later (narrower) containing span overwrites a wider one
     fn_spans.sort(key=lambda t: (t[0], -t[1]))
 
-    def _enclosing(line: int) -> tuple[str, str] | None:
+    def _enclosing(line: int, col: int) -> tuple[str, str] | None:
         encl = None
         for s_start, s_end, dq, dsig in fn_spans:
             if s_start <= line <= s_end:
@@ -1394,10 +1398,10 @@ def _convert_document(doc, run: _Run) -> dict | None:
             # but an intervening definition of ANY kind (a field with an
             # initializer, a nested type) means the reference is not inside
             # the preceding callable — decline the edge rather than guess.
-            for d_line, dq, dsig in reversed(fn_defs):
-                if d_line > line:
+            for d_line, d_col, dq, dsig in reversed(fn_defs):
+                if (d_line, d_col) > (line, col):
                     continue
-                if run.is_jvm and any(d_line <= b <= line for b in all_def_lines if b != d_line):
+                if run.is_jvm and any(d_line <= b <= line for b in all_def_lines if (b != d_line)):
                     break
                 encl = (dq, dsig)
                 break
@@ -1405,8 +1409,8 @@ def _convert_document(doc, run: _Run) -> dict | None:
 
     edges = []
     for edge_kind, pending in (("calls", refs), ("uses_type", type_refs)):
-        for line, sym in pending:
-            encl = _enclosing(line)
+        for ref_line, ref_col, sym in pending:
+            encl = _enclosing(ref_line, ref_col)
             target = _parse_symbol(sym)
             if encl is None or target is None:
                 continue
@@ -1414,7 +1418,7 @@ def _convert_document(doc, run: _Run) -> dict | None:
             # self-reference filter compares the OVERLOAD, not just the name:
             # render(double) calling render(int) is a real edge
             if (tq, tsig) != encl:
-                edges.append(_edge(edge_kind, encl, tq, tsig, line))
+                edges.append(_edge(edge_kind, encl, tq, tsig, ref_line))
     # Factory constructions: one `calls` edge per known constructor overload
     # of the type argument. The compiler resolved the TYPE exactly; which
     # overload the factory forwards to is not in the index (the hash carries
@@ -1422,7 +1426,7 @@ def _convert_document(doc, run: _Run) -> dict | None:
     # overload at 0.8 — the parser tier's grade for a member resolved through
     # its class — and a single-constructor class keeps 1.0.
     for line, cls in factory_refs:
-        encl = _enclosing(line)
+        encl = _enclosing(line, 0)
         if encl is None:
             continue
         sigs = ctors.get(cls, [])

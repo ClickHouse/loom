@@ -269,6 +269,7 @@ def convert_directory(
     package_name: str,
     package_version: str,
     project_root: str | None = None,
+    exclude: set[str] | None = None,
 ) -> scip_pb2.Index:
     index = scip_pb2.Index()
     index.metadata.project_root = str(Path(project_root or sourceroot).absolute())
@@ -281,6 +282,8 @@ def convert_directory(
         for fn in sorted(files):
             if not fn.endswith(".semanticdb"):
                 continue
+            if exclude and str(Path(root) / fn) in exclude:
+                continue  # a tracked fixture beside fresh output: not a payload
             wrapper = semanticdb_pb2.TextDocuments()
             wrapper.ParseFromString((Path(root) / fn).read_bytes())
             for doc in wrapper.documents:
@@ -328,6 +331,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--package-name", default="", help="the maven coordinate groupId:artifactId")
     p.add_argument("--package-version", default="0.0.0")
     p.add_argument("--out", default="index.scip")
+    p.add_argument(
+        "--exclude",
+        action="append",
+        default=[],
+        help="a payload file to skip (a tracked fixture beside fresh output)",
+    )
     a = p.parse_args(argv)
     if not a.semanticdb_dir and not a.merge_from:
         p.error("nothing to do: pass --semanticdb-dir or --merge-from")
@@ -350,7 +359,11 @@ def main(argv: list[str] | None = None) -> int:
         append_documents(index, other)
     if a.semanticdb_dir:
         produced = convert_directory(
-            a.sourceroot, a.semanticdb_dir, a.package_name, a.package_version
+            a.sourceroot,
+            a.semanticdb_dir,
+            a.package_name,
+            a.package_version,
+            exclude={str(Path(f).resolve()) for f in a.exclude},
         )
         for doc in produced.documents:
             doc.relative_path = prefix + doc.relative_path

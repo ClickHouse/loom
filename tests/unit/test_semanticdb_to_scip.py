@@ -338,3 +338,40 @@ def test_the_cli_prefixes_the_semanticdb_documents_it_produces(tmp_path):
     assert [d.relative_path for d in index.documents] == [
         "scala-mod/src/main/scala/example/User.scala"
     ]
+
+
+def test_excluded_payload_files_are_not_converted(tmp_path):
+    """A directory can hold a tracked fixture beside fresh compiler output:
+    the harness passes the tracked ones by --exclude, and the converter must
+    not read them."""
+    pb, scip_pb = _semanticdb(), _scip()
+    sem_dir = tmp_path / "META-INF" / "semanticdb"
+    sem_dir.mkdir(parents=True)
+    keep = pb.TextDocuments()
+    keep.documents.append(_document(pb, "src/main/scala/example/User.scala"))
+    (sem_dir / "User.scala.semanticdb").write_bytes(keep.SerializeToString())
+    excluded = pb.TextDocuments()
+    excluded.documents.append(_document(pb, "src/main/scala/example/Old.scala"))
+    stale = sem_dir / "Old.scala.semanticdb"
+    stale.write_bytes(excluded.SerializeToString())
+
+    index = scip_pb.Index()
+    index.metadata.project_root = str(tmp_path)
+    c.main(
+        [
+            "--sourceroot",
+            str(tmp_path),
+            "--semanticdb-dir",
+            str(sem_dir),
+            "--package-name",
+            _PKG,
+            "--out",
+            str(tmp_path / "index.scip"),
+            "--exclude",
+            str(stale),
+        ]
+    )
+    idx = scip_pb.Index()
+    idx.ParseFromString((tmp_path / "index.scip").read_bytes())
+    paths = [d.relative_path for d in idx.documents]
+    assert paths == ["src/main/scala/example/User.scala"]

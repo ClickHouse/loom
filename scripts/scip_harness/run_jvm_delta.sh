@@ -477,18 +477,13 @@ except Exception:  # a malformed pom must not kill the module: the fallback stan
   local -a semdirs=()
   while IFS= read -r semdir; do
     semdirs+=("$semdir")
+    echo "DEBUG collected semdir=$semdir" >&2
   done < <(
     # Only a build's own target/ output is a payload. A tracked fixture
     # under META-INF/semanticdb is repository data, not compiler output.
     cd "$CHECKOUT/$dir" && find . -type d -path '*META-INF/semanticdb' | sort \
       | grep -E '(^|/)target/' \
       | while IFS= read -r cand; do
-        # A directory containing tracked files is repository data, not
-        # fresh compiler output — cleanup preserves it, and the scan must
-        # not convert it either (same rule as the cleanup step).
-        if git_paths -C "$CHECKOUT" ls-files -- "$dir/${cand#./}/" | grep -q .; then
-          continue
-        fi
         skip=0
         # `find` starts in $CHECKOUT/$dir, so $cand is relative to that
         # module; DIRS entries are repository-relative. A child module's
@@ -511,12 +506,20 @@ except Exception:  # a malformed pom must not kill the module: the fallback stan
       done
   )
   local semdir found=0
+  echo "DEBUG converting: ${#semdirs[@]} semdirs" >&2
   for semdir in "${semdirs[@]}"; do
+    echo "DEBUG converting semdir=$semdir" >&2
     found=1
+    # File-level, not directory-level: a directory can hold a tracked fixture
+    # beside fresh output. Skip each tracked payload file; convert the rest.
+    local -a excludes=()
+    while IFS= read -r tracked_file; do
+      excludes+=(--exclude "$tracked_file")
+    done < <(git_paths -C "$CHECKOUT" ls-files -- "$dir/${semdir#./}/")
     if ! (cd "$CHECKOUT/$dir" && "$PYTHON" "$HARNESS_DIR/semanticdb_to_scip.py" \
       --sourceroot "$CHECKOUT" --semanticdb-dir "$semdir" \
       --package-name "$pkg" --package-version "$ver" \
-      --out "$INDEX" --prefix "$prefix" \
+      --out "$INDEX" --prefix "$prefix" "${excludes[@]}" \
       >"$work/converter.log" 2>&1); then
       echo "fail $dir: semanticdb conversion failed: $(tail -1 "$work/converter.log")" >&2
       FAIL=1
@@ -531,23 +534,38 @@ except Exception:  # a malformed pom must not kill the module: the fallback stan
   # tombstoning a live child; unrecognisable (synthetic) payload names are
   # left alone rather than guessed at.
   if ((n_scala > 0)); then
+    echo "DEBUG retirement: n_scala=$n_scala found=$found semdirs=${#semdirs[@]}" >&2
     : >"$work/emitted.txt"
     for semdir in "${semdirs[@]}"; do
       (cd "$CHECKOUT/$dir" && find "$semdir" -name '*.semanticdb' -print) 2>/dev/null \
         | while IFS= read -r f; do
+          # A tracked payload was excluded from conversion, so it is not
+          # "emitted" either: its source's old row must still retire.
+          if git -C "$CHECKOUT" ls-files --error-unmatch -- "${dir:+$dir/}${f#./}" >/dev/null 2>&1; then
+            continue
+          fi
           rel=${f#*META-INF/semanticdb/}
           rel=${rel%.semanticdb}
           printf '%s\n' "$rel"
         done >>"$work/emitted.txt"
     done
-    if grep -q '\.scala$' "$work/emitted.txt" || ((found == 0)); then
+    # retire when: nothing was emitted (the whole directory was tracked), or
+    # the emitted paths are verifiable source paths.
+    if [[ ! -s "$work/emitted.txt" ]] || grep -q '\.scala$' "$work/emitted.txt" || ((found == 0)); then
+      echo "DEBUG retiring: found=$found" >&2
       if ((found == 0)); then
         echo "skip $dir: no semanticdb payloads (is the plugin declared? Java-only)"
       fi
+      echo "DEBUG sources:" >&2
+      module_sources "$dir" scala >&2
+      echo "DEBUG emitted:" >&2
+      cat "$work/emitted.txt" >&2
       while IFS= read -r src; do
         mod_src=$src
         [[ "$dir" != "." ]] && mod_src=${src#"$dir"/}
+        echo "DEBUG check [$mod_src] in emitted?" >&2
         if ! grep -Fxq "$mod_src" "$work/emitted.txt"; then
+          echo "DEBUG retire $src" >&2
           printf '%s\n' "$src" >>"$WORK/deleted.txt"
         fi
       done < <(module_sources "$dir" scala)

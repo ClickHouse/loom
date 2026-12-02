@@ -1679,5 +1679,51 @@ echo "mvn $*" >>"$(dirname "$0")/../calls"
     assert done.returncode == 0, done.stderr
     assert tracked.is_file(), "the tracked fixture was deleted"
     text = calls.read_text()
-    assert "semanticdb_to_scip.py" not in text  # the tracked payload was not converted
+    # the tracked file is excluded by file (not the whole directory)
+    assert "--exclude target/classes/META-INF/semanticdb/A.scala.semanticdb" in text
     assert "deleted A.scala" in text  # the source's old row is retired
+
+
+def test_fresh_output_beside_a_tracked_fixture_is_converted(tmp_path: Path) -> None:
+    """A directory with a tracked fixture AND fresh output: the fresh payload
+    converts, the tracked one is skipped by file, and the fresh source's row
+    is not retired."""
+    work = _payload_work(
+        tmp_path,
+        "mixed-work",
+        {"A.scala": "object A {}\n", "B.scala": "object B {}\n"},
+    )
+    tracked = work / "target" / "classes" / "META-INF" / "semanticdb" / "B.scala.semanticdb"
+    tracked.parent.mkdir(parents=True)
+    tracked.write_bytes(b"a tracked fixture")
+    _git(work, "add", "-A")
+    _git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "tracked fixture")
+    # the build emits only A.scala beside the tracked fixture
+    head = _git(work, "rev-parse", "HEAD")
+    mvn = """#!/usr/bin/env bash
+echo "mvn $*" >>"$(dirname "$0")/../calls"
+mkdir -p target/classes/META-INF/semanticdb
+: >target/classes/META-INF/semanticdb/A.scala.semanticdb
+"""
+    bins = _bins(tmp_path, mvn)
+    calls = tmp_path / "calls"
+    done = subprocess.run(
+        ["bash", str(_SCRIPT), str(work), "--full", head],
+        env={
+            **os.environ,
+            "LOOM_REPO_JOB_HARNESS": "1",
+            "CALLS": str(calls),
+            "PYTHON": str(bins / "python"),
+            "SCIP_JAVA": str(bins / "scip-java"),
+            "MAVEN": str(bins / "mvn"),
+            "DELTA_OUT": str(tmp_path / "delta.json"),
+        },
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 0, done.stderr
+    text = calls.read_text()
+    assert "semanticdb_to_scip.py" in text  # the fresh payload converts
+    assert "--exclude" in text  # the tracked fixture is excluded by file
+    assert "deleted A.scala" not in text  # the fresh source keeps its row
+    assert "deleted B.scala" in text  # the tracked-only source's old row is retired
