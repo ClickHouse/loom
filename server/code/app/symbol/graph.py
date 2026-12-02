@@ -51,6 +51,7 @@ from server.code.app.symbol.edges import _pr_overlay, _walk_edges
 from server.code.app.symbol.resolve import _resolve_symbols, _seed_ids_of
 from server.code.domain.index.epistemic import envelope as _envelope
 from server.code.store.index import CodeRepo
+from server.code.store.index.symbols import STALE_SHOWN
 from server.core.errors import NotFoundError
 from server.settings import settings
 
@@ -496,7 +497,8 @@ def _stale_note(stale_paths: set[str]) -> str:
     if files:
         parts.append(
             "file(s) changed since the compiler tier last ran or skipped "
-            f"by it ({', '.join(sorted(files)[:3])}{', ...' if len(files) > 3 else ''}): "
+            f"by it ({', '.join(sorted(files)[:STALE_SHOWN])}"
+            f"{', ...' if len(files) > STALE_SHOWN else ''}): "
             "edges from them may be stale, and calls in them missing"
         )
     if MARKS_UNREAD in stale_paths:

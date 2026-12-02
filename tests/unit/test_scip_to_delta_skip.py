@@ -490,3 +490,26 @@ def test_a_factory_caller_keeps_its_rows_when_the_overload_scan_misses_a_documen
     full = conv.convert(str(index), None, [], "h" * 40, "", source_root=str(root), full=True)
     assert full["skipped_files"] == ["src/a.cpp", "src/foo.h"]
     assert "features" not in full
+
+
+def test_a_full_run_whose_constructor_scan_skipped_a_document_outside_its_files_makes_no_claim(
+    tmp_path: Path,
+) -> None:
+    """The C++ `--full` harness passes `--changed-files`, so a document the constructor
+    scan could not read can sit outside the files the delta lists. src/foo.h fails to
+    decode and the run converts only src/ok.cpp: nothing is listed as skipped, yet the
+    scan behind the claim missed a document, so the run does not claim `ctor_calls`."""
+    conv = _converter()
+    index, root = _overload_index(tmp_path, bad=True)
+    delta = conv.convert(
+        str(index), {"src/ok.cpp"}, [], "h" * 40, "", source_root=str(root), full=True
+    )
+    assert [f["path"] for f in delta["files"]] == ["src/ok.cpp"]
+    assert delta["skipped_files"] == [] and delta["stats"]["skipped_failed"] == 1
+    assert "features" not in delta
+    # the same window over an index the scan reads whole claims it
+    index, root = _overload_index(tmp_path, bad=False)
+    whole = conv.convert(
+        str(index), {"src/ok.cpp"}, [], "h" * 40, "", source_root=str(root), full=True
+    )
+    assert whole["features"] == ["ctor_calls"]
