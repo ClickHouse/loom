@@ -95,7 +95,7 @@ LIVE_ARGUMENT_NAME_ERROR = "Ignored argument names are invalid or too large"
 
 
 def bounded_json_string_size(value: str, budget: int) -> int | None:
-    """Conservative encoded JSON size, or None if the value cannot be echoed."""
+    """The value's escaped JSON size, or None if it cannot be echoed."""
     if len(value) > budget:
         return None
     try:
@@ -107,7 +107,9 @@ def bounded_json_string_size(value: str, budget: int) -> int | None:
 
 
 def live_argument_names_fit(model: type[BaseModel], args: dict[str, Any]) -> bool:
-    """Bound the unknown names echoed in live response bodies and headers."""
+    """Bound the unknown names echoed in live responses by their escaped JSON size. A
+    name's `did_you_mean` copy and its percent-encoded header form can each add about as
+    much again, so the budget limits the echo's order of size, not its exact bytes."""
     budget = _LIVE_IGNORED_ARGUMENT_BYTES
     for name in unknown_args(model, args):
         size = bounded_json_string_size(name, budget - 2)

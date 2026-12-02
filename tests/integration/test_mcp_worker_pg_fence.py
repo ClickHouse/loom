@@ -368,8 +368,9 @@ async def _assert_accounts_stay_in_their_collection(case: _Case) -> None:
             reader.connection_id,
         )
         second = accounts.Challenge(rebind, 2, uuid4(), issued_at, issued_at + 60)
-        if await accounts.issue_challenge(conn, second, case.approver.origin):
-            assert not await accounts.consume_challenge(conn, second, resource_space=case.realm)
+        # Issuing succeeds; the (org, connection_id) key refuses the second collection.
+        assert await accounts.issue_challenge(conn, second, case.approver.origin)
+        assert not await accounts.consume_challenge(conn, second, resource_space=case.realm)
     args = (reader.requester, reader.worker_id)
     team = await accounts.current_reader_account(scope.org, "team", *args, reader.connection_id)
     assert team is not None and team[1].generation == 1 and team[1].active

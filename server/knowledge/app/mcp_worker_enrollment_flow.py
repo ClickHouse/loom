@@ -46,14 +46,16 @@ class EnrollmentRoute:
 
 @dataclass(frozen=True, repr=False)
 class EnrollmentAuthority:
-    """Server-resolved identity and owner scope; none originates from submitted wire fields."""
+    """Server-resolved identity; none originates from submitted wire fields. The account is
+    enrolled in the route's approval collection."""
 
     org: str
     owner: str
     origin: enrollment.WriteOrigin
     route: EnrollmentRoute
-    # Obtain current actor, membership, worker approval and erasure standing. On
-    # writes, use the supplied transaction and participate in its authority fences.
+    # Obtain the owner's current role and erasure standing in `route.approval_namespace`
+    # and that collection's worker approval; the caller that wires this checks no other
+    # collection. On writes, use the supplied transaction and its authority fences.
     current_generation: Callable[[Connection | None], Awaitable[int | None]]
 
     async def is_current(self, conn: Connection | None) -> bool:
