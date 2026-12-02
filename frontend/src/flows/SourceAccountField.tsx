@@ -91,11 +91,9 @@ export function useSourceAccount(org: string, kind: ConnectionKind | null, enabl
 export function SourceAccountField({
   kind,
   account,
-  busy,
 }: {
   kind: ConnectionKind;
   account: ReturnType<typeof useSourceAccount>;
-  busy: boolean;
 }) {
   const label = PROVIDER_LABELS[kind];
   if (account.expired) return <p role="status">Your session ended: sign in again to choose your connected account.</p>;
@@ -132,7 +130,7 @@ export function SourceAccountField({
             After connecting, return to this tab. Your source details stay here.
           </p>
         )}
-      <BusyButton type="secondary" htmlType="button" busy={account.reading} disabled={busy} onClick={account.reload}>
+      <BusyButton type="secondary" htmlType="button" busy={account.reading} onClick={account.reload}>
         Refresh account
       </BusyButton>
     </section>

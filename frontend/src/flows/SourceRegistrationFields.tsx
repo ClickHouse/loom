@@ -120,6 +120,7 @@ export function SourceRegistrationFields({
       <p className="text-xs text-text-muted">
         The source is added here. To add it somewhere else, close this dialog and open Add a source from that place.
       </p>
+      {/* Locked while a call runs, so its answer lands on the form it was sent for. */}
       <fieldset disabled={busy} aria-label="Source details" className="space-y-4">
         <TextField
           label="Name (2-32 lower-case letters, digits, - or _, starting with a letter)"
@@ -129,11 +130,9 @@ export function SourceRegistrationFields({
           onChange={(v) => set("name", v)}
           autoFocus
         />
-        {/* Locked while a call runs, so its answer lands on the form it was sent for. */}
         <ChoiceGroup
           label="Kind"
           inline
-          disabled={busy}
           value={form.kind}
           onChange={(v) => set("kind", v)}
           options={KIND_OPTIONS.filter((option) => allowShared || option.value !== "recording")}
@@ -150,7 +149,7 @@ export function SourceRegistrationFields({
           />
         )}
         {connected && form.kind !== "recording" ? (
-          <SourceAccountField kind={form.kind} account={account} busy={busy} />
+          <SourceAccountField kind={form.kind} account={account} />
         ) : (
           <PasswordField
             label={credentialLabel(form.kind)}

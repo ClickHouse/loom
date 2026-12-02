@@ -15,6 +15,8 @@ import { Modal, ModalFooter } from "../components/ui/Modal";
 import { Alert, ListTime, Loading, MetaList, MetaRow, SectionHeading } from "../components/ui";
 
 const UNAVAILABLE = "Not available to you";
+// The server withholds an owner's details too while their connection cannot be verified.
+const UNVERIFIED = "Your connection could not be verified";
 
 /** One document source as knowledge.source.inspect answers it: its settings, its last
  *  sync and the documents it wrote. */
@@ -42,6 +44,7 @@ export function SourceDetailsDialog({
   const okTurn = detail?.sync.status === "ok";
   // The server shows a connected source's details only to its verified owner.
   const hidden = !!detail && detailsHidden(detail);
+  const unavailable = detail?.owned_by_caller ? UNVERIFIED : UNAVAILABLE;
   return (
     <Modal open onOpenChange={(v) => !v && onClose()} title={name} className="w-full max-w-[640px]">
       {!!error && <Alert role="alert" state="danger" text={humanizeError(error, { read: true })} />}
@@ -60,7 +63,7 @@ export function SourceDetailsDialog({
             {/* What it reads: its items; a recording source's config, or an older
                 server's, which answers no items. */}
             {hidden ? (
-              <MetaRow label="Reads">{UNAVAILABLE}</MetaRow>
+              <MetaRow label="Reads">{unavailable}</MetaRow>
             ) : detail.items?.length ? (
               <MetaRow label="Reads" mono>
                 {detail.items.map((item) => (
@@ -75,9 +78,9 @@ export function SourceDetailsDialog({
               ))
             )}
             {!!detail.include?.length && <MetaRow label="File kinds">{detail.include.join(", ")}</MetaRow>}
-            <MetaRow label="Added by">{hidden ? UNAVAILABLE : detail.created_by || "—"}</MetaRow>
+            <MetaRow label="Added by">{hidden ? unavailable : detail.created_by || "—"}</MetaRow>
             <MetaRow label="Last sync">
-              {hidden && UNAVAILABLE}
+              {hidden && unavailable}
               {!hidden && detail.sync.last_synced_at && (
                 <>
                   <ListTime time={detail.sync.last_synced_at} />
@@ -96,7 +99,11 @@ export function SourceDetailsDialog({
           <section>
             <SectionHeading label="Documents" level={3} count={hidden ? undefined : detail.documents.length} />
             {hidden ? (
-              <p className="text-sm text-text-muted">The documents are not available to you.</p>
+              <p className="text-sm text-text-muted">
+                {detail.owned_by_caller
+                  ? "Your connection could not be verified. Reconnect it from Manage connection in the source's actions."
+                  : "The documents are not available to you."}
+              </p>
             ) : detail.documents.length === 0 ? (
               <p className="text-sm text-text-muted">No document yet.</p>
             ) : (

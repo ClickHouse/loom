@@ -87,7 +87,11 @@ function SourceRow({ s, items, onOpen }: { s: KnowledgeSource; items: RowMenuIte
           </Link>
           <span className="text-xs text-text-muted">{kindLabel(s.kind)}</span>
           {privateSync ? (
-            <span className="text-xs text-text-muted">Sync state is not available to you</span>
+            <span className="text-xs text-text-muted">
+              {s.owned_by_caller
+                ? "Connection not verified: reconnect from Manage connection"
+                : "Sync state is not available to you"}
+            </span>
           ) : (
             <TipTarget tip={badge.tip}>
               <Badge text={badge.text} state={TONE_STATE[badge.tone]} size="sm" />

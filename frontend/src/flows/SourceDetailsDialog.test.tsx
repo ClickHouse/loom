@@ -63,6 +63,24 @@ describe("SourceDetailsDialog", () => {
     expect(screen.queryByText("No document yet.")).toBeNull();
   });
 
+  it("tells an owner whose connection could not be verified to reconnect", async () => {
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
+      ...DETAIL,
+      credential_mode: "connected",
+      access: "mirrored",
+      owned_by_caller: true,
+      created_by: "",
+      items: [],
+      config: {},
+      documents: [],
+      sync: { ...DETAIL.sync, status: "", error: "", last_synced_at: "" },
+    });
+    render(<SourceDetailsDialog org="acme" namespace="code-x" name="design-docs" onClose={() => {}} />);
+    expect(await screen.findByText(/Reconnect it from Manage connection/)).toBeInTheDocument();
+    expect(screen.getAllByText("Your connection could not be verified")).toHaveLength(3);
+    expect(screen.queryByText("Not available to you")).toBeNull();
+  });
+
   it("words the last turn as the source row does, and shows an ok turn's note as a note", async () => {
     vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
       ...DETAIL,
