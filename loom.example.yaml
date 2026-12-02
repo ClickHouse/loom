@@ -1221,6 +1221,16 @@ settings:
   # [restart]
   # code_compiler_share_mirror_packs: false
 
+  # CSV of environment variable names the compiler tiers copy from the worker's own
+  # environment into the harness and dependency install of an operator entry
+  # (LOOM_CODE_REPOS_JSON; a registry token a repository's .npmrc reads, say). A
+  # self-registered repository gets none. A name the tier sets itself keeps the tier's
+  # value. A forwarded value is masked in the job's output, as printed and URL- or
+  # base64-encoded; one of one or two bytes, which base64 text can hold unmasked,
+  # withholds that output whole. Name only credentials: a named flag or port masks its
+  # characters everywhere in that output. Empty = none. [restart]
+  # code_tier_env_passthrough: ""
+
   # --- repository job sandbox ---
   # Resource limits (rlimits) for each process of a sandboxed repository job (clone,
   # fetch, dependency install, compiler-tier harness; code/app/index/sandbox.py). They
@@ -1754,9 +1764,14 @@ settings:
 
   # --- merged-PR backfill ---
 
-  # Months of merged PRs `loom code backfill-prs` (and a cold worker) fetch; matches the
-  # churn window in code/app/risk.py. [restart]
+  # Months of merged-PR history the code_pr_history worker and `loom code backfill-prs`
+  # read back to; matches the churn window in code/app/risk.py. [restart]
   # code_pr_backfill_months: 12
+
+  # Merged PRs an hour the code_pr_history worker walks back through for GitHub entries
+  # (two or three requests each); 0 leaves the window to `loom code backfill-prs`.
+  # [restart]
+  # code_pr_backfill_prs_per_hour: 800
 
   # --- embedding recovery ---
 
@@ -1822,6 +1837,11 @@ settings:
 
   # Stale paths re-ingested per run. [restart]
   # code_reconcile_heal_per_pass: 200
+
+  # Share of `code_reconcile_heal_per_pass` a run keeps for its heal while paths are
+  # stale, missing or gone, up to the count owed; the queued dependents drain takes the
+  # rest. 0 = the drain may take the whole budget. [restart]
+  # code_reconcile_heal_reserve_share: 0.5
 
   # Max distinct chunk commits a run compares; past it the stale set is a floor
   # (`truncated`). [restart]

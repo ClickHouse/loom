@@ -13,7 +13,7 @@ the author of the change it is indexing) and the backfill's.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any, TypedDict, cast
 
 from server.code.store.index.base import CodeRepoBase
@@ -60,6 +60,19 @@ class PrHistoryMixin(CodeRepoBase):
             {"org": org, "ns": ns, "prs": nums},
         )
         return {int(r["pr_number"]): _hex(r.get("sha")) for r in rows or [] if r.get("sha")}
+
+    async def pr_numbers_merged_on(self, org: str, ns: str, day: date) -> set[int]:
+        """The PRs the ledger holds merged on one UTC day, tombstoned ones too, so the
+        history walk reads only the others and never writes a tombstoned PR back."""
+        rows = await self._ch.query_all(
+            """
+            SELECT DISTINCT pr_number FROM loom.code_pr_history
+            WHERE org = {org:String} AND namespace = {ns:String}
+              AND toDate(merged_at, 'UTC') = {day:Date}
+            """,
+            {"org": org, "ns": ns, "day": day},
+        )
+        return {int(r["pr_number"]) for r in rows or []}
 
     async def merge_commit_of(self, org: str, ns: str, pr_number: int) -> str:
         """The merge commit the ledger records for a PR, or ''."""
