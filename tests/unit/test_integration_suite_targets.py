@@ -10,6 +10,7 @@ default host.
 from __future__ import annotations
 
 import ast
+import inspect
 import re
 from pathlib import Path
 
@@ -114,11 +115,9 @@ def test_the_gate_catches_each_implicit_target(tmp_path: Path) -> None:
     ], found
 
 
-def test_cell_stores_skips_without_a_router_before_the_clickhouse_pair_migrates():
+def test_cell_stores_requests_the_router_guard_before_the_clickhouse_pair():
     """Pytest sets up same-scope fixtures in the order a fixture requests them, so the
     module-scoped router guard must come before the module-scoped ClickHouse pair."""
-    import inspect
-
     from tests.integration import test_cell_attach as attach
 
     requested = list(inspect.signature(attach.cell_stores).parameters)
