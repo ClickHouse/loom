@@ -712,7 +712,7 @@ async def _require_free(org: str, namespace: str, name: str, *, owner_subject: s
             )
         documents = await store.count_documents(org, namespace, domain.source_tag(name))
         earlier = await store.latest_source(org, namespace, name)
-    # A worker source keeps its name for good; no upgrade of this build frees it.
+    # Not SOURCE_NOT_SERVED: no upgrade of the deployment frees a removed worker source's name.
     if earlier is not None:
         _require_native(earlier)
     # A new row under the name would orphan a removed mirrored source's documents and
