@@ -9677,7 +9677,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Org whose self-signup claim is released",
        "metavar": null
       },
       {
@@ -9692,7 +9692,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Namespace whose self-signup claim is released",
        "metavar": null
       },
       {
@@ -15680,7 +15680,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Org of the namespace to re-chunk",
        "metavar": null
       },
       {
@@ -15695,7 +15695,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Namespace to re-chunk",
        "metavar": null
       },
       {
@@ -15805,7 +15805,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": null,
+       "help": "json (MCP tools/list manifest, the default) or cedar (Cedar schema)",
        "metavar": null
       },
       {
@@ -15885,7 +15885,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Org of the namespace to rebuild",
        "metavar": null
       },
       {
@@ -15900,7 +15900,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Namespace to rebuild",
        "metavar": null
       },
       {
@@ -15915,7 +15915,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": null,
+       "help": "Skip knowledge chunks; by default both knowledge and memory are rebuilt",
        "metavar": null
       },
       {
@@ -15930,7 +15930,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": null,
+       "help": "Skip memory rows; by default both knowledge and memory are rebuilt",
        "metavar": null
       }
      ]
