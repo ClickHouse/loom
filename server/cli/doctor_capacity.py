@@ -30,9 +30,9 @@ def _placement() -> tuple[str, str, str]:
     try:
         row = cell_cli._read_row(router, settings.cell)
     except Exception:  # noqa: BLE001 — an unread directory is a warning, never a pass
-        row = "unavailable"
-    if not isinstance(row, dict):
         return "capacity_placement", WARN, "unavailable: directory read failed"
+    if not isinstance(row, dict):  # the operator read's own refusal, which says why
+        return "capacity_placement", WARN, f"unavailable: {row}"
     if row.get("cell") != settings.cell or row.get("deployment_id") != cell.deployment_id():
         return "capacity_placement", WARN, "unavailable: directory identity does not match"
     if "placements_max" not in row:

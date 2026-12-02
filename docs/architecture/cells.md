@@ -2312,10 +2312,11 @@ platform-admin token is required even when ordinary authentication is disabled.
 Detailed responses use `Cache-Control: no-store`. Ordinary liveness and readiness
 probes do not perform these observations.
 
-The storage model uses approximate historical baselines of 13.6 decimal KB per
-ClickHouse key and 6.8 decimal KB per Postgres key. The measured vector dimensions
-and revision shape matter: other vector tables, history, objects, replicas,
-indexes and pending work change the footprint. Multiplying a key count by the
+The storage model uses approximate historical baselines of 13.6 decimal KB per ClickHouse
+key and 6.8 decimal KB per Postgres key. They come from [Memory at
+scale](../benchmarks/results.md#memory-at-scale), which says how to reproduce them. The
+measured vector dimensions and revision shape matter: other vector tables, history, objects,
+replicas, indexes and pending work change the footprint. Multiplying a key count by the
 baseline estimates bytes; it does not measure current disk usage or establish a
 write-throughput ceiling.
 

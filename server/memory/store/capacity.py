@@ -69,10 +69,11 @@ async def _pg_live_heads(args: list[Any], where: str, statement_ms: int) -> dict
         await conn.execute(f"SET LOCAL work_mem = '{settings.capacity_pg_work_mem_mib}MB'")
         row = await conn.fetchrow(
             "SELECT count(*) AS n, statement_timestamp() AS observed_at FROM ("
-            "SELECT 1 FROM loom.memory_current WHERE org = $1 AND namespace = $2 "
-            "AND row->>'tombstoned_at' IS NULL "
+            "SELECT 1 FROM loom.memory_current WHERE org = $1 AND namespace = $2"
+            # The authority's own live-head rule; expiry waits for its sweep.
+            + pg_memory._live_sql(include_tombstoned=False, include_expired=True)
             # A row an older build stored without `status` is served as active.
-            "AND coalesce(row->>'status', 'active') = ANY($4::text[])"
+            + " AND coalesce(row->>'status', 'active') = ANY($4::text[])"
             + where
             + " LIMIT $3) AS heads",
             *args,

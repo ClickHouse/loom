@@ -628,7 +628,7 @@ def test_every_writer_memory_operation_is_a_counted_write() -> None:
 @pytest.mark.parametrize(
     ("row", "grade", "detail"),
     [
-        (None, "WARN", "unavailable: directory read failed"),
+        (None, "WARN", "unavailable: the router refused (403)"),
         ({"deployment_id": "other"}, "WARN", "unavailable: directory identity does not match"),
         ({"placements_max": "absent"}, "WARN", "missing quota"),
         ({"placements_max": None}, "PASS", "placements_max=unlimited"),
@@ -649,7 +649,7 @@ def test_doctor_placement_keeps_unavailable_missing_and_unlimited_apart(
     monkeypatch.setattr(cell, "deployment_id", lambda: "dep-1")
     monkeypatch.setattr(cell_cli, "operator_router", lambda _args: object())
     answer: Any = (
-        "refused"
+        "the router refused (403)"
         if row is None
         else {
             "cell": "eu-1",
