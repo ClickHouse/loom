@@ -4,8 +4,9 @@ answer to one, a JSON request, a bearer GET, a token exchange and a size-capped 
 Errors carry the HTTP status, never the vendor's response body, which can name
 documents, people or the vendor's own hosts. A rate limit raises `RateLimited`, a
 refused credential `CredentialRefused`, an id the credential cannot see `NotFound`,
-a body over the caller's size bound `TooLarge`, and any other failure
-`VendorError`. Nothing here retries: the sync worker's next pass is the retry.
+a body over the caller's size bound `TooLarge`, a request that got no answer
+`Unreachable`, and any other failure `VendorError`. Nothing here retries: the sync
+worker's next pass is the retry.
 
 Each helper takes the `httpx.AsyncClient` to send with, so a client module keeps
 its own `get_client` name and a test replaces it there.
@@ -39,6 +40,10 @@ class VendorError(RuntimeError):
 
 class RateLimited(VendorError):
     pass
+
+
+class Unreachable(VendorError):
+    """No answer came back (a network error): a later try may pass."""
 
 
 class CredentialRefused(VendorError):
@@ -144,7 +149,7 @@ async def request_json(
                 raise TooLarge(f"{what}: body exceeds the source size bound")
             resp = httpx.Response(resp.status_code, content=body)
     except httpx.RequestError as e:
-        raise VendorError(f"{what}: {type(e).__name__}") from e
+        raise Unreachable(f"{what}: {type(e).__name__}") from e
     raise_for_status(resp, what)
     if checked is not None and not resp.is_success:
         raise VendorError(f"{what}: http_{resp.status_code}", status=resp.status_code)
@@ -175,7 +180,7 @@ async def exchange_token(
     try:
         resp = await client.post(url, **kw)
     except httpx.RequestError as e:
-        raise VendorError(f"{what}: {type(e).__name__}") from e
+        raise Unreachable(f"{what}: {type(e).__name__}") from e
     # A token endpoint answers an unknown or revoked credential with a 400 too.
     if resp.status_code == 400:
         raise CredentialRefused(f"{what}: http_400", status=400)
@@ -225,7 +230,7 @@ async def get_capped(
                 raise VendorError(f"{what}: http_{resp.status_code}", status=resp.status_code)
             return body
         except httpx.RequestError as e:
-            raise VendorError(f"{what}: {type(e).__name__}") from e
+            raise Unreachable(f"{what}: {type(e).__name__}") from e
     headers = {"Authorization": f"Bearer {token}"}
     try:
         async with client.stream("GET", url, headers=headers, params=params) as resp:
@@ -234,7 +239,7 @@ async def get_capped(
                 raise_for_status(resp, what)
             body = await read_capped(resp, max_bytes)
     except httpx.RequestError as e:
-        raise VendorError(f"{what}: {type(e).__name__}") from e
+        raise Unreachable(f"{what}: {type(e).__name__}") from e
     if body is None:
         raise TooLarge(f"{what}: over {max_bytes} bytes")
     return body

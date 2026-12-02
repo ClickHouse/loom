@@ -310,6 +310,9 @@ def _prepare(log: str, opts: dict[str, Any]) -> None:
     async def _live_path_set(self: object, org: str, ns: str) -> list[str]:
         return written.read_text().split() if written.exists() else []
 
+    async def _file_identities(self: object, org: str, ns: str) -> list[tuple[str, str, str]]:
+        return []  # the namespace holds no file the commit lacks
+
     async def _resolve(run: Any, path: str) -> int:
         # the import resolver's own oracle, as a file's ingest reads it
         from server.code.app.index.ingest_resolve import _live_paths
@@ -332,8 +335,9 @@ def _prepare(log: str, opts: dict[str, Any]) -> None:
     async def _head(*_a: object) -> str:
         return "f" * 40
 
-    async def _paths(*_a: object) -> list[str]:
-        return [f"f{i}.py" for i in range(opts.get("files", 1000))]
+    async def _paths(*_a: object) -> tuple[list[str], list[str]]:
+        paths = [f"f{i}.py" for i in range(opts.get("files", 1000))]
+        return paths, paths
 
     ch_mod.get_client = lambda: client
     pg_profile.check_configured = _noop
@@ -343,6 +347,7 @@ def _prepare(log: str, opts: dict[str, Any]) -> None:
     CodeRepo.get_state = _get_state
     CodeRepo.set_state = _set_state
     CodeRepo.live_path_set = _live_path_set
+    CodeRepo.file_identities = _file_identities
     provider_command.register_process = _enroll
     provider_command.load_active_configuration = _load
     provider_command.drain_task_sets = _true

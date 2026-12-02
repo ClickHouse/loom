@@ -5,6 +5,7 @@ to its own, drops the rows past the cut."""
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime
 from types import SimpleNamespace as NS
 from typing import Any
 
@@ -264,3 +265,176 @@ def test_a_stack_procedure_from_another_namespace_records_there(
         )
     )
     assert out._served_rows == [("ns", "pin"), ("proj-a", "deploy")]
+
+
+def _link(path: str, name: str, state: str, code_namespace: str = "code-a") -> dict[str, Any]:
+    return {"code_namespace": code_namespace, "path": path, "qualified_name": name, "state": state}
+
+
+def _pack_of_linked_hits(
+    monkeypatch: pytest.MonkeyPatch, links: dict[str, Any], homes: dict[str, str] | None = None
+) -> Any:
+    """The pack of a search whose hits are `links`' keys, each annotated with its links
+    and read from namespace `homes[key]` (the request's own, `ns`, when not named)."""
+    _stub_all_but_the_stack(monkeypatch, [])
+
+    async def _search(*a: Any, **k: Any) -> Any:
+        hits = [
+            NS(
+                namespace=(homes or {}).get(key, "ns"),
+                memory_key=key,
+                parent_memory_key="",
+                content_excerpt=f"about {key}",
+                source="fact",
+                source_resource_id="",
+                rank_score=0.9,
+                temporal_anchor="",
+                valid_at="",
+                memory_type="semantic",
+                _code_links=of_key,
+            )
+            for key, of_key in links.items()
+        ]
+        return NS(
+            results=hits,
+            abstain=False,
+            abstain_reason="",
+            retrieval_confidence=0.9,
+            retrieval_risk="low",
+            route_agreement=1.0,
+        )
+
+    monkeypatch.setattr("server.memory.app.search.handle_memory_search", _search)
+    return asyncio.run(
+        handle_context_pack(
+            ContextPackInput(org="o", namespace="ns", agent="a", query="q", token_budget=2000)
+        )
+    )
+
+
+def test_code_places_lists_where_each_served_record_was_found_in_code(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """By citation, the path, name and code namespace of each link whose code was found
+    (fresh, moved or changed), once each: what a client that holds the checkout compares
+    a prompt with. A link whose code was not found names no file a read could reach, and
+    a record with more places than the list holds is listed with none: a part of the list
+    would not say whether a prompt names the record's code."""
+    out = _pack_of_linked_hits(
+        monkeypatch,
+        {
+            "fix": [
+                _link("src/b.py", "pkg.b::save", "changed"),
+                _link("src/a.py", "pkg.a::load", "fresh"),
+                _link("src/a.py", "pkg.a::load", "fresh"),
+                _link("src/moved.py", "pkg.moved::run", "moved", "code-b"),
+                _link("src/gone.py", "pkg.gone::old", "missing"),
+                _link("src/guess.py", "pkg.guess::maybe", "unresolved"),
+            ],
+            "six": [_link(f"src/m{i}.py", "", "fresh") for i in range(6)],
+            "seven": [_link(f"src/m{i}.py", "", "fresh") for i in range(7)],
+            "gone": [_link("src/gone.py", "pkg.gone::old", "missing")],
+            "plain": None,
+        },
+    )
+    assert "about seven" in out.sections["memories"]
+    assert out.section_meta["memories"]["code_places"] == {
+        "memory:ns/fix": [
+            {"path": "src/a.py", "name": "pkg.a::load", "code_namespace": "code-a"},
+            {"path": "src/b.py", "name": "pkg.b::save", "code_namespace": "code-a"},
+            {"path": "src/moved.py", "name": "pkg.moved::run", "code_namespace": "code-b"},
+        ],
+        "memory:ns/six": [
+            {"path": f"src/m{i}.py", "name": "", "code_namespace": "code-a"} for i in range(6)
+        ],
+    }
+
+
+def test_code_places_is_absent_when_no_served_record_was_found_in_code(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    out = _pack_of_linked_hits(
+        monkeypatch,
+        {"gone": [_link("src/gone.py", "pkg.gone::old", "missing")], "plain": None, "bare": []},
+    )
+    assert "about plain" in out.sections["memories"]
+    assert "code_places" not in out.section_meta["memories"]
+
+
+@pytest.mark.parametrize(
+    ("home", "listed"),
+    [
+        ("ns", True),  # the request's own namespace
+        ("code-a", True),  # the repository's code namespace, where its team's rows are
+        ("other", False),  # another namespace the search read: no read of the file reads it
+    ],
+)
+def test_a_place_is_listed_only_for_a_record_the_read_of_its_file_prints(
+    monkeypatch: pytest.MonkeyPatch, home: str, listed: bool
+) -> None:
+    """One linked memory and the two reads a coding plugin makes of it. context.pack lists
+    its place exactly when memory.for_file, asked as the plugin's file hook asks (the
+    session's namespace, the repository's code namespace beside it, the path), prints the
+    record: the plugin leaves a listed record to that read."""
+    from server.memory.api.models_for_file import MemoryForFileInput
+    from server.memory.app import code_link_reads as app_reads
+    from server.memory.app.for_file import handle_memory_for_file
+    from server.memory.store import code_links as store_links
+    from tests.unit.ch_fake import RecordingCH
+
+    link = _link("src/a.py", "pkg.a::load", "fresh") | {"namespace": home, "memory_id": "id-fix"}
+    out = _pack_of_linked_hits(monkeypatch, {"fix": [link]}, {"fix": home})
+    places = out.section_meta["memories"].get("code_places", {})
+    assert (f"memory:{home}/fix" in places) is listed
+
+    row = {
+        "memory_id": "id-fix",
+        "memory_key": "fix",
+        "memory_type": "semantic",
+        "value": '"`load` dropped the last row."',
+        "tags": ["repo:0123456789"],
+        "confidence": 0.7,
+        "pinned": 0,
+        "agent": "claude-code",
+        "updated_at": datetime(2026, 9, 11, 12, 0),
+        "created_at": datetime(2026, 3, 2, 9, 0),
+        "matched_files": [],
+    }
+
+    def memory_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        # The row names no file itself: only its link reaches it, in its own namespace.
+        reached = params["ns"] == home and "id-fix" in params.get("linked", [])
+        return [row] if reached else []
+
+    async def for_paths(
+        org: str, trunks: list[str], paths: list[str], *, namespaces: list[str], **k: Any
+    ) -> list[dict[str, Any]]:
+        held = link["code_namespace"] in trunks and link["path"] in paths
+        return [link] if held and home in namespaces else []
+
+    async def as_given(org: str, links: Any) -> Any:
+        return links
+
+    async def readable(*a: Any, **k: Any) -> bool:
+        return True
+
+    RecordingCH().on("FROM loom.memory FINAL", memory_rows).install(
+        monkeypatch, "server.memory.app.for_file"
+    )
+    monkeypatch.setattr(store_links, "for_paths", for_paths)
+    monkeypatch.setattr(app_reads, "current_links", as_given)
+    monkeypatch.setattr(app_reads, "readable_namespaces", as_given)
+    monkeypatch.setattr("server.code.app.memory_links.trunk_namespace", lambda org, ns: ns)
+    monkeypatch.setattr("server.auth.authz.row_in_scope", readable)
+    block = asyncio.run(
+        handle_memory_for_file(
+            MemoryForFileInput(
+                org="o",
+                namespace="ns",
+                path="src/a.py",
+                tags=["repo:0123456789"],
+                extra_namespaces=["code-a"],
+            )
+        )
+    ).rendered
+    assert ("`load` dropped the last row." in block) is listed

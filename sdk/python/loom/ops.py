@@ -6584,6 +6584,7 @@ class CodeEditContextTarget(TypedDict, total=False):
     hierarchy: NotRequired[dict[str, list[dict[str, Any]]]]
     documented_in: NotRequired[list[dict[str, Any]]]
     trace_run_id: NotRequired[str]
+    picked_by: NotRequired[str]
 
 
 class CodeEditReadSource(TypedDict, total=False):
@@ -7691,7 +7692,7 @@ class CodeRepoSetSourceOutput(TypedDict, total=False):
 
 
 class CodeReposInput(TypedDict, total=False):
-    "Lists the code namespaces (repo@branch entries) configured on this"
+    "List readable repositories and permitted request-only or adoption metadata."
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -7704,7 +7705,7 @@ class CodeReposInput(TypedDict, total=False):
 
 
 class CodeReposBody(TypedDict, total=False):
-    "Lists the code namespaces (repo@branch entries) configured on this"
+    "List readable repositories and permitted request-only or adoption metadata."
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -8769,6 +8770,8 @@ class ConnectionListOutput(TypedDict, total=False):
 class ConnectionEntry(TypedDict, total=False):
     kind: Required[Literal["gdrive", "notion", "linear"]]
     connected: Required[bool]
+    connect_available: NotRequired[bool]
+    stored: NotRequired[bool]
     account_email: NotRequired[Optional[str]]
     scopes: NotRequired[list[str]]
     connect_url: Required[str]
@@ -12253,7 +12256,7 @@ class SearchHit(TypedDict, total=False):
 
 
 class KnowledgeSourceAddInput(TypedDict, total=False):
-    "Register a document source on a namespace: a kind, what it reads (items"
+    "Register a document source on a namespace, read with a shared credential, the"
 
     org: Required[str]
     namespace: Required[str]
@@ -12263,13 +12266,28 @@ class KnowledgeSourceAddInput(TypedDict, total=False):
     links: NotRequired[Optional[list[str]]]
     config: NotRequired[Optional[dict[str, Any]]]
     include: NotRequired[Optional[list[str]]]
-    credential_mode: NotRequired[Literal["shared", "connected"]]
+    credential_mode: NotRequired[Literal["shared", "connected", "crawl"]]
+    crawl_options: NotRequired[Optional["KnowledgeSourceCrawlOptions"]]
     credential: NotRequired[str]
     dry_run: NotRequired[bool]
 
 
+class KnowledgeSourceCrawlOptions(TypedDict, total=False):
+    "Delegation identity and the complete bounded union of selected people."
+
+    directory_subject: Required[str]
+    subjects: Required[list["KnowledgeSourceCrawlSubject"]]
+
+
+class KnowledgeSourceCrawlSubject(TypedDict, total=False):
+    "An explicitly selected Workspace person or group, resolved through Directory."
+
+    type: Required[Literal["person", "group"]]
+    email: Required[str]
+
+
 class KnowledgeSourceAddBody(TypedDict, total=False):
-    "Register a document source on a namespace: a kind, what it reads (items"
+    "Register a document source on a namespace, read with a shared credential, the"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -12279,12 +12297,14 @@ class KnowledgeSourceAddBody(TypedDict, total=False):
     links: NotRequired[Optional[list[str]]]
     config: NotRequired[Optional[dict[str, Any]]]
     include: NotRequired[Optional[list[str]]]
-    credential_mode: NotRequired[Literal["shared", "connected"]]
+    credential_mode: NotRequired[Literal["shared", "connected", "crawl"]]
+    crawl_options: NotRequired[Optional["KnowledgeSourceCrawlOptions"]]
     credential: NotRequired[str]
     dry_run: NotRequired[bool]
 
 
 class KnowledgeSourceAddOutput(TypedDict, total=False):
+    crawl_proof: NotRequired[Optional["KnowledgeSourceCrawlProof"]]
     name: Required[str]
     kind: Required[str]
     namespace: Required[str]
@@ -12293,6 +12313,15 @@ class KnowledgeSourceAddOutput(TypedDict, total=False):
     config: NotRequired[dict[str, Any]]
     probe: NotRequired["KnowledgeSourceProbe"]
     dry_run: NotRequired[bool]
+
+
+class KnowledgeSourceCrawlProof(TypedDict, total=False):
+    "The read-only delegation proof, without person addresses or credentials."
+
+    subject_hashes: Required[list[str]]
+    read_scopes: Required[list[str]]
+    write_denials: Required[list[str]]
+    members: Required[int]
 
 
 class KnowledgeSourceProbe(TypedDict, total=False):
@@ -12306,7 +12335,7 @@ class KnowledgeSourceProbe(TypedDict, total=False):
 
 
 class KnowledgeSourceCheckInput(TypedDict, total=False):
-    "Probe a registered document source with its stored credential now (a check of"
+    "Probe a registered document source with its stored credential or its owner's"
 
     org: Required[str]
     namespace: Required[str]
@@ -12314,7 +12343,7 @@ class KnowledgeSourceCheckInput(TypedDict, total=False):
 
 
 class KnowledgeSourceCheckBody(TypedDict, total=False):
-    "Probe a registered document source with its stored credential now (a check of"
+    "Probe a registered document source with its stored credential or its owner's"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -12353,7 +12382,9 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     name: Required[str]
     kind: Required[str]
     credential_mode: NotRequired[str]
+    owned_by_caller: NotRequired[bool]
     access: NotRequired[str]
+    crawl_options: NotRequired[dict[str, Any]]
     owner_subject: NotRequired[str]
     items: NotRequired[list[dict[str, Any]]]
     include: NotRequired[list[str]]
@@ -12417,7 +12448,9 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     name: Required[str]
     kind: Required[str]
     credential_mode: NotRequired[str]
+    owned_by_caller: NotRequired[bool]
     access: NotRequired[str]
+    crawl_options: NotRequired[dict[str, Any]]
     owner_subject: NotRequired[str]
     items: NotRequired[list[dict[str, Any]]]
     include: NotRequired[list[str]]
@@ -12575,6 +12608,7 @@ class KnowledgeSourceRotateBody(TypedDict, total=False):
 
 
 class KnowledgeSourceRotateOutput(TypedDict, total=False):
+    crawl_proof: NotRequired[Optional["KnowledgeSourceCrawlProof"]]
     name: Required[str]
     probe: NotRequired["KnowledgeSourceProbe"]
     rotated_at: NotRequired[str]
@@ -12613,6 +12647,7 @@ class KnowledgeSourceUpdateInput(TypedDict, total=False):
     add_links: NotRequired[list[str]]
     remove_items: NotRequired[list[dict[str, Any]]]
     remove_links: NotRequired[list[str]]
+    crawl_options: NotRequired[Optional["KnowledgeSourceCrawlOptions"]]
     include: NotRequired[Optional[list[str]]]
 
 
@@ -12626,10 +12661,12 @@ class KnowledgeSourceUpdateBody(TypedDict, total=False):
     add_links: NotRequired[list[str]]
     remove_items: NotRequired[list[dict[str, Any]]]
     remove_links: NotRequired[list[str]]
+    crawl_options: NotRequired[Optional["KnowledgeSourceCrawlOptions"]]
     include: NotRequired[Optional[list[str]]]
 
 
 class KnowledgeSourceUpdateOutput(TypedDict, total=False):
+    crawl_proof: NotRequired[Optional["KnowledgeSourceCrawlProof"]]
     name: Required[str]
     items: NotRequired[list[dict[str, Any]]]
     include: NotRequired[list[str]]

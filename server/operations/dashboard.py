@@ -250,14 +250,6 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "the assistant agent's SQL tool; no dashboard page calls it until the Assistant "
             "page's chat"
         ),
-        "knowledge.source.update": (
-            "agents and `loom knowledge source update` change a source's items; the source "
-            "dialog registers a source with knowledge.source.add"
-        ),
-        "knowledge.source.parse_links": (
-            "agents preview pasted links with it; add and update take links directly; the "
-            "source dialog takes ids"
-        ),
         "knowledge.reports.submit": (
             "an agent or client files a report when it finds a claim or passage wrong, "
             "outdated or missing while it works"

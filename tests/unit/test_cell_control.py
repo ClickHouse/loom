@@ -112,9 +112,9 @@ def snapshot():
 @pytest.mark.parametrize("after_claim", [False, True])
 async def test_lost_lock_never_reconnects_or_continues_claim(monkeypatch, after_claim):
     lock = AsyncMock(
-        side_effect=[None, cell_control._refused("lost")]
+        side_effect=[None, cell_control.refused("lost")]
         if after_claim
-        else cell_control._refused("lost")
+        else cell_control.refused("lost")
     )
     monkeypatch.setattr(cell_control, "check_lock", lock)
     monkeypatch.setattr(cell_control, "paired", AsyncMock())

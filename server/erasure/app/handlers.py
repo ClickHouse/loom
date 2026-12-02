@@ -19,7 +19,7 @@ from server.auth import context as auth_context
 from server.auth.jwt import AuthInfo
 from server.core import pg
 from server.core.errors import AuthInsufficientError
-from server.core.naming import MIRROR_REFUSED, is_mirror_name
+from server.core.naming import RESERVED_REFUSED, is_reserved_name
 from server.core.principals import COLLECTION_PREFIX, personal_name
 from server.erasure.api.erasure import (
     ErasureExportInput,
@@ -37,7 +37,7 @@ from server.erasure.api.erasure import (
 from server.erasure.app.saga import audit_namespace, begin_erasure, run_saga
 from server.erasure.domain.failure_reason import caller_audit_subject, shown_reason
 from server.erasure.domain.receipts import codes_only
-from server.erasure.domain.scopes import applied_purge, names_mirror, only_mirrors, shown_scope
+from server.erasure.domain.scopes import applied_purge, names_reserved, only_reserved, shown_scope
 from server.erasure.store import exports as erasure_exports
 from server.erasure.store import ledger as erasure_ledger
 from server.erasure.store.rows import RequestStatusRow
@@ -78,9 +78,9 @@ async def handle_erasure_request(input: ErasureRequestInput) -> ErasureRequestOu
     # canonical check (a scoped token's ns_roles entry is its ceiling there);
     # user_id and namespace_list span namespaces → the org-wide view.
     auth = auth_context.current_auth()
-    # Only a platform admin's token names a mirror; with auth off nobody does.
-    if names_mirror(input.scope_type, input.scope_value) and not _is_flat_platform_admin(auth):
-        raise AuthInsufficientError(f"{MIRROR_REFUSED}: only a platform admin erases one")
+    # Only a platform admin's token names a mirror or a code store; with auth off nobody does.
+    if names_reserved(input.scope_type, input.scope_value) and not _is_flat_platform_admin(auth):
+        raise AuthInsufficientError(f"{RESERVED_REFUSED}: only a platform admin erases one")
     if auth is not None:
         allowed = _org_wide_admin(auth, input.org) or (
             input.scope_type == "namespace"
@@ -244,8 +244,8 @@ async def _export_audit_log(
 async def handle_erasure_export(input: ErasureExportInput) -> ErasureExportOutput:
     now = datetime.now(UTC).replace(tzinfo=None)
     # The export reads every scope but a user id as one namespace's name.
-    if input.scope_type != "user_id" and is_mirror_name(input.scope_value):
-        raise AuthInsufficientError(f"{MIRROR_REFUSED}: no export names one")
+    if input.scope_type != "user_id" and is_reserved_name(input.scope_value):
+        raise AuthInsufficientError(f"{RESERVED_REFUSED}: no export names one")
 
     # The input carries no `namespace`, so the transport bound an org-only check. A
     # namespace export is authorized against the namespace itself (a restricted one needs
@@ -397,10 +397,10 @@ async def _authorize_status_read(row: RequestStatusRow) -> bool:
     the saga's org. False on refusal, so the caller answers found=False
     exactly as for an unknown id — a 403 would confirm the id exists and name
     its org. True when auth is disabled (LOOM_AUTH_REQUIRED=false), but for a saga
-    whose scope names mirrors only, which only a platform admin's token reads.
+    whose scope names mirrors and code stores only, which only a platform admin's token reads.
     """
     auth = auth_context.current_auth()
-    if only_mirrors(str(row["scope_type"]), str(row["scope_value"])):
+    if only_reserved(str(row["scope_type"]), str(row["scope_value"])):
         return _is_flat_platform_admin(auth)
     if auth is None:
         return True
@@ -470,10 +470,10 @@ async def _list_scope(org: str) -> tuple[str, dict[str, Any]] | None:
     claim for. A namespace-wildcard flat token sees every namespace's sagas under the
     same restricted rule; everyone else sees the namespace sagas of the namespaces it
     may read (restricted ones only with the grant). Only a platform admin sees a saga
-    whose scope names mirrors only."""
+    whose scope names mirrors and code stores only."""
     auth = auth_context.current_auth()
     if auth is None:
-        return erasure_ledger.NOT_ONLY_MIRRORS, {}
+        return erasure_ledger.NOT_ONLY_RESERVED, {}
     admin_view = _org_wide_admin(auth, org)
     if admin_view or (not auth.has_ns_roles() and "*" in (auth.namespaces or ())):
         hidden = await auth_context.restricted_namespaces_hidden_from(org)
@@ -481,7 +481,7 @@ async def _list_scope(org: str) -> tuple[str, dict[str, Any]] | None:
             return None
         where = "" if admin_view else " AND scope_type = 'namespace'"
         if not _is_flat_platform_admin(auth):
-            where += erasure_ledger.NOT_ONLY_MIRRORS
+            where += erasure_ledger.NOT_ONLY_RESERVED
         params: dict[str, object] = {}
         if not (admin_view or auth.has_role(Role.PLATFORM_ADMIN)):
             # A collection's erasures show only to whom the collection shows, and

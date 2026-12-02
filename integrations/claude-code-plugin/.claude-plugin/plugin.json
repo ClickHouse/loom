@@ -1,7 +1,7 @@
 {
   "name": "loom",
   "displayName": "ClickHouse Loom",
-  "version": "1.2.133",
+  "version": "1.2.142",
   "description": "Shared long-term memory and code intelligence for Claude Code, self-hosted on ClickHouse. MCP tools to save and recall decisions, preferences and corrections across sessions and teammates; lifecycle hooks that capture each session with no model call; a code index that answers where-is, who-calls and blast-radius questions with line-accurate units instead of whole-file reads.",
   "author": {
     "name": "ClickHouse"
@@ -79,6 +79,12 @@
       "title": "Hold a stop until tests ran",
       "description": "Off by default. On: in an indexed repository, the end of a session that changed code and ran no test since is held once, with the tests the code index links to the change (LOOM_TEST_GATE=stop does the same). A held stop costs the session at least one more model request. Off, an edited file's own test is still named on the tool call that edited it.",
       "default": false
+    },
+    "test_report": {
+      "type": "boolean",
+      "title": "Failure reasons after a cut pytest run",
+      "description": "On by default. In a checkout that configures pytest, the plugin adds its result-file option to PYTEST_ADDOPTS for the session's shell commands (--junitxml, to a private file in the temp directory, with -o junit_family=xunit1), and after a test command whose visible output names no failure's reason it adds a digest of that file to the tool result, at most 700 characters. pytest names the file in one line of its summary on a run that is not quiet (-q). No request is sent and nothing is stored. Off: no option and no digest, from the session's next start (LOOM_TEST_REPORT=off does the same).",
+      "default": true
     },
     "code_repo": {
       "type": "string",

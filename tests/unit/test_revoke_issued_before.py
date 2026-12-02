@@ -191,7 +191,16 @@ def test_cli_issued_before_rejects_a_bad_instant(
 
 @pytest.mark.parametrize(
     "subject",
-    ["user:u-1", "Group:finance", "everyone", "acme/User:u-1", "acme/user:U-1", "/user:u-1"],
+    [
+        "user:u-1",
+        "Group:finance",
+        "everyone",
+        "acme/User:u-1",
+        "acme/user:U-1",
+        "/user:u-1",
+        " user:u-1",
+        "everyone ",
+    ],
 )
 def test_cli_refuses_a_subject_no_token_check_builds(
     fake_ch: _FakeCH, capsys: pytest.CaptureFixture[str], subject: str
@@ -202,6 +211,14 @@ def test_cli_refuses_a_subject_no_token_check_builds(
     rc = cli.main(["revoke-token", "--subject", subject])
     assert rc == 2 and "<org>/user:<id>" in capsys.readouterr().err, subject
     assert fake_ch.inserts == []
+
+
+@pytest.mark.parametrize("subject", [" user:abc", "everyone ", "\tacme/User:u-1 "])
+def test_a_padded_reserved_subject_is_refused_as_it_would_be_keyed(subject: str) -> None:
+    """The revocation is keyed by the stripped subject, so the refusal judges that."""
+    from server.core.principals import revocation_refusal
+
+    assert revocation_refusal(subject) is not None, subject
 
 
 def test_cli_revokes_an_end_user_in_their_org(

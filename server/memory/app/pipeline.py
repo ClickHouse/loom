@@ -14,9 +14,16 @@ import time
 from typing import Any
 
 from server.core.datetimes import parse_iso_dt
-from server.core.errors import caller_text
+from server.core.errors import ValidationError, caller_text
 from server.core.hashing import hash_text
-from server.memory.api.models_bulk import REFUSED, MemoryBulkSetInput, _BulkSetEntry, refused_facts
+from server.memory.api.models_bulk import (
+    FORGOTTEN,
+    REFUSED,
+    MemoryBulkSetInput,
+    _BulkSetEntry,
+    _RefusedFact,
+    refused_facts,
+)
 from server.memory.api.models_crud import MemoryDeleteInput
 from server.memory.app.assistant_learnings import file_assistant_rules
 from server.memory.app.pipeline_state import PipelineStep, StepCallable, WorkflowState
@@ -987,7 +994,6 @@ async def _step_bulk_write(
     if not state.extracted_facts and not forget_requests_from_messages(state.messages):
         return state
 
-    from server.memory.app.bulk_set import handle_memory_bulk_set
     from server.memory.app.drops import record_drop
 
     # Under `newest_wins` two facts in one batch that share a
@@ -1145,20 +1151,64 @@ async def _step_bulk_write(
             )
         )
 
-    if not entries:
-        return state
-
-    bulk_input = MemoryBulkSetInput(
-        org=state.org,
-        namespace=state.namespace,
-        agent=state.agent,
-        user_id=state.user_id,
-        session_id=state.session_id,
-        run_id=state.run_id,
-        entries=entries,
-    )
-    _record_bulk_out(state, await handle_memory_bulk_set(bulk_input))
+    await _write_entries(state, entries)
     return state
+
+
+async def _any_deleted(ch: Any, scope: dict[str, Any], values: list[Any]) -> bool:
+    """Whether the write fence would refuse one of `values` because its writer deleted
+    it, or text it contains. A value too large to verify and an erasure in progress
+    still raise."""
+    from server.memory.store.refusals import check_intake
+
+    try:
+        await check_intake(ch, scope, *values)
+    except ValidationError as e:
+        if e.extra.get("reason") != "forgotten":
+            raise
+        return True
+    return False
+
+
+async def drop_deleted_values(
+    ch: Any, scope: dict[str, Any], entries: list[_BulkSetEntry]
+) -> tuple[list[_BulkSetEntry], list[_RefusedFact]]:
+    """The entries an extraction may write, and a `forgotten` refusal for each whose value
+    its writer deleted. The write fence refuses a whole batch for one such value, with an
+    error a queued capture retries; a deletion is a decision, so the fact is skipped here
+    and the rest are written. One policy read for the batch, then one per entry only when
+    it matches. The fence still checks what is written: a delete that lands after this
+    read raises there, and the next replay skips the fact."""
+    if not entries or not await _any_deleted(ch, scope, [e.value for e in entries]):
+        return entries, []
+    kept: list[_BulkSetEntry] = []
+    refused: list[_RefusedFact] = []
+    for entry in entries:
+        if await _any_deleted(ch, scope, [entry.value]):
+            refused.append(_RefusedFact(memory_key=entry.memory_key, verdict=FORGOTTEN))
+        else:
+            kept.append(entry)
+    return kept, refused
+
+
+async def _write_entries(state: WorkflowState, entries: list[_BulkSetEntry]) -> None:
+    """Write the batch through memory.bulk_set, less the facts whose value its writer
+    deleted; `state.refused` lists those first, then the entries bulk_set refused."""
+    from server.core.ch import get_client
+    from server.memory.app.bulk_set import handle_memory_bulk_set
+
+    scope: dict[str, Any] = {
+        "org": state.org,
+        "namespace": state.namespace,
+        "agent": state.agent,
+        "user_id": state.user_id,
+        "session_id": state.session_id,
+    }
+    entries, forgotten = await drop_deleted_values(get_client(), scope, entries)
+    if entries:
+        bulk_input = MemoryBulkSetInput(**scope, run_id=state.run_id, entries=entries)
+        _record_bulk_out(state, await handle_memory_bulk_set(bulk_input))
+    state.refused = [f.model_dump() for f in forgotten] + state.refused
 
 
 def _record_bulk_out(state: WorkflowState, bulk_out: Any) -> None:

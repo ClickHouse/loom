@@ -563,8 +563,9 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     "grants.revoke": ("loom.namespace_grants",),
     "groups.remove_member": ("loom.principal_groups",),
     "personal.retire": ("loom.namespaces",),
-    # Deactivates the namespace's sources and clears their credentials: configuration
-    # an admin wrote (ids, names, a filter's name fragment), no memory or document content.
+    # Deactivates the namespace's sources and clears their credentials, and a crawl's
+    # selected addresses, approval and registrant: configuration an admin wrote (ids,
+    # names, a filter's name fragment), no memory or document content.
     "knowledge_sources.retire": ("loom.knowledge_sources",),
     # Connection metadata and sealed credentials, no query text; removed so the source
     # cannot draft again into the erased namespace.

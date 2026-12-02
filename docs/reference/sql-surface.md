@@ -123,7 +123,8 @@ turn as `conversation.get` does, above. None of them shows:
 - any row of a mirror (a namespace named `acl-` and 24 hex digits), whatever the grant:
   each of its documents is shown only to a reader its store's permission list admits
   ([document sources](../architecture/document-sources.md#the-mirror)), which a view
-  cannot check;
+  cannot check; and any row of a namespace named `crs-` and 24 hex digits, which is
+  reserved for code stores;
 - tables outside the five views: tokens, grants, secrets, the audit log, documents,
   embeddings and request arguments;
 - the `system` tables that show other users' statements, such as `system.query_log`,

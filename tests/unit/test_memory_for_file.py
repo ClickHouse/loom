@@ -1283,3 +1283,324 @@ async def test_the_listing_and_the_block_keep_the_commit_a_changed_link_names(
     assert rows[0]["code_changed_since"] == "ab" * 20
     out = await mff.handle_memory_for_file(request)
     assert "commit abababababab" in out.rendered
+
+
+# A fix record as a capture writes it: the cause in the present tense, "Fixed in", the tests.
+_CAUSE = (
+    "`Reader.load_rows` in src/store/reader.py returns the rows of a closed cursor when"
+    " the batch ends on a page boundary, so the caller reads a stale page"
+) + ", then the next page" * 8
+_TESTS = " Tests passed after the change: `pytest tests/test_reader.py`."
+_FIXED = " Fixed in `Reader.load_rows` in src/store/reader.py." + _TESTS
+_BEFORE = "; before the fix: "
+_UNSEEN = "fix recorded, not seen in the file as indexed" + _BEFORE
+# The lead of a record whose links cannot tell whether the index shows its change.
+_RECORDED = "fix recorded" + _BEFORE
+_COMMIT_TAGS = ["fix-record", "code", "session-change", "change:0123456789ab" + "c" * 28]
+
+
+def _link(name: str, start: int = 0, end: int = 0, state: str = "fresh") -> dict[str, Any]:
+    """A link of a memory to a definition of src/store/reader.py, as a row's `links` hold it."""
+    return {
+        "path": "src/store/reader.py",
+        "qualified_name": f"src.store.reader.{name}",
+        "start_line": start,
+        "end_line": end,
+        "state": state,
+    }
+
+
+def _fix(
+    *links: dict[str, Any], cause: str = _CAUSE + ".", fixed: str = _FIXED, **over: Any
+) -> dict[str, Any]:
+    fields: dict[str, Any] = {
+        "tags": ["fix-record", "code", "session-change"],
+        "namespace": "me",
+        "links": list(links),
+        "code_state": code_change.worst([a["state"] for a in links]),
+    }
+    return _row("fix/load_rows_1a2b3c4d", json.dumps(cause + fixed), **(fields | over))
+
+
+def _fix_body(*links: dict[str, Any], **over: Any) -> str:
+    """What the block prints after the name and notes of a fix record with `links`; the
+    notes of a row with a code state close with a bracket, and may hold a colon."""
+    hit = _fix(*links, **over)
+    return _lines([hit])[-1].split("): " if hit["code_state"] else ": ", 1)[1]
+
+
+def _fixed_in(*names: str) -> str:
+    """The "Fixed in" clause of a record whose session changed `names`, and its tests."""
+    return f" Fixed in {' and '.join(f'`{n}`' for n in names)} in src/store/reader.py." + _TESTS
+
+
+def test_a_fix_record_opens_with_where_the_fix_was_and_that_it_is_past() -> None:
+    assert len(_CAUSE) >= 300
+    body = _fix_body(_link("Reader.load_rows", 12, 40))
+    lead = "fixed earlier in Reader.load_rows (lines 12-40)" + _BEFORE
+    assert body.startswith(lead + "`Reader.load_rows` in src/store/reader.py returns the rows")
+    assert len(body) <= mff._LINE_CHARS and body.endswith("…")
+    # the notes on the row's code state stay before it
+    assert _lines([_fix(_link("Reader.load_rows", 12, 40))])[-1].startswith(
+        "- fix/load_rows_1a2b3c4d (code_state=fresh first_written=2026-03-02): fixed earlier in "
+    )
+
+
+def test_a_fix_record_names_only_the_definitions_its_fixed_in_clause_names() -> None:
+    """The cause names `_advance` too, and the link pass links every name of the text."""
+    cause = _CAUSE.replace("when the batch", "because `_advance` closes it when the batch") + "."
+    advance, close = _link("_advance", 5, 9), _link("Reader.close", 10, 11)
+    fixed = _link("Reader.load_rows", 12, 40)
+    # the fixed name waits for trunk to show the change: only the cause's is linked
+    assert _fix_body(advance, cause=cause).startswith(_UNSEEN + "`Reader.load_rows` in")
+    # and once it is linked, it is the one named, whatever the file holds above it
+    lead = "fixed earlier in Reader.load_rows (lines 12-40)" + _BEFORE
+    assert _fix_body(advance, close, fixed, cause=cause).startswith(lead + "`Reader.load_rows`")
+
+
+def test_a_fix_record_names_two_of_its_definitions_in_the_files_order() -> None:
+    rows, close, stop = _link("load_rows", 12, 40), _link("close", 44, 60), _link("stop", 70, 90)
+    # the cause names the function as the clause does
+    three = {
+        "cause": _CAUSE.replace("Reader.load_rows", "load_rows") + ".",
+        "fixed": _fixed_in("stop", "load_rows", "close"),
+    }
+    both = "fixed earlier in load_rows (lines 12-40) and close (lines 44-60)" + _BEFORE
+    assert _fix_body(close, rows, **three).startswith(both + "`load_rows` in")
+    assert _fix_body(stop, close, rows, **three).startswith(both + "`load_rows` in")
+    # two names whose lines would take the lead to its length are named without them
+    methods = [_link("Reader.load_rows", 2268, 2331), _link("Reader.close_cursor", 2340, 2390)]
+    lead = "fixed earlier in Reader.load_rows and Reader.close_cursor" + _BEFORE
+    two = _fixed_in("Reader.load_rows", "Reader.close_cursor")
+    assert _fix_body(*methods, fixed=two).startswith(lead + "`Reader.load_rows`")
+    # a link the index gives no lines for is named alone, after the ones it gives lines for
+    assert _fix_body(_link("stop"), close, **three).startswith(
+        "fixed earlier in close (lines 44-60) and stop" + _BEFORE
+    )
+    # a definition two trunks both hold is named once
+    assert _fix_body(rows, rows, **three).startswith(
+        "fixed earlier in load_rows (lines 12-40)" + _BEFORE
+    )
+
+
+def test_a_fix_record_lead_is_cut_under_its_length() -> None:
+    names = ["Reader." + "load_rows_" * 6, "Reader." + "close_" * 9]
+    body = _fix_body(_link(names[0], 12, 40), _link(names[1], 44, 60), fixed=_fixed_in(*names))
+    lead = body[: body.index(_BEFORE) + len(_BEFORE)]
+    assert lead.startswith("fixed earlier in Reader.load_rows_load_rows_") and "…" in lead
+    assert len(lead) < mff._FIX_LEAD_CHARS and len(body) <= mff._LINE_CHARS
+    assert body[len(lead) :].startswith("`Reader.load_rows` in src/store/reader.py")
+
+
+@pytest.mark.parametrize(
+    "links",
+    [
+        [],
+        [_link("Reader.load_rows", 12, 40, "unresolved")],
+        [_link("Reader.load_rows", 12, 40, "missing")],
+        # a link to the file itself names no definition
+        [{"path": "src/store/reader.py", "qualified_name": "", "state": "fresh"}],
+    ],
+)
+def test_a_fix_record_the_links_do_not_show_is_a_recorded_fix_with_its_commit(
+    links: list[dict[str, Any]],
+) -> None:
+    """Between a session's end and its merge the indexed repository still has the defect."""
+    body = _fix_body(*links)
+    assert body.startswith(_UNSEEN + "`Reader.load_rows` in src/store/reader.py")
+    assert len(body) <= mff._LINE_CHARS and "fixed earlier" not in body
+    lead = "fix recorded in commit 0123456789ab, not seen in the file as indexed" + _BEFORE
+    assert len(lead) < mff._FIX_LEAD_CHARS
+    assert _fix_body(*links, tags=_COMMIT_TAGS).startswith(lead + "`Reader.load_rows` in")
+
+
+@pytest.mark.parametrize(
+    ("cause", "fixed"),
+    [
+        # the cause names the method without its class
+        (_CAUSE.replace("`Reader.load_rows`", "`load_rows`"), _FIXED),
+        # as a word of its prose
+        (_CAUSE + ", because load_rows keeps the cursor", _FIXED),
+        # with the class the clause leaves out
+        (_CAUSE, _fixed_in("load_rows")),
+        # with the other separator
+        (_CAUSE.replace("Reader.load_rows", "Reader::load_rows"), _FIXED),
+    ],
+)
+def test_a_fix_record_that_names_a_fixed_definition_two_ways_claims_no_state(
+    cause: str, fixed: str
+) -> None:
+    """The link pass holds back the clause's spelling only: the other one is linked at
+    once, to the definition as the index has it before the change."""
+    link = _link("Reader.load_rows", 12, 40)
+    body = _fix_body(link, cause=cause + ".", fixed=fixed)
+    assert body.startswith(_RECORDED + cause[:24]) and len(body) <= mff._LINE_CHARS
+    lead = "fix recorded in commit 0123456789ab" + _BEFORE
+    assert _fix_body(link, cause=cause + ".", fixed=fixed, tags=_COMMIT_TAGS).startswith(lead)
+    # with no link either: the record's links are not what tells
+    assert _fix_body(cause=cause + ".", fixed=fixed).startswith(_RECORDED)
+
+
+def test_a_fix_record_cut_at_the_read_claims_a_state_only_with_its_whole_clause() -> None:
+    link = _link("Reader.load_rows", 12, 40)
+    # the cut falls in the cause: the names after "Fixed in" were not read, so the link
+    # is compared with nothing
+    long = _fix(link, cause=_CAUSE + ", then the next page" * 20 + ".")
+    cut = long | {"value": long["value"][: mff._VALUE_BYTES], "value_truncated": True}
+    assert "Fixed in" not in cut["value"]
+    assert _lines([cut])[-1].split("): ", 1)[1].startswith(_RECORDED + "`Reader.load_rows` in")
+    named = cut | {"tags": _COMMIT_TAGS}
+    assert (
+        _lines([named])[-1]
+        .split("): ", 1)[1]
+        .startswith("fix recorded in commit 0123456789ab" + _BEFORE + "`Reader.load_rows` in")
+    )
+    # the cut falls in the clause
+    inside = long["value"][: mff._VALUE_BYTES - 40] + " Fixed in `Reader.load_rows` in src/sto"
+    cut = long | {"value": inside, "value_truncated": True}
+    assert _lines([cut])[-1].split("): ", 1)[1].startswith(_RECORDED + "`Reader.load_rows` in")
+    # a row tagged by hand that states no fix reads the same once it is cut: the part
+    # read does not tell it from a record whose clause is past the cut
+    plain = _fix(link, cause=_CAUSE + ", then the next page" * 20 + ".", fixed="")
+    cut = plain | {"value": plain["value"][: mff._VALUE_BYTES], "value_truncated": True}
+    assert _lines([cut])[-1].split("): ", 1)[1].startswith(_RECORDED + "`Reader.load_rows` in")
+    # the cut falls in the test commands: the clause was read whole
+    tests = _fix(link, fixed=_FIXED[:-2] + " -k page" * 40 + "`.")
+    cut = tests | {"value": tests["value"][: mff._VALUE_BYTES], "value_truncated": True}
+    assert "Tests passed after the change: `pytest" in cut["value"]
+    assert (
+        _lines([cut])[-1]
+        .split("): ", 1)[1]
+        .startswith("fixed earlier in Reader.load_rows (lines 12-40)" + _BEFORE)
+    )
+
+
+def test_a_fix_record_reads_the_columns_of_a_link_row() -> None:
+    fixed = " Fixed in `DB::Reader::loadRows` in src/a.cpp." + _TESTS
+    assert _fix_body(_moved_row(), fixed=fixed).startswith(
+        "fixed earlier in DB.Reader.loadRows (lines 12-40);"
+    )
+
+
+def test_a_fix_record_that_opens_with_fixed_in_prints_as_stored() -> None:
+    """The record stated from the client's names has no cause: its text says the fix itself."""
+    assert _fix_body(_link("Reader.load_rows", 12, 40), cause="") == _FIXED.strip()
+
+
+def test_a_fix_record_whose_line_holds_its_fixed_in_clause_prints_as_stored() -> None:
+    """Its own text says where the fix was: a lead would only push that out of the line."""
+    link = _link("Reader.load_rows", 12, 40)
+    short = "`Reader.load_rows` in src/store/reader.py returns a closed cursor's rows."
+    assert len(short + _FIXED) < mff._LINE_CHARS
+    assert _fix_body(link, cause=short) == short + _FIXED
+    # cut in its test commands: the line is the one `main` prints
+    text = short + _FIXED[:-2] + " -k page_boundary" * 4 + "`."
+    assert len(text) > mff._LINE_CHARS
+    line = text[: mff._LINE_CHARS - 1].rstrip() + "…"
+    assert "Tests passed after the change: `pytest" in line
+    assert _fix_body(link, cause=short, fixed=text[len(short) :]) == line
+    # a row someone tagged by hand states no fix: nothing says it is one
+    assert _fix_body(link, fixed="") == (_CAUSE + ".")[: mff._LINE_CHARS - 1].rstrip() + "…"
+
+
+def test_rows_that_are_no_capped_fix_record_print_as_before() -> None:
+    link = _link("Reader.load_rows", 12, 40)
+    text = _CAUSE + "." + _FIXED
+    cut = text[: mff._LINE_CHARS - 1].rstrip() + "…"
+    note = _fix(link, tags=["code", "session-change"])
+    decision = _decision("design/spill", namespace="me", links=[link])
+    rule = _row("rules/r", json.dumps("Keep " + "q" * 500 + "."), tags=["constraint"])
+    # a fix record that is a constraint prints whole, its "Fixed in" with it
+    whole = _fix(link, tags=["fix-record", "constraint"])
+    assert _lines([note, decision, rule, whole])[2:] == [
+        f"- fix/load_rows_1a2b3c4d (code_state=fresh first_written=2026-03-02): {cut}",
+        f"- design/spill [decision] (pinned): Decided X because Y. — source: {_SOURCE}",
+        "- rules/r [constraint]: Keep " + "q" * 500 + ".",
+        "- fix/load_rows_1a2b3c4d [constraint] (code_state=fresh first_written=2026-03-02): "
+        + text,
+    ]
+
+
+def test_a_cut_fix_record_takes_no_more_of_the_block() -> None:
+    """The lead is inside the line: the body of a record that was cut is as long as the
+    body of the same text without the record's tag, to the space a cut trims."""
+    link = _link("Reader.load_rows", 12, 40)
+    other = _row("notes/n", json.dumps("Keep 64."))
+    fixed, _, _ = mff.render_block("src/store/reader.py", [_fix(link), other], 300, home="me")
+    plain, _, _ = mff.render_block(
+        "src/store/reader.py", [_fix(link, tags=["code"]), other], 300, home="me"
+    )
+    assert "…" in plain and "Fixed in" not in plain
+    for block in (fixed, plain):
+        body = block.splitlines()[-2].split("): ", 1)[1]
+        assert mff._LINE_CHARS - 1 <= len(body) <= mff._LINE_CHARS
+    assert abs(len(fixed) - len(plain)) <= 1
+    assert fixed.splitlines()[-1] == "- notes/n: Keep 64."
+
+
+def test_a_listing_and_a_team_line_open_a_fix_record_the_same_way() -> None:
+    lead = "fixed earlier in Reader.load_rows (lines 12-40)" + _BEFORE + "`Reader.load_rows` in"
+    link = _link("Reader.load_rows", 12, 40)
+    assert mff.listing_line(_fix(link)).split(": ", 1)[1].startswith(lead)
+    # a listing cuts a constraint at the line, so its fix record opens like any other
+    listed = mff.listing_line(_fix(link, tags=["fix-record", "constraint"]))
+    assert listed.split(": ", 1)[1].startswith(lead) and listed.endswith("…")
+    team = _lines([_fix(link, namespace="code-repo", actor="human:alice")])[-2]
+    assert team.startswith("- Team rule (by alice, 14 days ago) (code_state=fresh ")
+    assert team.split(": ", 1)[1].startswith(lead)
+    assert team.endswith(" [id: fix/load_rows_1a2b3c4d]")
+
+
+@pytest.mark.asyncio
+async def test_the_served_block_names_the_definition_a_fix_record_is_linked_to(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The links of the read reach the line: the block the op renders names the place."""
+    from server.memory.app import code_link_reads as app_reads
+    from server.memory.store import code_links as store_links
+    from tests.unit.ch_fake import RecordingCH
+
+    fixed = " Fixed in `DB::Reader::loadRows` in src/a.cpp." + _TESTS
+    row = _fix(fixed=fixed, matched_files=[], namespace="code-a")
+    RecordingCH().on("FROM loom.memory FINAL", [row]).install(
+        monkeypatch, "server.memory.app.for_file"
+    )
+    head = {
+        "mid": row["memory_id"],
+        "namespace": "code-a",
+        "user_id": "-",
+        "tags": row["tags"],
+        "files": [],
+        "sha": "s1",
+    }
+    link = _moved_row(
+        memory_id=row["memory_id"],
+        memory_key=row["memory_key"],
+        state="fresh",
+        anchored_name="DB::Reader::loadRows",
+        former=[],
+        inputs_hash=app_reads.inputs_hash("s1", [], "code-a", "-"),
+    )
+
+    async def for_paths(*a: Any, **k: Any) -> list[dict[str, Any]]:
+        return [link]
+
+    async def heads(org: str, memories: list[Any]) -> list[dict[str, Any]]:
+        return [head]
+
+    async def readable(org: str, nss: set[str]) -> set[str]:
+        return set(nss)
+
+    monkeypatch.setattr(store_links, "for_paths", for_paths)
+    monkeypatch.setattr(store_links, "heads_by_identity", heads)
+    monkeypatch.setattr(app_reads, "readable_namespaces", readable)
+    monkeypatch.setattr("server.code.app.memory_links.trunk_namespace", lambda org, ns: "code-a")
+    request = MemoryForFileInput(
+        org="o", namespace="code-a", path="src/a.cpp", extra_namespaces=["code-a"]
+    )
+    out = await mff.handle_memory_for_file(request)
+    assert ": fixed earlier in DB.Reader.loadRows (lines 12-40); before the fix: `Reader." in (
+        out.rendered
+    )
+    rows, _ = await mff.listing_rows(request)
+    assert "fixed earlier in DB.Reader.loadRows (lines 12-40);" in mff.listing_line(rows[0])

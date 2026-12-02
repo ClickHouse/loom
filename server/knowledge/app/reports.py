@@ -52,7 +52,7 @@ from server.memory.domain.provenance import source_class_for
 
 # The migration that adds loom.knowledge_reports; an older replica's erasure saga has no
 # step for it, so no report is written while one serves.
-REPORTS_MIGRATION = 118  # tests/unit/test_knowledge_reports.py ties it to the file
+REPORTS_MIGRATION = 120  # tests/unit/test_knowledge_reports.py ties it to the file
 
 # A report's changes are read-modify-write under this claim, one writer at a time.
 _CLAIM_TTL_S = 30.0  # not a setting: one change's bound, not a capacity

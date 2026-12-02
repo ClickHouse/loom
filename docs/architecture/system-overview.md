@@ -108,9 +108,10 @@ HTTP answers with a status and a `detail` body, MCP with a result that carries `
 ### HTTP
 
 `build_router()` in `server/transport/http.py` adds one `POST /v1/<op>` route per op.
-`BodyLimitMiddleware` first refuses a body over `LOOM_MAX_REQUEST_BYTES` (32 MiB) with 413;
-0 disables the cap. Each request then passes these phases in order (`_make_endpoint`). A
-refusal ends the request.
+`BodyLimitMiddleware` refuses oversized bodies with 413. `LOOM_MAX_REQUEST_BYTES`
+(32 MiB) sets the global cap; 0 disables only that cap. Fixed cell administration
+caps remain. Each request then passes these phases in order (`_make_endpoint`).
+A refusal ends the request.
 
 Refusals and handled operation errors retain the request id, schema version and any trace or rate-limit
 headers already established by admission. The error response also keeps its own
@@ -163,7 +164,7 @@ carries `log_comment = "<op> <request_id>"` ([query attribution](clickhouse.md#q
 
 ### MCP
 
-`POST /mcp` is JSON-RPC 2.0 (`server/transport/mcp.py`, `_handle_request`). It serves the
+`POST /mcp` is JSON-RPC 2.0 (`server/transport/mcp.py`, `_dispatch_request`). It serves the
 protocol revisions in `MCP_SUPPORTED_PROTOCOL_VERSIONS` (`mcp_config.py`); `initialize`
 echoes the client's version when supported and the latest otherwise. There are no
 server-initiated events.
