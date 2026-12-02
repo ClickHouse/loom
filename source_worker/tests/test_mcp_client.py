@@ -302,6 +302,22 @@ def test_bearer_token_must_be_bounded_visible_ascii(token: str) -> None:
 
 
 @pytest.mark.asyncio
+async def test_revoked_access_reaches_no_upstream_before_the_first_request(
+    pin: list[str],
+) -> None:
+    source = _Source()
+
+    async def revoked() -> None:
+        raise MCPSourceError("denied")
+
+    config = MCPSourceConfig(_ENDPOINT, approved_resource_ids=(_DOCUMENT,))
+    with pytest.raises(MCPSourceError, match="^MCP source denied$"):
+        async with MCPSourceClient(config, None, validate_access=revoked, _transport=source):
+            pytest.fail("a revoked caller opened a session")
+    assert pin == [] and source.calls == []
+
+
+@pytest.mark.asyncio
 async def test_redirect_is_not_followed(pin: list[str]) -> None:
     source = _Source()
     source.redirect = True

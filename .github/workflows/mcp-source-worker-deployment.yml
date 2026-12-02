@@ -124,7 +124,8 @@ jobs:
             'network.dns.nameservers=null|needs at least one DNS nameserver' \
             'network.httpsCidrs=null,network.httpsPods=null|needs at least one HTTPS egress' \
             'network.callers[0].matchLabels=null|needs nonempty matchLabels' \
-            'network.httpsCidrs[0].port=null|HTTPS egress needs a port'; do
+            'network.httpsCidrs[0].port=null|HTTPS egress needs a port' \
+            'network.httpsPods[0].port=null|HTTPS egress needs a port'; do
             if out=$(helm template source-worker "$chart" -f "$values" \
               --skip-schema-validation --set "${case%%|*}" 2>&1); then
               echo "accepted: ${case%%|*}" >&2
