@@ -102,6 +102,22 @@ async def test_a_source_change_seen_under_the_source_lock_withholds_the_frame(au
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("busy", ["approval", "link", "account"])
+async def test_a_busy_locked_row_withholds_the_frame(authority, busy):
+    import asyncpg
+
+    _, approve, link, account, deliver = authority
+    {"approval": approve, "link": link, "account": account}[
+        busy
+    ].side_effect = asyncpg.LockNotAvailableError("synthetic lock not available")
+    with pytest.raises(asyncpg.LockNotAvailableError):
+        await directory.fence_live_delivery(
+            _SCOPE, deliver, asyncio.get_running_loop().time() + 2, recheck
+        )
+    deliver.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("revoked", ["approval", "link", "account", "realm"])
 async def test_final_send_is_refused_after_prior_authority_changes(authority, revoked):
     _, approve, link, account, deliver = authority

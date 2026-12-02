@@ -195,6 +195,34 @@ async def _assert_publication_order(pg_conn: Connection, case: _Case, revocation
     assert order == ["frame", "revoked"]
 
 
+class _RollBack(Exception):
+    """Leaves the uncommitted revocation unapplied."""
+
+
+async def _assert_busy_row_withholds_the_frame(case: _Case, revocation: str) -> None:
+    import asyncpg
+
+    from server.knowledge.app.mcp_worker_pg_directory import fence_live_delivery
+    from server.knowledge.store import pg_mcp_worker_approvals as approvals
+
+    loop = asyncio.get_running_loop()
+    delivered: list[str] = []
+
+    async def deliver() -> None:
+        delivered.append("frame")
+
+    with pytest.raises(_RollBack):
+        async with approvals.scope_transaction(case.approval_key) as conn:
+            await _apply_revocation(conn, case, revocation)
+            started = loop.time()
+            # The row is locked by the uncommitted revocation: the frame refuses at once.
+            with pytest.raises(asyncpg.LockNotAvailableError):
+                await fence_live_delivery(case.scope, deliver, loop.time() + 5, _current)
+            assert loop.time() - started < 1
+            raise _RollBack
+    assert delivered == []
+
+
 async def _current() -> None:
     """The source row is unchanged; these tests change Postgres authority alone."""
 
@@ -285,5 +313,18 @@ async def test_source_write_waits_for_running_frames_only(pg_conn: Connection) -
     try:
         async with asyncio.timeout(15):
             await _assert_writer_waits_for_running_frames_only(pg_conn, await _seed_source(org))
+    finally:
+        await _cleanup(pg_conn, org)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("revocation", ["unlink", "account", "approval"])
+async def test_a_busy_authority_row_withholds_the_frame(
+    pg_conn: Connection, revocation: str
+) -> None:
+    org = unique_org("worker-pg-busy-row")
+    try:
+        async with asyncio.timeout(15):
+            await _assert_busy_row_withholds_the_frame(await _seed_source(org), revocation)
     finally:
         await _cleanup(pg_conn, org)

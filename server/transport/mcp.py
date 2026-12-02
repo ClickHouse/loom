@@ -346,15 +346,14 @@ async def _list_result(
 
     A listing is a property of the deployment and the URL, not of the caller: its
     cache hint lets a client hold it for five minutes and share it across callers,
-    while the HTTP response itself is `no-store`. The lists
-    of a `coding` connection whose URL asks for the compact profile also follow
-    the request's repository header, so only the client keeps those, bound or
-    not. Bound, it lists the code tools alone, and no prompt and no resource:
-    both offer memory routing, through tools that listing leaves out. So does a
-    plugin connection in code mode, whose prompts and resources follow its URL
-    alone. A plugin connection's `tools/list` follows its `X-Loom-Tool-Loading`
-    header and, under it, the request's repository header (`on_demand_upfront`), so
-    only the client keeps that list."""
+    while the HTTP response itself is `no-store`. The lists of a `coding` connection
+    whose URL asks for the compact profile also follow the request's repository
+    header, so only the client keeps those, bound or not. Bound, it lists the code
+    tools alone, and no prompt and no resource: both offer memory routing, through
+    tools that listing leaves out. So does a plugin connection in code mode, whose
+    prompts and resources follow its URL alone. A plugin connection's `tools/list`
+    follows its `X-Loom-Tool-Loading` header and, under it, the request's repository
+    header (`on_demand_upfront`), so only the client keeps that list."""
     private = lists_follow_code_scope(toolset, schema_profile) or (
         method == "tools/list" and tools_follow_loading_header(schema_profile)
     )

@@ -32,19 +32,20 @@ The operator mounts a worker routes file and sets
 worker directory disabled. Live reads and worker metadata also require Postgres
 knowledge authority so the store that serves the metadata erases it. Version 1 of the
 JSON file contains a `workers` list. Each entry names a `worker_id`, HTTPS `origin`,
-grant `issuer`, and a `profiles` map from exact organization names to profile entries.
-Each entry lists a `digest`, approved `modes` (any of `live`, `snapshot` and
+grant `issuer`, and a `profiles` map from exact organization names to lists of profile
+entries. Each entry lists a `digest`, approved `modes` (any of `live`, `snapshot` and
 `selected_refresh`), and optional `team_access`. A collection approval cannot add an
 organization, profile, mode or team permission that the operator did not allow. A
-worker's optional `max_live_requests`, 8 by default and at most 64, caps its
-concurrent live reads; a read over the cap answers `overloaded`.
+worker's optional `max_live_requests`, 8 by default and at most 64, caps its concurrent
+live reads; a read over the cap answers `overloaded`.
 
-The `trust_ca_file`, `client_certificate_file` and `client_key_file` entries
-configure mutual TLS; the client key must be an unencrypted PEM. `grant_key_file`
-names Loom's Ed25519 key for signing requests. `enrollment_verifier_file`, when present, names the worker's separate
-public Ed25519 key. File paths are relative to the routes file or absolute. These
-files authenticate communication between Loom and the worker. The operator does
-not put upstream credentials or upstream endpoint configuration in this file.
+The `trust_ca_file`, `client_certificate_file` and `client_key_file` entries configure
+mutual TLS; the client key must be an unencrypted PEM. `grant_key_file` names Loom's
+Ed25519 key for signing requests. `enrollment_verifier_file`, when present, names the
+worker's separate public Ed25519 key. File paths are relative to the routes file or
+absolute. These files authenticate communication between Loom and the worker. The
+operator does not put upstream credentials or upstream endpoint configuration in this
+file.
 
 A worker source uses the existing source registry. Its versioned configuration
 contains opaque identifiers and generations. The items hold exact selected resource
