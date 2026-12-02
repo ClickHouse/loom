@@ -274,6 +274,9 @@ async def handle_confirm(input: PushConfirmInput) -> PushStatusOutput:
     src = await _source(input)
     async with sources.sources_lease(src.org, src.namespace):
         with sequential_reads():
+            # Reread under the lease, so a source a worker took meanwhile refuses by name.
+            if (await _source(input)).source_id != src.source_id:
+                raise OverloadedError("source changed; retry")
             reg = await store.get(src.org, src.namespace, src.source_id)
             if (
                 reg is None

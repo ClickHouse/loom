@@ -613,6 +613,27 @@ async def test_registry_maintenance_cursor_follows_the_namespace_key(scan: str) 
 
 
 @pytest.mark.asyncio
+async def test_confirm_refuses_a_source_a_worker_took_before_the_lease(
+    env: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await setup_notion(env)
+    await capture(env)
+    reads = [env.src, dataclasses.replace(env.src, credential_mode="worker")]
+
+    async def changing(org: str, namespace: str, name: str) -> KnowledgeSource:
+        return reads.pop(0)
+
+    monkeypatch.setattr(app.sources, "_source_or_404", changing)
+    with pytest.raises(app.ValidationError) as refused:
+        await app.handle_confirm(
+            PushConfirmInput(
+                org="org", namespace="docs", name="source", generation=env.reg.generation
+            )
+        )
+    assert refused.value.to_detail()["code"] == "SOURCE_WORKER_OWNED" and reads == []
+
+
+@pytest.mark.asyncio
 async def test_push_setup_refuses_a_worker_source_for_good(
     env: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
