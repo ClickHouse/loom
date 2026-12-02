@@ -252,7 +252,7 @@ def _client(source: _Source, **config: Any) -> MCPSourceClient:
     ("status", "code"),
     [(401, "reconnect"), (403, "denied"), (408, "unavailable"), (429, "unavailable")],
 )
-async def test_preserves_the_upstream_auth_refusal(status: int, code: str, pin: list[str]) -> None:
+async def test_maps_the_upstream_http_refusal(status: int, code: str, pin: list[str]) -> None:
     def refuse(request: httpx.Request) -> httpx.Response:
         return httpx.Response(status, text="private provider diagnostic")
 
@@ -264,7 +264,7 @@ async def test_preserves_the_upstream_auth_refusal(status: int, code: str, pin: 
     )
     with pytest.raises(MCPSourceError, match=f"^MCP source {code}$"):
         async with client:
-            pytest.fail("authentication refusal opened a client session")
+            pytest.fail("an upstream refusal opened a client session")
     assert pin == ["source.example"]
 
 

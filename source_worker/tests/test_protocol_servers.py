@@ -400,6 +400,7 @@ async def test_upstream_http_refusal_at_sdk_boundary(
     [
         ("network", 503, "unavailable"),
         ("upstream-503", 503, "unavailable"),
+        ("upstream-429", 503, "unavailable"),
         ("expired-session", 503, "unavailable"),
         ("missing-endpoint", 422, "unsupported"),
         ("dns-unavailable", 503, "unavailable"),
@@ -451,9 +452,10 @@ async def test_signed_route_distinguishes_transport_failure_from_unsupported(
         if method == "initialize" and faulted and fault == "network":
             raise httpx.ConnectError("synthetic private network detail")
         refused = None
-        if method == "initialize" and faulted and fault in {"upstream-503", "missing-endpoint"}:
+        upstream = {"upstream-503": 503, "upstream-429": 429, "missing-endpoint": 404}
+        if method == "initialize" and faulted and fault in upstream:
             assert session is None
-            refused = 503 if fault == "upstream-503" else 404
+            refused = upstream[fault]
         elif method == "resources/read":
             assert session
             if faulted and fault == "expired-session":

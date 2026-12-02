@@ -26,7 +26,8 @@ Mount these files and directories in the worker:
 
 - `/etc/loom-source-worker/config.json`: identity, issuer, profiles and limits.
 - `/etc/loom-source-worker/grant-verifier.pem`: public key used to verify grants.
-- `/etc/loom-source-worker/vault-ca.pem`: optional credential service CA roots.
+- `/etc/loom-source-worker/vault-ca.pem`: credential service CA roots, read
+  only when `vault.custom_ca` is `true`; otherwise the system roots apply.
 - `/run/loom-source-worker/credentials/vault-token`: credential service token.
 - `/run/loom-source-worker/socket`: directory mounted by the worker and proxy.
 
@@ -108,6 +109,10 @@ Save the worker configuration as `config.json`:
   ]
 }
 ```
+
+`vault` also takes `timeout_seconds`, the deadline for one credential lookup
+(default 3, at most 10), and `custom_ca`, which switches the credential service
+TLS roots from the system store to `vault-ca.pem` (default `false`).
 
 A profile without `read` reads the selected resource with `resources/read`.
 A profile with `read` calls one approved tool instead. Replace the profile's
