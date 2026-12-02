@@ -355,11 +355,38 @@ async def test_crawl_restore_refuses_a_different_target_before_storage_access(mo
     assert (world.sources, world.retirements, world.executed, world.queries) == before
 
 
-async def test_crawl_restore_queues_no_mirror_cleanup_for_a_worker_marked_row(monkeypatch):
+# Columns crawl retirement is meant to change on the row it rewrites.
+_RETIREMENT_COLUMNS = {
+    "active",
+    "approval_enc",
+    "crawl_generation",
+    "secret_enc",
+    "options_json",
+    "registrant_subject",
+    "pending_delete",
+    "version",
+    "updated_at",
+}
+
+
+@pytest.mark.parametrize("marked", ["oldest", "latest"])
+async def test_crawl_restore_queues_no_mirror_cleanup_for_a_worker_marked_row(
+    monkeypatch, marked: str
+):
     from server.knowledge.domain import sources as domain
 
     world = _HistoryWorld(monkeypatch)
     history = domain.WorkerSourceHistory("mcp", "gdrive", "{}", "[]", "{}")
+    if marked == "latest":
+        # A native version first, then the worker marker on a later version of the id.
+        await world.seed(active=False)
     await world.seed(active=False, worker_history=history)
+    seeded = copy.deepcopy(world.sources[-1])
+    stored = len(world.sources)
     await crawl_restore.restore_all(apply=True, ch=world)
     assert not world.retirements
+    assert len(world.sources) == stored + 1  # one retired version of the worker row
+    written = world.sources[-1]
+    assert not written["active"]
+    changed = {k for k in seeded if written[k] != seeded[k]}
+    assert changed <= _RETIREMENT_COLUMNS, changed - _RETIREMENT_COLUMNS

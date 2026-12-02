@@ -15,14 +15,13 @@ from server.settings import settings
 
 async def _retire(source: KnowledgeSource, *, ch: Any) -> None:
     async with source_ops.sources_lease(source.org, source.namespace):
-        # A worker row queues no mirror cleanup, as in namespace retirement.
-        pending = False if is_worker_source(source) else await source_ops._queue_retirement(source)
-        current = await source_store.latest_source(source.org, source.namespace, source.name, ch=ch)
-        if (
-            current is not None
-            and current.credential_mode == "crawl"
-            and current.source_id == source.source_id
-        ):
+        latest = await source_store.latest_source(source.org, source.namespace, source.name, ch=ch)
+        current = latest if latest is not None and latest.source_id == source.source_id else None
+        # A worker row, in the version read or the one rewritten, queues no mirror cleanup,
+        # as in namespace retirement.
+        worker = is_worker_source(source) or (current is not None and is_worker_source(current))
+        pending = False if worker else await source_ops._queue_retirement(source)
+        if current is not None and current.credential_mode == "crawl":
             retired = source_ops._retired(current, pending)
             await source_store.insert_source(
                 dataclasses.replace(retired, crawl_generation=""), ch=ch
