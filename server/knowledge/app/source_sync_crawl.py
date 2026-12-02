@@ -130,12 +130,10 @@ async def turn(
     run: sync.Pass,
     *,
     bounds: crawl_expansion.Limits | None = None,
-    maximum_files: int | None = None,
 ) -> sync.TurnResult:
     """Publish only a complete observation under the exact retained registration."""
     set_query_tag("knowledge.crawl.sync")
     bounds = bounds or crawl_authority.configured_bounds()
-    maximum_files = settings.knowledge_crawl_max_files if maximum_files is None else maximum_files
     # The pass stops new work at its budget; the authority lasts a little longer, so the
     # checks that close a cut turn and its listing guard still run. The options are read
     # only once `resolve` has validated them.
@@ -151,7 +149,11 @@ async def turn(
     started = datetime.now(UTC)
     try:
         expansion, files = await observe(
-            authority, run, maximum_files=maximum_files, observations=observations, result=result
+            authority,
+            run,
+            maximum_files=settings.knowledge_crawl_max_files,
+            observations=observations,
+            result=result,
         )
     except TimeoutError:
         # The pass ran out before every person was listed: nothing is published and the
