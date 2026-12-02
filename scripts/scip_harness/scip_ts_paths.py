@@ -196,7 +196,11 @@ def _parse_tsconfig(text: str) -> dict[str, Any] | None:
         text,
         flags=re.S,
     )
-    stripped = re.sub(r",(\s*[}\]])", r"\1", stripped)
+    stripped = re.sub(
+        r'("(?:\\.|[^"\\])*")|,(?=\s*[}\]])',
+        lambda m: m.group(1) or "",
+        stripped,
+    )
     try:
         cfg = json.loads(stripped)
     except ValueError:

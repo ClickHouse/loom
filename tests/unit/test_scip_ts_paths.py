@@ -369,3 +369,11 @@ def test_a_named_config_over_a_rewritten_tsconfig_reads_what_the_project_wrote(
         "web": ["../../web/src/index.ts"],
         "@local/*": ["../../web/local/*"],
     }
+
+
+def test_trailing_comma_strip_leaves_a_quoted_value_alone() -> None:
+    cfg = _load("scip_ts_paths")._parse_tsconfig(
+        '{"compilerOptions": {"paths": {"@local": ["./file,].ts",],},},}'
+    )
+    assert cfg is not None
+    assert cfg["compilerOptions"]["paths"] == {"@local": ["./file,].ts"]}
