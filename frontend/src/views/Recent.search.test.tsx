@@ -223,6 +223,30 @@ describe("Recent search with one key written by two sessions", () => {
     expect(useStore.getState().inspectedScope).toEqual({ namespace: "bob", exact: true });
   });
 
+  it("marks only the opened row active when two namespaces hold the same key, agent, user and session", async () => {
+    const home = written("one", { value: "home note" });
+    const away = written("one", { value: "bob note", version: 2, version_text: "2" });
+    vi.mocked(listMemories).mockImplementation(async (id, _limit, opts) => ({
+      entries: opts?.contains ? [] : [(id as { namespace: string }).namespace === "bob" ? away : home],
+      total: 1,
+      today: 1,
+      truncated: false,
+    }));
+    vi.mocked(searchMemory).mockResolvedValue({
+      results: [ranked("one"), ranked("one", { namespace: "bob", version: 2, version_text: "2" })],
+      embedding_model: "fake",
+    } as never);
+    useStore.setState({ myNamespaces: [row("alice", "admin"), row("bob", "writer")] });
+    await search();
+
+    await screen.findByText("bob note");
+    const rows = await screen.findAllByRole("button", { name: /deploy_note/ });
+    expect(rows).toHaveLength(2);
+    await userEvent.click(rows[1]!);
+    expect(useStore.getState().inspectedScope).toEqual({ namespace: "bob", exact: true });
+    expect(document.querySelectorAll('[data-active]')).toHaveLength(1);
+  });
+
   it("builds a foreign hit's bulk identity in its own namespace, and holds it to that namespace's role", async () => {
     const away = written("one", { value: "bob note", version: 2, version_text: "2" });
     vi.mocked(listMemories).mockImplementation(async (id, _limit, opts) => ({

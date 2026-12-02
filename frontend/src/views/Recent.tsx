@@ -142,6 +142,7 @@ function MemoryList() {
   const inspect = useStore((s) => s.inspect);
   const inspectedAgent = useStore((s) => s.inspectedAgent);
   const inspectedOwner = useStore((s) => s.inspectedOwner);
+  const inspectedScope = useStore((s) => s.inspectedScope);
   // Bumped on memory writes from any surface so we re-fetch immediately
   // instead of waiting for the polling cycle.
   const memoriesVersion = useStore((s) => s.memoriesVersion);
@@ -1001,6 +1002,7 @@ function MemoryList() {
                 // The open row is the one opened, not another row of its key.
                 const isActive =
                   inspectedKey === e.memory_key &&
+                  (e.namespace || identity.namespace) === (inspectedScope?.namespace || identity.namespace) &&
                   (!inspectedAgent || inspectedAgent === "*" || inspectedAgent === e.agent) &&
                   (!inspectedOwner ||
                     (inspectedOwner.user_id === (e.user_id || "-") &&
