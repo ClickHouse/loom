@@ -608,3 +608,25 @@ async def test_registry_maintenance_cursor_follows_the_namespace_key(scan: str) 
             return []
 
     assert await getattr(source_push, scan)(after, ch=Ch()) == []
+
+
+@pytest.mark.asyncio
+async def test_push_setup_refuses_a_worker_source_for_good(env: SimpleNamespace) -> None:
+    from server.core.errors import ValidationError
+
+    await setup_notion(env)
+    await capture(env)
+    env.src = dataclasses.replace(env.src, credential_mode="worker")
+    calls = (
+        app.handle_configure(PushConfigureInput(org="org", namespace="docs", name="source")),
+        app.handle_status(PushStatusInput(org="org", namespace="docs", name="source")),
+    )
+    for call in calls:
+        with pytest.raises(ValidationError) as refused:
+            await call
+        assert refused.value.code == "SOURCE_WORKER_OWNED"
+    # Confirmation reads the source again under the lease.
+    reg = env.reg
+    with pytest.raises(ValidationError) as refused:
+        await app._fresh(reg)
+    assert refused.value.code == "SOURCE_WORKER_OWNED"

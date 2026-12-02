@@ -98,6 +98,7 @@ def callback_url(reg: PushRegistration) -> str:
 
 async def _source(input: PushSourceInput) -> KnowledgeSource:
     src = await sources._source_or_404(input.org, input.namespace, input.name)
+    sources._require_native(src)
     sources._require_served(src)
     await sources._require_source_namespace(src.org, src.namespace)
     return src
@@ -116,6 +117,7 @@ async def _fresh(reg: PushRegistration) -> KnowledgeSource:
         or fresh.kind != reg.provider
     ):
         raise DeliveryRefused("push setup no longer current")
+    sources._require_native(fresh)
     sources._require_served(fresh)
     await sources._require_source_namespace(reg.org, reg.namespace)
     await sources._require_no_erasure(reg.org, reg.namespace)
