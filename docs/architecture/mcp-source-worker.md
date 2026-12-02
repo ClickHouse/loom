@@ -52,6 +52,13 @@ refusal it is, not as the upstream error it caused; a read past its deadline ans
 the read with a fixed status and no upstream text: `unsupported`, `unavailable`,
 `timeout`, `overloaded`, `reconnect` or `denied`.
 
+A profile digest covers every parsed field and default, so a worker version that adds a
+field or changes a default, like a profile edit, changes the digests that records and
+grants are bound to. Each record and grant names one digest, so reads are refused as
+`denied` from the moment the records are rewritten until the new version serves: an
+upgrade that changes digests is a short read outage, which the README's procedure
+keeps to the switch itself.
+
 ## What it does not do
 
 The worker runs no local server commands, acquires no OAuth grant, refreshes no token and

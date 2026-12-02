@@ -335,16 +335,25 @@ class TestReadService(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(frames, ["http.response.start"])
         self.assertIsNotNone((await _admitted(service, self._token(self._live()), "live")).document)
 
-    async def test_a_revocation_during_a_read_that_times_out_answers_timeout(self) -> None:
-        # Past the deadline the read rechecks nothing: timeout wins over the revocation.
-        self.backend.release.clear()
-        read = asyncio.create_task(
-            _admitted(self._service(timeout=0.05), self._token(self._live()), "live")
-        )
-        await self.backend.started.wait()
-        self.backend.binding = self.backend.binding.model_copy(update={"generation": 2})
+    async def test_a_read_that_times_out_is_not_rechecked(self) -> None:
+        # The reader reports timeout after a revocation: timeout wins, with no recheck.
+        checks = 0
+        current = self.backend.current
+
+        async def counted(binding: ReadBinding) -> ConnectionBinding:
+            nonlocal checks
+            checks += 1
+            return await current(binding)
+
+        async def times_out(resource_id: str, *, authorize: CurrentAccess, deadline: float):
+            self.backend.binding = self.backend.binding.model_copy(update={"generation": 2})
+            raise ReadFailure("timeout")
+
+        self.backend.current = counted  # type: ignore[method-assign]
+        self.backend.read_exact = times_out  # type: ignore[method-assign]
         with self.assertRaisesRegex(ReadFailure, "^timeout$"):
-            await read
+            await _admitted(self._service(), self._token(self._live()), "live")
+        self.assertEqual(checks, 0)
 
     async def test_an_empty_document_is_unsupported(self) -> None:
         self.backend.payload = ""

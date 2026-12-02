@@ -177,8 +177,6 @@ class ReadService:
     def _check_document(self, binding: ReadBinding, document: Document) -> str:
         if document.resource_id != binding.resource_id:
             raise ReadFailure("denied")
-        if len(document.text) > self._limits.content_bytes:
-            raise ReadFailure("unsupported")
         metadata = (
             (document.title, 4096),
             (document.revision, 2048),
