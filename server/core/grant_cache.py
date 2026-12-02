@@ -38,6 +38,7 @@ from typing import Any
 from server.core import readiness
 from server.core.errors import BackendUnavailableError
 from server.core.grant_sql import GRANT_RANK_SQL, LIVE_GRANT, VERIFIED_EMAIL_SQL
+from server.core.logging_config import log_value
 from server.core.principals import has_aliases
 from server.settings import settings
 
@@ -224,7 +225,9 @@ async def changed(org: str, subjects: Iterable[str] | None = None, *, kind: str 
             settings={"async_insert": 0, "wait_for_async_insert": 1, "insert_deduplicate": 0},
         )
     except Exception as e:  # noqa: BLE001 — the grant write landed; the TTL bounds it elsewhere
-        log.warning("grant cache: watermark for org %s not written: %s", org, e)
+        log.warning(
+            "grant cache: watermark for org %s not written: %s", log_value(org), log_value(e)
+        )
     from server.core import pg
 
     # Who may read which peer changed: a write admitted before it starts over.

@@ -610,7 +610,7 @@ Search the user's uploaded document library — bills, contracts, receipts, resu
 
 ## `knowledge.source.add`
 
-Register a document source on a namespace: a kind, what it reads (items and links, or a config) and a read-only credential.
+Register a document source on a namespace: a kind, what it reads (items and links, or a config) and how it reads them, a read-only shared credential or the caller's own connected account.
 
 `POST /v1/knowledge.source.add` · MCP `loom_knowledge_source_add` · role `writer` · write · audited · not listed under the MCP `all` toolset
 
@@ -643,7 +643,7 @@ Register a document source on a namespace: a kind, what it reads (items and link
 
 ## `knowledge.source.check`
 
-Probe a registered document source with its stored credential now (a check of every item, or of the 20 added last, and a listing), nothing written.
+Probe a registered document source with its stored credential or its owner's connection now (a check of every item, or of the 20 added last, and a listing), nothing written.
 
 `POST /v1/knowledge.source.check` · MCP `loom_knowledge_source_check` · role `writer` · idempotent · not listed under the MCP `all` toolset
 
@@ -682,13 +682,14 @@ One registered document source: its items, its sync state and the documents it w
 | `name` | `str` | The source's name. |
 | `kind` | `str` | The source's kind. |
 | `credential_mode` | `str` | The registration's credential class; never the credential or account identity. |
+| `owned_by_caller` | `bool` | Whether the caller is this connected source's canonical owner; false when that cannot be verified. |
 | `access` | `str` | Namespace-wide or checked mirrored document access. |
 | `crawl_options` | `dict[str, Any]` | Crawl selectors, only for a current org and namespace administrator. |
 | `owner_subject` | `str` | Canonical connected owner, only in the owner's permitted detail projection. |
 | `items` | `list[dict[str, Any]]` | The things the source reads; [] for a recording source. |
 | `include` | `list[str]` | The file kinds a gdrive source reads; [] for another kind. |
 | `config` | `dict[str, Any]` | The source's config in the form that names ids per kind, or {} when an item has no place in it; never a credential. |
-| `created_by` | `str` | Token subject of the admin who added it; '' with auth off. |
+| `created_by` | `str` | Token subject of whoever added it (a connected source's owner); '' with auth off. |
 | `created_at` | `str` | When it was added, ISO UTC. |
 | `sync` | `KnowledgeSourceSync` | The source's sync state: a waiting request and the last pass. |
 | `documents` | `list[KnowledgeSourceDocument]` | The source's live documents, most recently ingested first, at most 200. |

@@ -535,7 +535,7 @@ def test_list_pages_are_paced(
         slept.append(seconds)
 
     monkeypatch.setattr(linear, "PAGE_PACE_S", 0.5)
-    monkeypatch.setattr(linear, "_sleep", _sleep)
+    monkeypatch.setattr(linear, "pause", _sleep)
     tracker.projects[PROJECT] = [_node(n, f"2026-01-0{n}T00:00:00.000Z") for n in (1, 2, 3, 4, 5)]
     _sync()
     assert slept == [0.5, 0.5]  # three pages of the first project, one of the other

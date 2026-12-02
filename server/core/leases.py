@@ -39,6 +39,7 @@ from typing import Any
 
 from server.core.background import TaskSet
 from server.core.errors import BackendUnavailableError
+from server.core.logging_config import log_value
 from server.core.shielded import finish_cleanup
 
 log = logging.getLogger("loom.leases")
@@ -173,7 +174,11 @@ class Lease:
             await self.ch.execute(LOCK_RELEASE, params=self._params())
             self._sent = False
         except Exception as e:  # noqa: BLE001 — the lease expires by its TTL
-            log.warning("lease %s: release failed (%s); it expires by its TTL", self.name, e)
+            log.warning(
+                "lease %s: release failed (%s); it expires by its TTL",
+                log_value(self.name),
+                log_value(e),
+            )
 
     def let_expire(self) -> None:
         """Stop renewing and leave the key to expire by its TTL, judged on the
@@ -223,10 +228,15 @@ class Lease:
                     break
                 pause = self.ttl_s / 6
             except Exception as e:  # noqa: BLE001 — retried until half the TTL has passed
-                log.warning("lease %s: renewal failed: %s: %s", self.name, type(e).__name__, e)
+                log.warning(
+                    "lease %s: renewal failed: %s: %s",
+                    log_value(self.name),
+                    type(e).__name__,
+                    log_value(e),
+                )
                 pause = self.ttl_s / 12
         self.lost = True
-        log.error("lease %s lost: another process may hold it now", self.name)
+        log.error("lease %s lost: another process may hold it now", log_value(self.name))
         if on_lost is not None:
             on_lost()
 
@@ -273,7 +283,11 @@ class Lease:
         won = await self._holder_row() == (self.holder, False)
         self._sent = won
         if won:
-            log.info("lease %s: took over from %s (stopped renewing)", self.name, holder)
+            log.info(
+                "lease %s: took over from %s (stopped renewing)",
+                log_value(self.name),
+                log_value(holder),
+            )
         return won
 
     async def _keeper_renew(self) -> bool:

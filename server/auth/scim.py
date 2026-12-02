@@ -34,6 +34,7 @@ from server.core import leases, scim_tokens, shielded
 from server.core.ch import get_client, own_write_reads
 from server.core.datetimes import as_aware_utc
 from server.core.grant_sql import LIVE_GRANT
+from server.core.logging_config import log_value
 from server.core.scim_tokens import tokens as tokens
 from server.core.versions import next_version
 from server.observability import audit
@@ -314,7 +315,8 @@ def _note_another_name(uid: str, user_name: str, email: str) -> None:
     if normalized(user_name) != normalized(email):
         # Deactivations follow the email: say so where an operator will look.
         log.warning(
-            "scim: user %s has a userName other than its email; Loom keys on the email", uid
+            "scim: user %s has a userName other than its email; Loom keys on the email",
+            log_value(uid),
         )
 
 

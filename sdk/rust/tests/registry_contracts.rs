@@ -4092,6 +4092,11 @@ fn knowledge_source_inspect() {
         "knowledge.source.inspect:credential_mode"
     );
     assert_eq!(
+        encoded["owned_by_caller"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "knowledge.source.inspect:owned_by_caller"
+    );
+    assert_eq!(
         encoded["access"],
         serde_json::from_str::<serde_json::Value>("\"namespace\"").unwrap(),
         "knowledge.source.inspect:access"

@@ -124,10 +124,16 @@ class Provisioner:
             os.fsync(stream.fileno())
         return row
 
-    def _cmd(self, command, *, data=None, timeout=None):
+    def _cmd(self, command, *, data=None, timeout=None, env=None):
         try:
             result = self.run(
-                command, input=data, capture_output=True, text=True, check=True, timeout=timeout
+                command,
+                input=data,
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=timeout,
+                env=env,
             )
         except subprocess.CalledProcessError as error:
             self._build_log(command, error.stdout, error.stderr, error.returncode)
@@ -175,9 +181,9 @@ class Provisioner:
         )
         return obj
 
-    def _create(self, kind, name, command):
+    def _create(self, kind, name, command, *, env=None):
         self._record("intent", kind=kind, name=name)
-        identifier = self._cmd(command).stdout.strip()
+        identifier = self._cmd(command, env=env).stdout.strip()
         require(identifier, "Docker returned no resource identity")
         self._owned(kind, identifier)
         self._record("created", kind=kind, name=name, id=identifier)
@@ -185,6 +191,13 @@ class Provisioner:
 
     def create_container(self, name, command):
         return self._create("container", name, command)
+
+    def _create_with_env(self, name, command, variables):
+        # The Docker client reads bare --env keys from its own environment.
+        env_args = [arg for key in variables for arg in ("--env", key)]
+        return self._create(
+            "container", name, [*command[:-1], *env_args, command[-1]], env=os.environ | variables
+        )
 
     def remove_container(self, name, identifier):
         try:
@@ -387,7 +400,7 @@ class Provisioner:
                 "harbor/index.py",
                 "harbor/index_setup.py",
                 "harbor/source_tree.py",
-                "harbor/Provisioner.Dockerfile",
+                "harbor/runtime-stage.dockerfile.inc",
             )
         ]
         require(names, "No public native source files were selected")
@@ -405,33 +418,23 @@ class Provisioner:
         from .build_recipe import native_recipe
 
         production = context / "Dockerfile"
-        production.write_text(native_recipe(production.read_text()))
+        runtime = context / "examples/software_factory/harbor/runtime-stage.dockerfile.inc"
+        production.write_text(native_recipe(production.read_text()) + "\n" + runtime.read_text())
         manifest["Dockerfile"] = sha(production)
         save(self.output / "build-source-manifest.json", manifest)
         return context
 
     def _build_images(self, context):
-        builder = self.output / "local-models.image"
         image = self.output / "runtime.image"
-        for target, path, extra in [
-            ("local-models", builder, ["--target", "local-models"]),
-            ("runtime", image, []),
-        ]:
-            if target == "runtime":
-                identifier = builder.read_text().strip()
-                builder_image = self._owned("image", identifier)
-                require(
-                    self._inspect("image", self.prefix + "-local-models")["Id"]
-                    == builder_image["Id"],
-                    "Native model image tag differs from its recorded image ID",
-                )
-                extra = [
-                    "--file",
-                    str(context / "examples/software_factory/harbor/Provisioner.Dockerfile"),
-                    "--build-arg",
-                    "LOCAL_MODELS_IMAGE=" + self.prefix + "-local-models",
-                ]
-            self.build_image(self.prefix + "-" + target, context, path, flags=extra)
+        self.build_image(
+            self.prefix + "-local-models",
+            context,
+            self.output / "local-models.image",
+            flags=["--target", "local-models"],
+        )
+        self.build_image(
+            self.prefix + "-runtime", context, image, flags=["--target", "factory-runtime"]
+        )
         return image
 
     def start(self):
@@ -535,13 +538,12 @@ class Provisioner:
         image = self._build_images(context)
         ch_secret = secrets.token_hex(24)
         jwt = secrets.token_hex(32)
-        ch_env = self.output / "private/ch.env"
-        ch_env.write_text(
-            "CLICKHOUSE_DB=loom\nCLICKHOUSE_USER=loom\nCLICKHOUSE_PASSWORD="
-            + ch_secret
-            + "\nCLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1\n"
-        )
-        os.chmod(ch_env, 0o600)
+        ch_env = {
+            "CLICKHOUSE_DB": "loom",
+            "CLICKHOUSE_USER": "loom",
+            "CLICKHOUSE_PASSWORD": ch_secret,
+            "CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT": "1",
+        }
         settings = {
             "version": 1,
             "settings": {
@@ -566,24 +568,18 @@ class Provisioner:
         }
         save(self.output / "runtime-config/settings.json", settings)
         (self.output / "runtime-config/repos.env").write_text("")
-        server_env = self.output / "private/server.env"
-        server_env.write_text(
-            "LOOM_CH_USER=loom\nLOOM_CH_PASSWORD="
-            + ch_secret
-            + "\nLOOM_JWT_SECRET="
-            + jwt
-            + "\nANTHROPIC_API_KEY="
-            + gateway["token"]
-            + "\nLOOM_ANTHROPIC_BASE_URL="
-            + gateway["url"]
-            + "\nLOOM_SETTINGS_FILE=/runtime-config/settings.json"
-            + "\nLOOM_ENV_FILE=/runtime-config/repos.env\nLOOM_BUILD_COMMIT="
-            + commit
-            + "\nLOOM_INSTANCE_LABEL="
-            + self.prefix
-            + "\nLOOM_BIND_HOST=127.0.0.1\n"
-        )
-        os.chmod(server_env, 0o600)
+        server_env = {
+            "LOOM_CH_USER": "loom",
+            "LOOM_CH_PASSWORD": ch_secret,
+            "LOOM_JWT_SECRET": jwt,
+            "ANTHROPIC_API_KEY": gateway["token"],
+            "LOOM_ANTHROPIC_BASE_URL": gateway["url"],
+            "LOOM_SETTINGS_FILE": "/runtime-config/settings.json",
+            "LOOM_ENV_FILE": "/runtime-config/repos.env",
+            "LOOM_BUILD_COMMIT": commit,
+            "LOOM_INSTANCE_LABEL": self.prefix,
+            "LOOM_BIND_HOST": "127.0.0.1",
+        }
         volume = self._create(
             "volume",
             self.prefix + "-data",
@@ -611,8 +607,6 @@ class Provisioner:
             "4g",
             "--cpus",
             "2",
-            "--env-file",
-            str(ch_env),
             "--tmpfs",
             "/var/log/clickhouse-server:rw,nosuid,nodev,size=128m,mode=1777",
             "--ulimit",
@@ -637,7 +631,7 @@ class Provisioner:
             f"type=bind,source={self.source_root}/deploy/lemmagen3,target=/var/lib/clickhouse/lemmagen3,readonly",
             CH_IMAGE,
         ]
-        ch = self._create("container", ch_name, command)
+        ch = self._create_with_env(ch_name, command, ch_env)
         self._cmd(["docker", "start", ch])
         self._wait_clickhouse(ch_name, ch_secret)
         server_name = self.prefix + "-loom"
@@ -661,8 +655,6 @@ class Provisioner:
             "ALL",
             "--security-opt",
             "no-new-privileges",
-            "--env-file",
-            str(server_env),
             "--publish",
             "127.0.0.1::7777",
             "--mount",
@@ -671,7 +663,7 @@ class Provisioner:
             f"type=bind,source={self.output}/mirrors,target={self.output}/mirrors,readonly",
             image.read_text().strip(),
         ]
-        server = self._create("container", server_name, command)
+        server = self._create_with_env(server_name, command, server_env)
         self._cmd(["docker", "start", server])
         self.runtime = {
             "schema_version": 1,

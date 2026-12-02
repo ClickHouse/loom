@@ -38,6 +38,7 @@ from server.core.ch_errors import (
     error_line,
     is_replica_bound_error,
     is_shared_memory_limit,
+    is_throw_if_refusal,
     is_transient_network_error,
     is_unknown_quantized_setting,
     strip_quantized_setting,
@@ -757,7 +758,7 @@ def late_send(e: BaseException, what: str) -> Exception | None:
     None for any other error."""
     from server.core.errors import BackendUnavailableError
 
-    if DEADLINE_MESSAGE not in str(e):
+    if not is_throw_if_refusal(e, DEADLINE_MESSAGE):
         return None
     return BackendUnavailableError(f"{what} reached the server too late; retry")
 
@@ -1664,7 +1665,7 @@ class CHClient:
                     late = late_send(e, f"rmt carry: a write to {table}")
                     if late is not None:
                         raise late from None  # a fresh send gets a new deadline
-                    if FENCE_MESSAGE not in str(e):
+                    if not is_throw_if_refusal(e, FENCE_MESSAGE):
                         raise
                     rmt_carry.invalidate(table)
 

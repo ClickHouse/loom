@@ -1,5 +1,6 @@
-"""Wire models of `knowledge.source.*`: the document sources a namespace's admins
-register for Loom to pull from. No output carries a credential."""
+"""Wire models of `knowledge.source.*`: the document sources a namespace's admins, or
+its writers from their own connected accounts, register for Loom to pull from. No
+output carries a credential."""
 
 from __future__ import annotations
 
@@ -109,6 +110,9 @@ class KnowledgeSourceEntry(BaseModel):
     kind: str
     # The registration's credential class; never the credential or account identity.
     credential_mode: str = "shared"
+    # Whether the caller is this connected source's canonical owner; false when that cannot
+    # be verified. Its private details may still be withheld (no items, empty sync).
+    owned_by_caller: bool = False
     # Namespace-wide or checked mirrored document access.
     access: str = "namespace"
     # Crawl selectors, only for a current org and namespace administrator.
@@ -123,7 +127,7 @@ class KnowledgeSourceEntry(BaseModel):
     # The source's config in the form that names ids per kind, or {} when an item
     # has no place in it; never a credential.
     config: dict[str, Any] = Field(default_factory=dict)
-    # Token subject of the admin who added it; '' with auth off.
+    # Token subject of whoever added it (a connected source's owner); '' with auth off.
     created_by: str = ""
     # When it was added, ISO UTC.
     created_at: str = ""
@@ -220,14 +224,16 @@ class KnowledgeSourceCrawlProof(BaseModel):
 
 
 class KnowledgeSourceAddInput(BaseModel):
-    """Register a document source on a namespace: a kind, what it reads (items
-    and links, or a config) and a read-only credential. A namespace admin may. The
-    credential is probed (a check of every item, or of the 20 given last, and a
-    listing) before anything is stored; a probe that fails stores nothing. A name is
-    refused while documents the sync worker wrote for an earlier source of that name
-    are live. The credential is stored encrypted and never returned. A crawl source
-    requires current org and namespace administration, and its probe checks the
-    delegation, not the items: each turn checks the items as each selected person."""
+    """Register a document source on a namespace: a kind, what it reads (items and
+    links, or a config) and how it reads them, a read-only shared credential or the
+    caller's own connected account. A namespace admin may with a shared credential, and a
+    writer with their own connected account. Access is probed (a check of every item, or
+    of the 20 given last, and a listing) before anything is stored; a probe that fails
+    stores nothing. A name is refused while documents the sync worker wrote for an
+    earlier source of that name are live. A shared credential is stored encrypted and
+    never returned; a connected source stores none. A crawl source requires current org
+    and namespace administration, and its probe checks the delegation, not the items:
+    each turn checks the items as each selected person."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(
@@ -311,13 +317,14 @@ class KnowledgeSourceAddOutput(BaseModel):
 
 class KnowledgeSourceUpdateInput(BaseModel):
     """Add items to a registered document source or remove them, or change a gdrive
-    source's file kinds. A namespace admin may. The added items are probed with the
-    stored credential (every one, or the 20 given last) before anything is stored, and
-    a changed `include` probes the file items the source keeps; a probe that fails
-    stores nothing. Removing every item is refused: remove the source instead. A
-    crawl update requires org and namespace administration and reapproves its
-    exact selectors, items and credential for a fresh generation; it probes the
-    delegation, not the items, which each turn checks as each selected person."""
+    source's file kinds. A namespace admin may for a shared source, and its owner, with
+    writer, for a connected one. The added items are probed with the source's credential
+    or its owner's connection (every one, or the 20 given last) before anything is
+    stored, and a changed `include` probes the file items the source keeps; a probe that
+    fails stores nothing. Removing every item is refused: remove the source instead. A
+    crawl update requires org and namespace administration and reapproves its exact
+    selectors, items and credential for a fresh generation; it probes the delegation,
+    not the items, which each turn checks as each selected person."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")
@@ -444,6 +451,9 @@ class KnowledgeSourceInspectOutput(BaseModel):
     kind: str
     # The registration's credential class; never the credential or account identity.
     credential_mode: str = "shared"
+    # Whether the caller is this connected source's canonical owner; false when that cannot
+    # be verified. Its private details may still be withheld (no items, empty sync).
+    owned_by_caller: bool = False
     # Namespace-wide or checked mirrored document access.
     access: str = "namespace"
     # Crawl selectors, only for a current org and namespace administrator.
@@ -457,7 +467,7 @@ class KnowledgeSourceInspectOutput(BaseModel):
     # The source's config in the form that names ids per kind, or {} when an item
     # has no place in it; never a credential.
     config: dict[str, Any] = Field(default_factory=dict)
-    # Token subject of the admin who added it; '' with auth off.
+    # Token subject of whoever added it (a connected source's owner); '' with auth off.
     created_by: str = ""
     # When it was added, ISO UTC.
     created_at: str = ""
@@ -468,12 +478,12 @@ class KnowledgeSourceInspectOutput(BaseModel):
 
 
 class KnowledgeSourceCheckInput(BaseModel):
-    """Probe a registered document source with its stored credential now (a check of
-    every item, or of the 20 added last, and a listing), nothing written. A namespace
-    admin may; a connected owner may also check their own source. An administrator
-    checking another person's connection receives source-level standing only. A
-    crawl check requires org and namespace administration and proves delegated
-    scope standing without returning item titles or counts."""
+    """Probe a registered document source with its stored credential or its owner's
+    connection now (a check of every item, or of the 20 added last, and a listing),
+    nothing written. A namespace admin may; a connected owner may also check their own
+    source. An administrator checking another person's connection receives source-level
+    standing only. A crawl check requires org and namespace administration and proves
+    delegated scope standing without returning item titles or counts."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")
@@ -534,16 +544,16 @@ class KnowledgeSourceRotateOutput(BaseModel):
 
 class KnowledgeSourceRemoveInput(BaseModel):
     """Retire a registered document source: its registry row goes inactive and its
-    credential is cleared. A namespace source's documents stay; with `delete_documents` true the
-    request to retire them is recorded on the row, and the sync worker retires them
-    over its next passes. With `delete_documents` true it also takes a source already
-    retired (removed keeping its documents, or retired with its namespace), so those
-    documents can still go; without it such a source answers SOURCE_NOT_FOUND. A
-    namespace admin may, and for a crawl source only one who also holds the org-wide
-    role; `confirm` must equal the name. A mirrored source always queues retirement of
-    its own copies, regardless of `delete_documents`, and answers no document count. A
-    crawl source an offline restore retired answers CREDENTIAL_REFUSED: the restore
-    already queued its copies."""
+    credential is cleared. A namespace source's documents stay; with `delete_documents`
+    true the request to retire them is recorded on the row, and the sync worker retires
+    them over its next passes. With `delete_documents` true it also takes a source
+    already retired (removed keeping its documents, or retired with its namespace), so
+    those documents can still go; without it such a source answers SOURCE_NOT_FOUND. A
+    namespace admin may, a connected source's owner with writer, and for a crawl source
+    only an admin who also holds the org-wide role; `confirm` must equal the name. A
+    mirrored source always queues retirement of its own copies, regardless of
+    `delete_documents`, and answers no document count. A crawl source an offline restore
+    retired answers CREDENTIAL_REFUSED: the restore already queued its copies."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")
@@ -568,8 +578,8 @@ class KnowledgeSourceRemoveOutput(BaseModel):
 class KnowledgeSourceSyncNowInput(BaseModel):
     """Record a request to sync one document source in its sync state: the sync
     worker starts its next pass with it. Nothing is fetched on the request. A
-    namespace admin may, and for a crawl source only one who also holds the org-wide
-    role."""
+    namespace admin may, a connected source's owner with writer, and for a crawl source
+    only an admin who also holds the org-wide role."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")

@@ -2294,6 +2294,10 @@ export interface ConnectionListInput {
 export interface ConnectionEntry {
   kind: "gdrive" | "notion" | "linear";
   connected: boolean;
+  /** Whether this deployment is configured to start consent for the provider; an older server omits it, which reads as available. */
+  connect_available?: boolean;
+  /** Whether an active connection is stored, usable or not: connecting again replaces it and retires the sources that use it. */
+  stored?: boolean;
   account_email?: string | null;
   scopes?: string[];
   connect_url: string;
@@ -4605,6 +4609,7 @@ export interface KnowledgeSourceInspectOutput {
   name: string;
   kind: string;
   credential_mode?: string;
+  owned_by_caller?: boolean;
   access?: string;
   crawl_options?: Record<string, unknown>;
   owner_subject?: string;
@@ -4628,6 +4633,7 @@ export interface KnowledgeSourceEntry {
   name: string;
   kind: string;
   credential_mode?: string;
+  owned_by_caller?: boolean;
   access?: string;
   crawl_options?: Record<string, unknown>;
   owner_subject?: string;

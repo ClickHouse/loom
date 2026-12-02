@@ -8700,6 +8700,8 @@ class ConnectionListOutput(TypedDict, total=False):
 class ConnectionEntry(TypedDict, total=False):
     kind: Required[Literal["gdrive", "notion", "linear"]]
     connected: Required[bool]
+    connect_available: NotRequired[bool]
+    stored: NotRequired[bool]
     account_email: NotRequired[Optional[str]]
     scopes: NotRequired[list[str]]
     connect_url: Required[str]
@@ -11987,7 +11989,7 @@ class SearchHit(TypedDict, total=False):
 
 
 class KnowledgeSourceAddInput(TypedDict, total=False):
-    "Register a document source on a namespace: a kind, what it reads (items"
+    "Register a document source on a namespace: a kind, what it reads (items and"
 
     org: Required[str]
     namespace: Required[str]
@@ -12018,7 +12020,7 @@ class KnowledgeSourceCrawlSubject(TypedDict, total=False):
 
 
 class KnowledgeSourceAddBody(TypedDict, total=False):
-    "Register a document source on a namespace: a kind, what it reads (items"
+    "Register a document source on a namespace: a kind, what it reads (items and"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -12066,7 +12068,7 @@ class KnowledgeSourceProbe(TypedDict, total=False):
 
 
 class KnowledgeSourceCheckInput(TypedDict, total=False):
-    "Probe a registered document source with its stored credential now (a check of"
+    "Probe a registered document source with its stored credential or its owner's"
 
     org: Required[str]
     namespace: Required[str]
@@ -12074,7 +12076,7 @@ class KnowledgeSourceCheckInput(TypedDict, total=False):
 
 
 class KnowledgeSourceCheckBody(TypedDict, total=False):
-    "Probe a registered document source with its stored credential now (a check of"
+    "Probe a registered document source with its stored credential or its owner's"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -12113,6 +12115,7 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     name: Required[str]
     kind: Required[str]
     credential_mode: NotRequired[str]
+    owned_by_caller: NotRequired[bool]
     access: NotRequired[str]
     crawl_options: NotRequired[dict[str, Any]]
     owner_subject: NotRequired[str]
@@ -12178,6 +12181,7 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     name: Required[str]
     kind: Required[str]
     credential_mode: NotRequired[str]
+    owned_by_caller: NotRequired[bool]
     access: NotRequired[str]
     crawl_options: NotRequired[dict[str, Any]]
     owner_subject: NotRequired[str]
