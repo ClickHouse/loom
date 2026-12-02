@@ -378,13 +378,64 @@ def _touched_rows_for_diff(
 
 
 def unmapped_changes(definitions: list[dict[str, Any]], changes: dict[str, list[Hunk]]) -> bool:
-    """Whether a changed line of a source file sits in no function the index holds:
-    outside every definition, in a class body, or in a file with no definition row
-    (code.test_gate's `unmapped_changes`). A test file's lines are not counted: its
-    functions are leaves of the graph. The touched functions are then a floor."""
-    src = {p: h for p, h in changes.items() if h and is_graphed_path(p) and not is_test_path(p)}
-    rows = [r for r in definitions if str(r["path"]) in src]
-    touched, _, missed = _touched_rows_for_diff(rows, src)
-    held = {str(r["path"]) for r in rows}
-    in_class = any(str(r.get("kind")) == "class" for r in touched)
-    return bool(missed) or in_class or any(p not in held for p in src)
+    """Whether a changed line of a source file sits in no function the index holds
+    (code.test_gate's `unmapped_changes`, `unmapped_lines`). The touched functions are
+    then a floor."""
+    return bool(unmapped_lines(definitions, changes))
+
+
+def unmapped_lines(
+    definitions: list[dict[str, Any]], changes: dict[str, list[Hunk]]
+) -> dict[str, list[tuple[int, int, bool]]]:
+    """Per source file, the changed lines that sit in no function the index holds:
+    outside every definition, in a class body, or in a file with no definition row. Each
+    is a range `(first, last, False)` of old-side lines the diff removes or replaces, or
+    `(after, after, True)` for a run it inserts after old line `after`. A test file's
+    lines are not counted: its functions are leaves of the graph. Lines outside every
+    definition are walked as ranges, so the cost follows the file's extent and not what
+    the hunk headers claim."""
+    by_path: dict[str, list[dict[str, Any]]] = {}
+    for r in definitions:
+        by_path.setdefault(str(r["path"]), []).append(r)
+    out: dict[str, list[tuple[int, int, bool]]] = {}
+    for p, hunks in changes.items():
+        if not hunks or not is_graphed_path(p) or is_test_path(p):
+            continue
+        spans = _FileSpans(by_path.get(p, []), hunks, indented=lang_for_path(p) == "python")
+        missed: list[tuple[int, int, bool]] = []
+        for hunk in hunks:
+            named = spans.header_row(hunk) if hunk.name and not spans.holds(hunk) else None
+            if named is not None:
+                if str(named.get("kind")) == "class":
+                    missed += [(a, b, False) for a, b in hunk.removed]
+                    missed += [(i.after, i.after, True) for i in hunk.inserted]
+                continue
+            removed = cr.merge_ranges(hunk.removed)
+            inside = _clip(removed, spans.covered)
+            missed += [(a, b, False) for a, b in _outside(removed, inside)]
+            lines = [n for a, b in inside for n in range(a, b + 1)]
+            owners = _innermost(spans.rows, lines)
+            missed += [(n, n, False) for n in lines if str(owners[n].get("kind")) == "class"]
+            for ins in hunk.inserted:
+                row = spans.inserted_in(ins)
+                if row is None or str(row.get("kind")) == "class":
+                    missed.append((ins.after, ins.after, True))
+        if missed:
+            out[p] = missed
+    return out
+
+
+def _outside(ranges: list[cr.Range], inside: list[cr.Range]) -> list[cr.Range]:
+    """The parts of `ranges` not in `inside`, the parts of them `_clip` kept."""
+    out: list[cr.Range] = []
+    j = 0
+    for a, b in ranges:
+        at = a
+        while j < len(inside) and inside[j][0] <= b:
+            if inside[j][0] > at:
+                out.append((at, inside[j][0] - 1))
+            at = max(at, inside[j][1] + 1)
+            j += 1
+        if at <= b:
+            out.append((at, b))
+    return out

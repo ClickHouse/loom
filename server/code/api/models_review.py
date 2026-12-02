@@ -183,7 +183,8 @@ class CodeReviewBriefOutput(BaseModel):
     # `rows_total` counts every row, of which `paths` stores the first 200; `failed` names
     # the reads of a section that raised, among its causes; `symbols` adds `collapsed`
     # ({registration | factory | constructor | one_line: count}) for the wiring the PR
-    # adds that it lists as counts, not rows, and marks a function the PR adds `via: added`.
+    # adds that it lists as counts, not rows, and marks a function an open PR's overlay
+    # adds `via: added`.
     sections: dict[str, dict[str, Any]] = Field(default_factory=dict)
     # Id of this call's trace row; pass it to `code.outcome`.
     trace_run_id: str = ""

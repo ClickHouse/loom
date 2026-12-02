@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
@@ -38,14 +39,18 @@ from server.code.app.index.review_brief import (
     canonical,
     class_member,
     decisions_of,
+    declared_name,
     deleted_ranges,
     failed_reads,
     failed_section,
     failure_cause,
     history_verdict,
+    inert_line,
+    old_side_text,
     parse_diff,
     paths_verdict,
     refused,
+    reversed_diff,
     section,
     settings_verdict,
     source_stems,
@@ -53,7 +58,7 @@ from server.code.app.index.review_brief import (
     wiring_kind,
 )
 from server.code.domain.index.epistemic import CAUSE_UNMAPPED
-from server.code.domain.index.verdicts import VERDICT_NO_SEEDS_IN_HUNKS
+from server.code.domain.index.test_gate import is_test_path
 
 logger = logging.getLogger(__name__)
 
@@ -74,6 +79,10 @@ async def build_brief(
     sections: dict[str, dict[str, Any]] = {}
     facts = parse_diff(inp.diff)
     paths = list(dict.fromkeys([*inp.changed_paths, *facts.paths]))
+    # A merged PR's diff is read from the merge commit, which the index holds: its old
+    # side's line numbers land on other code there below any net shift. An open PR's
+    # index rows are its base's, its diff's old side.
+    diff = inp.diff if inp.open else reversed_diff(inp.diff)
 
     impact: dict[str, Any] | None = None
     try:
@@ -83,7 +92,7 @@ async def build_brief(
                 "org": inp.org,
                 "namespace": inp.ns,
                 "files": paths[:IMPACT_SEED_FILES],
-                "diff": inp.diff[:MAX_DIFF_CHARS],
+                "diff": diff[:MAX_DIFF_CHARS],
                 "depth": 1,
                 "per_hop_limit": 200,
             },
@@ -92,20 +101,26 @@ async def build_brief(
         logger.info("review_brief: code.impact failed for PR %s: %s", inp.pr_number, e)
         sections["symbols"] = failed_section("code.impact", e)
 
-    sections["paths"] = _paths_section(impact, paths, inp)
-    every_touched = list((impact or {}).get("touched_symbols") or [])
+    sections["paths"] = _paths_section(impact, paths, inp, diff)
+    # A test the PR adds or changes is what a claim reads, never the subject of one
+    every_touched = [
+        t
+        for t in (impact or {}).get("touched_symbols") or []
+        if not is_test_path(str(t.get("path") or ""))
+    ]
     touched = every_touched[:MAX_SYMBOL_ROWS]
     fn_paths = [*(str(t.get("path") or "") for t in touched), *filter(_source_path, paths)]
     fn_rows, fn_whole = await _function_rows(inp, repo, fn_paths)
     if impact is not None:
         sections["symbols"] = await _symbols_section(
-            impact, every_touched, inp, repo, fn_rows, facts=facts, fn_whole=fn_whole
+            impact, every_touched, inp, repo, fn_rows, facts=facts, fn_whole=fn_whole, diff=diff
         )
     ranked = sorted(
         sections["symbols"].get("rows") or [],
         key=lambda r: (-int(r.get("callers_hop1") or 0), str(r.get("qualified_name") or "")),
     )
-    names = [str(r["qualified_name"]) for r in ranked]
+    # A claim and a record are read by name: overloads and C++ registrations share one
+    names = list(dict.fromkeys(str(r["qualified_name"]) for r in ranked))
     stems = source_stems(paths)
     setting_names = [n for n, _ in facts.settings][:MAX_SETTINGS]
     from server.code.domain.index.verdicts import is_graphed_path
@@ -172,21 +187,21 @@ def _cut(sec: dict[str, Any], cause: str, left: int) -> None:
 
 def _source_path(path: str) -> bool:
     """A file of a language the call graph is built for, and not a test: what impact's
-    `unmapped_changes` reads, and where the brief looks for the functions a PR adds."""
-    from server.code.domain.index.test_gate import is_test_path
+    `unmapped_changes` reads."""
     from server.code.domain.index.verdicts import is_graphed_path
 
     return is_graphed_path(path) and not is_test_path(path)
 
 
 def _paths_section(
-    impact: dict[str, Any] | None, paths: list[str], inp: BriefInputs
+    impact: dict[str, Any] | None, paths: list[str], inp: BriefInputs, diff: str
 ) -> dict[str, Any]:
     """Every changed path with its class (impact's where it read the path, which knows the
     paths the index does not hold, else `verdicts.paths_seen`'s), and as causes what of the
-    PR impact did not read: the diff (`diff_unread`), its tail past `MAX_DIFF_CHARS`
-    (`diff_cut`), the source paths past its file list (`not_read:<n>`). The rows are the
-    first `PATHS_ROWS` paths; `rows_total`, the verdict and the causes count every one."""
+    PR impact did not read: the diff (`diff_unread`), the tail of the `diff` it was sent
+    past `MAX_DIFF_CHARS` (`diff_cut`), the source paths past its file list
+    (`not_read:<n>`). The rows are the first `PATHS_ROWS` paths; `rows_total`, the verdict
+    and the causes count every one."""
     from server.code.domain.index.verdicts import PATH_CLASS_SRC, paths_seen
 
     read = {
@@ -198,7 +213,7 @@ def _paths_section(
         for e in paths_seen(paths, prefixes=inp.path_prefixes, limit=len(paths))
     ]
     causes = ["diff_unread"] if inp.changed_paths and not inp.diff else []
-    if len(inp.diff) > MAX_DIFF_CHARS:
+    if len(diff) > MAX_DIFF_CHARS:
         causes.append("diff_cut")
     unread = sum(1 for r in rows if r["class"] == PATH_CLASS_SRC and r["path"] not in read)
     if impact is not None and unread:
@@ -252,14 +267,12 @@ async def _symbols_section(
     *,
     facts: DiffFacts,
     fn_whole: bool,
+    diff: str,
 ) -> dict[str, Any]:
-    """The functions impact touched and, on a merged PR, the ones it adds (`_added_rows`),
-    the first `MAX_SYMBOL_ROWS` of them with their callers, less the wiring it adds
-    (`_collapse`). An open PR's index rows are its base's and its diff its head's: its
-    added functions come from the overlay, and nothing folds."""
-    added = [] if inp.open else _added_rows(fn_rows, facts.added, touched)
-    listed = [*touched, *added]
-    rows = [_symbol_row(t) for t in listed[:MAX_SYMBOL_ROWS]]
+    """The functions impact touched, the first `MAX_SYMBOL_ROWS` of them with their
+    callers, less the wiring the PR adds (`_collapse`). An open PR's index rows are its
+    base's and its diff its head's: nothing folds, and its `unmapped_changes` stands."""
+    rows = [_symbol_row(t) for t in touched[:MAX_SYMBOL_ROWS]]
     ids: dict[tuple[str, str], list[str]] = {}
     if rows and repo is not None:
         try:
@@ -268,15 +281,13 @@ async def _symbols_section(
             logger.info("review_brief: caller counts failed for PR %s: %s", inp.pr_number, e)
     rows.sort(key=lambda r: (-int(r["callers_hop1"]), r["qualified_name"], r["path"]))
     verdict = str(impact.get("verdict") or "") or ("touched" if rows else "no_symbols")
-    if added and verdict == VERDICT_NO_SEEDS_IN_HUNKS:
-        verdict = "touched"  # impact touched none, and the PR adds these
     kept, collapsed = (
         (rows, {}) if inp.open else await _collapse(rows, fn_rows, ids, facts.added, inp, repo)
     )
     causes = [str(c) for c in (impact.get("causes") or [])]
     if CAUSE_UNMAPPED in causes and fn_whole and not inp.open:
-        if not _unmapped(inp.diff, facts, fn_rows, listed):
-            causes.remove(CAUSE_UNMAPPED)  # each such line is in a function the PR adds
+        if await _explained(diff, inp, repo, fn_rows, touched):
+            causes.remove(CAUSE_UNMAPPED)
     by_hop: dict[Any, Any] = dict(impact.get("by_hop_counts") or {})
     hop1 = int(by_hop.get(1) or by_hop.get("1") or 0)
     folded = sum(collapsed.values())
@@ -292,7 +303,7 @@ async def _symbols_section(
     if collapsed:
         # The key rides only when the brief folded something
         out["collapsed"] = collapsed
-    _cut(out, NOT_READ, len(listed) - len(rows))
+    _cut(out, NOT_READ, len(touched) - len(rows))
     return out
 
 
@@ -305,77 +316,74 @@ def _symbol_row(t: dict[str, Any]) -> dict[str, Any]:
         "callers_hop1": 0,
         "fan_in": 0,
         "fan_in_nontest": 0,
-        # A function the PR adds: an open PR's overlay seed, or a merged PR's definition
-        # in lines it adds; the key rides only then
+        # A function an open PR's overlay seeds; the key rides only then
         **({"via": "added"} if str(t.get("via") or "") == "added" else {}),
     }
 
 
-def _added_rows(
+async def _explained(
+    diff: str,
+    inp: BriefInputs,
+    repo: Any,
     fn_rows: list[dict[str, Any]],
-    added: dict[str, list[tuple[int, int]]],
     touched: list[dict[str, Any]],
-) -> list[dict[str, Any]]:
-    """The functions a merged PR adds, as `touched_symbols` rows with `via: added`: a
-    function of a source file whose first line lies in a run of lines the diff adds where
-    it deletes none. The index's rows at its head hold the merged PR's own lines while the
-    file has not changed since. Impact maps a diff on its old side, where an added function
-    has no line, so it touches none of these."""
-    seen = {
-        (
-            str(t.get("path") or ""),
-            str(t.get("qualified_name") or ""),
-            int(t.get("start_line") or 0),
-        )
-        for t in touched
-    }
-    out: list[dict[str, Any]] = []
-    for f in sorted(fn_rows, key=lambda f: (str(f.get("path")), int(f.get("start_line") or 0))):
-        path, qn, start = str(f["path"]), str(f["qualified_name"]), int(f.get("start_line") or 0)
-        if str(f.get("kind")) in _CLASS_KINDS or (path, qn, start) in seen:
-            continue
-        if _source_path(path) and any(a <= start <= b for a, b in added.get(path) or []):
-            out.append(
-                {"qualified_name": qn, "path": path, "start_line": start, "tier": f.get("tier")}
-                | {"via": "added"}
-            )
-    return out
-
-
-def _unmapped(
-    diff: str, facts: DiffFacts, fn_rows: list[dict[str, Any]], listed: list[dict[str, Any]]
 ) -> bool:
-    """Whether a changed source line sits in no function the section lists or folds. A
-    line the PR removes or replaces is read as impact reads it (`diff.unmapped_changes`);
-    a line it adds where it deletes none is read on the new side, where the index's rows
-    at its head hold it: it is mapped when it is blank or a listed function's extent holds
-    it, so a comment, an include or a class member the PR adds is not."""
+    """Whether every changed source line impact maps to no function (`diff.unmapped_lines`
+    over the same `diff` and rows) has no behaviour of its own (`inert_line`), or declares
+    a name (`declared_name`) that is a touched function's or that a touched function's
+    text at the indexed head uses: a prototype, a data member, an `extern` constant. A
+    member or declaration no touched function names changes functions the brief does
+    not list, so it stays a change in no function."""
     from server.code.app.symbol.diff import (
         DEFINITION_KINDS,
         _parse_unified_diff_full,
-        unmapped_changes,
+        unmapped_lines,
     )
 
     _, _, changes = _parse_unified_diff_full(diff)
-    removed = {p: [h._replace(inserted=()) for h in hs if h.removed] for p, hs in changes.items()}
     defs = [f for f in fn_rows if str(f.get("kind")) in DEFINITION_KINDS]
-    if unmapped_changes(defs, {p: hs for p, hs in removed.items() if hs}):
+    text = old_side_text(diff)
+    names: set[str] = set()
+    for p, missed in unmapped_lines(defs, changes).items():
+        for first, last, inserted in missed:
+            for n in range(first, last + 1):
+                lines = text.get(p, {}).get((n, inserted))
+                if lines is None:
+                    return False  # a line the diff carries no text of
+                names |= {declared_name(t) for t in lines if not inert_line(p, t)}
+    names -= {class_member(str(t.get("qualified_name") or ""))[1] for t in touched}
+    if "" in names:
+        return False
+    if not names:
         return True
-    names = {(str(r.get("path") or ""), str(r.get("qualified_name") or "")) for r in listed}
-    held: dict[str, list[tuple[int, int]]] = {}
-    for f in fn_rows:
-        key = (str(f.get("path")), str(f.get("qualified_name")))
-        if key in names and str(f.get("kind")) not in _CLASS_KINDS:
-            held.setdefault(key[0], []).append(
-                (int(f.get("start_line") or 0), int(f.get("end_line") or 0))
-            )
-    return any(
-        n not in facts.blank.get(p, set()) and not any(a <= n <= b for a, b in held.get(p, []))
-        for p, runs in facts.added.items()
-        if _source_path(p)
-        for start, end in runs
-        for n in range(start, end + 1)
+    bodies = await _touched_text(inp, repo, fn_rows, touched)
+    return all(any(re.search(rf"\b{re.escape(n)}\b", b) for b in bodies) for n in names)
+
+
+async def _touched_text(
+    inp: BriefInputs,
+    repo: Any,
+    fn_rows: list[dict[str, Any]],
+    touched: list[dict[str, Any]],
+) -> list[str]:
+    """The text of each touched function at the indexed head, as its live chunks hold it
+    (`resolve.symbol_body`); a function whose text is not whole there has none."""
+    from server.code.app.symbol.resolve import symbol_body
+
+    keys = {(str(t.get("path") or ""), str(t.get("qualified_name") or "")) for t in touched}
+    defs = [
+        f
+        for f in fn_rows
+        if (str(f.get("path")), str(f.get("qualified_name"))) in keys
+        and str(f.get("kind")) not in _CLASS_KINDS
+    ]
+    if repo is None or not defs:
+        return []
+    got = await asyncio.gather(
+        *(symbol_body(repo, inp.org, inp.ns, f) for f in defs[:MAX_SYMBOL_ROWS]),
+        return_exceptions=True,
     )
+    return [b for b in got if isinstance(b, str) and b]
 
 
 # A factory or a constructor whose call sites outside a registration are all in methods of

@@ -61,7 +61,7 @@ from __future__ import annotations
 import json
 import logging
 import re
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal, get_args
 
@@ -175,8 +175,6 @@ class DiffFacts:
     paths: list[str] = field(default_factory=list)
     deleted: dict[str, list[tuple[int, int]]] = field(default_factory=dict)
     added: dict[str, list[tuple[int, int]]] = field(default_factory=dict)
-    # NEW-side numbers of the added lines that hold nothing but whitespace
-    blank: dict[str, set[int]] = field(default_factory=dict)
     settings: list[tuple[str, str]] = field(default_factory=list)  # (name, source)
 
 
@@ -271,16 +269,9 @@ class _Insertions:
     deletes a line and adds one changed it."""
 
     runs: dict[str, list[tuple[int, int]]]
-    blank: dict[str, set[int]]
     path: str = ""
     lines: list[int] = field(default_factory=list)
     deletes: bool = False
-
-    def add(self, path: str, line_no: int, text: str) -> None:
-        self.path = path
-        self.lines.append(line_no)
-        if not text.strip():
-            self.blank.setdefault(path, set()).add(line_no)
 
     def end(self) -> None:
         if self.lines and self.path and not self.deletes:
@@ -305,7 +296,7 @@ def parse_diff(diff: str) -> DiffFacts:
     old_cursor = new_cursor = 0
     in_hunk = False
     seen_settings: dict[str, str] = {}
-    inserted = _Insertions(facts.added, facts.blank)
+    inserted = _Insertions(facts.added)
     for line in diff.splitlines():
         if not line.startswith(("+", "-", "\\")) or line.startswith(("+++ ", "--- ")):
             inserted.end()  # a context line or a header ends the change block
@@ -339,7 +330,8 @@ def parse_diff(diff: str) -> DiffFacts:
             inserted.deletes = True
             old_cursor += 1
         elif marker == "+":
-            inserted.add(new_path, new_cursor, line[1:])
+            inserted.path = new_path
+            inserted.lines.append(new_cursor)
             new_cursor += 1
         else:
             continue
@@ -348,6 +340,91 @@ def parse_diff(diff: str) -> DiffFacts:
     inserted.end()
     facts.settings = list(seen_settings.items())
     return facts
+
+
+_HUNK_RANGES = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$")
+
+
+def _diff_lines(diff: str) -> Iterator[tuple[str, re.Match[str] | None, bool]]:
+    """(line, its hunk header's match, whether a hunk's counts hold it) for each line of
+    `diff`, so a line that looks like a file header (`--- x` removing a SQL comment) is
+    read as the hunk line it is."""
+    old_left = new_left = 0
+    for line in diff.split("\n"):
+        marker = line[:1] or " "
+        if (old_left > 0 or new_left > 0) and (marker in "+- \\"):
+            if marker != "\\":
+                old_left -= marker != "+"
+                new_left -= marker != "-"
+            yield line, None, True
+            continue
+        m = _HUNK_RANGES.match(line)
+        if m:
+            old_left = int(m.group(2) if m.group(2) is not None else 1)
+            new_left = int(m.group(4) if m.group(4) is not None else 1)
+        yield line, m, False
+
+
+def reversed_diff(diff: str) -> str:
+    """`diff` read from its new side to its old one: each `+` line a `-` line and back,
+    each hunk's ranges swapped, both file headers naming the file, and the `-` lines of a
+    block that replaces lines ahead of its `+` lines, as git writes them. A merged PR's
+    diff reversed has the merge commit, which the index holds, as its old side: its added
+    and changed lines fall on the definitions the index holds there, and the lines it
+    removed are inserted where they were."""
+    out: list[str] = []
+    old = last = ""
+    # The block's lines by their marker in `diff`; `+` lines are written first, flipped
+    block: dict[str, list[str]] = {"+": [], "-": []}
+    for line, m, body in _diff_lines(diff):
+        if body and line[:1] in ("+", "-"):
+            last = line[0]
+            block[last].append(("-" if last == "+" else "+") + line[1:])
+            continue
+        if body and line.startswith("\\") and last:
+            block[last].append(line)  # "\ No newline at end of file" after its line
+            continue
+        out += block["+"] + block["-"]
+        block, last = {"+": [], "-": []}, ""
+        if body:
+            out.append(line)
+        elif m:
+            new_range = m.group(3) + (f",{m.group(4)}" if m.group(4) is not None else "")
+            old_range = m.group(1) + (f",{m.group(2)}" if m.group(2) is not None else "")
+            out.append(f"@@ -{new_range} +{old_range} @@{m.group(5)}")
+        elif line.startswith("--- "):
+            old = line
+        elif line.startswith("+++ "):
+            path = _side_path(line, "b/") or _side_path(old, "a/")
+            out += [f"--- a/{path}", f"+++ b/{path}"]
+        else:
+            out.append(line)
+    return "\n".join(out + block["+"] + block["-"])
+
+
+def old_side_text(diff: str) -> dict[str, dict[tuple[int, bool], list[str]]]:
+    """Per path, the text of the changed lines under the keys `symbol.diff.unmapped_lines`
+    gives them: `(n, False)` for old line n the diff removes or replaces, `(after, True)`
+    for the run it inserts after old line `after` in a block that removes nothing."""
+    out: dict[str, dict[tuple[int, bool], list[str]]] = {}
+    lines: dict[tuple[int, bool], list[str]] = {}
+    old_line, deletes = 0, False
+    for line, m, body in _diff_lines(diff):
+        if m:
+            # The next old line: `-12,0` inserts after line 12
+            old_line = int(m.group(1)) + (m.group(2) == "0")
+            deletes = False
+        elif body and line.startswith("-"):
+            lines[(old_line, False)] = [line[1:]]
+            old_line, deletes = old_line + 1, True
+        elif body and line.startswith("+"):
+            if not deletes:
+                lines.setdefault((old_line - 1, True), []).append(line[1:])
+        elif body and not line.startswith("\\"):
+            old_line, deletes = old_line + 1, False
+        elif line.startswith("+++ "):
+            lines = out.setdefault(_side_path(line, "b/"), {})
+    return out
 
 
 def _setting_names(body: str, *, marker: str, path: str) -> list[tuple[str, str]]:
@@ -711,6 +788,31 @@ def wiring_kind(qualified_name: str, *, lines: int, path: str) -> str:
     return WIRING_ONE_LINE if lines == 1 else ""
 
 
+# An include or import line: what it brings in is read where it is used
+_IMPORTS = ("#include", "import ", "from ")
+# Where a declaration's name ends: its parameters, initializer, end, body, array bound or
+# type annotation (a `:` that is not half of `::`)
+_DECLARATION_END = re.compile(r"[(=;{\[]|(?<!:):(?!:)")
+_IDENTIFIER = re.compile(r"[A-Za-z_]\w*")
+
+
+def inert_line(path: str, text: str) -> bool:
+    """Whether a changed line has no behaviour of its own: blank, a comment or punctuation
+    in the file's language (`blame_range.is_noise_line`), or an include or import."""
+    from server.code.domain.index.blame_range import is_noise_line
+
+    return is_noise_line(text, path) or text.lstrip().startswith(_IMPORTS)
+
+
+def declared_name(text: str) -> str:
+    """The name a declaration line declares: the last identifier before its first `(`,
+    `=`, `;`, `{`, `[` or `:` that is not half of `::` (`void check(...) const;`,
+    `Access access;`, `extern const int ACCESS_DENIED;`, `namespace ErrorCodes`,
+    `x: int = 0`); '' when there is none."""
+    names = _IDENTIFIER.findall(_DECLARATION_END.split(text.strip(), maxsplit=1)[0])
+    return names[-1] if names else ""
+
+
 def class_member(qualified_name: str) -> tuple[str, str]:
     """(class, member) of a qualified name: its last two `::` parts, a parameter list
     dropped; the class is '' for a name with one part. The compiler tier scopes a
@@ -1038,14 +1140,18 @@ __all__ = [
     "checked_names",
     "class_member",
     "decisions_of",
+    "declared_name",
     "deleted_ranges",
     "failed_reads",
     "failure_cause",
     "has_check",
+    "inert_line",
     "names_in",
+    "old_side_text",
     "parse_diff",
     "rationale_section",
     "refused",
+    "reversed_diff",
     "row_names",
     "serve",
     "source_stems",

@@ -1650,41 +1650,136 @@ async def test_file_qualified_symbol_keeps_overloads_and_declines_other_files(co
     assert len(limited) == 1 and limited[0]["path"] == "src/S.cpp"
 
 
-_GET_FOO = b"""#include <Functions/IFunction.h>
+# A merged PR that makes a SQL function refuse a row policy: an include, a class-body
+# comment moved onto the function it describes, a new member its constructor initializes
+# and two changed functions, beside its unchanged `create` and registration. Below the
+# include, its base's line numbers land on other code at the merge commit: the removed
+# comment's on `create`, the constructor's on a blank line, the member's in `executeImpl`.
+_SETTING_FN = """#include <Access/Common/AccessType.h>
+#include <Functions/IFunction.h>
+#include <Functions/FunctionAccessCheck.h>
+#include <Functions/FunctionFactory.h>
+#include <Interpreters/Context.h>
+#include <Interpreters/DatabaseCatalog.h>
+
 
 namespace DB
 {
-class FunctionGetFoo : public IFunction
+
+namespace
+{
+
+class FunctionGetMergeTreeSetting final : public IFunction, WithContext
 {
 public:
-    static constexpr auto name = "getFoo";
-    static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionGetFoo>(); }
-    String getName() const override { return name; }
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & args, size_t rows) const override
+    static constexpr auto name = "getMergeTreeSetting";
+
+    static FunctionPtr create(ContextPtr context_)
     {
-        auto col = args[0].column->cloneEmpty();
-        for (size_t i = 0; i < rows; ++i)
-            col->insertDefault();
-        return col;
+        return std::make_shared<FunctionGetMergeTreeSetting>(context_);
+    }
+    explicit FunctionGetMergeTreeSetting(ContextPtr context_) : WithContext(context_), access_check(context_) {}
+
+    [[nodiscard]] String getName() const override { return name; }
+
+    /// The function is `SELECT value FROM system.merge_tree_settings WHERE name = ...`, so it requires the
+    /// grant that query needs, down to the columns it reads. It cannot apply row policies, so it is
+    /// rejected if one applies.
+    void checkAccessOnBuild() const override
+    {
+        access_check.check(AccessType::SELECT, DatabaseCatalog::SYSTEM_DATABASE, "merge_tree_settings", Strings{"name", "value"});
+        access_check.checkNoRowPolicy(name, DatabaseCatalog::SYSTEM_DATABASE, "merge_tree_settings");
+    }
+
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t rows) const override
+    {
+        auto value = getValue(arguments);
+        return result_type->createColumnConst(rows, convertFieldToType(value, *result_type));
+    }
+
+private:
+    FunctionAccessCheck access_check;
+
+    [[nodiscard]] Field getValue(const ColumnsWithTypeAndName & arguments) const
+    {
+        std::string_view setting_name{arguments[0].column->getDataAt(0)};
+        return getContext()->getMergeTreeSettings().get(setting_name);
     }
 };
 
-REGISTER_FUNCTION(GetFoo)
+}
+
+REGISTER_FUNCTION(GetMergeTreeSetting)
 {
-    factory.registerFunction<FunctionGetFoo>();
+    FunctionDocumentation::Description description = R"(
+Returns the current value of a MergeTree setting.
+)";
+    factory.registerFunction<FunctionGetMergeTreeSetting>({description});
 }
+
 }
+"""
+# (merge commit, base) for each change the PR makes
+_SETTING_FN_CHANGES = (
+    ("#include <Functions/FunctionAccessCheck.h>\n", ""),
+    (
+        "\n    static FunctionPtr create",
+        "\n    /// The function is `SELECT value FROM system.merge_tree_settings WHERE name = ...`."
+        "\n    /// It requires the grant that query needs.\n    static FunctionPtr create",
+    ),
+    (", access_check(context_) {}", " {}"),
+    (
+        "    /// The function is `SELECT value FROM system.merge_tree_settings WHERE name = ...`,"
+        " so it requires the\n    /// grant that query needs, down to the columns it reads. It cannot"
+        " apply row policies, so it is\n    /// rejected if one applies.\n",
+        "",
+    ),
+    ("        access_check.check(", "        getContext()->checkAccess("),
+    (
+        "        access_check.checkNoRowPolicy(name, DatabaseCatalog::SYSTEM_DATABASE,"
+        ' "merge_tree_settings");\n',
+        "",
+    ),
+    ("    FunctionAccessCheck access_check;\n\n", ""),
+)
+_ROW_POLICY_TEST = """#!/usr/bin/env bash
+# Tags: no-parallel
+
+CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+. "$CUR_DIR"/../shell_config.sh
+
+$CLICKHOUSE_CLIENT -q "CREATE ROW POLICY OR REPLACE p05961 ON system.merge_tree_settings USING 0 TO u05961"
+$CLICKHOUSE_CLIENT --user u05961 -q "SELECT getMergeTreeSetting('index_granularity')" 2>&1 | grep -o ACCESS_DENIED
+"""
+# a test that names the repository's control symbol
+_CONTROL_TEST = """#!/usr/bin/env bash
+
+CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+. "$CUR_DIR"/../shell_config.sh
+
+$CLICKHOUSE_CLIENT -q "SELECT currentDatabase()"
 """
 
 
-async def test_a_stored_brief_of_a_pr_that_adds_a_file_answers_with_its_verdict(
-    code_env, monkeypatch
+def _unified_diff(path: str, before: str, after: str) -> str:
+    import difflib
+
+    old = f"a/{path}" if before else "/dev/null"
+    lines = difflib.unified_diff(before.splitlines(True), after.splitlines(True), old, f"b/{path}")
+    return f"diff --git a/{path} b/{path}\n" + "".join(lines)
+
+
+@pytest.mark.parametrize("tested", [True, False])
+async def test_a_merged_brief_reads_the_pr_on_the_merge_commit_and_settles_its_verdict(
+    code_env, monkeypatch, tested
 ) -> None:
-    """A merged PR adds one file: impact maps none of its lines, so the brief reads the
-    functions it adds off the index's rows at the merge (`via: added`), folds its wiring,
-    and keeps its class's own lines as a change in no function. The stored brief answers
-    with the verdict, and its claims carry the strongest tier's tests."""
+    """The brief lists the functions the PR changed at the merge commit, not the ones its
+    base's line numbers land on there; the include, the comments and the member a listed
+    function initializes are no change in a function. Its verdict is then the claims':
+    `covered_no_gaps` with the PR's test, which names the function's SQL name, and
+    `gaps` without it."""
     from server.code.api.models_review import CodeReviewBriefInput
+    from server.code.app import coverage, memory_links
     from server.code.app.index import review_brief as rb
     from server.code.app.index.review_brief_build import brief_row, build_brief
     from server.code.app.review_brief import call_code_op, handle_code_review_brief
@@ -1694,20 +1789,34 @@ async def test_a_stored_brief_of_a_pr_that_adds_a_file_answers_with_its_verdict(
     repo, org, ns = code_env
     monkeypatch.setattr(settings, "code_intel_enabled", True)
     monkeypatch.setattr(settings, "embedding_model", fake_model_name(settings.embedding_dim))
-    path, merge = "src/Functions/getFoo.cpp", "b" * 40
-    await _ingest(repo, org, ns, source=_GET_FOO, sha=merge, path=path)
-    lines = _GET_FOO.decode().splitlines()
-    diff = (
-        f"diff --git a/{path} b/{path}\nnew file mode 100644\n--- /dev/null\n+++ b/{path}\n"
-        f"@@ -0,0 +1,{len(lines)} @@\n" + "".join(f"+{ln}\n" for ln in lines)
-    )
+    # the repository's control: a symbol its test trees name, read through the same grep
+    monkeypatch.setattr(settings, "code_coverage_control_symbol", "DB::currentDatabase")
+    coverage.reset_control_cache()
+    # the namespace is its own trunk, which holds no decision
+    monkeypatch.setattr(memory_links, "trunk_namespace", lambda o, n: n)
+    src = "src/Functions/getMergeTreeSetting.cpp"
+    test = "tests/queries/0_stateless/05961_system_table_functions_row_policy.sh"
+    control = "tests/queries/0_stateless/00001_current_database.sh"
+    merge = "c" * 40
+    base = _SETTING_FN
+    for head_text, base_text in _SETTING_FN_CHANGES:
+        assert base.count(head_text) == 1, head_text
+        base = base.replace(head_text, base_text)
+    files = {src: _SETTING_FN, control: _CONTROL_TEST}
+    diff = _unified_diff(src, base, _SETTING_FN)
+    if tested:
+        files[test] = _ROW_POLICY_TEST
+        diff += _unified_diff(test, "", _ROW_POLICY_TEST)
+    for path, text in files.items():
+        await _ingest(repo, org, ns, source=text.encode(), sha=merge, path=path)
+    facts = rb.parse_diff(diff)
     inp = rb.BriefInputs(
         org=org,
         ns=ns,
-        pr_number=4242,
+        pr_number=135745,
         merge_sha=merge,
-        title="Add getFoo",
-        changed_paths=[path],
+        title="Reject getMergeTreeSetting under a row policy",
+        changed_paths=list(facts.paths),
         diff=diff,
         indexed_commit=merge,
     )
@@ -1715,17 +1824,22 @@ async def test_a_stored_brief_of_a_pr_that_adds_a_file_answers_with_its_verdict(
     await repo.insert_rows("code_review_briefs", [brief_row(org, ns, payload)])
 
     out = await handle_code_review_brief(
-        CodeReviewBriefInput(org=org, namespace=ns, pr_number=4242, merge_sha=merge)
+        CodeReviewBriefInput(org=org, namespace=ns, pr_number=135745, merge_sha=merge)
     )
     assert out.source == "precomputed"
-    # the include and the class's own lines lie in no function
-    assert (out.verdict, out.verdict_causes) == ("unsettled", ["symbols:unmapped_changes"])
     sym = out.sections["symbols"]
-    assert [(r["qualified_name"], r.get("via")) for r in sym["rows"]] == [
-        ("DB::FunctionGetFoo::executeImpl", "added")
-    ]
-    assert sym["collapsed"] == {"registration": 1, "factory": 1, "one_line": 1}
-    claims = [r for r in out.sections["tests"]["rows"] if r["kind"] == "symbol"]
-    assert [r["subject"] for r in claims] == ["DB::FunctionGetFoo::executeImpl"]
-    assert all({"strongest_tier", "tests_at_tier"} <= r.keys() for r in claims)
-    assert all("tests_total" not in r for r in claims)
+    changed = {
+        "DB::FunctionGetMergeTreeSetting::FunctionGetMergeTreeSetting",
+        "DB::FunctionGetMergeTreeSetting::checkAccessOnBuild",
+    }
+    assert {r["qualified_name"] for r in sym["rows"]} == changed, sym
+    # a file only the parser reads is noted, not unread
+    assert sym["causes"] == ["treesitter_only_files"] and "collapsed" not in sym
+    claims = {r["subject"]: r for r in out.sections["tests"]["rows"] if r["kind"] == "symbol"}
+    assert set(claims) == changed, out.sections["tests"]
+    if tested:
+        assert (out.verdict, out.verdict_causes) == ("covered_no_gaps", []), out.sections
+        assert all(r["verdict"] == "covered_by" and r["tests_at_tier"] for r in claims.values())
+    else:
+        assert (out.verdict, out.verdict_causes) == ("gaps", ["uncovered_symbol"]), out.sections
+        assert all(r["verdict"] == "uncovered" for r in claims.values())
