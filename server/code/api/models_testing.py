@@ -254,12 +254,13 @@ class CodeTestGateOutput(BaseModel):
     # changed line sat in one and every changed source file touched one; otherwise
     # `lower_bound`. The gate never answers `exact`: a static graph cannot show that no
     # test runs a definition. A change that touches no source definition is never
-    # `measured`.
+    # `measured`, nor is one with a changed source file at `at` older than the head
+    # (`head_links`).
     epistemic: str = "lower_bound"
     # What limits the answer, from code.callers' causes (unresolved_calls,
     # ambiguous_calls, treesitter_only_files, external_calls, truncated: a hop read or the
     # read of the coverage rows hit its limit), which limit `tests` under either
-    # `epistemic`, and two of its own that make it `lower_bound`: `unmapped_changes` (a
+    # `epistemic`, and three of its own that make it `lower_bound`: `unmapped_changes` (a
     # changed line sits in no definition the index holds: module-level code, text added
     # above a definition, a file with no definition or one the index does not hold) and
     # `no_coverage` (no verified coverage run measured a touched definition), and with
@@ -336,8 +337,8 @@ class CodeTestsForOutput(BaseModel):
     # first 500 matches (an upper bound when more match), or with `closest` every
     # candidate.
     total: int = 0
-    # True when `total` exceeds the rows returned, or when `at` left out every row read
-    # while more match.
+    # True when `total` exceeds the rows returned, or with `closest` at an older commit
+    # when more candidates share a facet than were read.
     truncated: bool = False
     facets: list[dict[str, str]] = Field(default_factory=list)  # as resolved
     # '' when rows were returned, or when `at` left out every row read while more

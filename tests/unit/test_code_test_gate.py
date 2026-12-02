@@ -549,7 +549,7 @@ class _Repo:
                 "test_path": "tests/queries/0_stateless/01234_a.sql",
                 "src_path": "src/A.cpp",
                 "confidence": 0.8,
-                "method": "include",
+                "method": "include_graph",
             }
         ]
 

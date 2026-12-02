@@ -684,21 +684,22 @@ the changed ones before it applies `limit`. Its `at.dropped` counts the files le
 what it read. When it leaves out every test it read while more match, the empty page is
 `truncated` with no `verdict`: it says nothing about the tests it did not read. With
 `closest` it reads one candidate more than at the head to tell whether more share a facet,
-and scores the same candidates as the head.
+and scores the same candidates as the head; when more do, the answer is `truncated`.
 
 The commit must be one the indexed head contains
 ([the bound](history-and-prs.md#history-stays-inside-the-indexed-head)), on the
-namespace's mirror; `at` equal to the indexed head reads no mirror. A namespace with no
-indexed head, a commit the mirror places outside the indexed head, or an abbreviation that
-matches more than one object on the mirror, is refused with a validation error. An entry's mirror that is still cloning, retrying a failed clone or has
-not fetched the indexed head yet answers 503 `BACKEND_UNAVAILABLE` with a retry hint when
-this host clones or fetches it (the entry names a remote this host may reach): the read
-starts that clone or fetch. Otherwise what the mirror lacks is refused. A git call that
-fails or times out answers 503 too. A namespace no entry indexes reads the scalar entry's
-mirror when it is in the scalar entry's org (`LOOM_CODE_ORG`), and is refused otherwise.
-Nothing fetches into its mirror for such a read, so a host that keeps no mirrors or holds
-none of it, or a mirror that does not hold the indexed head, is refused too. No refusal
-falls back to an answer at the head.
+namespace's mirror; `at` equal to the indexed head's full sha reads no mirror. A namespace
+with no indexed head, a commit the mirror places outside the indexed head, or an
+abbreviation that matches more than one object on the mirror, is refused with a validation
+error. An entry's mirror that is still cloning, retrying a failed clone or has not fetched
+the indexed head yet answers 503 `BACKEND_UNAVAILABLE` with a retry hint when this host
+clones or fetches it (the entry names a remote this host may reach): the read starts that
+clone or fetch. Otherwise what the mirror lacks is refused. A git call that fails or times
+out answers 503 too. A namespace no entry indexes reads the scalar entry's mirror when it
+is in the scalar entry's org (`LOOM_CODE_ORG`), and is refused otherwise. Nothing fetches
+into its mirror for such a read, so a host that keeps no mirrors or holds none of it, or a
+mirror that does not hold the indexed head, is refused too. No refusal falls back to an
+answer at the head.
 
 ## History, PRs and releases
 

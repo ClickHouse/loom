@@ -1052,7 +1052,7 @@ async def _facet_tests(
     at: at_commit.AtCommit | None,
 ) -> tuple[list[dict[str, Any]], int, at_commit.FilesAt, bool]:
     """(the test rows, the matching tests before `limit`, what the commit `at` holds of
-    their files, whether `at` left out every row read while more match). At an older
+    their files, whether more candidates share a facet than `closest` read). At an older
     commit up to `_AT_ROWS` facet rows are read, and those and the glob rows whose file the
     commit does not hold are left out before the cut, in one mirror read. At most `limit`
     glob rows count, as at the head. With `closest` an older commit reads one candidate
@@ -1090,7 +1090,7 @@ async def _facet_tests(
         extra = [g for g in glob_hits if (g["path"], tuple(g["ordinals"])) not in known]
         tests = (list(tests) + extra)[:limit]
         total += len(extra)
-    return seen.flag(tests, "path"), total, seen, more and not rows
+    return seen.flag(tests, "path"), total, seen, more
 
 
 def _facet_set(row: dict[str, Any]) -> set[tuple[str, str]]:
@@ -1110,7 +1110,7 @@ async def handle_code_tests_for(input: Any) -> Any:
     closest = bool(input.closest)
     at = await at_commit.resolve(repo, org, ns, input.at, op="code.tests_for")
     with code_span("tests_for.read", seeds=len(pairs), closest=closest) as sp:
-        tests, total, seen, unread = await _facet_tests(
+        tests, total, seen, more = await _facet_tests(
             repo, org, ns, pairs, limit=input.limit, closest=closest, at=at
         )
         span_attrs(
@@ -1119,7 +1119,7 @@ async def handle_code_tests_for(input: Any) -> Any:
             total=total,
             at_dropped=seen.dropped if at is not None else None,
         )
-    truncated = unread or total > len(tests)
+    truncated = more or total > len(tests)
     verdict = ""
     uncovered_kinds: list[str] = []
     if not tests and not truncated:

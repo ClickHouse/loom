@@ -132,7 +132,7 @@ async def handle_code_test_gate(input: CodeTestGateInput) -> CodeTestGateOutput:
     # cause: the changed tests are listed, the tests that use a changed helper are not.
     # Read at an older commit, the links and the touched definitions are the head's; a
     # change of test files only reads none of them.
-    head_links = at is not None and at.past and bool(src_paths)
+    head_links = past and bool(src_paths)
     causes = [
         *env.causes,
         *([CAUSE_UNMAPPED] if unmapped or unseen else []),

@@ -14,16 +14,16 @@ its hunks against the head's definitions: its test files are never left out, and
 source files are compared in the same batch, so a touched definition in one that differs
 at the head carries the flag too.
 
-The commit must be one the indexed head contains, on the namespace's mirror; the head
-itself needs no mirror. A namespace no entry indexes reads the scalar entry's mirror
-(`LOOM_CODE_*`) when it is in the scalar entry's org. One the mirror places outside the
-head, or an abbreviation that matches more than one object on it, is refused with a
-validation error. An entry's mirror still cloning, retrying a
-failed clone or not yet holding the indexed head answers `BackendUnavailableError`, a
-retry, when this host clones or fetches it: the read starts that clone or fetch. A mirror
-nothing fetches into for the read (the scalar entry's, or an entry's whose remote this
-host may not reach) is refused what it lacks. A git call that fails or times out is a
-retry. No refusal falls back to an answer at the head.
+The commit must be one the indexed head contains, on the namespace's mirror; the indexed
+head's full sha needs no mirror. A namespace no entry indexes reads the scalar entry's
+mirror (`LOOM_CODE_*`) when it is in the scalar entry's org. One the mirror places
+outside the head, or an abbreviation that matches more than one object on it, is refused
+with a validation error. An entry's mirror still cloning, retrying a failed clone or not
+yet holding the indexed head answers `BackendUnavailableError`, a retry, when this host
+clones or fetches it: the read starts that clone or fetch. A mirror nothing fetches into
+for the read (the scalar entry's, or an entry's whose remote this host may not reach) is
+refused what it lacks. A git call that fails or times out is a retry. No refusal falls
+back to an answer at the head.
 """
 
 from __future__ import annotations
@@ -121,12 +121,12 @@ async def _mirror(cfg: Any, org: str, head: str, *, op: str) -> str:
 
 
 async def resolve(repo: Any, org: str, ns: str, at: str, *, op: str) -> AtCommit | None:
-    """The commit `at` names, None for ''. The indexed head itself needs no mirror. A 422
-    when the namespace has no indexed head or no mirror, the mirror places the commit
+    """The commit `at` names, None for ''. The indexed head's full sha needs no mirror.
+    A 422 when the namespace has no indexed head or no mirror, the mirror places the commit
     outside the head or holds more than one object for the abbreviation, or it lacks the
-    head and this host fetches nothing into it; a 503
-    while an entry's mirror clones, retries a clone or fetches the head, and when a git
-    call fails, as an ancestry walk that fails on two commits the mirror holds does."""
+    head and this host fetches nothing into it; a 503 while an entry's mirror clones,
+    retries a clone or fetches the head, and when a git call fails, as an ancestry walk
+    that fails on two commits the mirror holds does."""
     at = at.lower()
     if not at:
         return None

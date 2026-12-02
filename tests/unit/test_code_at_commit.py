@@ -752,6 +752,34 @@ async def test_tests_for_closest_at_the_merge_that_leaves_out_every_candidate_is
     assert out.verdict == "" and out.abstain is False and out.at["dropped"] == 400
 
 
+async def test_tests_for_closest_at_the_merge_after_a_full_read_is_truncated(
+    monkeypatch, mirror
+) -> None:
+    """401 tests share a facet and the commit holds 2 of the 400 the head reads: the 2 fit
+    in `limit`, but a candidate past the read can score higher, so the page is
+    `truncated`."""
+    from server.code.app import coverage as cc
+
+    asked = [("setting", "dialect")]
+    later = [
+        {"path": f"tests/queries/0_stateless/9{i:04}_later.sql", "facets": asked}
+        for i in range(399)
+    ]
+    sets = [{"path": MAPPED, "facets": asked}, {"path": STEADY, "facets": asked}, *later]
+    repo = _WideRepo(mirror["head"], sets=sets)
+    facets._patch(monkeypatch, repo)
+
+    class _In(facets._Input):
+        closest = True
+        at = mirror["old"]
+
+    out = await cc.handle_code_tests_for(_In())
+    assert repo.calls == [("sharing", 401)]
+    assert [t["path"] for t in out.tests] == [STEADY, MAPPED]  # tied: by path
+    assert out.total == 2 and out.truncated is True and out.verdict == ""
+    assert out.at["dropped"] == 398
+
+
 def _glob(path: str, ordinal: int = 1) -> dict[str, Any]:
     """A CMake list's glob row covering SOURCE."""
     return {"path": path, "name": "src/*.cpp", "ordinal": ordinal, "line": 3, "confidence": 0.9}

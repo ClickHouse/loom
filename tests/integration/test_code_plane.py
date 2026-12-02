@@ -1079,9 +1079,9 @@ _AT_LATER = {
 }
 
 
-def _two_commit_mirror(monkeypatch, tmp_path) -> tuple[str, str]:
-    """(old, head): a repository whose head adds `_AT_LATER` to `_AT_FILES`, served as
-    the namespace's mirror."""
+def _two_commit_mirror(monkeypatch, tmp_path, first=_AT_FILES) -> tuple[str, str]:
+    """(old, head): a repository whose head adds `_AT_LATER` to `first`, served as the
+    namespace's mirror."""
     import subprocess
 
     from server.code.app import at_commit
@@ -1104,7 +1104,7 @@ def _two_commit_mirror(monkeypatch, tmp_path) -> tuple[str, str]:
     git("config", "user.email", "t@example.invalid")
     git("config", "user.name", "t")
     commits = []
-    for batch in (_AT_FILES, _AT_LATER):
+    for batch in (first, _AT_LATER):
         for path, source in batch.items():
             (wt / path).parent.mkdir(parents=True, exist_ok=True)
             (wt / path).write_bytes(source)
@@ -1128,27 +1128,47 @@ async def test_gate_at_an_older_commit_leaves_out_a_test_added_after_it(
 ) -> None:
     """The index holds the head's rows, where a later fix's test calls the edited function
     too. At the older commit the mirror does not hold that test's file, so the gate leaves
-    it out and says the links are the head's."""
+    it out and says the links are the head's. A test map row a coverage run wrote, for a
+    file both commits hold, counts at the head and not at the older commit."""
     from server.code.api.models_testing import CodeTestGateInput
     from server.code.app.symbol.gate import handle_code_test_gate
+    from server.code.store.index.rows import build_row
     from server.embedding.fake import fake_model_name
     from server.settings import settings
 
     repo, org, ns = code_env
     monkeypatch.setattr(settings, "code_intel_enabled", True)
     monkeypatch.setattr(settings, "embedding_model", fake_model_name(settings.embedding_dim))
-    old, head = _two_commit_mirror(monkeypatch, tmp_path)
+    measured = "tests/test_measured.py"  # in both commits; only the coverage row links it
+    first = {**_AT_FILES, measured: b"def test_nothing():\n    pass\n"}
+    old, head = _two_commit_mirror(monkeypatch, tmp_path, first)
     for path, source in {**_AT_FILES, **_AT_LATER}.items():
         await _ingest(repo, org, ns, source=source, sha=head, path=path)
     await repo.set_state(org, ns, "git_head", head)
+    row = build_row(
+        "code_test_map",
+        org=org,
+        namespace=ns,
+        src_path="src/sample.py",
+        method="coverage",
+        test_path=measured,
+        confidence=0.9,
+        evidence="{}",
+    )
+    await repo.insert_rows("code_test_map", [row])
 
     now = await handle_code_test_gate(
         CodeTestGateInput(org=org, namespace=ns, files=["src/sample.py"])
     )
-    assert [t["test_path"] for t in now.tests] == ["tests/test_later.py", "tests/test_views.py"]
+    assert [(t["test_path"], t["why"]) for t in now.tests] == [
+        ("tests/test_later.py", "static_call"),
+        ("tests/test_views.py", "static_call"),
+        (measured, "test_map"),
+    ]
     out = await handle_code_test_gate(
         CodeTestGateInput(org=org, namespace=ns, files=["src/sample.py"], at=old)
     )
+    # the mirror holds `measured` at the commit: the read itself leaves the row out
     assert [(t["test_path"], t["why"]) for t in out.tests] == [
         ("tests/test_views.py", "static_call")
     ]
