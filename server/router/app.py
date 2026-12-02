@@ -405,9 +405,13 @@ class Router:
         if isinstance(presented, JSONResponse):
             presented.headers.update(headers)
             return presented
-        if refusal := self._administration_limit(request):
-            refusal.headers.update(headers)
-            return refusal
+        # The administration read's per-cell limit, keyed after authentication.
+        if not self._administration.admit(name):
+            return _refused(
+                429,
+                "administration read limit reached",
+                {**headers, "Retry-After": str(self._administration.wait_s(name))},
+            )
         if self._capacity_reading:
             return _refused(
                 429, "a capacity read is already in progress", {**headers, "Retry-After": "1"}
