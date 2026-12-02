@@ -8,6 +8,7 @@ import pytest
 
 from server.code.domain.extract import crossref as x
 from server.code.store.index import CodeRepo
+from tests.unit.ch_fake import RecordingCH
 
 
 def test_registration_regex_matches_real_shapes() -> None:
@@ -114,27 +115,20 @@ async def test_empty_whitelist_is_a_noop() -> None:
     assert [kind for kind, _ in store.reads] == ["registrations"], "no whitelist, no use read"
 
 
-class _RecordingCH:
-    def __init__(self, responses=None):
-        self.responses = list(responses or [])
-        self.queries: list[tuple[str, dict]] = []
-        self.inserted: list[tuple[str, list[dict]]] = []
-
-    async def query_all(self, sql, params=None):
-        self.queries.append((sql, params))
-        return self.responses.pop(0) if self.responses else []
-
-    async def insert(self, table, rows):
-        self.inserted.append((table, rows))
-
-
 @pytest.mark.asyncio
 async def test_the_store_reads_live_chunks_of_the_namespace_with_the_domain_patterns() -> None:
-    ch = _RecordingCH([[{"name": "arrayJoin", "path": "src/Functions/array/arrayJoin.cpp"}]])
+    ch = RecordingCH().on(
+        "FROM loom.code_chunks",
+        [{"name": "arrayJoin", "path": "src/Functions/array/arrayJoin.cpp"}],
+        times=1,
+    )
+    ch.on("FROM loom.code_chunks", [])
     repo = CodeRepo(ch)
     res = await x.run_crossref_pass(repo, "o", "n")
     assert res.registrations == 1
-    (reg_sql, reg_params), (use_sql, use_params) = ch.queries
+    reg, use = ch.statements("FROM loom.code_chunks")
+    reg_sql, reg_params = reg.sql, reg.params
+    use_sql, use_params = use.sql, use.params
     for sql in (reg_sql, use_sql):
         assert "loom.code_chunks FINAL" in sql
         assert sql.count("tombstoned_at IS NULL") == sql.count("loom.code_chunks FINAL")
@@ -163,17 +157,18 @@ async def test_the_store_reads_live_chunks_of_the_namespace_with_the_domain_patt
 
 @pytest.mark.asyncio
 async def test_the_store_writes_content_reference_rows_in_batches() -> None:
-    ch = _RecordingCH()
+    ch = RecordingCH()
     repo = CodeRepo(ch)
     links = [
         x.CrossrefLink(f"src/f{i}.cpp", f"tests/queries/t{i}.sql", 0.9, "name") for i in range(5001)
     ]
     await repo.write_crossref_links("o", "n", links)
-    assert [(t, len(rows)) for t, rows in ch.inserted] == [
+    inserts = [c for c in ch.calls if c.kind == "insert"]
+    assert [(c.table, len(c.rows)) for c in inserts] == [
         ("loom.code_test_map", 5000),
         ("loom.code_test_map", 1),
     ]
-    row = ch.inserted[0][1][0]
+    row = inserts[0].rows[0]
     assert (row["org"], row["namespace"], row["method"]) == ("o", "n", "content_reference")
     assert (row["src_path"], row["test_path"], row["confidence"], row["evidence"]) == (
         "src/f0.cpp",
@@ -182,4 +177,4 @@ async def test_the_store_writes_content_reference_rows_in_batches() -> None:
         "name",
     )
     await repo.write_crossref_links("o", "n", [])
-    assert len(ch.inserted) == 2, "no links, no insert"
+    assert len([c for c in ch.calls if c.kind == "insert"]) == 2, "no links, no insert"
