@@ -58,6 +58,7 @@ jobs:
               "+  cancel-in-progress: " + EXPRESSION + PR_EVENT + " }}",
               "+",
           ]
+          PACKAGE_VERSION = re.compile(r'version = "[0-9A-Za-z.+-]+"')
 
 
           class ReviewError(ValueError):
@@ -150,10 +151,33 @@ jobs:
               return added == CONCURRENCY_LINES and "\n".join(added + [" permissions:"]) in patch
 
 
+          def package_version_only(path, file):
+              # The converter leaves the SDK's own package out of the snapshot, so a release's
+              # version bump changes nothing in it. The change must show its `[package]` header.
+              if path != "sdk/rust/Cargo.toml" or file["status"] != "modified":
+                  return False
+              patch = file.get("patch")
+              if not isinstance(patch, str) or (file.get("additions"), file.get("deletions")) != (1, 1):
+                  return False
+              table, changed = None, []
+              for line in patch.splitlines():
+                  if line.startswith("@@"):
+                      table = None
+                  elif line[1:].startswith("["):
+                      table = line[1:].strip()
+                  if line.startswith(("+", "-")):
+                      changed.append((table, line[1:]))
+              return len(changed) == 2 and all(
+                  table == "[package]" and PACKAGE_VERSION.fullmatch(text) for table, text in changed
+              )
+
+
           def affects_snapshot(path, file):
               parts = path.split("/")
               if path in SNAPSHOT_WORKFLOWS:
                   return not scheduler_only(file)
+              if package_version_only(path, file):
+                  return False
               if ".cargo" in parts or ".mvn" in parts or parts[-1] in {"Cargo.toml", "Cargo.lock", "pom.xml"}:
                   return True
               if path.startswith("sdk/java/"):
@@ -163,6 +187,9 @@ jobs:
               module = parts[0].partition(".")[0]
               if module in sys.stdlib_module_names or module in {"sitecustomize", "usercustomize"}:
                   return True
+              # Cargo reads no Markdown when it resolves the graph.
+              if path.startswith("sdk/rust/") and path.endswith(".md"):
+                  return False
               # Rust runs the converter and its tests before publishing the resolved graph.
               return path.startswith(("sdk/rust/", ".github/scripts/"))
 

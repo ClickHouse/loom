@@ -238,6 +238,39 @@ class DependencyReviewTests(unittest.TestCase):
             with self.subTest(changes=changes), self.assertRaises(POLICY.ReviewError):
                 review(missing_head([]), Response({**data, "files": [{**file, **changes}]}))
 
+    def test_missing_snapshot_accepts_only_the_rust_sdk_version_bump_and_its_markdown(self):
+        patch = (
+            '@@ -1,6 +1,6 @@\n [package]\n name = "clickhouse-loom"\n-version = "0.1.1"\n'
+            '+version = "0.1.2"\n edition = "2021"\n rust-version = "1.85"'
+        )
+        file = {
+            "filename": "sdk/rust/Cargo.toml",
+            "status": "modified",
+            "additions": 1,
+            "deletions": 1,
+            "patch": patch,
+        }
+        readme = {"filename": "sdk/rust/README.md", "status": "modified"}
+        data = {"merge_base_commit": {"sha": BASE}, "files": [file, readme]}
+        self.assertEqual(review(missing_head([]), Response(data))["snapshot_inputs"], "unchanged")
+        dependency = (
+            "@@ -20,3 +20,3 @@ [dependencies]\n [dependencies.base64]\n"
+            '-version = "0.22"\n+version = "0.23"'
+        )
+        for changes in (
+            {"patch": None},
+            {"additions": 2},
+            {"filename": "sdk/rust/examples/Cargo.toml"},
+            {"status": "renamed", "previous_filename": "sdk/rust/Cargo.toml"},
+            {"patch": patch.replace("version", "rust-version", 1)},
+            {"patch": patch.replace(" [package]\n", "")},
+            {"patch": dependency},
+        ):
+            with self.subTest(changes=changes), self.assertRaises(POLICY.ReviewError):
+                review(missing_head([]), Response({**data, "files": [{**file, **changes}]}))
+        with self.assertRaises(POLICY.ReviewError):
+            review(missing_head([]), comparison(["sdk/rust/.cargo/README.md"]))
+
     def test_missing_snapshot_checks_the_old_name_of_a_renamed_input(self):
         data = {
             "merge_base_commit": {"sha": BASE},
