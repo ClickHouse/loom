@@ -457,7 +457,16 @@ async def test_the_resolver_keeps_its_invariants_under_concurrent_writes(
 
     monkeypatch.setattr(write, "_set_embed", slow_embed)
     for old, new, axis in _PAIRS:
-        await _pair(ch, org, old, new, axis, gap=old != "budget")
+        # A deletion refuses the same value under other keys in this namespace.
+        await _pair(
+            ch,
+            org,
+            old,
+            new,
+            axis,
+            gap=old != "budget",
+            values=(f"Earlier {old} fact", f"Current {new} fact"),
+        )
     # Another user's row, and another tenant's, right next to the first pair.
     await _set(org, "s9", "office_u2", _SECRET, user="u2")
     await _place(ch, org, "s9", "office_u2", _vec((100, 1.0), (101, 0.01)), owed=False, user="u2")
