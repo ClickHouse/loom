@@ -97,6 +97,15 @@ pub(crate) struct WriteClaim {
 }
 impl WriteClaim {
     fn acquire(path: PathBuf, kind: &str, deadline: Instant) -> Result<Self, Error> {
+        Self::acquire_with_writer(path, kind, deadline, |path, held| fs::write(path, held))
+    }
+
+    fn acquire_with_writer(
+        path: PathBuf,
+        kind: &str,
+        deadline: Instant,
+        write_owner: impl FnOnce(&Path, &str) -> io::Result<()>,
+    ) -> Result<Self, Error> {
         let held = json!({
             "pid": std::process::id(),
             "host": hostname::get().map_err(|_| failure())?.to_string_lossy(),
@@ -113,9 +122,11 @@ impl WriteClaim {
                 Err(_) => return Err(failure()),
             }
         }
-        // Claims, including an empty one paused before publication, are never
-        // reclaimed automatically. Failed publication stays blocking.
-        fs::write(path.join("owner"), &held).map_err(|_| failure())?;
+        // Existing claims may belong to paused writers and cannot be reclaimed.
+        if write_owner(&path.join("owner"), &held).is_err() {
+            let _ = fs::remove_dir_all(&path);
+            return Err(failure());
+        }
         Ok(Self { path, owner: held })
     }
 }
@@ -331,6 +342,43 @@ mod tests {
     }
 
     #[test]
+    fn failed_owner_publication_removes_empty_claim() {
+        assert_failed_publication_cleanup(false);
+    }
+
+    #[test]
+    fn failed_owner_publication_removes_partial_claim() {
+        assert_failed_publication_cleanup(true);
+    }
+
+    fn assert_failed_publication_cleanup(partial: bool) {
+        for kind in ["write", "breaker", "release"] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join(".credentials.lock.d.breaking");
+            let result = WriteClaim::acquire_with_writer(
+                path.clone(),
+                kind,
+                Instant::now(),
+                |owner_path, held| {
+                    if partial {
+                        fs::write(owner_path, &held.as_bytes()[..held.len() / 2])?;
+                        Err(io::ErrorKind::WriteZero.into())
+                    } else {
+                        Err(io::ErrorKind::PermissionDenied.into())
+                    }
+                },
+            );
+            assert!(matches!(result, Err(Error::Configuration(_))));
+            assert!(!path.exists(), "{kind}: failed publication left a claim");
+            let claim = WriteClaim::acquire(path.clone(), kind, Instant::now()).unwrap();
+            assert_eq!(owner(&path), claim.owner);
+            drop(claim);
+            assert!(!path.exists(), "{kind}: retry did not release its claim");
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+        }
+    }
+
+    #[test]
     fn unknown_claims_are_not_reclaimed_by_age() {
         for marker in [
             None,
@@ -349,7 +397,13 @@ mod tests {
                 filetime::FileTime::from_system_time(SystemTime::now() - Duration::from_secs(3600)),
             )
             .unwrap();
-            assert!(WriteClaim::acquire(path.clone(), "write", Instant::now()).is_err());
+            assert!(WriteClaim::acquire_with_writer(
+                path.clone(),
+                "write",
+                Instant::now(),
+                |_, _| panic!("an existing claim must block owner publication"),
+            )
+            .is_err());
             assert!(path.exists());
             assert_eq!(owner(&path), marker.unwrap_or_default());
             assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
