@@ -25,6 +25,7 @@ from server.code.api.models_testing import (
     CodeTestHomeOutput,
     CodeTestsForOutput,
 )
+from server.code.app import at_commit
 from server.code.app.common import (
     new_trace_run_id,
     require_code_intel,
@@ -1032,6 +1033,54 @@ def _facet_pairs(raw: list[dict[str, str]]) -> list[tuple[str, str]]:
     return list(dict.fromkeys(pairs))
 
 
+# Rows read for an answer at an older commit before the files it does not hold are left
+# out: the op's largest `limit`.
+_AT_ROWS = 500
+
+
+async def _facet_tests(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    pairs: list[tuple[str, str]],
+    *,
+    limit: int,
+    closest: bool,
+    at: at_commit.AtCommit | None,
+) -> tuple[list[dict[str, Any]], int, at_commit.Seen]:
+    """(the test rows, the matching tests before `limit`, what the commit `at` holds of
+    their files). At an older commit up to `_AT_ROWS` rows are read, and those whose file
+    the commit does not hold are left out before the cut, in one mirror read."""
+    read = _AT_ROWS if at is not None and at.past else limit
+    rows: list[dict[str, Any]] = []
+    tests: list[dict[str, Any]] = []
+    total = 0
+    if closest:
+        # The union of candidates, scored by facet-set similarity
+        rows = await repo.facet_sets_sharing(org, ns, pairs, limit=max(400, limit))
+    else:
+        tests, total = await repo.tests_for_facets(org, ns, pairs, limit=read)
+    glob_hits = await _builds_glob_leg(repo, org, ns, pairs, limit=read)
+    seen = at_commit.Seen()
+    if at is not None:
+        paths = (str(r["path"]) for r in [*rows, *tests, *glob_hits])
+        seen = await at_commit.files_at(at, paths, op="code.tests_for")
+        held = seen.held(tests, "path")
+        total -= len(tests) - len(held)
+        rows, tests, glob_hits = seen.held(rows, "path"), held, seen.held(glob_hits, "path")
+    if closest:
+        from server.code.store.index import closest_scores
+
+        tests, total = closest_scores(pairs, rows, limit=limit), len(rows)
+    tests = tests[:limit]
+    if glob_hits:
+        known = {(str(t["path"]), tuple(t.get("ordinals") or [])) for t in tests}
+        extra = [g for g in glob_hits if (g["path"], tuple(g["ordinals"])) not in known]
+        tests = (list(tests) + extra)[:limit]
+        total += len(extra)
+    return seen.keep(tests, "path"), total, seen
+
+
 async def handle_code_tests_for(input: Any) -> Any:
     """code.tests_for: the stateless tests whose statement records carry every named facet —
     one keyed read of `loom.code_test_facets` instead of a grep."""
@@ -1043,22 +1092,11 @@ async def handle_code_tests_for(input: Any) -> Any:
     pairs = _facet_pairs(list(input.facets))
     repo = CodeRepo()
     closest = bool(getattr(input, "closest", False))
+    at = await at_commit.resolve(repo, org, ns, getattr(input, "at", ""), op="code.tests_for")
     with code_span("tests_for.read", seeds=len(pairs), closest=closest) as sp:
-        if closest:
-            # The union of candidates, scored by facet-set similarity
-            from server.code.store.index import closest_scores
-
-            rows = await repo.facet_sets_sharing(org, ns, pairs, limit=max(400, input.limit))
-            tests = closest_scores(pairs, rows, limit=input.limit)
-            total = len(rows)
-        else:
-            tests, total = await repo.tests_for_facets(org, ns, pairs, limit=input.limit)
-        glob_hits = await _builds_glob_leg(repo, org, ns, pairs, limit=input.limit)
-        if glob_hits:
-            known = {(str(t["path"]), tuple(t.get("ordinals") or [])) for t in tests}
-            extra = [g for g in glob_hits if (g["path"], tuple(g["ordinals"])) not in known]
-            tests = (list(tests) + extra)[: input.limit]
-            total += len(extra)
+        tests, total, seen = await _facet_tests(
+            repo, org, ns, pairs, limit=input.limit, closest=closest, at=at
+        )
         span_attrs(sp, results=len(tests), total=total)
     verdict = ""
     uncovered_kinds: list[str] = []
@@ -1113,6 +1151,7 @@ async def handle_code_tests_for(input: Any) -> Any:
         abstain=verdict == "not_covered",
         uncovered_kinds=uncovered_kinds,
         as_of=await index_as_of(repo, org, ns),
+        at=seen.block(at) if at is not None else {},
         tokens_returned=sum(len(p) + 24 for p in paths) // 4,
         took_ms=int((time.monotonic() - started) * 1000),
         trace_run_id=trace_run_id,

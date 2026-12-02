@@ -1740,6 +1740,7 @@ The pre-PR question in one call: for THIS change, which tests must run, and whic
 | `diff` | `str` | `''` | A unified diff against the revision the index holds (the working tree against HEAD, a pull request against its merge base). |
 | `depth` | `int` | `2` | Reverse-edge hops to look for tests through. |
 | `limit` | `int` | `30` | At most this many rows in each of `tests`, `untested` and `unlinked` (at most 200). |
+| `at` | `str` | `''` | A commit (hex, up to 40 chars) to answer as of, such as the merge commit of the reviewed PR: the head's links less the test files it does not hold and the coverage runs it does not contain; '' = the indexed head. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1760,6 +1761,7 @@ The pre-PR question in one call: for THIS change, which tests must run, and whic
 | `epistemic` | `str` | `measured` when a verified coverage run settled every touched definition, every changed line sat in one and every changed source file touched one; otherwise `lower_bound`. |
 | `causes` | `list[str]` | What limits the answer, from code.callers' causes (unresolved_calls, ambiguous_calls, treesitter_only_files, external_calls, truncated: a hop read or the read of the coverage rows hit its limit), which limit `tests` under either… |
 | `by_hop_counts` | `dict[int, int]` | Distinct symbols reached per hop BEFORE any slicing: {1: n, 2: m}. |
+| `at` | `dict[str, Any]` | With `at`: {sha, head, dropped}, the commit answered as of, the indexed head the links were read at and how many test files they name that the commit does not hold (left out); {} without `at`. |
 | `trace_run_id` | `str` | Id of this call's row in `loom.code_search_trace`. |
 
 ## `code.test_home`
@@ -1808,17 +1810,19 @@ Which stateless tests carry EVERY named facet: the tests that `SET` a setting, c
 | `facets` | `list[dict[str, str]]` | required | {kind, name} per facet (kinds above; an unknown kind or an empty name is refused); duplicates are dropped. |
 | `limit` | `int` | `50` | At most this many `tests` rows (at most 500). |
 | `closest` | `bool` | `False` | `closest: true` answers "the existing test most like this one" instead of "the tests carrying every facet": candidates share at least one facet and rank by a weighted per-kind Jaccard over their whole facet sets; each row carries… |
+| `at` | `str` | `''` | A commit (hex, up to 40 chars) to answer as of, such as the merge commit of the reviewed PR: the head's tests less the files it does not hold; '' = the indexed head. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `tests` | `list[dict[str, Any]]` | {path, ordinals, lines, confidence, same_statement}, keyword-bound matches (confidence 1.0) before call-shaped ones (0.8), then by path; with `closest`: {path, similarity, shared, missing, extra_facets} by similarity descending. |
-| `total` | `int` | matching tests before `limit` |
+| `total` | `int` | Matching tests before `limit`; with `at`, less the files the commit does not hold among the first 500 read (an upper bound past them). |
 | `truncated` | `bool` | True when `total` exceeds the rows returned. |
 | `facets` | `list[dict[str, str]]` | as resolved |
 | `verdict` | `str` | '' when rows were returned; `no_match` when the namespace holds facet rows of every asked kind but none carry these names (an answer); `not_covered` when some asked kind has no row in the namespace at all (its lanes never wrote that kind… |
 | `abstain` | `bool` | True only for `not_covered` (the index cannot answer; grep instead). |
 | `uncovered_kinds` | `list[str]` | the kinds behind not_covered |
 | `as_of` | `dict[str, Any]` | Provenance + freshness: branch, commit, indexed_at, lag_commits (int, -1 unknown), stale (bool: lag > LOOM_CODE_STALE_AFTER_COMMITS), status. |
+| `at` | `dict[str, Any]` | With `at`: {sha, head, dropped}, the commit answered as of, the indexed head the facets were read at and how many matching test files the commit does not hold (left out); {} without `at`. |
 | `tokens_returned` | `int` | Estimated tokens of the returned paths (about 4 characters per token). |
 | `took_ms` | `int` | Server time spent on the call, in milliseconds. |
 | `trace_run_id` | `str` | Id of this call's row in `loom.code_search_trace`. |

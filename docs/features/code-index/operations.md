@@ -650,6 +650,26 @@ says that the read of the coverage rows was cut. A change of test files only tou
 source definition: it is `lower_bound` with no cause, because the gate lists the changed
 tests and does not look for the tests that use a changed test helper.
 
+`at` takes a commit, such as the merge commit of a reviewed PR, and answers as of it: a
+replay or a backfill sees the tests a reviewer had at the merge, not the regression test a
+later fix added. The index keeps only the indexed head's rows, so the gate keeps the
+head's links and checks every test file they name against the namespace's mirror, in one
+`git cat-file --batch-check` at the commit and at the head:
+
+- A file the commit does not hold is left out, and `at.dropped` counts these files.
+- A file the commit holds with other content than the head's stays and carries
+  `changed_since_at: true`. A test or a call added to it after the commit still links.
+- A coverage run counts only at a commit that `at` contains.
+
+An answer at a commit older than the head is `lower_bound`, with `head_links` in
+`causes`. `at` set to the head answers as the gate does without it. `code.tests_for`
+takes the same `at`: it reads up to 500 matching tests at the head, leaves out the files
+the commit does not hold and flags the changed ones before it applies `limit`. The commit
+must be one the indexed head contains
+([the bound](history-and-prs.md#history-stays-inside-the-indexed-head)), on a mirror this
+host holds. Any other commit is refused with a validation error, never answered at the
+head.
+
 ## History, PRs and releases
 
 These read the PR plane that the `code_pr_history` worker fills from GitHub

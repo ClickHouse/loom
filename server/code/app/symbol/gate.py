@@ -8,6 +8,7 @@ import asyncio
 import time
 
 from server.code.api.models_testing import CodeTestGateInput, CodeTestGateOutput
+from server.code.app import at_commit
 from server.code.app.common import (
     new_trace_run_id,
     require_code_intel,
@@ -28,7 +29,7 @@ from server.code.app.symbol.diff import (
 )
 from server.code.app.symbol.edges import _hop_counts
 from server.code.app.symbol.test_links import READ_LIMIT, gate_of, link_tests, touched_of
-from server.code.domain.index.epistemic import CAUSE_NO_COVERAGE, CAUSE_UNMAPPED
+from server.code.domain.index.epistemic import CAUSE_HEAD_LINKS, CAUSE_NO_COVERAGE, CAUSE_UNMAPPED
 from server.code.domain.index.epistemic import envelope as _envelope
 from server.code.store.index import CodeRepo
 from server.core.errors import ValidationError
@@ -47,6 +48,7 @@ async def handle_code_test_gate(input: CodeTestGateInput) -> CodeTestGateOutput:
     started = time.monotonic()
     org, ns = resolve_code_identity(input.org, input.namespace)
     repo = CodeRepo()
+    at = await at_commit.resolve(repo, org, ns, input.at, op="code.test_gate")
 
     with code_span("test_gate.diff_parse") as sp:
         hunks, _, changes = _parse_unified_diff_full(input.diff) if input.diff else ({}, {}, {})
@@ -94,8 +96,16 @@ async def handle_code_test_gate(input: CodeTestGateInput) -> CodeTestGateOutput:
     with code_span("test_gate.tests", seeds=len(src_paths)) as sp:
         test_map = await repo.test_map_for(org, ns, src_paths, limit=200) if src_paths else []
         span_attrs(sp, results=len(test_map))
+    seen = at_commit.Seen()
+    gate_paths = changed
+    if at is not None:
+        with code_span("test_gate.at_commit") as sp:
+            past = await at_commit.gate_inputs(at, links, test_map, changed, op="code.test_gate")
+            links, test_map, gate_paths, seen = past.links, past.test_map, past.paths, past.seen
+            span_attrs(sp, results=seen.dropped)
 
-    gate = gate_of(links, changed, touched, test_map, limit=input.limit)
+    gate = gate_of(links, gate_paths, touched, test_map, limit=input.limit)
+    gate.tests = seen.keep(gate.tests, "test_path")
 
     by_hop_counts = _hop_counts(impacted)
     env = _envelope(
@@ -111,12 +121,15 @@ async def handle_code_test_gate(input: CodeTestGateInput) -> CodeTestGateOutput:
     # in one. The graph's own causes stay beside it: they limit `tests` either way. A
     # change of test files only touches no source definition and is `lower_bound` with no
     # cause: the changed tests are listed, the tests that use a changed helper are not.
+    # Read at an older commit, the links are the head's.
+    head_links = at is not None and at.past
     causes = [
         *env.causes,
         *([CAUSE_UNMAPPED] if unmapped or unseen else []),
         *([CAUSE_NO_COVERAGE] if gate.unmeasured else []),
+        *([CAUSE_HEAD_LINKS] if head_links else []),
     ]
-    measured = bool(touched) and not unmapped and not unseen and not gate.unmeasured
+    measured = bool(touched) and not (unmapped or unseen or gate.unmeasured or head_links)
     trace_run_id = new_trace_run_id()
     schedule_code_trace(
         org=org,
@@ -163,5 +176,6 @@ async def handle_code_test_gate(input: CodeTestGateInput) -> CodeTestGateOutput:
         by_hop_counts=by_hop_counts,
         epistemic="measured" if measured else "lower_bound",
         causes=causes,
+        at=seen.block(at) if at is not None else {},
         trace_run_id=trace_run_id,
     )

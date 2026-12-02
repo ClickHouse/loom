@@ -47,6 +47,11 @@ class CodeTestGateInput(_CodeIdentity):
     depth: int = Field(default=2, ge=1, le=3)
     # At most this many rows in each of `tests`, `untested` and `unlinked` (at most 200).
     limit: int = Field(default=30, ge=1, le=200)
+    # A commit (hex, up to 40 chars) to answer as of, such as the merge commit of the
+    # reviewed PR: the head's links less the test files it does not hold and the coverage
+    # runs it does not contain; '' = the indexed head. A commit the indexed head does not
+    # contain, or one this host's mirror cannot read, is refused.
+    at: str = Field(default="", max_length=40, pattern=r"^[0-9a-fA-F]{0,40}$")
 
 
 class CodeTestHomeInput(_CodeIdentity):
@@ -187,7 +192,8 @@ class CodeTestGateOutput(BaseModel):
     # `stem_partner` row unless a call chain links the file too. Within a kind a file a
     # call chain names a test in is first, the nearest hop before the others, then the
     # file linked to more of the touched definitions, then the one with more tests or
-    # callees, then the higher `confidence`.
+    # callees, then the higher `confidence`. With `at` older than the head, a row whose
+    # file differs between that commit and the head carries `changed_since_at: true`.
     tests: list[dict[str, Any]] = Field(default_factory=list)
     # Touched source definitions a coverage run measured unexecuted, at a commit the index
     # verified: {qualified_name, path, start_line, commit}. Empty without such a run. The
@@ -248,13 +254,19 @@ class CodeTestGateOutput(BaseModel):
     # `epistemic`, and two of its own that make it `lower_bound`: `unmapped_changes` (a
     # changed line sits in no definition the index holds: module-level code, text added
     # above a definition, a file with no definition or one the index does not hold) and
-    # `no_coverage` (no verified coverage run measured a touched definition). Empty under
-    # `lower_bound` for a change of test files only: the gate lists the changed tests and
-    # does not look for the tests that use a changed test helper.
+    # `no_coverage` (no verified coverage run measured a touched definition), and with
+    # `at` older than the head `head_links` (the links are the head's, kept for the test
+    # files the commit holds: a test or a call added to one of them after it still
+    # links). Empty under `lower_bound` for a change of test files only: the gate lists
+    # the changed tests and does not look for the tests that use a changed test helper.
     causes: list[str] = Field(default_factory=list)
     # Distinct symbols reached per hop BEFORE any slicing: {1: n, 2: m}.
     # The true size of the radius when `truncated` says the rows are a page.
     by_hop_counts: dict[int, int] = Field(default_factory=dict)
+    # With `at`: {sha, head, dropped}, the commit answered as of, the indexed head the
+    # links were read at and how many test files they name that the commit does not hold
+    # (left out); {} without `at`.
+    at: dict[str, Any] = Field(default_factory=dict)
     # Id of this call's row in `loom.code_search_trace`.
     trace_run_id: str = ""
 
@@ -291,15 +303,24 @@ class CodeTestsForInput(_CodeIdentity):
     # ask has that it lacks — the diff a new case would add). Up to 24 facets may be
     # named.
     closest: bool = False
+    # A commit (hex, up to 40 chars) to answer as of, such as the merge commit of the
+    # reviewed PR: the head's tests less the files it does not hold; '' = the indexed
+    # head. A commit the indexed head does not contain, or one this host's mirror cannot
+    # read, is refused.
+    at: str = Field(default="", max_length=40, pattern=r"^[0-9a-fA-F]{0,40}$")
 
 
 class CodeTestsForOutput(BaseModel):
     # {path, ordinals, lines, confidence, same_statement}, keyword-bound
     # matches (confidence 1.0) before call-shaped ones (0.8), then by path;
     # with `closest`: {path, similarity, shared, missing, extra_facets} by
-    # similarity descending.
+    # similarity descending. With `at` older than the head, a row whose file differs
+    # between that commit and the head carries `changed_since_at: true`: its facets are
+    # the head's, and a statement added after the commit still matches.
     tests: list[dict[str, Any]] = Field(default_factory=list)
-    total: int = 0  # matching tests before `limit`
+    # Matching tests before `limit`; with `at`, less the files the commit does not hold
+    # among the first 500 read (an upper bound past them).
+    total: int = 0
     # True when `total` exceeds the rows returned.
     truncated: bool = False
     facets: list[dict[str, str]] = Field(default_factory=list)  # as resolved
@@ -316,6 +337,10 @@ class CodeTestsForOutput(BaseModel):
     # Provenance + freshness: branch, commit, indexed_at, lag_commits (int, -1
     # unknown), stale (bool: lag > LOOM_CODE_STALE_AFTER_COMMITS), status.
     as_of: dict[str, Any] = Field(default_factory=dict)
+    # With `at`: {sha, head, dropped}, the commit answered as of, the indexed head the
+    # facets were read at and how many matching test files the commit does not hold (left
+    # out); {} without `at`.
+    at: dict[str, Any] = Field(default_factory=dict)
     # Estimated tokens of the returned paths (about 4 characters per token).
     tokens_returned: int = 0
     # Server time spent on the call, in milliseconds.

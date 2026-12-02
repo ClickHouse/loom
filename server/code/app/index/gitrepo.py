@@ -1328,13 +1328,33 @@ async def ls_tree(git_dir: str, sha: str, prefixes: tuple[str, ...] = ()) -> lis
 
 async def blob_paths_at(git_dir: str, sha: str, paths: set[str]) -> set[str]:
     """Exact blob paths present at a pinned revision, with no blob reads."""
+    return set((await blob_ids_at(git_dir, (sha,), paths))[sha])
+
+
+async def blob_ids_at(
+    git_dir: str, shas: Sequence[str], paths: set[str]
+) -> dict[str, dict[str, str]]:
+    """Revision -> {path: blob id} for the exact paths of `paths` that hold a blob at each
+    of `shas`: one `cat-file --batch-check` for every pair, no blob read. A path that
+    holds none at a revision (absent, a directory, a submodule) is left out of its map,
+    as is a path with a line break, which the batch input cannot name."""
     wanted = sorted(path for path in paths if "\n" not in path and "\r" not in path)
-    if not wanted:
-        return set()
-    revision = _rev(sha)
-    payload = "".join(f"{revision}:{path}\n" for path in wanted).encode()
-    out = await _git(git_dir, "cat-file", "--batch-check=%(objecttype)", stdin=payload)
-    lines = out.splitlines()
-    if len(lines) != len(wanted):
-        return set()
-    return {path for path, kind in zip(wanted, lines, strict=True) if kind == "blob"}
+    revisions = [_rev(sha) for sha in dict.fromkeys(shas)]
+    pairs = [(revision, path) for revision in revisions for path in wanted]
+    found: dict[str, dict[str, str]] = {revision: {} for revision in revisions}
+    if not pairs:
+        return found
+    payload = "".join(f"{revision}:{path}\n" for revision, path in pairs).encode()
+    out = await _git(
+        git_dir, "cat-file", "--batch-check=%(objecttype) %(objectname)", stdin=payload
+    )
+    # A name git cannot resolve answers `<name> missing`, path included: split on the
+    # newline alone, which no name holds.
+    lines = out.split("\n")[:-1]
+    if len(lines) != len(pairs):
+        raise GitError(f"git cat-file --batch-check answered {len(lines)} of {len(pairs)} names")
+    for (revision, path), line in zip(pairs, lines, strict=True):
+        kind, _, oid = line.partition(" ")
+        if kind == "blob" and oid:
+            found[revision][path] = oid
+    return found
