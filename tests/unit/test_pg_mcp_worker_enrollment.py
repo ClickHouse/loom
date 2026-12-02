@@ -192,14 +192,20 @@ async def test_owner_erasure_locks_each_namespace_then_deletes_by_org_and_subjec
 
     @asynccontextmanager
     async def transaction() -> AsyncIterator[_Erasing]:
+        conn.calls.append(("begin", "", ()))
         yield conn
 
     monkeypatch.setattr(enrollment.pg, "enabled", lambda: True)
     monkeypatch.setattr(enrollment.pg, "transaction", transaction)
     assert await enrollment.erase_subject(_ORG, _REQUESTER) == 2 * len(enrollment.SUBJECT_TABLES)
-    locks = [args for kind, sql, args in conn.calls if kind == "execute"]
-    # A namespace that gained a row while the first was being locked is locked too.
-    assert locks == [(_ORG, "b"), (_ORG, "a")]
+    begins = [i for i, call in enumerate(conn.calls) if call[0] == "begin"]
+    # A namespace that gained a row once "b" was locked sorts before it, so the
+    # transaction starts again and takes every lock in sorted order.
+    assert len(begins) == 2
+    first, last = conn.calls[begins[0] : begins[1]], conn.calls[begins[1] :]
+    assert [args for kind, _, args in first if kind == "execute"] == [(_ORG, "b")]
+    assert not any(kind == "fetchval" for kind, _, _ in first)
+    assert [args for kind, _, args in last if kind == "execute"] == [(_ORG, "a"), (_ORG, "b")]
     assert all(
         sql == f"SELECT pg_advisory_xact_lock({enrollment.pg.KNOWLEDGE_LOCK_KEY})"
         for kind, sql, _ in conn.calls
@@ -232,8 +238,25 @@ async def test_owner_discovery_reads_subjects_in_one_org_or_every_org(
     monkeypatch.setattr(enrollment.pg, "enabled", lambda: False)
     fetch.reset_mock()
     assert await enrollment.owners([_REQUESTER]) == []
+    assert await enrollment.owner_identities() == []
     assert await enrollment.erase_subject(_ORG, _REQUESTER) == 0
     fetch.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_owner_listing_refuses_past_the_registry_scan_bound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fetch = AsyncMock(return_value=[{"org": _ORG, "subject": f"s{n}"} for n in range(3)])
+    monkeypatch.setattr(enrollment.pg, "enabled", lambda: True)
+    monkeypatch.setattr(enrollment.pg, "fetch", fetch)
+    monkeypatch.setattr(enrollment.settings, "knowledge_connected_registry_scan_limit", 2)
+    with pytest.raises(RuntimeError, match="source_worker_owner_bound"):
+        await enrollment.owner_identities(org=_ORG)
+    assert fetch.await_args.args[1:] == (_ORG, 3)
+    fetch.return_value = fetch.return_value[:2]
+    assert await enrollment.owner_identities() == [(_ORG, "s0"), (_ORG, "s1")]
+    assert fetch.await_args.args[1:] == (None, 3)
 
 
 @pytest.mark.asyncio

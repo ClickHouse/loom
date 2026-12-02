@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from server.core import pg
+from server.settings import settings
 
 if TYPE_CHECKING:
     from uuid import UUID
@@ -145,6 +146,10 @@ _OWNERS = " UNION ".join(
     "AND ($2::text IS NULL OR org = $2)"
     for table in SUBJECT_TABLES
 )
+_IDENTITIES = " UNION ".join(
+    f"SELECT org, subject FROM {table} WHERE ($1::text IS NULL OR org = $1)"
+    for table in SUBJECT_TABLES
+)
 _SUBJECT_NAMESPACES = " UNION ".join(
     f"SELECT namespace FROM {table} WHERE org = $1 AND subject = $2" for table in SUBJECT_TABLES
 )
@@ -264,31 +269,47 @@ async def owners(subjects: list[str], *, org: str | None = None) -> list[tuple[s
     return [(row["org"], row["subject"]) for row in rows]
 
 
+async def owner_identities(*, org: str | None = None) -> list[tuple[str, str]]:
+    """Every (org, subject) holding a row of `SUBJECT_TABLES`, in `org` alone when given,
+    for owner deletion to match verified aliases; past the registry scan bound it
+    refuses rather than miss an owner."""
+    if not pg.enabled() or (org is not None and pg.unstorable(org)):
+        return []
+    maximum = settings.knowledge_connected_registry_scan_limit
+    rows = await pg.fetch(_IDENTITIES + " ORDER BY org, subject LIMIT $2", org, maximum + 1)
+    if len(rows) > maximum:
+        raise RuntimeError("source_worker_owner_bound")
+    return [(row["org"], row["subject"]) for row in rows]
+
+
 async def erase_subject(org: str, subject: str) -> int:
     """Delete every row of `SUBJECT_TABLES` one canonical sign-in owner holds, in every
-    namespace of the org. Each namespace holding one is locked first, as namespace
-    erasure locks it; a live frame holds that lock shared until it is handed off. The
-    namespaces are read again once locked until no further one holds a row."""
+    namespace of the org. Each namespace holding one is locked first, in sorted order, as
+    namespace erasure locks it; a live frame holds that lock shared until it is handed
+    off. A namespace that gains a row once the locks are held starts the transaction
+    again holding it too, so the locks are always taken in one order."""
     if not pg.enabled() or pg.unstorable((org, subject)):
         return 0
-    async with pg.transaction() as conn:
-        locked: set[str] = set()
-        while True:
-            held = {r["namespace"] for r in await conn.fetch(_SUBJECT_NAMESPACES, org, subject)}
-            if held <= locked:
-                break
-            for namespace in sorted(held - locked):
+    known: set[str] = set()
+    while True:
+        async with pg.transaction() as conn:
+            known |= await _namespaces(conn, org, subject)
+            for namespace in sorted(known):
                 await conn.execute(
                     f"SELECT pg_advisory_xact_lock({pg.KNOWLEDGE_LOCK_KEY})", org, namespace
                 )
-            locked |= held
-        removed = 0
-        for table in SUBJECT_TABLES:
-            count = await conn.fetchval(
-                f"WITH gone AS (DELETE FROM {table} WHERE org = $1 AND subject = $2 RETURNING 1)"
-                " SELECT count(*) FROM gone",
-                org,
-                subject,
-            )
-            removed += int(count)
-    return removed
+            if await _namespaces(conn, org, subject) <= known:
+                removed = 0
+                for table in SUBJECT_TABLES:
+                    count = await conn.fetchval(
+                        f"WITH gone AS (DELETE FROM {table} WHERE org = $1 AND subject = $2"
+                        " RETURNING 1) SELECT count(*) FROM gone",
+                        org,
+                        subject,
+                    )
+                    removed += int(count)
+                return removed
+
+
+async def _namespaces(conn: Connection, org: str, subject: str) -> set[str]:
+    return {row["namespace"] for row in await conn.fetch(_SUBJECT_NAMESPACES, org, subject)}

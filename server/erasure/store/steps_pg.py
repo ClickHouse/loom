@@ -395,7 +395,7 @@ async def _erase_knowledge_once(
 # Source worker metadata: a collection's approvals, and the enrollment challenges,
 # accounts and reader links of canonical sign-in owners (`subject`), never an end user's
 # (`user_id` is '-'). Namespace erasure deletes every row; an owner's deprovisioning
-# deletes the owner's (`PG_CANONICAL_OWNER_TABLES`); a user erasure holds none.
+# deletes the owner's (`pg_mcp_worker_enrollment.SUBJECT_TABLES`); a user erasure holds none.
 _PG_WORKER_METADATA = (
     "loom.mcp_worker_enrollment_challenges",
     "loom.mcp_worker_accounts",
@@ -603,13 +603,6 @@ PG_CENSUS: dict[str, str] = {
 }
 # Substrates of PG_CENSUS a user scope holds no row of, so counts only in a namespace's.
 PG_NAMESPACE_ONLY = frozenset("pg:" + t for t in _PG_WORKER_METADATA)
-# Tables of canonical sign-in owners, erased with their owner's private lifecycle
-# (`connected_accounts.stop_subjects`), with the function that deletes an owner's rows.
-PG_CANONICAL_OWNER_TABLES: dict[str, str] = {
-    "loom.mcp_worker_enrollment_challenges": "pg_mcp_worker_enrollment.erase_subject",
-    "loom.mcp_worker_accounts": "pg_mcp_worker_enrollment.erase_subject",
-    "loom.mcp_worker_source_readers": "pg_mcp_worker_enrollment.erase_subject",
-}
 
 
 def pg_census(scope_type: str) -> dict[str, str]:
@@ -711,9 +704,10 @@ async def pg_residue(org: str, scope_type: str, scope_value: str | Sequence[str]
     # dependents) cannot come back while its evidence is kept: a commit of the id into its
     # namespace is refused (`pg_memory.MemoryErased`), so the scope's own rows are the
     # residue.
+    census = pg_census(scope_type)
     async with pg.dedicated() as conn:
         for table in PG_IN_USE_TABLES:
-            if "pg:" + table not in pg_census(scope_type):
+            if "pg:" + table not in census:
                 continue
             in_scope = await conn.fetchval(
                 f"SELECT count(*) FROM {table} WHERE org = $1 AND {pred}", org, arg

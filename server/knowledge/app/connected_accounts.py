@@ -490,11 +490,11 @@ async def stop_subjects(
     respect_cutoff: bool = False,
 ) -> None:
     """Revocation callers pass every spelling they covered, including repeat/error tails.
-    `erase_owner` also deletes each erased owner's, and each subject's, source worker
-    accounts, enrollment challenges and reader links (`worker_accounts.erase_subject`)."""
+    `erase_owner` first deletes the source worker accounts, enrollment challenges and
+    reader links of every owner the spellings reach (`_erase_worker_owners`), so a
+    failure there leaves every connected account for a retry to stop and revoke."""
     set_query_tag("knowledge.connected_accounts.stop_subjects")
     ended = []
-    erased: set[tuple[str, str]] = set()
     async with asyncio.timeout(settings.knowledge_connected_stop_timeout_s):
         found = await store.owned(subjects, org=org)
         if respect_cutoff:
@@ -508,6 +508,8 @@ async def stop_subjects(
                     # Verified ties are org-specific. Never canonicalize in one org
                     # and then use that identity to stop rows in another org.
                     found.extend(await store.owned([owner], org=owner_org))
+        if erase_owner:
+            await _erase_worker_owners(subjects, org, found)
         for account in found:
             async with account_lease(account.org, account.subject, account.kind):
                 current = await store.get(account.org, account.subject, account.kind)
@@ -526,18 +528,32 @@ async def stop_subjects(
                     stopped_account = await _stop_locked(current)
                     if erase_owner:
                         await _erase_locked(stopped_account, keep_marker=False)
-                        erased.add((current.org, current.subject))
                     ended.append((current, credential))
-        if erase_owner:
-            erased.update(await worker_accounts.owners(subjects, org=org))
-            for owner_org, owner in sorted(erased):
-                await worker_accounts.erase_subject(owner_org, owner)
     if not revoke:
         return
     # All local owners and sources are fenced before the first slow provider call.
     deadline = time.monotonic() + settings.knowledge_connected_revoke_timeout_s
     for account, credential in ended:
         await _revoke(account, credential=credential, deadline=deadline)
+
+
+async def _erase_worker_owners(
+    subjects: list[str], org: str | None, accounts: list[ConnectedAccount]
+) -> None:
+    """Delete the source worker rows of each connected-account owner in `accounts`, each
+    owner named by one of `subjects`, and each owner a verified alias ties to one of
+    them in its own org. Worker rows carry no connection time, so a reactivation cutoff
+    keeps none of them."""
+    owners = {(account.org, account.subject) for account in accounts}
+    owners.update(await worker_accounts.owners(subjects, org=org))
+    wanted = set(subjects)
+    for owner_org, owner in await worker_accounts.owner_identities(org=org):
+        if (owner_org, owner) not in owners and wanted.intersection(
+            await aliases.verified_spellings(owner_org, owner)
+        ):
+            owners.add((owner_org, owner))
+    for owner_org, owner in sorted(owners):
+        await worker_accounts.erase_subject(owner_org, owner)
 
 
 async def _source_standing(source: KnowledgeSource, account: ConnectedAccount) -> None:

@@ -19,4 +19,4 @@ CREATE TABLE IF NOT EXISTS loom.mcp_worker_source_readers (
 );
 
 CREATE INDEX IF NOT EXISTS mcp_worker_source_readers_by_subject
-    ON loom.mcp_worker_source_readers (org, subject, namespace);
+    ON loom.mcp_worker_source_readers (subject, org, namespace);

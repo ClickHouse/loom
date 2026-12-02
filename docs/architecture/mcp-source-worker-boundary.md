@@ -156,10 +156,13 @@ follows that ownership:
 
 - A namespace erasure (`pg_knowledge.delete`) removes every row of the namespace.
 - An owner's deletion, the canonical-owner lifecycle SCIM deprovisioning runs
-  (`connected_accounts.stop_subjects` with `erase_owner`), removes the subject's
-  accounts, challenges and reader links in every namespace of the org
-  (`pg_mcp_worker_enrollment.erase_subject`). It holds each namespace's document lock,
-  which a live frame holds shared until its handoff.
+  (`connected_accounts.stop_subjects` with `erase_owner`), removes the accounts,
+  challenges and reader links of every owner the deleted user's spellings name or a
+  verified alias ties to them, in every namespace of every org that holds one
+  (`pg_mcp_worker_enrollment.erase_subject`). It runs before any connected account is
+  stopped, so a failure leaves the deletion to retry whole. It takes each namespace's
+  document lock in sorted order, which a live frame holds shared until its handoff.
+  These rows carry no connection time, so a reactivation cutoff keeps none of them.
 - A user erasure removes none: an end user's id that equals some subject is another
   principal.
 

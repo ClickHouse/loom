@@ -21,9 +21,10 @@ CREATE TABLE IF NOT EXISTS loom.mcp_worker_enrollment_challenges (
 CREATE INDEX IF NOT EXISTS mcp_worker_enrollment_challenges_active_connection
     ON loom.mcp_worker_enrollment_challenges (org, connection_id, expires_at) WHERE NOT consumed;
 
--- Owner erasure reads a sign-in subject's rows in every namespace.
+-- Owner erasure reads a sign-in subject's rows in every namespace, and SCIM deletion
+-- in every org.
 CREATE INDEX IF NOT EXISTS mcp_worker_enrollment_challenges_by_subject
-    ON loom.mcp_worker_enrollment_challenges (org, subject, namespace);
+    ON loom.mcp_worker_enrollment_challenges (subject, org, namespace);
 
 -- Namespace erasure and the in-use check read a collection's rows.
 CREATE INDEX IF NOT EXISTS mcp_worker_enrollment_challenges_by_namespace
@@ -49,7 +50,7 @@ CREATE TABLE IF NOT EXISTS loom.mcp_worker_accounts (
 );
 
 CREATE INDEX IF NOT EXISTS mcp_worker_accounts_by_subject
-    ON loom.mcp_worker_accounts (org, subject, namespace);
+    ON loom.mcp_worker_accounts (subject, org, namespace);
 
 CREATE INDEX IF NOT EXISTS mcp_worker_accounts_by_namespace
     ON loom.mcp_worker_accounts (org, namespace);

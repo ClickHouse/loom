@@ -247,24 +247,7 @@ def emit_agent_event(
             from server.observability.code_response import record_response_counts
 
             record_response_counts(projected_result)
-    # The request's own work bag — ClickHouse rows
-    # and bytes from every statement's response summary, identifier
-    # injection counts, legs skipped under schema skew, and observed ask or
-    # code stages when the result carries no partition of its own.
-    try:
-        from server.core import request_work as _request_work
-        from server.observability.event_args import (
-            request_work_columns,
-            request_work_stage_columns,
-        )
-
-        _bag = _request_work.current()
-        if _bag is not None:
-            args.update(request_work_columns(_bag))
-            if "out_stage_ms" not in args:
-                args.update(request_work_stage_columns(_bag))
-    except Exception:  # noqa: BLE001 — telemetry never drops the event
-        pass
+    _add_request_work(args)
     # The mentor hint this response carried, so "was the
     # hinted op called later in the session" is one query per code.
     _hint = current_hint_code()
@@ -322,21 +305,44 @@ def emit_agent_event(
         budget_ms=budget_ms,
         mirror_marked=mirror_marked(),
     )
-    if not _dispatch_event(event):
-        return
-    # Same numbers as OTel counters, so spend trends live beside latency and
-    # retrieval quality instead of only in agent_events. Both transports reach
-    # here, so this covers HTTP and MCP in one place. Never raises.
+    if _dispatch_event(event):
+        _record_cost_metrics(op_name, identity["namespace"], acc, success, error_code)
+
+
+def _add_request_work(args: dict[str, str]) -> None:
+    """The request's own work bag — ClickHouse rows and bytes from every statement's
+    response summary, identifier injection counts, legs skipped under schema skew, and
+    observed ask or code stages when the result carries no partition of its own."""
+    try:
+        from server.core import request_work as _request_work
+        from server.observability.event_args import (
+            request_work_columns,
+            request_work_stage_columns,
+        )
+
+        _bag = _request_work.current()
+        if _bag is not None:
+            args.update(request_work_columns(_bag))
+            if "out_stage_ms" not in args:
+                args.update(request_work_stage_columns(_bag))
+    except Exception:  # noqa: BLE001 — telemetry never drops the event
+        pass
+
+
+def _record_cost_metrics(
+    op_name: str, namespace: str, acc: Any, success: bool, error_code: str
+) -> None:
+    """Same numbers as OTel counters, so spend trends live beside latency and retrieval
+    quality instead of only in agent_events. Both transports reach here, so this covers
+    HTTP and MCP in one place. Never raises."""
     try:
         from server.observability import metrics as _metrics
 
         if not success and acc is not None and acc.cost_usd > 0:
-            _metrics.record_paid_error(
-                op_name, namespace=identity["namespace"], error_code=error_code
-            )
+            _metrics.record_paid_error(op_name, namespace=namespace, error_code=error_code)
         _metrics.record_cost(
             op_name,
-            namespace=identity["namespace"],
+            namespace=namespace,
             cost_usd=(acc.cost_usd if acc else 0.0),
             embed_tokens=(acc.embed_tokens if acc else 0),
             llm_input_tokens=(acc.llm_input_tokens if acc else 0),

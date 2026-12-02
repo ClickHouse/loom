@@ -849,7 +849,7 @@ Postgres. A Postgres table that holds no memory content is listed with its reaso
 (`PG_NO_MEMORY_CONTENT`). The source worker tables name a canonical sign-in subject and
 never an end user (`user_id` is `-`), so only a namespace scope counts them
 (`PG_NAMESPACE_ONLY`); an owner's deletion removes the subject's rows
-(`PG_CANONICAL_OWNER_TABLES`,
+(`pg_mcp_worker_enrollment.SUBJECT_TABLES`,
 [worker account stores](mcp-source-worker-boundary.md#worker-account-stores)). Under the
 ClickHouse authority the saga has no Postgres step and the census no Postgres rows.
 

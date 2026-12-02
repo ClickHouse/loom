@@ -102,11 +102,7 @@ def test_source_worker_owner_tables_are_classified_with_their_owner_deletion() -
     from server.erasure.store import steps_pg
     from server.knowledge.store import pg_mcp_worker_enrollment as worker_accounts
 
-    owned = set(steps_pg.PG_CANONICAL_OWNER_TABLES)
-    assert owned == set(worker_accounts.SUBJECT_TABLES)
-    assert set(steps_pg.PG_CANONICAL_OWNER_TABLES.values()) == {
-        "pg_mcp_worker_enrollment.erase_subject"
-    }
+    owned = set(worker_accounts.SUBJECT_TABLES)
     # Counted in the namespace scope only: a user scope's `user_id` never names an owner.
     assert {"pg:" + t for t in owned} <= steps_pg.PG_NAMESPACE_ONLY
     assert not steps_pg.PG_NAMESPACE_ONLY & set(steps_pg.pg_census("user_id"))
@@ -128,19 +124,60 @@ async def test_owner_deletion_erases_the_subjects_source_worker_rows(
         looked.append((subjects, org))
         return [("team", "person"), ("other", "person")]
 
+    async def owner_identities(*, org: str | None = None) -> list[tuple[str, str]]:
+        return [("other", "person"), ("team", "handle"), ("team", "stranger")]
+
+    async def verified_spellings(org: str, subject: str) -> list[str]:
+        # Only the handle is tied, and only in its own org, to a deleted spelling.
+        return (
+            [subject, "person@example.com"] if (org, subject) == ("team", "handle") else [subject]
+        )
+
     async def erase_subject(org: str, subject: str) -> int:
         erased.append((org, subject))
         return 1
 
     monkeypatch.setattr(store, "owned", owned)
     monkeypatch.setattr(worker_accounts, "owners", owners)
+    monkeypatch.setattr(worker_accounts, "owner_identities", owner_identities)
+    monkeypatch.setattr(accounts.aliases, "verified_spellings", verified_spellings)
     monkeypatch.setattr(worker_accounts, "erase_subject", erase_subject)
     await accounts.stop_subjects(["person", "person@example.com"], erase_owner=erase_owner)
     if erase_owner:
         assert looked == [(["person", "person@example.com"], None)]
-        assert erased == [("other", "person"), ("team", "person")]
+        assert erased == [("other", "person"), ("team", "handle"), ("team", "person")]
     else:
         assert looked == [] and erased == []
+
+
+async def test_a_failed_worker_erasure_leaves_every_connected_account_for_a_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.knowledge.store import pg_mcp_worker_enrollment as worker_accounts
+
+    leased: list[object] = []
+
+    async def owned(subjects: list[str], *, org: str | None = None) -> list[ConnectedAccount]:
+        return [ConnectedAccount(org="team", subject="person", kind="gdrive", connection_id="c")]
+
+    async def no_owners(*args: object, **kwargs: object) -> list[tuple[str, str]]:
+        return []
+
+    async def erase_subject(org: str, subject: str) -> int:
+        raise RuntimeError("postgres unavailable")
+
+    def account_lease(*args: object) -> object:
+        leased.append(args)
+        raise AssertionError("an account was stopped before the worker rows were erased")
+
+    monkeypatch.setattr(store, "owned", owned)
+    monkeypatch.setattr(worker_accounts, "owners", no_owners)
+    monkeypatch.setattr(worker_accounts, "owner_identities", no_owners)
+    monkeypatch.setattr(worker_accounts, "erase_subject", erase_subject)
+    monkeypatch.setattr(accounts, "account_lease", account_lease)
+    with pytest.raises(RuntimeError, match="postgres unavailable"):
+        await accounts.stop_subjects(["person"], erase_owner=True)
+    assert leased == []
 
 
 async def test_owner_scan_refuses_truncation_and_reseal_page_uses_configured_bound(
