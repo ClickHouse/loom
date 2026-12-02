@@ -415,6 +415,22 @@ async def test_siblings_beyond_the_cap_are_disclosed(world, monkeypatch) -> None
     assert [o.namespace for o in out.overlaps] == [OTHER]
 
 
+@pytest.mark.asyncio
+async def test_the_cap_counts_only_readable_siblings(world, monkeypatch) -> None:
+    _, readable = world
+    monkeypatch.setattr(branch_diff, "MAX_OVERLAP_NAMESPACES", 1)
+    # OTHER sorts first and is unreadable: THIRD, readable, takes the one slot
+    readable.discard(OTHER)
+    out = await branch_diff.handle_code_branch_diff(call(overlaps=True))
+    assert out.overlaps_skipped == [{"namespace": OTHER, "reason": "not_readable"}]
+    # THIRD unreadable: it is never named over the cap, only as not readable
+    readable.add(OTHER)
+    readable.discard(THIRD)
+    out = await branch_diff.handle_code_branch_diff(call(overlaps=True))
+    assert [o.namespace for o in out.overlaps] == [OTHER]
+    assert out.overlaps_skipped == [{"namespace": THIRD, "reason": "not_readable"}]
+
+
 # ---- fail closed ----------------------------------------------------------------
 
 

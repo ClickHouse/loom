@@ -411,7 +411,8 @@ Both namespaces are authorized before any read, failing closed: one the caller c
 refuses the call, as in every named fan-out. `overlaps: true` adds the other namespaces of
 the same repository that change a definition `namespace` changes against the same
 `against`; a candidate the caller cannot read, or that has no index yet, is skipped and
-named in `overlaps_skipped`, and at most 16 are compared. Each list is cut at `limit`
+named in `overlaps_skipped`. At most 16 readable candidates are compared; an unreadable one
+takes no slot. Each list is cut at `limit`
 (default 100, at most 500) with its total beside it; there is no continuation, so narrow a
 large answer with `path_prefix`. A side that holds more than 200,000 files under the prefix
 refuses and asks for a narrower one, and the definitions of at most the first 2,000

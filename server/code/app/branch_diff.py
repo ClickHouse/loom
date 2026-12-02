@@ -218,15 +218,14 @@ async def _overlaps(
     differs on, so the cost follows this diff, not the repository."""
     from server.code.app.search_fanout import readable_subset
 
-    candidates = _siblings(org, ns, against)
-    skipped: list[dict[str, str]] = []
-    if len(candidates) > MAX_OVERLAP_NAMESPACES:
-        skipped = [
-            {"namespace": n, "reason": "over_cap"} for n in candidates[MAX_OVERLAP_NAMESPACES:]
-        ]
-        candidates = candidates[:MAX_OVERLAP_NAMESPACES]
-    readable, unreadable = await readable_subset(org, candidates)
-    skipped.extend(unreadable)
+    # Readability first: an unreadable sibling takes no slot under the cap and is
+    # named only as not readable.
+    readable, skipped = await readable_subset(org, _siblings(org, ns, against))
+    if len(readable) > MAX_OVERLAP_NAMESPACES:
+        skipped.extend(
+            {"namespace": n, "reason": "over_cap"} for n in readable[MAX_OVERLAP_NAMESPACES:]
+        )
+        readable = readable[:MAX_OVERLAP_NAMESPACES]
     if not here or not readable:
         return [], skipped
     results = await asyncio.gather(
