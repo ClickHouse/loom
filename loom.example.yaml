@@ -3074,9 +3074,8 @@ settings:
   # directly registered pages and database membership without parent fetches. [restart]
   # knowledge_live_search_max_ancestors: 3
 
-  # Seconds for local connection stops, including their source retirement writes. A
-  # revoking stop gives owner erasure the same bound again after its revocations; the
-  # SCIM repair path shares one bound across both. [restart]
+  # Seconds for local connection stops, including their source retirement writes; owner
+  # erasure after the stops gets the same bound again. [restart]
   # knowledge_connected_stop_timeout_s: 20.0
 
   # Seconds for best-effort provider revocation after every local stop has committed.

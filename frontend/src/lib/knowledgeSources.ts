@@ -621,9 +621,7 @@ export function actorScope(s: Pick<AppState, "identity" | "whoami">): string {
 }
 
 /** A row a source worker owns: the server serves no action on it and shows none of its
- *  details. The wire carries no worker flag, so a row whose only marker is a legacy
- *  `mcp` kind beside a native `source_kind` answers as native here: it shows an empty
- *  sync state and no documents, and the server still refuses each of its actions. */
+ *  details, and answers its kind as `mcp` whichever marker the row carries. */
 export function isWorkerSource(s: Pick<KnowledgeSource, "kind" | "credential_mode">): boolean {
   return s.kind === "mcp" || s.credential_mode === "worker";
 }

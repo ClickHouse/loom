@@ -995,6 +995,8 @@ def test_list_and_inspect_hide_details_of_a_worker_marked_shared_source(fake):
         )
     )
     for entry in (listing.sources[0], inspected):
+        # Its only marker is the legacy kind; it still answers as a worker row.
+        assert entry.kind == "mcp"
         assert not entry.owner_subject and not entry.created_by
         assert not entry.items and not entry.config
         assert entry.sync == app.KnowledgeSourceSync()
