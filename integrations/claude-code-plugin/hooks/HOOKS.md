@@ -188,11 +188,11 @@ code index: the shunt, the prompt's code pointers, the blast radius, the test
 gate and the outcome of a code lookup. **ledger** is the session's own
 record: the run and its usage counters.
 
-| Mode     | Planes               | The plugin's MCP entry lists           | Ops a session can send                                     |
-| -------- | -------------------- | -------------------------------------- | ---------------------------------------------------------- |
-| `both`   | memory, code, ledger | every tool of the `coding` toolset     | every op in the events table                               |
-| `memory` | memory, ledger       | the listing without its code tools     | no `code.*`                                                |
-| `code`   | code, ledger         | the code tools alone, bound or unbound | `code.*`, `run.begin`, `run.complete`, `cost.record_turns` |
+| Mode     | Planes               | The plugin's MCP entry lists                                | Ops a session can send                                     |
+| -------- | -------------------- | ----------------------------------------------------------- | ---------------------------------------------------------- |
+| `both`   | memory, code, ledger | `coding`, less four of its tools                            | every op in the events table                               |
+| `memory` | memory, ledger       | the listing without its code tools, and the duplicate check | no `code.*`                                                |
+| `code`   | code, ledger         | the code tools alone, bound or unbound                      | `code.*`, `run.begin`, `run.complete`, `cost.record_turns` |
 
 - **Every script names its plane** (`planeEnabled` in
   `lib/loom-client.mjs`). One whose plane is off sends no request and prints
@@ -223,6 +223,20 @@ record: the run and its usage counters.
   namespace to ask and covers the person's own. A first prompt that names a
   definition gets the recall, which a session with the code plane leaves to
   the code index.
+- **The MCP entry leaves out the tools of the `coding` toolset whose op a
+  script runs in that mode.** In `both` and `memory`: `loom_context_pack`
+  (loom-session-start and loom-prompt-recall load the pack) and
+  `loom_working_memory_set` (loom-working-memory writes the note). In `both`
+  alone: `loom_tracker_duplicate_check` (loom-code-shunt asks the tracker
+  record for an issue search, which needs the code plane, so memory mode
+  keeps the tool). Each op still runs through `loom_op`. The listing follows
+  the entry's URL, not the session's hooks: where a script is switched off
+  by its variable, and for the redirect in a checkout that is not indexed or
+  under `claude --bare`, no script runs the op and `loom_op` is the way to
+  it. The entry also lists no `loom_activate` and declares
+  no MCP resources: the entry's startup instructions carry the profile that
+  tool and the `loom://primer` resource return, and one paragraph in place of
+  their rules.
 - **The MCP listing needs a server that reads `?mode=`.** An older one
   ignores it and lists both planes; the hooks follow the mode either way.
   The Codex plugin's entry is fixed and lists what it always did.

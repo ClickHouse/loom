@@ -743,6 +743,31 @@ test("a symbol grep whose budget cannot be written passes as budget_unrecorded",
   assert.equal(fs.readFileSync(victim, "utf8"), "keep");
 });
 
+// The plugin's MCP listing leaves the duplicate check out only where this redirect
+// runs (`plugin_hook_ops` in server/operations/toolsets.py).
+test("an issue search is answered by the tracker record where both planes run, and runs unasked in memory or code mode", async () => {
+  const { dir } = checkout({ "src/a.cpp": "// x\n" });
+  const cmd = {
+    tool_name: "Bash",
+    tool_input: { command: 'gh issue list --search "merge hangs"' },
+    cwd: dir,
+    session_id: "e2e",
+  };
+  const answers = { "/v1/tracker.duplicate_check": { verdict: "none", epistemic: "calibrated", items: [] } };
+  for (const [mode, redirected] of [
+    ["both", true],
+    ["memory", false],
+    ["code", false],
+  ]) {
+    await withServer(answers, async (url, seen) => {
+      const r = await runHook(cmd, { tmp: seed(dir), url, env: { LOOM_MODE: mode } });
+      const asked = seen.some((x) => x.url === "/v1/tracker.duplicate_check");
+      assert.equal(asked, redirected, `${mode}: the record asked`);
+      assert.equal(r.deny !== null, redirected, `${mode}: the search refused`);
+    });
+  }
+});
+
 test("an answered tracker search whose budget cannot be written passes as budget_unrecorded", {
   skip: !posix,
 }, async () => {

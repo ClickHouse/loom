@@ -10,7 +10,7 @@ a constraint, a correction — and about not poisoning the store with guesses.
 
 Not this skill: a code question is `loom-code`; "is this already reported?",
 a duplicate or a bisect check is a direct `loom_search` or
-`loom_tracker_duplicate_check` call with nothing to read first.
+`tracker.duplicate_check` call with nothing to read first.
 
 Ops are named by their dotted name. A listed one is the tool `loom_<op>`
 with dots as underscores (`memory.set` → `loom_memory_set`); one your tool
