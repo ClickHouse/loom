@@ -96,6 +96,7 @@ async def _initialize(env):
             "boot_migrate": True,
         }.items():
             patch.setattr(settings, key, value)
+        # require_storage_authority reassigns it; restore this process's value.
         patch.setattr(boot, "SKIPPED_PG_MIGRATIONS", boot.SKIPPED_PG_MIGRATIONS)
         ch = ch_core.CHClient()
         patch.setattr(ch_core, "_ch", ch)
@@ -638,7 +639,7 @@ def _prove_normal_cycle(case):
             own["current_fp"],
             own["next_fp"],
         )
-        # Normal provisioning proves both keys through OAuth, whoami and bots.list.
+        # Normal provisioning proves both keys through OAuth, whoami and cell.bot_identity.
         _provision(
             {**later, "env": _operator(later, case.router, case.operator)},
             case.router,
