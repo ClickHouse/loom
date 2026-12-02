@@ -120,7 +120,12 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipTsDeltaResu
     if missing:
         result.skipped.append(f"{cfg.namespace}: {missing}")
         return
-    await git(checkout, *checkout_fetch_args(bare, target), local_remote=bare)
+    await git(
+        checkout,
+        *checkout_fetch_args(bare, target),
+        local_remote=bare,
+        timeout_s=settings.code_git_fetch_timeout_s,
+    )
     await git(checkout, "checkout", "--force", target)
     lockfile_changed = bool(scip_commit and await _lockfile_changed(checkout, scip_commit, target))
     if lockfile_changed:

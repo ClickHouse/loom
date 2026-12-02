@@ -116,10 +116,13 @@ async def test_missing_toolchain_skips_with_the_reason(monkeypatch, tmp_path: Pa
 @pytest.mark.asyncio
 async def test_first_run_is_full_over_every_module_and_applies_each_delta(monkeypatch, tmp_path):
     checkout, bare = _host(monkeypatch, tmp_path)
+    monkeypatch.setattr(w.settings, "code_git_fetch_timeout_s", 7777.0)
     git_calls: list[tuple[str, ...]] = []
+    git_kwargs: list[dict[str, Any]] = []
 
     async def fake_git(cwd, *args, **kw):
         git_calls.append(args)
+        git_kwargs.append(kw)
 
     harness_calls: list[tuple[str, str, list[str]]] = []
 
@@ -166,6 +169,7 @@ async def test_first_run_is_full_over_every_module_and_applies_each_delta(monkey
     assert harness_calls == [("--full", "b" * 40, [])]  # no watermark: every module
     assert git_calls[0][:2] == ("fetch", "--recurse-submodules=no") and str(bare) in git_calls[0]
     assert git_calls[1] == ("checkout", "--force", "b" * 40)
+    assert git_kwargs[0]["timeout_s"] == 7777.0  # the fetch gets the configured budget
     assert sorted(applied) == ["lib/a.go", "svc/a.go"]
     assert res.modules_skipped == ["code-go: experiments/broken: go mod download failed: x"]
     repo.set_state.assert_any_await("org", "code-go", "scip_commit_go", "b" * 40)

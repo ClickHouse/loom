@@ -100,7 +100,12 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipPyDeltaResu
     if missing:
         result.skipped.append(f"{cfg.namespace}: {missing}")
         return
-    await git(checkout, *checkout_fetch_args(bare, target), local_remote=bare)
+    await git(
+        checkout,
+        *checkout_fetch_args(bare, target),
+        local_remote=bare,
+        timeout_s=settings.code_git_fetch_timeout_s,
+    )
     await git(checkout, "checkout", "--force", target)
     with tempfile.TemporaryDirectory(prefix="scip_py_delta_") as tmp:
         delta_path = Path(tmp) / "delta.json"

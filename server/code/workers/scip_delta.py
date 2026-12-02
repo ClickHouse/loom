@@ -125,7 +125,12 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipDeltaResult
     # fetch and stalls the compiler tier. Only `submodule update` below needs
     # pins, and only the ones at the target itself; it fetches the URLs the
     # repository's .gitmodules names, so it goes through the egress proxy.
-    await git(checkout, *checkout_fetch_args(bare, target), local_remote=bare)
+    await git(
+        checkout,
+        *checkout_fetch_args(bare, target),
+        local_remote=bare,
+        timeout_s=settings.code_git_fetch_timeout_s,
+    )
     await git(checkout, "checkout", "--force", target)
     await git(
         checkout,

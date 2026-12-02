@@ -92,10 +92,13 @@ async def test_first_run_is_full_and_the_delta_is_applied(monkeypatch, tmp_path:
     monkeypatch.setattr(w.settings, "code_scip_checkout_dir", str(checkout))
     monkeypatch.setattr(w.settings, "code_git_dir", str(bare))
     monkeypatch.setattr(w.settings, "code_scip_python_path", sys.executable)
+    monkeypatch.setattr(w.settings, "code_git_fetch_timeout_s", 7777.0)
     git_calls: list[tuple[str, ...]] = []
+    git_kwargs: list[dict[str, Any]] = []
 
     async def fake_git(cwd, *args, **kw):
         git_calls.append(args)
+        git_kwargs.append(kw)
 
     harness_calls: list[tuple[str, str]] = []
 
@@ -136,6 +139,7 @@ async def test_first_run_is_full_and_the_delta_is_applied(monkeypatch, tmp_path:
     assert harness_calls == [("--full", "b" * 40)]
     assert git_calls[0][:2] == ("fetch", "--recurse-submodules=no") and str(bare) in git_calls[0]
     assert git_calls[1] == ("checkout", "--force", "b" * 40)
+    assert git_kwargs[0]["timeout_s"] == 7777.0  # the fetch gets the configured budget
     assert applied == ["b" * 40]
     repo.set_state.assert_awaited_with("org", "code-py", "scip_commit_py", "b" * 40)
 

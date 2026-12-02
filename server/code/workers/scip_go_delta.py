@@ -304,7 +304,12 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResu
     if missing:
         result.skipped.append(f"{cfg.namespace}: {missing}")
         return False
-    await git(checkout, *checkout_fetch_args(bare, target), local_remote=bare)
+    await git(
+        checkout,
+        *checkout_fetch_args(bare, target),
+        local_remote=bare,
+        timeout_s=settings.code_git_fetch_timeout_s,
+    )
     await git(checkout, "checkout", "--force", target)
 
     # base -> the modules to run from it; [] is every module. A module still to retry
