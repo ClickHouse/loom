@@ -178,7 +178,7 @@ class ReadService:
         if document.resource_id != binding.resource_id:
             raise ReadFailure("denied")
         metadata = (
-            (document.title, 4096),
+            (document.title, 2048),
             (document.revision, 2048),
             (document.source_link, 2048),
             (document.mime_type, 128),
