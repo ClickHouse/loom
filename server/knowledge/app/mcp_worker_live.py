@@ -79,7 +79,6 @@ async def read_selected_live(
                     text=read.document.text,
                     mime_type=read.document.mime_type,
                 )
-            # Check the wire size after the read and before retaining the publication fence.
             _check_publication_size(document)
             await retain(scope, validate, deadline)
             return document

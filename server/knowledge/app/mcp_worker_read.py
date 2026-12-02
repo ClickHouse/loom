@@ -26,6 +26,8 @@ WorkerFailure = Literal[
 _LIVE_PATH = "/v1/live"
 # not a setting: worker and Loom clocks count whole seconds and may differ by one.
 _CLOCK_SKEW_S = 1
+# not a setting: the live text limit, the worker's own `content_bytes` ceiling.
+MAX_LIVE_TEXT_BYTES = 4_000_000
 
 
 def live_grant_seconds(live_timeout_s: float) -> int:
@@ -148,7 +150,7 @@ def _validate_reading(payload: bytearray, scope: WorkerReadScope, issued: _Issue
         digest = hashlib.sha256(content).hexdigest()
         if digest != reading.content_sha256:
             raise WorkerReadRefused("denied")
-        if len(content) > 4_000_000:
+        if len(content) > MAX_LIVE_TEXT_BYTES:
             raise WorkerReadRefused("unsupported")
         return reading
     except (ValidationError, UnicodeError):

@@ -17,9 +17,6 @@ CREATE TABLE IF NOT EXISTS loom.mcp_worker_enrollment_challenges (
     PRIMARY KEY (org, nonce)
 );
 
-CREATE INDEX IF NOT EXISTS mcp_worker_enrollment_challenges_expiry
-    ON loom.mcp_worker_enrollment_challenges (org, expires_at, nonce);
-
 CREATE INDEX IF NOT EXISTS mcp_worker_enrollment_challenges_active_connection
     ON loom.mcp_worker_enrollment_challenges (org, connection_id, expires_at) WHERE NOT consumed;
 
