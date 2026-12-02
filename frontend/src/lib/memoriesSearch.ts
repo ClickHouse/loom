@@ -111,22 +111,21 @@ export async function resolveSearchWriter(
 }
 
 /** A row's own id: `(namespace, agent, user, session, key)`, which is what two rows of one
- *  key differ by; `[key]` alone when the row does not name its writer. The two shapes differ
+ *  key differ by; `[namespace, key]` when the row does not name its writer. The two shapes differ
  *  in length, so a key cannot make one pass for the other. */
 export function rowIdentity(
   namespace: string,
   r: { memory_key: string; agent?: string; user_id?: string; session_id?: string; namespace?: string },
 ): string {
-  return JSON.stringify(
-    namesWriter(r) ? [r.namespace || namespace, r.agent, r.user_id, r.session_id, r.memory_key] : [r.memory_key],
-  );
+  const ns = r.namespace || namespace;
+  return JSON.stringify(namesWriter(r) ? [ns, r.agent, r.user_id, r.session_id, r.memory_key] : [ns, r.memory_key]);
 }
 
 /** Every id a row answers to: its own and its key's. A hit that names no writer is the key
  *  alone (the old match, which keeps every row of the key); a hit that names one matches
  *  only the row it names. */
 export function rowIds(namespace: string, r: Parameters<typeof rowIdentity>[1]): string[] {
-  return [rowIdentity(namespace, r), JSON.stringify([r.memory_key])];
+  return [rowIdentity(namespace, r), JSON.stringify([r.namespace || namespace, r.memory_key])];
 }
 
 export function keywordThenRanked(keywordKeys: string[], rankedKeys: string[]): string[] {

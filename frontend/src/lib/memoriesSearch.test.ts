@@ -6,7 +6,7 @@ vi.mock("../api", () => ({
   storedToken: vi.fn(),
 }));
 import { listMemories, storedToken } from "../api";
-import { resolveSearchWriter } from "./memoriesSearch";
+import { resolveSearchWriter, rowIdentity, rowIds } from "./memoriesSearch";
 
 const jwt = (claims: Record<string, unknown>) => `h.${btoa(JSON.stringify(claims))}.s`;
 const identity = { org: "dev", namespace: "alice", agent: "loom-ui" };
@@ -275,5 +275,14 @@ describe("resolveSearchWriter under a narrowed token", () => {
     vi.mocked(storedToken).mockReturnValue(jwt({}));
     const bare = { memory_key: "deploy_note", agent: "claude-desktop" } as SearchHit;
     expect(await resolveSearchWriter(identity, bare, ABORT)).toBeUndefined();
+  });
+});
+
+describe("incomplete row identity", () => {
+  it("is held by a row of the same namespace and key only", () => {
+    const home = { memory_key: "k", agent: "a", user_id: "u", session_id: "s" };
+    const foreign = { memory_key: "k", agent: "a", user_id: "u", namespace: "bob" };
+    expect(rowIds("alice", home)).not.toContain(rowIdentity("alice", foreign));
+    expect(rowIds("bob", { memory_key: "k" })).toContain(rowIdentity("alice", foreign));
   });
 });
