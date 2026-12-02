@@ -106,7 +106,8 @@ class KnowledgeSourceEntry(BaseModel):
     # The source's kind (`gdrive`: a shared folder of docs, slides, PDFs, .pptx decks
     # and .docx documents; `linear`: a project tracker's project documents; `notion`: a
     # page store's pages and databases; `recording`: the transcripts of a meeting
-    # store's recordings).
+    # store's recordings; `mcp`: a source worker's registration, which this build does
+    # not manage).
     kind: str
     # The registration's credential class; never the credential or account identity.
     credential_mode: str = "shared"
