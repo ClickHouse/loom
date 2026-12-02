@@ -161,7 +161,8 @@ async def _scope_counts(
         "caveat": (
             "Separate point-in-time reads, not a commit admission count. Live heads use "
             "inventory's served status and tombstone predicates; expiry waits for its sweep. "
-            "Vector rows include physical versions and tombstones in memory_embeddings "
+            "Vector rows include tombstones and the versions merges have not folded yet in "
+            "memory_embeddings "
             "only, not every vector table. FINAL may scan more versions than its output. "
             "Native limits can overshoot by blocks; a limited read is unknown."
         ),
@@ -172,7 +173,6 @@ async def observe(
     org: str | None = None,
     namespace: str | None = None,
     *,
-    scope_refused: bool = False,
     ch: _CHClient | None = None,
     authorize: Callable[[], Awaitable[ReadFilters]] | None = None,
 ) -> dict[str, object]:
@@ -190,7 +190,7 @@ async def observe(
         admit_route("insights.query", "-", org="*", actor=None, label="capacity")
         with query_tag("capacity.observe"):
             out["write_requests"] = await _rates(ch)
-            if org and namespace and authorize is not None and not scope_refused:
+            if org and namespace and authorize is not None:
                 try:
                     async with asyncio.timeout(settings.capacity_observation_timeout_s):
                         scope = await authorize()

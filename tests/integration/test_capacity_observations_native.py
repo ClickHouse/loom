@@ -136,6 +136,31 @@ async def test_capacity_statements_run_on_migrated_stores(
             monkeypatch.setattr(settings, "capacity_scope_max_rows", 1_000_000)
             vectors = await capacity.vector_rows("acme", "work", scope=own, ch=ch)
             assert vectors is not None and vectors["n"] == 0
+            # Physical vector rows count tombstones too, not only served heads.
+            await ch.insert(
+                "loom.memory_embeddings",
+                [
+                    {
+                        "org": "acme",
+                        "namespace": "work",
+                        "user_id": user,
+                        "memory_key": key,
+                        "tombstoned_at": tombstoned,
+                        # Each vector column's codec takes exactly its declared dimensions.
+                        "embedding": [0.0] * 3072,
+                        "memory_key_embedding": [0.0] * 3072,
+                    }
+                    for user, key, tombstoned in (
+                        ("u1", "v0", None),
+                        ("u1", "v1", datetime(2026, 1, 1)),
+                        ("u2", "v2", None),
+                    )
+                ],
+            )
+            vectors = await capacity.vector_rows("acme", "work", scope=WHOLE_NAMESPACE, ch=ch)
+            assert vectors is not None and vectors["n"] == 3
+            vectors = await capacity.vector_rows("acme", "work", scope=own, ch=ch)
+            assert vectors is not None and vectors["n"] == 2
 
             # The ClickHouse authority reads live heads from `loom.memory FINAL`, and with
             # no physical-row ceiling a count past the threshold is read, not refused.
@@ -155,6 +180,7 @@ async def test_capacity_statements_run_on_migrated_stores(
                         ("m0", "active", None),
                         ("m1", "active", None),
                         ("m2", "conflicted", None),
+                        ("m2", "active", None),  # a later version of m2: one head
                         # Neither is served: a tombstone and a superseded row.
                         ("gone", "active", datetime(2026, 1, 1)),
                         ("old", "superseded", None),

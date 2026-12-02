@@ -14,12 +14,18 @@ from server.memory.store.reads import _SERVED_ROWS
 from server.settings import settings
 
 
+def native_deadline_s() -> float:
+    """The statement deadline: no longer than the outer one, so no statement outlives the
+    observation that admitted it (ClickHouse keeps running a read its client left)."""
+    return min(settings.capacity_read_max_execution_s, settings.capacity_observation_timeout_s)
+
+
 def _ch_bounds() -> str:
     """The operator's diagnostic ceilings, applied to every bounded read: time, bytes read
     and memory. No physical-row ceiling, which would refuse a count past the threshold
     before its `LIMIT` could report it as `at_least`."""
     return (
-        f" SETTINGS max_execution_time = {settings.capacity_read_max_execution_s:g}, "
+        f" SETTINGS max_execution_time = {native_deadline_s():g}, "
         f"max_bytes_to_read = {settings.capacity_read_max_bytes}, "
         f"max_memory_usage = {settings.capacity_read_max_bytes}, "
         "read_overflow_mode = 'throw', timeout_overflow_mode = 'throw', max_threads = 1"
@@ -91,7 +97,7 @@ async def live_heads(
         ]
         where = pg_memory._scope_sql(scope, args)
         # A positive native deadline rounds up to at least PostgreSQL's 1 ms unit.
-        statement_ms = math.ceil(settings.capacity_read_max_execution_s * 1000)
+        statement_ms = math.ceil(native_deadline_s() * 1000)
         try:
             return await _pg_live_heads(args, where, statement_ms)
         except Exception as e:

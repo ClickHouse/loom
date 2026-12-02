@@ -499,7 +499,7 @@ async def _capacity_observation(
         return await capacity.observe()
     # No enumeration, wildcard, arbitrary-size selector or implicit scope selection.
     if not capacity.selection_valid(org, namespace):
-        return await capacity.observe(scope_refused=True, org=org, namespace=namespace)
+        return await capacity.observe(org, namespace)
     assert org is not None and namespace is not None
 
     async def authorized_scope() -> ReadFilters:

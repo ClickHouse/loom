@@ -197,7 +197,7 @@ def test_scan_budget_failure_is_unknown_while_independent_vector_count_survives(
 ) -> None:
     from clickhouse_connect.driver.exceptions import DatabaseError
 
-    observed.head_error = DatabaseError("Code: 158. private-store-secret TOO_MANY_ROWS")
+    observed.head_error = DatabaseError("Code: 307. private-store-secret TOO_MANY_BYTES")
     scope = _selected(app)
     assert scope["live_heads"]["status"] == "unknown" and scope["live_heads"]["value"] is None
     assert scope["live_heads"]["reason"] == "scan_limit_hit"
@@ -530,8 +530,8 @@ async def test_operator_capacity_projection_reuses_existing_row_without_rotation
         ("capacity_scope_max_rows", (1, 1_000_000), (0, -1, 1_000_001)),
         (
             "capacity_read_max_execution_s",
-            (0.001, 2.0),
-            (0, -1, 0.0009, float("nan"), float("inf"), float("-inf")),
+            (0.001, 2.0, 3600.0),
+            (0, -1, 0.0009, 3600.001, float("nan"), float("inf"), float("-inf")),
         ),
         ("capacity_read_max_bytes", (1, 67_108_864), (0, -1)),
         ("capacity_pg_work_mem_mib", (1, 4), (0, -1)),
@@ -548,3 +548,14 @@ def test_capacity_settings_require_bounded_positive_budgets(
     for value in invalid:
         with pytest.raises(ValidationError, match=name):
             Settings(_env_file=None, **{name: value})
+
+
+def test_the_native_deadline_never_outlives_the_outer_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.memory.store import capacity as store
+
+    monkeypatch.setattr(settings, "capacity_observation_timeout_s", 3.0)
+    monkeypatch.setattr(settings, "capacity_read_max_execution_s", 600.0)
+    assert store.native_deadline_s() == 3.0
+    assert "max_execution_time = 3," in store._ch_bounds()
+    monkeypatch.setattr(settings, "capacity_read_max_execution_s", 2.0)
+    assert store.native_deadline_s() == 2.0
