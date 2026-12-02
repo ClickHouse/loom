@@ -380,13 +380,9 @@ def private_op_name(req: dict[str, Any]) -> str | None:
     return None
 
 
-def calls_private_op(req: dict[str, Any]) -> bool:
-    return private_op_name(req) is not None
-
-
 def invalid_private_request_id(req: dict[str, Any]) -> bool:
     """Check calls that need a bounded ID before routing or refusal."""
-    if not calls_private_op(req) or "id" not in req:
+    if private_op_name(req) is None or "id" not in req:
         # A notification has no ID to bound and gets no response.
         return False
 

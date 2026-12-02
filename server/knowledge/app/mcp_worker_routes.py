@@ -79,13 +79,10 @@ class WorkerRoutes:
     def get(self, worker_id: UUID) -> WorkerReadChannel | None:
         return self._channels.get(worker_id)
 
-    def profile(self, worker_id: UUID, org: str, profile_digest: str) -> WorkerProfile | None:
-        return self._profiles.get((worker_id, org, profile_digest))
-
     def permits(
         self, worker_id: UUID, org: str, profile_digest: str, mode: WorkerMode, team: bool
     ) -> bool:
-        profile = self.profile(worker_id, org, profile_digest)
+        profile = self._profiles.get((worker_id, org, profile_digest))
         return profile is not None and mode in profile.modes and (not team or profile.team_access)
 
 

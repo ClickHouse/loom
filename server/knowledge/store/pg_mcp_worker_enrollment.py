@@ -167,7 +167,7 @@ async def issue_challenge(conn: Connection, challenge: Challenge, origin: WriteO
     _require_transaction(conn)
     if not 0 < challenge.expires_at - challenge.issued_at <= 120 or challenge.issued_at < 0:
         return False
-    await conn.execute(_LOCK, challenge.account.org, challenge.account.connection_id)
+    await lock_account(conn, challenge.account)
     return (await conn.fetchval(_ISSUE, *_challenge_args(challenge), *_origin_args(origin))) is True
 
 
