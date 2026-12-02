@@ -266,7 +266,7 @@ for (const [name, mode, switches] of [
     null,
     { CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT: "false", CLAUDE_PLUGIN_OPTION_PROMPT_RECALL: "on" },
   ],
-  ["the option, in a memory install", "first", { CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT: "false", LOOM_MODE: "memory" }],
+  ["the option, in a hand-wired memory install", "first", { CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT: "false", LOOM_MODE: "memory" }],
 ]) {
   test(`prompt_context off sends no recall and adds nothing: ${name}`, async (t) => {
     const { requests, run } = await fixture(t, PACK, mode, switches);
