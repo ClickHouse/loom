@@ -5,7 +5,8 @@ behaviour that a unit test cannot judge. Each one is decided by a harness under 
 that runs over HTTP against a live server with real providers. This section covers the
 [methodology](./methodology.md), [how to run](./running.md) the suite and where its data
 comes from, the [coverage matrix](./coverage.md), the [results](./results.md) the repository reproduces, how to
-[add a case](./adding-a-case.md), and the [skill eval](./skill-eval.md).
+[add a case](./adding-a-case.md), the [skill eval](./skill-eval.md), and a run of
+[coding agents fixing bugs](./coding-agents.md) with and without Loom.
 
 [`bench/README.md`](../../bench/README.md) lists every harness. Each script's module
 docstring is its manual: protocol, flags and a run command.

@@ -503,6 +503,8 @@ With Loom a question takes longer on the clock: the plugin's per-prompt search a
 round trips add latency.
 
 An earlier 12-issue SWE-bench agent sample is withdrawn: its with-Loom agent called no Loom tool.
+A bug-fixing run graded by hidden tests is reported in [coding agents fixing bugs](./coding-agents.md);
+its session files are not committed, so its numbers are not in this ledger.
 
 **Definitions and callers against grep.** The 10 definition and 4 caller questions of
 `bench/fixtures/code_intel_qa.jsonl`, replayed as `git grep` over a ClickHouse checkout:

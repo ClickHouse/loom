@@ -197,6 +197,7 @@ Start with [the docs map](docs/index.md). To install Loom, a coding agent reads 
 
 - [Benchmarks overview](docs/benchmarks/overview.md): Ranking levers, similarity gates, cache thresholds and extraction prompts change behaviour that a unit test cannot judge.
 - [Adding a benchmark case, dataset or suite](docs/benchmarks/adding-a-case.md): The committed sets are small (set sizes), so a new case is the cheapest way to improve the suite.
+- [Coding agents fixing bugs, with and without Loom](docs/benchmarks/coding-agents.md): This page reports one run in which a coding agent fixes real bugs in public repositories, with and without Loom, graded by hidden tests.
 - [Benchmark coverage](docs/benchmarks/coverage.md): This matrix shows which parts of Loom's memory, knowledge and code flows have a reproducible public measurement.
 - [Benchmark methodology](docs/benchmarks/methodology.md): This page covers what the harnesses compute, how a delta is judged against noise, when two numbers compare, and where the numbers are biased.
 - [Benchmark results](docs/benchmarks/results.md): This page lists only numbers that a committed file reproduces.
