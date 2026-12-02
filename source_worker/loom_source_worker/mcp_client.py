@@ -28,7 +28,7 @@ from referencing import Registry
 from referencing.exceptions import Unresolvable
 
 from ._mcp_transport import AddressResolutionError, resolve_public_address
-from ._syntax import MAX_TOKEN_CHARS, visible_ascii
+from ._syntax import MAX_METADATA_BYTES, MAX_TOKEN_CHARS, visible_ascii
 
 ErrorCode = Literal[
     "config",
@@ -238,7 +238,7 @@ def _json(value: Any, maximum: int) -> bytes:
     return encoded
 
 
-def _string(value: Any, maximum: int = 2048, *, empty: bool = False) -> str:
+def _string(value: Any, maximum: int = MAX_METADATA_BYTES, *, empty: bool = False) -> str:
     if not isinstance(value, str) or (not value and not empty):
         raise MCPSourceError("schema")
     if len(value.encode()) > maximum or any(ord(c) < 32 or ord(c) == 127 for c in value):
@@ -530,7 +530,9 @@ def _resource_value(
     data = result.model_dump(by_alias=True, exclude_unset=True)
     _bounded_data(data, limits.max_wire_bytes, policy)
     contents = data.get("contents")
-    if not isinstance(contents, list) or not contents or len(contents) > limits.max_results:
+    if not isinstance(contents, list) or not contents:
+        raise MCPSourceError("schema")
+    if len(contents) > limits.max_results:
         raise MCPSourceError("limit")
     texts: list[str] = []
     mime_type = "text/plain"
@@ -1140,7 +1142,9 @@ class MCPSourceClient:
         identity = _string(_path(value, mapping.id_path))
         title = _string(_path(value, mapping.title_path, identity))
         text = _path(value, mapping.text_path)
-        if not isinstance(text, str) or len(text.encode()) > self._config.limits.max_content_bytes:
+        if not isinstance(text, str):
+            raise MCPSourceError("schema")
+        if len(text.encode()) > self._config.limits.max_content_bytes:
             raise MCPSourceError("limit")
         uri = _string(_path(value, mapping.uri_path, identity))
         try:

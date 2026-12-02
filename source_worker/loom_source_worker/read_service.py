@@ -14,6 +14,7 @@ from uuid import UUID
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
+from ._syntax import MAX_METADATA_BYTES
 from .protocol import ConnectionBinding, ReadBinding, ReadGrantRefused, verify_read_grant
 
 FailureCode = Literal["denied", "reconnect", "overloaded", "timeout", "unavailable", "unsupported"]
@@ -178,9 +179,9 @@ class ReadService:
         if document.resource_id != binding.resource_id:
             raise ReadFailure("denied")
         metadata = (
-            (document.title, 2048),
-            (document.revision, 2048),
-            (document.source_link, 2048),
+            (document.title, MAX_METADATA_BYTES),
+            (document.revision, MAX_METADATA_BYTES),
+            (document.source_link, MAX_METADATA_BYTES),
             (document.mime_type, 128),
         )
         for value, limit in metadata:

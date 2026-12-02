@@ -6,6 +6,8 @@ import httpx
 
 # Tokens are visible ASCII, so this is also their length in bytes.
 MAX_TOKEN_CHARS = 8192
+# Bytes of one resource identity and of each metadata string returned with a document.
+MAX_METADATA_BYTES = 2048
 
 
 def visible_ascii(value: str, maximum: int) -> bool:

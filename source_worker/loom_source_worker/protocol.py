@@ -11,10 +11,11 @@ import jwt
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
+from ._syntax import MAX_METADATA_BYTES
+
 _Principal = Annotated[str, StringConstraints(min_length=1, max_length=255)]
 _Digest = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
 _Generation = Annotated[int, Field(ge=1, le=2**63 - 1)]
-_MAX_RESOURCE_BYTES = 2048
 _Resource = Annotated[str, StringConstraints(min_length=1)]
 _MAX_GRANT_BYTES = 24_576
 _MAX_GRANT_SECONDS = 30
@@ -45,7 +46,7 @@ class ReadBinding(_Wire):
     @field_validator("resource_id")
     @classmethod
     def _bound_resource_bytes(cls, value: str) -> str:
-        if len(value.encode("utf-8")) > _MAX_RESOURCE_BYTES:
+        if len(value.encode("utf-8")) > MAX_METADATA_BYTES:
             raise ValueError("resource identity exceeds the byte limit")
         return value
 

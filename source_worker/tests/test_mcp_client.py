@@ -557,6 +557,15 @@ async def test_a_mapped_read_finds_the_document_at_its_path(pin: list[str]) -> N
 
 
 @pytest.mark.asyncio
+async def test_a_mapped_text_of_another_type_is_a_schema_error(pin: list[str]) -> None:
+    source, mapping = _mapped_source()
+    source.tool_result["structuredContent"]["text"] = 5
+    async with _client(source, read=mapping) as client:
+        with pytest.raises(MCPSourceError, match="^MCP source schema$"):
+            await client.read(_DOCUMENT)
+
+
+@pytest.mark.asyncio
 async def test_content_limits_count_utf8_bytes_not_escapes(pin: list[str]) -> None:
     source, mapping = _mapped_source()
     text = "ж" * 400  # 800 UTF-8 bytes; 2,400 once JSON escapes each character
