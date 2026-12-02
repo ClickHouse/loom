@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from server.core.naming import not_mirror_sql
+from server.core.naming import not_reserved_sql
 from server.core.paths import MIGRATIONS_DIR
 from server.core.schema.journal import sorted_migrations
 from server.insights.domain import sql_surface as surface
@@ -46,7 +46,7 @@ _SCOPE_CTE = re.compile(r"WITH scope AS \(.*?\)\s*SELECT", re.S)
 # Ends with the mirror term: no view shows a mirror's rows, whatever the grant.
 _ADMIT = re.compile(
     r"\(\(org, namespace\) IN \(SELECT org, namespace FROM scope\).*?restricted\)"
-    + re.escape(f" AND {not_mirror_sql()}"),
+    + re.escape(f" AND {not_reserved_sql()}"),
     re.S,
 )
 

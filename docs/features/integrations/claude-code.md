@@ -324,27 +324,32 @@ yet) it is:
 ## Loom
 
 - Call `loom_code_search` only when your own search misses the code or the task names no file or symbol.
+- To read two or more definitions you can name, call `loom_code_edit_context` once with `names` (`path:symbol` where you know the file): one reply holds their bodies and tests.
 - `loom_code_callers` and `loom_code_impact` give a symbol's callers and tests.
 - The index holds committed code: check what it returns against the files.
 
 <!-- loom:end -->
 ```
 
-The block is 40 words and 360 bytes. Claude Code does not pass the two marker comments
-to the model; what it does pass is 268 bytes, read by every request of a session.
+The block is 67 words and 537 bytes. Claude Code does not pass the two marker comments
+to the model; what it does pass is 445 bytes, read by every request of a session.
 
 The block asks for no first call. The first line says when a search of the index is
 worth a request: after the agent's own search has missed the code, or for a task that
-names no file or symbol to search for. The entry loads no tool schema up front, so a
-Loom call costs one tool-search request first
+names no file or symbol to search for. The entry does not load the search's schema up
+front, so that call costs one tool-search request first
 ([below](#the-mcp-entry-and-its-header-helper)), and a session told to search the index
 ahead of its own lookup pays both requests on every task, also where its own first
-command finds the code. The second line names the tools that answer with a symbol's
-callers and the tests linked to it.
+command finds the code. The second line names the one call whose schema a session in
+an indexed checkout holds from its first request: `loom_code_edit_context` with the
+names of two or more definitions returns their bodies and linked tests in one reply, in
+place of one request that locates them and another that reads them. It asks for no
+call for a single definition, which costs the agent one command of its own. The third
+line names the tools that answer with a symbol's callers and the tests linked to it.
 
 **Where prompts get the code index's pointers** ([`prompt_pack`](#what-a-prompt-gets):
-at its default in an indexed checkout, or `on`) setup writes another text, 46 words and
-361 bytes (269 passed to the model):
+at its default in an indexed checkout, or `on`) setup writes another text, 73 words and
+538 bytes (446 passed to the model):
 
 ```markdown
 <!-- loom:start (managed by Loom setup: edits here are overwritten) -->
@@ -353,6 +358,7 @@ at its default in an indexed checkout, or `on`) setup writes another text, 46 wo
 
 - Loom's code index sends its pointers for a prompt with the prompt, when it has any: paths and line ranges to read.
 - Call `loom_code_search` only when none came or none fits the task.
+- To read two or more definitions you can name, call `loom_code_edit_context` once with `names` (`path:symbol` where you know the file): one reply holds their bodies and tests.
 - The index holds committed code: check what it returns against the files.
 
 <!-- loom:end -->
@@ -364,7 +370,9 @@ prompt before the agent reads it and put what it found beside the prompt
 line making `loom_code_search` the first lookup would ask for the search a second time:
 one more request, for pointers the session already holds. The first line
 says where those pointers come from. The second names the tool for the two cases the
-hook leaves open: it sent nothing, or what it sent does not cover the task.
+hook leaves open: it sent nothing, or what it sent does not cover the task. The third
+is the read line of the other text, for the definitions the agent can name and the
+pointers did not bring.
 
 Setup picks the text from the `prompt_pack` option of the last session that started
 with the plugin, since Claude Code gives a skill's shell no install option. Codex and a
@@ -443,7 +451,8 @@ Check the setup in this order:
    it the agent calls `loom_code_search` when its own search misses the code or the task
    names no file or symbol.
    Where prompts get the index's pointers the block is the pointers one, and the agent
-   calls the search only for a task the prompt's pointers do not cover.
+   calls the search only for a task the prompt's pointers do not cover. Either block
+   names `loom_code_edit_context` for reading two or more definitions in one call.
 2. Run `claude plugin list` and check that `loom@loom` is enabled. The plugin and server
    have separate versions; updating the server does not update the plugin.
 3. Open `/mcp` in Claude Code. Check that Loom is connected and lists `loom_code_symbol`,
@@ -490,18 +499,24 @@ loads none up front.
 Nothing tells every session to call a Loom tool:
 [the instruction block](#the-instruction-block) names the search for code the agent's
 own search misses and for a task that names no file or symbol, or, where the prompt hook
-brings the index's pointers with the prompt, for a task they miss. Every request of a session would re-read three schemas it may never
-use, so the entry's header helper asks the server to load none up front
-(`X-Loom-Tool-Loading: on-demand`). Every tool stays listed for tool search,
-the first Loom call of a session costs one tool-search request, and the startup
-instructions say nothing about the code tools (in code mode there are none).
+brings the index's pointers with the prompt, for a task they miss, and the pre-edit
+read for two or more definitions the agent can name. Every request of a session
+re-reads each schema loaded up front, called or not, so the entry's header helper asks
+the server to load its schemas on demand (`X-Loom-Tool-Loading: on-demand`). The server
+then loads one schema up front, `loom_code_edit_context`, and only on a connection that
+names an indexed checkout (`X-Loom-Code-Scope`): that call stands in for one request
+that locates the definitions and another that reads them, and a tool search before it
+would cost one of the two back. Every tool stays listed
+for tool search, a call to any other Loom tool costs one tool-search request first, and
+the startup instructions say nothing about the code tools (in code mode there are none).
 Measured on a scripted session in an indexed checkout whose prompt carried
 three pointers, in a project that holds the pointers block, the plugin adds
-about 1,900 bytes to the first request in code mode: the three skill
-descriptions, the tool names, the pointers, the block and the checkout's line.
+about 2,800 bytes to the first request in code mode: the three skill
+descriptions, the tool names, the pointers, the block, the checkout's line and
+the one schema (about 730 bytes).
 With `prompt_pack` off, or in a checkout no index holds, no pointers are added
 to that request. The
-three schemas would be about 4,100 bytes more. A server that does not read the
+other two schemas would be about 3,400 bytes more. A server that does not read the
 header keeps its own loading and its own startup instructions.
 
 `LOOM_MCP_ALWAYS_LOAD_TOOLS=auto` selects the defaults above. Supply a comma-separated
@@ -873,8 +888,10 @@ sends:
   resolves to. The server applies it to every `code.*` call that names no namespace, so
   the model does not have to pass one. `LOOM_MCP_CODE_SCOPE=off` disables it, and an
   entry in memory mode sends none and looks no repository up.
-- `X-Loom-Tool-Loading: on-demand`. The server then marks no tool schema to load up
-  front. An entry in memory mode, which loads none up front, sends no such header.
+- `X-Loom-Tool-Loading: on-demand`. The server then marks one tool schema to load up
+  front, `loom_code_edit_context`, where the request also names the checkout's code
+  namespace, and none where it does not. An entry in memory mode, which loads none up
+  front, sends no such header.
 
 The checkout's repository is found from its remotes (`origin`, then `upstream`, then the
 rest) through `code.repos`. The plugin names a remote on github.com as
