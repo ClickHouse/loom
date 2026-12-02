@@ -60,6 +60,7 @@ class _Input:
     facets = [{"kind": "builds", "name": "src/client/row-block.cpp"}]
     limit = 10
     closest = False
+    at = ""
 
 
 def _patch(monkeypatch, repo) -> None:

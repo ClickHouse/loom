@@ -51,7 +51,8 @@ class CodeTestGateInput(_CodeIdentity):
     # reviewed PR: the head's links less the test files it does not hold and the coverage
     # runs it does not contain; '' = the indexed head. `files` and `diff` are read as sent,
     # the hunks against the head's definitions. A commit the mirror places outside the
-    # indexed head is refused (422); a mirror still catching up answers 503.
+    # indexed head, or no mirror to read, is refused (422); an entry's mirror still
+    # catching up answers 503.
     at: str = Field(default="", max_length=40, pattern=r"^[0-9a-fA-F]{0,40}$")
 
 
@@ -259,11 +260,11 @@ class CodeTestGateOutput(BaseModel):
     # changed line sits in no definition the index holds: module-level code, text added
     # above a definition, a file with no definition or one the index does not hold) and
     # `no_coverage` (no verified coverage run measured a touched definition), and with
-    # `at` older than the head `head_links` (the links and the touched definitions are
-    # the head's: the links are kept for the test files the commit holds, so a test or a
-    # call added to one of them after it still links). Empty under `lower_bound` for a
-    # change of test files only: the gate lists the changed tests and does not look for
-    # the tests that use a changed test helper.
+    # `at` older than the head and a changed source file `head_links` (the links and the
+    # touched definitions are the head's: the links are kept for the test files the commit
+    # holds, so a test or a call added to one of them after it still links). Empty under
+    # `lower_bound` for a change of test files only: the gate lists the changed tests and
+    # does not look for the tests that use a changed test helper.
     causes: list[str] = Field(default_factory=list)
     # Distinct symbols reached per hop BEFORE any slicing: {1: n, 2: m}; with `at`, the
     # nodes kept at that commit. The true size of the radius when `truncated` says the
@@ -312,8 +313,8 @@ class CodeTestsForInput(_CodeIdentity):
     closest: bool = False
     # A commit (hex, up to 40 chars) to answer as of, such as the merge commit of the
     # reviewed PR: the head's tests less the files it does not hold; '' = the indexed
-    # head. A commit the mirror places outside the indexed head is refused (422); a mirror
-    # still catching up answers 503.
+    # head. A commit the mirror places outside the indexed head, or no mirror to read, is
+    # refused (422); an entry's mirror still catching up answers 503.
     at: str = Field(default="", max_length=40, pattern=r"^[0-9a-fA-F]{0,40}$")
 
 

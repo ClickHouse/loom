@@ -1078,7 +1078,7 @@ async def _facet_tests(
         extra = [g for g in glob_hits if (g["path"], tuple(g["ordinals"])) not in known]
         tests = (list(tests) + extra)[:limit]
         total += len(extra)
-    return seen.keep(tests, "path"), total, seen
+    return seen.flag(tests, "path"), total, seen
 
 
 async def handle_code_tests_for(input: Any) -> Any:
@@ -1091,13 +1091,18 @@ async def handle_code_tests_for(input: Any) -> Any:
     org, ns = resolve_code_identity(input.org, input.namespace)
     pairs = _facet_pairs(list(input.facets))
     repo = CodeRepo()
-    closest = bool(getattr(input, "closest", False))
-    at = await at_commit.resolve(repo, org, ns, getattr(input, "at", ""), op="code.tests_for")
+    closest = bool(input.closest)
+    at = await at_commit.resolve(repo, org, ns, input.at, op="code.tests_for")
     with code_span("tests_for.read", seeds=len(pairs), closest=closest) as sp:
         tests, total, seen = await _facet_tests(
             repo, org, ns, pairs, limit=input.limit, closest=closest, at=at
         )
-        span_attrs(sp, results=len(tests), total=total)
+        span_attrs(
+            sp,
+            results=len(tests),
+            total=total,
+            at_dropped=seen.dropped if at is not None else None,
+        )
     verdict = ""
     uncovered_kinds: list[str] = []
     if not tests:

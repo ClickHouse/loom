@@ -14,6 +14,7 @@ from server.code.app import at_commit
 from server.code.app.index import gitrepo, mirrors
 from server.code.app.symbol.test_links import Links
 from server.core.errors import BackendUnavailableError, ValidationError
+from server.settings import settings
 from tests.unit import test_code_tests_for as facets
 from tests.unit.test_code_test_gate import _DIFF, _gate, _Repo, intel  # noqa: F401 — fixture reuse
 
@@ -39,11 +40,26 @@ def _no_user_git_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None
 
 
 def _serve(monkeypatch: pytest.MonkeyPatch, git_dir: str, gap: str = "") -> None:
-    async def served(cfg: Any, op: str, *, head: str = "") -> tuple[str, str]:
+    """`git_dir` (or the `gap`) as the mirror of the namespace's configured entry."""
+
+    async def served(cfg: Any, *, op: str = "", head: str = "") -> tuple[str, str]:
         return git_dir, gap
 
-    monkeypatch.setattr(at_commit, "history_git_dir", served)
+    monkeypatch.setattr(mirrors, "history_dir", served)
     monkeypatch.setattr(at_commit, "repo_for_namespace", lambda org, ns: object())
+
+
+def _no_entry(monkeypatch: pytest.MonkeyPatch, default_dir: str) -> None:
+    """No entry indexes the namespace; `default_dir` is the scalar entry's mirror, in
+    org `o`."""
+
+    async def never(cfg: Any, **kw: Any) -> tuple[str, str]:
+        raise AssertionError("an entry's mirror read for a namespace no entry indexes")
+
+    monkeypatch.setattr(mirrors, "history_dir", never)
+    monkeypatch.setattr(at_commit, "repo_for_namespace", lambda org, ns: None)
+    monkeypatch.setattr(at_commit, "default_git_dir", lambda: default_dir)
+    monkeypatch.setattr(settings, "code_org", "o")
 
 
 @pytest.fixture
@@ -152,16 +168,49 @@ async def test_a_mirror_still_cloning_asks_for_a_retry_and_none_here_is_refused(
         await at_commit.resolve(_State("a" * 40), "o", "n", "abc1234", op="code.test_gate")
 
 
-async def test_a_namespace_no_entry_indexes_reads_the_default_mirror(mirror, monkeypatch) -> None:
-    from server.code.app import blame
+async def test_a_namespace_with_no_indexed_head_is_refused_before_any_mirror_read(
+    monkeypatch,
+) -> None:
+    async def never(cfg: Any, **kw: Any) -> tuple[str, str]:
+        raise AssertionError("a clone started for a namespace with nothing indexed")
 
-    monkeypatch.setattr(at_commit, "history_git_dir", blame.history_git_dir)
-    monkeypatch.setattr(at_commit, "repo_for_namespace", lambda org, ns: None)
-    monkeypatch.setattr(blame, "default_git_dir", lambda: mirror["git_dir"])
-    at = await at_commit.resolve(
-        _State(mirror["head"]), "o", "n", mirror["old"], op="code.test_gate"
-    )
+    monkeypatch.setattr(mirrors, "history_dir", never)
+    monkeypatch.setattr(at_commit, "repo_for_namespace", lambda org, ns: object())
+    with pytest.raises(ValidationError, match="no indexed head"):
+        await at_commit.resolve(_State(""), "o", "n", "abc1234", op="code.test_gate")
+
+
+async def test_a_namespace_no_entry_indexes_reads_its_orgs_default_mirror(
+    mirror, monkeypatch
+) -> None:
+    _no_entry(monkeypatch, mirror["git_dir"])
+    repo = _State(mirror["head"])
+    at = await at_commit.resolve(repo, "o", "n", mirror["old"], op="code.test_gate")
     assert at is not None and at.git_dir == mirror["git_dir"]
+    # another org's namespace reaches no mirror of the scalar entry's org
+    with pytest.raises(ValidationError, match="names no repository"):
+        await at_commit.resolve(repo, "other", "n", mirror["old"], op="code.test_gate")
+
+
+@pytest.mark.parametrize("case", ["history_off", "lacks_head", "not_cloned"])
+async def test_what_the_default_mirror_lacks_is_refused_not_retried(
+    mirror, monkeypatch, tmp_path, case
+) -> None:
+    """Nothing fetches into the default mirror for a read, so a retry would get the same
+    answer: a 422, never a 503."""
+    _no_entry(
+        monkeypatch, str(tmp_path / "absent.git") if case == "not_cloned" else mirror["git_dir"]
+    )
+    if case == "history_off":
+        monkeypatch.setattr(settings, "git_history", "none")
+    head = "e" * 40 if case == "lacks_head" else mirror["head"]
+    why = {
+        "history_off": "LOOM_GIT_HISTORY=none",
+        "lacks_head": "does not hold the indexed head",
+        "not_cloned": "does not hold the indexed head",
+    }[case]
+    with pytest.raises(ValidationError, match=why):
+        await at_commit.resolve(_State(head), "o", "n", mirror["old"], op="code.tests_for")
 
 
 # ---- code.test_gate ----------------------------------------------------------------
@@ -220,6 +269,13 @@ async def test_the_callers_own_test_files_are_read_as_sent(intel, mirror) -> Non
     assert out.at["dropped"] == 0
 
 
+async def test_a_change_of_test_files_only_reads_nothing_of_the_head(intel, mirror) -> None:
+    out = await _gate(intel, _GateRepo(mirror["head"]), files=[GTEST], at=mirror["old"])
+    assert [(t["test_path"], t["why"]) for t in out.tests] == [(GTEST, "changed_test")]
+    assert "head_links" not in out.causes and out.epistemic == "lower_bound"
+    assert out.at == {"sha": mirror["old"], "head": mirror["head"], "dropped": 0}
+
+
 async def test_the_gate_at_the_head_is_the_gate_without_at(intel, mirror) -> None:
     repo = _GateRepo(mirror["head"])
     now = await _gate(intel, repo, diff=_DIFF)
@@ -247,16 +303,16 @@ async def test_a_coverage_run_the_commit_does_not_contain_is_left_out(mirror) ->
         neighbors=[{"path": GTEST, "callees": 2}, {"path": STEADY, "callees": 1}],
         named={GTEST: "src/parts.py"},
     )
-    got = await at_commit.gate_inputs(
+    past, test_map, seen = await at_commit.gate_inputs(
         at, links, [{"test_path": GTEST}], [SOURCE, OTHER], op="code.test_gate"
     )
     # only the run at a commit the merge contains measured anything
-    assert got.links.measured == {"s1": links.measured["s1"]}
-    assert got.links.coverage == [{"test_path": MAPPED, "roots": ["s1"], "confidence": 0.5}]
-    assert got.links.neighbors == [{"path": STEADY, "callees": 1}]
-    assert got.links.named == {} and got.test_map == []
+    assert past.measured == {"s1": links.measured["s1"]}
+    assert past.coverage == [{"test_path": MAPPED, "roots": ["s1"], "confidence": 0.5}]
+    assert past.neighbors == [{"path": STEADY, "callees": 1}]
+    assert past.named == {} and test_map == []
     # the source files are compared, never dropped or counted
-    assert got.seen.dropped == 1 and got.seen.changed == {MAPPED, SOURCE}
+    assert seen.dropped == 1 and seen.changed == {MAPPED, SOURCE}
 
 
 # ---- code.tests_for ----------------------------------------------------------------
@@ -298,3 +354,84 @@ async def test_tests_for_at_the_merge_reads_wide_and_leaves_out_later_files(
     out = await cc.handle_code_tests_for(facets._Input())
     assert [t["path"] for t in out.tests] == [GTEST, MAPPED] and out.at == {}
     assert repo.calls[1][3] == 2
+
+
+async def test_tests_for_at_the_head_is_tests_for_without_at(monkeypatch, mirror) -> None:
+    from server.code.app import coverage as cc
+
+    repo = _FacetRepo([_row(GTEST), _row(MAPPED), _row(STEADY)], total=3, head=mirror["head"])
+    facets._patch(monkeypatch, repo)
+
+    class _In(facets._Input):
+        at = mirror["head"]
+
+    out = await cc.handle_code_tests_for(_In())
+    now = await cc.handle_code_tests_for(facets._Input())
+    assert (out.tests, out.total, out.truncated) == (now.tests, now.total, now.truncated)
+    assert out.at == {"sha": mirror["head"], "head": mirror["head"], "dropped": 0}
+    assert repo.calls[0][3] == repo.calls[1][3] == 2
+
+
+class _WideRepo(_FacetRepo):
+    """Also the closest read's candidates and the CMake lane's glob rows."""
+
+    def __init__(self, head: str, *, rows=(), sets=(), globs=()) -> None:
+        super().__init__(list(rows), len(rows), head)
+        self.sets, self.globs = list(sets), list(globs)
+
+    async def facet_sets_sharing(self, org, ns, facets, *, limit=400):
+        self.calls.append(("sharing", limit))
+        return self.sets[:limit]
+
+    async def live_facets_of_kind(self, org, ns, kind, *, name_like="", limit=5000):
+        return self.globs
+
+
+async def test_tests_for_closest_at_the_merge_scores_only_the_files_it_held(
+    monkeypatch, mirror
+) -> None:
+    from server.code.app import coverage as cc
+
+    asked = [("setting", "dialect")]
+    sets = [
+        {"path": GTEST, "facets": asked},
+        {"path": MAPPED, "facets": asked},
+        {"path": STEADY, "facets": [*asked, ("tag", "long")]},
+    ]
+    repo = _WideRepo(mirror["head"], sets=sets)
+    facets._patch(monkeypatch, repo)
+
+    class _In(facets._Input):
+        closest = True
+        at = mirror["old"]
+
+    out = await cc.handle_code_tests_for(_In())
+    assert [t["path"] for t in out.tests] == [MAPPED, STEADY]
+    assert out.tests[0]["changed_since_at"] is True and "changed_since_at" not in out.tests[1]
+    # the closest read's own width (400, or `limit` when larger); `total` counts the
+    # candidates the commit held
+    assert repo.calls == [("sharing", 400)]
+    assert out.total == 2 and out.truncated is False and out.at["dropped"] == 1
+
+
+async def test_tests_for_at_the_merge_leaves_out_a_later_glob_row(monkeypatch, mirror) -> None:
+    from server.code.app import coverage as cc
+
+    def glob(path: str) -> dict[str, Any]:
+        return {"path": path, "name": "src/*.cpp", "ordinal": 1, "line": 3, "confidence": 0.9}
+
+    repo = _WideRepo(mirror["head"], rows=[_row(MAPPED)], globs=[glob(GTEST), glob(STEADY)])
+    facets._patch(monkeypatch, repo)
+
+    class _In(facets._Input):
+        facets = [{"kind": "builds", "name": SOURCE}]
+        limit = 10
+        at = mirror["old"]
+
+    out = await cc.handle_code_tests_for(_In())
+    assert [(t["path"], t.get("via", "")) for t in out.tests] == [
+        (MAPPED, ""),
+        (STEADY, "glob:src/*.cpp"),
+    ]
+    assert out.tests[0]["changed_since_at"] is True and "changed_since_at" not in out.tests[1]
+    assert out.total == 2 and out.at["dropped"] == 1

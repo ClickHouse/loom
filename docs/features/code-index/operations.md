@@ -668,9 +668,10 @@ change's source files:
   and `unlinked` carry `changed_since_at: true`.
 - A coverage run counts only at a commit that `at` contains.
 
-An answer at a commit older than the head is `lower_bound`, with `head_links` in
-`causes`, and `by_hop_counts` counts the nodes kept. `at` set to the head answers as the
-gate does without it.
+An answer at a commit older than the head is `lower_bound`, with `head_links` in `causes`
+when the change has a source file (a change of test files only reads nothing of the
+head), and `by_hop_counts` counts the nodes kept. `at` set to the head answers as the gate
+does without it.
 
 `code.tests_for` takes the same `at`. It reads up to 500 matching tests at the head (with
 `closest`, its candidates: 400, or `limit` when larger), leaves out the files the commit
@@ -679,10 +680,14 @@ counts the files left out of what it read.
 
 The commit must be one the indexed head contains
 ([the bound](history-and-prs.md#history-stays-inside-the-indexed-head)), on the
-namespace's mirror; a namespace no entry indexes reads the deployment's default mirror. A
-commit the mirror places outside the indexed head is refused with a validation error. A
-mirror that is still cloning, retrying a failed clone or has not fetched the indexed head
-yet answers 503 `BACKEND_UNAVAILABLE` with a retry hint. Neither is answered at the head.
+namespace's mirror. A namespace with no indexed head, or a commit the mirror places
+outside the indexed head, is refused with a validation error. An entry's mirror that is
+still cloning, retrying a failed clone or has not fetched the indexed head yet answers 503
+`BACKEND_UNAVAILABLE` with a retry hint: the read starts that clone or fetch. A namespace
+no entry indexes reads the deployment's default mirror when it is in the default entry's
+org (`LOOM_CODE_ORG`), and is refused otherwise. Nothing fetches into the default mirror
+for such a read, so a host that keeps no mirrors, or a default mirror that does not hold
+the indexed head, is refused too. Neither is answered at the head.
 
 ## History, PRs and releases
 

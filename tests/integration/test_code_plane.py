@@ -1067,36 +1067,30 @@ async def test_gate_names_the_test_file_named_after_the_edited_module(
     assert (out.tests_total, out.tests_unnamed, out.unlinked) == (2, 0, [])
 
 
-async def test_gate_at_an_older_commit_leaves_out_a_test_added_after_it(
-    code_env, monkeypatch, tmp_path
-) -> None:
-    """The index holds the head's rows, where a later fix's test calls the edited function
-    too. At the older commit the mirror does not hold that test's file, so the gate leaves
-    it out and says the links are the head's."""
+_AT_FILES = {
+    "src/sample.py": b"def value():\n    return 7\n",
+    "tests/test_views.py": b"from src.sample import value\n\ndef test_page():\n"
+    b"    assert value() == 7\n",
+}
+# The regression test a later fix added: the head holds it, the older commit does not.
+_AT_LATER = {
+    "tests/test_later.py": b"from src.sample import value\n\ndef test_regression():\n"
+    b"    assert value() == 7\n"
+}
+
+
+def _two_commit_mirror(monkeypatch, tmp_path) -> tuple[str, str]:
+    """(old, head): a repository whose head adds `_AT_LATER` to `_AT_FILES`, served as
+    the namespace's mirror."""
     import subprocess
 
-    from server.code.api.models_testing import CodeTestGateInput
     from server.code.app import at_commit
-    from server.code.app.symbol.gate import handle_code_test_gate
-    from server.embedding.fake import fake_model_name
-    from server.settings import settings
+    from server.code.app.index import mirrors
 
-    repo, org, ns = code_env
-    monkeypatch.setattr(settings, "code_intel_enabled", True)
-    monkeypatch.setattr(settings, "embedding_model", fake_model_name(settings.embedding_dim))
     empty = tmp_path / "gitconfig"
     empty.write_text("")
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(empty))
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
-    files = {
-        "src/sample.py": b"def value():\n    return 7\n",
-        "tests/test_views.py": b"from src.sample import value\n\ndef test_page():\n"
-        b"    assert value() == 7\n",
-    }
-    later = {
-        "tests/test_later.py": b"from src.sample import value\n\ndef test_regression():\n"
-        b"    assert value() == 7\n"
-    }
     wt = tmp_path / "w"
 
     def git(*args: str) -> str:
@@ -1109,21 +1103,38 @@ async def test_gate_at_an_older_commit_leaves_out_a_test_added_after_it(
     git("config", "user.email", "t@example.invalid")
     git("config", "user.name", "t")
     commits = []
-    for batch in (files, later):
+    for batch in (_AT_FILES, _AT_LATER):
         for path, source in batch.items():
             (wt / path).parent.mkdir(parents=True, exist_ok=True)
             (wt / path).write_bytes(source)
         git("add", ".")
         git("commit", "-q", "-m", "x")
         commits.append(git("rev-parse", "HEAD"))
-    old, head = commits
 
-    async def served(cfg, op, *, head=""):
+    async def served(cfg, *, op="", head=""):
         return str(wt / ".git"), ""
 
-    monkeypatch.setattr(at_commit, "history_git_dir", served)
+    monkeypatch.setattr(mirrors, "history_dir", served)
     monkeypatch.setattr(at_commit, "repo_for_namespace", lambda org, ns: object())
-    for path, source in {**files, **later}.items():
+    return commits[0], commits[1]
+
+
+async def test_gate_at_an_older_commit_leaves_out_a_test_added_after_it(
+    code_env, monkeypatch, tmp_path
+) -> None:
+    """The index holds the head's rows, where a later fix's test calls the edited function
+    too. At the older commit the mirror does not hold that test's file, so the gate leaves
+    it out and says the links are the head's."""
+    from server.code.api.models_testing import CodeTestGateInput
+    from server.code.app.symbol.gate import handle_code_test_gate
+    from server.embedding.fake import fake_model_name
+    from server.settings import settings
+
+    repo, org, ns = code_env
+    monkeypatch.setattr(settings, "code_intel_enabled", True)
+    monkeypatch.setattr(settings, "embedding_model", fake_model_name(settings.embedding_dim))
+    old, head = _two_commit_mirror(monkeypatch, tmp_path)
+    for path, source in {**_AT_FILES, **_AT_LATER}.items():
         await _ingest(repo, org, ns, source=source, sha=head, path=path)
     await repo.set_state(org, ns, "git_head", head)
 
@@ -1140,6 +1151,47 @@ async def test_gate_at_an_older_commit_leaves_out_a_test_added_after_it(
     assert "changed_since_at" not in out.tests[0]
     assert out.at == {"sha": old, "head": head, "dropped": 1}
     assert "head_links" in out.causes and out.epistemic == "lower_bound"
+
+
+async def test_tests_for_at_an_older_commit_leaves_out_a_test_added_after_it(
+    code_env, monkeypatch, tmp_path
+) -> None:
+    """Both test files carry the asked facet in the head's rows; at the older commit the
+    later one is left out and `total` counts the one the commit held."""
+    from server.code.api.models_testing import CodeTestsForInput
+    from server.code.app.coverage import handle_code_tests_for
+    from server.code.store.index import build_row
+    from server.settings import settings
+
+    repo, org, ns = code_env
+    monkeypatch.setattr(settings, "code_intel_enabled", True)
+    old, head = _two_commit_mirror(monkeypatch, tmp_path)
+    rows = [
+        build_row(
+            "code_test_facets",
+            org=org,
+            namespace=ns,
+            facet_kind="setting",
+            name="dialect",
+            path=path,
+            ordinal=1,
+            line=3,
+            indexed_commit=head,
+        )
+        for path in ("tests/test_later.py", "tests/test_views.py")
+    ]
+    await repo.insert_rows("code_test_facets", rows)
+    await repo.set_state(org, ns, "git_head", head)
+    asked = [{"kind": "setting", "name": "dialect"}]
+
+    now = await handle_code_tests_for(CodeTestsForInput(org=org, namespace=ns, facets=asked))
+    assert [t["path"] for t in now.tests] == ["tests/test_later.py", "tests/test_views.py"]
+    out = await handle_code_tests_for(
+        CodeTestsForInput(org=org, namespace=ns, facets=asked, at=old)
+    )
+    assert [t["path"] for t in out.tests] == ["tests/test_views.py"]
+    assert "changed_since_at" not in out.tests[0]
+    assert out.total == 1 and out.at == {"sha": old, "head": head, "dropped": 1}
 
 
 @pytest.mark.parametrize(

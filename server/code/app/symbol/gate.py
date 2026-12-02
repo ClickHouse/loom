@@ -98,12 +98,13 @@ async def handle_code_test_gate(input: CodeTestGateInput) -> CodeTestGateOutput:
     seen = at_commit.Seen()
     if at is not None:
         with code_span("test_gate.at_commit") as sp:
-            past = await at_commit.gate_inputs(at, links, test_map, changed, op="code.test_gate")
-            links, test_map, seen = past.links, past.test_map, past.seen
+            links, test_map, seen = await at_commit.gate_inputs(
+                at, links, test_map, changed, op="code.test_gate"
+            )
             span_attrs(sp, at_dropped=seen.dropped)
 
     gate = gate_of(links, changed, touched, test_map, limit=input.limit)
-    gate.tests = seen.keep(gate.tests, "test_path")
+    gate.tests = seen.flag(gate.tests, "test_path")
     gate.untested, gate.unlinked = (
         seen.flag(gate.untested, "path"),
         seen.flag(gate.unlinked, "path"),
@@ -123,8 +124,9 @@ async def handle_code_test_gate(input: CodeTestGateInput) -> CodeTestGateOutput:
     # in one. The graph's own causes stay beside it: they limit `tests` either way. A
     # change of test files only touches no source definition and is `lower_bound` with no
     # cause: the changed tests are listed, the tests that use a changed helper are not.
-    # Read at an older commit, the links and the touched definitions are the head's.
-    head_links = at is not None and at.past
+    # Read at an older commit, the links and the touched definitions are the head's; a
+    # change of test files only reads none of them.
+    head_links = at is not None and at.past and bool(src_paths)
     causes = [
         *env.causes,
         *([CAUSE_UNMAPPED] if unmapped or unseen else []),
