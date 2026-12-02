@@ -1117,19 +1117,18 @@ read-only scope, lists any tenancy row the directory does not place.
   cell](#attaching-a-cell)). JIT and self-signup pass the tenancy check as any request does,
   and nothing refuses at boot: in the first cell's `recording` they record their org while
   the directory answers `attaching`, and elsewhere a configured org the cell does not hold
-  answers 503 until it is placed (422 for one past `ORG_MAX_BYTES`, which the directory
-  refuses), which `loom doctor` names; every attach, new or resumed, runs the overlap
-  refusals on and places the configured orgs of both values of `loom.cell_self`, so one an
-  update put in `next` before attach is placed with the rest; once attach has written the
-  cell's directory row, `loom cell update` places a changed one in the directory transaction
-  that writes `next`, through the placement API's gate for an org the directory does not
-  place yet (closed cells and `placements_max` included), refusing, naming it, when another
-  cell holds it, and then writes its tenancy row in the cell; on a later cell, `loom cell
-  update` refuses a configured-org change. In `enforced`, a worker writes for an org only
-  once the cell holds it (the tenancy check with no principal), so a later cell indexes,
-  imports and sweeps nothing under its configured orgs while they stay unplaced; in
-  `recording`, workers run as before, and step 2's snapshot and step 4's second read find
-  every org they write under.
+  answers 503, on the first cell until it is placed (422 for one past `ORG_MAX_BYTES`, which
+  the directory refuses), which `loom doctor` names; every attach, new or resumed, runs the
+  overlap refusals on and places the configured orgs of both values of `loom.cell_self`, so
+  one an update put in `next` before attach is placed with the rest; once attach has written
+  the cell's directory row, `loom cell update` places a changed one in the directory
+  transaction that writes `next`, through the placement API's gate for an org the directory
+  does not place yet (closed cells and `placements_max` included), refusing, naming it, when
+  another cell holds it, and then writes its tenancy row in the cell; on a later cell, `loom
+  cell update` refuses a configured-org change. In `enforced`, a worker writes for an org
+  only once the cell holds it (the tenancy check with no principal), so a later cell
+  indexes, imports and sweeps nothing under its configured orgs; in `recording`, workers run
+  as before, and step 2's snapshot and step 4's second read find every org they write under.
 - **Rows are never deleted.** A tenancy row and a placement name an org, not its memory:
   both are classified for erasure as holding no memory content, as a namespace's claim
   is, and stay after any erasure, so an org name never comes free for another cell. A
@@ -1168,7 +1167,7 @@ refuses on any failure, naming it:
 - no other cell records the same (OIDC issuer, client id) pair (the directory row
   records them, and `loom cell update` counts them in its overlap refusals);
 - with SCIM on, every SCIM token it holds names it (`lsc_<cell>_…`), or, on the first cell
-  only, names no cell; a later cell holds no SCIM user row or tombstone;
+  only, names no cell;
 - its `LOOM_PUBLIC_BASE_URL` is set (a process with `LOOM_CELL` set refuses to boot
   without it, so no URL it hands out comes from a request's Host), and the hosts of it
   and of `LOOM_OAUTH_ISSUER` (an empty one resolves to the public base URL) equal its
@@ -2136,10 +2135,9 @@ An integration test with two cells and a router in CI's Postgres job:
   `--finish` it indexes; an update after attach refuses a changed configured org another
   cell holds, naming it, and, for an org the directory does not place yet, is refused for a
   closed cell and past `placements_max`; an update changing a configured org of a later cell
-  is refused; `--revert` keeps a configured org the update placed; a configured org another
-  cell places between attach's refusals and its placement refuses the attach, naming it, and
-  writes nothing; prepare refuses a router credential another cell records; a placement call
-  that names another cell with a valid credential of this one places nothing in the other;
+  is refused; `--revert` keeps a configured org the update placed; prepare refuses a router
+  credential another cell records; a placement call that names another cell with a valid
+  credential of this one places nothing in the other;
 - a prepared, unattached cell's placement call for an org the directory does not place
   answers 503, one for an org it places answers the winner even with the old credential
   still cached after `loom cell credential --finish` or a fingerprint matching neither
