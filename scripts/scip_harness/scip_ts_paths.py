@@ -35,6 +35,7 @@ from typing import Any
 _BUILD_DIRS = ("dist", "build", "lib", "out", "esm", "cjs")
 _SRC_EXTS = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
 _CONDITIONS = ("types", "import", "module", "default", "require", "node")
+_CONFIG_DIR = "${configdir}"
 
 
 def _pick(target):
@@ -179,6 +180,8 @@ def _config_text(path: Path) -> str:
 
 
 def _parse_tsconfig(text: str) -> dict[str, Any] | None:
+    # TypeScript reads a file without its byte order mark, which json rejects
+    text = text.removeprefix("\ufeff")
     # tsconfig allows comments and trailing commas; strip them for json
     # (outside string literals: `"@/*"` is a path pattern, not a comment)
     stripped = re.sub(
@@ -196,8 +199,9 @@ def _parse_tsconfig(text: str) -> dict[str, Any] | None:
 
 
 def _extends_target(spec: str, from_dir: Path) -> Path | None:
-    """The file an `extends` entry names, looked up as TypeScript does: a
-    path from the extending config, or a config under `node_modules`."""
+    """The file an `extends` entry names: a path from the extending config,
+    or a config under `node_modules` found by its path. A package that names
+    its config through `exports` or a `tsconfig` field is not resolved."""
     if spec.startswith((".", "/")):
         bases = [from_dir / spec]
     else:
@@ -209,33 +213,48 @@ def _extends_target(spec: str, from_dir: Path) -> Path | None:
     return None
 
 
+def _has_config_dir(value: str) -> bool:
+    """TypeScript matches the `${configDir}` template in any case."""
+    return value[: len(_CONFIG_DIR)].lower() == _CONFIG_DIR
+
+
 def _from_config(value: str, cfg_dir: Path, leaf_dir: Path) -> Path:
     """A relative option value as a directory: from the config that wrote
     it, or from the extending config for `${configDir}`."""
-    if value.startswith("${configDir}"):
-        return Path(os.path.normpath(leaf_dir / value[len("${configDir}") :].lstrip("/")))
+    if _has_config_dir(value):
+        return Path(os.path.normpath(leaf_dir / value[len(_CONFIG_DIR) :].lstrip("/")))
     return Path(os.path.normpath(cfg_dir / value))
 
 
+class ExtendsNotFollowed(Exception):
+    """An `extends` entry that cannot be resolved or parsed: the options it
+    would give are unknown, so a `paths` written over them could replace
+    aliases this script cannot see."""
+
+
 def effective_options(
-    cfg: dict[str, Any], cfg_dir: Path, leaf_dir: Path, depth: int = 0
+    cfg: dict[str, Any], cfg_dir: Path, leaf_dir: Path, seen: frozenset[Path] = frozenset()
 ) -> tuple[dict[str, Any] | None, Path, Path | None]:
     """(`paths`, the directory its entries resolve from without a `baseUrl`,
     the `baseUrl` directory) in effect for a tsconfig. Each option comes from
-    the last config in the `extends` chain that sets it, whole."""
+    the last config in the `extends` chain that sets it, whole. `seen` holds
+    the configs being walked: one met again is skipped, as TypeScript's
+    resolution stack does (TS18000). Raises `ExtendsNotFollowed`."""
     paths: dict[str, Any] | None = None
     paths_dir, base_url = cfg_dir, None
     ext = cfg.get("extends")
     specs = [ext] if isinstance(ext, str) else ext if isinstance(ext, list) else []
-    for spec in specs if depth < 32 else []:  # a cycle of extends ends here
+    for spec in specs:
         target = _extends_target(spec, cfg_dir) if isinstance(spec, str) else None
+        if target is not None and target.resolve() in seen:
+            continue
         try:
             parent = _parse_tsconfig(_config_text(target)) if target else None
         except OSError:
             parent = None
         if target is None or parent is None:
-            continue
-        p, p_dir, b = effective_options(parent, target.parent, leaf_dir, depth + 1)
+            raise ExtendsNotFollowed(str(spec))
+        p, p_dir, b = effective_options(parent, target.parent, leaf_dir, seen | {target.resolve()})
         if p is not None:
             paths, paths_dir = p, p_dir
         if b is not None:
@@ -261,7 +280,7 @@ def _rebased(paths: dict[str, Any], from_dir: Path, to_dir: Path) -> dict[str, A
             continue
         out[key] = [
             _relative(Path(os.path.normpath(from_dir / t)), to_dir, True)
-            if isinstance(t, str) and not t.startswith("${configDir}") and not os.path.isabs(t)
+            if isinstance(t, str) and not _has_config_dir(t) and not os.path.isabs(t)
             else t
             for t in targets
         ]
@@ -292,7 +311,13 @@ def main() -> int:
         if cfg is None:
             print(f"skip {tsconfig}: not parseable", file=sys.stderr)
             continue
-        existing, existing_dir, base_url = effective_options(cfg, pkg_dir, pkg_dir)
+        try:
+            existing, existing_dir, base_url = effective_options(
+                cfg, pkg_dir, pkg_dir, frozenset({tsconfig.resolve()})
+            )
+        except ExtendsNotFollowed as err:
+            print(f"skip {tsconfig}: extends not followed ({err})", file=sys.stderr)
+            continue
         paths = paths_for(pkg_dir, packages, base_url)
         if not paths:
             continue
@@ -305,7 +330,7 @@ def main() -> int:
             print(f"{tsconfig.relative_to(root)}: +{len(paths)} paths")
             continue
         if not backup.exists():
-            backup.write_text(text, encoding="utf-8")
+            backup.write_bytes(tsconfig.read_bytes())
         tsconfig.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
         changed += 1
         print(f"{tsconfig.relative_to(root)}: +{len(paths)} paths")

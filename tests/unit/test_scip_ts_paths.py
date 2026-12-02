@@ -71,14 +71,18 @@ def test_the_converter_maps_packages_through_the_shared_list(tmp_path: Path) -> 
     assert conv.ts_package_dirs(None) == {} and conv.ts_package_dirs(tmp_path / "no") == {}
 
 
-def _run(root: Path, *flags: str) -> str:
-    out = subprocess.run(
+def _proc(root: Path, *flags: str, timeout: float | None = None):
+    return subprocess.run(
         [sys.executable, str(_HARNESS / "scip_ts_paths.py"), str(root), *flags],
         capture_output=True,
         text=True,
         check=True,
+        timeout=timeout,
     )
-    return out.stdout
+
+
+def _run(root: Path, *flags: str) -> str:
+    return _proc(root, *flags).stdout
 
 
 def test_patch_then_restore_puts_every_tsconfig_back(tmp_path: Path) -> None:
@@ -133,3 +137,84 @@ def test_patch_keeps_inherited_paths_and_their_base(tmp_path: Path) -> None:
         "baseUrl": "src",
         "paths": {"@acme/shared": ["../../packages/shared/src/index.ts"], "~/*": ["*"]},
     }
+
+
+def test_a_cycle_through_array_extends_ends_where_typescript_stops_it(tmp_path: Path) -> None:
+    _workspace(tmp_path)
+    for name, others in (("a", ["b", "c"]), ("b", ["a", "c"]), ("c", ["a", "b"])):
+        (tmp_path / f"{name}.json").write_text(
+            json.dumps({"extends": [f"./{o}.json" for o in others]})
+        )
+    (tmp_path / "web" / "tsconfig.json").write_text(json.dumps({"extends": "../a.json"}))
+
+    # the walk keeps the configs it has entered, as TypeScript's resolution
+    # stack does (TS18000); a depth cap alone is exponential over arrays
+    assert "patched 1 tsconfig(s)" in _proc(tmp_path, timeout=20).stdout
+
+
+def test_a_base_with_a_byte_order_mark_still_gives_its_paths(tmp_path: Path) -> None:
+    _workspace(tmp_path)
+    (tmp_path / "internal").mkdir()
+    (tmp_path / "internal" / "index.ts").write_text("export const i = 1;\n")
+    (tmp_path / "tsconfig.base.json").write_bytes(
+        b"\xef\xbb\xbf"
+        + json.dumps(
+            {"compilerOptions": {"paths": {"@local/internal": ["./internal/index.ts"]}}}
+        ).encode()
+    )
+    (tmp_path / "web" / "tsconfig.json").write_text(
+        json.dumps({"extends": "../tsconfig.base.json"})
+    )
+
+    _run(tmp_path)
+    web = json.loads((tmp_path / "web" / "tsconfig.json").read_text())["compilerOptions"]
+    assert web["paths"]["@local/internal"] == ["../internal/index.ts"]
+    assert "@acme/shared" in web["paths"]
+
+
+def test_an_extends_that_cannot_be_followed_leaves_the_package_unpatched(tmp_path: Path) -> None:
+    _workspace(tmp_path)
+    web = tmp_path / "web" / "tsconfig.json"
+    web.write_text(json.dumps({"extends": "@co/tsconfig/base"}))
+    bad = tmp_path / "bad"
+    bad.mkdir()
+    (bad / "package.json").write_text(json.dumps({"name": "bad"}))
+    (bad / "tsconfig.json").write_text(json.dumps({"extends": "../broken.json"}))
+    (tmp_path / "broken.json").write_text("{ not json")
+    original = web.read_bytes()
+
+    out = _proc(tmp_path)
+    assert web.read_bytes() == original
+    assert not (tmp_path / "web" / "tsconfig.json.scip-bak").exists()
+    assert not (bad / "tsconfig.json.scip-bak").exists()
+    assert "extends not followed" in out.stderr
+    assert "patched 0 tsconfig(s)" in out.stdout
+
+
+def test_config_dir_is_matched_in_any_case(tmp_path: Path) -> None:
+    _workspace(tmp_path)
+    (tmp_path / "tsconfig.base.json").write_text(
+        json.dumps({"compilerOptions": {"paths": {"@l/*": ["${ConfigDir}/internal/*"]}}})
+    )
+    (tmp_path / "web" / "tsconfig.json").write_text(
+        json.dumps(
+            {"extends": "../tsconfig.base.json", "compilerOptions": {"baseUrl": "${CONFIGDIR}/src"}}
+        )
+    )
+
+    _run(tmp_path)
+    web = json.loads((tmp_path / "web" / "tsconfig.json").read_text())["compilerOptions"]
+    assert web["paths"]["@acme/shared"] == ["../../packages/shared/src/index.ts"]
+    assert web["paths"]["@l/*"] == ["${ConfigDir}/internal/*"]
+
+
+def test_restore_gives_back_the_bytes_of_a_crlf_tsconfig(tmp_path: Path) -> None:
+    _workspace(tmp_path)
+    tsconfig = tmp_path / "web" / "tsconfig.json"
+    tsconfig.write_bytes(b'{\r\n  "compilerOptions": {"strict": true}\r\n}\r\n')
+    original = tsconfig.read_bytes()
+
+    _run(tmp_path)
+    assert (tmp_path / "web" / "tsconfig.json.scip-bak").read_bytes() == original
+    _run(tmp_path, "--restore")
+    assert tsconfig.read_bytes() == original
