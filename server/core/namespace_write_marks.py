@@ -19,6 +19,7 @@ from server.core.background import TaskSet
 from server.core.ch_writes import async_insert_settings, committed_insert_settings
 from server.core.datetimes import as_aware_utc as _utc
 from server.core.datetimes import naive_utc_now
+from server.core.logging_config import log_value
 from server.core.repo_base import _CHClient, _default_client
 
 log = logging.getLogger("loom.namespace_write_marks")
@@ -213,7 +214,12 @@ async def land_key(org: str, namespace: str, *, ch: _CHClient | None = None) -> 
         ch = ch or _default_client()
         await ch.execute(_KEY_INSERT, {"key": _key(org, namespace)})
     except Exception as e:  # noqa: BLE001 — a lost key only skips one sequential read
-        log.warning("namespace write key not set (%s/%s): %s", org, namespace, e)
+        log.warning(
+            "namespace write key not set (%s/%s): %s",
+            log_value(org),
+            log_value(namespace),
+            log_value(e),
+        )
     finally:
         query_tag_var.reset(tag)
 

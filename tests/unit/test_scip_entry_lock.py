@@ -9,6 +9,7 @@ import contextlib
 import fcntl
 import os
 import shutil
+import stat
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -55,6 +56,12 @@ def test_lock_path_is_one_file_per_entry(tmp_path) -> None:
     # Dots and slashes are encoded, so no two entries share a file.
     assert entry_lock_path("a.b", "c") != entry_lock_path("a", "b.c")
     assert "/" not in entry_lock_path("acme", "x/y").name
+
+
+@pytest.mark.asyncio
+async def test_new_entry_lock_does_not_grant_access_to_other_users() -> None:
+    async with entry_lock("acme", "code-web", wait=False) as path:
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
 
 
 @pytest.mark.asyncio
