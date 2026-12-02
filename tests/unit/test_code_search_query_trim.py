@@ -218,6 +218,12 @@ def test_prose_reads_a_fence_as_a_line_that_opens_with_its_run() -> None:
     assert qt.prose("The section\n~~~~~~~~~~~\nthe text after") == (
         "The section ~~~~~~~~~~~ the text after"
     )
+    # a fence opened deeper than three columns closes at a shallower run too
+    nested = "- a\n  - run:\n      ```\n      zz_a\n    ```\n  then it fails\n- next"
+    assert qt.prose(nested) == "- a - run: then it fails - next"
+    # and not at a run more than three columns deeper than its opener
+    deeper = "- the file:\n      ```\n      zz_a\n          ```\n      zz_b\n      ```\n- the rest"
+    assert qt.prose(deeper) == "- the file: - the rest"
     # a run inside a line, or one with a backtick after it on its line, is inline code
     assert qt.prose("call ```concat``` on\nthe two") == "call ```concat``` on the two"
     assert qt.prose("```concat``` fails on\nthe two") == "```concat``` fails on the two"
@@ -268,6 +274,33 @@ def test_prose_drops_a_block_and_a_prompt_indented_under_a_list_item() -> None:
     )
 
 
+def test_prose_keeps_a_list_item_past_a_removed_block_and_a_prompt_line() -> None:
+    # the item's own text after a block indented as the item's text is
+    assert qt.prose("1. run:\n    ```\n    zz\n    ```\n    then it fails\n2. next") == (
+        "1. run: then it fails 2. next"
+    )
+    listing = "1. expand:\n    <details>\n    zz_versions\n    </details>\n    then read\n2. go"
+    assert qt.prose(listing) == "1. expand: then read 2. go"
+    # a text whose lines end with a carriage return, as a web form posts them
+    posted = "1. run:\r\n    ```\r\n    zz\r\n    ```\r\n    then it fails\r\n2. next"
+    assert qt.prose(posted) == "1. run: then it fails 2. next"
+    # the output under a prompt line, and under the line that continues it
+    assert qt.prose("- in a shell:\n    >>> zz_call()\n    3\n- see the error") == (
+        "- in a shell: 3 - see the error"
+    )
+    session = "- in a shell:\n    >>> zz_call(\n    ...     zz_arg)\n    3\n- see the error"
+    assert qt.prose(session) == "- in a shell: 3 - see the error"
+    # a blank line after the block still ends the item
+    assert qt.prose("1. run:\n    ```\n    zz\n    ```\n\n    zz_call()\n2. next") == (
+        "1. run: 2. next"
+    )
+    # under no item, an indented line after a block or a prompt's output is code
+    assert qt.prose("I ran:\n```\nzz\n```\n    zz_call()\nand it failed") == (
+        "I ran: and it failed"
+    )
+    assert qt.prose(">>> zz_call()\n3\n    zz_more()\nand it failed") == "3 and it failed"
+
+
 def test_prose_keeps_the_indented_lines_of_a_list_item() -> None:
     # directly under a list item: its wrapped text and a nested item
     items = "- the first step wraps\n    onto a second line\n    - a nested detail\n1. then\n\tthis"
@@ -295,6 +328,10 @@ def test_prose_reads_a_prompt_line_and_the_lines_that_continue_it() -> None:
     # in a text with a quote line one or two levels deep, `>>>` is a quote
     assert qt.prose(">>> the first reply\n>> the second\n> the third") == (
         ">>> the first reply >> the second > the third"
+    )
+    # a quote line is read at any indent, as a prompt line is
+    assert qt.prose("- the replies:\n    > the second\n    >>> the first reply\n- end") == (
+        "- the replies: > the second >>> the first reply - end"
     )
     # deeper than three levels it never was a prompt
     assert qt.prose(">>>> four levels deep") == ">>>> four levels deep"

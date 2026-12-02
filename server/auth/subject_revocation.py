@@ -25,26 +25,8 @@ from typing import Any
 
 from server.auth import revocation
 from server.core.datetimes import as_aware_utc
-from server.core.principals import is_reserved_subject, org_of_end_user_revocation
+from server.core.principals import org_of_end_user_revocation
 from server.observability import audit
-
-NO_TOKEN = (
-    "no token is revoked by that subject; revoke an end user as "
-    "<org>/user:<id>, the id as its issuer signs it (lowercase)"
-)
-
-
-def refusal(subject: str) -> str | None:
-    """Why revoking `subject` would end no token, or None."""
-    if not subject.strip():
-        return "a subject is required"
-    if "\x00" in subject:  # the prefixed keys are an operator cutoff's and SCIM's
-        return "a subject may not contain a NUL character"
-    if is_reserved_subject(subject) and not org_of_end_user_revocation(subject):
-        # No token's sub is a bare principal, and an end user's key is built from
-        # a lowercase id under a named org: any other spelling cuts off no one.
-        return NO_TOKEN
-    return None
 
 
 def cutoff(issued_before: datetime) -> datetime:
@@ -174,7 +156,7 @@ async def finish(subject: str, row: dict[str, Any], kept: bool, *, by: str, org:
 async def revoke_subject(
     subject: str, *, by: str, org: str, reason: str = "", at: datetime | None = None
 ) -> Revoked:
-    """`record` then `finish`. The caller has checked `refusal`."""
+    """`record` then `finish`. The caller has checked `principals.revocation_refusal`."""
     row, kept = await record(subject, by=by, reason=reason, at=at)
     return await finish(subject, row, kept, by=by, org=org)
 

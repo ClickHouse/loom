@@ -621,8 +621,8 @@ class AuthSettings(BaseModel):
     # Comma-separated origin list. "*" allows all (acceptable when
     # auth_required=True). Empty disables CORS entirely.
     cors_origins: str = ""
-    # Request-body cap, bytes, enforced by ASGI middleware before any parser
-    # (413 PAYLOAD_TOO_LARGE); uvicorn has no limit of its own. 0 disables.
+    # Global request-body cap, bytes, enforced by ASGI middleware before parsing
+    # (413 PAYLOAD_TOO_LARGE). 0 disables the global cap; fixed cell administration caps remain.
     max_request_bytes: int = 32 * 1024 * 1024
     # Strict-Transport-Security max-age, seconds; browsers ignore it over plain HTTP.
     # 0 sends no header.
@@ -2539,6 +2539,19 @@ class KnowledgeSettings(BaseModel):
     knowledge_connected_registry_scan_limit: int = Field(default=4096, ge=1)
     # Registrations per page during root-secret resealing.
     knowledge_connected_registry_page_size: int = Field(default=256, ge=1, le=4096)
+    # Bytes read from one delegated Directory or OAuth response; larger responses refuse.
+    knowledge_crawl_directory_max_response_bytes: int = Field(default=1024 * 1024, ge=1024)
+    # Directory membership pages across the entire expansion, including nested groups.
+    knowledge_crawl_directory_max_pages: int = Field(default=256, ge=1)
+    # Groups across one complete crawl expansion; the total-person ceiling stays fixed.
+    knowledge_crawl_max_groups: int = Field(default=2000, ge=1)
+    # Distinct files across every person's complete listing; a larger union publishes nothing.
+    knowledge_crawl_max_files: int = Field(default=10000, ge=1)
+    # Crawl registry rows a reseal or restore reads per org and in all; a larger set
+    # refuses instead of doing partial work.
+    knowledge_crawl_registry_scan_limit: int = Field(default=4096, ge=1)
+    # Crawl sources per root-secret reseal page.
+    knowledge_crawl_registry_page_size: int = Field(default=256, ge=1, le=4096)
     # Seconds one connected-account OAuth request may take, including its response.
     # The caller's remaining deadline can shorten this bound.
     knowledge_connected_oauth_timeout_s: float = Field(default=30.0, gt=0)
@@ -2554,7 +2567,8 @@ class KnowledgeSettings(BaseModel):
     knowledge_connected_sources_max_per_person: Annotated[int, LIVE] = Field(default=8, ge=1)
     # Seconds a document source's probe (add, update, check, rotate) or tracker short-id
     # lookup may take in all; past it add, update and rotate answer SOURCE_UNREACHABLE
-    # and check answers reachable: false.
+    # and check answers reachable: false; on a crawl source each of them answers
+    # BACKEND_UNAVAILABLE.
     knowledge_source_probe_timeout_s: Annotated[float, LIVE] = Field(default=20.0, gt=0, le=25.0)
     # The knowledge_source_sync worker: pulls each registered document source's changed
     # files into its namespace's documents. Off by default: it needs each source's

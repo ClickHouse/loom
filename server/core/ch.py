@@ -145,6 +145,16 @@ def caller_shaped_ceilings() -> dict[str, float]:
     }
 
 
+def _lower(out: dict[str, Any], ceilings: dict[str, float] | dict[str, int]) -> None:
+    """Lower each setting in `out` to its ceiling; 0 or unset means unlimited."""
+    for name, ceiling in ceilings.items():
+        if ceiling <= 0:
+            continue
+        asked = float(out.get(name) or 0)
+        if asked <= 0 or asked > ceiling:
+            out[name] = int(ceiling) if float(ceiling).is_integer() else ceiling
+
+
 def _apply_caller_ceilings(out: dict[str, Any], cls: str) -> None:
     """Lower each limit to its ceiling for a read-class statement inside a
     `caller_shaped()` block (0 in ClickHouse means unlimited, so an unset or 0
@@ -152,13 +162,36 @@ def _apply_caller_ceilings(out: dict[str, Any], cls: str) -> None:
     same statements `_reader_auth` sends as the reader user."""
     if not caller_shaped_var.get() or cls != "read":
         return
-    for name, ceiling in caller_shaped_ceilings().items():
-        if ceiling <= 0:
-            continue
-        asked = float(out.get(name) or 0)
-        if asked <= 0 or asked > ceiling:
-            out[name] = int(ceiling) if ceiling.is_integer() else ceiling
+    _lower(out, caller_shaped_ceilings())
     out["read_overflow_mode"] = "throw"
+
+
+# A block that must finish within a fixed envelope (a cell administration action)
+# runs every read statement under these ceilings, whatever code issues it. As with
+# the caller-shaped ceilings, each only lowers the statement's own value, and a cap
+# fails the read rather than truncating it.
+_ceilings_var: ContextVar[dict[str, int] | None] = ContextVar("ch_statement_ceilings", default=None)
+
+
+@contextmanager
+def statement_ceilings(**ceilings: int) -> Iterator[None]:
+    """Every read statement in this block runs at or under `ceilings`, ClickHouse
+    settings such as `max_memory_usage` or `max_result_bytes`."""
+    token = _ceilings_var.set({**(_ceilings_var.get() or {}), **ceilings})
+    try:
+        yield
+    finally:
+        _ceilings_var.reset(token)
+
+
+def _apply_statement_ceilings(out: dict[str, Any], cls: str) -> None:
+    ceilings = _ceilings_var.get()
+    if not ceilings or cls != "read":
+        return
+    _lower(out, ceilings)
+    out.update(
+        read_overflow_mode="throw", result_overflow_mode="throw", timeout_overflow_mode="throw"
+    )
 
 
 # An `insights.query` statement runs as the analyst user with the request's
@@ -407,9 +440,11 @@ _DDL_LEADS = (
 _WRITE_LEADS = ("INSERT", "UPDATE")
 _LEAD_RE = re.compile(LEADING_COMMENTS + r"([A-Za-z]+)")
 
-# A block that knows it runs long (a CLI mutation that waits on
-# `mutations_sync = 2`, a backfill) raises the bound for every statement it
-# issues, without touching the class defaults. Tasks spawned inside inherit it.
+# A block sets the bound for every statement it issues, lower or higher than the
+# class default: a CLI mutation that waits on `mutations_sync = 2` raises it, a
+# cell administration action lowers it. A statement that sets its own
+# `max_execution_time` keeps it (`_apply_class_timeout`). Tasks spawned inside
+# inherit the scope.
 statement_timeout_var: ContextVar[float] = ContextVar("ch_statement_timeout", default=0.0)
 
 
@@ -598,6 +633,7 @@ def statement_settings(
         for name, value in traffic_class_settings(tclass).items():
             out.setdefault(name, value)
     _apply_caller_ceilings(out, cls)
+    _apply_statement_ceilings(out, cls)
     if session is not None:
         out.update(
             session_id=session.identifier,
@@ -737,9 +773,11 @@ _FENCE_MAX_S = 60
 def write_limit_s() -> float:
     """The longest a leased write runs on the server, and a carried one sent with no
     longer limit of its own: the configured write timeout, or `_FENCE_MAX_S` when it sets
-    none."""
+    none. A positive scoped statement bound can only shorten this receiver limit."""
     limit = float(settings.ch_timeout_write_s)
-    return _setting_seconds(limit) if limit > 0 else _FENCE_MAX_S
+    bound = _setting_seconds(limit) if limit > 0 else _FENCE_MAX_S
+    scoped = statement_timeout_var.get()
+    return min(bound, _setting_seconds(scoped)) if scoped > 0 else bound
 
 
 def start_guard(deadline_ms_sql: str) -> str:
