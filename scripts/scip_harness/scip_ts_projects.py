@@ -8,8 +8,9 @@ exhaust the heap. This helper expands that root to its member project
 directories or explicit tsconfig files, and on a delta pass keeps only the
 members that contain a changed path. A change to a shared config or lockfile
 falls back to the full member set, and so does a TypeScript path that no
-member owns when the window also selects a member. Alone, such a path
-selects none: the merge keeps a document only from a member that owns it.
+member owns when the window also selects a member or changes a manifest or
+lockfile. A window whose only changes are such paths selects none: the merge
+keeps a document only from a member that owns it.
 """
 
 from __future__ import annotations
@@ -253,8 +254,9 @@ def is_index_trigger(relpath: str) -> bool:
 def select_projects_for_delta(projects: list[str], changed_paths: list[str]) -> list[str]:
     """Projects to index for this window. Shared config/lockfile changes keep
     the full set. A TypeScript path that no named project owns keeps the full
-    set when another path selects a project, and selects none on its own: the
-    merge would drop it from every member's index.
+    set when the window also selects a project or changes a manifest or
+    lockfile, and selects none when the window holds nothing else: the merge
+    would drop it from every member's index.
 
     A non-TypeScript, non-config change inside a member (a README, for
     example) does not select that member.

@@ -152,7 +152,7 @@ JSONEOF
     # No member list: a regular root tsconfig (or a pnpm/yarn workspace)
     # is indexed by invoking scip-typescript on the checkout with only the
     # workspace flags. A member list whose members were all skipped, or a
-    # delta that selected none (only paths no member owns changed), still
+    # delta that selected none (only TypeScript files no member owns changed), still
     # writes an empty index: the root pass is what the list exists to avoid.
     if [[ ${#ALL_PROJECTS[@]} -eq 0 ]]; then
       NODE_OPTIONS="--max-old-space-size=$NODE_HEAP_MB" \
