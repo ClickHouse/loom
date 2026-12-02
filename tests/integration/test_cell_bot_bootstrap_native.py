@@ -273,7 +273,7 @@ async def _bootstrap(cell_clickhouse_databases, monkeypatch, tmp_path, dsn):
                 row["token_id"],
             ) == ("bootstrap-admin", "-", actor, "", "")
             subject = json.loads(row["subject"])
-            assert subject.pop("name") in bots
+            del subject["name"]  # the names are checked as a set above
             assert subject == {
                 "key": True,
                 "issuer": "",
@@ -286,8 +286,7 @@ async def _bootstrap(cell_clickhouse_databases, monkeypatch, tmp_path, dsn):
             "FROM loom._provider_participants FINAL"
         )
         history = await ch.query_all(
-            "SELECT participant_id, transition_id, state, version, host_proof "
-            "FROM loom._provider_participants LIMIT 65"
+            "SELECT state, host_proof FROM loom._provider_participants LIMIT 65"
         )
         assert len(history) <= 64
         assert all(row["host_proof"] in proofs for row in history)
