@@ -50,9 +50,10 @@ PKI, configure the cell server's operating-system CA trust for its router connec
 server uses the normal TLS trust store, including `SSL_CERT_FILE` when the operator supplies
 it, while ignoring ambient HTTP proxies. The manifest's `ca_file` controls the command's
 router and cell connections; it does not change the server's trust store. Neither side
-disables certificate or hostname verification. The server reads its administration pair
-from `LOOM_CELL_ROUTER_URL`, the base URL its other router calls use; an `http` value there
-has no TLS, as for those calls.
+disables certificate or hostname verification. The server reads its administration pair from
+`LOOM_CELL_ROUTER_URL`, the base URL its other router calls use. With an `http` value the
+router's answer naming the automation bot is unauthenticated, so anyone on that network path
+could swap the two purposes: use `http` only on a network path to the router you trust.
 
 ## Run a supported command
 
