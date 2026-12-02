@@ -1213,13 +1213,13 @@ class MCPSourceClient:
         return evidence
 
     async def read(self, resource_id: str) -> MCPEvidence:
-        # A selected identity no request can carry is content this worker does not serve:
+        # An identity the worker could never accept back is content it does not serve:
         # refused before any tool or resource request.
-        if not resource_id or _has_control(resource_id):
+        identity = resource_id
+        if not identity or _has_control(identity) or len(identity.encode()) > MAX_METADATA_BYTES:
             raise MCPSourceError("unsupported")
 
         async def action(session: ClientSession) -> MCPEvidence:
-            identity = _string(resource_id)
             if self._config.read is not None:
                 return await self._read_tool(session, identity)
             if not self._resources:

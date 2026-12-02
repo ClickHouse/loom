@@ -12,6 +12,7 @@ import httpx
 import pytest
 from loom_source_worker import mcp_client
 from loom_source_worker._mcp_transport import resolve_public_address
+from loom_source_worker._syntax import MAX_METADATA_BYTES
 from loom_source_worker.direct_backend import ApprovedProfile
 from loom_source_worker.main import _parse_settings
 from loom_source_worker.mcp_client import (
@@ -542,15 +543,37 @@ async def test_a_returned_citation_with_userinfo_is_unsupported(pin: list[str]) 
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("identity", ["a\tb", "a\x7f"])
-async def test_an_identity_no_request_can_carry_reaches_no_tool(
+@pytest.mark.parametrize("identity", ["", "a\tb", "a\x7f", "x" * (MAX_METADATA_BYTES + 1)])
+async def test_an_identity_the_worker_cannot_accept_sends_no_request(
     pin: list[str], identity: str
 ) -> None:
     source, mapping = _mapped_source()
     async with _client(source, read=mapping) as client:
+        opened = len(source.calls)
         with pytest.raises(MCPSourceError, match="^MCP source unsupported$"):
             await client.read(identity)
-    assert "tools/call" not in [method for _, method in source.calls]
+        assert len(source.calls) == opened
+        # The session stays usable for a valid identity.
+        assert (await client.read(_DOCUMENT)).resource_id == _DOCUMENT
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("document", "expected"),
+    [({"meta": {}}, "id"), ({}, "schema"), ({"meta": None}, "schema")],
+)
+async def test_a_nested_optional_path_needs_its_parent(
+    pin: list[str], document: dict[str, Any], expected: str
+) -> None:
+    source, mapping = _mapped_source()
+    source.tool_result["structuredContent"] = {"id": _DOCUMENT, "text": "t", **document}
+    mapping = replace(mapping, title_path=("meta", "title"))
+    async with _client(source, read=mapping) as client:
+        if expected == "id":
+            assert (await client.read(_DOCUMENT)).title == _DOCUMENT
+        else:
+            with pytest.raises(MCPSourceError, match="^MCP source schema$"):
+                await client.read(_DOCUMENT)
 
 
 @pytest.mark.asyncio
