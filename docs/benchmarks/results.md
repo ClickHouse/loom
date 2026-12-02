@@ -1407,16 +1407,17 @@ provider, no extraction):
 | Revise, read at once: dropped relation closed, rest open    |         24/30 |
 | Revise, read after 5 s                                      |         30/30 |
 | Revise, traversal after 5 s: dropped endpoint not reached   |          0/30 |
-| Delete: no relation from the note, traversal empty          |      **0/30** |
+| Delete: `facts.list` returns no relation from the note      |      **0/30** |
+| Delete: traversal from the seed returns no entity           |      **0/30** |
 | Erase: nothing returned by `facts.list` or `facts.traverse` |         30/30 |
 
 A revision closes the relations it drops through a ClickHouse mutation, so a read right
 after it can still return them; every one was closed at the 5 s read. `facts.traverse`
 without `labeled` walks co-occurrence edges, not relations, and a revision retires none of
 them: from the seed it still reaches the dropped relation's endpoint in every note. A delete closes none:
-after `memory.delete` the 50 relations of the 30 notes stay open, `facts.list` and
-`facts.traverse` return them, and `include_source_status` reports their deleted source as
-`active`. An erasure removes them.
+after `memory.delete`, `facts.list` still returns the 50 relations the 30 notes kept after
+their revision, and the traversal, again over co-occurrence edges, still returns entities
+from the seed in every note. An erasure removes both.
 
 **Limits.**
 
