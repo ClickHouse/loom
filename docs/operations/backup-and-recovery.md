@@ -411,16 +411,17 @@ recovery worker would resume that row with a census.
 It refuses before writing anything when the point is later than now, when a worker
 reported a pass within two workers-lease terms (`LOOM_SUPERVISOR_LEASE_TTL_S`, a minute
 by default), when the point is older than `LOOM_ERASURE_LEDGER_DAYS` (ClickHouse's
-ledger reads keep 89 days), when the deployment holds source worker history or it cannot be read
-([above](#connected-account-authority-after-a-restore)), and for `--restored both`:
-erasures and redactions made after both restore points are in neither store, and must be
-issued again from the audit export. Both ledgers keep an erasure by when it was
-requested, so a point within the longest an erasure runs of that edge can miss one
-requested before the edge and completed after the point: keep backups younger than the
-ledger's days by that much. It reads the code repository registry before it writes, and
-refuses when that read fails. Every step it runs is idempotent, so a reconcile cut off,
-or one that exits 1, is run again whole before the deployment starts; deliveries it held
-are listed as parked by `GET /v1/health?include=postgres` until a run completes.
+ledger reads keep 89 days), when the deployment holds source worker history or that
+history cannot be read ([above](#connected-account-authority-after-a-restore)), and for
+`--restored both`: erasures and redactions made after both restore points are in neither
+store, and must be issued again from the audit export. Both ledgers keep an erasure by
+when it was requested, so a point within the longest an erasure runs of that edge can
+miss one requested before the edge and completed after the point: keep backups younger
+than the ledger's days by that much. It reads the code repository registry before it
+writes, and refuses when that read fails. Every step it runs is idempotent, so a
+reconcile cut off, or one that exits 1, is run again whole before the deployment starts;
+deliveries it held are listed as parked by `GET /v1/health?include=postgres` until a run
+completes.
 
 ## What is and is not recoverable
 

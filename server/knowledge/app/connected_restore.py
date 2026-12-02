@@ -32,13 +32,9 @@ def failure_text(e: BaseException) -> str:
     """A restore failure as the restore tools print it: a refusal as it reads, anything
     else as its type and Loom's own error code, never its message, which can quote a
     stored value."""
-    from server.core.error_summary import error_summary
-    from server.core.errors import LoomServerError
+    from server.core.error_summary import error_with_code
 
-    if isinstance(e, RestoreRefused):
-        return str(e)
-    code = e.to_detail()["code"] if isinstance(e, LoomServerError) else ""
-    return f"{error_summary(e)} {code}".strip()
+    return str(e) if isinstance(e, RestoreRefused) else error_with_code(e)
 
 
 async def offline_refusal(ch: Any) -> str:

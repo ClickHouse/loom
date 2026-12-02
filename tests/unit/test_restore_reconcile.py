@@ -291,6 +291,7 @@ def test_a_failed_step_prints_its_type_and_code_never_its_message(
     assert "secret-marker" not in err
 
 
+@pytest.mark.parametrize("live", [False, True])
 @pytest.mark.parametrize("history", [True, None])
 @pytest.mark.parametrize("apply", [False, True])
 def test_worker_source_history_refuses_before_anything_is_held(
@@ -298,6 +299,7 @@ def test_worker_source_history_refuses_before_anything_is_held(
     capsys: pytest.CaptureFixture[str],
     apply: bool,
     history: bool | None,
+    live: bool,
 ) -> None:
     """Held history refuses, and so does a history read that fails, on one line."""
     from server.memory.app import restore_reconcile
@@ -309,7 +311,7 @@ def test_worker_source_history_refuses_before_anything_is_held(
     monkeypatch.setattr(restore_reconcile, "hold", forbidden)
     monkeypatch.setattr(cli_restore, "_restore_private_sources", forbidden)
     ch = _CH(worker_history=history)
-    rc = asyncio.run(cli_restore.reconcile("clickhouse", _now(), apply=apply, live=True, ch=ch))
+    rc = asyncio.run(cli_restore.reconcile("clickhouse", _now(), apply=apply, live=live, ch=ch))
     assert rc == 2
     err = capsys.readouterr().err
     assert "source worker history" in err and "secret-marker" not in err

@@ -271,9 +271,9 @@ async def _step(run: Any) -> Any:
     try:
         out = await run
     except Exception as e:  # noqa: BLE001 — one step's failure must not strand the held rest
-        from server.knowledge.app.connected_restore import failure_text
+        from server.core.error_summary import error_with_code
 
-        print(f"  failed: {failure_text(e)}", file=sys.stderr)
+        print(f"  failed: {error_with_code(e)}", file=sys.stderr)
         return "failed"
     return out
 
