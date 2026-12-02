@@ -65,13 +65,13 @@ A tag's run checks it in its `version` job, before any image is tagged: a final 
 section fails there, and a candidate only warns. Add the section to the merged pull request's
 description, then use "Re-run failed jobs" on that run. A dispatch on the tag skips the check, and
 `github-release` reads the section again as it creates the GitHub Release.
-The section holds:
-the pull requests' changelog entries, grouped by their changelog category (pull requests in a
-category that needs no entry are left out), then operator steps (new settings, backfills, table
-rebuilds) and client-visible wire changes, including every removed request field and retired flag.
-No registry of removed fields exists, so the release notes are where a client learns of one.
-`prepare.py` writes the section to `release-notes.md` (not committed), from the squash merges
-since the highest final tag below the release:
+The section is written from `release-notes.md` (not committed), which `prepare.py` writes from the
+squash merges since the highest final tag below the release, and holds every operator step (new
+settings, backfills, table rebuilds) and client-visible wire change, including every removed request
+field and retired flag. No registry of removed fields exists, so the release notes are where a
+client learns of one. A pull request's description holds at most 65,536 characters, so where
+`release-notes.md` is longer the changelog entries are condensed into highlights; the operator
+steps and client breaks stay whole. `release-notes.md` holds:
 
 - each pull request's changelog entry under its category, in the template's order, or its title when
   the entry is empty; one whose description names no single category is listed under "Unclassified"
@@ -110,8 +110,8 @@ final's run reads it there.
    digest; a package an `apt-get install` layer adds moves with any uncached build.
 
 2. On `prep/release-X.Y.Z` from `origin/main`, run `.venv/bin/python scripts/release/prepare.py bump X.Y.Z`, and open a
-   pull request with its changes and `release-notes.md` as the [release notes](#release-notes)
-   section of its description; edit the notes where an entry needs it. CI must pass, including
+   pull request with its changes and the [release notes](#release-notes) section, written from
+   `release-notes.md`, in its description; edit the notes where an entry needs it. CI must pass, including
    `make schema-check` and the strict migration dry run.
    When a merged pull request's changelog entry says it needs the next server release, the same
    pull request raises `MIN_SERVER_VERSION` in
@@ -169,7 +169,7 @@ as a warning instead of failing. What only a published release exercises, a dry 
 Release and its files' signatures, the registry publishes, `release-check`, the published-images
 check (`scripts/release/published_images.sh`) with the skipped-build path it selects, the
 candidate-order check (`prepare.py check-tag`, which a dry run of a branch skips with a notice),
-and the chart check when the version is already tagged on another commit, and the reviewed release
+the chart check when the version is already tagged on another commit, and the reviewed release
 notes, which only a run on a tag reads.
 
 ## Before the first release
@@ -245,8 +245,8 @@ there costs a candidate number, not a final version.
    `install.sh` installs this version and `agent-setup.txt` pins it, and smoke-tests
    the wheel in a clean venv (`scripts/gates/sdk_wheel_smoke.py`); `rust-package` packs the
    Rust SDK crate at its own version from `sdk/rust/Cargo.toml` (`cargo package --locked`,
-   from the lockfile it resolves) and checks the crate names the tag's commit
-   (`scripts/release/rust_sdk.py verify-package`);
+   from the lockfile it resolves), checks the crate names the tag's commit
+   (`scripts/release/rust_sdk.py verify-package`) and refuses a version crates.io lists as yanked;
 6. `docker` builds `ghcr.io/clickhouse/loom` (with the tag's commit as `LOOM_BUILD_COMMIT`,
    what `/v1/health` reports as `build_commit`) and `ghcr.io/clickhouse/loom-extractor`
    (the document extractor service), each for linux/amd64 and linux/arm64 on that
@@ -447,7 +447,9 @@ patch. Until it is out, keep pinned installs working and steer new ones away:
 - **npm**: `npm deprecate @clickhouse/loom@X.Y.Z "<reason>; use <fixed version>"`, and move each
   dist-tag it took back to the version that held it before
   (`npm dist-tag add @clickhouse/loom@<that version> latest`, or `release-X.Y` for a patch line).
-- **crates.io**: `cargo yank --version <crate version> clickhouse-loom`.
+- **crates.io**: `cargo yank --version <crate version> clickhouse-loom`. crates.io never takes a
+  yanked version again, so `rust-package` refuses it: the next release bumps the version in
+  `sdk/rust/Cargo.toml`.
 
 ## Installing from a GitHub Release
 

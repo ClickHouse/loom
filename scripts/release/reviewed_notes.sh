@@ -29,7 +29,7 @@ if [ -n "$pull" ] && git merge-base --is-ancestor "$(jq -r '.mergeCommit.oid' <<
   rm -f "$body"
 fi
 if [ ! -s "$out" ]; then
-  missing="No reviewed release notes for v$final: the merged pull request titled \"$title\" needs a \"## Release notes for v$final\" section ending at \"<!-- end release notes -->\""
+  missing="No reviewed release notes for v$final: the merged pull request titled \"$title\" needs a \"## Release notes for v$final\" section ending at \"<!-- end release notes -->\". GitHub's search can take a minute to list a pull request just merged: if it has the section, re-run the failed jobs"
   if [ "$prerelease" = true ]; then
     echo "::warning::$missing"
   else

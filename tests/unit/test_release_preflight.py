@@ -889,41 +889,56 @@ sleep() { printf 'sleep %s\\n' "$*" >> "$CALLS"; }
     assert any(c.startswith("ci ") for c in commands) == (ready_on > 0)
 
 
+PUBLISHED = '{"vers":"0.1.1","yanked":false}\n{"vers":"0.1.2","yanked":false}\n'
+YANKED = '{"vers":"0.1.1","yanked":false}\n{"vers":"0.1.2","yanked":true}\n'
+ABSENT = '{"vers":"0.1.1","yanked":false}\n'
+# Each job's step that reads the crates.io index.
+INDEX_STEPS = {
+    "crates-io": "Check whether the independent crate version is published",
+    "rust-package": "Refuse a yanked crate version",
+}
+
+
+def _index_step(job: str, curl: str, tmp_path: Path) -> subprocess.CompletedProcess[str]:
+    jobs = yaml.safe_load((ROOT / ".github/workflows/release.yml").read_text())["jobs"]
+    (step,) = [s for s in jobs[job]["steps"] if s.get("name") == INDEX_STEPS[job]]
+    env = {**os.environ, "CRATE_VERSION": "0.1.2", "GITHUB_OUTPUT": str(tmp_path / "output")}
+    return subprocess.run(
+        ["bash", "-e", "-o", "pipefail", "-c", f"curl() {{ {curl}; }}\n" + step["run"]],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+
+
 @pytest.mark.parametrize(
     ("index", "published"),
-    [
-        ('{"vers":"0.1.1","yanked":false}\n{"vers":"0.1.2","yanked":false}\n', "true"),
-        ('{"vers":"0.1.1","yanked":false}\n{"vers":"0.1.2","yanked":true}\n', "false"),
-        ('{"vers":"0.1.1","yanked":false}\n', "false"),
-    ],
+    [(PUBLISHED, "true"), (YANKED, "true"), (ABSENT, "false")],
     ids=["published", "yanked", "absent"],
 )
-def test_the_crate_publish_skips_only_a_version_crates_io_lists_unyanked(
+def test_the_crate_publish_skips_a_version_crates_io_lists(
     tmp_path: Path, index: str, published: str
 ) -> None:
-    jobs = yaml.safe_load((ROOT / ".github/workflows/release.yml").read_text())["jobs"]
-    (step,) = [s for s in jobs["crates-io"]["steps"] if s.get("id") == "existing"]
-    output = tmp_path / "output"
-    stub = f"curl() {{ printf '%s' {shlex.quote(index)}; }}\n"
-    env = {**os.environ, "CRATE_VERSION": "0.1.2", "GITHUB_OUTPUT": str(output)}
-    result = subprocess.run(
-        ["bash", "-e", "-o", "pipefail", "-c", stub + step["run"]],
-        env=env,
-        capture_output=True,
-        text=True,
-    )
+    result = _index_step("crates-io", f"printf '%s' {shlex.quote(index)}", tmp_path)
     assert result.returncode == 0, result.stderr
-    assert output.read_text() == f"published={published}\n"
+    assert (tmp_path / "output").read_text() == f"published={published}\n"
 
 
-def test_the_crate_publish_fails_when_the_index_cannot_be_read(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("index", "refused"),
+    [(PUBLISHED, False), (YANKED, True), (ABSENT, False)],
+    ids=["published", "yanked", "absent"],
+)
+def test_the_crate_check_before_image_tagging_refuses_a_yanked_version(
+    tmp_path: Path, index: str, refused: bool
+) -> None:
     jobs = yaml.safe_load((ROOT / ".github/workflows/release.yml").read_text())["jobs"]
-    (step,) = [s for s in jobs["crates-io"]["steps"] if s.get("id") == "existing"]
-    env = {**os.environ, "CRATE_VERSION": "0.1.2", "GITHUB_OUTPUT": str(tmp_path / "output")}
-    result = subprocess.run(
-        ["bash", "-e", "-o", "pipefail", "-c", "curl() { return 22; }\n" + step["run"]],
-        env=env,
-        capture_output=True,
-        text=True,
-    )
-    assert result.returncode != 0
+    assert "rust-package" in jobs["docker-tag"]["needs"]
+    result = _index_step("rust-package", f"printf '%s' {shlex.quote(index)}", tmp_path)
+    assert (result.returncode != 0) == refused, result.stdout
+    assert ("bump the version in sdk/rust/Cargo.toml" in result.stdout) == refused
+
+
+@pytest.mark.parametrize("job", INDEX_STEPS)
+def test_the_crate_checks_fail_when_the_index_cannot_be_read(tmp_path: Path, job: str) -> None:
+    assert _index_step(job, "return 22", tmp_path).returncode != 0

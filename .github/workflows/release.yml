@@ -498,6 +498,18 @@ jobs:
           python3 ../../scripts/release/rust_sdk.py verify-package \
             "target/package/clickhouse-loom-$version.crate" --expected-commit "$GITHUB_SHA"
           echo "version=$version" >> "$GITHUB_OUTPUT"
+      # crates.io never takes a version again, yanked or not: a yanked one stops
+      # the run here, before any image is tagged, not after PyPI and npm publish.
+      - name: Refuse a yanked crate version
+        env:
+          CRATE_VERSION: ${{ steps.package.outputs.version }}
+        run: |
+          versions=$(curl -fsS --retry 3 https://index.crates.io/cl/ic/clickhouse-loom)
+          yanked=$(jq -s --arg version "$CRATE_VERSION" 'any(.[]; .vers == $version and .yanked)' <<<"$versions")
+          if [ "$yanked" = true ]; then
+            echo "::error::clickhouse-loom $CRATE_VERSION is yanked on crates.io, which never takes a version again: bump the version in sdk/rust/Cargo.toml"
+            exit 1
+          fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !inputs.dry_run }}
         with:
@@ -1085,8 +1097,8 @@ jobs:
         id: existing
         run: |
           versions=$(curl -fsS --retry 3 https://index.crates.io/cl/ic/clickhouse-loom)
-          published=$(jq -s --arg version "$CRATE_VERSION" \
-            'any(.[]; .vers == $version and (.yanked | not))' <<<"$versions")
+          # rust-package refused a yanked version, so a listed one is published.
+          published=$(jq -s --arg version "$CRATE_VERSION" 'any(.[]; .vers == $version)' <<<"$versions")
           echo "published=$published" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: steps.existing.outputs.published == 'false'
