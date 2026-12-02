@@ -161,3 +161,14 @@ async def test_each_code_read_with_lessons_sends_the_opt_out_only_when_asked() -
     bodies = [body for _, body in ag.transport.calls]
     assert all("include_lessons" not in b for b in bodies[0::2])  # the server's default
     assert all(b["include_lessons"] is False for b in bodies[1::2])
+
+
+@pytest.mark.asyncio
+async def test_history_sends_offset_only_past_the_first_page() -> None:
+    ag = _Agent()
+    c = CodeClient(ag)  # type: ignore[arg-type]
+    await c.history(path="src/a.cpp", limit=50)
+    await c.history(path="src/a.cpp", limit=50, offset=40)
+    first, later = (body for _, body in ag.transport.calls)
+    assert first == {"name": "", "symbol_id": "", "path": "src/a.cpp", "limit": 50}
+    assert later == {**first, "offset": 40}

@@ -13,6 +13,7 @@ import httpx
 import pytest
 
 from server.clients import _vendor
+from server.core.capped_body import read_capped
 
 URL = "https://vendor.example/v1/thing"
 SECRET = "doc-title-from-the-body"
@@ -204,7 +205,7 @@ def test_a_capped_read_keeps_a_body_at_the_bound_and_stops_past_it() -> None:
     async def _read(size: int, cap: int) -> bytes | None:
         client = _client(lambda r: httpx.Response(200, content=b"x" * size))
         async with client.stream("GET", URL) as resp:
-            return await _vendor.read_capped(resp, cap)
+            return await read_capped(resp, cap)
 
     assert asyncio.run(_read(1000, 1000)) == b"x" * 1000
     assert asyncio.run(_read(1001, 1000)) is None

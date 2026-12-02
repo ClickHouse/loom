@@ -22,14 +22,24 @@ alternate workload trust. This restriction lets the cell match a short-lived acc
 bot to the one approved key without inventing an assertion key claim in the token.
 
 Register both purposes only after each bot has its own approved key and platform-admin
-grant. On the configured cell operator profile, run
-`loom cell automation --cell CELL --automation-bot NAME --automation-thumbprint THUMBPRINT --automation-key PRIVATE_FILE --recovery-bot NAME --recovery-thumbprint THUMBPRINT --recovery-key PRIVATE_FILE`.
-The command holds the cell's control lock and runs every check that needs no network first:
-its arguments, the cell's public origin, both private key files and any `--ca-file` bundle.
-Only then does it claim the cell's current directory registration, which rotates the control
+grant. On the configured cell operator profile, run `loom cell automation --cell CELL
+--automation-bot NAME --automation-thumbprint THUMBPRINT --automation-key PRIVATE_FILE
+--recovery-bot NAME --recovery-thumbprint THUMBPRINT --recovery-key PRIVATE_FILE`. The
+command holds the cell's control lock and runs every check that needs no network first: its
+arguments, the cell's public origin, both private key files and any `--ca-file` bundle. Only
+then does it claim the cell's current directory registration, which rotates the control
 generation, and prove both keys through the cell's public authentication and
 bot-registration endpoints before writing the public pair. Neither private key is sent to
-the router.
+the router. A later cell, which stays `attaching`, can provision while it holds no
+placements. Its local first row and both accepted fingerprints must match the registration,
+and its local mode row must hold `recording` or `enforced` (a later cell reads as enforced
+with either), with distinct published main and probe origins and a serving, enforced first
+cell. Incomplete preparation refuses; provisioning changes nothing but the control
+generation, the public pair and their audit rows. The fleet administration command still
+requires every cell serving and enforced. While the cell stays `attaching`, every read of
+the recorded pair refuses: the cell's own administration read answers 503 and the operator
+point read 409 `CELL_NOT_READY`, so the pair shows only in the command's answer and the
+directory's `administration` audit row.
 
 Create a private credential manifest with these fields:
 

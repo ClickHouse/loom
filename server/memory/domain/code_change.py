@@ -33,7 +33,10 @@ a lesson, the startup recall), and `written`, the write of the text served, on a
 hit. One that names a file and shows no link is `unlinked`, a label a read gives and no
 store holds: the read has no comparison with code to show for it. A reply that serves a
 memory with a state says once what was compared (`compared`): the repository as Loom
-indexed it, never the caller's checkout.
+indexed it, never the caller's checkout. A `context.pack` memory line and a
+`memory.for_file` line show none of this for a `fresh` link (`shown`): that state asks
+nothing of the reader, so a line with no state is of a memory whose code is as it was
+written against, or of one that names no code.
 """
 
 from __future__ import annotations
@@ -65,6 +68,13 @@ RETIRE_REMOVED, FLAG, REVISE = POLICIES
 
 def policy_of(raw: str) -> CodeChangePolicy:
     return next((p for p in POLICIES if p == raw), RETIRE_REMOVED)
+
+
+def shown(state: str) -> str:
+    """The state a `context.pack` memory line or a `memory.for_file` line shows for a
+    memory in `state`: '' for `fresh`, the one state a reader has nothing to do about,
+    and `state` itself otherwise."""
+    return "" if state == "fresh" else state
 
 
 def worst(states: Sequence[str]) -> CodeState | Literal[""]:
