@@ -31,9 +31,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from server.code.app.index.compiler_tier import (
-    checkout_fetch_args,
     compiler_target,
-    git,
     harness_failure,
     open_tier_delta,
     refusal_held,
@@ -45,7 +43,7 @@ from server.code.app.index.compiler_tier import (
 from server.code.app.index.entry_lock import check_held
 from server.code.app.index.gitrepo import git_config_env
 from server.code.app.index.sandbox import tool_mounts
-from server.code.app.index.scip_full import work_dir
+from server.code.app.index.scip_full import move_checkout, work_dir
 from server.core.paths import SCIP_HARNESS_DIR
 from server.settings import settings
 
@@ -125,25 +123,7 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipDeltaResult
     # fetch and stalls the compiler tier. Only `submodule update` below needs
     # pins, and only the ones at the target itself; it fetches the URLs the
     # repository's .gitmodules names, so it goes through the egress proxy.
-    await git(
-        checkout,
-        *checkout_fetch_args(bare, target),
-        local_remote=bare,
-        timeout_s=settings.code_git_fetch_timeout_s,
-    )
-    await git(checkout, "checkout", "--force", target)
-    await git(
-        checkout,
-        "submodule",
-        "update",
-        "--init",
-        "--recursive",
-        "--quiet",
-        network=True,
-        token=cfg.github_token,
-        remote=cfg.git_remote,
-        proxy_identity=cfg.git_proxy_identity,
-    )
+    await move_checkout(checkout, bare, target, cfg)
 
     with tempfile.TemporaryDirectory(prefix="scip_delta_", dir=work_dir()) as tmp:
         delta_path = Path(tmp) / "delta.json"

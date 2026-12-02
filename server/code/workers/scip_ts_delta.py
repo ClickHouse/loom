@@ -126,7 +126,13 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipTsDeltaResu
         local_remote=bare,
         timeout_s=settings.code_git_fetch_timeout_s,
     )
-    await git(checkout, "checkout", "--force", target)
+    await git(
+        checkout,
+        "checkout",
+        "--force",
+        target,
+        timeout_s=settings.code_git_fetch_timeout_s,
+    )
     lockfile_changed = bool(scip_commit and await _lockfile_changed(checkout, scip_commit, target))
     if lockfile_changed:
         note = (

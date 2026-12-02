@@ -164,7 +164,9 @@ async def test_first_run_is_full_and_the_delta_is_applied(
     assert harness_calls == [("--full", "b" * 40)]  # no watermark: the first index is full
     assert git_calls[0][:2] == ("fetch", "--recurse-submodules=no") and str(bare) in git_calls[0]
     assert git_calls[1] == ("checkout", "--force", "b" * 40)
-    assert git_kwargs[0]["timeout_s"] == 7777.0  # the fetch gets the configured budget
+    # the fetch and the forced checkout get the configured budget, not the helper default
+    assert git_kwargs[0]["timeout_s"] == 7777.0
+    assert git_kwargs[1]["timeout_s"] == 7777.0
     assert applied == ["b" * 40]
     repo.set_state.assert_awaited_with("org", "code-ts", "scip_commit_ts", "b" * 40)
 

@@ -79,7 +79,7 @@ async def test_fetch_does_not_recurse_submodules(monkeypatch, tmp_path):
     since rewritten away fatals the whole fetch (contrib/sql-console stalled
     the compiler tier for 5 days this way). Only `submodule update` needs
     pins, and only the ones at git_head."""
-    from server.code.workers import scip_delta as w
+    from server.code.app.index import compiler_tier
     from server.settings import settings
 
     checkout = tmp_path / "checkout"
@@ -100,7 +100,8 @@ async def test_fetch_does_not_recurse_submodules(monkeypatch, tmp_path):
         git_calls.append(args)
         git_kwargs.append(kw)
 
-    monkeypatch.setattr(w, "git", fake_git)
+    # the checkout move is `scip_full.move_checkout`, which calls the tier helper
+    monkeypatch.setattr(compiler_tier, "git", fake_git)
 
     from server.code.app.index.sandbox import JobResult
 
@@ -133,6 +134,10 @@ async def test_fetch_does_not_recurse_submodules(monkeypatch, tmp_path):
     sub = git_kwargs[next(i for i, c in enumerate(git_calls) if c[0] == "submodule")]
     assert sub["token"] == "ghs_test" and sub["remote"] == "https://github.com/o/private"
     assert sub["proxy_identity"] == "acme.widgets-indexer"
+    # the forced checkout and the submodule update get the fetch budget too
+    checkout_i = next(i for i, c in enumerate(git_calls) if c[0] == "checkout")
+    assert git_kwargs[checkout_i]["timeout_s"] == 7777.0
+    assert sub["timeout_s"] == 7777.0
 
 
 @pytest.mark.asyncio
@@ -152,7 +157,9 @@ async def test_a_hold_records_the_translation_unit_cap_its_harness_ran_under(mon
     monkeypatch.setattr(settings, "code_scip_clang_path", str(tmp_path / "scip-clang"))
     monkeypatch.setattr(settings, "code_scip_delta_max_nodes", 10)
     monkeypatch.setattr(settings, "code_scip_delta_max_tus", 200)
-    monkeypatch.setattr(w, "git", AsyncMock())
+    from server.code.app.index import compiler_tier
+
+    monkeypatch.setattr(compiler_tier, "git", AsyncMock())
     runs: list[str] = []
     files = [{"path": f"src/f{i}.cpp", "symbols": [], "edges": []} for i in range(5)]
 

@@ -310,7 +310,13 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResu
         local_remote=bare,
         timeout_s=settings.code_git_fetch_timeout_s,
     )
-    await git(checkout, "checkout", "--force", target)
+    await git(
+        checkout,
+        "checkout",
+        "--force",
+        target,
+        timeout_s=settings.code_git_fetch_timeout_s,
+    )
 
     # base -> the modules to run from it; [] is every module. A module still to retry
     # runs from the base it failed at, which covers any later window that touched it.

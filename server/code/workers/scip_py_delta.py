@@ -106,7 +106,13 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipPyDeltaResu
         local_remote=bare,
         timeout_s=settings.code_git_fetch_timeout_s,
     )
-    await git(checkout, "checkout", "--force", target)
+    await git(
+        checkout,
+        "checkout",
+        "--force",
+        target,
+        timeout_s=settings.code_git_fetch_timeout_s,
+    )
     with tempfile.TemporaryDirectory(prefix="scip_py_delta_") as tmp:
         delta_path = Path(tmp) / "delta.json"
         await _run_harness(checkout, scip_commit or "--full", target, delta_path)
