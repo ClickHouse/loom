@@ -27,6 +27,14 @@ class Unprovisioned(InvalidAdministration):
         self.cell = cell
 
 
+class NotReady(InvalidAdministration):
+    """The cell is not serving and enforced yet: its attach has not finished."""
+
+    def __init__(self, cell: str) -> None:
+        super().__init__("Cell is not ready for administration")
+        self.cell = cell
+
+
 def _text(value: Any, maximum: int) -> str:
     if not is_text(value, maximum):
         raise InvalidAdministration("Invalid administration identity")
@@ -104,8 +112,10 @@ def ready_host(row: Any) -> str:
     """The host of a serving, enforced cell. Checked before `identity`: only such a cell
     is told to run `loom cell automation`, which refuses any other."""
     host = _text(row["host"], 512)
-    if normalise_host(host) != host or row["state"] != "serving" or row["mode"] != "enforced":
-        raise InvalidAdministration("Cell is not ready for administration")
+    if normalise_host(host) != host or not is_cell_name(row["cell"]):
+        raise InvalidAdministration("Invalid administration identity")
+    if row["state"] != "serving" or row["mode"] != "enforced":
+        raise NotReady(row["cell"])
     return host
 
 

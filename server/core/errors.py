@@ -585,6 +585,9 @@ CLASS_BY_CODE: dict[str, tuple[ErrorCategory, bool]] = {
     "NO_SUCH_CELL": ("input", False),
     # A cell's administration read before `loom cell automation` registered its bots.
     "ADMINISTRATION_UNPROVISIONED": ("configuration", False),
+    # The router's administration census or point read names a cell whose attach has not
+    # finished: the operator finishes it, then runs the command again.
+    "CELL_NOT_READY": ("configuration", False),
     # The router's placement of a new org name past cell.ORG_MAX_BYTES: no resend places it.
     "ORG_TOO_LONG": ("input", False),
     # A registration's probe: the listener is past its rate, unreachable, or unable to

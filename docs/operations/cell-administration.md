@@ -7,7 +7,8 @@ ClickHouse connection, server profile, or root signing secret.
 
 Every cell must be serving and enforced. A cell closed to placements remains a target. An
 attaching cell, unsupported server, changed deployment, missing key or incomplete automation
-registration refuses the run.
+registration refuses the run. A census that holds a cell whose attach has not finished stops
+the run before any action, naming the cell: finish its attach, then run the command again.
 
 ## Prepare credentials
 

@@ -590,6 +590,44 @@ def test_a_census_naming_an_unprovisioned_cell_says_to_run_cell_automation(
     assert not path.exists()
 
 
+@pytest.mark.parametrize(
+    ("cell", "message"),
+    [
+        ("alpha", "Cell alpha is not serving and enforced yet; run this again once it is"),
+        ("Bad\nName", "stopped without complete confirmation"),
+    ],
+)
+def test_a_census_naming_an_unready_cell_says_to_wait_for_it(
+    cell: str,
+    message: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import ssl
+
+    async def request(*args: Any, **kwargs: Any) -> tuple[int, dict[str, Any]]:
+        return 409, {"error": "-", "code": "CELL_NOT_READY", "cell": cell}
+
+    monkeypatch.setattr(client, "_manifest", lambda path: {"keys": {}})
+    monkeypatch.setattr(client, "_router_token", lambda manifest: "unit-root")
+    monkeypatch.setattr(client, "tls_context", lambda manifest: ssl.create_default_context())
+    monkeypatch.setattr(client, "request_json", request)
+    path = tmp_path / "state.json"
+    assert (
+        client.execute(
+            router="https://router.example.com",
+            credentials=tmp_path,
+            state_path=path,
+            command=None,
+            state=None,
+        )
+        == 1
+    )
+    assert message in capsys.readouterr().err
+    assert not path.exists()
+
+
 def test_the_coordinators_envelope_mirrors_the_cells() -> None:
     from server.auth.machines import MIN_TOKEN_TTL
     from server.insights.api.models_cell_admin import MAX_BODY_BYTES

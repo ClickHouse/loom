@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from contextlib import asynccontextmanager
 from typing import Any
 from uuid import UUID
@@ -358,8 +359,10 @@ def test_an_unready_cell_without_identities_answers_unready_not_unprovisioned(
     headers = {"Authorization": f"Bearer {operator}"}
     for path in ["/cells/v1/operator/cells", "/cells/v1/operator/cells/later/administration"]:
         answer = client.get(path, headers=headers)
-        assert answer.status_code == 503
-        assert answer.json() == {"error": "cell administration census is unavailable"}
+        assert answer.status_code == 409
+        body = answer.json()
+        assert (body["code"], body["cell"]) == ("CELL_NOT_READY", "later")
+        assert "loom cell automation" not in body["error"]
 
 
 @pytest.mark.parametrize("change", [{"state": "attaching"}, {"mode": "recording"}])
@@ -374,7 +377,12 @@ def test_an_unready_cell_reading_its_identity_answers_unavailable_not_unprovisio
         return {"later": (digest,)}
 
     class Connection:
-        async def fetchrow(self, _sql: str, *args: Any, **options: Any) -> Any:
+        async def fetchrow(self, sql: str, *args: Any, **options: Any) -> Any:
+            # The readiness check reads these columns, so the statement selects them.
+            selected = sql.split(" FROM ")[0]
+            assert all(
+                re.search(rf"\b{column}\b", selected) for column in ("host", "state", "mode")
+            )
             return row
 
     @asynccontextmanager

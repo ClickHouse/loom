@@ -220,6 +220,11 @@ module ClickHouse
       CODE = "CATEGORY_NOT_FOUND"
     end
 
+    # `CELL_NOT_READY`: Server code
+    class CellNotReady < Error
+      CODE = "CELL_NOT_READY"
+    end
+
     # `CHAR_LIMIT_EXCEEDED`: Server code
     class CharLimitExceeded < Error
       CODE = "CHAR_LIMIT_EXCEEDED"
@@ -975,7 +980,7 @@ module ClickHouse
       CODE = "WRONG_CELL"
     end
 
-    # The Error subclass for each server code (194 codes); a code not
+    # The Error subclass for each server code (195 codes); a code not
     # listed raises Error itself.
     ERROR_CLASSES = {
       "ACTIVITY_UNAVAILABLE" => ActivityUnavailable,
@@ -1021,6 +1026,7 @@ module ClickHouse
       "BRIEF_REVISION_MISMATCH" => BriefRevisionMismatch,
       "BRIEF_SELECTOR_REQUIRED" => BriefSelectorRequired,
       "CATEGORY_NOT_FOUND" => CategoryNotFound,
+      "CELL_NOT_READY" => CellNotReady,
       "CHAR_LIMIT_EXCEEDED" => CharLimitExceeded,
       "CODED_WIDTH_MISMATCH" => CodedWidthMismatch,
       "COLLECTION_NAME_TAKEN" => CollectionNameTaken,

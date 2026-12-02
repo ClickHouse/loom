@@ -15,6 +15,10 @@ from server.core.cell_identity import is_text
 from server.core.principals import revocation_refusal
 
 MAX_MULTIPLIER_BYTES = 32  # not a setting: canonical multiplier width is part of the wire grammar
+# The action body is {"context": ..., **arguments} under the cell's 65536-byte limit.
+# The largest `"context":{...},` member has a 32-byte cell name, 64-byte identities sent
+# as \uXXXX escapes and a seven-digit attempt (test_cell_each_command_extensions.py).
+_CONTEXT_BYTES = 655  # not a setting: derived from the identity bounds
 
 
 def _refuse() -> ValueError:
@@ -100,7 +104,7 @@ class Command:
 
 def _command(action: str, arguments: dict[str, Any], *, mutating: bool = True) -> Command:
     encoded = json.dumps(arguments, sort_keys=True, separators=(",", ":"), allow_nan=False)
-    if len(encoded.encode()) > 65536:
+    if len(encoded.encode()) + _CONTEXT_BYTES > 65536:
         raise _refuse()
     intent = json.dumps(
         {"action": action, "arguments": arguments},

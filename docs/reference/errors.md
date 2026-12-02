@@ -388,6 +388,10 @@ Raised in `server/memory/app/session_brief.py`.
 
 Raised in `server/memory/app/ops.py`.
 
+#### `CELL_NOT_READY`
+
+Raised in `server/router/app.py`. Category `configuration`, retryable: no.
+
 #### `CHAR_LIMIT_EXCEEDED`
 
 Raised in `server/memory/app/bulk_rows.py`, `server/memory/app/update.py`, `server/memory/app/write.py`.

@@ -78,8 +78,9 @@ class RateLimited(Refused):
     """A 429 answer: the call was refused before any work and may be run again later."""
 
 
-class Unprovisioned(Refused):
-    """The router's census names a cell that `loom cell automation` has not provisioned."""
+class Unready(Refused):
+    """The router's census names a cell that `loom cell automation` has not provisioned,
+    or one whose attach has not finished; the message names the cell and the next step."""
 
 
 def _refuse() -> Refused:
@@ -292,9 +293,17 @@ async def _census(
         and answer.get("code") == "ADMINISTRATION_UNPROVISIONED"
         and is_cell_name(answer.get("cell"))
     ):
-        raise Unprovisioned(
+        raise Unready(
             f"Cell {answer['cell']} has no administration identities; "
             "run `loom cell automation` for it, then run this again"
+        )
+    if (
+        status == 409
+        and answer.get("code") == "CELL_NOT_READY"
+        and is_cell_name(answer.get("cell"))
+    ):
+        raise Unready(
+            f"Cell {answer['cell']} is not serving and enforced yet; run this again once it is"
         )
     if (
         status != 200
@@ -776,7 +785,7 @@ def execute(
     """
     try:
         return asyncio.run(_execute(router, credentials, state_path, command, state))
-    except Unprovisioned as e:
+    except Unready as e:
         print(e, file=sys.stderr)
         return 1
     except Exception:  # noqa: BLE001 — custody and transport failures must never print private details

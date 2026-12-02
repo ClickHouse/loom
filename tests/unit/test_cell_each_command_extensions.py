@@ -185,3 +185,46 @@ def test_argument_limits_apply_before_normalization():
         parse_command(["settings", "set", "name", "x" * 16384])
     with pytest.raises(ValueError):
         parse_command(["revoke-token", "--subject", "sa:bad\0key"])
+
+
+def test_context_allowance_is_the_largest_context_a_run_sends():
+    from server.cli import cell_each
+    from server.cli.cell_each_http import _context, _encoded
+
+    # A 2-byte character is sent as a 6-byte \uXXXX escape, the most per UTF-8 byte.
+    identity = "é" * 32
+    target = {"cell": "a" * 32, "deployment_id": identity, "automation": {"name": identity}}
+    state = {
+        "run_id": str(uuid.uuid4()),
+        "outcomes": {"a" * 32: {"attempt": 1000001}},
+        "command": {"digest": "0" * 64},
+    }
+    member = len(_encoded({"context": _context(target, state), "x": ""}))
+    assert member - len(_encoded({"x": ""})) == cell_each._CONTEXT_BYTES
+
+
+def _settings_set_near_limit() -> list[str]:
+    import json
+
+    def encoded(value: str) -> int:
+        arguments = {"name": "name", "value": value, "clear": False, "expected": None}
+        return len(json.dumps(arguments, sort_keys=True, separators=(",", ":")).encode())
+
+    # Each control character is sent as a 6-byte escape.
+    value = "\x01" * ((65536 - encoded("")) // 6)
+    assert 65536 - 655 < encoded(value) <= 65536
+    return ["settings", "set", "name", value]
+
+
+def test_arguments_that_fit_only_without_the_context_refuse_at_parse_time(tmp_path):
+    from server.cli.cell_each import parse_command
+    from server.cli.cell_each_run import main
+
+    tokens = _settings_set_near_limit()
+    with pytest.raises(ValueError):
+        parse_command(tokens)
+    path = tmp_path / "state.json"
+    arguments = ["--router", "https://router.example.com", "--credentials"]
+    arguments += [str(tmp_path / "absent"), "--state", str(path), "--", *tokens]
+    assert main(arguments) == 2
+    assert not path.exists()

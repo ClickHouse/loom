@@ -773,6 +773,16 @@ class Router:
                 },
                 status_code=404,
             )
+        except cell_admin.NotReady as e:
+            # Not an outage: no retry passes until the cell's attach finishes.
+            return JSONResponse(
+                {
+                    "error": f"cell {e.cell!r} is not serving and enforced yet",
+                    "code": "CELL_NOT_READY",
+                    "cell": e.cell,
+                },
+                status_code=409,
+            )
         except (directory.DirectoryUnavailable, cell_admin.InvalidAdministration):
             return _refused(503, "cell administration census is unavailable")
 
