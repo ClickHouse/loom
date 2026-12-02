@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from server.code.app.index.output_mask import Unmasked
 from server.code.workers import scip_go_delta as w
 from tests.unit.code_fixtures import repo_config
 
@@ -143,7 +144,7 @@ async def test_first_run_is_full_over_every_module_and_applies_each_delta(monkey
                     }
                 )
             )
-        return "done svc\nskip experiments/broken: go mod download failed: x\ndone lib\n"
+        return Unmasked(b"done svc\nskip experiments/broken: go mod download failed: x\ndone lib\n")
 
     monkeypatch.setattr(w, "git", fake_git)
     monkeypatch.setattr(w, "_run_harness", fake_harness)
@@ -191,7 +192,7 @@ async def test_a_window_runs_only_the_modules_it_touched(monkeypatch, tmp_path: 
 
     async def fake_harness(co, base, head, out_dir, modules, cfg):
         harness_calls.append((base, modules))
-        return "done svc\n"
+        return Unmasked(b"done svc\n")
 
     monkeypatch.setattr(w, "git", fake_git)
     monkeypatch.setattr(w, "_changed_paths", fake_changed)
@@ -255,7 +256,7 @@ async def test_a_changed_generated_rule_releases_a_refused_delta(monkeypatch, tm
         (out_dir / "lib.json").write_text(
             json.dumps({"delta_version": 1, "commit": head, "files": files})
         )
-        return "done lib\n"
+        return Unmasked(b"done lib\n")
 
     async def fake_apply(repo, org, ns, delta):
         from server.code.app.index.scip_delta import ScipApplyStats
@@ -396,8 +397,9 @@ async def test_a_harness_that_failed_outright_is_a_harness_failure_not_a_module(
 ) -> None:
     from server.code.domain.index import tier_health
 
-    async def failed(*_: Any, **__: Any) -> tuple[int, str]:
-        return 123, "skip a: go mod download failed: 404\ndone b\nconvert_delta: panic: boom\n"
+    async def failed(*_: Any, **__: Any) -> tuple[int, str, Unmasked]:
+        out = "skip a: go mod download failed: 404\ndone b\nconvert_delta: panic: boom\n"
+        return 123, out, Unmasked(out.encode())
 
     monkeypatch.setattr(w, "_harness_env", lambda *_: {})
     monkeypatch.setattr(w, "_make_cache_dirs", lambda *_: [])
@@ -437,7 +439,7 @@ async def _one_pass(monkeypatch, tmp_path: Path, state: dict[str, str], log: str
     _host(monkeypatch, Path(tempfile.mkdtemp(dir=tmp_path)))  # each pass its own host dirs
 
     async def fake_harness(co, base, head, out_dir, modules, cfg):
-        return log
+        return Unmasked(log.encode())
 
     monkeypatch.setattr(w, "git", AsyncMock())
     monkeypatch.setattr(w, "_run_harness", fake_harness)
@@ -542,6 +544,17 @@ async def test_a_window_with_no_go_change_keeps_the_note(monkeypatch, tmp_path: 
     assert state["tier_health:go"] == note and state["scip_commit_go"] == "c" * 40
 
 
+def test_harness_env_passes_only_the_named_variables(monkeypatch, tmp_path):
+    monkeypatch.setattr(w.settings, "code_scip_go_bin_dir", str(tmp_path))
+    monkeypatch.setattr(w.settings, "code_scip_go_modcache", str(tmp_path / "modcache"))
+    monkeypatch.setenv("GOPROXY_TOKEN", "t0k")
+    monkeypatch.setenv("OTHER_TOKEN", "nope")
+    monkeypatch.setattr(w.settings, "code_tier_env_passthrough", "GOPROXY_TOKEN")
+    env = w._harness_env(tmp_path, [], _Cfg())
+    assert env["GOPROXY_TOKEN"] == "t0k" and "OTHER_TOKEN" not in env
+    assert "GOPROXY_TOKEN" not in w._harness_env(tmp_path, [], _Cfg(source="registry"))
+
+
 async def _passes(
     monkeypatch, tmp_path: Path, state: dict[str, str], logs: list[str], changed: list[str]
 ) -> list[tuple[str, str, list[str]]]:
@@ -552,7 +565,7 @@ async def _passes(
 
         async def fake_harness(co, base, head, out_dir, modules, cfg, log=log):
             calls.append((base, head, modules))
-            return log
+            return Unmasked(log.encode())
 
         monkeypatch.setattr(w, "git", AsyncMock())
         monkeypatch.setattr(w, "_run_harness", fake_harness)
@@ -648,7 +661,7 @@ async def test_a_full_run_for_an_unnamed_module_failure_that_times_out_runs_agai
         log = logs.pop(0)
         if isinstance(log, BaseException):
             raise log
-        return log
+        return Unmasked(log.encode())
 
     _host(monkeypatch, tmp_path)
     monkeypatch.setattr(w, "git", AsyncMock())
@@ -706,7 +719,7 @@ async def test_a_module_that_cannot_be_fetched_runs_again_with_a_module_that_fai
 
     async def fake_harness(co, base, head, out_dir, modules, cfg):
         calls.append((base, head, modules))
-        return "".join(logs[m] for m in modules)
+        return Unmasked("".join(logs[m] for m in modules).encode())
 
     _host(monkeypatch, tmp_path)
     monkeypatch.setattr(w, "git", AsyncMock())
@@ -755,7 +768,7 @@ async def test_a_refused_retry_holds_its_own_run_not_the_window(
             (out_dir / f"{m}.json").write_text(
                 json.dumps({"delta_version": 1, "commit": head, "files": files})
             )
-        return "".join(f"done {m}\n" for m in modules)
+        return Unmasked("".join(f"done {m}\n" for m in modules).encode())
 
     async def fake_apply(repo, org, ns, delta):
         from server.code.app.index.scip_delta import ScipApplyStats
@@ -811,7 +824,7 @@ async def test_two_refused_retries_are_both_held_and_the_window_runs(
             (out_dir / f"{m}.json").write_text(
                 json.dumps({"delta_version": 1, "commit": head, "files": files})
             )
-        return "".join(f"done {m}\n" for m in modules)
+        return Unmasked("".join(f"done {m}\n" for m in modules).encode())
 
     async def fake_apply(repo, org, ns, delta):
         from server.code.app.index.scip_delta import ScipApplyStats
@@ -883,7 +896,7 @@ async def test_a_held_retry_keeps_the_tier_failing_whatever_its_window_does(
                 json.dumps({"delta_version": 1, "commit": head, "files": files if over else []})
             )
             log += _WINDOW_LOGS[window] if m == "lib" else "done svc\n"
-        return log
+        return Unmasked(log.encode())
 
     async def fake_apply(repo, org, ns, delta):
         from server.code.app.index.scip_delta import ScipApplyStats
@@ -945,11 +958,12 @@ async def test_a_held_retry_fails_a_record_another_writer_cleared(
             (out_dir / f"{m}.json").write_text(
                 json.dumps({"delta_version": 1, "commit": head, "files": files})
             )
-        return "".join(f"done {m}\n" for m in modules)
+        return Unmasked("".join(f"done {m}\n" for m in modules).encode())
 
     _host(monkeypatch, tmp_path)
     monkeypatch.setattr(w, "git", AsyncMock())
     monkeypatch.setattr(w, "_run_harness", fake_harness)
+    monkeypatch.setattr(w, "_module_dirs", AsyncMock(return_value=["svc"]))
     p1, p2 = _patched(_stateful_repo(state), [_Cfg()])
     with p1, p2:
         await w.run_pass()  # the retry's delta is refused: its run is held from now on
@@ -1048,7 +1062,7 @@ async def test_a_pass_writes_the_record_its_own_modules_give_whatever_was_stored
                     json.dumps({"delta_version": 1, "commit": head, "files": []})
                 )
             log += line
-        return log
+        return Unmasked(log.encode())
 
     async def fake_apply(repo, org, ns, delta):
         from server.code.app.index.scip_delta import ScipApplyStats
@@ -1164,7 +1178,7 @@ async def test_the_refusals_cap_line_survives_a_module_failing_then_building_bes
                 (out_dir / f"{m}.json").write_text(
                     json.dumps({"delta_version": 1, "commit": head, "files": []})
                 )
-        return log[0] if "lib" in modules else "done svc\n"
+        return Unmasked((log[0] if "lib" in modules else "done svc\n").encode())
 
     async def fake_apply(repo, org, ns, delta):
         from server.code.app.index.scip_delta import ScipApplyStats
@@ -1193,3 +1207,164 @@ async def test_the_refusals_cap_line_survives_a_module_failing_then_building_bes
         assert record is not None and record.kind == kind, (logs, record)
         assert _REFUSED in record.error, (logs, record.error)
     assert record.fix == tier_health.fix_for("file_refused", _REFUSED)
+
+
+_WITHHELD = b"output withheld: a forwarded value is too short to mask reliably"
+
+
+def _printed(log: str, hide: str) -> Unmasked:
+    """The harness's output as a job that forwards a value gives it."""
+    if hide == "withheld":  # a 1-2 byte value withholds the whole output
+        return Unmasked(log.encode(), withheld=_WITHHELD)
+    return Unmasked.masking(log.encode(), [hide.encode()], b"<forwarded-value>")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hide", ["mod", "private", "lib", "withheld"])
+async def test_the_retry_map_and_the_kind_come_from_the_lines_as_printed(
+    monkeypatch, tmp_path: Path, hide: str
+) -> None:
+    from server.code.domain.index import tier_health
+
+    state = {"git_head": "b" * 40, "scip_commit_go": "a" * 40}
+    logs = {"lib": "skip lib: scip-go failed: x\n", "svc": f"{_PRIVATE}\n"}
+
+    async def fake_harness(co, base, head, out_dir, modules, cfg):
+        return _printed("".join(logs[m] for m in modules), hide)
+
+    _host(monkeypatch, tmp_path)
+    monkeypatch.setattr(w, "git", AsyncMock())
+    monkeypatch.setattr(w, "_run_harness", fake_harness)
+    monkeypatch.setattr(w, "_module_dirs", AsyncMock(return_value=["lib", "svc"]))
+    monkeypatch.setattr(w, "_changed_paths", AsyncMock(return_value=["lib/a.go", "svc/a.go"]))
+    p1, p2 = _patched(_stateful_repo(state), [_Cfg()])
+    with p1, p2:
+        res = await w.run_pass()  # `lib` will not build, `svc` cannot fetch a dependency
+    # the real dirs, and the unreachable one is owed beside the broken one
+    assert json.loads(state["scip_commit_go_retry"]) == {"lib": "a" * 40, "svc": "a" * 40}
+    record = tier_health.parse("go", state["tier_health:go"])
+    assert record.failing and record.kind == "module"
+    # what is stored and shown is masked, or withheld whole
+    shown = record.error + "".join(res.modules_skipped)
+    if hide == "withheld":
+        assert "scip-go" not in shown and _WITHHELD.decode() in shown
+    else:
+        assert hide not in shown and "<forwarded-value>" in shown
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hide", ["mod", "private", "withheld"])
+async def test_a_module_that_cannot_be_fetched_stays_a_note_when_a_value_overlaps_its_line(
+    monkeypatch, tmp_path: Path, hide: str
+) -> None:
+    from server.code.domain.index import tier_health
+
+    state = {"git_head": "b" * 40, "scip_commit_go": "a" * 40}
+
+    async def fake_harness(co, base, head, out_dir, modules, cfg):
+        return _printed(f"{_PRIVATE}\n", hide)
+
+    _host(monkeypatch, tmp_path)
+    monkeypatch.setattr(w, "git", AsyncMock())
+    monkeypatch.setattr(w, "_run_harness", fake_harness)
+    monkeypatch.setattr(w, "_module_dirs", AsyncMock(return_value=["lib", "svc"]))
+    monkeypatch.setattr(w, "_changed_paths", AsyncMock(return_value=["svc/a.go"]))
+    p1, p2 = _patched(_stateful_repo(state), [_Cfg()])
+    with p1, p2:
+        await w.run_pass()
+    record = tier_health.parse("go", state["tier_health:go"])
+    assert record.state == "unavailable"  # the kind is read as printed, not from the mask
+    assert not state.get("scip_commit_go_retry")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["../x", "/etc/cron.d", "other"])
+async def test_the_retry_map_admits_only_the_modules_this_run_selected(
+    monkeypatch, tmp_path: Path, name: str
+) -> None:
+    from server.code.domain.index import tier_health
+
+    state = {"git_head": "b" * 40, "scip_commit_go": "a" * 40}
+    calls: list[tuple[str, str, list[str]]] = []
+    # the output also names a module that was not selected, as a broken one and as one
+    # whose dependency cannot be fetched
+    extra = f"skip {name}: scip-go failed: x\n{_PRIVATE.replace('svc', name)}\n"
+    logs = {"lib": "skip lib: scip-go failed: x\n", "svc": f"{_PRIVATE}\n"}
+
+    async def fake_harness(co, base, head, out_dir, modules, cfg):
+        calls.append((base, head, modules))
+        return Unmasked(("".join(logs[m] for m in modules) + extra).encode())
+
+    _host(monkeypatch, tmp_path)
+    monkeypatch.setattr(w, "git", AsyncMock())
+    monkeypatch.setattr(w, "_run_harness", fake_harness)
+    monkeypatch.setattr(w, "_module_dirs", AsyncMock(return_value=["lib", "svc"]))
+    monkeypatch.setattr(w, "_changed_paths", AsyncMock(return_value=["lib/a.go", "svc/a.go"]))
+    p1, p2 = _patched(_stateful_repo(state), [_Cfg()])
+    with p1, p2:
+        await w.run_pass()
+    # only the selected modules are owed, from the base they ran at
+    assert json.loads(state["scip_commit_go_retry"]) == {"lib": "a" * 40, "svc": "a" * 40}
+    assert name not in state["scip_commit_go_retry"]
+    # the lines are still reported
+    assert tier_health.parse("go", state["tier_health:go"]).failing
+    with p1, p2:
+        await w.run_pass()  # no new commit: the next pass builds what the map names
+    assert [modules for _, _, modules in calls] == [["lib", "svc"], ["lib", "svc"]]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("owed", [{"../x": "a" * 40, "lib": "a" * 40}, {"../x": "a" * 40}])
+async def test_a_stored_retry_map_keeps_only_the_modules_of_the_checkout(
+    monkeypatch, tmp_path: Path, owed: dict[str, str]
+) -> None:
+    # a build that ran beside this one can have stored a name that is no module
+    state = {
+        "git_head": "b" * 40,
+        "scip_commit_go": "a" * 40,
+        "scip_commit_go_retry": json.dumps(owed),
+    }
+    calls: list[tuple[str, str, list[str]]] = []
+
+    async def fake_harness(co, base, head, out_dir, modules, cfg):
+        calls.append((base, head, modules))
+        return Unmasked(b"done\n")
+
+    _host(monkeypatch, tmp_path)
+    monkeypatch.setattr(w, "git", AsyncMock())
+    monkeypatch.setattr(w, "_run_harness", fake_harness)
+    monkeypatch.setattr(w, "_module_dirs", AsyncMock(return_value=["lib", "svc"]))
+    monkeypatch.setattr(w, "_changed_paths", AsyncMock(return_value=[]))
+    p1, p2 = _patched(_stateful_repo(state), [_Cfg()])
+    with p1, p2:
+        await w.run_pass()
+    # the harness is never asked for `../x`, and the map is rewritten without it
+    assert calls == ([("a" * 40, "b" * 40, ["lib"])] if "lib" in owed else [])
+    assert "../x" not in state["scip_commit_go_retry"]
+    assert state["scip_commit_go"] == "b" * 40
+
+
+@pytest.mark.asyncio
+async def test_a_stored_retry_map_names_the_root_module_as_a_dot(
+    monkeypatch, tmp_path: Path
+) -> None:
+    state = {
+        "git_head": "b" * 40,
+        "scip_commit_go": "a" * 40,
+        "scip_commit_go_retry": json.dumps({".": "a" * 40}),
+    }
+    calls: list[tuple[str, str, list[str]]] = []
+
+    async def fake_harness(co, base, head, out_dir, modules, cfg):
+        calls.append((base, head, modules))
+        return Unmasked(b"done\n")
+
+    _host(monkeypatch, tmp_path)
+    monkeypatch.setattr(w, "git", AsyncMock())
+    monkeypatch.setattr(w, "_run_harness", fake_harness)
+    monkeypatch.setattr(w, "_module_dirs", AsyncMock(return_value=[""]))
+    monkeypatch.setattr(w, "_changed_paths", AsyncMock(return_value=[]))
+    p1, p2 = _patched(_stateful_repo(state), [_Cfg()])
+    with p1, p2:
+        await w.run_pass()
+    assert calls == [("a" * 40, "b" * 40, ["."])]

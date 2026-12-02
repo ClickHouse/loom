@@ -7996,7 +7996,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Org the report reads",
        "metavar": null
       },
       {
@@ -8011,7 +8011,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Namespace the report reads",
        "metavar": null
       },
       {
@@ -8029,7 +8029,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": null,
+       "help": "GraphML (graphml, the default) or JSON-LD (jsonld)",
        "metavar": null
       },
       {
@@ -8124,7 +8124,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Org the report reads",
        "metavar": null
       },
       {
@@ -8139,7 +8139,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Namespace the report reads",
        "metavar": null
       },
       {
@@ -8249,7 +8249,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Org the report reads",
        "metavar": null
       },
       {
@@ -8264,7 +8264,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Namespace the report reads",
        "metavar": null
       },
       {
@@ -8309,7 +8309,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": null,
+       "help": "Dump the output model as JSON",
        "metavar": null
       }
      ]
@@ -14695,7 +14695,7 @@
            "nargs": null,
            "type": null,
            "required": true,
-           "help": null,
+           "help": "Loom organization of the tracker record; must match LOOM_TRACKER_ORG",
            "metavar": null
           },
           {
@@ -14710,7 +14710,7 @@
            "nargs": null,
            "type": null,
            "required": true,
-           "help": null,
+           "help": "ClickHouse user that writes the record",
            "metavar": null
           },
           {
@@ -14725,7 +14725,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": null,
+           "help": "Environment variable holding the writer's password (default LOOM_TRACKER_FEED_WRITER_PASSWORD)",
            "metavar": null
           },
           {
@@ -14740,7 +14740,7 @@
            "nargs": null,
            "type": null,
            "required": true,
-           "help": null,
+           "help": "ClickHouse host of the record",
            "metavar": null
           },
           {
@@ -14755,7 +14755,7 @@
            "nargs": null,
            "type": "builtins:int",
            "required": false,
-           "help": null,
+           "help": "ClickHouse port of the record (default 8443)",
            "metavar": null
           },
           {
@@ -14770,7 +14770,7 @@
            "nargs": null,
            "type": null,
            "required": true,
-           "help": null,
+           "help": "Dedicated database of the record",
            "metavar": null
           },
           {
@@ -14854,7 +14854,7 @@
            "nargs": null,
            "type": null,
            "required": true,
-           "help": null,
+           "help": "Loom organization of the tracker record; must match LOOM_TRACKER_ORG",
            "metavar": null
           },
           {
@@ -14869,7 +14869,7 @@
            "nargs": null,
            "type": null,
            "required": true,
-           "help": null,
+           "help": "ClickHouse user that writes the record",
            "metavar": null
           },
           {
@@ -14884,7 +14884,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": null,
+           "help": "Environment variable holding the writer's password (default LOOM_TRACKER_FEED_WRITER_PASSWORD)",
            "metavar": null
           },
           {
@@ -14899,7 +14899,7 @@
            "nargs": null,
            "type": null,
            "required": true,
-           "help": null,
+           "help": "Name of the tracker source",
            "metavar": null
           },
           {
@@ -15042,7 +15042,7 @@
            "nargs": null,
            "type": null,
            "required": true,
-           "help": null,
+           "help": "Loom organization of the tracker record; must match LOOM_TRACKER_ORG",
            "metavar": null
           },
           {
@@ -15057,7 +15057,7 @@
            "nargs": null,
            "type": null,
            "required": true,
-           "help": null,
+           "help": "ClickHouse user that writes the record",
            "metavar": null
           },
           {
@@ -15072,7 +15072,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": null,
+           "help": "Environment variable holding the writer's password (default LOOM_TRACKER_FEED_WRITER_PASSWORD)",
            "metavar": null
           },
           {
@@ -15087,7 +15087,7 @@
            "nargs": null,
            "type": null,
            "required": true,
-           "help": null,
+           "help": "Name of the tracker source",
            "metavar": null
           },
           {
@@ -15113,7 +15113,23 @@
         "configure": "loom tracker-feed configure",
         "sync": "loom tracker-feed sync"
        },
-       "choices_help": []
+       "choices_help": [
+        {
+         "dest": "init",
+         "help": "Initialize the team's tracker record database",
+         "metavar": "init"
+        },
+        {
+         "dest": "configure",
+         "help": "Seal the provider token and enable one allowlisted repository for a source",
+         "metavar": "configure"
+        },
+        {
+         "dest": "sync",
+         "help": "Import issues, pull requests and comments from an allowlisted repository into the tracker record",
+         "metavar": "sync"
+        }
+       ]
       }
      ]
     },

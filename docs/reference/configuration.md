@@ -335,6 +335,7 @@ One code namespace indexes one repository. No repository is configured by defaul
 | `LOOM_CODE_MIRROR_GC_MARGIN_GB` | `float` | `5.0` |  | Free disk, in GB, a mirror's gc must leave beyond the mirror's own size; without it the gc waits another interval. |
 | `LOOM_CODE_MIRROR_GC_PACK_LIMIT` | `int` | `500` |  | Packs a mirror or compiler-tier checkout may hold between gcs before a geometric repack merges the small ones, under the same room check. Every mirror fetch writes a pack and a shared checkout's sandboxed job mounts each one it links (a few thousand overflow its argv); each repack makes every shared checkout run a full gc, so it stays far above git's own limit of 50. |
 | `LOOM_CODE_COMPILER_SHARE_MIRROR_PACKS` | `bool` | `False` |  | Hard-link each compiler-tier checkout's packs to its mirror's, so a tier costs its working tree, not a second copy. An older build's git jobs could write the shared packs: turn it on only once no older replica serves, and off before a rollback. |
+| `LOOM_CODE_TIER_ENV_PASSTHROUGH` | `str` | `''` |  | CSV of environment variable names the compiler tiers copy from the worker's own environment into the harness and dependency install of an operator entry (LOOM_CODE_REPOS_JSON; a registry token a repository's .npmrc reads, say). A self-registered repository gets none. A name the tier sets itself keeps the tier's value. A forwarded value is masked in the job's output, as printed and URL- or base64-encoded; one of one or two bytes, which base64 text can hold unmasked, withholds that output whole. Name only credentials: a named flag or port masks its characters everywhere in that output. Empty = none. |
 
 ### Repository job sandbox
 
@@ -554,7 +555,8 @@ The code index's network git (clone, fetch, ls-remote, submodule update) through
 
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
-| `LOOM_CODE_PR_BACKFILL_MONTHS` | `int` | `12` |  | Months of merged PRs `loom code backfill-prs` (and a cold worker) fetch; matches the churn window in code/app/risk.py. |
+| `LOOM_CODE_PR_BACKFILL_MONTHS` | `int` | `12` |  | Months of merged-PR history the code_pr_history worker and `loom code backfill-prs` read back to; matches the churn window in code/app/risk.py. |
+| `LOOM_CODE_PR_BACKFILL_PRS_PER_HOUR` | `int` | `800` |  | Merged PRs an hour the code_pr_history worker walks back through for GitHub entries (two or three requests each); 0 leaves the window to `loom code backfill-prs`. |
 
 ### Embedding recovery
 
@@ -585,6 +587,7 @@ The code index's network git (clone, fetch, ls-remote, submodule update) through
 | `LOOM_CODE_RECONCILE_ENABLED` | `bool` | `True` |  | Content-based reconciliation (code/app/index/reconcile.py): each interval, compare every path's chunk commit with the branch head and re-ingest up to `code_reconcile_heal_per_pass` stale paths. |
 | `LOOM_CODE_RECONCILE_INTERVAL_SECONDS` | `int` | `3600` |  | Seconds between reconciliation runs per namespace. |
 | `LOOM_CODE_RECONCILE_HEAL_PER_PASS` | `int` | `200` |  | Stale paths re-ingested per run. |
+| `LOOM_CODE_RECONCILE_HEAL_RESERVE_SHARE` | `float` | `0.5` |  | Share of `code_reconcile_heal_per_pass` a run keeps for its heal while paths are stale, missing or gone, up to the count owed; the queued dependents drain takes the rest. 0 = the drain may take the whole budget. |
 | `LOOM_CODE_RECONCILE_MAX_COMMITS` | `int` | `1000` |  | Max distinct chunk commits a run compares; past it the stale set is a floor (`truncated`). |
 | `LOOM_CODE_EXTRACTOR_RECHUNK_ENABLED` | `bool` | `True` |  | When the recorded parser/chunker/grammar stamp differs from the running process, re-chunk the namespace in paced batches per ingest pass. A first observation is recorded, never acted on. |
 | `LOOM_CODE_EXTRACTOR_RECHUNK_PER_PASS` | `int` | `200` |  | Live paths re-chunked per ingest pass while the stamp differs. |

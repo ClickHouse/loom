@@ -25,7 +25,7 @@ import time
 import types
 import unittest.mock
 from collections import OrderedDict
-from collections.abc import Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -564,6 +564,25 @@ def _grant_claims_in_memory() -> Iterator[None]:
     grant_claims.take = MemoryClaims().take  # type: ignore[assignment]
     yield
     grant_claims.take = before
+
+
+@pytest.fixture(autouse=True)
+def _owed_dependents_claimed_in_memory() -> Iterator[None]:
+    """The writers of the dependents record claim it in process memory: the unit fakes
+    have no lease table. No `monkeypatch`, as above."""
+    from server.code.app.index import dependents
+
+    locks: dict[tuple[str, str], asyncio.Lock] = {}
+
+    @asynccontextmanager
+    async def claim(org: str, ns: str) -> AsyncIterator[None]:
+        async with locks.setdefault((org, ns), asyncio.Lock()):
+            yield
+
+    before = dependents._owed_claim
+    dependents._owed_claim = claim  # type: ignore[assignment]
+    yield
+    dependents._owed_claim = before
 
 
 @pytest.fixture(autouse=True)

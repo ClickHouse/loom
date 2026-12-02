@@ -842,7 +842,8 @@ The merged PRs that most recently touched a symbol or path: number, title, autho
 | `symbol_id` | `str` | `''` | An index symbol id; wins over `name`. |
 | `path` | `str` | `''` | A repo-relative file; wins over `name` / `symbol_id`. |
 | `numbers` | `list[int]` | *(computed)* | Issue / PR numbers: the item facts and the merged PRs that are or close them, from the same reads code.search's history section uses. |
-| `limit` | `int` | `5` | At most this many PRs (1–20). |
+| `limit` | `int` | `5` | At most this many PRs (1–50). |
+| `offset` | `int` | `0` | Skip this many of the newest PRs (path / symbol lookups, at most 10,000); a ledger change between pages can shift a row. |
 | `reviews_per_pr` | `int` | `3` | review comments per PR row on the queried file (0 = none) |
 
 | Output field | Type | Meaning |

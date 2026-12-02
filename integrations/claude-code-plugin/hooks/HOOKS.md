@@ -151,7 +151,7 @@ receives on stdout.
 | PreCompact, in loom-record                                    | loom-capture          | session_id                         | none                                                | observe.crystallize                                                                                                                                                                                                                                                                                                                              | no token                           |
 | PreCompact, in loom-record                                    | loom-working-memory   | transcript, cwd                    | none                                                | working_memory.set                                                                                                                                                                                                                                                                                                                               | `LOOM_WORKING_MEMORY=off`          |
 | PreCompact, in loom-record                                    | loom-session-brief    | transcript, cwd                    | none                                                | session.brief_save via the flusher                                                                                                                                                                                                                                                                                                               | `LOOM_SESSION_BRIEF=off`           |
-| PreCompact, in loom-record                                    | loom-file-context     | session_id                         | none                                                | none: forgets which files the session was shown                                                                                                                                                                                                                                                                                                  | `LOOM_FILE_CONTEXT=off`            |
+| PreCompact, in loom-record                                    | loom-file-context     | session_id                         | none                                                | none: forgets which files the session was shown and which records it was handed                                                                                                                                                                                                                                                                  | `LOOM_FILE_CONTEXT=off`            |
 | Stop, detached                                                | loom-capture          | session_id                         | none                                                | observe.crystallize                                                                                                                                                                                                                                                                                                                              | no token                           |
 | Stop, detached                                                | loom-conversation     | transcript, last_assistant_message | none                                                | conversation.append via the flusher                                                                                                                                                                                                                                                                                                              | `LOOM_CAPTURE_CONVERSATIONS=false` |
 | Stop, detached                                                | loom-usage            | transcript                         | none                                                | cost.record_turns                                                                                                                                                                                                                                                                                                                                | `LOOM_USAGE=off`                   |
@@ -189,11 +189,11 @@ code index: the shunt, the prompt's code pointers, the blast radius, the test
 gate and the outcome of a code lookup. **ledger** is the session's own
 record: the run and its usage counters.
 
-| Mode     | Planes               | The plugin's MCP entry lists           | Ops a session can send                                     |
-| -------- | -------------------- | -------------------------------------- | ---------------------------------------------------------- |
-| `both`   | memory, code, ledger | every tool of the `coding` toolset     | every op in the events table                               |
-| `memory` | memory, ledger       | the listing without its code tools     | no `code.*`                                                |
-| `code`   | code, ledger         | the code tools alone, bound or unbound | `code.*`, `run.begin`, `run.complete`, `cost.record_turns` |
+| Mode     | Planes               | The plugin's MCP entry lists                                | Ops a session can send                                     |
+| -------- | -------------------- | ----------------------------------------------------------- | ---------------------------------------------------------- |
+| `both`   | memory, code, ledger | `coding`, less four of its tools                            | every op in the events table                               |
+| `memory` | memory, ledger       | the listing without its code tools, and the duplicate check | no `code.*`                                                |
+| `code`   | code, ledger         | the code tools alone, bound or unbound                      | `code.*`, `run.begin`, `run.complete`, `cost.record_turns` |
 
 - **Every script names its plane** (`planeEnabled` in
   `lib/loom-client.mjs`). One whose plane is off sends no request and prints
@@ -224,6 +224,20 @@ record: the run and its usage counters.
   namespace to ask and covers the person's own. A first prompt that names a
   definition gets the recall, which a session with the code plane leaves to
   the code index.
+- **The MCP entry leaves out the tools of the `coding` toolset whose op a
+  script runs in that mode.** In `both` and `memory`: `loom_context_pack`
+  (loom-session-start and loom-prompt-recall load the pack) and
+  `loom_working_memory_set` (loom-working-memory writes the note). In `both`
+  alone: `loom_tracker_duplicate_check` (loom-code-shunt asks the tracker
+  record for an issue search, which needs the code plane, so memory mode
+  keeps the tool). Each op still runs through `loom_op`. The listing follows
+  the entry's URL, not the session's hooks: where a script is switched off
+  by its variable, and for the redirect in a checkout that is not indexed or
+  under `claude --bare`, no script runs the op and `loom_op` is the way to
+  it. The entry also lists no `loom_activate` and declares
+  no MCP resources: the entry's startup instructions carry the profile that
+  tool and the `loom://primer` resource return, and one paragraph in place of
+  their rules.
 - **The MCP listing needs a server that reads `?mode=`.** An older one
   ignores it and lists both planes; the hooks follow the mode either way.
   The Codex plugin's entry is fixed and lists what it always did.
@@ -535,7 +549,32 @@ in.
   subagent made, so a subagent's read leaves the main agent's block for the
   main agent's own read or edit. A symlink to a file is looked up and kept
   under its own path, apart from its target. PreCompact forgets them, since a
-  compaction drops the blocks. After a read a file already asked about is
+  compaction drops the blocks. Two hooks of one turn that read the same file
+  ask once: the lookup is taken with an exclusive create, and the hook that
+  does not get it adds nothing. A hook gives the lookup back when it is
+  over, when the launcher stops waiting for its answer after 2 s, and when
+  its process exits. Only a hook the host ends during its lookup leaves it
+  taken: for 10 s a read or an edit of that file then adds nothing.
+  A record is handed once per session and agent context. The hook keeps
+  what a context was handed, a record whole with the prompt
+  (loom-prompt-recall, the main thread's) and each line of a file's block,
+  and the server names the rows a block prints, each with its line
+  (`printed`). After the answers, in the call's order, the line of a row
+  the context holds is taken out: a record linked to two files is printed
+  under the first one read where its line is the same under both, and a
+  block left with no row, and no line naming rows it left out, is not sent,
+  though its file counts as asked. A row's line is its file's: it says the
+  state of the record's code in that file, so a record whose code changed
+  in the second file is printed there. A row the server marks `binding` (a
+  team row, a decision, a constraint) is never taken out: the block's
+  header is what says it holds for that file. In a block sent without some
+  of its rows the header's count is still the server's, of the rows it
+  printed and those its closing lines count, and the sentence on what was
+  compared goes when no row left says
+  a code state. Before an edit a line or a record counts as held for the
+  same 30 min as a file, and PreCompact forgets them with the files. A
+  block from a server that names no rows is sent whole. After a read a
+  file already asked about is
   not asked about again, and costs no git call and no request. Before an
   edit a file asked about in the last 30 min (LOOM_FILE_CONTEXT_TTL_MIN) is
   not asked about again; an edit lookup the server did not answer counts for
@@ -671,7 +710,12 @@ in.
   the mode (**What a prompt gets**, above).
   Injects only unseen records, only when memory is not abstaining and
   retrieval_confidence ≥ `LOOM_PROMPT_RECALL_MIN_CONF` (0.5), within
-  `LOOM_PROMPT_RECALL_MAX_CHARS` (1600). Records are added whole, in the
+  `LOOM_PROMPT_RECALL_MAX_CHARS` (1600). The text is one header line,
+  `Loom recall for this prompt:`, and one recalled-data block: its two
+  tags, one line of note, and the records, each plane's under its tag;
+  memories that answer alone are under none, and memories that show the
+  reader's own write (a line with its text and no `by=`) open with
+  `A memory shown with no by= is your own write.` Records are added whole, in the
   pack's order, while the text stays within the cap: one that does not fit
   is left out, and a record the pack cut after a whole one is left out with
   it. A record is cut only when it is the one record there is to give: a
@@ -708,7 +752,11 @@ in.
   any letter case and not inside a longer identifier. The line counts as
   the record shown. **loom-file-context** adds the record's own line (220
   characters at most under its key) after a local read of the file and
-  before an edit of it, and not for a read the code shunt denies. The hook
+  before an edit of it, and not for a read the code shunt denies. A record
+  the prompt got with all of its text (its line holds the stored text to
+  the end, not cut, restated or left as that one line) is kept as handed to
+  the main thread, and loom-file-context does not print it again, unless
+  it is a decision or a constraint. The hook
   asks git and the cache only when the pack lists a place, and adds the
   record whole for a prompt that asks memory, with `LOOM_FILE_CONTEXT=off`,
   outside a checkout, in a checkout with no remote or one this Loom does

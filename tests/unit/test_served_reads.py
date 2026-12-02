@@ -171,8 +171,12 @@ def _answers() -> dict[str, tuple[Any, Any]]:
     search = MemorySearchOutput(results=[_real_hit("k")], embedding_model="e")
     pack = ContextPackOutput(rendered="", sections={}, section_count=0, token_budget=1)
     pack._served_rows = [("n", "k")]
-    for_file = MemoryForFileOutput(path="a.py", total=1, hits=[])
-    for_file._served_rows = [("n", "k")]
+    for_file = MemoryForFileOutput(
+        path="a.py",
+        total=1,
+        hits=[],
+        printed=[{"namespace": "n", "memory_key": "k", "line": "- k: v"}],
+    )
     stack = MemoryStackOutput.model_validate(
         {
             "entries": [{"section": "pinned", "memory_key": "k", "tokens": 1}],
@@ -367,12 +371,12 @@ def test_an_op_whose_input_names_no_agent_records_its_named_consumer(
 ) -> None:
     """memory.for_file's input has no `agent`: the named consumer is who read, and with
     none named the read records nothing, as a sentinel agent with no consumer does."""
-    out = SimpleNamespace(_served_rows=[("n", "rule")])
+    out = SimpleNamespace(printed=[SimpleNamespace(namespace="n", memory_key="rule")])
     inp = SimpleNamespace(org="o", namespace="n")
-    _run(_wrapped(served_reads.rendered_rows, out), inp, consumer="claude-code")
+    _run(_wrapped(served_reads.printed_rows, out), inp, consumer="claude-code")
     assert [(w["ns_keys"], w["agent"]) for w in written] == [({"n": ["rule"]}, "claude-code")]
     written.clear()
-    _run(_wrapped(served_reads.rendered_rows, out), inp, consumer="")
+    _run(_wrapped(served_reads.printed_rows, out), inp, consumer="")
     assert written == []
 
 

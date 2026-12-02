@@ -87,6 +87,18 @@ fn rank(role: &str) -> Option<u8> {
         .map(|(_, rank)| *rank)
 }
 
+pub(crate) fn same_principal(a: &str, b: &str) -> bool {
+    let (Some(a), Some(b)) = (decode_token_claims(Some(a)), decode_token_claims(Some(b))) else {
+        return false;
+    };
+    a.org.as_deref().is_some_and(|org| !org.is_empty())
+        && a.subject
+            .as_deref()
+            .is_some_and(|subject| !subject.is_empty())
+        && a.org == b.org
+        && a.subject == b.subject
+}
+
 fn best<'a>(roles: impl Iterator<Item = &'a str>) -> Option<&'a str> {
     let mut top: Option<(&str, u8)> = None;
     for role in roles {
@@ -217,6 +229,29 @@ mod tests {
             decode_token_claims(Some("h.e30.s")),
             Some(TokenClaims::default())
         );
+    }
+
+    #[test]
+    fn replay_principal_requires_matching_known_org_and_subject() {
+        let token = |payload: Value| format!("h.{}.s", URL_SAFE_NO_PAD.encode(payload.to_string()));
+        let first = token(serde_json::json!({"org":"acme", "sub":"alice", "exp":1}));
+        assert!(same_principal(
+            &first,
+            &token(serde_json::json!({
+                "org":"acme", "sub":"alice", "exp":2
+            }))
+        ));
+        for other in [
+            token(serde_json::json!({"org":"other", "sub":"alice"})),
+            token(serde_json::json!({"org":"acme", "sub":"bob"})),
+            token(serde_json::json!({"org":"acme"})),
+            "opaque".into(),
+        ] {
+            assert!(!same_principal(&first, &other));
+        }
+        assert!(!same_principal("opaque", "opaque"));
+        let missing = token(serde_json::json!({"org":"", "sub":""}));
+        assert!(!same_principal(&missing, &missing));
     }
 
     #[test]

@@ -1610,7 +1610,13 @@
         "code_pr_backfill_months": {
           "default": 12,
           "type": "integer",
-          "description": "Months of merged PRs `loom code backfill-prs` (and a cold worker) fetch; matches the churn window in code/app/risk.py."
+          "description": "Months of merged-PR history the code_pr_history worker and `loom code backfill-prs` read back to; matches the churn window in code/app/risk.py."
+        },
+        "code_pr_backfill_prs_per_hour": {
+          "default": 800,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Merged PRs an hour the code_pr_history worker walks back through for GitHub entries (two or three requests each); 0 leaves the window to `loom code backfill-prs`."
         },
         "code_pr_check_closed_days": {
           "default": 180,
@@ -1689,6 +1695,13 @@
           "default": 200,
           "type": "integer",
           "description": "Stale paths re-ingested per run."
+        },
+        "code_reconcile_heal_reserve_share": {
+          "default": 0.5,
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "type": "number",
+          "description": "Share of `code_reconcile_heal_per_pass` a run keeps for its heal while paths are stale, missing or gone, up to the count owed; the queued dependents drain takes the rest. 0 = the drain may take the whole budget."
         },
         "code_reconcile_interval_seconds": {
           "default": 3600,
@@ -2529,6 +2542,11 @@
           "minimum": 1,
           "type": "integer",
           "description": "Maximum neighboring test files examined for links to changed definitions. Between 1 and 4294967295; larger values consider more files before ranking."
+        },
+        "code_tier_env_passthrough": {
+          "default": "",
+          "type": "string",
+          "description": "CSV of environment variable names the compiler tiers copy from the worker's own environment into the harness and dependency install of an operator entry (LOOM_CODE_REPOS_JSON; a registry token a repository's .npmrc reads, say). A self-registered repository gets none. A name the tier sets itself keeps the tier's value. A forwarded value is masked in the job's output, as printed and URL- or base64-encoded; one of one or two bytes, which base64 text can hold unmasked, withholds that output whole. Name only credentials: a named flag or port masks its characters everywhere in that output. Empty = none."
         },
         "code_tier_failing_error_lag_commits": {
           "default": 100,
