@@ -17,6 +17,8 @@ _Generation = Annotated[int, Field(ge=1, le=2**63 - 1)]
 _Resource = Annotated[str, StringConstraints(min_length=1, max_length=2048)]
 _MAX_GRANT_BYTES = 24_576
 _MAX_GRANT_SECONDS = 30
+# A grant issued by a clock this far ahead is still fresh; expiry has no leeway.
+_ISSUER_CLOCK_LEAD_SECONDS = 2
 
 
 class ReadGrantRefused(Exception):
@@ -127,11 +129,16 @@ def verify_read_grant(
             algorithms=["EdDSA"],
             issuer=issuer,
             audience=_audience(worker_id),
-            options={"require": ["iss", "aud", "iat", "exp", "grant"], "strict_aud": True},
+            options={
+                "require": ["iss", "aud", "iat", "exp", "grant"],
+                "strict_aud": True,
+                "verify_iat": False,
+            },
         )
         claims = _GrantClaims.model_validate_json(json.dumps(payload))
         if (
             not 1 <= claims.exp - claims.iat <= _MAX_GRANT_SECONDS
+            or claims.iat > time.time() + _ISSUER_CLOCK_LEAD_SECONDS
             or claims.grant.binding.worker_id != worker_id
         ):
             raise ReadGrantRefused("invalid read grant")

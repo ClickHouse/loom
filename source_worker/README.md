@@ -258,6 +258,9 @@ and sign it with `issue_read_grant(grant, issuer="source-grants", key=signing_ke
 lifetime_seconds=10)` on the issuer. Mount only the corresponding public key
 in the worker. Send the resulting grant as the authorization bearer on the
 matching route. For `/v1/check-access`, use operation `check_access`.
+The worker accepts a grant whose issue time is up to 2 seconds ahead of its own
+clock and refuses one at its expiry with no leeway, so keep the issuer and
+worker clocks synchronized.
 
 The read handler returns JSON: `200` with `ok` on success, `403` for `denied`,
 `409` for `reconnect`, `422` for `unsupported`, `429` for `overloaded`, `503` for
@@ -279,7 +282,8 @@ exceeds the proxy's limit.
 ## Docker Compose
 
 `compose.yaml` starts the worker and its TLS proxy only when the `source-worker`
-profile is selected. Place the worker configuration and public grant verifier
+profile is selected. It needs Docker Engine 28 or later, which provides the
+isolated gateway mode of the `worker-ingress` network. Place the worker configuration and public grant verifier
 under `operator/worker/config`, the credential service token under
 `operator/worker/credentials`, and the TLS server chain, private key and trusted
 client CA under `operator/proxy`. Supply these files through deployment secret

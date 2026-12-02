@@ -94,8 +94,6 @@ def test_resource_profile_and_transport_settings(config):
         settings.profiles[0].config.endpoint = "https://other.example/rpc"
 
     transport = _server_config(Starlette(), settings.read_limits)
-    assert transport.uds == "/run/loom-source-worker/socket/worker.sock"
-    assert transport.workers == 1
     assert transport.ws == "none"
     assert not transport.access_log
     assert transport.log_config is None

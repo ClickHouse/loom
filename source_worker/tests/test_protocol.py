@@ -77,6 +77,11 @@ class TestReadGrant(unittest.TestCase):
             with self.assertRaises(ReadGrantRefused):
                 self._verify(self._sign(**claims))
 
+    def test_accepts_a_grant_from_an_issuer_clock_slightly_ahead(self) -> None:
+        now = int(time.time())
+        actual, _ = self._verify(self._sign(iat=now + 1, exp=now + 21))
+        self.assertEqual(actual, self.grant)
+
     def test_refuses_credential_or_coerced_generation_in_signed_payload(self) -> None:
         unsigned = self.grant.model_dump(mode="json")
         cases = (

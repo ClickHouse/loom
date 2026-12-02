@@ -280,8 +280,6 @@ def _listen(path: Path) -> Iterator[socket.socket]:
 def _server_config(app: Starlette, limits: ReadLimits) -> uvicorn.Config:
     return uvicorn.Config(
         app,
-        uds=str(_SOCKET),
-        workers=1,
         loop="asyncio",
         http="h11",
         ws="none",
