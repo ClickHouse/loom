@@ -356,9 +356,15 @@ def test_two_sure_picks_are_left_to_the_reader() -> None:
 
 def test_a_candidate_keeps_its_records_own_link() -> None:
     # A Linear team's row names its workspace and team, not a GitHub repository.
-    row = {
-        "source_id": "acme/ENG#12",
-        "url": "https://linear.app/acme/issue/ENG-12",
-        "title": "Cache misses after restart",
-    }
-    assert td._row_view(row, None)["url"] == "https://linear.app/acme/issue/ENG-12"
+    src = _Src(
+        {
+            12: {
+                "source_id": "acme/ENG#12",
+                "url": "https://linear.app/acme/issue/ENG-12",
+                "title": "Cache misses after restart",
+            }
+        }
+    )
+    run = {"q": SimpleNamespace(number=0), "leg_heads": {"lexical": [12]}, "meta": {}}
+    (candidate,) = asyncio.run(td._rerank_pool(src, _input(), run, None))
+    assert candidate["url"] == "https://linear.app/acme/issue/ENG-12"

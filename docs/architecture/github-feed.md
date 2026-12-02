@@ -23,8 +23,11 @@ upgraded or reused for writes.
 
 The source credential is a read-only fine-grained GitHub token or App installation
 token restricted to the configured repositories: Metadata, Issues and Pull requests,
-all read-only. Token permissions are operator-attested configuration: a successful
-GET, token prefix or endpoint-permission header cannot certify absence of write grants.
+all read-only. For Linear it is a shared read-only API key restricted to the configured
+teams, sealed under its own purpose; a connected Linear account is not used, since its
+credential is bound to one knowledge source and its owner. Token permissions are
+operator-attested configuration: a successful GET, token prefix or endpoint-permission
+header cannot certify absence of write grants.
 An unidentified host token is not eligible for a read-only live probe. The token is
 sealed with the existing secret-root mechanism in the team's
 feed configuration table. No token appears in arguments, output or contract views.
@@ -116,7 +119,8 @@ backlog under the same page and timestamp-boundary limits. Deleted upstream rows
 be replayed; the team must erase those retained copies to clear their private
 classification.
 
-Incremental API lists do not report a hard deletion or an issue's move to another team.
+Incremental API lists do not report a hard deletion, a GitHub issue's transfer to another
+repository or a Linear issue's move to another team.
 The team handles those erasures explicitly; the feed does not claim deletion detection,
 beyond the Linear trash and archive it sees in a scan ([Providers](#providers)).
 Configuration, sealed credentials and cursors stay with the team's record, so CLI
