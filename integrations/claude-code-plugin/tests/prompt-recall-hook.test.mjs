@@ -97,10 +97,10 @@ test("a record of code before a commit in the checkout's history is not recalled
         section: "memories",
         label: "recall.memories",
         rendered: [
-          "- [memory:n/cause source=fact changed_in=aaaa] `load` in src/a.py drops the last row.",
-          "- [memory:n/fix source=fact changed_in=aaaa] `load` dropped a row. Fixed in `load` in src/a.py.",
-          "- [memory:n/unknown source=fact changed_in=bbbb] `save` in src/b.py never flushes.",
-          "- [memory:n/pair source=fact] `load` in src/a.py and `Row.parse` in src/row.py change together.",
+          "- [memory:n/cause changed_in=aaaa] `load` in src/a.py drops the last row.",
+          "- [memory:n/fix changed_in=aaaa] `load` dropped a row. Fixed in `load` in src/a.py.",
+          "- [memory:n/unknown changed_in=bbbb] `save` in src/b.py never flushes.",
+          "- [memory:n/pair] `load` in src/a.py and `Row.parse` in src/row.py change together.",
         ].join("\n"),
         citations: ["memory:n/cause", "memory:n/fix", "memory:n/unknown", "memory:n/pair"],
       },
@@ -130,9 +130,7 @@ test("a record of code before a commit in the checkout's history is not recalled
   const text = JSON.parse(out).hookSpecificOutput.additionalContext;
   assert.doesNotMatch(text, /drops the last row|dropped a row/);
   assert.ok(
-    text.includes(
-      `- [memory:n/fix source=fact fixed_in=${fix.slice(0, 12)}, which this checkout holds] Fixed in \`load\``,
-    ),
+    text.includes(`- [memory:n/fix fixed_in=${fix.slice(0, 12)}, which this checkout holds] Fixed in \`load\``),
   );
   assert.match(text, /never flushes/);
   // What the same session wrote about the file that holds after its change is
@@ -329,7 +327,7 @@ test("a pack cut at the deadline adds the sections that finished", async (t) => 
 const FILE_HOOK = fileURLToPath(new URL("../hooks/loom-file-context.mjs", import.meta.url));
 // A record longer than the line that stands for it, as a session capture writes one.
 const FIX =
-  "- [memory:n/k source=fact code_state=fresh] `load_rows` dropped the last row of a file with no final " +
+  "- [memory:n/k] `load_rows` dropped the last row of a file with no final " +
   "newline. Fixed in src/loader.py. Tests: pytest tests/test_loader.py::test_last_row.";
 const POINTER =
   "- [memory:n/k] is about src/loader.py and is not shown: read it by this key if the task touches that file.";
@@ -380,7 +378,7 @@ const recalled = ({ out, err }) => {
 test("a record linked to a file of the checkout is one line at the prompt, and a read of the file adds it", async (t) => {
   const { requests, run, start, tmp } = await checkoutFixture(t);
   const context = recalled(await run(QUESTIONS[0]));
-  assert.ok(context.includes(`<recall.memories>\n${POINTER}\n</recall.memories>`), context);
+  assert.ok(context.includes(`\n${POINTER}\n</loom-recalled-data`), context);
   assert.doesNotMatch(context, /dropped the last row/);
   // The key is in the session.
   const seen = fs.readdirSync(tmp).filter((name) => /prompt-recall-(?!first)/.test(name));

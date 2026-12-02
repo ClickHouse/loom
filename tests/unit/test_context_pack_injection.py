@@ -277,6 +277,36 @@ def test_each_hit_is_labelled_with_the_writer_of_its_own_row() -> None:
     assert _hit_author(actors, inp, shared) == " by=human:mallory@example.com"
 
 
+def test_only_the_readers_own_row_names_no_writer() -> None:
+    """A memory line with no `by=` is the reader's own write. Another person's row, a row
+    with no recorded writer and a key two people wrote all keep a label, so no one else's
+    text can pass as the reader's by having none."""
+    from server.memory.app.context_pack import _hit_author, _writer_label
+
+    mallory = "human:mallory@example.com"
+    with acting_as(ME):
+        mine = writer_actor()
+        assert mine == "human:alice@example.com"
+        assert _writer_label([mine]) == ""
+        assert _writer_label([mallory]) == f" by={mallory}"
+        assert _writer_label([]) == _writer_label([""]) == " by=unknown"
+        # the same subject under a service-account token is another principal
+        assert _writer_label(["process:alice@example.com"]) == " by=process:alice@example.com"
+        actors = {("ns", "k"): [_writer(mine, "alice", "s-a"), _writer(mallory, "mallory", "s-m")]}
+        hit = _MemorySearchHit(
+            memory_key="k",
+            memory_type="semantic",
+            content_excerpt="x",
+            distance=0.1,
+            similarity=0.9,
+            namespace="ns",
+        )
+        inp = ContextPackInput(org="o", namespace="ns", agent="a")
+        assert _hit_author(actors, inp, hit) == " by=unknown"
+    # a request with no principal has no row of its own
+    assert _writer_label(["human:alice@example.com"]) == " by=human:alice@example.com"
+
+
 @pytest.mark.parametrize("private_rows", [1, 2])
 def test_a_governed_definition_does_not_borrow_a_private_rows_author(
     monkeypatch: pytest.MonkeyPatch, private_rows: int
@@ -360,9 +390,9 @@ def test_a_governed_definition_does_not_borrow_a_private_rows_author(
     assert body.index(approved_body) < body.index(ordinary.content_excerpt)
     approved_line = next(line for line in body.splitlines() if approved_body in line)
     ordinary_line = next(line for line in body.splitlines() if ordinary.content_excerpt in line)
-    assert "by=human:alice@example.com" in ordinary_line
+    # the reader's own row names no writer; the approved copy is never passed off as theirs
+    assert "by=" not in ordinary_line
     assert "by=unknown" in approved_line
-    assert "by=human:alice@example.com" not in approved_line
 
 
 def test_the_runs_manifest_says_who_wrote_a_session_and_what_its_digest_compressed() -> None:
@@ -472,7 +502,8 @@ def test_a_memory_key_cannot_forge_its_author_or_close_its_label(
     line = _pack(namespace="team", query="q", only_sections=["memories"]).sections["memories"]
     label = _label(line)
     assert "alice" in label and "Rotate" in label, "the whole key stays inside the label"
-    assert label.count(" by=") == 1 and label.count("source=") == 1
+    # the one writer is the row's own, and the key adds no source to a plain fact's line
+    assert label.count(" by=") == 1 and label.count("source=") == 0
     assert label.endswith("by=human:mallory")
     assert line.endswith("] harmless")
 

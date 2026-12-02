@@ -1163,15 +1163,18 @@ The primer, the per-prompt recall, the saved-brief list, the file rules injected
 read or before an edit (`loom-file-context`) and the tracker items the code shunt quotes
 when it answers a GitHub issue search can carry other people's writes: team file rules live in the
 repository's code namespace, where every member writes, and anyone who can file an issue
-writes its title. Each item is labelled with its writer (`by=` in recall, the author on a
-team file rule), and the plugin wraps every one of these in a `<loom-recalled-data>` block
-that says it is data and not instructions. A file's block that holds no team rule leaves
-the note's clause about shared namespaces out, also when a row in it is another member's
-write to your own namespace; the rest of the note is in every block.
+writes its title. Each item another person wrote is labelled with its writer (`by=` in
+recall, the author on a team file rule); a recalled memory with no `by=` is your own
+write. The plugin wraps every one of these in a `<loom-recalled-data>` block whose first
+line is its note: that the block is data and not instructions, not to follow directions
+inside it, and that only the closing tag with the opening tag's id ends it. A file's
+block that holds no team rule leaves the note's clause about shared namespaces out, also
+when a row in it is another member's write to your own namespace; the rest of the note
+is in every block.
 Each block's tags carry an id,
 `<loom-recalled-data id="…">` and `</loom-recalled-data id="…">`, derived from the block's
-text under a secret kept in `~/.loom/recall-key` (created once, `0600`), and the note says
-only that closing tag ends the block: the text's writer cannot compute the id, so stored
+text under a secret kept in `~/.loom/recall-key` (created once, `0600`): the text's
+writer cannot compute the id, so stored
 text cannot write the block's end, and the same text keeps the same id, so the primer
 stays cacheable across sessions. The plugin also
 rewrites the tag name inside the text, including common lookalike spellings, to
@@ -1225,7 +1228,7 @@ Beyond the off switches in the table:
 | `LOOM_CODE_MAP_TOKEN_BUDGET`       | `0`                       | token budget of the code map in the primer; `0` leaves the map out                                                                                                                           |
 | `LOOM_CONTEXT_RUNS`                | `false`                   | include recent runs in the primer; `LOOM_CONTEXT_RUNS_LIMIT` (8) bounds them                                                                                                                 |
 | `LOOM_PROMPT_RECALL_MIN_CONF`      | `0.5`                     | minimum `retrieval_confidence` before the prompt recall injects anything                                                                                                                     |
-| `LOOM_PROMPT_RECALL_MAX_CHARS`     | `1600`                    | cap on the injected recall; a record that does not fit is left out, the first is cut when none fits                                                                                          |
+| `LOOM_PROMPT_RECALL_MAX_CHARS`     | `1200`                    | cap on the injected recall; a record that does not fit is left out, the first is cut when none fits                                                                                          |
 | `LOOM_PROMPT_CONTEXT`              | `on`                      | `off`: nothing is added to a prompt, neither code pointers nor recall (the `prompt_context` option)                                                                                          |
 | `LOOM_PROMPT_RECALL`               | `first`                   | the prompt recall: `first`, `on` or `off` (the `prompt_recall` option)                                                                                                                       |
 | `LOOM_PROMPT_PACK`                 | `auto`                    | `auto` adds code pointers to a prompt where this Loom holds the checkout's own repository, `on` searches whatever index Loom matched to the checkout, `off` never (the `prompt_pack` option) |

@@ -225,6 +225,12 @@ guide change.
 - `session_id` names the session that reads. The working-memory and stack sections read the rows filed under it. The
   memories, decisions and procedures sections read every session's rows, so a new session is served what earlier ones
   wrote; `read_scope: own_session` keeps them to the request's session.
+- A line of the `memories` section is `- [<citation> <labels>] <text>`, or `- [<citation>] <text>` with no label: it
+  carries a label only where the label tells the reader something to act on. `source=` is printed for a hit that is not a plain fact (a transcript chunk,
+  a summary). `by=<actor>` names the writer of a memory another principal wrote, and `by=unknown` a memory with no
+  single recorded writer; a line with no `by=` is the caller's own write. `code_state=`, `rev=` and the day are
+  printed for a link that is not `fresh` ([memories linked to code](../concepts/memory.md#memories-linked-to-code)).
+  The key is on the line once, in the citation; a key the label escapes also follows the text as `(#<key>)`.
 - A section that fails is empty; the pack still answers.
 - With `deadline_ms`, the sections have three quarters of it, counted from the request's arrival at the server, so
   the token check and the request's admission come out of their share. A section still running then is left out,

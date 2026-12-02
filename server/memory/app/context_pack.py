@@ -31,6 +31,7 @@ from server.memory.api.models_procedure import ProcedureMatchInput
 from server.memory.api.models_profile import ProfileRenderInput
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.api.models_working_memory import WorkingMemoryRenderInput
+from server.memory.app.provenance import writer_actor
 from server.memory.domain import code_change, session_change
 from server.memory.domain.context_layout import (
     _BLOCK_LABELS,
@@ -455,7 +456,7 @@ async def _pack_startup_recall(st: _PackState) -> None:
                 else ""
             ),
             conflict=(r.status == "conflicted"),
-            author=author_label([getattr(r, "actor", "")]),
+            author=_writer_label([getattr(r, "actor", "")]),
             code_state=_code_label(h),
             code_rev=str(getattr(h, "code_rev", "") or ""),
             # the row's first write: a pin, a lock or a write of the text moves
@@ -493,11 +494,21 @@ async def _pack_startup_recall(st: _PackState) -> None:
 _KeyWriters = dict[tuple[str, str], list[dict[str, str]]]
 
 
+def _writer_label(actors: Any) -> str:
+    """` by=<actor>` for a memory line (`author_label`: `unknown` for a row with no
+    recorded writer); '' when its one writer is the caller's own principal
+    (`writer_actor`). A memory line with no `by=` is therefore the reader's own write,
+    and every other person's write names its writer."""
+    names = {a for a in actors or [] if a}
+    mine = writer_actor()
+    return "" if mine and names == {mine} else author_label(names)
+
+
 def _hit_author(actors: _KeyWriters, input: ContextPackInput, h: Any) -> str:
-    """` by=` for the row a hit came from. Rows under the hit's key are narrowed by the
-    identity the hit carries (user, session, agent, where the leg read them); when the rows
-    left were written by more than one actor the label says `unknown`, never a writer whose
-    row this may not be."""
+    """` by=` for the row a hit came from, '' for a row the caller wrote (`_writer_label`).
+    Rows under the hit's key are narrowed by the identity the hit carries (user, session,
+    agent, where the leg read them); when the rows left were written by more than one
+    actor the label says `unknown`, never a writer whose row this may not be."""
     # Governed text is the approved shared copy, not a same-key private row.
     if getattr(h, "governed", False):
         return author_label([])
@@ -520,7 +531,7 @@ def _hit_author(actors: _KeyWriters, input: ContextPackInput, h: Any) -> str:
         if value:
             rows = [r for r in rows if r[col] == value]
     names = {r["actor"] for r in rows}
-    return author_label(names if len(names) == 1 else [])
+    return _writer_label(names if len(names) == 1 else [])
 
 
 async def _hit_actors(input: ContextPackInput, hits: list[Any]) -> _KeyWriters:
@@ -562,6 +573,16 @@ def _code_now(hit: Any) -> str:
     return f"{moved.lstrip()} " if moved else ""
 
 
+def _line_text(hit: Any) -> str:
+    """The hit's excerpt for its line, without the ` (#<key>)` it ends with
+    (`build_excerpt`) when the line's citation shows that key as stored: the key is
+    then on the line once. A key the label escapes (`label_part`) stays after the text
+    as written, where a reader copies it from."""
+    text = str(hit.content_excerpt or "")
+    key = str(hit.memory_key)
+    return text.removesuffix(f" (#{key})") if label_part(key) == key else text
+
+
 def _stored_text(hit: Any) -> str | None:
     """The text of a hit's stored value when its excerpt (`build_excerpt`) holds all of
     it: the excerpt without the key it ends with, read as the JSON string it is. None for
@@ -584,7 +605,7 @@ def _session_changes(served: list[tuple[str, Any, tuple[str, ...]]]) -> dict[str
     changes = {
         cite: note
         for cite, hit, tags in served
-        if (note := session_change.served(tags, _stored_text(hit), str(hit.content_excerpt or "")))
+        if (note := session_change.served(tags, _stored_text(hit), _line_text(hit)))
     }
     return {"session_changes": changes} if changes else {}
 
@@ -776,7 +797,7 @@ async def _pack_memories(st: _PackState) -> None:
             evidence.append(
                 EvidenceItem(
                     citation=cite,
-                    text=_code_now(h) + h.content_excerpt,
+                    text=_code_now(h) + _line_text(h),
                     source=source,
                     group=group,
                     score=float(getattr(h, "rank_score", 0.0) or 0.0),

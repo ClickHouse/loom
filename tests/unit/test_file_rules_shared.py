@@ -771,11 +771,12 @@ async def test_the_other_rows_print_only_in_the_room_the_requests_rows_left(
     used = len(alone.rendered)
     _fan_out(monkeypatch, "all_mine", ["records"])
     # a budget the four rows fill: the fifth row has no room and costs none of them its
-    # line. It is on no "… more" line: the call that line names would not list it
+    # line. It is on no "… more" line: the call that line names would not list it, so
+    # the header does not count it
     tight = await mff.handle_memory_for_file(_request(token_budget=(used + 3) // 4))
     assert [h.memory_key for h in tight.hits] == ["s0", "s1", "s2", "s3", "lesson"]
     assert tight.rendered.splitlines()[1:] == alone.rendered.splitlines()[1:]
-    assert tight.rendered.splitlines()[0].startswith("Loom: 5 memories") and tight.truncated
+    assert tight.rendered.splitlines()[0].startswith("Loom: 4 memories") and tight.truncated
     assert tight._served_rows == [("session", f"s{i}") for i in range(4)]
     roomy = await mff.handle_memory_for_file(_request(token_budget=180 + 60))
     assert roomy.rendered.splitlines()[-1].startswith('- lesson (namespace "records"): yyy')
@@ -888,7 +889,7 @@ async def test_a_row_of_another_own_namespace_reached_only_by_its_link_is_served
             {
                 "memory_id": "id-lesson",
                 "code_namespace": "code-x",
-                "state": "fresh",
+                "state": "changed",
                 "anchored_commit": "0123456789abcdef",
             }
         ]
@@ -912,9 +913,9 @@ async def test_a_row_of_another_own_namespace_reached_only_by_its_link_is_served
     # the links of the caller's other namespaces are read, and the row comes with its state
     assert ["records"] in asked_for
     assert [(h.namespace, h.memory_key, h.code_state) for h in out.hits] == [
-        ("records", "lesson", "fresh")
+        ("records", "lesson", "changed")
     ]
-    assert "code_state=fresh rev=0123456789ab" in out.rendered.splitlines()[-1]
+    assert "code_state=changed rev=0123456789ab" in out.rendered.splitlines()[-1]
 
 
 @pytest.mark.asyncio

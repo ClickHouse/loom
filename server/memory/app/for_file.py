@@ -291,13 +291,19 @@ def _body(hit: dict[str, Any], *, decision: bool, whole: bool = True) -> str:
     return text
 
 
+def _shown_state(hit: dict[str, Any]) -> str:
+    """The code state the row's line shows: '' for a fresh link (`code_change.shown`)."""
+    return code_change.shown(str(hit.get("code_state") or ""))
+
+
 def _status_notes(hit: dict[str, Any], *, decision: bool) -> str:
     """`(pinned)` for a pinned row, `(source changed)` for a decision tagged
     `source-changed`, `(outcome: failed)` for a decision whose recorded outcome failed,
-    and, for a row with a code state, that state with the commit its link was anchored
-    at and the day the row was first written (`first_written` of `code_change.lead`; a
-    pin, a lock or a write of the text moves `updated_at`, never that day), then a note
-    when its linked code changed or went, or is now at another name or path.
+    and, for a row whose code state is not `fresh`, that state with the commit its link
+    was anchored at and the day the row was first written (`first_written` of
+    `code_change.lead`; a pin, a lock or a write of the text moves `updated_at`, never
+    that day), then a note when its linked code changed or went, or is now at another
+    name or path. A fresh link asks nothing of the reader and prints no state.
     An extracted decision nobody pinned is the normal case and carries no pin mark."""
     tags = hit.get("tags") or []
     out = " (pinned)" if hit.get("pinned") else ""
@@ -308,7 +314,7 @@ def _status_notes(hit: dict[str, Any], *, decision: bool) -> str:
     state, commit = str(hit.get("code_state") or ""), str(hit.get("code_changed_since") or "")
     first = hit.get("created_at")
     day = first.isoformat() if isinstance(first, datetime) else ""
-    out += code_change.lead(state, str(hit.get("code_rev") or ""), first_written=day)
+    out += code_change.lead(_shown_state(hit), str(hit.get("code_rev") or ""), first_written=day)
     return out + code_change.note(state, commit, hit.get("code_moved") or [])
 
 
@@ -364,6 +370,7 @@ def _removal_footer(hits: list[dict[str, Any]], home: str) -> str:
 
 
 def _header(path: str, n: int) -> str:
+    """The block's first line, for the `n` rows it prints or counts on a closing line."""
     return f"Loom: {n} memor{'y' if n == 1 else 'ies'} anchored to {path} — read before editing:"
 
 
@@ -444,7 +451,7 @@ def _ceiling_hides(hits: list[dict[str, Any]], rows: list[str], whole_chars: int
     used = 0
     said: set[str] = set()  # the code states of the rows printed so far
     for h, row in zip(hits, rows, strict=True):
-        state = str(h.get("code_state") or "")
+        state = _shown_state(h)
         if _is_whole(h):
             cost = len(row) + 1 + _compared_chars(said | {state}) - _compared_chars(said)
             if h.get("value_truncated") or used + cost > whole_chars:
@@ -479,9 +486,11 @@ def render_block(
     caller wrote in other namespaces of their own (`own`, the last of `hits`) each print
     on one capped line that names its namespace, in the room the rows before them left
     under `token_budget`: none of them costs a row before it its line, and one left out
-    is on no "… more" line, whose call would not list it. When a printed row names
-    code, what was compared (`code_change.compared`) follows the header; the row that
-    first needs it, or needs more of it, pays for it from its own budget or ceiling."""
+    is on no "… more" line, whose call would not list it. The header counts the rows
+    printed and those a closing line counts, so never a row the block leads to nowhere.
+    When a printed row shows a code state (`_shown_state`: any but `fresh`), what was
+    compared (`code_change.compared`) follows the header; the row that first needs it,
+    or needs more of it, pays for it from its own budget or ceiling."""
     if not hits:
         return "", 0, False
     now, printed = now or naive_utc_now(), [] if shown is None else shown
@@ -490,13 +499,13 @@ def render_block(
     # `first` rows are before the caller's rows from elsewhere: what is reserved and
     # charged for them is what it is without the rows after them.
     n, first = len(hits), sum(not h.get("own") for h in hits)
-    lines = [_header(path, n)]
+    lines: list[str] = []  # the rows printed
     footer = _removal_footer(hits, home)
     # Each line after the header adds its length and the newline before it.
     used = len(_header(path, first)) + (len(footer) + 1 if footer else 0)
     rows = [_row_line(h, now, home, whole=i < first) for i, h in enumerate(hits)]
     budgeted = [i >= first or not _is_whole(h) for i, h in enumerate(hits)]
-    states = [str(h.get("code_state") or "") for h in hits]
+    states = [_shown_state(h) for h in hits]
     # No "… more" line can appear when every budgeted row fits, with the sentence they need,
     # and no decision or constraint left out at the ceiling takes older rows with it, so
     # then nothing is reserved for one.
@@ -510,7 +519,7 @@ def render_block(
     left_out = whole_used = 0
     whole_left: list[dict[str, Any]] = []
     hidden: set[tuple[str, str]] = set()  # `_row_id` of rows whose superseder was left out
-    said: set[str] = set()  # the code states of the rows printed
+    said: set[str] = set()  # the code states the rows printed show
     for i, (h, row) in enumerate(zip(hits, rows, strict=True)):
         # What the sentence grows by when this row prints: nothing once a row before it
         # has paid for the same words.
@@ -545,14 +554,16 @@ def render_block(
             used += cost
         else:
             whole_used += cost
+    # A row of the caller's from elsewhere that is left out is on no line below, so
+    # the header does not count it.
+    head = [_header(path, len(lines) + left_out + len(whole_left))]
     if compared := code_change.compared(said):
-        lines.insert(1, compared)
+        head.append(compared)
     more = [_more_line(path, left_out)] if left_out else []
     named = [_whole_left_out_line(whole_left, home)] if whole_left else []
-    text = "\n".join([*lines, *more, *named, *([footer] if footer else [])])
+    text = "\n".join([*head, *lines, *more, *named, *([footer] if footer else [])])
     # Truncated when a row is left out: one from elsewhere is counted on no line above.
-    printed_rows = len(lines) - 1 - bool(compared)
-    return text, (len(text) + CHARS_PER_TOKEN - 1) // CHARS_PER_TOKEN, printed_rows < n
+    return text, (len(text) + CHARS_PER_TOKEN - 1) // CHARS_PER_TOKEN, len(lines) < n
 
 
 def _stamp(r: dict[str, Any]) -> float:
