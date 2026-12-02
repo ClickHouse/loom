@@ -408,3 +408,49 @@ async def test_a_seed_in_a_skipped_file_with_no_edges_is_not_exact(
         assert not out.edges
         assert (out.epistemic, out.causes) == ("lower_bound", ["scip_stale_files"])
         assert BAD in (out.note or "")
+
+
+@pytest.mark.asyncio
+async def test_a_first_caller_in_another_skipped_file_is_not_exact(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The compiler tier covers `callee` in `OTHER` and `caller` in `BAD`, and nothing
+    calls `callee`. The next revision adds `caller`'s call to `callee`, and the delta
+    skips `BAD`'s document. The seed's own file is not marked and no edge names `BAD`,
+    so only the namespace's marks can say an incoming answer may miss a caller."""
+    from server.code.api.models_symbol import CodeCallersInput, CodeImpactInput
+    from server.code.app.symbol import handle_code_callers, handle_code_impact
+    from server.settings import settings
+
+    org, ns = unique_org("scip-stale-caller"), "code-stale-caller"
+    monkeypatch.setattr(settings, "code_org", org)
+    monkeypatch.setattr(settings, "code_namespace", ns)
+    repo = await _repo(ch_client, org, ns, [OTHER, BAD])
+    files = [
+        ScipFile(path=OTHER, symbols=[ScipSymbol(qualified_name="callee", line_start=1)]),
+        ScipFile(path=BAD, symbols=[ScipSymbol(qualified_name="caller", line_start=1)]),
+    ]
+    await apply_delta(repo, org, ns, ScipDelta(commit="a" * 40, files=files), tier="clang")
+    await repo.set_state(org, ns, "scip_commit", "a" * 40)
+
+    async def answers() -> list[tuple[str, list[str]]]:
+        callers = await handle_code_callers(
+            CodeCallersInput(org=org, namespace=ns, name="callee", include_ambiguous=False)
+        )
+        impact = await handle_code_impact(CodeImpactInput(org=org, namespace=ns, name="callee"))
+        assert not callers.edges and not impact.impacted_symbols
+        if callers.epistemic != "exact":
+            assert BAD in (callers.note or "")
+        return [(callers.epistemic, callers.causes), (impact.epistemic, impact.causes)]
+
+    assert await answers() == [("exact", [])] * 2
+
+    await _skip(repo, org, ns)
+    assert await repo.scip_stale_paths(org, ns, [OTHER]) == set()
+    assert await answers() == [("lower_bound", ["scip_stale_files"])] * 2
+
+    await apply_delta(
+        repo, org, ns, ScipDelta(commit="c" * 40, files=[ScipFile(path=BAD)]), tier="clang"
+    )
+    await repo.set_state(org, ns, "scip_commit", "c" * 40)
+    assert await answers() == [("exact", [])] * 2

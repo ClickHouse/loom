@@ -524,6 +524,9 @@ def _edge(frm: str, to: str, fq: str, path: str, kind: str = "calls") -> dict[st
 
 
 class _Repo:
+    async def scip_stale_marks(self, org, ns, tier=None):
+        return set(getattr(self, "marks", set()))
+
     def __init__(self) -> None:
         self.symbols = [
             _sym("sA", "DB::A::f", "src/A.cpp", 10, 20),
@@ -960,6 +963,11 @@ async def test_a_cut_coverage_read_is_a_cause_and_a_test_only_change_has_none(in
     out = await _gate(intel, repo, diff=_one_line("pkg/w.py", 46))
     assert out.causes == ["truncated"]
     assert [t["why"] for t in out.tests].count("coverage") == 2
+    # a file the compiler tier skipped may hold a caller the static links miss
+    repo.marks = {"pkg/skipped.py"}
+    out = await _gate(intel, repo, diff=_one_line("pkg/w.py", 46))
+    assert out.causes == ["scip_stale_files", "truncated"]
+    repo.marks = set()
 
     # a change of test files only touches no source definition: never `measured`, no cause
     out = await _gate(intel, repo, files=["tests/test_w.py"])
