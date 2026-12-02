@@ -11,8 +11,9 @@ contract between the two. Running the worker is in its
 The worker contains no Loom server, database client or indexing code. It serves two
 routes on a private Unix socket behind a TLS proxy that admits only the Loom service:
 `POST /v1/live` returns the document, and `POST /v1/check-access` returns its content
-digest and fetch time without the body. Neither route takes a query string or a body;
-a request with either answers `400` with `invalid`.
+digest and fetch time without the body. Neither route takes a query string or a body:
+the worker answers either with `400` and `invalid`, and the proxy refuses them before
+the worker with its own non-JSON page (`404` for a query string, `413` for a body).
 
 Each request carries one grant: an Ed25519-signed token from a pinned issuer that lives
 at most 30 seconds. It names the worker, the operation, the requester, the tenant, the

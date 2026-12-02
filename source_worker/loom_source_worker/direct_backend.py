@@ -78,7 +78,6 @@ class CredentialStore(Protocol):
 class _MCPReader:
     record: CredentialRecord
     profile: ApprovedProfile
-    resource_id: str
 
     @property
     def binding(self) -> ConnectionBinding:
@@ -87,9 +86,7 @@ class _MCPReader:
     async def read_exact(
         self, resource_id: str, *, authorize: CurrentAccess, deadline: float
     ) -> Document:
-        if resource_id != self.resource_id:
-            raise ReadFailure("denied")
-        config = replace(self.profile.config, approved_resource_ids=(self.resource_id,))
+        config = replace(self.profile.config, approved_resource_ids=(resource_id,))
         bearer = self._bearer()
         if bearer is not None and bearer.token in resource_id:
             raise ReadFailure("denied")
@@ -105,7 +102,7 @@ class _MCPReader:
             async with MCPSourceClient(
                 config, bearer, validate_access=require_current, deadline=deadline
             ) as client:
-                item = await client.read(self.resource_id)
+                item = await client.read(resource_id)
         except MCPSourceError as error:
             raise ReadFailure(_FAILURES.get(error.code, "unsupported")) from None
         returned = (item.text, item.title, item.uri, item.mime_type, item.revision or "")
@@ -150,7 +147,7 @@ class DirectBackend:
 
     async def resolve(self, binding: ReadBinding) -> BoundReader:
         record, profile = await self._resolve(binding)
-        return _MCPReader(record, profile, binding.resource_id)
+        return _MCPReader(record, profile)
 
     async def current(self, binding: ReadBinding) -> ConnectionBinding:
         record, _ = await self._resolve(binding)

@@ -317,6 +317,30 @@ async def test_revoked_access_reaches_no_upstream_before_the_first_request(
 
 
 @pytest.mark.asyncio
+async def test_revocation_during_name_resolution_sends_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = _Source()
+    revoked = False
+
+    async def resolve(host: str) -> ipaddress.IPv6Address:
+        nonlocal revoked
+        revoked = True  # lands while the endpoint name resolves
+        return ipaddress.IPv6Address("2600::10")
+
+    async def current() -> None:
+        if revoked:
+            raise MCPSourceError("denied")
+
+    monkeypatch.setattr(mcp_client, "resolve_public_address", resolve)
+    config = MCPSourceConfig(_ENDPOINT, approved_resource_ids=(_DOCUMENT,))
+    with pytest.raises(MCPSourceError, match="^MCP source denied$"):
+        async with MCPSourceClient(config, None, validate_access=current, _transport=source):
+            pytest.fail("a caller revoked during resolution opened a session")
+    assert revoked and source.calls == []
+
+
+@pytest.mark.asyncio
 async def test_redirect_is_not_followed(pin: list[str]) -> None:
     source = _Source()
     source.redirect = True
