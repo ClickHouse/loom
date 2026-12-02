@@ -86,6 +86,7 @@ import {
 import { cacheIsFresh, countsBody, renderTaskLine, summarizeCounts } from "../lib/task-inbox.mjs";
 import { listBody, listsCollections, renderCollectionsLine } from "../lib/collections-line.mjs";
 import { briefPrimerEnabled, primerLine } from "../lib/session-brief.mjs";
+import { startReport } from "../lib/test-report.mjs";
 import { readJsonFile, sweepStaleStateFiles, tmpStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
 
 async function main() {
@@ -110,6 +111,9 @@ async function main() {
   const optionPlan = applyPluginOptions(process.env, {}, { envHidden });
   const optionNotice = envHidden ? installTokenNotice(optionPlan) : "";
   const modeNotice = endpointModeNotice();
+  // Before the returns below: a session with no primer or no credential still
+  // gets pytest's result file (lib/test-report.mjs), which needs no server.
+  startReport(payload);
   // Default ON; opt out with LOOM_INJECT_CONTEXT=false (see header).
   if (!envSwitch("LOOM_INJECT_CONTEXT", true)) {
     scheduleExit(0);

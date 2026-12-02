@@ -34,6 +34,7 @@ from server.auth.fail_closed import (
     unreadable,
 )
 from server.core.grant_sql import GRANT_RANK_SQL, LIVE_GRANT
+from server.core.logging_config import log_value
 from server.core.naming import RESERVED_REFUSED, is_reserved_name
 from server.core.principals import USER, principal_id
 
@@ -747,7 +748,13 @@ async def grant_role_for(org: str, namespace: str, subject: str) -> Role | None:
         )
     except Exception as e:  # noqa: BLE001 — CH glitch treated as no grant (closed)
         # Don't fail auth open on a CH glitch — treat as no grant.
-        log.warning("namespace_grants lookup failed for %s/%s/%s: %s", org, namespace, subject, e)
+        log.warning(
+            "namespace_grants lookup failed for %s/%s/%s: %s",
+            log_value(org),
+            log_value(namespace),
+            log_value(subject),
+            log_value(e),
+        )
         note_unreadable()
         return None
     if row is None:

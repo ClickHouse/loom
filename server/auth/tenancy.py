@@ -40,6 +40,7 @@ from server.core.errors import (
     WrongCellError,
     caller_text,
 )
+from server.core.logging_config import log_value
 from server.settings import settings
 
 if TYPE_CHECKING:
@@ -93,7 +94,7 @@ async def is_held(org: str) -> bool:
     try:
         held = bool(await pg.fetchval(_HOLDS, org))
     except Exception as e:  # noqa: BLE001 — not known held: the caller does nothing for it
-        log.warning("tenancy: %s unread: %s", org, e)
+        log.warning("tenancy: %s unread: %s", log_value(org), log_value(e))
         return False
     if held:
         _held.add(org)
@@ -193,7 +194,7 @@ async def ensure_held(org: str | None, auth: AuthInfo | None) -> None:
     except TenancyRefusedError:
         raise  # the `loom.tenancy` guard: this process's sessions lost the marker; no retry
     except Exception as e:  # re-raised as 503: the placement stands; the row lands on retry
-        log.warning("tenancy: %s placed here, row unwritten: %s", org, e)
+        log.warning("tenancy: %s placed here, row unwritten: %s", log_value(org), log_value(e))
         raise BackendUnavailableError(
             f"org {org!r} is placed in this cell but its row is not written yet: {caller_text(e)}",
             operation="tenancy",
@@ -250,7 +251,7 @@ async def _refuse_unscoped(org: str) -> None:
 
 
 def _unread(org: str, e: Exception) -> BackendUnavailableError:
-    log.warning("tenancy: %s unread: %s", org, e)
+    log.warning("tenancy: %s unread: %s", log_value(org), log_value(e))
     return BackendUnavailableError(
         f"this cell cannot tell whether it holds org {org!r}: {caller_text(e)}",
         operation="tenancy",
@@ -299,7 +300,7 @@ async def _place(org: str) -> tuple[str, str]:
                 headers={"Authorization": f"Bearer {settings.cell_router_token}"},
             )
     except (httpx.HTTPError, httpx.InvalidURL, TimeoutError) as e:
-        log.warning("placement of %s: router unreachable: %s", org, e)
+        log.warning("placement of %s: router unreachable: %s", log_value(org), log_value(e))
         raise BackendUnavailableError(
             f"the router did not answer the placement of org {org!r}", operation="placement"
         ) from e
@@ -311,7 +312,7 @@ async def _place(org: str) -> tuple[str, str]:
         # A new org name past the router's limit: the caller's to fix, never retried.
         raise ValidationError(str(answer.get("error", "")))
     if r.status_code != 200:
-        log.warning("placement of %s: router answered %s", org, r.status_code)
+        log.warning("placement of %s: router answered %s", log_value(org), r.status_code)
         raise BackendUnavailableError(
             f"the router refused the placement of org {org!r} ({r.status_code})",
             operation="placement",
