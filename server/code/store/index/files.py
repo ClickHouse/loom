@@ -440,18 +440,22 @@ class FilesMixin(CodeRepoBase):
                 out[str(r["path"])] = (_hex(r.get("blob_sha")), _hex(r.get("content_hash")))
         return out
 
-    async def rows_after_head(self, org: str, ns: str, head: str, prefix: str = "") -> bool:
-        """Whether a `code_files` or tree-sitter `code_symbols` row under `prefix` was
-        written after `git_head` was set to `head`, and either names a commit other than
-        `head` or is a tombstone: a row of a commit that head does not name yet. Every
-        writer moves `git_head` after a commit's rows, so a published head has none,
-        whichever build wrote them. A live row rewritten at `head` itself (a heal) is not
-        counted. A tombstone keeps the `indexed_commit` of the row it retires, which can be
-        `head`, so every tombstone after the head counts; that includes the ones a reconcile
-        writes at the head, which read as unstable until the next commit (a lower bound).
+    async def rows_after_head(
+        self, org: str, ns: str, head: str, prefix: str, embedding_model: str
+    ) -> bool:
+        """Whether a `code_files`, tree-sitter `code_symbols` or `embedding_model`
+        `code_chunks` row under `prefix` was written after `git_head` was set to `head`, and
+        either names a commit other than `head` or is a tombstone: a row of a commit that
+        head does not name yet. Every writer moves `git_head` after a commit's rows, so a
+        published head has none, whichever build wrote them. A live row rewritten at `head`
+        itself (a heal) is not counted. A tombstone keeps the `indexed_commit` of the row it
+        retires, which can be `head`, so every tombstone after the head counts; that
+        includes the ones a reconcile writes at the head, which read as unstable until the
+        next commit (a lower bound). A chunk an embedding pass rewrites after the head keeps
+        the commit it was written at, which can be an older one, so it reads the same way.
         Versions are the writers' clocks, as every ReplacingMergeTree row of the index is.
-        Two reads: the head's version, then one count over the two tables. `code_files` is
-        a range of the (org, namespace, path) key. `code_symbols` is ordered (org,
+        Two reads: the head's version, then one count over the three tables. `code_files`
+        and `code_chunks` are ranges of their keys. `code_symbols` is ordered (org,
         namespace, tier, qualified_name, symbol_id), so the prefix does not narrow it: the
         count scans the namespace's tree-sitter rows (three columns), once per call and
         side, and not measured at scale."""
@@ -473,12 +477,18 @@ class FilesMixin(CodeRepoBase):
               + (SELECT count() FROM loom.code_symbols
                  WHERE org = {org:String} AND namespace = {ns:String} AND tier = 'treesitter'
                    AND startsWith(path, {prefix:String}) AND version > {v:UInt64}
+                   AND (indexed_commit != {head:String} OR tombstoned_at IS NOT NULL))
+              + (SELECT count() FROM loom.code_chunks
+                 WHERE org = {org:String} AND namespace = {ns:String}
+                   AND embedding_model = {model:String}
+                   AND startsWith(path, {prefix:String}) AND version > {v:UInt64}
                    AND (indexed_commit != {head:String} OR tombstoned_at IS NOT NULL)) AS n
             """,
             {
                 "org": org,
                 "ns": ns,
                 "prefix": prefix,
+                "model": embedding_model,
                 "head": head,
                 "v": int((published or {}).get("v") or 0),
             },

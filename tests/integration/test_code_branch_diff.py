@@ -538,3 +538,42 @@ async def test_chunks_of_another_embedding_model_do_not_change_a_fingerprint(
     )
     assert out.files_changed == ["src/lib.py"]
     assert [(_name(d.qualified_name), d.change) for d in out.definitions] == [("extra", "added")]
+
+
+async def test_chunk_rows_of_a_commit_the_head_does_not_name_make_the_pair_unstable(
+    ch_client, tmp_path, monkeypatch
+) -> None:
+    """A previous-build worker flushes a round's chunk rows before its symbol and file
+    rows. A read that falls between the two sees a body change under the old head, so the
+    chunk rows alone make the pair unstable until `git_head` names their commit."""
+    import uuid
+
+    from server.code.api.models_branch import CodeBranchDiffInput
+    from server.code.app.branch_diff import handle_code_branch_diff
+    from server.code.store.index import CodeRepo
+    from server.code.store.index.rows import build_row, version_now
+    from server.core.ch import get_client
+    from server.embedding.embedder import get_embedder
+
+    await get_client().connect()
+    root, commits = await _two_branches(tmp_path, "chunks", "\n\ndef later():\n    return 8\n")
+    ns = await _index_branches(monkeypatch, root, "chunks", commits)
+    _all_readable(monkeypatch)
+    ask = CodeBranchDiffInput(org=ORG, namespace=ns["feature"], against=ns["main"])
+    assert (await handle_code_branch_diff(ask)).heads_stable
+    repo, nxt = CodeRepo(), "e" * 40
+    chunk = build_row(
+        "code_chunks",
+        org=ORG,
+        namespace=ns["main"],
+        embedding_model=get_embedder().model_name,
+        path="src/lib.py",
+        chunk_id=str(uuid.uuid4()),
+        indexed_commit=nxt,
+        version=version_now(),
+    )
+    await repo.insert_rows("code_chunks", [chunk])
+    out = await handle_code_branch_diff(ask)
+    assert out.base.git_head == commits["main"] and not out.heads_stable
+    await repo.set_state(ORG, ns["main"], "git_head", nxt)
+    assert (await handle_code_branch_diff(ask)).heads_stable

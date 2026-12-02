@@ -9,8 +9,8 @@ what a merge would do. Both heads are pinned in the answer, and `divergence` giv
 merge-base and ahead/behind counts from the shared git mirror when this process holds it.
 `heads_stable` is false when either head, or the head of an overlap row, moved during the
 reads, when that side was partway through publishing a commit before or after them, or when
-its rows under the prefix hold a file or definition written after its `git_head` for another
-commit: its rows may then hold files of a commit its `git_head` does not name yet.
+its rows under the prefix hold a file, definition or chunk written after its `git_head` for
+another commit: its rows may then hold files of a commit its `git_head` does not name yet.
 
 Both namespaces are authorized before any read (fail closed: one unreadable side refuses
 the call). `overlaps` adds the other namespaces of the repository that Loom itself looks up;
@@ -194,7 +194,7 @@ async def _settled(repo: CodeRepo, org: str, heads: dict[str, str], prefix: str)
     if publishing or after != tuple(heads.values()):
         return False
     unnamed = await asyncio.gather(
-        *(repo.rows_after_head(org, n, head, prefix) for n, head in heads.items())
+        *(repo.rows_after_head(org, n, head, prefix, _chunk_model()) for n, head in heads.items())
     )
     return not any(unnamed)
 

@@ -89,7 +89,7 @@ class FakeRepo:
         else:
             self.state.setdefault(ns, {})[key] = value
 
-    async def rows_after_head(self, org, ns, head, prefix=""):
+    async def rows_after_head(self, org, ns, head, prefix, embedding_model):
         self.reads.append(f"rows:{ns}")
         return any(
             path.startswith(prefix)
