@@ -110,9 +110,9 @@ def _mapped_client(source: _Source, policy: MCPDataPolicy) -> MCPSourceClient:
         ("page", {"_meta": {"extension": "é" * 17}}, MCPDataPolicy(max_string_bytes=32)),
         ("page", {"extension": list(range(64))}, MCPDataPolicy(max_nodes=48)),
         (
-            "unapproved",
+            "approved",
             # Depth is measured from the schema itself, as at startup: True sits at 6.
-            {"outputSchema": {"type": "object", "examples": [[[[[True]]]]]}},
+            {"_meta": {"schema": {"type": "object", "examples": [[[[[True]]]]]}}},
             MCPDataPolicy(max_depth=5),
         ),
     ],
@@ -136,6 +136,17 @@ async def test_discovery_bounds_complete_page_before_filtering(
 
     assert source.cursors == [None]
     assert source.closed
+
+
+@pytest.mark.asyncio
+async def test_a_deep_tool_the_profile_never_calls_does_not_refuse_the_read() -> None:
+    source = _Source()
+    deep: dict[str, Any] = {"type": "string"}
+    for _ in range(12):  # a nested filter schema well past the default depth bound
+        deep = {"type": "object", "properties": {"and": deep}}
+    source.pages[None] = {"tools": [_APPROVED_TOOL, {**_UNAPPROVED_TOOL, "inputSchema": deep}]}
+    async with _mapped_client(source, MCPDataPolicy()) as client:
+        assert (await client.read(_DOCUMENT)).resource_id == _DOCUMENT
 
 
 @pytest.mark.asyncio

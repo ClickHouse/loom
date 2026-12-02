@@ -45,12 +45,11 @@ endpoint itself, refuses non-global addresses and pins the connection to the add
 checked.
 
 The worker checks the connection record when a read starts, before each upstream HTTP
-request and around each MCP operation. After a failed read that did not time out it
-checks once more, so a revocation that landed during the read is reported as the
-refusal it is, not as the upstream error it caused; a read past its deadline answers
-`timeout`. Each limit (content and wire bytes, requests, pages, time) ends the read
-with a fixed status and no upstream text: `unsupported`, `unavailable`, `timeout`,
-`overloaded`, `reconnect` or `denied`.
+request, around each MCP operation and once more after any read that did not time out:
+after a completed read before it replies, and after a failed one so that a revocation
+that landed during the read is reported as the refusal it is, not as the upstream error
+it caused. A byte, request or page limit ends the read as `unsupported`, the deadline as
+`timeout` and a full read slot as `overloaded`, with no upstream text.
 
 A profile digest covers every parsed field and default, so a worker version that adds a
 field or changes a default, like a profile edit, changes the digests that records and

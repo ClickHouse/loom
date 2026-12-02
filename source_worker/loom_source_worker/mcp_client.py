@@ -285,11 +285,17 @@ def _origin(url: str) -> tuple[str, str, int]:
 
 
 _SCHEMA_ANNOTATIONS = frozenset({"title", "description", "default", "examples"})
+# Validation always uses Draft 2020-12, so a root `$schema` naming 2020-12 or draft-07
+# (which agree on every allowed keyword) is only an annotation.
+_SCHEMA_DIALECTS = frozenset(
+    {"https://json-schema.org/draft/2020-12/schema", "http://json-schema.org/draft-07/schema#"}
+)
 _SCHEMA_KEYS = _SCHEMA_ANNOTATIONS | {"enum", "const"}
 _SCHEMA_TYPE_KEYS = {
     "object": {"properties", "required", "additionalProperties", "minProperties", "maxProperties"},
     "array": {"items", "maxItems", "minItems"},
-    "string": {"maxLength", "minLength"},
+    # The 2020-12 validator treats `format` as an annotation and does not assert it.
+    "string": {"maxLength", "minLength", "format"},
     "integer": {"minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum"},
     "number": {"minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum"},
     "boolean": set(),
@@ -347,7 +353,9 @@ def _schema_kind(node: dict[str, Any]) -> str | None:
 
 
 def _schema_children(node: dict[str, Any], *, root: bool = False) -> list[Any]:
-    keys = set(node) - ({"$defs"} if root else set())
+    if root and "$schema" in node and node["$schema"] not in _SCHEMA_DIALECTS:
+        raise MCPSourceError("schema")
+    keys = set(node) - ({"$defs", "$schema"} if root else set())
     if "enum" in node and (not isinstance(node["enum"], list) or len(node["enum"]) > 32):
         raise MCPSourceError("schema")
     if "$ref" in node:
@@ -1067,12 +1075,14 @@ class MCPSourceClient:
             tools = data.get("tools") if isinstance(data, dict) else None
             if not isinstance(tools, list) or len(tools) > limits.max_results:
                 raise MCPSourceError("limit")
-            # Each tool is bounded on its own: a page of max_results tools is in budget.
+            # The page and the approved tool are bounded by the data policy; another tool
+            # is held only to the wire and count limits, since it is never read further.
             _bounded_members(
                 {k: v for k, v in data.items() if k != "tools"}, limits.max_wire_bytes, policy
             )
             for tool in tools:
-                _bounded_members(tool, limits.max_wire_bytes, policy)
+                if isinstance(tool, dict) and tool.get("name") == read.name:
+                    _bounded_members(tool, limits.max_wire_bytes, policy)
             result = types.ListToolsResult.model_validate(data)
             for tool in result.tools:
                 if tool.name in seen:

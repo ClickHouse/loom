@@ -193,14 +193,16 @@ A profile with `read` calls one approved tool instead. Replace the profile's
 - `argument_name`: the argument that carries the selected resource ID.
 - `input_schema` and `output_schema`: JSON Schemas whose top-level type is
   `object`. The tool's `inputSchema` and `outputSchema` in `tools/list` must
-  equal them exactly, or the read is refused. A schema node may use only these
-  keywords; any other keyword, such as `$schema`, `format`, `pattern` or
-  `deprecated`, is refused:
+  equal them exactly, or the read is refused. The root may name its dialect
+  with a `$schema` of Draft 2020-12 or draft-07; validation always uses Draft
+  2020-12. A schema node may use only these keywords; any other keyword, such as
+  `pattern` or `deprecated`, is refused:
   - `type`: one type, or a list of one type and `"null"`.
   - The keywords for that type: `properties`, `required`,
     `additionalProperties` (a boolean or a schema), `minProperties` and
     `maxProperties` for `object`; `items`, `minItems` and `maxItems` for
-    `array`; `minLength` and `maxLength` for `string`; `minimum`, `maximum`,
+    `array`; `minLength`, `maxLength` and the `format` annotation (not
+    asserted) for `string`; `minimum`, `maximum`,
     `exclusiveMinimum` and `exclusiveMaximum` for `integer` and `number`.
   - `enum` with at most 32 values, and `const`.
   - The annotations `title`, `description`, `default` and `examples`.

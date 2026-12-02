@@ -7,7 +7,8 @@ FROM python:3.12-slim@sha256:a6e34c598f2467ed0e9a8d349809fcd8b5c603269512df273a0
 COPY --from=ghcr.io/astral-sh/uv:0.12.2@sha256:069a51314a7bb6031777a9273205fe1b0b19e914ef418207d1338b268df641dd /uv /bin/uv
 WORKDIR /build
 # Dependencies come from source_worker/uv.lock exactly (--locked: the build
-# fails when the lock no longer matches pyproject.toml; hashes checked).
+# fails when the lock no longer matches pyproject.toml; hashes checked). The
+# build backend is pinned by version in pyproject.toml.
 ENV UV_PROJECT_ENVIRONMENT=/opt/venv UV_PYTHON_DOWNLOADS=never UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy
 COPY source_worker/pyproject.toml source_worker/uv.lock ./
 COPY source_worker/loom_source_worker ./loom_source_worker

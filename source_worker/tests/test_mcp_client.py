@@ -635,11 +635,15 @@ def test_mapping_refuses_text_results_and_non_object_schemas() -> None:
             validate_mcp_tool_mapping(refused, policy=MCPDataPolicy())
 
 
+_DIALECT = "https://json-schema.org/draft/2020-12/schema"
+
+
 @pytest.mark.parametrize(
     "schema",
     [
-        {"type": "object", "$schema": "https://json-schema.org/draft/2020-12/schema"},
-        {"type": "object", "properties": {"id": {"type": "string", "format": "uri"}}},
+        {"type": "object", "$schema": "https://json-schema.org/draft/2019-09/schema"},
+        {"type": "object", "properties": {"id": {"type": "string", "$schema": _DIALECT}}},
+        {"type": "object", "properties": {"id": {"type": "integer", "format": "int32"}}},
         {"type": "object", "properties": {"id": {"type": "string", "pattern": "^a"}}},
         {"type": "object", "properties": {"id": {"type": "string", "deprecated": True}}},
     ],
@@ -663,6 +667,10 @@ def test_mapping_refuses_unlisted_schema_keywords(schema: dict[str, Any]) -> Non
             "$defs": {"text": {"type": "string", "maxLength": 100}},
             "properties": {"text": {"$ref": "#/$defs/text", "description": "body"}},
         },
+        # Annotations other SDKs emit: a root dialect and a string format.
+        {"type": "object", "$schema": _DIALECT},
+        {"type": "object", "$schema": "http://json-schema.org/draft-07/schema#"},
+        {"type": "object", "properties": {"id": {"type": "string", "format": "uri"}}},
     ],
 )
 def test_mapping_accepts_listed_schema_keywords(schema: dict[str, Any]) -> None:
