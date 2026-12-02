@@ -204,7 +204,7 @@ describe("SourcesList", () => {
     useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
     sources.listKnowledgeSources.mockResolvedValue({
       enabled: true,
-      sources: [{ ...LISTED.sources[0]!, ...change, items: [{ type: "folder", id: "f1" }] } as KnowledgeSource],
+      sources: [{ ...LISTED.sources[0]!, ...change, items: [{ type: "folder", id: "f1" }] }],
     });
     render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
     await userEvent.click(await screen.findByRole("button", { name: "Actions for design-docs" }));

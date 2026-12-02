@@ -1,4 +1,5 @@
-"""Document sources a namespace's admins register (`knowledge.source.*`): the
+"""Document sources a namespace's admins, or its writers from their own connected
+accounts, register (`knowledge.source.*`): the
 kinds, the name rule, each kind's items and the configuration form a build
 without items reads. Pure: no I/O.
 

@@ -31,10 +31,13 @@ export interface KnowledgeSourceSync {
 export interface KnowledgeSource {
   name: string;
   kind: string;
-  credential_mode?: "shared" | "connected";
+  /** "shared" or "connected"; a later build may write another, which this one serves
+   *  no action for but Retire. */
+  credential_mode?: string;
   owner_subject?: string;
   owned_by_caller?: boolean;
-  access?: "namespace" | "mirrored";
+  /** "namespace" or "mirrored"; a later build may write another. */
+  access?: string;
   /** The ids and filters the source reads, in the form that names ids per kind; {} when
    *  an item has no place in it. Never a credential. */
   config: Record<string, unknown>;

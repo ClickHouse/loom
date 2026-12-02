@@ -261,17 +261,19 @@ function ScopedSourcesList({
       }));
     // The namespace's admin may check, sync or retire another person's connected source; only
     // its owner edits its items or manages its connection.
-    if (s.credential_mode === "connected" && !(connectedManageable && owned))
+    const connected = s.credential_mode === "connected";
+    if (connected && !(connectedManageable && owned))
       return manageable ? disable(closed ? [check, retire] : [check, sync, retire]) : [];
-    if (s.credential_mode !== "connected" && !manageable) return [];
     // Apart from a connected source, the server serves only a shared source its namespace
     // reads: check, sync, rotate, edit and push refuse any other (a mode or access a later
     // build wrote included), and only Retire remains.
-    const shared = (s.credential_mode ?? "shared") === "shared";
-    const served = shared && (s.access ?? "namespace") === "namespace";
-    if (s.credential_mode !== "connected" && !served) return disable([retire]);
+    const served = (s.credential_mode ?? "shared") === "shared" && (s.access ?? "namespace") === "namespace";
+    if (!connected) {
+      if (!manageable) return [];
+      if (!served) return disable([retire]);
+    }
     // With self-service off the deployment refuses a rotation too; a sync still runs.
-    const rotates = state.kind === "ready" && state.selfService && s.credential_mode !== "connected";
+    const rotates = state.kind === "ready" && state.selfService && served;
     const items = closed ? [check, retire] : [check, sync, ...(rotates ? [rotate] : []), retire];
     // Editing items needs the source's details, which the server may withhold from an owner
     // whose account standing it cannot confirm; check, sync, retire and the connection stay.
@@ -295,7 +297,7 @@ function ScopedSourcesList({
         onSelect: () => setConnection({ kind: s.kind }),
       });
     // Push notifications serve only a shared-credential source read by the whole namespace.
-    if (!closed && shared && ["gdrive", "notion", "linear"].includes(s.kind)) {
+    if (!closed && served && ["gdrive", "notion", "linear"].includes(s.kind)) {
       items.splice(items.indexOf(sync) + 1, 0, { label: "Push notifications", icon: "refresh", onSelect: act("push") });
     }
     return disable(items);
