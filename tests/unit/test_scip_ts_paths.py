@@ -99,3 +99,37 @@ def test_patch_then_restore_puts_every_tsconfig_back(tmp_path: Path) -> None:
     assert "restored 1 tsconfig(s)" in _run(tmp_path, "--restore")
     assert tsconfig.read_bytes() == original
     assert not (tmp_path / "web" / "tsconfig.json.scip-bak").exists()
+
+
+def test_patch_keeps_inherited_paths_and_their_base(tmp_path: Path) -> None:
+    _workspace(tmp_path)
+    (tmp_path / "internal").mkdir()
+    (tmp_path / "internal" / "index.ts").write_text("export const i = 1;\n")
+    # No baseUrl: the base's paths resolve from the base's own directory.
+    (tmp_path / "tsconfig.base.json").write_text(
+        json.dumps({"compilerOptions": {"paths": {"@local/internal": ["./internal/index.ts"]}}})
+    )
+    (tmp_path / "web" / "tsconfig.json").write_text(
+        json.dumps({"extends": "../tsconfig.base.json"})
+    )
+    # A baseUrl the package sets itself: the added paths are written against it.
+    api = tmp_path / "api"
+    api.mkdir()
+    (api / "package.json").write_text(json.dumps({"name": "api"}))
+    (api / "tsconfig.json").write_text(
+        json.dumps({"compilerOptions": {"baseUrl": "src", "paths": {"~/*": ["*"]}}})
+    )
+
+    _run(tmp_path)
+    web = json.loads((tmp_path / "web" / "tsconfig.json").read_text())["compilerOptions"]
+    assert web == {
+        "paths": {
+            "@acme/shared": ["../packages/shared/src/index.ts"],
+            "@local/internal": ["../internal/index.ts"],
+        }
+    }
+    api_options = json.loads((api / "tsconfig.json").read_text())["compilerOptions"]
+    assert api_options == {
+        "baseUrl": "src",
+        "paths": {"@acme/shared": ["../../packages/shared/src/index.ts"], "~/*": ["*"]},
+    }

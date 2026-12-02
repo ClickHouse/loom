@@ -511,3 +511,57 @@ def test_unowned_package_json_skips_the_indexer(tmp_path: Path) -> None:
     log = _run(tmp_path, repo, base, head)
     assert _runs(log) == []
     assert not (tmp_path / "delta.json").exists()
+
+
+def test_umbrella_member_keeps_aliases_inherited_from_a_base_tsconfig(tmp_path: Path) -> None:
+    """The rewrite adds workspace paths to the aliases a member inherits.
+
+    `app` extends a base whose `baseUrl` and `paths` map `@local/internal`.
+    A `paths` written into `app` replaces the inherited one, so the rewrite
+    must carry the inherited aliases over and must not replace the inherited
+    `baseUrl`, against which the added paths are written.
+    """
+    repo = tmp_path / "repo"
+    files = {
+        "pnpm-workspace.yaml": 'packages:\n  - "packages/*"\n',
+        "tsconfig.json": json.dumps(
+            {"files": [], "references": [{"path": "packages/app"}, {"path": "packages/lib"}]}
+        ),
+        "tsconfig.base.json": json.dumps(
+            {
+                "compilerOptions": {
+                    "baseUrl": ".",
+                    "paths": {"@local/internal": ["internal/index.ts"]},
+                }
+            }
+        ),
+        "internal/index.ts": "export const i = 1;\n",
+        "packages/app/package.json": json.dumps({"name": "@x/app"}),
+        "packages/app/tsconfig.json": json.dumps(
+            {"extends": "../../tsconfig.base.json", "include": ["src"]}
+        ),
+        "packages/app/src/a.ts": (
+            'import { b } from "@x/lib";\nimport { i } from "@local/internal";\n'
+            "export const a = b + i;\n"
+        ),
+        "packages/lib/package.json": json.dumps(
+            {"name": "@x/lib", "exports": {".": "./dist/index.js"}}
+        ),
+        "packages/lib/tsconfig.json": json.dumps({"include": ["src"]}),
+        "packages/lib/src/index.ts": "export const b = 1;\n",
+    }
+    for rel, text in files.items():
+        path = repo / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    _git(tmp_path, "init", "-q", str(repo))
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+    head = _git(repo, "rev-parse", "HEAD")
+    _run(tmp_path, repo, "--full", head)
+    options = _indexed_tsconfigs(tmp_path)["packages/app"]["compilerOptions"]
+    assert options["paths"] == {
+        "@x/lib": ["packages/lib/src/index.ts"],
+        "@local/internal": ["internal/index.ts"],
+    }
+    assert "baseUrl" not in options

@@ -13,7 +13,10 @@ package's `exports` (and `main` / `types`), mapping each specifier to the
 SOURCE file the build target came from (`dist/` → `src/`, `.js` → `.ts` /
 `.tsx`, an existing file wins), and writes them into the consumer packages'
 `tsconfig.json` — a backup `tsconfig.json.scip-bak` sits beside each, and
-`--restore` puts the originals back. Run it before `scip-typescript index`
+`--restore` puts the originals back. A `paths` written into a tsconfig
+replaces the one its `extends` chain set, so the aliases in effect are
+carried over, and the added entries are written against the `baseUrl` in
+effect, which is left as it is. Run it before `scip-typescript index`
 on a checkout that has no build output; skip it on a built checkout.
 
     python scip_ts_paths.py <checkout> [--restore] [--dry-run]
@@ -27,6 +30,7 @@ import os
 import re
 import sys
 from pathlib import Path
+from typing import Any
 
 _BUILD_DIRS = ("dist", "build", "lib", "out", "esm", "cjs")
 _SRC_EXTS = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
@@ -121,9 +125,19 @@ def _expand_pattern(pkg_dir: Path, key: str, target: str) -> list[tuple[str, str
     return out
 
 
-def paths_for(consumer_dir: Path, packages: list[tuple[str, Path, dict]]) -> dict[str, list[str]]:
+def _relative(path: Path, base: Path, dotted: bool) -> str:
+    """`path` relative to `base`; `dotted` writes the leading `./` that a
+    `paths` entry needs when no `baseUrl` is in effect."""
+    rel = os.path.relpath(path, base).replace(os.sep, "/")
+    return "./" + rel if dotted and not rel.startswith("../") and rel != ".." else rel
+
+
+def paths_for(
+    consumer_dir: Path, packages: list[tuple[str, Path, dict]], base_url: Path | None = None
+) -> dict[str, list[str]]:
     """{specifier: [relative source path]} for every exported subpath of
-    every OTHER workspace package, relative to the consumer's tsconfig."""
+    every OTHER workspace package, relative to the `baseUrl` in effect, or
+    to the consumer's tsconfig when there is none."""
     paths: dict[str, list[str]] = {}
     for name, pkg_dir, data in packages:
         if pkg_dir == consumer_dir:
@@ -153,8 +167,105 @@ def paths_for(consumer_dir: Path, packages: list[tuple[str, Path, dict]]) -> dic
             if src is None:
                 continue
             spec = name if key == "." else name + key[1:]
-            paths[spec] = [os.path.relpath(src, consumer_dir).replace(os.sep, "/")]
+            paths[spec] = [_relative(src, base_url or consumer_dir, base_url is None)]
     return paths
+
+
+def _config_text(path: Path) -> str:
+    """A tsconfig as the project wrote it: the backup of one this script
+    has patched, else the file itself."""
+    backup = path.with_name(path.name + ".scip-bak")
+    return (backup if backup.is_file() else path).read_text(encoding="utf-8")
+
+
+def _parse_tsconfig(text: str) -> dict[str, Any] | None:
+    # tsconfig allows comments and trailing commas; strip them for json
+    # (outside string literals: `"@/*"` is a path pattern, not a comment)
+    stripped = re.sub(
+        r'("(?:\\.|[^"\\])*")|//[^\n]*|/\*.*?\*/',
+        lambda m: m.group(1) or "",
+        text,
+        flags=re.S,
+    )
+    stripped = re.sub(r",(\s*[}\]])", r"\1", stripped)
+    try:
+        cfg = json.loads(stripped)
+    except ValueError:
+        return None
+    return cfg if isinstance(cfg, dict) else None
+
+
+def _extends_target(spec: str, from_dir: Path) -> Path | None:
+    """The file an `extends` entry names, looked up as TypeScript does: a
+    path from the extending config, or a config under `node_modules`."""
+    if spec.startswith((".", "/")):
+        bases = [from_dir / spec]
+    else:
+        bases = [d / "node_modules" / spec for d in (from_dir, *from_dir.parents)]
+    for base in bases:
+        for cand in (base, base.with_name(base.name + ".json"), base / "tsconfig.json"):
+            if cand.is_file():
+                return cand
+    return None
+
+
+def _from_config(value: str, cfg_dir: Path, leaf_dir: Path) -> Path:
+    """A relative option value as a directory: from the config that wrote
+    it, or from the extending config for `${configDir}`."""
+    if value.startswith("${configDir}"):
+        return Path(os.path.normpath(leaf_dir / value[len("${configDir}") :].lstrip("/")))
+    return Path(os.path.normpath(cfg_dir / value))
+
+
+def effective_options(
+    cfg: dict[str, Any], cfg_dir: Path, leaf_dir: Path, depth: int = 0
+) -> tuple[dict[str, Any] | None, Path, Path | None]:
+    """(`paths`, the directory its entries resolve from without a `baseUrl`,
+    the `baseUrl` directory) in effect for a tsconfig. Each option comes from
+    the last config in the `extends` chain that sets it, whole."""
+    paths: dict[str, Any] | None = None
+    paths_dir, base_url = cfg_dir, None
+    ext = cfg.get("extends")
+    specs = [ext] if isinstance(ext, str) else ext if isinstance(ext, list) else []
+    for spec in specs if depth < 32 else []:  # a cycle of extends ends here
+        target = _extends_target(spec, cfg_dir) if isinstance(spec, str) else None
+        try:
+            parent = _parse_tsconfig(_config_text(target)) if target else None
+        except OSError:
+            parent = None
+        if target is None or parent is None:
+            continue
+        p, p_dir, b = effective_options(parent, target.parent, leaf_dir, depth + 1)
+        if p is not None:
+            paths, paths_dir = p, p_dir
+        if b is not None:
+            base_url = b
+    co = cfg.get("compilerOptions")
+    if isinstance(co, dict):
+        if isinstance(co.get("paths"), dict):
+            paths, paths_dir = co["paths"], cfg_dir
+        if isinstance(co.get("baseUrl"), str):
+            base_url = _from_config(co["baseUrl"], cfg_dir, leaf_dir)
+    return paths, paths_dir, base_url
+
+
+def _rebased(paths: dict[str, Any], from_dir: Path, to_dir: Path) -> dict[str, Any]:
+    """Inherited `paths` entries, which resolve from the config that wrote
+    them when no `baseUrl` is set, rewritten to resolve from `to_dir`."""
+    if from_dir == to_dir:
+        return dict(paths)
+    out: dict[str, Any] = {}
+    for key, targets in paths.items():
+        if not isinstance(targets, list):
+            out[key] = targets
+            continue
+        out[key] = [
+            _relative(Path(os.path.normpath(from_dir / t)), to_dir, True)
+            if isinstance(t, str) and not t.startswith("${configDir}") and not os.path.isabs(t)
+            else t
+            for t in targets
+        ]
+    return out
 
 
 def main() -> int:
@@ -176,28 +287,20 @@ def main() -> int:
             continue
         if not tsconfig.exists():
             continue
-        paths = paths_for(pkg_dir, packages)
-        if not paths:
-            continue
-        text = tsconfig.read_text(encoding="utf-8")
-        # tsconfig allows comments and trailing commas; strip them for json
-        # (outside string literals: `"@/*"` is a path pattern, not a comment)
-        stripped = re.sub(
-            r'("(?:\\.|[^"\\])*")|//[^\n]*|/\*.*?\*/',
-            lambda m: m.group(1) or "",
-            text,
-            flags=re.S,
-        )
-        stripped = re.sub(r",(\s*[}\]])", r"\1", stripped)
-        try:
-            cfg = json.loads(stripped)
-        except ValueError:
+        text = _config_text(tsconfig)
+        cfg = _parse_tsconfig(text)
+        if cfg is None:
             print(f"skip {tsconfig}: not parseable", file=sys.stderr)
             continue
+        existing, existing_dir, base_url = effective_options(cfg, pkg_dir, pkg_dir)
+        paths = paths_for(pkg_dir, packages, base_url)
+        if not paths:
+            continue
+        if existing and base_url is None:
+            existing = _rebased(existing, existing_dir, pkg_dir)
         co = cfg.setdefault("compilerOptions", {})
-        existing = co.get("paths") or {}
-        co["paths"] = {**paths, **existing}  # a package's own aliases win
-        co.setdefault("baseUrl", ".")
+        # the aliases already in effect win; the baseUrl in effect stays
+        co["paths"] = {**paths, **(existing or {})}
         if args.dry_run:
             print(f"{tsconfig.relative_to(root)}: +{len(paths)} paths")
             continue
