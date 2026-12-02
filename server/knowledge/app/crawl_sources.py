@@ -19,7 +19,12 @@ from server.clients._vendor import RateLimited, Unreachable, VendorError
 from server.core import request_work
 from server.core.ch import get_client, own_write_reads, set_query_tag
 from server.core.diagnostics import private_work
-from server.core.errors import BackendUnavailableError, OverloadedError, ValidationError
+from server.core.errors import (
+    BackendUnavailableError,
+    BadConfigError,
+    OverloadedError,
+    ValidationError,
+)
 from server.knowledge.api.models_sources import (
     KnowledgeSourceAddInput,
     KnowledgeSourceAddOutput,
@@ -208,8 +213,12 @@ async def add(
     items: list[dict[str, Any]],
 ) -> KnowledgeSourceAddOutput:
     set_query_tag("knowledge.crawl.add")
+    if kind != "gdrive":
+        raise BadConfigError("a crawl source is a gdrive source")
+    if input.crawl_options is None:
+        raise BadConfigError("crawl_options is required for crawl credential mode")
     async with private():
-        if kind != "gdrive" or input.crawl_options is None or not input.credential:
+        if not input.credential:
             raise unavailable()
         source = KnowledgeSource(
             org=input.org,

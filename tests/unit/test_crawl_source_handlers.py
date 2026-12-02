@@ -244,3 +244,16 @@ async def test_a_non_operator_learns_nothing_of_the_items_from_an_update(
         request_work._current.reset(marker)
     # A held and an unheld item answer alike, before the change is compared.
     assert caught.value.to_detail()["code"] == "CREDENTIAL_REFUSED"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("kind", "options"), [("notion", {"subjects": []}), ("gdrive", None)])
+async def test_a_malformed_crawl_add_is_a_bad_config(kind: str, options: Any) -> None:
+    from server.knowledge.api.models_sources import KnowledgeSourceAddInput
+
+    request = KnowledgeSourceAddInput.model_construct(
+        org="org", namespace="team", credential="key", crawl_options=options
+    )
+    with pytest.raises(ValidationError) as caught:
+        await crawl_sources.add(request, name="workspace", kind=kind, config={}, items=[])
+    assert caught.value.to_detail()["code"] == "BAD_CONFIG"

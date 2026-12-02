@@ -159,14 +159,16 @@ and the audit log after an erasure.
 `knowledge.source.update` takes `add_items`, `remove_items` (each also as links) and a
 new `include`, probes what it adds with the stored credential (the same sample rule),
 and writes the source at its next version under the namespace's source lease. Its audit
-row, and `add`'s, names the namespace, the name and the items added and removed, with a
-crawl's `subjects` and every field of a mirrored source's items as keyed hashes (below).
+row names the namespace, the name and the items added and removed, with every field of a
+mirrored source's items as keyed hashes (below). `add`'s row names a shared source's
+items, none of a connected source's, and for a crawl only its delegation proof, with the
+`subjects` as keyed hashes.
 Removing every item is refused (`BAD_CONFIG`); `remove` ends a source. Changing `access`
 is a new source. For a `crawl`, `update` also takes `crawl_options` (its new `subjects`
 and `directory_subject`). A crawl update proves the operator before it compares the
 change, probes the delegation and the directory instead of the items, and its audit row
-counts the items added and removed instead of naming them. Every `update` and `rotate` of a
-crawl needs the same roles as `add`, since its credential reads every listed person's
+counts the items added and removed instead of naming them. Every `update` and `rotate`
+of a crawl needs the same roles as `add`, since its credential reads every listed person's
 drive: a namespace admin without an org-wide role cannot change whose drives it reads,
 what it reads of them (items, `include`) or the key it reads with.
 
