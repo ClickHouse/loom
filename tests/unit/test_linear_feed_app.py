@@ -180,6 +180,21 @@ async def test_configure_refuses_another_provider_before_any_request(
 
 
 @pytest.mark.asyncio
+async def test_a_github_repository_configured_meanwhile_is_refused_untouched(env):
+    async def raced(*_a, **_k):
+        # A GitHub configure of the same name lands while the Linear team is read.
+        env.provider = "github"
+        env.row = {"repository": "acme/ENG", "repository_id": 7, "revision": "1"}
+        return TEAM_DATA
+
+    linear_feed.client.team.side_effect = raced
+    with pytest.raises(FeedInputError, match="another provider"):
+        await configure()
+    assert env.row == {"repository": "acme/ENG", "repository_id": 7, "revision": "1"}
+    assert not env.writes and not env.markers
+
+
+@pytest.mark.asyncio
 async def test_unmarked_repository_on_an_upgraded_record_is_a_github_one(env):
     await configure()
     env.markers.clear()

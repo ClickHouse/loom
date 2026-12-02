@@ -216,14 +216,17 @@ async def configure(
     async with fenced(_key(target)) as uncertain:
         version = await require_owner(ch, org, owner_uuid)
         existing = await store.repository(ch, org, repo)
+        # Another provider's repository, configured meanwhile, is refused untouched.
+        if await _stored_provider(ch, org, repo, version, existing is not None) not in (
+            None,
+            spec.name,
+        ):
+            raise domain.FeedInputError("repository is configured for another provider")
         if existing and existing["repository_id"] != proof.repository_id:
             await _invalidate(ch, existing, uncertain, spec.purpose)
             raise domain.FeedInputError("repository identity changed; use a separate record")
-        if (
-            (existing is None) != (snapshot is None)
-            or (existing and snapshot and str(existing["revision"]) != str(snapshot["revision"]))
-            or await _stored_provider(ch, org, repo, version, existing is not None)
-            not in (None, spec.name)
+        if (existing is None) != (snapshot is None) or (
+            existing and snapshot and str(existing["revision"]) != str(snapshot["revision"])
         ):
             if existing and _restricts(existing, proof):
                 await _invalidate(ch, existing, uncertain, spec.purpose)
