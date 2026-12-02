@@ -73,9 +73,9 @@ class FullIndexFailed(ToolOutputError):
 async def move_checkout(checkout: Path, bare: Path, target: str, cfg: RepoConfig) -> None:
     """Fetch `target` from the bare clone, force-check it out, then the submodules
     exactly at their pins. Never recurse submodules on the fetch: one pin rewritten
-    away upstream fatals the whole fetch. Each step gets a real budget and one retry
-    (the delta's 600 s is sized for a few merges); the fetch reads the bare clone,
-    the submodule pins come from the network."""
+    away upstream fatals the whole fetch. Each step gets `code_git_fetch_timeout_s`
+    and one retry; the fetch reads the bare clone, the submodule pins come from the
+    network. The delta workers move their checkouts under the same budget."""
     await compiler_tier.git(
         checkout,
         *compiler_tier.checkout_fetch_args(bare, target),
