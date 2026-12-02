@@ -549,7 +549,8 @@ questions can receive the definition body within the existing 600-token server b
 pure location and signature questions receive pointers. Large definitions remain
 elided and need a focused read. Returned bodies are delimited as untrusted data.
 It skips explicit memory questions,
-local-only changes and self-contained requests. Ambiguous or empty typed answers do
+local-only changes, self-contained requests and a turn the host writes itself when a
+background command ends (one that opens with `<task-notification>`). Ambiguous or empty typed answers do
 not trigger another automatic lookup. Search pointers are sent only when
 the index labels its own answer low-risk (or, with `LOOM_PROMPT_PACK_MIN_CONF`
 set, from that confidence) and never when it abstains. Under either gate each unit of
@@ -636,6 +637,14 @@ in such a word or in a dotted name with no path, such as `Node.js:` or `ci.yml:`
 line of prose), with a labelled line of prose above the request, or with the labelled lines
 further down, is searched as written.
 
+A request that holds three or more Markdown heading lines (`#` to `######`, then text)
+outside fenced blocks is a filled-in form. The search text leaves out those lines and the
+`_No response_` lines of empty fields: a repository keeps the same headings in its issue
+template and in the code that writes a report for one, and the search ranks those first.
+What is left is searched when it has 12 characters and more than one word; otherwise the
+request is searched as written. The request the plugin sends with its lines keeps its
+headings.
+
 Memory recall's default `first` mode makes one attempt on the first qualifying prompt,
 even if the answer is empty or abstains. A clear named definition, caller or impact
 question skips default recall and leaves that attempt available. Mixed requests for
@@ -645,7 +654,8 @@ Whether a prompt qualifies, names a definition or asks for saved memory is read 
 text as the code pointers' search: the inside of an `<issue>` block, or the request line's
 value of a prompt that opens as labelled lines. A request there that opens `Use only the
 provided source` gets neither recall nor pointers, and one that opens `Remember ...`
-qualifies for recall and gets no pointers. The memory search itself is sent the whole prompt.
+qualifies for recall and gets no pointers. A turn the host writes itself when a background
+command ends qualifies for neither. The memory search itself is sent the whole prompt.
 
 The plugin's startup instructions name no tool to call first, and its `loom-code`
 skill can load automatically. The agent follows the repository's own instruction file

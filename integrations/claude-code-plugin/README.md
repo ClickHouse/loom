@@ -380,7 +380,13 @@ loom mint-token --subject you --org <your-org> --namespaces coding --roles write
 Two lookups can answer a prompt before the model reads it. Each sends the first
 2,000 characters of the prompt to Loom and adds what comes back to the request.
 The code search also sends a longer or multi-line prompt with its lines, up to
-20,000 characters, so the index can read a pasted traceback.
+20,000 characters, so the index can read a pasted traceback. A request that
+holds three or more Markdown heading lines outside fenced blocks is a filled-in
+form: the code search leaves those lines and the `_No response_` lines of empty
+fields out of its search text, because a repository keeps the same headings in
+its issue template, and the text sent with its lines keeps them. A turn the
+host writes itself when a background command ends (it opens with
+`<task-notification>`) starts neither lookup.
 
 | Option           | Variable              | Default | What it does                                                                                                                                                                                                                                                                                                                        |
 | ---------------- | --------------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

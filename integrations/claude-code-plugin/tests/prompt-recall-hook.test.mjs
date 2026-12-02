@@ -154,6 +154,21 @@ test("unqualified prompts leave the first recall available", async (t) => {
   assert.equal(requests.length, 1);
 });
 
+for (const mode of ["first", "on"]) {
+  test(`${mode} recall sends nothing for a host's notice that a background task ended`, async (t) => {
+    const { requests, run } = await fixture(t, PACK, mode);
+    const notice = (command) =>
+      `<task-notification>\n<task-id>b7</task-id>\n<status>completed</status>\n` +
+      `<summary>Background command "${command}" completed (exit code 0)</summary>\n</task-notification>`;
+    // The second names a word the hook reads as a request for saved memory.
+    for (const command of ["Run the parser checks", "Rebuild the lessons index"])
+      assert.deepEqual(await run(notice(command)), { code: 0, out: "", err: "" });
+    assert.equal(requests.length, 0);
+    assert.match((await run("why did this test fail?")).out, /use the unit suite/);
+    assert.equal(requests.length, 1);
+  });
+}
+
 test("recall on attempts each qualifying prompt after an empty answer", async (t) => {
   const { requests, run } = await fixture(t, { blocks: [] }, "on");
   for (const prompt of ["why did this test fail?", "which test should I run?"]) {

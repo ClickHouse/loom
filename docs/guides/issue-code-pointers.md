@@ -121,7 +121,11 @@ The query is built in three steps, in the client:
    that opens as a card of `label: value` lines with a request field, is searched with
    that request alone. Sentences that only tell the agent how to work or answer
    ("Do not edit the tests.", "Reply with a JSON list.") are left out: their words
-   match CI scripts and tests, not the code the request is about.
+   match CI scripts and tests, not the code the request is about. A request that holds
+   three or more Markdown heading lines outside fenced blocks is a filled-in form:
+   those lines and the `_No response_` lines of empty fields are left out too, unless
+   what is left has under 12 characters or one word. A repository keeps the same
+   headings in its issue template, and the search ranks that first.
 2. **Credentials are replaced with `[redacted]`.** Private keys, cloud, code-host and
    chat tokens, `password=…` and `api_key: …` assignments, signed tokens, bearer and
    basic credentials and URL passwords. This covers common shapes only: remove a
@@ -262,8 +266,9 @@ does is unchanged: the agent keeps Loom's tools, and the session is still captur
 The method returns an empty string, the command prints nothing, and the agent gets its
 task unchanged, when:
 
-- the prompt is not a task to search for: under 12 characters, a slash command, thanks
-  or a greeting, a task over supplied text only ("Use only the provided source …"), a
+- the prompt is not a task to search for: under 12 characters, a slash command, a
+  coding agent's own notice that a background command ended (a text that opens with
+  `<task-notification>`), thanks or a greeting, a task over supplied text only ("Use only the provided source …"), a
   search for a literal string, a task about uncommitted work, a question about a change
   in history or about saved memory, or one of the three questions about a named
   definition. No request is sent for these;

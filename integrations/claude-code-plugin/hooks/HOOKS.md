@@ -710,9 +710,18 @@ in.
   (`retrieval_risk`, banded by the deployment's settings); with
   `LOOM_PROMPT_PACK_MIN_CONF` set, when retrieval_confidence is at least that
   value instead. The search reads the request as one line, cut at 2,000
-  characters. A request of more lines or characters goes beside it with its
-  lines, redacted the same way and cut at 20,000 characters (`report`): the
-  index reads the definitions a request names from that text, the innermost
+  characters. A request that holds three or more Markdown heading lines (`#`
+  to `######`, then text) outside fenced blocks is a filled-in form, and the
+  search reads it without those lines and without the `_No response_` lines
+  of empty fields: a repository keeps the same headings in its issue template
+  and in the code that writes a report for one, and the search ranks those
+  first. What is left is searched when it has 12 characters and more than one
+  word; otherwise the request is searched as written. A turn the host writes
+  itself when a background command ends (it opens with `<task-notification>`)
+  is no prompt: it starts no search and no recall.
+  A request of more lines or characters goes beside the query with its
+  lines, headings included, redacted the same way and cut at 20,000
+  characters (`report`): the index reads the definitions a request names from that text, the innermost
   frames of a pasted Python traceback, which are printed last and one to a
   line, and the names spelled as code. A server that does not know the field
   reads the query alone and names the field in `ignored_args`. Under either
