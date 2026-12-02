@@ -281,3 +281,26 @@ async def test_the_store_reads_the_compiler_tier_kinds_by_full_key() -> None:
     assert "tier = 'scip'" in sql and "tombstoned_at IS NULL" in sql
     assert await repo.scip_kinds_for_keys("o", "n", []) == {}
     assert len(ch.statements) == 1
+
+
+def test_held_edges_dedupe_without_comparing_against_every_kept_edge(monkeypatch) -> None:
+    """A file with thousands of references keeps its held edges linear: the identity
+    is tracked in a set, not found by comparing each edge with the list so far."""
+    spec = importlib.util.spec_from_file_location("scip_to_delta_under_test", _CONVERTER)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    compared = [0]
+
+    class _Counted(dict):
+        def __eq__(self, other: object) -> bool:
+            compared[0] += 1
+            return dict.__eq__(self, other)
+
+    make = mod._edge
+    monkeypatch.setattr(mod, "_edge", lambda *a: _Counted(make(*a)))
+    monkeypatch.setattr(mod, "_parse_symbol", lambda symbol: ("b::f", "const", ""))
+    held = [("calls", n, _F) for n in range(1, 51)] + [("calls", 1, _F)]
+    edges = mod._held_edges(held, lambda line: ("a::run", "()"))
+    assert [e["line"] for e in edges] == list(range(1, 51))
+    assert compared[0] == 0

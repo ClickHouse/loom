@@ -398,6 +398,7 @@ def _held_edges(held: list[tuple[str, int, str]], enclosing) -> list[dict]:
     go in the file's `held_edges`, apart from `edges`: the apply moves one into `edges`
     when the stored compiler-tier row of the target is a function, and drops it otherwise."""
     out: list[dict] = []
+    seen: set[tuple] = set()
     for edge_kind, line, sym in held:
         encl = enclosing(line)
         target = _parse_symbol(sym)
@@ -405,9 +406,10 @@ def _held_edges(held: list[tuple[str, int, str]], enclosing) -> list[dict]:
             continue
         tq, _tkind, tsig = target
         if (tq, tsig) != encl:
-            edge = _edge(edge_kind, encl, tq, tsig, line)
-            if edge not in out:
-                out.append(edge)
+            key = (edge_kind, encl, tq, tsig, line)
+            if key not in seen:
+                seen.add(key)
+                out.append(_edge(edge_kind, encl, tq, tsig, line))
     return out
 
 
