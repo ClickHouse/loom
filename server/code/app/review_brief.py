@@ -321,7 +321,8 @@ async def _rationale_section(
     from server.memory.app.code_plane_reads import decisions_for_paths
 
     most = settings.code_review_brief_rationale_paths
-    rows = ((payload.get("sections") or {}).get("paths") or {}).get("rows") or []
+    paths_sec = (payload.get("sections") or {}).get("paths") or {}
+    rows = paths_sec.get("rows") or []
     paths = [str(r["path"]) for r in sorted(rows, key=lambda r: r.get("class") != PATH_CLASS_SRC)]
     try:
         trunk = trunk_namespace(org, ns)
@@ -352,8 +353,10 @@ async def _rationale_section(
         paths_full=read.paths_full,
         links_skipped=read.links_skipped,
         refused=read.refused,
-        # the stored list may hold fewer paths than the PR changed once it is this long
-        paths_maybe_cut=len(rows) >= rb.IMPACT_SEED_FILES,
+        # the stored rows are the first `PATHS_ROWS` of `rows_total`; a brief of payload
+        # version 1 stored impact's list, which may stop at its seed files
+        paths_maybe_cut=len(rows) < int(paths_sec.get("rows_total") or 0)
+        or (int(payload.get("v") or 0) < 2 and len(rows) >= rb.IMPACT_SEED_FILES),
         # a brief stored without a diff or a file list says nothing of the PR's paths
         no_paths=not rows,
         budget_tokens=settings.code_review_brief_rationale_tokens,

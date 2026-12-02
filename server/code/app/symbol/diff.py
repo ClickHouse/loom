@@ -11,6 +11,8 @@ from typing import Any, NamedTuple
 
 from server.code.domain.extract.treesitter import lang_for_path
 from server.code.domain.index import coverage_runs as cr
+from server.code.domain.index.test_gate import is_test_path
+from server.code.domain.index.verdicts import is_graphed_path
 
 # What a diff's changed lines are matched against. A class is a definition a diff can edit
 # outside every method (an attribute, a decorator), and a line of its body is not the
@@ -373,3 +375,16 @@ def _touched_rows_for_diff(
         kept.values(), key=lambda r: (rank[r["via"]], str(r["path"]), int(r["start_line"] or 0))
     )
     return out, list(dict.fromkeys(sid for r in out for sid in r["tier_ids"])), unmapped
+
+
+def unmapped_changes(definitions: list[dict[str, Any]], changes: dict[str, list[Hunk]]) -> bool:
+    """Whether a changed line of a source file sits in no function the index holds:
+    outside every definition, in a class body, or in a file with no definition row
+    (code.test_gate's `unmapped_changes`). A test file's lines are not counted: its
+    functions are leaves of the graph. The touched functions are then a floor."""
+    src = {p: h for p, h in changes.items() if h and is_graphed_path(p) and not is_test_path(p)}
+    rows = [r for r in definitions if str(r["path"]) in src]
+    touched, _, missed = _touched_rows_for_diff(rows, src)
+    held = {str(r["path"]) for r in rows}
+    in_class = any(str(r.get("kind")) == "class" for r in touched)
+    return bool(missed) or in_class or any(p not in held for p in src)

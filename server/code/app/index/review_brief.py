@@ -128,10 +128,13 @@ MAX_SETTINGS = 8
 MAX_COVERAGE_SETTINGS = 4
 MAX_BLAME_RANGES = 5
 MAX_DIFF_CHARS = 200_000  # CodeImpactInput.diff's cap
-# The changed files the brief's impact read seeds from; the stored paths section lists
-# these plus the files of the diff's hunks, so a list this long may be cut.
+# The changed files the brief's impact read seeds from.
 # not a setting: CodeImpactInput.files' max_length
 IMPACT_SEED_FILES = 50
+# The paths section stores the first this many changed paths as rows (impact's
+# `paths_seen` cut); `rows_total` counts them all, and its verdict and causes read all.
+# not a setting: it bounds a stored row list
+PATHS_ROWS = 200
 MAX_BLAME_RANGE_LINES = 400  # code.blame_range's own cap
 
 CallOp = Callable[[str, dict[str, Any]], Awaitable[dict[str, Any]]]
@@ -172,6 +175,8 @@ class DiffFacts:
     paths: list[str] = field(default_factory=list)
     deleted: dict[str, list[tuple[int, int]]] = field(default_factory=dict)
     added: dict[str, list[tuple[int, int]]] = field(default_factory=dict)
+    # NEW-side numbers of the added lines that hold nothing but whitespace
+    blank: dict[str, set[int]] = field(default_factory=dict)
     settings: list[tuple[str, str]] = field(default_factory=list)  # (name, source)
 
 
@@ -266,9 +271,16 @@ class _Insertions:
     deletes a line and adds one changed it."""
 
     runs: dict[str, list[tuple[int, int]]]
+    blank: dict[str, set[int]]
     path: str = ""
     lines: list[int] = field(default_factory=list)
     deletes: bool = False
+
+    def add(self, path: str, line_no: int, text: str) -> None:
+        self.path = path
+        self.lines.append(line_no)
+        if not text.strip():
+            self.blank.setdefault(path, set()).add(line_no)
 
     def end(self) -> None:
         if self.lines and self.path and not self.deletes:
@@ -293,7 +305,7 @@ def parse_diff(diff: str) -> DiffFacts:
     old_cursor = new_cursor = 0
     in_hunk = False
     seen_settings: dict[str, str] = {}
-    inserted = _Insertions(facts.added)
+    inserted = _Insertions(facts.added, facts.blank)
     for line in diff.splitlines():
         if not line.startswith(("+", "-", "\\")) or line.startswith(("+++ ", "--- ")):
             inserted.end()  # a context line or a header ends the change block
@@ -327,8 +339,7 @@ def parse_diff(diff: str) -> DiffFacts:
             inserted.deletes = True
             old_cursor += 1
         elif marker == "+":
-            inserted.path = new_path
-            inserted.lines.append(new_cursor)
+            inserted.add(new_path, new_cursor, line[1:])
             new_cursor += 1
         else:
             continue
@@ -453,6 +464,17 @@ def failure_cause(op: str, exc: BaseException) -> str:
     return f"{op}:{type(exc).__name__}"
 
 
+def refused(exc: BaseException) -> bool:
+    """Whether a read raised because its request is invalid, as it will on every build (a
+    compiler-tier name past an op's 300-character field): the subject is left out as a
+    cap is, and the brief is stored, where a read that failed is not."""
+    from pydantic import ValidationError as RequestInvalid
+
+    from server.core.errors import ValidationError
+
+    return isinstance(exc, RequestInvalid | ValidationError)
+
+
 def failed_reads(sections: dict[str, dict[str, Any]]) -> list[str]:
     """`<section>:<read>` for each read of the brief's sections that raised (a section's
     `failed`). A brief with any is served and not stored, so the next read builds it
@@ -542,9 +564,10 @@ BriefVerdict = Literal[
     "gaps", "no_source_change", "nothing_to_check", "covered_no_gaps", "unsettled"
 ]
 BRIEF_VERDICTS: tuple[BriefVerdict, ...] = get_args(BriefVerdict)
-# The causes a build adds when a fan-out cap left subjects out: `not_claimed:<n>` on
-# `tests` (touched functions and settings no coverage claim was read for), `not_read:<n>`
-# on `symbols` (touched functions past `MAX_SYMBOL_ROWS`), `history` and `settings`.
+# The causes a build adds when a fan-out cap, or a request the op refuses (`refused`),
+# left subjects out: `not_claimed:<n>` on `tests` (touched functions and settings no
+# coverage claim was read for), `not_read:<n>` on `symbols` (touched functions past
+# `MAX_SYMBOL_ROWS`), `history`, `settings` and `blame`.
 NOT_CLAIMED = "not_claimed"
 NOT_READ = "not_read"
 # Section verdicts that leave nothing open.
@@ -554,6 +577,9 @@ _SETTLED_RATIONALE = frozenset({"clear", "none"})
 # A symbols verdict under which the brief cannot say which functions the PR touched: the
 # section failed (`unknown`) or the index could not answer.
 _UNREAD_SYMBOLS = frozenset({"unknown", *ABSTAIN_VERDICTS})
+# An open brief's `overlay_note` when its overlay is off (`pr_overlay`'s reasons): the
+# symbols are the base's alone.
+_OVERLAY_OFF = frozenset({"head_not_in_mirror", "no_merge_base", "no_repo_entry"})
 
 
 def brief_verdict(
@@ -571,9 +597,10 @@ def brief_verdict(
     - `unsettled`, when what the brief is of was not read in full: no changed path
       (`paths:no_paths`), an unread diff (`paths:diff_unread`), a symbols read that
       could not answer (`symbols:<verdict>`, with `symbols:<op>:<error>` when it raised)
-      or was cut (`symbols:not_read:<n>`), an open PR's partial overlay
-      (`overlay:partial`), a brief stored at an older payload `version`, which records
-      no cap or failed read (`brief:v<n>`);
+      or was cut (`symbols:not_read:<n>`), a changed source line in no function it
+      holds (`symbols:unmapped_changes`), an open PR's overlay that was off
+      (`overlay:<reason>`) or partial (`overlay:partial`), a brief stored at an older
+      payload `version`, which records no cap or failed read (`brief:v<n>`);
     - `no_source_change`: every changed path is a test, a document, configuration or
       outside the index;
     - `unsettled`, when a check did not run in full: a read of `tests`, `history` or
@@ -581,8 +608,8 @@ def brief_verdict(
       this call or `unknown` (`rationale:<verdict>`), or a claim, record or setting
       that did not decide (`<section>:<verdict>`);
     - `nothing_to_check`: the PR touches only the wiring the symbols section collapses;
-      any other PR with no claim (hunks outside every function, `symbols:<verdict>`)
-      is `unsettled`;
+      any other PR with no claim (a change only in a language the call graph is not
+      built for, `symbols:<verdict>`) is `unsettled`;
     - `covered_no_gaps`: every claim says `covered_by`, the regression record is clean
       or file-level, every setting is known and the rationale clear.
 
@@ -614,7 +641,8 @@ def brief_verdict(
         if c.startswith(NOT_READ) or c == CAUSE_UNMAPPED or c in failed
     ]
     if overlay_note:
-        unread.append("overlay:partial")
+        # why the overlay is off (`no_merge_base`), or what it did not read
+        unread.append(f"overlay:{overlay_note if overlay_note in _OVERLAY_OFF else 'partial'}")
     if version < PAYLOAD_VERSION:
         unread.append(f"brief:v{version}")
     if unread:
@@ -670,13 +698,13 @@ def wiring_kind(qualified_name: str, *, lines: int, path: str) -> str:
     definition `lines` (its parser extent; 0 when unknown) says is one line, such as
     `bool isDeterministic() const override { return false; }`."""
     from server.code.domain.extract.edges_treesitter import is_constructor_name
-    from server.code.domain.extract.registration import INTERFACE_METHODS, is_registration_caller
+    from server.code.domain.extract.registration import is_registration_caller
     from server.code.domain.extract.treesitter import lang_for_path
 
     if lang_for_path(path) == "cpp" and is_registration_caller(qualified_name):
         return WIRING_REGISTRATION
     bare = class_member(qualified_name)[1]
-    if bare == INTERFACE_METHODS[0]:
+    if bare == "create":  # the factory among `registration.INTERFACE_METHODS`
         return WIRING_FACTORY
     if is_constructor_name(qualified_name) or bare in _PY_CONSTRUCTORS:
         return WIRING_CONSTRUCTOR
@@ -957,6 +985,8 @@ class BriefInputs:
     indexed_commit: str = ""
     path_prefixes: tuple[str, ...] = ()
     author: str = ""  # The PR author's login, for the revert prior
+    # An open PR: its diff is the head's, which the index does not hold
+    open: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -986,6 +1016,7 @@ __all__ = [
     "EMPTY",
     "FAILED",
     "IMPACT_SEED_FILES",
+    "PATHS_ROWS",
     "NOT_BOUND",
     "NOT_BUILT",
     "NOT_CLAIMED",
@@ -1014,6 +1045,7 @@ __all__ = [
     "names_in",
     "parse_diff",
     "rationale_section",
+    "refused",
     "row_names",
     "serve",
     "source_stems",

@@ -1460,7 +1460,7 @@ A merged PR's review brief: the point read of what the ingest built at merge —
 | `overlay` | `bool` | On the wire only for `open: true`. |
 | `overlay_head_sha` | `str` | The open PR's head the brief was read or built at; '' when the mirror lacks it. |
 | `overlay_added` | `int` | Functions the open PR adds (the symbols section's `via: added` rows). |
-| `overlay_note` | `str` | Why no open brief exists (`head_not_in_mirror` \| `no_merge_base` \| `no_repo_entry`); when one was served, '' or how many changed files its overlay did not fully read (a brief whose overlay left files unreached is not stored). |
+| `overlay_note` | `str` | Why no open brief exists (`head_not_in_mirror` \| `no_merge_base` \| `no_repo_entry`); when one was served, '', why its overlay was off (the same reasons), or how many changed files its overlay did not fully read (a brief whose overlay was… |
 | `tier` | `str` | The tier served. |
 | `built_at` | `str` | When the brief was built (ISO-8601 UTC); '' when `source` is missing. |
 | `indexed_commit` | `str` | The fast-tier watermark the brief was built against; '' when it was unread. |
@@ -1468,7 +1468,7 @@ A merged PR's review brief: the point read of what the ingest built at merge —
 | `tokens_used` | `int` | Estimated tokens of the sections served. |
 | `token_budget` | `int` | The budget the sections were cut to: the request's, else the tier's. |
 | `decisions` | `dict[str, bool]` | one-bit answers read off the section verdicts: test_only, symbol_with_regressions, uncovered_symbol, randomized_setting, deleted_lines_blamed |
-| `sections` | `dict[str, dict[str, Any]]` | name -> {status, verdict, epistemic, causes, rows, rows_total, tokens, truncated}; `failed` names the reads of a section that raised, among its causes; `symbols` adds `collapsed` ({registration \| factory \| constructor \| one_line: count})… |
+| `sections` | `dict[str, dict[str, Any]]` | name -> {status, verdict, epistemic, causes, rows, rows_total, tokens, truncated}; `rows_total` counts every row, of which `paths` stores the first 200; `failed` names the reads of a section that raised, among its causes; `symbols` adds… |
 | `trace_run_id` | `str` | Id of this call's trace row; pass it to `code.outcome`. |
 
 ## `code.scip_ingest`

@@ -83,15 +83,27 @@ def test_a_pr_that_changed_no_file_is_stored_without_a_diff(
     assert len(_build(monkeypatch, git_ok=False, changed=[]).inserted) == 1
 
 
-def test_an_open_brief_without_its_diff_is_served_unstored(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    ("git_ok", "note", "stored"),
+    [
+        (False, "", False),  # no diff
+        (True, "no_merge_base", False),  # the overlay was off: the base's functions alone
+        (True, "2 changed file(s) not reached: the request's parse time was spent", False),
+        (True, "", True),
+    ],
+)
+def test_an_open_brief_that_is_partial_is_served_unstored(
+    monkeypatch: pytest.MonkeyPatch, git_ok: bool, note: str, stored: bool
 ) -> None:
     async def run(git_dir: str, *args: str) -> str:
-        raise gitrepo.GitError("fatal: bad revision")
+        if not git_ok:
+            raise gitrepo.GitError("fatal: bad revision")
+        return "diff --git a/src/a.cpp b/src/a.cpp\n"
 
     async def build_brief(inp: Any, **kw: Any) -> dict[str, Any]:
-        assert inp.diff == ""
-        return {"pr_number": inp.pr_number, "merge_sha": "", "sections": {}}
+        assert inp.open and bool(inp.diff) is git_ok
+        out = {"pr_number": inp.pr_number, "merge_sha": "", "sections": {}}
+        return {**out, "overlay_note": note} if note else out
 
     async def call(*a: Any, **kw: Any) -> Any:
         return None
@@ -114,7 +126,7 @@ def test_an_open_brief_without_its_diff_is_served_unstored(
             call=call,
         )
     )
-    assert repo.inserted == [] and payload["stored"] is False
+    assert (len(repo.inserted), payload.get("stored", True)) == (int(stored), stored)
 
 
 def test_a_brief_one_of_whose_reads_raised_is_served_unstored(

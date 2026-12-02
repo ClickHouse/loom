@@ -22,6 +22,7 @@ from server.code.app.index.review_brief import (
     NOT_BUILT,
     NOT_CLAIMED,
     NOT_READ,
+    PATHS_ROWS,
     PAYLOAD_VERSION,
     SECTION_ORDER,
     SERVED,
@@ -32,6 +33,7 @@ from server.code.app.index.review_brief import (
     WIRING_REGISTRATION,
     BriefInputs,
     CallOp,
+    DiffFacts,
     blame_verdict,
     canonical,
     class_member,
@@ -43,12 +45,15 @@ from server.code.app.index.review_brief import (
     history_verdict,
     parse_diff,
     paths_verdict,
+    refused,
     section,
     settings_verdict,
     source_stems,
     tests_verdict,
     wiring_kind,
 )
+from server.code.domain.index.epistemic import CAUSE_UNMAPPED
+from server.code.domain.index.verdicts import VERDICT_NO_SEEDS_IN_HUNKS
 
 logger = logging.getLogger(__name__)
 
@@ -90,12 +95,12 @@ async def build_brief(
     sections["paths"] = _paths_section(impact, paths, inp)
     every_touched = list((impact or {}).get("touched_symbols") or [])
     touched = every_touched[:MAX_SYMBOL_ROWS]
-    fn_rows = await _function_rows(inp, repo, [str(t.get("path") or "") for t in touched] or paths)
+    fn_paths = [*(str(t.get("path") or "") for t in touched), *filter(_source_path, paths)]
+    fn_rows, fn_whole = await _function_rows(inp, repo, fn_paths)
     if impact is not None:
         sections["symbols"] = await _symbols_section(
-            impact, touched, inp, repo, fn_rows, added=facts.added
+            impact, every_touched, inp, repo, fn_rows, facts=facts, fn_whole=fn_whole
         )
-        _cut(sections["symbols"], NOT_READ, len(every_touched) - len(touched))
     ranked = sorted(
         sections["symbols"].get("rows") or [],
         key=lambda r: (-int(r.get("callers_hop1") or 0), str(r.get("qualified_name") or "")),
@@ -133,12 +138,14 @@ async def build_brief(
     ordered = {n: sections[n] for n in SECTION_ORDER}
     built_at = (now or (lambda: datetime.now(UTC)))().replace(microsecond=0)
     # The count of functions the open PR adds rides from the impact read (the symbols
-    # section is capped at 30 rows); the key is absent on a merged brief
+    # section is capped at 30 rows), and why its overlay was off or what it left out; the
+    # keys are absent on a merged brief
     extra: dict[str, Any] = {}
-    if impact is not None and impact.get("overlay"):
-        extra["overlay_added"] = int(impact.get("overlay_added") or 0)
+    if inp.open and impact is not None:
+        if impact.get("overlay"):
+            extra["overlay_added"] = int(impact.get("overlay_added") or 0)
         if impact.get("overlay_note"):
-            extra["overlay_note"] = str(impact["overlay_note"])  # what the overlay left out
+            extra["overlay_note"] = str(impact["overlay_note"])
     return {
         **extra,
         "v": PAYLOAD_VERSION,
@@ -154,9 +161,22 @@ async def build_brief(
 
 
 def _cut(sec: dict[str, Any], cause: str, left: int) -> None:
-    """Name in `sec`'s causes how many subjects a cap left out of it, when any."""
-    if left > 0:
-        sec["causes"].append(f"{cause}:{left}")
+    """Name in `sec`'s causes how many subjects a cap left out of it, when any, added to
+    the count a cause of that name already holds."""
+    if left <= 0:
+        return
+    prior = [c for c in sec["causes"] if c.startswith(f"{cause}:")]
+    left += sum(int(c.rsplit(":", 1)[1]) for c in prior)
+    sec["causes"] = [*(c for c in sec["causes"] if c not in prior), f"{cause}:{left}"]
+
+
+def _source_path(path: str) -> bool:
+    """A file of a language the call graph is built for, and not a test: what impact's
+    `unmapped_changes` reads, and where the brief looks for the functions a PR adds."""
+    from server.code.domain.index.test_gate import is_test_path
+    from server.code.domain.index.verdicts import is_graphed_path
+
+    return is_graphed_path(path) and not is_test_path(path)
 
 
 def _paths_section(
@@ -165,7 +185,8 @@ def _paths_section(
     """Every changed path with its class (impact's where it read the path, which knows the
     paths the index does not hold, else `verdicts.paths_seen`'s), and as causes what of the
     PR impact did not read: the diff (`diff_unread`), its tail past `MAX_DIFF_CHARS`
-    (`diff_cut`), the source paths past its file list (`not_read:<n>`)."""
+    (`diff_cut`), the source paths past its file list (`not_read:<n>`). The rows are the
+    first `PATHS_ROWS` paths; `rows_total`, the verdict and the causes count every one."""
     from server.code.domain.index.verdicts import PATH_CLASS_SRC, paths_seen
 
     read = {
@@ -182,30 +203,44 @@ def _paths_section(
     unread = sum(1 for r in rows if r["class"] == PATH_CLASS_SRC and r["path"] not in read)
     if impact is not None and unread:
         causes.append(f"{NOT_READ}:{unread}")
-    return section(SERVED, verdict=paths_verdict(rows), epistemic="exact", causes=causes, rows=rows)
+    out = section(
+        SERVED,
+        verdict=paths_verdict(rows),
+        epistemic="exact",
+        causes=causes,
+        rows=rows[:PATHS_ROWS],
+        note=f"the first {PATHS_ROWS} of {len(rows)} changed paths"
+        if len(rows) > PATHS_ROWS
+        else "",
+    )
+    out["rows_total"] = len(rows)
+    return out
 
 
 _CLASS_KINDS = ("class", "struct")
 
 
-async def _function_rows(inp: BriefInputs, repo: Any, paths: list[str]) -> list[dict[str, Any]]:
-    """The functions and classes the index holds in the touched paths — read once,
-    shared by the symbols section (ids for the caller counts, the extents and the classes
-    the collapse reads). Empty when the repo has no such read."""
+async def _function_rows(
+    inp: BriefInputs, repo: Any, paths: list[str]
+) -> tuple[list[dict[str, Any]], bool]:
+    """(the functions and classes the index holds in the touched paths and the PR's source
+    paths, whether that is every one of them). Read once, shared by the symbols section:
+    the functions the PR adds, the ids for the caller counts, the extents and the classes
+    the collapse reads, and the lines it maps. Not whole when the read failed or reached
+    its 60 paths or 400 rows."""
     from server.code.store.index.symbols import FUNCTION_KINDS
 
-    wanted = list(dict.fromkeys(p for p in paths if p))[:60]
+    wanted = list(dict.fromkeys(p for p in paths if p))
     if repo is None or not wanted:
-        return []
+        return [], repo is not None
     try:
-        return list(
-            await repo.functions_for_paths(
-                inp.org, inp.ns, wanted, limit=400, kinds=(*FUNCTION_KINDS, *_CLASS_KINDS)
-            )
+        rows = await repo.functions_for_paths(
+            inp.org, inp.ns, wanted[:60], limit=400, kinds=(*FUNCTION_KINDS, *_CLASS_KINDS)
         )
     except Exception as e:  # noqa: BLE001 — decoration; the sections degrade
         logger.info("review_brief: functions_for_paths failed for PR %s: %s", inp.pr_number, e)
-        return []
+        return [], False
+    return list(rows), len(wanted) <= 60 and len(rows) < 400
 
 
 async def _symbols_section(
@@ -213,39 +248,35 @@ async def _symbols_section(
     touched: list[dict[str, Any]],
     inp: BriefInputs,
     repo: Any,
-    fn_rows: list[dict[str, Any]] | None = None,
+    fn_rows: list[dict[str, Any]],
     *,
-    added: dict[str, list[tuple[int, int]]] | None = None,
+    facts: DiffFacts,
+    fn_whole: bool,
 ) -> dict[str, Any]:
-    rows: list[dict[str, Any]] = [
-        {
-            "qualified_name": str(t.get("qualified_name") or ""),
-            "path": str(t.get("path") or ""),
-            "start_line": int(t.get("start_line") or 0),
-            "tier": str(t.get("tier") or ""),
-            "callers_hop1": 0,
-            "fan_in": 0,
-            "fan_in_nontest": 0,
-            # A function the open PR adds (overlay seed); the key rides only then, so a
-            # merged brief carries no such key
-            **({"via": "added"} if str(t.get("via") or "") == "added" else {}),
-        }
-        for t in touched
-    ]
+    """The functions impact touched and, on a merged PR, the ones it adds (`_added_rows`),
+    the first `MAX_SYMBOL_ROWS` of them with their callers, less the wiring it adds
+    (`_collapse`). An open PR's index rows are its base's and its diff its head's: its
+    added functions come from the overlay, and nothing folds."""
+    added = [] if inp.open else _added_rows(fn_rows, facts.added, touched)
+    listed = [*touched, *added]
+    rows = [_symbol_row(t) for t in listed[:MAX_SYMBOL_ROWS]]
     ids: dict[tuple[str, str], list[str]] = {}
     if rows and repo is not None:
         try:
-            ids = await _decorate_callers(rows, inp, repo, fn_rows or [])
+            ids = await _decorate_callers(rows, inp, repo, fn_rows)
         except Exception as e:  # noqa: BLE001 — counts are decoration
             logger.info("review_brief: caller counts failed for PR %s: %s", inp.pr_number, e)
     rows.sort(key=lambda r: (-int(r["callers_hop1"]), r["qualified_name"], r["path"]))
     verdict = str(impact.get("verdict") or "") or ("touched" if rows else "no_symbols")
-    # An open PR's index rows are its base's and its added lines its head's: nothing folds
+    if added and verdict == VERDICT_NO_SEEDS_IN_HUNKS:
+        verdict = "touched"  # impact touched none, and the PR adds these
     kept, collapsed = (
-        (rows, {})
-        if impact.get("overlay")
-        else await _collapse(rows, fn_rows or [], ids, added or {}, inp, repo)
+        (rows, {}) if inp.open else await _collapse(rows, fn_rows, ids, facts.added, inp, repo)
     )
+    causes = [str(c) for c in (impact.get("causes") or [])]
+    if CAUSE_UNMAPPED in causes and fn_whole and not inp.open:
+        if not _unmapped(inp.diff, facts, fn_rows, listed):
+            causes.remove(CAUSE_UNMAPPED)  # each such line is in a function the PR adds
     by_hop: dict[Any, Any] = dict(impact.get("by_hop_counts") or {})
     hop1 = int(by_hop.get(1) or by_hop.get("1") or 0)
     folded = sum(collapsed.values())
@@ -254,14 +285,97 @@ async def _symbols_section(
         SERVED,
         verdict=verdict,
         epistemic=str(impact.get("epistemic") or "lower_bound"),
-        causes=[str(c) for c in (impact.get("causes") or [])],
+        causes=causes,
         rows=kept,
         note=f"{note}; {hop1} hop-1 call sites in total" if rows else "",
     )
     if collapsed:
         # The key rides only when the brief folded something
         out["collapsed"] = collapsed
+    _cut(out, NOT_READ, len(listed) - len(rows))
     return out
+
+
+def _symbol_row(t: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "qualified_name": str(t.get("qualified_name") or ""),
+        "path": str(t.get("path") or ""),
+        "start_line": int(t.get("start_line") or 0),
+        "tier": str(t.get("tier") or ""),
+        "callers_hop1": 0,
+        "fan_in": 0,
+        "fan_in_nontest": 0,
+        # A function the PR adds: an open PR's overlay seed, or a merged PR's definition
+        # in lines it adds; the key rides only then
+        **({"via": "added"} if str(t.get("via") or "") == "added" else {}),
+    }
+
+
+def _added_rows(
+    fn_rows: list[dict[str, Any]],
+    added: dict[str, list[tuple[int, int]]],
+    touched: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """The functions a merged PR adds, as `touched_symbols` rows with `via: added`: a
+    function of a source file whose first line lies in a run of lines the diff adds where
+    it deletes none. The index's rows at its head hold the merged PR's own lines while the
+    file has not changed since. Impact maps a diff on its old side, where an added function
+    has no line, so it touches none of these."""
+    seen = {
+        (
+            str(t.get("path") or ""),
+            str(t.get("qualified_name") or ""),
+            int(t.get("start_line") or 0),
+        )
+        for t in touched
+    }
+    out: list[dict[str, Any]] = []
+    for f in sorted(fn_rows, key=lambda f: (str(f.get("path")), int(f.get("start_line") or 0))):
+        path, qn, start = str(f["path"]), str(f["qualified_name"]), int(f.get("start_line") or 0)
+        if str(f.get("kind")) in _CLASS_KINDS or (path, qn, start) in seen:
+            continue
+        if _source_path(path) and any(a <= start <= b for a, b in added.get(path) or []):
+            out.append(
+                {"qualified_name": qn, "path": path, "start_line": start, "tier": f.get("tier")}
+                | {"via": "added"}
+            )
+    return out
+
+
+def _unmapped(
+    diff: str, facts: DiffFacts, fn_rows: list[dict[str, Any]], listed: list[dict[str, Any]]
+) -> bool:
+    """Whether a changed source line sits in no function the section lists or folds. A
+    line the PR removes or replaces is read as impact reads it (`diff.unmapped_changes`);
+    a line it adds where it deletes none is read on the new side, where the index's rows
+    at its head hold it: it is mapped when it is blank or a listed function's extent holds
+    it, so a comment, an include or a class member the PR adds is not."""
+    from server.code.app.symbol.diff import (
+        DEFINITION_KINDS,
+        _parse_unified_diff_full,
+        unmapped_changes,
+    )
+
+    _, _, changes = _parse_unified_diff_full(diff)
+    removed = {p: [h._replace(inserted=()) for h in hs if h.removed] for p, hs in changes.items()}
+    defs = [f for f in fn_rows if str(f.get("kind")) in DEFINITION_KINDS]
+    if unmapped_changes(defs, {p: hs for p, hs in removed.items() if hs}):
+        return True
+    names = {(str(r.get("path") or ""), str(r.get("qualified_name") or "")) for r in listed}
+    held: dict[str, list[tuple[int, int]]] = {}
+    for f in fn_rows:
+        key = (str(f.get("path")), str(f.get("qualified_name")))
+        if key in names and str(f.get("kind")) not in _CLASS_KINDS:
+            held.setdefault(key[0], []).append(
+                (int(f.get("start_line") or 0), int(f.get("end_line") or 0))
+            )
+    return any(
+        n not in facts.blank.get(p, set()) and not any(a <= n <= b for a, b in held.get(p, []))
+        for p, runs in facts.added.items()
+        if _source_path(p)
+        for start, end in runs
+        for n in range(start, end + 1)
+    )
 
 
 # A factory or a constructor whose call sites outside a registration are all in methods of
@@ -409,16 +523,19 @@ def _definition_row(row: dict[str, Any], fn_rows: list[dict[str, Any]]) -> dict[
     """The index's definition of the touched function `row`, with its extent, or None when
     the extent is not known. `functions_for_paths` gives one row per definition: where both
     tiers hold it, the compiler row carries the parser's extent, and its `tier_ids` when
-    the two ids differ (`symbol_rank._prefer_scip`). A file the parser holds no row of has
-    only the compiler's one-line spans, so none of its extents is known. Of several rows of
-    the name (C++ overloads) the one whose extent holds the touched line."""
+    the two ids differ (`symbol_rank._prefer_scip`). A row only the compiler tier holds (a
+    file the parser does not read, a function a macro expands to) spans its first line
+    alone, so its extent is not known. Of several rows of the name (C++ overloads) the one
+    whose extent holds the touched line."""
     path, qn, line = row["path"], row["qualified_name"], int(row.get("start_line") or 0)
-    defs = [
-        f for f in fn_rows if str(f.get("path")) == path and str(f.get("kind")) not in _CLASS_KINDS
+    own = [
+        f
+        for f in fn_rows
+        if str(f.get("path")) == path
+        and str(f.get("qualified_name")) == qn
+        and str(f.get("kind")) not in _CLASS_KINDS
+        and _parsed(f)
     ]
-    if not any(_parsed(f) for f in defs):
-        return None
-    own = [f for f in defs if str(f.get("qualified_name")) == qn]
     if len(own) == 1:
         return own[0]
     holding = [
@@ -516,10 +633,12 @@ async def _tests_section(
     results = await asyncio.gather(*tasks, return_exceptions=True)
     rows: list[dict[str, Any]] = []
     causes: list[str] = []
+    left = 0  # claims an op refused to read: a cap
     epistemic = "lower_bound"
     for (kind, subject), res in zip(subjects, results[: len(subjects)], strict=True):
         if isinstance(res, BaseException):
-            causes.append(failure_cause("coverage_claim", res))
+            left += refused(res)
+            causes += [] if refused(res) else [failure_cause("coverage_claim", res)]
             continue
         # The claim's strongest evidence tier and the tests of that tier alone, by their
         # repository paths: a count of the claim's every tier would carry the grep of a
@@ -540,7 +659,8 @@ async def _tests_section(
     if home_wanted:
         res = results[-1]
         if isinstance(res, BaseException):
-            causes.append(failure_cause("test_home", res))
+            left += refused(res)
+            causes += [] if refused(res) else [failure_cause("test_home", res)]
         else:
             rows.append(
                 {
@@ -556,7 +676,7 @@ async def _tests_section(
             )
     if rows and all(r.get("epistemic") == "exact" for r in rows if r.get("kind") != "home"):
         epistemic = "exact"
-    return section(
+    out = section(
         SERVED,
         verdict=tests_verdict(rows),
         epistemic=epistemic,
@@ -564,6 +684,8 @@ async def _tests_section(
         rows=rows,
         failed=causes,  # every cause here is a read that raised
     )
+    _cut(out, NOT_CLAIMED, left)
+    return out
 
 
 async def _settings_section(
@@ -585,9 +707,11 @@ async def _settings_section(
     )
     rows: list[dict[str, Any]] = []
     causes: list[str] = []
+    left = 0  # settings an op refused to read: a cap
     for (name, source), res in zip(settings, results, strict=True):
         if isinstance(res, BaseException):
-            causes.append(failure_cause("setting_facts", res))
+            left += refused(res)
+            causes += [] if refused(res) else [failure_cause("setting_facts", res)]
             continue
         rand = dict(res.get("randomized_in_ci") or {})
         hist = list(res.get("history") or [])
@@ -603,7 +727,7 @@ async def _settings_section(
                 "tests_total": int(res.get("tests_total") or 0),
             }
         )
-    return section(
+    out = section(
         SERVED,
         verdict=settings_verdict(rows),
         epistemic="exact" if rows else "lower_bound",
@@ -611,6 +735,8 @@ async def _settings_section(
         rows=rows,
         failed=causes,  # every cause here is a read that raised
     )
+    _cut(out, NOT_READ, left)
+    return out
 
 
 async def _history_section(call: CallOp, inp: BriefInputs, names: list[str]) -> dict[str, Any]:
@@ -627,9 +753,11 @@ async def _history_section(call: CallOp, inp: BriefInputs, names: list[str]) -> 
     )
     rows: list[dict[str, Any]] = []
     causes: list[str] = []
+    left = 0  # functions an op refused to read: a cap
     for name, res in zip(names, results, strict=True):
         if isinstance(res, BaseException):
-            causes.append(failure_cause("symbol_history", res))
+            left += refused(res)
+            causes += [] if refused(res) else [failure_cause("symbol_history", res)]
             continue
         s = dict(res.get("summary") or {})
         rows.append(
@@ -654,7 +782,7 @@ async def _history_section(call: CallOp, inp: BriefInputs, names: list[str]) -> 
             r["qualified_name"],
         )
     )
-    return section(
+    out = section(
         SERVED,
         verdict=history_verdict(rows),
         epistemic="lower_bound",
@@ -663,6 +791,8 @@ async def _history_section(call: CallOp, inp: BriefInputs, names: list[str]) -> 
         failed=causes,  # every cause here is a read that raised
         note="touch is file-level unless `qa` is true on the row; every count is a floor",
     )
+    _cut(out, NOT_READ, left)
+    return out
 
 
 async def _blame_section(
@@ -696,10 +826,12 @@ async def _blame_section(
     causes: list[str] = []
     failed: list[str] = []
     exact = True
+    left = 0  # ranges an op refused to read: a cap
     for (p, s, e), res in zip(ranges, results, strict=True):
         if isinstance(res, BaseException):
-            failed.append(failure_cause("blame_range", res))
-            causes.append(failed[-1])
+            left += refused(res)
+            failed += [] if refused(res) else [failure_cause("blame_range", res)]
+            causes += failed[-1:] if not refused(res) else []
             exact = False
             continue
         exact = exact and str(res.get("epistemic") or "") == "exact"
@@ -724,7 +856,7 @@ async def _blame_section(
         for c in res.get("causes") or []:
             if str(c) not in causes:
                 causes.append(str(c))
-    return section(
+    out = section(
         SERVED,
         verdict=blame_verdict(rows, ranges=len(ranges)),
         epistemic="exact" if exact and rows else "lower_bound",
@@ -733,6 +865,8 @@ async def _blame_section(
         note="blame is exact for last touched, not for introduced",
         failed=failed,
     )
+    _cut(out, NOT_READ, left)
+    return out
 
 
 async def _tracker_section(
@@ -1020,6 +1154,7 @@ async def build_for_open(
         indexed_commit=head,
         path_prefixes=path_prefixes,
         author=author,
+        open=True,
     )
     payload = await build_brief(inp, call=overlay_call(pr_number, call), repo=repo)
     payload["overlay"] = True
@@ -1029,10 +1164,12 @@ async def build_for_open(
     # instead of the one a later request completes
     failed = failed_reads(payload.get("sections") or {})
     diff_unread = bool(changed_paths) and not diff
-    overlay_partial = po.NOT_REACHED in str(payload.get("overlay_note") or "")
+    note = str(payload.get("overlay_note") or "")
+    off = note in (po.HEAD_NOT_IN_MIRROR, po.NO_MERGE_BASE, po.NO_REPO)
+    overlay_partial = off or po.NOT_REACHED in note
     if store and (failed or diff_unread or overlay_partial):
         logger.info(
-            "review_brief: open PR %s served unstored (diff unread %s, overlay partial %s,"
+            "review_brief: open PR %s served unstored (diff unread %s, overlay off or partial %s,"
             " failed reads %s)",
             pr_number,
             diff_unread,

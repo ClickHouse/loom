@@ -33,6 +33,7 @@ from server.code.app.symbol.diff import (
     DEFINITION_KINDS,
     _parse_unified_diff_full,
     _touched_rows_for_diff,
+    unmapped_changes,
 )
 from server.code.app.symbol.dispatch import _dispatch_missing, _dispatch_seeds
 from server.code.app.symbol.edges import (
@@ -59,7 +60,6 @@ from server.code.domain.index.verdicts import (
     impact_reason,
     impact_verdict,
     is_abstain,
-    is_graphed_path,
     verdict_is_exact,
 )
 from server.code.domain.index.verdicts import paths_seen as _paths_seen
@@ -160,7 +160,7 @@ async def _diff_seeds(
     """Diff shape: (seed paths, the index's function rows in them, the touched rows, the
     ids the walk seeds, the definitions the diff touches and those of its files as
     code.test_gate reads them: classes included, the index's rows only, none of a test
-    file; whether a changed source line sits in no function, `_unmapped_changes`). The
+    file; whether a changed source line sits in no function, `unmapped_changes`). The
     changed lines narrow whole files to the functions actually edited, which is
     what makes this sharper than a flat file-level reaching set; the functions an open PR
     adds are seeds the index lacks, appended as tier `overlay`."""
@@ -178,7 +178,7 @@ async def _diff_seeds(
     # Classes are read so that a line of a class body is not taken for the method below it;
     # the radius is seeded by functions only.
     touched_rows, _, _ = _touched_rows_for_diff(definitions, changes)
-    unmapped = _unmapped_changes(definitions, changes, touched_rows)
+    unmapped = unmapped_changes(definitions, changes)
     # The radius is seeded by a changed test function too. The test links are not: a
     # changed test file is a row on its own evidence, as in code.test_gate.
     gate_rows = (
@@ -194,23 +194,6 @@ async def _diff_seeds(
         seed_ids = list(dict.fromkeys([*seed_ids, *(str(r["symbol_id"]) for r in added_rows)]))
         symbol_rows = [*symbol_rows, *(s.row() for s in overlay.symbols)]
     return seed_paths, symbol_rows, touched_rows, seed_ids, gate_rows, unmapped
-
-
-def _unmapped_changes(
-    definitions: list[dict[str, Any]],
-    changes: dict[str, list[Any]],
-    touched: list[dict[str, Any]],
-) -> bool:
-    """Whether a changed line of a source file sits in no function the index holds:
-    outside every definition, in a class body, or in a file with no definition row
-    (code.test_gate's `unmapped_changes`). A test file's lines are not counted: its
-    functions are leaves of the graph. The touched functions are then a floor."""
-    src = {p: h for p, h in changes.items() if h and is_graphed_path(p) and not is_test_path(p)}
-    rows = [r for r in definitions if str(r["path"]) in src]
-    _, _, missed = _touched_rows_for_diff(rows, src)
-    held = {str(r["path"]) for r in rows}
-    in_class = any(str(r.get("kind")) == "class" and str(r["path"]) in src for r in touched)
-    return bool(missed) or in_class or any(p not in held for p in src)
 
 
 async def _test_links(

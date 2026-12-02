@@ -6,6 +6,7 @@ point."""
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import json
 from datetime import UTC, datetime
@@ -225,6 +226,11 @@ def test_the_brief_verdict_is_read_off_the_section_verdicts() -> None:
         "unsettled",
         ["overlay:partial"],
     )
+    # an open brief whose overlay was off holds the base's functions alone
+    assert rb.brief_verdict(secs(), overlay_note="no_merge_base") == (
+        "unsettled",
+        ["overlay:no_merge_base"],
+    )
     # a brief stored before its caps and failed reads were recorded cannot settle
     assert rb.brief_verdict(secs(), version=1) == ("unsettled", ["brief:v1"])
     assert rb.brief_verdict(secs(tests="uncovered"), version=1) == ("gaps", ["uncovered_symbol"])
@@ -257,9 +263,17 @@ def test_the_brief_verdict_is_read_off_the_section_verdicts() -> None:
     wiring = secs(tests="no_subjects", history="no_symbols")
     wiring["symbols"]["collapsed"] = {"registration": 1}
     assert rb.brief_verdict(wiring) == ("nothing_to_check", [])
+    # every hunk outside a function: impact names the lines it mapped to none
+    unmapped = secs(
+        symbols=("no_seeds_in_hunks", ["unmapped_changes"]),
+        tests="no_subjects",
+        history="no_symbols",
+    )
+    assert rb.brief_verdict(unmapped) == ("unsettled", ["symbols:unmapped_changes"])
+    # a change only in a language the call graph is not built for
     assert rb.brief_verdict(
-        secs(symbols="no_seeds_in_hunks", tests="no_subjects", history="no_symbols")
-    ) == ("unsettled", ["symbols:no_seeds_in_hunks"])
+        secs(symbols="no_indexed_paths", tests="no_subjects", history="no_symbols")
+    ) == ("unsettled", ["symbols:no_indexed_paths"])
     # the wire's values are the five, and '' when no brief was found
     from typing import get_args
 
@@ -755,6 +769,80 @@ async def test_a_failing_op_fails_its_section_open_and_the_rest_stand() -> None:
         ],
     )
 
+    # every read refused its request, as it will on every build: the subjects are left
+    # out as a cap leaves them, no read failed, and the brief may be stored
+    from server.core.errors import ValidationError
+
+    payload = await review_brief_build.build_brief(
+        _inputs(),
+        call=_Calls(fail={*failing, "code.blame_range"}, error=ValidationError),
+        repo=_Repo(),
+        tracker_rows=_tracker_not_bound,
+        now=_fixed_now,
+    )
+    secs = payload["sections"]
+    assert rb.failed_reads(secs) == []
+    assert [secs[n]["causes"] for n in ("tests", "history", "settings", "blame")] == [
+        ["not_claimed:5"],
+        ["not_read:2"],
+        ["not_read:3"],
+        ["not_read:2"],
+    ]
+    assert rb.brief_verdict(secs) == (
+        "unsettled",
+        ["tests:not_claimed:5", "history:not_read:2", "settings:not_read:3", "rationale:unread"],
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_compiler_tier_name_past_a_field_limit_is_refused_not_failed() -> None:
+    """The brief's op seam builds each op's input model: a name past `symbol`'s 300
+    characters (a compiler-tier name with its anonymous-namespace path and parameter list)
+    is refused before the read, on every build."""
+    name = "DB::$anonymous_namespace_src/Functions/getMacro.cpp::" + "f(" + "int, " * 60 + ")"
+    with pytest.raises(Exception) as raised:
+        await h.call_code_op("code.coverage_claim", {"org": ORG, "namespace": NS, "symbol": name})
+    assert rb.refused(raised.value)
+    assert not rb.refused(TimeoutError()) and not rb.refused(RuntimeError())
+
+
+def test_the_paths_section_stores_its_first_rows_and_counts_every_path() -> None:
+    docs = [f"docs/en/page{i:03}.md" for i in range(250)]
+    paths = [*docs, "src/Core/Settings.cpp"]
+    sec = review_brief_build._paths_section(None, paths, dataclasses.replace(_inputs()))
+    assert len(sec["rows"]) == rb.PATHS_ROWS and sec["rows_total"] == 251
+    assert sec["verdict"] == "src"  # the source path past the stored rows
+    assert sec["note"] == "the first 200 of 251 changed paths"
+
+
+@pytest.mark.asyncio
+async def test_an_open_brief_whose_overlay_was_off_names_why() -> None:
+    """Impact's overlay could not read the PR's head: the brief holds the base's functions
+    alone, folds nothing, and its verdict names why."""
+
+    class _Off(_Calls):
+        async def __call__(self, op: str, body: dict[str, Any]) -> dict[str, Any]:
+            out = await super().__call__(op, body)
+            if op == "code.impact":
+                out = {**out, "overlay": False, "overlay_note": "no_merge_base"}
+            return out
+
+    payload = await review_brief_build.build_brief(
+        dataclasses.replace(_inputs(), open=True),
+        call=_Off(),
+        repo=_Repo(),
+        tracker_rows=_tracker_not_bound,
+        now=_fixed_now,
+    )
+    assert payload["overlay_note"] == "no_merge_base" and "overlay_added" not in payload
+    symbols = payload["sections"]["symbols"]
+    assert "collapsed" not in symbols
+    # (the fixture's claims say `uncovered`, a gap that comes first)
+    assert rb.brief_verdict({"symbols": symbols}, overlay_note=payload["overlay_note"]) == (
+        "unsettled",
+        ["overlay:no_merge_base"],
+    )
+
 
 class _CutCalls(_Calls):
     """Impact as it answers a request cut to its caps: the first fifty files, the first
@@ -914,6 +1002,8 @@ class _WiringRepo:
                 ["s-const", "s-const-ts"],
             ),
             _fn("s-exec", _MACRO, f"{macro}::executeImpl", 50, 80, "scip"),
+            # a function a macro expands to: only the compiler tier holds it, one line
+            _fn("s-macro", _MACRO, f"{macro}::getReturnTypeImpl", 45, 45, "scip"),
             _fn("s-free", _SETTING, "DB::create", 1, 3),
             # a `create` that parses its arguments
             _fn("s-create2", _SETTING, "DB::FunctionGetSetting::create", 10, 40, "scip"),
@@ -937,7 +1027,8 @@ class _WiringRepo:
     async def caller_counts(self, org: str, ns: str, definitions: dict[str, str]) -> Any:
         if self.counts_fail:
             raise RuntimeError("edges down")
-        assert definitions["s-ctor-ts"] == "s-ctor"  # every tier id, by its definition
+        # every tier id, by its definition
+        assert definitions.get("s-ctor-ts", "s-ctor") == "s-ctor"
         out: dict[str, dict[str, int]] = {}
         for tid, d in definitions.items():
             n, reg = self.SITES.get(tid, (0, 0))
@@ -967,38 +1058,78 @@ class _WiringRepo:
         return None
 
 
+_NEW_FILES = (_MACRO, _SETTING, _STORAGE, _SCIP_ONLY)
+
+
 class _WiringCalls(_Calls):
-    """Impact touches every definition but the classes and the overload the diff does not
-    reach, and reads every file; `covered` claims every subject covered, `overlay` answers
-    as for an open PR."""
+    """Impact as it answers a diff: its touched functions and `unmapped_changes` from the
+    mapping code.impact runs (`symbol.diff`) over the index's rows, every file read.
+    `covered` claims every subject covered; `overlay` answers as for an open PR, whose
+    overlay seeds the functions of the files it adds."""
 
     def __init__(self, *, covered: bool = False, overlay: bool = False) -> None:
         super().__init__()
         self.covered, self.overlay = covered, overlay
 
     async def __call__(self, op: str, body: dict[str, Any]) -> dict[str, Any]:
+        from server.code.app.symbol.diff import (
+            _parse_unified_diff_full,
+            _touched_rows_for_diff,
+            unmapped_changes,
+        )
+
         if op == "code.coverage_claim" and self.covered:
             self.calls.append((op, body))
             return {"verdict": "covered_by", "strongest_tier": "exact", "tests": []}
         if op != "code.impact":
             return await super().__call__(op, body)
         self.calls.append((op, body))
-        fns = await _WiringRepo().functions_for_paths()
-        return {
-            **_impact_out(),
-            "touched_symbols": [
-                {k: f[k] for k in ("qualified_name", "path", "start_line", "tier")}
+        _, _, changes = _parse_unified_diff_full(body["diff"])
+        # the rows of the paths it was asked about, as impact reads them
+        seeds = {*body["files"], *changes}
+        fns = [f for f in await _WiringRepo().functions_for_paths() if f["path"] in seeds]
+        touched, _, _ = _touched_rows_for_diff(fns, changes)
+        keys = ("qualified_name", "path", "start_line", "tier")
+        rows = [{k: t[k] for k in keys} for t in touched if t["kind"] != "class"]
+        if self.overlay:
+            rows += [
+                {**{k: f[k] for k in keys}, "tier": "overlay", "via": "added"}
                 for f in fns
-                if f["kind"] != "class" and f["symbol_id"] != "s-name2"
-            ],
+                if f["path"] in _NEW_FILES and f["kind"] != "class"
+            ]
+        return {
+            "touched_symbols": rows,
+            "by_hop_counts": {1: 7},
+            "verdict": "" if rows else "no_seeds_in_hunks",
+            "epistemic": "lower_bound",
+            "causes": ["unmapped_changes"] if unmapped_changes(fns, changes) else [],
             "paths_seen": [{"path": p, "class": "src"} for p in body["files"]],
             **({"overlay": True} if self.overlay else {}),
         }
 
 
 def _wiring_inputs() -> rb.BriefInputs:
-    paths = [_MACRO, _SETTING, _STORAGE, _SCIP_ONLY, _FACTORY]
+    paths = [*_NEW_FILES, _FACTORY]
     return dataclasses.replace(_inputs(), diff=_WIRING_DIFF, changed_paths=paths)
+
+
+def test_impact_maps_no_line_of_a_file_the_pr_adds() -> None:
+    """code.impact reads a diff on its old side, where a new file has no line: its
+    functions are not touched and each of its runs is a change in no function."""
+    from server.code.app.symbol.diff import (
+        _parse_unified_diff_full,
+        _touched_rows_for_diff,
+        unmapped_changes,
+    )
+
+    fns = asyncio.run(_WiringRepo().functions_for_paths())
+    _, _, changes = _parse_unified_diff_full(_WIRING_DIFF)
+    touched, _, unmapped = _touched_rows_for_diff(fns, changes)
+    assert {t["qualified_name"] for t in touched} == {
+        "DB::FunctionFactory::isDeterministic",
+        "DB::FunctionFactory::registerFunction",
+    }
+    assert unmapped == 4 and unmapped_changes(fns, changes)
 
 
 @pytest.mark.asyncio
@@ -1009,12 +1140,16 @@ async def test_the_symbols_section_collapses_the_wiring_the_pr_adds_and_nothing_
     payload = await review_brief_build.build_brief(
         _wiring_inputs(), call=calls, repo=repo, tracker_rows=_tracker_not_bound, now=_fixed_now
     )
-    sym = payload["sections"]["symbols"]
-    # kept: a registry method every registration calls, a `create` of 31 lines, a
+    secs = payload["sections"]
+    sym = secs["symbols"]
+    # Impact touches the factory's two changed members; the brief reads the functions of
+    # the four files the PR adds off the index's rows at its head (`via: added`) and
+    # keeps: a registry method every registration calls, a `create` of 31 lines, a
     # one-line override a caller only the parser saw calls, the factory's members the PR
-    # changes (a one-line override among them), an overload whose sibling shares its
-    # count, a definition whose extent the parser does not hold, a free `create`, a
-    # registration of 60 lines, and a function only a registration calls
+    # changes (a one-line override among them), two overloads that share a count, a
+    # function only the compiler tier holds (in a file the parser reads, and in one it
+    # does not), a free `create`, a registration of 60 lines, and a function only a
+    # registration calls
     kept = [
         "DB::FunctionFactory::registerFunction",
         "DB::IFactoryWithAliases::registerAlias",
@@ -1023,13 +1158,19 @@ async def test_the_symbols_section_collapses_the_wiring_the_pr_adds_and_nothing_
         "DB::FunctionGetMacro::useDefaultImplementationForConstants",
         "DB::FunctionFactory::isDeterministic",
         "DB::FunctionGetMacro::getName",
+        "DB::FunctionGetMacro::getName",
+        "DB::FunctionGetMacro::getReturnTypeImpl",
         "DB::FunctionGetSettingOrDefault::isDeterministic",
         "DB::create",
         "DB::registerStorageFoo",
     ]
     assert [r["qualified_name"] for r in sym["rows"]] == kept
+    assert {r["qualified_name"] for r in sym["rows"] if "via" not in r} == {
+        "DB::FunctionFactory::registerFunction",
+        "DB::FunctionFactory::isDeterministic",
+    }
     assert sym["collapsed"] == {"registration": 2, "factory": 1, "constructor": 1, "one_line": 1}
-    assert sym["note"].startswith("10 touched functions and 5 collapsed;")
+    assert sym["note"].startswith("12 touched functions and 5 collapsed;")
     # the callers are read once, in both tiers, for the factories and constructors with
     # outside sites: the constructor's one site is in the parser's edges
     assert repo.asked == [["s-ctor", "s-ctor-ts"]]
@@ -1038,10 +1179,14 @@ async def test_the_symbols_section_collapses_the_wiring_the_pr_adds_and_nothing_
     assert claimed == set(kept[:6])
     history = {b["name"] for op, b in calls.calls if op == "code.symbol_history"}
     assert history == set(kept[:6])
-    assert rb.brief_verdict(payload["sections"]) == (
-        "unsettled",
-        ["tests:not_claimed:4", "history:not_read:4", "rationale:unread"],
+    assert (secs["tests"]["causes"], secs["history"]["causes"]) == (
+        ["not_claimed:6"],
+        ["not_read:6"],
     )
+    # the files the PR adds hold lines outside every function (the fixture's lines 1-9
+    # of `getMacro.cpp`): those changes were checked by nothing
+    assert sym["causes"] == ["unmapped_changes"]
+    assert rb.brief_verdict(secs) == ("unsettled", ["symbols:unmapped_changes"])
 
     # callers read failed: a constructor whose one site is unread stays
     payload = await review_brief_build.build_brief(
@@ -1056,16 +1201,70 @@ async def test_the_symbols_section_collapses_the_wiring_the_pr_adds_and_nothing_
         "factory": 1,
         "one_line": 1,
     }
-    # call sites uncounted, or an open PR (its index rows are its base's): nothing folds
-    for repo, calls in (
-        (_WiringRepo(counts_fail=True), _WiringCalls()),
-        (_WiringRepo(), _WiringCalls(overlay=True)),
+    # call sites uncounted, or an open PR (its index rows are its base's, its added
+    # functions the overlay's): nothing folds
+    for inp, repo, calls in (
+        (_wiring_inputs(), _WiringRepo(counts_fail=True), _WiringCalls()),
+        (
+            dataclasses.replace(_wiring_inputs(), open=True),
+            _WiringRepo(),
+            _WiringCalls(overlay=True),
+        ),
     ):
         payload = await review_brief_build.build_brief(
-            _wiring_inputs(), call=calls, repo=repo, tracker_rows=_tracker_not_bound, now=_fixed_now
+            inp, call=calls, repo=repo, tracker_rows=_tracker_not_bound, now=_fixed_now
         )
         sym = payload["sections"]["symbols"]
-        assert "collapsed" not in sym and len(sym["rows"]) == 15
+        assert "collapsed" not in sym and len(sym["rows"]) == 17
+
+
+# A registration the PR adds to `getSetting.cpp` after line 68, behind a blank line
+_ADDED_REGISTRATION = (
+    f"diff --git a/{_SETTING} b/{_SETTING}\n--- a/{_SETTING}\n+++ b/{_SETTING}\n"
+    "@@ -68,0 +69,7 @@\n+\n+REGISTER_FUNCTION(GetSetting)\n+{\n"
+    "+    factory.registerFunction<FunctionGetSetting>();\n"
+    '+    factory.registerAlias("getSettingAlias", "getSetting");\n+    // aliases\n+}\n'
+)
+
+
+@pytest.mark.asyncio
+async def test_a_pr_that_adds_only_wiring_has_nothing_to_check() -> None:
+    """Impact maps the inserted registration to no function; the brief reads it on the new
+    side, where the index's rows hold it, folds it and drops the cause. A line the PR adds
+    outside every function keeps the cause."""
+    inp = dataclasses.replace(_inputs(), diff=_ADDED_REGISTRATION, changed_paths=[_SETTING])
+    payload = await review_brief_build.build_brief(
+        inp,
+        call=_WiringCalls(),
+        repo=_WiringRepo(),
+        tracker_rows=_tracker_not_bound,
+        now=_fixed_now,
+    )
+    calls_impact = _WiringCalls()
+    impact = await calls_impact(
+        "code.impact", {"org": ORG, "namespace": NS, "diff": inp.diff, "files": [_SETTING]}
+    )
+    assert impact["causes"] == ["unmapped_changes"] and impact["touched_symbols"] == []
+    secs = payload["sections"]
+    sym = secs["symbols"]
+    assert (sym["verdict"], sym["rows"], sym["causes"]) == ("touched", [], [])
+    assert sym["collapsed"] == {"registration": 1}
+    with_rationale = {**secs, "rationale": {"verdict": "none"}}
+    assert rb.brief_verdict(with_rationale) == ("nothing_to_check", [])
+
+    # and a member the PR adds at the end of the file, in no function
+    tail = "@@ -79,0 +87 @@\n+static int counter = 0;\n"
+    inp = dataclasses.replace(inp, diff=_ADDED_REGISTRATION + tail)
+    payload = await review_brief_build.build_brief(
+        inp,
+        call=_WiringCalls(),
+        repo=_WiringRepo(),
+        tracker_rows=_tracker_not_bound,
+        now=_fixed_now,
+    )
+    secs = {**payload["sections"], "rationale": {"verdict": "none"}}
+    assert secs["symbols"]["collapsed"] == {"registration": 1}
+    assert rb.brief_verdict(secs) == ("unsettled", ["symbols:unmapped_changes"])
 
 
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -1411,9 +1610,24 @@ async def test_rationale_is_unknown_when_the_trunk_is_refused(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("stored", "verdict"), [(50, "unknown"), (49, "clear")])
-async def test_a_stored_path_list_of_fifty_may_be_cut_and_is_never_clear(
-    wired: dict[str, Any], monkeypatch: pytest.MonkeyPatch, stored: int, verdict: str
+@pytest.mark.parametrize(
+    ("stored", "total", "v", "verdict"),
+    [
+        # payload version 1 stored impact's list, which stops at its 50 seed files
+        (50, 50, 1, "unknown"),
+        (49, 49, 1, "clear"),
+        # version 2 stores every changed path up to `PATHS_ROWS` and counts them all
+        (50, 50, 2, "clear"),
+        (50, 300, 2, "unknown"),
+    ],
+)
+async def test_a_stored_path_list_that_may_be_cut_is_never_clear(
+    wired: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    stored: int,
+    total: int,
+    v: int,
+    verdict: str,
 ) -> None:
     from server.code.app import memory_links
     from server.memory.app import code_plane_reads
@@ -1441,15 +1655,18 @@ async def test_a_stored_path_list_of_fifty_may_be_cut_and_is_never_clear(
     monkeypatch.setattr(settings, "code_review_brief_rationale_paths", 50)
     paths = [{"path": f"src/f{i}.cpp", "class": "src"} for i in range(stored)]
     payload = {
+        "v": v,
         "pr_number": 117354,
         "merge_sha": SHA,
-        "sections": {"paths": rb.section(rb.SERVED, verdict="src", rows=paths)},
+        "sections": {
+            "paths": {**rb.section(rb.SERVED, verdict="src", rows=paths), "rows_total": total}
+        },
     }
     wired["repo"] = _HandlerRepo(stored={"payload": json.dumps(payload)})
     out = await h.handle_code_review_brief(CodeReviewBriefInput(pr_number=117354))
     sec = out.sections["rationale"]
     assert sec["rows"][0]["verdict"] == "clear" and sec["verdict"] == verdict
-    assert sec["causes"] == (["paths_maybe_cut"] if stored == 50 else [])
+    assert sec["causes"] == (["paths_maybe_cut"] if verdict == "unknown" else [])
 
 
 @pytest.mark.asyncio

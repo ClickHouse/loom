@@ -1648,3 +1648,84 @@ async def test_file_qualified_symbol_keeps_overloads_and_declines_other_files(co
     assert any(name.endswith("Other::insert") for name in names)
     limited = await repo.symbols_by_name(org, ns, "insert", path="src/S.cpp", limit=1)
     assert len(limited) == 1 and limited[0]["path"] == "src/S.cpp"
+
+
+_GET_FOO = b"""#include <Functions/IFunction.h>
+
+namespace DB
+{
+class FunctionGetFoo : public IFunction
+{
+public:
+    static constexpr auto name = "getFoo";
+    static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionGetFoo>(); }
+    String getName() const override { return name; }
+    ColumnPtr executeImpl(const ColumnsWithTypeAndName & args, size_t rows) const override
+    {
+        auto col = args[0].column->cloneEmpty();
+        for (size_t i = 0; i < rows; ++i)
+            col->insertDefault();
+        return col;
+    }
+};
+
+REGISTER_FUNCTION(GetFoo)
+{
+    factory.registerFunction<FunctionGetFoo>();
+}
+}
+"""
+
+
+async def test_a_stored_brief_of_a_pr_that_adds_a_file_answers_with_its_verdict(
+    code_env, monkeypatch
+) -> None:
+    """A merged PR adds one file: impact maps none of its lines, so the brief reads the
+    functions it adds off the index's rows at the merge (`via: added`), folds its wiring,
+    and keeps its class's own lines as a change in no function. The stored brief answers
+    with the verdict, and its claims carry the strongest tier's tests."""
+    from server.code.api.models_review import CodeReviewBriefInput
+    from server.code.app.index import review_brief as rb
+    from server.code.app.index.review_brief_build import brief_row, build_brief
+    from server.code.app.review_brief import call_code_op, handle_code_review_brief
+    from server.embedding.fake import fake_model_name
+    from server.settings import settings
+
+    repo, org, ns = code_env
+    monkeypatch.setattr(settings, "code_intel_enabled", True)
+    monkeypatch.setattr(settings, "embedding_model", fake_model_name(settings.embedding_dim))
+    path, merge = "src/Functions/getFoo.cpp", "b" * 40
+    await _ingest(repo, org, ns, source=_GET_FOO, sha=merge, path=path)
+    lines = _GET_FOO.decode().splitlines()
+    diff = (
+        f"diff --git a/{path} b/{path}\nnew file mode 100644\n--- /dev/null\n+++ b/{path}\n"
+        f"@@ -0,0 +1,{len(lines)} @@\n" + "".join(f"+{ln}\n" for ln in lines)
+    )
+    inp = rb.BriefInputs(
+        org=org,
+        ns=ns,
+        pr_number=4242,
+        merge_sha=merge,
+        title="Add getFoo",
+        changed_paths=[path],
+        diff=diff,
+        indexed_commit=merge,
+    )
+    payload = await build_brief(inp, call=call_code_op, repo=repo)
+    await repo.insert_rows("code_review_briefs", [brief_row(org, ns, payload)])
+
+    out = await handle_code_review_brief(
+        CodeReviewBriefInput(org=org, namespace=ns, pr_number=4242, merge_sha=merge)
+    )
+    assert out.source == "precomputed"
+    # the include and the class's own lines lie in no function
+    assert (out.verdict, out.verdict_causes) == ("unsettled", ["symbols:unmapped_changes"])
+    sym = out.sections["symbols"]
+    assert [(r["qualified_name"], r.get("via")) for r in sym["rows"]] == [
+        ("DB::FunctionGetFoo::executeImpl", "added")
+    ]
+    assert sym["collapsed"] == {"registration": 1, "factory": 1, "one_line": 1}
+    claims = [r for r in out.sections["tests"]["rows"] if r["kind"] == "symbol"]
+    assert [r["subject"] for r in claims] == ["DB::FunctionGetFoo::executeImpl"]
+    assert all({"strongest_tier", "tests_at_tier"} <= r.keys() for r in claims)
+    assert all("tests_total" not in r for r in claims)

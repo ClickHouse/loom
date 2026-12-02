@@ -358,7 +358,7 @@ async def test_impact_diff_shape_sizes_floor_and_names_external_files(intel) -> 
 async def test_impact_names_a_changed_source_line_no_function_holds(intel) -> None:
     """A changed line outside every function, or in a class body, is `unmapped_changes` and
     the answer a floor; a change inside the touched function alone names none."""
-    from server.code.app.symbol.diff import _parse_unified_diff_full, _touched_rows_for_diff
+    from server.code.app.symbol.diff import _parse_unified_diff_full, unmapped_changes
 
     inside = "diff --git a/src/A.cpp b/src/A.cpp\n--- a/src/A.cpp\n+++ b/src/A.cpp\n"
     inside += "@@ -12,1 +12,1 @@\n-a\n+b\n"
@@ -370,8 +370,7 @@ async def test_impact_names_a_changed_source_line_no_function_holds(intel) -> No
     seed = _Repo().seed
     cls = {**_sym("DB::A", "cA", "src/A.cpp"), "kind": "class", "start_line": 1, "end_line": 60}
     _, _, changes = _parse_unified_diff_full(inside.replace("-12,1 +12,1", "-40,1 +40,1"))
-    touched, _, _ = _touched_rows_for_diff([cls, seed], changes)
-    assert impact._unmapped_changes([cls, seed], changes, touched)
+    assert unmapped_changes([cls, seed], changes)
 
 
 async def test_callers_carries_envelope_and_hop_counts(intel) -> None:

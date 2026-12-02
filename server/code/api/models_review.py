@@ -159,8 +159,9 @@ class CodeReviewBriefOutput(BaseModel):
     # Functions the open PR adds (the symbols section's `via: added` rows).
     overlay_added: int = 0
     # Why no open brief exists (`head_not_in_mirror` | `no_merge_base` | `no_repo_entry`);
-    # when one was served, '' or how many changed files its overlay did not fully read
-    # (a brief whose overlay left files unreached is not stored).
+    # when one was served, '', why its overlay was off (the same reasons), or how many
+    # changed files its overlay did not fully read (a brief whose overlay was off or left
+    # files unreached is not stored).
     overlay_note: str = ""
     # The tier served.
     tier: str = "standard"
@@ -179,9 +180,10 @@ class CodeReviewBriefOutput(BaseModel):
     # deleted_lines_blamed
     decisions: dict[str, bool] = Field(default_factory=dict)
     # name -> {status, verdict, epistemic, causes, rows, rows_total, tokens, truncated};
-    # `failed` names the reads of a section that raised, among its causes; `symbols` adds
-    # `collapsed` ({registration | factory | constructor | one_line: count}) for the
-    # wiring the PR adds that it lists as counts, not rows.
+    # `rows_total` counts every row, of which `paths` stores the first 200; `failed` names
+    # the reads of a section that raised, among its causes; `symbols` adds `collapsed`
+    # ({registration | factory | constructor | one_line: count}) for the wiring the PR
+    # adds that it lists as counts, not rows, and marks a function the PR adds `via: added`.
     sections: dict[str, dict[str, Any]] = Field(default_factory=dict)
     # Id of this call's trace row; pass it to `code.outcome`.
     trace_run_id: str = ""
