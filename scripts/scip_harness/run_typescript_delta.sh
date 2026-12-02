@@ -106,11 +106,15 @@ fi
 # indexed_no_file <run> <status>: whether run <run> is confirmed empty, as
 # scip-typescript 0.4.0 reports a process whose projects matched no input file:
 # exit 1, no output, that report on stdout and nothing on stderr. A process that
-# throws while indexing prints the same report, then its stack on stderr.
+# throws while indexing prints the same report, then its stack on stderr. A
+# project whose tsconfig fails to load (an unknown option, an unresolvable
+# extends) prints its diagnostics on stdout before the same report, so stdout
+# must hold nothing else: that project has files the index would lose.
 indexed_no_file() {
   local part="$WORK/index.part.$1"
   [[ "$2" == 1 && ! -e "$part.scip" && ! -s "$part.err" ]] \
-    && grep -q '^error: no files got indexed\.' "$part.log"
+    && grep -q '^[[:space:]]*error: no files got indexed\.' "$part.log" \
+    && ! grep -qvE '^[[:space:]]*(error: no files got indexed\..*)?$' "$part.log"
 }
 
 # index_workspace: scip-typescript over the checkout into $WORK/index.scip.

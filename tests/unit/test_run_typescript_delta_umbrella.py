@@ -50,7 +50,17 @@ _FAKE_SCIP_INDEXING = """#!/usr/bin/env bash
   for a in "$@"; do printf '\\t%s' "$a"; done
   printf '\\n'
 } >>"$CALLS"
-if [[ -n "${KILL_PROJECT-}" && "$2" == *"$KILL_PROJECT"* ]]; then exit 137; fi
+if [[ -n "${KILL_PROJECT-}" && "$2" == *"$KILL_PROJECT"* ]]; then
+  echo "error: no files got indexed. To fix this problem, make sure that the TypeScript projects"
+  exit 137
+fi
+if [[ -n "${BROKEN_PROJECT-}" && "$2" == *"$BROKEN_PROJECT"* ]]; then
+  # A tsconfig that fails to load: the diagnostics go to stdout, then the same report.
+  echo "error TS5023: Unknown compiler option 'bogusOption'."
+  echo
+  echo "error: no files got indexed. To fix this problem, make sure that the TypeScript projects"
+  exit 1
+fi
 exec "$REAL_PYTHON" "$SCIP_WRITER" "$@"
 """
 
@@ -624,11 +634,17 @@ def _closure_repo(tmp_path: Path) -> Path:
 
 
 def _run_indexing(
-    tmp_path: Path, repo: Path, base: str, head: str, kill_project: str = ""
+    tmp_path: Path,
+    repo: Path,
+    base: str,
+    head: str,
+    kill_project: str = "",
+    broken_project: str = "",
 ) -> tuple[list[str], set[str]]:
     """Run the harness with an indexer that follows references; return the
     tsconfig of every project indexed, in order, and the merged documents.
-    The indexer exits 137 without output for a target containing `kill_project`."""
+    The indexer exits 137 after its report line for a target containing `kill_project`;
+    for one containing `broken_project` it prints a TypeScript error, then the report, and exits 1."""
     import sys
 
     vendor = _SCRIPT.parent / "vendor"
@@ -645,6 +661,7 @@ def _run_indexing(
         head,
         scip=_FAKE_SCIP_INDEXING,
         extra_env={
+            "BROKEN_PROJECT": broken_project,
             "INDEXED": str(indexed),
             "KILL_PROJECT": kill_project,
             "MERGED": str(merged),
@@ -748,6 +765,21 @@ def test_a_referenced_indexer_killed_before_its_output_fails_the_pass(tmp_path: 
     with pytest.raises(subprocess.CalledProcessError) as failed:
         _run_indexing(tmp_path, repo, "--full", head, kill_project="tools")
     assert failed.value.returncode == 137
+    assert "convert" not in (tmp_path / "calls").read_text()
+
+
+def test_a_referenced_project_whose_tsconfig_fails_to_load_fails_the_pass(
+    tmp_path: Path,
+) -> None:
+    """scip-typescript prints a config's diagnostics on stdout and skips the project, then
+    ends like an empty run: exit 1, the report on stdout, nothing on stderr. Only a stdout
+    holding nothing but the report is an empty project, so this pass fails with the exit
+    status instead of dropping the project's files."""
+    repo = _closure_repo(tmp_path)
+    head = _git(repo, "rev-parse", "HEAD")
+    with pytest.raises(subprocess.CalledProcessError) as failed:
+        _run_indexing(tmp_path, repo, "--full", head, broken_project="tools")
+    assert failed.value.returncode == 1
     assert "convert" not in (tmp_path / "calls").read_text()
 
 
