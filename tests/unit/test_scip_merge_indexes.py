@@ -8,6 +8,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 _SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "scip_harness" / "scip_merge_indexes.py"
 _SPEC = importlib.util.spec_from_file_location("scip_merge_indexes", _SCRIPT)
 _MOD = importlib.util.module_from_spec(_SPEC)
@@ -387,3 +389,47 @@ def test_merge_may_write_over_one_of_its_inputs(tmp_path: Path) -> None:
         "packages/lib/src/b.ts",
     ]
     assert not (tmp_path / "a.scip.tmp").exists()
+
+
+def _last_record_header(raw: bytes) -> tuple[int, int]:
+    """The offset of the last document's length byte and that length. The index
+    ends with the document, whose length is below 128."""
+    last = _scip_pb2().Index.FromString(raw).documents[-1].SerializeToString()
+    at = len(raw) - len(last) - 1
+    assert raw[at] == len(last) < 0x80
+    return at, len(last)
+
+
+def _damaged(raw: bytes, how: str) -> bytes:
+    at, length = _last_record_header(raw)
+    if how == "length one byte too long":
+        return raw[:at] + bytes([length + 1]) + raw[at + 1 :]
+    if how == "last byte cut off":
+        return raw[:-1]
+    return raw[:at]  # ends right after the record's tag
+
+
+@pytest.mark.parametrize(
+    "how", ["length one byte too long", "last byte cut off", "ends inside the record header"]
+)
+def test_merge_rejects_a_part_whose_record_runs_past_its_end(tmp_path: Path, how: str) -> None:
+    """The old merge parsed the whole index and refused such a part. Copying the
+    record with a fresh header would turn the corruption into a valid document."""
+    good = tmp_path / "good.scip"
+    broken = tmp_path / "broken.scip"
+    good.write_bytes(_index_with_docs(["packages/lib/src/b.ts"], ["from-lib"]))
+    raw = _index_with_docs(["packages/app/src/a.ts", "packages/app/src/c.ts"], ["a", "c"])
+    broken.write_bytes(_damaged(raw, how))
+    out = tmp_path / "merged.scip"
+    with pytest.raises(SystemExit, match=r"broken\.scip: corrupt part"):
+        _MOD.merge_indexes([good, broken], out)
+    assert not out.exists()
+    assert not (tmp_path / "merged.scip.tmp").exists()
+
+
+def test_the_reader_names_the_offset_of_a_record_that_runs_past_the_end() -> None:
+    raw = _index_with_docs(["packages/app/src/a.ts"], ["a"])
+    at, _ = _last_record_header(raw)
+    grown = _damaged(raw, "length one byte too long")
+    with pytest.raises(ValueError, match=rf"record at {at + 1} runs 1 bytes past the end"):
+        list(_MOD._top_level_records(grown))

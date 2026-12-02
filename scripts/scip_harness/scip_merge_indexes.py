@@ -16,7 +16,9 @@ writes a zero-byte output so the converter treats it as an empty index.
 The merge reads only the top-level records and each document's
 relative_path, and copies the records it keeps byte for byte. Nothing is
 decoded, so a document python-protobuf would refuse (a string field that
-is not UTF-8) reaches the converter, which decides what to do with it.
+is not UTF-8) reaches the converter, which decides what to do with it. A
+record that runs past the end of its part is corrupt: the merge stops and names
+the part, as the whole-index parse used to.
 """
 
 from __future__ import annotations
@@ -122,15 +124,20 @@ def merge_indexes(
         if not data:
             continue
         project = projects[i] if projects is not None else None
-        for field, payload in _top_level_records(data):
-            if field == _METADATA and not has_payload:
-                metadata = payload
-            elif field == _DOCUMENT:
-                rel = _document_path(payload)
-                if project is None or _keeps(project, rel, owners):
-                    documents[rel] = payload
-            elif field == _EXTERNAL_SYMBOL:
-                external_symbols.append(payload)
+        try:
+            for field, payload in _top_level_records(data):
+                if field == _METADATA and not has_payload:
+                    metadata = payload
+                elif field == _DOCUMENT:
+                    rel = _document_path(payload)
+                    if project is None or _keeps(project, rel, owners):
+                        documents[rel] = payload
+                elif field == _EXTERNAL_SYMBOL:
+                    external_symbols.append(payload)
+        except ValueError as e:
+            raise SystemExit(f"{path}: corrupt part: {e}") from e
+        except IndexError as e:
+            raise SystemExit(f"{path}: corrupt part: it ends inside a record header") from e
         has_payload = True
     # The parts stay mapped while the output is written, so write beside the
     # output and swap it in; truncating an input that is also the output would

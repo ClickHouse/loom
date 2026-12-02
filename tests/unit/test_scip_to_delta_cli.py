@@ -344,3 +344,24 @@ def test_only_a_scip_clang_index_claims_constructor_calls(
     assert (delta.get("features") == ["ctor_calls"]) is claims
     assert (delta["stats"]["factory_ctor_edges"] == 1) is claims
     assert bool(factory) is claims
+
+
+def test_a_record_that_runs_past_the_end_of_the_index_fails_the_run(tmp_path: Path) -> None:
+    """The reader used to cut such a record to the bytes left, so one more byte
+    in a document's length made the run succeed on the document it had."""
+    index = _index(tmp_path)
+    raw = index.read_bytes()
+    last = _pb().Index.FromString(raw).documents[-1].SerializeToString()
+    at = len(raw) - len(last) - 1
+    assert raw[at] == len(last) < 0x80
+    index.write_bytes(raw[:at] + bytes([len(last) + 1]) + raw[at + 1 :])
+    proc = subprocess.run(
+        [sys.executable, str(_CONVERTER), "--index", str(index), "--commit", "h" * 40]
+        + ["--source-root", "", "--dry-run", str(tmp_path / "delta.json")],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode != 0
+    assert "past the end" in proc.stderr
+    assert not (tmp_path / "delta.json").exists()

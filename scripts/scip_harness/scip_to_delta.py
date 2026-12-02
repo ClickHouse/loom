@@ -822,6 +822,8 @@ def _top_level_records(data: bytes):
         field, wire = tag >> 3, tag & 7
         if wire == 2:  # length-delimited
             length, pos = varint(pos)
+            if pos + length > end:
+                raise ValueError(f"record at {pos} runs {pos + length - end} bytes past the end")
             payload = data[pos : pos + length]
             pos += length
             yield field, payload
