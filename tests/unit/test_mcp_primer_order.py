@@ -217,9 +217,11 @@ def test_a_plugin_connection_that_loads_on_demand_is_told_nothing_about_the_code
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A plugin's headers helper sends `X-Loom-Tool-Loading: on-demand`. The listing
-    then marks no schema to load upfront, and the paragraph has no sentence about the
-    code tools: the memory sentence alone, and nothing in code mode. Another profile
-    reads no such header, and a deployment's explicit list still loads its tools."""
+    then marks the pre-edit read alone to load upfront where the request is bound to a
+    repository, and no schema where it is not. Either way the paragraph has no
+    sentence about the code tools: the memory sentence alone, and nothing in code
+    mode. Another profile reads no such header, and a deployment's explicit list still
+    loads its tools."""
 
     def said(profile: str | None, toolset: str = "coding") -> tuple[str, set[str]]:
         text = asyncio.run(
@@ -235,11 +237,19 @@ def test_a_plugin_connection_that_loads_on_demand_is_told_nothing_about_the_code
     try:
         for header in ("on-demand", " On-Demand "):
             set_tool_loading(header)
-            both, upfront = said("plugin")
-            assert not upfront
-            assert both == before["plugin-memory"][0] and "loom_code" not in both
-            assert said("plugin-code") == ("", set())
-            assert said("plugin-memory") == before["plugin-memory"]
+            memory = before["plugin-memory"][0]
+            assert "loom_code" not in memory
+            for repository, loaded in (
+                ("acme/code-repo", {"loom_code_edit_context"}),
+                (None, set()),
+            ):
+                scope = set_code_scope(repository)
+                try:
+                    assert said("plugin") == (memory, loaded), repository
+                    assert said("plugin-code") == ("", loaded), repository
+                    assert said("plugin-memory") == (memory, set()), repository
+                finally:
+                    reset_code_scope(scope)
             # a profile whose instructions name its upfront tools keeps both
             assert {profile: said(profile) for profile in others} == others
         # the deployment's own list is loaded whatever the client asks

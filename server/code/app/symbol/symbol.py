@@ -67,6 +67,10 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# The definitions a name returns source for, and the candidates a placed name lists.
+# not a setting: the operations page states this cap
+MAX_DEFINITIONS = 10
+
 
 async def _symbol_neighbours(
     repo: CodeRepo, org: str, ns: str, rows: list[dict[str, Any]], input: CodeSymbolInput
@@ -176,7 +180,7 @@ class _SymbolLegs:
         matched_members: bool,
         related_test_names: tuple[str, ...],
     ) -> None:
-        head = rows if matched_members else rows[:10]
+        head = rows if matched_members else rows[:MAX_DEFINITIONS]
         self.hashes = asyncio.ensure_future(_chunk_hashes(repo, org, ns, head))
         # uses leg: the grep for the name's mentions runs beside the body reads, never
         # after them; additive, never fatal.
@@ -643,6 +647,8 @@ async def _edit_context_for_target(
         standalone_edit=not in_batch,
         include_related_source=input.include_related_source,
     )
+    if target.picked_by:
+        out.picked_by, out.candidates = target.picked_by, target.candidates
     if target.revision is not None:
         if not out.definitions:
             out.candidates = target.candidates
@@ -674,6 +680,55 @@ def _edit_batch_names(names: list[str]) -> tuple[str, ...]:
     )
 
 
+def _batch_near_paths(resolved: dict[str, list[dict[str, Any]]], spelled: set[str]) -> list[str]:
+    """The files that place a named batch: those of the definitions a name resolved to,
+    when the name spells a path or has one definition. A bare name several files define
+    names no file, and neither does a spelled path that holds no definition of its name."""
+    return [
+        str(row["path"])
+        for name, rows in resolved.items()
+        if name in spelled or _uses_brief.single_declaration(rows)
+        for row in rows
+    ]
+
+
+async def _named_edit_targets(
+    input: CodeEditContextInput, names: list[str]
+) -> dict[str, EditTarget]:
+    """Every name of a batch resolved once, before any body is read. A bare name several
+    files define keeps the one definition that shares a file or a directory with the
+    batch's other names, and the rest are its candidates: an agent that meant another
+    asks for it by `path:line`."""
+    from server.code.app.symbol.edit_target import EditTarget
+    from server.code.app.symbol_context import placed_definition
+
+    org, ns = resolve_code_identity(input.org, input.namespace)
+    repo = CodeRepo()
+    with code_span("edit_context.resolve", seeds=len(names)):
+        found = await asyncio.gather(
+            *(_resolve_symbols(repo, org, ns, symbol_id="", name=name) for name in names)
+        )
+    resolved = dict(zip(names, found, strict=True))
+    # `path:line` and `path:symbol` name their file; every other name is bare.
+    spelled = {name for name in names if _parse_location(name) or _parse_file_symbol(name)}
+    near = _batch_near_paths(resolved, spelled)
+    targets: dict[str, EditTarget] = {}
+    for name, rows in resolved.items():
+        target = targets[name] = EditTarget(name=name, rows=rows)
+        if name in spelled:
+            continue
+        target.rows, others, target.picked_by = placed_definition(rows, near)
+        target.candidates = [
+            {
+                "path": str(row["path"]),
+                "qualified_name": str(row["qualified_name"]),
+                "start_line": int(row.get("start_line") or 0),
+            }
+            for row in others[:MAX_DEFINITIONS]
+        ]
+    return targets
+
+
 async def _batched_edit_context(
     input: CodeEditContextInput,
     *,
@@ -686,7 +741,6 @@ async def _batched_edit_context(
         share_edit_example_reads,
     )
     from server.code.app.symbol.edit_reads import batch_read_sources
-    from server.code.app.symbol.edit_target import EditTarget
     from server.code.domain.units import estimate_json_tokens, estimate_unit_tokens
 
     if started is None:
@@ -695,12 +749,11 @@ async def _batched_edit_context(
     declarations = {target.name: target for target in located.declarations} if located else {}
     requested = list(declarations) if declarations else input.names
     names = list(dict.fromkeys(requested))
+    lookups = declarations or await _named_edit_targets(input, names)
 
     async def read_target(name: str) -> CodeSymbolOutput:
         with code_span("edit_context.target"):
-            return await _edit_context_for_target(
-                input, declarations.get(name) or EditTarget(name=name), in_batch=True
-            )
+            return await _edit_context_for_target(input, lookups[name], in_batch=True)
 
     with code_span("edit_context.batch", seeds=len(names)):
         async with share_edit_example_reads():
@@ -744,6 +797,7 @@ async def _batched_edit_context(
                 hierarchy=result.hierarchy,
                 documented_in=result.documented_in,
                 trace_run_id=result.trace_run_id,
+                picked_by=result.picked_by,
             )
         )
     deduplicate_indirect_caller_sources(definitions)
@@ -774,7 +828,11 @@ async def _batched_edit_context(
         started,
         op_name="code.edit_context",
         query="\n".join(input.clues if located else names),
-        args={"names_n": len(names), "shape": shape},
+        args={
+            "names_n": len(names),
+            "shape": shape,
+            "placed_n": sum(bool(target.picked_by) for target in targets),
+        },
     )
     set_code_span_attributes(
         route=route,
@@ -894,9 +952,9 @@ async def handle_code_symbol(
     repo = CodeRepo()
 
     with code_span("symbol.resolve") as sp:
-        rows = matched_rows or await _resolve_symbols(
-            repo, org, ns, symbol_id=input.symbol_id, name=input.name
-        )
+        rows = matched_rows
+        if rows is None:
+            rows = await _resolve_symbols(repo, org, ns, symbol_id=input.symbol_id, name=input.name)
         span_attrs(sp, results=len(rows), tier=tier_of(rows))
     if not rows:
         return await _unresolved_symbol(repo, org, ns, input)
@@ -907,7 +965,7 @@ async def handle_code_symbol(
     # hashes, the uses legs, the enrichment, the citing documents and the neighbours
     # block) and the bodies are read side by side too, so none of them waits on the
     # bodies. Each leg stays fail-open on its own.
-    head = rows if matched_members else rows[:10]
+    head = rows if matched_members else rows[:MAX_DEFINITIONS]
     legs = _SymbolLegs(
         repo,
         org,

@@ -22,11 +22,14 @@ class EditTarget:
     name: str = ""
     revision: str | None = None
     candidates: list[dict[str, Any]] = field(default_factory=list)
-    rows: list[dict[str, Any]] = field(default_factory=list)
+    # None until the name is resolved; an empty list is a name that resolved nothing.
+    rows: list[dict[str, Any]] | None = None
     matches: list[dict[str, Any]] = field(default_factory=list)
     grouped: bool = False
     recovered_argument: bool = False
     declarations: list[EditTarget] = field(default_factory=list)
+    # The key by which a named batch placed this name among several definitions.
+    picked_by: str = ""
 
 
 async def locate_edit_target(input: CodeEditContextInput) -> EditTarget:
