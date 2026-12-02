@@ -21,7 +21,7 @@ import pytest
 
 from server.cli import cell as cell_cli
 from server.cli import cell_control, cell_prepare
-from server.core import cell, cell_probe, instances, pg
+from server.core import cell, cell_probe, deployment_config, instances, pg
 from server.core.ch import get_client
 from server.core.leases import LOCK_TABLE
 from server.core.schema import pg_migrate
@@ -92,7 +92,8 @@ async def stores(monkeypatch: pytest.MonkeyPatch):
 
 def _live(ids: list[str]) -> Any:
     async def read_live(_ch: Any, *, all_deployments: bool = False) -> list[dict[str, Any]]:
-        return [{"instance_id": i} for i in ids]
+        keys_fp = deployment_config.fingerprints(settings)["keys_fp"]
+        return [{"instance_id": i, "keys_fp": keys_fp} for i in ids]
 
     return read_live
 
@@ -358,10 +359,10 @@ async def test_a_later_cell_registers_after_the_first_as_enforced(
 async def test_a_run_deletes_only_its_own_nonces(stores) -> None:
     """Another run that started meanwhile replaced them, and its probe still needs them."""
     ch, _live_ids = stores
-    mine, theirs = cell_prepare._new_nonces(), cell_prepare._new_nonces()
-    await cell_prepare._write_nonces(ch, mine)
-    await cell_prepare._write_nonces(ch, theirs)
-    await cell_prepare._delete_nonces(ch, mine)
+    mine, theirs = cell_prepare.new_nonces(), cell_prepare.new_nonces()
+    await cell_prepare.write_nonces(ch, mine)
+    await cell_prepare.write_nonces(ch, theirs)
+    await cell_prepare.delete_nonces(ch, mine)
     assert await cell_probe.nonces() == {**theirs, "bucket": None}
-    await cell_prepare._delete_nonces(ch, theirs)
+    await cell_prepare.delete_nonces(ch, theirs)
     assert await _nonces_left(ch) == (0, 0)

@@ -38,16 +38,12 @@ from server.core.ch_errors import (
     error_line,
     is_replica_bound_error,
     is_shared_memory_limit,
+    is_throw_if_refusal,
     is_transient_network_error,
     is_unknown_quantized_setting,
     strip_quantized_setting,
 )
 from server.core.ch_names import NamedClient, qualify, split_table
-from server.core.ch_observer import (
-    ObservationUnavailable,
-    PolicyObserver,
-    observer_origins,
-)
 from server.core.ch_request_cost import note_result_summary, request_query_id
 from server.core.ch_schema_guard import guard_pending_schema
 from server.core.ch_statement_text import capture_statement, statement_digest, statement_shape
@@ -149,6 +145,16 @@ def caller_shaped_ceilings() -> dict[str, float]:
     }
 
 
+def _lower(out: dict[str, Any], ceilings: dict[str, float] | dict[str, int]) -> None:
+    """Lower each setting in `out` to its ceiling; 0 or unset means unlimited."""
+    for name, ceiling in ceilings.items():
+        if ceiling <= 0:
+            continue
+        asked = float(out.get(name) or 0)
+        if asked <= 0 or asked > ceiling:
+            out[name] = int(ceiling) if float(ceiling).is_integer() else ceiling
+
+
 def _apply_caller_ceilings(out: dict[str, Any], cls: str) -> None:
     """Lower each limit to its ceiling for a read-class statement inside a
     `caller_shaped()` block (0 in ClickHouse means unlimited, so an unset or 0
@@ -156,13 +162,36 @@ def _apply_caller_ceilings(out: dict[str, Any], cls: str) -> None:
     same statements `_reader_auth` sends as the reader user."""
     if not caller_shaped_var.get() or cls != "read":
         return
-    for name, ceiling in caller_shaped_ceilings().items():
-        if ceiling <= 0:
-            continue
-        asked = float(out.get(name) or 0)
-        if asked <= 0 or asked > ceiling:
-            out[name] = int(ceiling) if ceiling.is_integer() else ceiling
+    _lower(out, caller_shaped_ceilings())
     out["read_overflow_mode"] = "throw"
+
+
+# A block that must finish within a fixed envelope (a cell administration action)
+# runs every read statement under these ceilings, whatever code issues it. As with
+# the caller-shaped ceilings, each only lowers the statement's own value, and a cap
+# fails the read rather than truncating it.
+_ceilings_var: ContextVar[dict[str, int] | None] = ContextVar("ch_statement_ceilings", default=None)
+
+
+@contextmanager
+def statement_ceilings(**ceilings: int) -> Iterator[None]:
+    """Every read statement in this block runs at or under `ceilings`, ClickHouse
+    settings such as `max_memory_usage` or `max_result_bytes`."""
+    token = _ceilings_var.set({**(_ceilings_var.get() or {}), **ceilings})
+    try:
+        yield
+    finally:
+        _ceilings_var.reset(token)
+
+
+def _apply_statement_ceilings(out: dict[str, Any], cls: str) -> None:
+    ceilings = _ceilings_var.get()
+    if not ceilings or cls != "read":
+        return
+    _lower(out, ceilings)
+    out.update(
+        read_overflow_mode="throw", result_overflow_mode="throw", timeout_overflow_mode="throw"
+    )
 
 
 # An `insights.query` statement runs as the analyst user with the request's
@@ -187,10 +216,12 @@ class _CoordinationSession:
     channel: AsyncClient | None = None
     checked: bool = False
     closed: bool = False
+    inflight: int = 0
 
     def check(self, client: CHClient | None = None) -> None:
         if (
             self.closed
+            or self.owner._disconnecting
             or (client is not None and client is not self.owner)
             or self.owner.generation != self.generation
             or self.owner.client is not self.driver
@@ -198,6 +229,22 @@ class _CoordinationSession:
         ):
             self.closed = True
             raise CoordinationSessionLost()
+
+
+@dataclass
+class _CoordinationTransport:
+    owner_driver: AsyncClient
+    generation: int
+    configuration: dict[str, Any]
+    channel: AsyncClient
+
+    def current(self, client: CHClient) -> bool:
+        return (
+            not client._disconnecting
+            and client._client is self.owner_driver
+            and client.generation == self.generation
+            and client.__dict__.get("_connection_config") == self.configuration
+        )
 
 
 _coordination_session: ContextVar[_CoordinationSession | None] = ContextVar(
@@ -393,9 +440,11 @@ _DDL_LEADS = (
 _WRITE_LEADS = ("INSERT", "UPDATE")
 _LEAD_RE = re.compile(LEADING_COMMENTS + r"([A-Za-z]+)")
 
-# A block that knows it runs long (a CLI mutation that waits on
-# `mutations_sync = 2`, a backfill) raises the bound for every statement it
-# issues, without touching the class defaults. Tasks spawned inside inherit it.
+# A block sets the bound for every statement it issues, lower or higher than the
+# class default: a CLI mutation that waits on `mutations_sync = 2` raises it, a
+# cell administration action lowers it. A statement that sets its own
+# `max_execution_time` keeps it (`_apply_class_timeout`). Tasks spawned inside
+# inherit the scope.
 statement_timeout_var: ContextVar[float] = ContextVar("ch_statement_timeout", default=0.0)
 
 
@@ -584,6 +633,7 @@ def statement_settings(
         for name, value in traffic_class_settings(tclass).items():
             out.setdefault(name, value)
     _apply_caller_ceilings(out, cls)
+    _apply_statement_ceilings(out, cls)
     if session is not None:
         out.update(
             session_id=session.identifier,
@@ -723,9 +773,11 @@ _FENCE_MAX_S = 60
 def write_limit_s() -> float:
     """The longest a leased write runs on the server, and a carried one sent with no
     longer limit of its own: the configured write timeout, or `_FENCE_MAX_S` when it sets
-    none."""
+    none. A positive scoped statement bound can only shorten this receiver limit."""
     limit = float(settings.ch_timeout_write_s)
-    return _setting_seconds(limit) if limit > 0 else _FENCE_MAX_S
+    bound = _setting_seconds(limit) if limit > 0 else _FENCE_MAX_S
+    scoped = statement_timeout_var.get()
+    return min(bound, _setting_seconds(scoped)) if scoped > 0 else bound
 
 
 def start_guard(deadline_ms_sql: str) -> str:
@@ -742,7 +794,7 @@ def late_send(e: BaseException, what: str) -> Exception | None:
     None for any other error."""
     from server.core.errors import BackendUnavailableError
 
-    if DEADLINE_MESSAGE not in str(e):
+    if not is_throw_if_refusal(e, DEADLINE_MESSAGE):
         return None
     return BackendUnavailableError(f"{what} reached the server too late; retry")
 
@@ -876,6 +928,8 @@ class CHClient:
     _slots: asyncio.Semaphore | None
     _stream_slots: asyncio.Semaphore
     _reconnect_lock: asyncio.Lock
+    _coordination_idle: _CoordinationTransport | None
+    _disconnecting: bool
 
     def __init__(self) -> None:
         self._client: AsyncClient | None = None
@@ -897,6 +951,8 @@ class CHClient:
             limit = int(settings.ch_pool_maxsize)
             d["_slots"] = asyncio.Semaphore(limit) if limit > 0 else None
         d.setdefault("_stream_slots", asyncio.Semaphore(STREAM_SLOTS))
+        d.setdefault("_coordination_idle", None)
+        d.setdefault("_disconnecting", False)
         if "_reconnect_lock" not in d:
             d["_reconnect_lock"] = asyncio.Lock()
 
@@ -906,7 +962,12 @@ class CHClient:
 
         Every step still attests the backend; a checked session is never recreated.
         """
-        if _coordination_session.get() is not None or _analyst_var.get() is not None:
+        self._ensure_state()
+        if (
+            _coordination_session.get() is not None
+            or _analyst_var.get() is not None
+            or self._disconnecting
+        ):
             raise CoordinationSessionLost()
         session = _CoordinationSession(self, self.client, self.generation, uuid.uuid4().hex)
         configuration = dict(self._connection_config)
@@ -918,6 +979,12 @@ class CHClient:
 
             async def open_channel() -> None:
                 # Own it before the guarded call's final generation/identity check.
+                idle, self._coordination_idle = self._coordination_idle, None
+                if idle is not None:
+                    if idle.current(self):
+                        session.channel = idle.channel
+                        return
+                    idle.channel._force_close()
                 session.channel = await _make_driver(
                     configuration, connector_limit=1, coordination=True
                 )
@@ -928,21 +995,33 @@ class CHClient:
             yield
             failed = False
         finally:
+            reusable = not failed and not session.closed and session.inflight == 0
             session.closed = True
             _coordination_session.reset(token)
             try:
-                if session.channel is not None:
-                    if failed:
-                        # A delivered proof timeout cannot bound a fresh cleanup await.
-                        session.channel._force_close()
-                    else:
-                        try:
-                            await session.channel.close()
-                        except BaseException:
-                            session.channel._force_close()
-                            raise
+                await self._return_coordination_transport(session, configuration, reusable)
             finally:
                 self._stream_slots.release()
+
+    async def _return_coordination_transport(
+        self, session: _CoordinationSession, configuration: dict[str, Any], reusable: bool
+    ) -> None:
+        if session.channel is None:
+            return
+        transport = _CoordinationTransport(
+            session.driver, session.generation, configuration, session.channel
+        )
+        if not reusable or not transport.current(self):
+            # A failed or still-running proof must never lend its channel to another owner.
+            session.channel._force_close()
+        elif self._coordination_idle is None:
+            self._coordination_idle = transport
+        else:
+            try:
+                await session.channel.close()
+            except BaseException:
+                session.channel._force_close()
+                raise
 
     @property
     def connected(self) -> bool:
@@ -958,20 +1037,31 @@ class CHClient:
         await _turn_off_unsafe_condition_cache(client)
         self._client = client
         self._connection_config = configuration
+        self._disconnecting = False
         await _probe_vector_state(self)
 
     async def disconnect(self) -> None:
         self._ensure_state()
-        retired = list(self._retired.values())
-        self._retired.clear()
-        for old in retired:
-            try:
-                await old.close()
-            except Exception:  # noqa: BLE001 — closing is best effort
-                pass
-        if self._client is not None:
-            await self._client.close()
-            self._client = None
+        self._disconnecting = True
+        idle, self._coordination_idle = self._coordination_idle, None
+        try:
+            retired = list(self._retired.values())
+            self._retired.clear()
+            for old in retired:
+                try:
+                    await old.close()
+                except Exception:  # noqa: BLE001 — closing is best effort
+                    pass
+            if self._client is not None:
+                await self._client.close()
+                self._client = None
+        finally:
+            if idle is not None:
+                try:
+                    await idle.channel.close()
+                except BaseException:
+                    idle.channel._force_close()
+                    raise
 
     @property
     def client(self) -> AsyncClient:
@@ -992,80 +1082,6 @@ class CHClient:
     def generation(self) -> int:
         self._ensure_state()
         return int(self._generation)
-
-    @asynccontextmanager
-    async def policy_observers(self) -> AsyncIterator[tuple[PolicyObserver, ...]]:
-        """Read native access policy authority without replaying a session bootstrap."""
-        self._ensure_state()
-        owner, generation = self.client, self.generation
-        configuration = connection_kwargs()
-        origins = tuple(settings.ch_analysis_observer_urls)
-        if (
-            self.__dict__.get("_connection_config") != configuration
-            or _analyst_var.get() is not None
-            or str(configuration["username"]) == "loom_analyst"
-        ):
-            raise ObservationUnavailable()
-        normalized = observer_origins(configuration, origins)
-
-        async def guarded(
-            sql: str, send: Callable[[], Awaitable[list[dict[str, Any]]]]
-        ) -> list[dict[str, Any]]:
-            def unchanged() -> None:
-                if (
-                    self.client is not owner
-                    or self.generation != generation
-                    or connection_kwargs() != configuration
-                    or tuple(settings.ch_analysis_observer_urls) != origins
-                    or _analyst_var.get() is not None
-                ):
-                    raise ObservationUnavailable()
-
-            unchanged()
-            await guard_pending_schema("policy_observer", sql, "read")
-            took = await self._acquire_slot("policy_observer")
-            try:
-                unchanged()
-                result: list[dict[str, Any]] = await self._bounded("policy_observer", "read", send)
-                unchanged()
-                return result
-            finally:
-                if took:
-                    self._release_slot()
-
-        def options(sql: str) -> dict[str, Any]:
-            # Native policy bodies can contain access keys. Keep local capture and
-            # statement heads out of this channel.
-            with uncaptured():
-                return statement_settings(sql, cls="read")
-
-        observers: list[PolicyObserver] = []
-        failed = False
-        try:
-            for origin in normalized:
-                observer = PolicyObserver(
-                    origin,
-                    str(configuration["username"]),
-                    str(configuration["password"]),
-                    str(configuration["database"]),
-                    guarded,
-                    options,
-                )
-                # Register ownership before a bootstrap can fail or be cancelled.
-                observers.append(observer)
-                await observer.bootstrap()
-            yield tuple(observers)
-        except BaseException:
-            failed = True
-            raise
-        finally:
-            # Concurrent bounded closes give one cleanup interval for all routes.
-            # A primary refusal/cancellation stands even if its session never formed.
-            results = await asyncio.gather(
-                *(observer.close() for observer in observers), return_exceptions=True
-            )
-            if not failed and any(isinstance(result, BaseException) for result in results):
-                raise ObservationUnavailable()
 
     async def _reconnect(self, seen: int | None = None) -> None:
         """Replace the shared client with a fresh one.
@@ -1218,6 +1234,8 @@ class CHClient:
         self._ensure_state()
         session = _coordination_session.get()
         took = False
+        if session is not None:
+            session.inflight += 1
         try:
             if session is not None:
                 session.check(self)
@@ -1233,6 +1251,8 @@ class CHClient:
                 session.closed = True
             raise
         finally:
+            if session is not None:
+                session.inflight -= 1
             if took:
                 self._release_slot()
 
@@ -1305,7 +1325,13 @@ class CHClient:
             return None
         return dict(zip(result.column_names, rows[0], strict=False))
 
-    async def _query_fail_open(self, op_name: str, sql: str, params: dict[str, Any] | None) -> Any:
+    async def _query_fail_open(
+        self,
+        op_name: str,
+        sql: str,
+        params: dict[str, Any] | None,
+        settings: dict[str, Any] | None = None,
+    ) -> Any:
         """Run a SELECT with the standard retry; if the server rejects the
         quantized-codes setting (a replica that does not know it), turn the
         setting off for this process and run the query once
@@ -1316,7 +1342,7 @@ class CHClient:
             res = await self._statement_client().query(
                 text,
                 parameters=params or {},
-                settings=statement_settings(text, cls="read"),
+                settings=statement_settings(text, settings, cls="read"),
                 **_reader_auth(),
             )
             note_result_summary(res)
@@ -1348,8 +1374,10 @@ class CHClient:
         self,
         sql: str,
         params: dict[str, Any] | None = None,
+        *,
+        settings: dict[str, Any] | None = None,
     ) -> list[dict[str, Any]]:
-        result = await self._query_fail_open("query_all", sql, params)
+        result = await self._query_fail_open("query_all", sql, params, settings)
         return [dict(zip(result.column_names, row, strict=False)) for row in result.result_rows]
 
     async def query_columns(
@@ -1673,7 +1701,7 @@ class CHClient:
                     late = late_send(e, f"rmt carry: a write to {table}")
                     if late is not None:
                         raise late from None  # a fresh send gets a new deadline
-                    if FENCE_MESSAGE not in str(e):
+                    if not is_throw_if_refusal(e, FENCE_MESSAGE):
                         raise
                     rmt_carry.invalidate(table)
 

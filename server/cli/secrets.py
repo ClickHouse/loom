@@ -10,6 +10,7 @@ import asyncio
 import contextlib
 import json
 import sys
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from typing import Any
 
@@ -26,6 +27,7 @@ SEALED: tuple[tuple[str, str, tuple[str, ...], str, str], ...] = (
     ("loom.qa_sources", "password_enc", (), "qa_sources.password", ""),
     ("loom.knowledge_sources", "credential_enc", (), "knowledge_sources.credential", ""),
     ("loom.knowledge_sources", "secret_enc", (), "knowledge_sources.secret", ""),
+    ("loom.knowledge_sources", "approval_enc", (), "knowledge_crawl.approval", ""),
     ("loom.knowledge_source_push", "secret_enc", (), "knowledge_source_push.secret", ""),
     ("loom.connected_accounts", "credential_enc", (), "connected_accounts.credential", ""),
     ("loom.connected_accounts", "account_email_enc", (), "connected_accounts.email", ""),
@@ -71,10 +73,16 @@ def _analysis_lease(ch: Any) -> Any:
     return lease(ch)
 
 
-def _assistant_lease(ch: Any) -> Any:
-    from server.assistant.app.service import lease
+@contextlib.asynccontextmanager
+async def _assistant_lease(ch: Any) -> AsyncIterator[None]:
+    from server.core import leases
+    from server.core.ch import statement_timeout
 
-    return lease(ch)
+    # Retained provisioning credentials still need root-key rotation. Taking the
+    # same lease protects a mixed fleet without starting a retired runtime.
+    async with leases.cluster_lease("assistant.service", ttl_s=60, wait_s=120, ch=ch):
+        with statement_timeout(leases.statement_bound(60)):
+            yield
 
 
 # The rows a boot writes under a cluster lease, which the reseal takes too.
@@ -149,6 +157,15 @@ async def reseal_all(
     counts: dict[str, int] = {}
     lost: dict[str, list[str]] = {}
     for table, column, path, purpose, where in SEALED:
+        if table == "loom.knowledge_sources" and column == "approval_enc":
+            # Every raw version, under each source's lease, bound to its exact scope.
+            from server.knowledge.app import crawl_reseal
+
+            n, missing = await crawl_reseal.approvals(dry_run=dry_run, ch=ch)
+            counts[f"{table}.{column}"] = n
+            if missing:
+                lost[f"{table}.{column}"] = missing
+            continue
         if table == "loom.connected_accounts":
             from server.knowledge.app.connected_accounts import reseal_registry as reseal_accounts
 

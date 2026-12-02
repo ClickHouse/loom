@@ -30,6 +30,7 @@ from server.transport.mcp_config import (
     _err,
     _ok,
 )
+from server.transport.mcp_schemas import set_tool_loading
 
 if TYPE_CHECKING:
     from server.auth.jwt import AuthInfo
@@ -181,8 +182,9 @@ async def _plane_namespace(
     """For a code/tracker tool's inaccessible `namespace`: the namespace it
     resolves to (and the resolution noted for the result),
     the UNKNOWN_NAMESPACE result when it names nothing, or None when it
-    exists (the caller refuses as before). A resolution the caller cannot
-    read either is refused on the real namespace. Beside it, whether that
+    exists (the caller refuses as before). A repository's name the caller
+    cannot read is refused on the real namespace; a commit-hash near miss
+    resolves only to a namespace the caller reads. Beside it, whether that
     refusal was made because a read it needed failed."""
     from server.code.domain.index.repos import registry_unread
     from server.transport import access_refusal as ar
@@ -203,9 +205,20 @@ async def _plane_namespace(
             return _not_accessible_result(tool_name, auth, to, unverified=unverified), unverified
         nr.RESOLVED.set({"from": ns, "to": to})
         return to, False
+    # The same name with a longer or shorter commit hash. Only what the caller reads
+    # counts, so a namespace it cannot read neither resolves nor changes the answer.
+    checks = {c: await _may_read(auth, org, c) for c in nr.revision_matches(ns, known)}
+    near = [c for c, (allowed, _) in checks.items() if allowed]
+    # A check that could not run leaves the matches unknown: the call resolves to none,
+    # and the refusal, the one an unconfigured name gets, names no unchecked match.
+    unchecked = {c for c, (_, unverified) in checks.items() if unverified}
+    if len(near) == 1 and not unchecked:
+        nr.RESOLVED.set({"from": ns, "to": near[0]})
+        return near[0], False
     if registry_unread():
         return None, False  # a code name not listed yet is no unknown name: refuse as before
-    return nr.unknown_result(ns, nr.suggest(ns, nr.suggestable(org, auth.can_access))), False
+    names = [s for s in nr.suggestable(org, auth.can_access) if s not in unchecked]
+    return nr.unknown_result(ns, nr.suggest(ns, names)), bool(unchecked)
 
 
 async def _verify_bearer(request: Request) -> AuthInfo | None:
@@ -224,6 +237,8 @@ async def _verify_bearer(request: Request) -> AuthInfo | None:
     # helper named one; applied to namespace-less code.* calls. Read here, on
     # the same per-request path that reads the bearer.
     set_code_scope(request.headers.get("x-loom-code-scope"))
+    # Whether the client asks for its tool schemas on demand (a plugin connection).
+    set_tool_loading(request.headers.get("x-loom-tool-loading"))
     from server.auth.bearer import bearer_token
     from server.auth.gateway import is_end_user
     from server.auth.jwt import authenticate_token
@@ -354,7 +369,11 @@ def _not_on_mcp(response: Response, payload: Any, error: PermissionError) -> dic
 
     record_auth_refusal(error, transport="mcp")
     response.status_code = 403
-    return _err(_echo_request_id(payload), INVALID_REQUEST, str(error))
+    return _err(
+        _echo_request_id(payload),
+        INVALID_REQUEST,
+        "an end-user token calls the HTTP API (/v1/<op>), not MCP",
+    )
 
 
 def _token_refused(
@@ -390,7 +409,7 @@ async def _screen_tool_call(
     code/tracker tool's resolves to the namespace it names, rewritten into
     the arguments in place. Returns the
     refusal response, or None to dispatch. A malformed `params` /
-    `arguments` passes through: `_handle_request` answers it. `consumer`: the one the
+    `arguments` passes through: `_dispatch_request` answers it. `consumer`: the one the
     connection names, which a refusal row carries below a token's claim."""
     from server.transport import namespace_resolve as nr
 

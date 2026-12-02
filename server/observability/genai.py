@@ -49,7 +49,8 @@ from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from typing import Any, ParamSpec, TypeVar
 
-from server.observability.capture_consent import global_default
+from server.observability import invocation
+from server.observability.capture_consent import LEVELS, global_default
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -141,6 +142,7 @@ _KNOWN_STAGES: frozenset[str] = frozenset(
         "code_summary",
         "code_query_expand",
         "code_hyde",  # The hypothetical-answer passage
+        "code_pick",  # code.search's listwise pick over the ranking's header lines
         # memory.ask's auxiliary legs, each its own stage so the ask spend can be split by
         # helper instead of lumped under "other". A stage literal that is not in this set
         # fails tests/unit/test_llm_stage_registry.py.
@@ -168,10 +170,10 @@ _KNOWN_STAGES: frozenset[str] = frozenset(
 # Tenant + session identity for the active request, so provider spans can be
 # attributed without threading arguments through every call site.
 #
-# The request root span gets these from `otel.set_loom_attributes`, but child
-# spans do not inherit attributes in OTel, so without this every `llm.*` and
-# `embed.*` span has an empty `loom.operation` and "which namespace is burning
-# LLM spend" is unanswerable from traces.
+# The call span and the span it runs under get these from
+# `otel.set_loom_attributes`, but child spans do not inherit attributes in OTel,
+# so without this every `llm.*` and `embed.*` span has an empty `loom.operation`
+# and "which namespace is burning LLM spend" is unanswerable from traces.
 # `None`, not `{}`: a mutable ContextVar default is one shared object across
 # every context, so any accidental in-place write would leak one request's tenant
 # into every other request that had not set its own.
@@ -192,11 +194,9 @@ def set_identity(
 ) -> None:
     """Record the active request's identity for the spans the request opens to stamp.
 
-    Set once per request from the transport layer. Deliberately a plain `set`
-    with no reset: each HTTP request runs in its own context, so there is
-    nothing to leak into, and a contextmanager here would have to wrap the
-    whole handler. A caller that shares one task across entries (an MCP
-    JSON-RPC batch) clears it with `set_identity()` before publishing its own.
+    A call runs under `cleared_identity()`: it starts with none and restores
+    the outer identity on exit, so the entries of an MCP batch do not share
+    one. A worker sets its own for each item it handles.
     """
     ident = {
         k: v
@@ -214,9 +214,19 @@ def set_identity(
     # path never queries for it. Absent means "the transport did not resolve it",
     # which `_capture_level` falls back to the operator level for — a worker or CLI
     # path is not a consent decision either way.
-    if capture_level in ("off", "query", "all"):
+    if capture_level in LEVELS:
         ident["capture_level"] = capture_level
     _identity.set(ident)
+
+
+@contextmanager
+def cleared_identity() -> Iterator[None]:
+    """Run one call with no identity, restoring the outer one after it."""
+    token = _identity.set({})
+    try:
+        yield
+    finally:
+        _identity.reset(token)
 
 
 def current_operation() -> str:
@@ -326,7 +336,7 @@ def _capture_level() -> str:
     two failure directions are not symmetric.
     """
     ident = _identity.get()
-    if ident and ident.get("capture_level") in ("off", "query", "all"):
+    if ident and ident.get("capture_level") in LEVELS:
         return str(ident["capture_level"])
     return global_default()
 
@@ -336,22 +346,30 @@ def narrow_capture_level(level: str) -> None:
     restrictive (`off` < `query` < `all`); never raises it. A handler that
     reads more namespaces than the one the transport resolved consent for
     calls this before any provider call."""
-    order = ("off", "query", "all")
-    wanted = level if level in order else "off"
+    wanted = level if level in LEVELS else "off"
     ident = dict(_identity.get() or {})
-    if order.index(wanted) < order.index(_capture_level()):
+    if LEVELS.index(wanted) < LEVELS.index(_capture_level()):
         ident["capture_level"] = wanted
         _identity.set(ident)
+
+
+def set_capture_level(level: str) -> None:
+    """Set this request's capture level to the namespace consent the transport
+    resolved; an unknown level captures nothing."""
+    ident = dict(_identity.get() or {})
+    ident["capture_level"] = level if level in LEVELS else "off"
+    _identity.set(ident)
 
 
 def current_capture_level() -> str:
     """This request's resolved capture level, for callers outside this module.
 
-    The level is resolved once per request by the transports (`http.py`,
-    `mcp.py`) from a 60s cache and carried on the identity ContextVar, so this
-    is a free read. Exposed because query-text consent is not a Langfuse-only
-    question: `loom.search_trace_log` stores the raw query too, and it must
-    honour the same answer rather than keep a second, divergent notion of it.
+    The level is resolved once per call by the transports (`http.py`,
+    `mcp_call.py`, after the replay gate) from a 60s cache and carried on the
+    identity ContextVar, so this is a free read. Exposed because query-text
+    consent is not a Langfuse-only question: `loom.search_trace_log` stores the
+    raw query too, and it must honour the same answer rather than keep a second,
+    divergent notion of it.
     """
     return _capture_level()
 
@@ -378,7 +396,8 @@ def _identity_tags(ident: dict[str, str]) -> list[str]:
 
 
 def stamp_identity(span: Any) -> None:
-    """Put the request's tenant and Langfuse identity on a span.
+    """Put the request's tenant and Langfuse identity, and the call's caller
+    metadata, on a span.
 
     Called for each model-call span, and by the Langfuse span processor for every
     span it starts. Langfuse 4 reads the user, session, tags and trace name from
@@ -387,6 +406,7 @@ def stamp_identity(span: Any) -> None:
     `loom.org`, so a span carrying the user without the org could be erased for
     another org's user of the same id.
     """
+    invocation.stamp(span)
     ident = _identity.get()
     if not ident:
         return
@@ -527,6 +547,32 @@ class _Generation:
         self._model = model
         self._attempts = 0
 
+    def record_accounting(
+        self,
+        *,
+        usage_status: str,
+        price_model: str,
+        reasoning_tokens: int | None = None,
+        estimated_cost: float | None = None,
+    ) -> None:
+        """Record uncertainty without inventing token counts or a measured zero cost."""
+        if self._span is None:
+            return
+        try:
+            self._span.set_attribute("loom.llm.usage_status", usage_status)
+            self._span.set_attribute("loom.llm.price_model", price_model)
+            self._span.set_attribute("gen_ai.request.attempts", self._attempts)
+            if reasoning_tokens is None:
+                self._span.set_attribute("loom.llm.reasoning_tokens_unknown", True)
+            else:
+                # A subset of output, kept out of additive usage series.
+                self._span.set_attribute("loom.llm.reasoning_tokens", reasoning_tokens)
+            if estimated_cost is not None:
+                self._span.set_attribute("loom.llm.cost_estimated", True)
+                self._span.set_attribute("loom.llm.estimated_cost_usd", estimated_cost)
+        except Exception:  # noqa: BLE001 — span delivery must not lose accounting
+            pass
+
     def record_content(self, *, system: str = "", user: str = "", output: str = "") -> None:
         """Attach bounded prompt/completion text, and link the prompt version.
 
@@ -553,8 +599,6 @@ class _Generation:
         try:
             sha, name, version = _prompt_identity(system)
             self._span.set_attribute("loom.prompt.sha", sha)
-            for _k, _v in current_generation_attrs().items():
-                self._span.set_attribute(f"loom.{_k}", _v)
             # Both, or neither — see (2) and (3) above.
             if name and version is not None:
                 self._span.set_attribute("langfuse.prompt.name", name)
@@ -665,6 +709,7 @@ def generation_span(
     provider: str,
     model: str,
     operation: str = "chat",
+    attach: bool = True,
 ) -> Iterator[_Generation]:
     """Wrap one provider call in a span Langfuse will read as a generation.
 
@@ -672,6 +717,9 @@ def generation_span(
     caller actually paid — both providers wrap the POST in `tenacity`
     `stop_after_attempt(4)` and return only the last attempt's usage, so timing
     a single attempt would under-report by up to 4x.
+
+    Streamed calls can close in another task. Set `attach=False` to inherit the
+    request span without changing the active context.
 
     Fake providers are labelled `gen_ai.provider.fake` and carry no cost:
     `FakeLLMClient` synthesises token counts as `len(text)//4`, so leaving them
@@ -692,12 +740,13 @@ def generation_span(
     }
     if provider.startswith("fake"):
         attrs["gen_ai.provider.fake"] = True
-    with _provider_span(f"llm.{stage}", attrs) as span:
+    attrs.update((f"loom.{key}", value) for key, value in current_generation_attrs().items())
+    with _provider_span(f"llm.{stage}", attrs, attach=attach) as span:
         yield _Generation(span, model)
 
 
 @contextlib.contextmanager
-def _provider_span(name: str, attrs: dict[str, Any]) -> Iterator[Any]:
+def _provider_span(name: str, attrs: dict[str, Any], *, attach: bool = True) -> Iterator[Any]:
     """One provider-call span (None when OTel is off or the start failed):
     `attrs` plus the request identity at start, `gen_ai.latency_ms` at the
     end. A provider failure sets ERROR status and `error.type` with the
@@ -715,8 +764,13 @@ def _provider_span(name: str, attrs: dict[str, Any]) -> Iterator[Any]:
     try:
         from opentelemetry import trace as _trace
 
-        span_cm = _trace.get_tracer("loom.genai").start_as_current_span(
-            name, record_exception=False, set_status_on_exception=False
+        tracer = _trace.get_tracer("loom.genai")
+        span_cm = (
+            tracer.start_as_current_span(
+                name, record_exception=False, set_status_on_exception=False
+            )
+            if attach
+            else tracer.start_span(name)
         )
         span = span_cm.__enter__()
         for key, value in attrs.items():

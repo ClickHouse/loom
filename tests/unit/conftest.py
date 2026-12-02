@@ -75,6 +75,12 @@ def no_blacklisted_values(monkeypatch):
 
     monkeypatch.setattr(blacklist_guard, "capture_policy", capture)
     monkeypatch.setattr(blacklist_guard, "enforce_rows", allow)
+    monkeypatch.setattr(blacklist_guard, "find_match", unittest.mock.AsyncMock(return_value=None))
+
+    async def no_refusal(ch, rows):
+        return None
+
+    monkeypatch.setattr("server.memory.store.refusals.check_clickhouse", no_refusal)
 
 
 @pytest.fixture(autouse=True)
@@ -463,6 +469,27 @@ def _no_copy_head_check(request: pytest.FixtureRequest) -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _no_deleted_value_read(request: pytest.FixtureRequest) -> Iterator[None]:
+    """An extraction write reads the refusal policy for the values it is about to write
+    (`pipeline.drop_deleted_values`). The unit tests of that write stub `memory.bulk_set`
+    and hold no policy, so the read finds nothing deleted unless a test is marked
+    `deleted_value_check`. No `monkeypatch`: requesting it would set it up ahead of the
+    settings guard."""
+    if request.node.get_closest_marker("deleted_value_check"):
+        yield
+        return
+    from server.memory.app import pipeline
+
+    async def _none_deleted(*_a: object) -> bool:
+        return False
+
+    before = pipeline._any_deleted
+    pipeline._any_deleted = _none_deleted
+    yield
+    pipeline._any_deleted = before
+
+
+@pytest.fixture(autouse=True)
 def _no_doctor_tier_read(request: pytest.FixtureRequest) -> Iterator[None]:
     """`loom doctor` reads the failing code-index tiers from ClickHouse with the server's
     client (`_doctor_tier_failures`): off in unit tests, which would otherwise reach a
@@ -595,6 +622,23 @@ def _not_draining() -> Iterator[None]:
     readiness._draining = False
     yield
     readiness._draining = False
+
+
+@pytest.fixture(autouse=True)
+def _no_session_tool_observations() -> Iterator[None]:
+    """A session capture reads its session's tool observations before it is extracted
+    (`fix_records.session_steps`), and the unit fakes hold none: every test starts with
+    a session that made no tool call. test_fix_record.py sets the steps itself. No
+    `monkeypatch`: requesting it would set it up ahead of the settings guard."""
+    from server.memory.app import fix_records
+
+    async def _none(state: object) -> list[dict[str, Any]]:
+        return []
+
+    before = fix_records.session_steps
+    fix_records.session_steps = _none
+    yield
+    fix_records.session_steps = before
 
 
 @pytest.fixture(autouse=True)
@@ -837,6 +881,17 @@ def _query_tag_left_as_found() -> Iterator[None]:
     token = query_tag_var.set("")
     yield
     query_tag_var.reset(token)
+
+
+@pytest.fixture(autouse=True)
+def _genai_identity_left_as_found() -> Iterator[None]:
+    """Start every test with no request identity and restore the previous one: a
+    test that calls an MCP outcome helper outside a call would otherwise leave its
+    capture level for the next test."""
+    from server.observability import genai
+
+    with genai.cleared_identity():
+        yield
 
 
 @pytest.fixture(autouse=True)
@@ -1196,6 +1251,26 @@ def no_mirrors(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _no_code_erasure_running() -> Iterator[None]:
+    """No erasure reaches a code namespace and no work holds one, for every test that
+    does not say otherwise: unit fakes answer statements by shape, so the ledger read and
+    the purge's in-use check would read rows nobody wrote. Not through `monkeypatch`, so a
+    test's own monkeypatch is undone before the settings check."""
+    from server.code.app.index import erasing
+
+    async def _not_erased(org: str, namespace: str) -> bool:
+        return False
+
+    async def _free(*_a: object, **_k: object) -> str:
+        return ""
+
+    before = erasing.being_erased, erasing._holder
+    erasing.being_erased, erasing._holder = _not_erased, _free  # type: ignore[assignment]
+    yield
+    erasing.being_erased, erasing._holder = before  # type: ignore[assignment]
+
+
+@pytest.fixture(autouse=True)
 def isolated_retirement_gate(monkeypatch):
     """Each test models a fresh process; permanent shutdown cannot leak between them."""
     from server.core import retirement
@@ -1210,11 +1285,13 @@ def memory_insert_keeper(monkeypatch):
     Business-domain ClickHouse fakes need no Keeper SQL implementation. Tests of
     contention and failure can change this store or replace the fence explicitly.
     """
-    from server.memory.store import write_fence
+    from server.memory.store import refusals, write_fence
     from tests.unit.claims_fake import FakeLockTable
 
     keeper = FakeLockTable()
     monkeypatch.setattr(write_fence, "_lease_client", lambda ch: keeper)
+    monkeypatch.setattr(refusals, "_lease_client", lambda ch: keeper)
+    monkeypatch.setattr(refusals, "_admission_wait_s", lambda: 0.0)
     # Domain tests fail fast on deliberate contention; waiting has explicit coverage.
     monkeypatch.setattr(write_fence, "_admission_wait_s", lambda: 0.0)
     return keeper

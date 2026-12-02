@@ -110,6 +110,14 @@ async def _refusal(restored: str, point: datetime, *, live: bool, ch: Any) -> st
     return ""
 
 
+async def _restore_private_sources(ch: Any, *, apply: bool) -> None:
+    from server.knowledge.app.connected_restore import restore_all
+    from server.knowledge.app.crawl_restore import restore_all as restore_crawls
+
+    await restore_all(apply=apply, ch=ch)
+    await restore_crawls(apply=apply, ch=ch)
+
+
 async def reconcile(
     restored: str, point: datetime, *, apply: bool, live: bool = False, ch: Any
 ) -> int:
@@ -147,9 +155,7 @@ async def reconcile(
                 f"namespace {s['namespace']}, source_uri {s['source_uri']}"
             )
     if not apply:
-        from server.knowledge.app.connected_restore import restore_all
-
-        await restore_all(apply=False, ch=ch)
+        await _restore_private_sources(ch, apply=False)
         return 0
     from server.code.app.index import repo_registry
 
@@ -173,15 +179,13 @@ async def reconcile(
         # live head held here, which `loom rechunk` builds again from the stored content.
         for line in _rechunk_lines(await knowledge_reconcile.held_sources()):
             print(line)
-    from server.knowledge.app.connected_restore import restore_all
-
     # Connection cleanup is fail-fast: no restored document may publish with
     # retained provider authority, even when an unrelated erasure replay can retry.
     try:
-        await restore_all(apply=True, ch=ch)
+        await _restore_private_sources(ch, apply=True)
     except Exception:  # noqa: BLE001 — local cleanup must finish before any publication
         print(
-            "loom reconcile: connected-account cleanup failed; publication remains held",
+            "loom reconcile: connected-account or crawl cleanup failed; publication remains held",
             file=sys.stderr,
         )
         return 1

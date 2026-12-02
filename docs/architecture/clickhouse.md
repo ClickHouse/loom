@@ -366,7 +366,9 @@ Operators can add retention to `audit_log`, `agent_events`, `memory`, `memory_em
 `conversations`, `chunks` and `documents` with `LOOM_RETENTION_<TABLE>_DAYS`, and tiering
 with `LOOM_TIERING_<TABLE>_WARM_DAYS` plus `LOOM_TIERING_WARM_VOLUME_NAME`. Per-namespace
 `retention_days` or `warm_days` overrides become a `multiIf` in the same TTL expression
-(`server/storage/retention_overrides.py`). The worker leader applies them at boot and
+(`server/storage/retention_overrides.py`). Audit deletion uses only its dedicated
+`LOOM_RETENTION_AUDIT_LOG_DAYS`; namespace `warm_days` can still tier audit rows.
+The worker leader applies them at boot and
 `retention_reconcile` keeps them in step, skipping unchanged tables because each
 `MODIFY TTL` is a mutation. When the last window on a table is cleared, the same pass
 issues `ALTER TABLE … REMOVE TTL`; none of these tables has a schema TTL. Every window
@@ -471,6 +473,7 @@ read it; the erasure saga deletes from it. A new `memory` column goes into
 | `memory_exposure_breadth_hourly_refresh`                                                                                                   | `REFRESH EVERY 1 MINUTE APPEND` | `memory_exposures` → `memory_exposure_breadth_hourly` |
 | `subject_last_seen_refresh`                                                                                                                | `REFRESH EVERY 1 MINUTE APPEND` | `agent_events` → `subject_last_seen`                  |
 | `loom_telemetry.sli_minute_refresh`                                                                                                        | `REFRESH EVERY 1 MINUTE APPEND` | `agent_events` → `loom_telemetry.sli_minute`          |
+| `code_term_df_refresh`                                                                                                                     | `REFRESH AFTER 1 HOUR`          | `code_term_freq`, `code_doc_stats` → `code_term_df`   |
 
 **Insert-time or refreshable.** An insert-time view writes one part per source insert. That
 suits a low-rate source or a target read back in the same request (`memory_versions`). A
@@ -479,6 +482,18 @@ keep their mark in a sentinel row (`org = ''`, `namespace = ''`, `term = ''`) ca
 `max(version)` and read only rows at least ten seconds old. They lag a write by about a
 minute, and `memory.search` merges the newer source rows (`LOOM_MEMORY_SEARCH_BM25_LIVE_TAIL`,
 on), so BM25 scores are exact.
+
+**The code term snapshot.** `code_term_df_refresh` replaces `code_term_df` whole, so it is
+the one refresh whose cost follows the size of the index, not the rows written since
+the last pass. The snapshot holds one row with `org = ''` and `namespace = ''` whose `term`
+is a hash of the active parts (name and row count) of `code_term_freq` and
+`code_doc_stats` at the refresh that computed it, read from part metadata. Every insert,
+merge, mutation and delete gives a part a name not used before, so a refresh that finds
+the same hash writes the stored rows back and merges no `uniqExact` state; any other
+refresh rebuilds the table. On an index of 620,000 chunks a rebuild reads 719 MiB of
+states and the unchanged pass reads the snapshot's 62 MiB. The hour counts from the end
+of a refresh: a document frequency is at most one hour and one refresh old, and a refresh
+that outlasts the hour is followed by an hour without one.
 
 **The events stream.** `loom.events` carries budget violations only:
 `server/observability/events_stream.py` queues them and writes one committed insert per
@@ -650,8 +665,9 @@ on `valid_to`, `invalid_at`, `version`; `set` on `status` and `memory_type`.
 
 Loom deletes memory by writing a tombstone version (`tombstoned_at` set, every other column
 carried). It is visible to the next `FINAL` read, keeps prior versions in
-`memory_versions` and leaves `memory.restore` a window. Physical removal is for erasure
-with `purge=true`, runner state, and the supersession rows `knowledge.restore` removes.
+`memory_versions`. Only automatic retirement without permanent refusal has a restore window. Physical removal is for erasure
+with `purge=true`, stale vector caches, runner state, and the supersession rows
+`knowledge.restore` removes.
 
 - **`knowledge.restore`** runs a lightweight `DELETE FROM loom.chunk_supersessions` for the
   rows one delete wrote: the document's `source_uri`, the ingestions of its revision and
@@ -694,6 +710,19 @@ with `purge=true`, runner state, and the supersession rows `knowledge.restore` r
   refused because an erasure removed the document it was built from deletes the chunk
   rows it inserted (lightweight `DELETE FROM loom.chunks` by source and version,
   `chunks.delete_versions`), so its text and author do not outlive the erasure.
+- **Crawl approval resealing** conditionally updates only the matching old
+  `approval_enc` for an exact org, namespace and source id, under the source lease. It
+  rewrites raw versions and checks for old-ciphertext residue before the previous root
+  is retired.
+- **Crawl restore invalidation** clears `active`, `approval_enc` and `crawl_generation`
+  on every raw crawl version of an org after an offline restore, then checks for
+  residue, so no restored version reactivates delegated source authority.
+- **Source registry publishers** bound every INSERT under the source lease by its
+  claim's receiver deadline. An unanswered send retains its Keeper key until expiry; the
+  receiver's latest possible completion precedes that expiry. Nested claims retain the
+  earliest deadline and every unanswered send, so a later holder cannot rewrite raw
+  history while an older send may still append to it. An insufficient claim window
+  refuses before publishing.
 - **Remaining `ALTER … UPDATE/DELETE` call sites** are listed in
   `tests/unit/test_clickhouse_mutation_inventory.py`, which fails on a new one until it is
   classified there.
@@ -703,6 +732,18 @@ with `purge=true`, runner state, and the supersession rows `knowledge.restore` r
   candidate review lease. An invalidated model attempt instead removes only its own
   candidate versions through a lightweight `DELETE FROM`, bounded by the claim version,
   so it cannot remove a later review decision.
+- **Orphaned vector retirement** deletes cache versions below the caller's cutoff by
+  the complete vector sort key, across all creation partitions. A missing authoritative
+  source or matching erasure policy cannot be represented by a newly inserted marker:
+  even an empty marker would recreate residue after a purge. Admission fences stay held
+  until the synchronous lightweight delete is acknowledged; equal and newer versions stay.
+- **Shared canonical retirement** uses the same bounded lightweight deletion when its
+  shared head is absent, source identities are unproven or erasure policy matches. The
+  cutoff preserves a later promotion and avoids writing a tombstone after a purge.
+- **Refused extraction jobs** end through a control-only `ALTER TABLE … UPDATE` on the
+  exact identity, queue id, source version and payload hash. It writes a fixed reason and
+  terminal status without copying transcript bytes or creating a row. Unrelated jobs in
+  the same claim batch can still run.
 - **Extraction retries** (`memory.extraction_retry_mine`) update failed queue rows in
   place, asynchronously. The update targets the exact identity and version observed, with
   the caller's namespace, principal and read scope. Copying the transcript into a new

@@ -591,18 +591,12 @@ def _after(created: Any, wall: datetime | None) -> bool:
 
 
 def _row_view(r: dict[str, Any], wall: datetime | None) -> dict[str, Any]:
-    """title, state (as of the wall) and url of a text row."""
+    """title and state (as of the wall) of a text row."""
     closed = r.get("closed_at")
     is_closed = isinstance(closed, datetime) and (
         wall is None or closed.replace(tzinfo=None) < wall.replace(tzinfo=None)
     )
-    sid = str(r.get("source_id") or "")
-    repo, _, num = sid.rpartition("#")
-    return {
-        "title": r.get("title") or "",
-        "state": "closed" if is_closed else "open",
-        "url": f"https://github.com/{repo}/issues/{num}" if repo and num else "",
-    }
+    return {"title": r.get("title") or "", "state": "closed" if is_closed else "open"}
 
 
 # ---------------------------------------------------------------------------

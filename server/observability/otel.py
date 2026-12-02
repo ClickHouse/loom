@@ -29,6 +29,8 @@ from typing import Any
 
 from server.core.ch_names import otel_table
 from server.core.diagnostics import public_only
+from server.core.naming import org_or_sentinel
+from server.observability import invocation
 from server.observability.otel_exporters import (
     _SPAN_SCHEDULE_DELAY_MS,
     _make_clickhouse_log_exporter,
@@ -547,14 +549,16 @@ def worker_pass_span(name: str) -> Any:
 
         @contextlib.contextmanager
         def _cm() -> Iterator[Any]:
-            with tracer.start_as_current_span(f"worker.{name}.pass") as span:
-                try:
-                    span.set_attribute("loom.worker", name)
-                    span.set_attribute("loom.operation", f"worker.{name}")
-                    span.set_attribute("langfuse.trace.name", f"worker.{name}")
-                except Exception:  # noqa: BLE001 — span attrs must not fail the pass
-                    pass
-                yield span
+            with invocation.bind({"origin": "worker", "caller_type": "worker"}):
+                with tracer.start_as_current_span(f"worker.{name}.pass") as span:
+                    try:
+                        span.set_attribute("loom.worker", name)
+                        span.set_attribute("loom.operation", f"worker.{name}")
+                        span.set_attribute("langfuse.trace.name", f"worker.{name}")
+                        invocation.stamp(span)
+                    except Exception:  # noqa: BLE001 — span attrs must not fail the pass
+                        pass
+                    yield span
 
         return _cm()
     except Exception:  # noqa: BLE001 — tracing must never fail the pass
@@ -572,11 +576,11 @@ def set_loom_attributes(
     session_id: str | None = None,
     capture_level: str = "",
 ) -> None:
-    """Set loom.* attributes on the currently-active span.
+    """Set loom.* attributes on the active span and the span a call runs under.
 
-    Called from `_make_endpoint` so every span carries enough identity
-    to filter in HyperDX by tenant or op. No-op when no span is
-    active (OTel disabled or exporter unconfigured).
+    Called by the transports for each call: stamps the call span and the span
+    it runs under, so both filter in HyperDX by tenant or op. No-op when no
+    span is active (OTel disabled or exporter unconfigured).
 
     Also publishes the identity to a ContextVar that the spans the request opens
     read (each model-call span, and with Langfuse configured every span).
@@ -594,9 +598,10 @@ def set_loom_attributes(
             user_id=user_id or "",
             session_id=session_id or "",
             operation=op_name,
-            # Resolved by the caller (async, TTL-cached) so the LLM path never
-            # queries for it. Empty means unresolved, which falls back to the
-            # operator level rather than inventing a consent decision.
+            # Before the handler the transports pass "off" and grant the
+            # namespace's level after the replay gate (`genai.set_capture_level`);
+            # later calls pass the level in force. Empty falls back to the
+            # operator level.
             capture_level=capture_level,
         )
     except Exception:  # noqa: BLE001 — identity is additive; never fail a request
@@ -604,35 +609,50 @@ def set_loom_attributes(
     try:
         from opentelemetry import trace
 
-        span = trace.get_current_span()
-        if span is None or not span.is_recording():
-            return
-        span.set_attribute("loom.operation", op_name)
-        span.set_attribute("loom.org", org)
-        span.set_attribute("loom.namespace", namespace)
-        span.set_attribute("loom.agent", agent)
-        span.set_attribute("loom.request_id", request_id)
-        if user_id:
-            span.set_attribute("loom.user_id", user_id)
-            # OTel semconv attribute — HyperDX filters by user out of the box.
-            span.set_attribute("enduser.id", user_id)
-            # Langfuse groups traces by its own key.
-            span.set_attribute("langfuse.user.id", user_id)
-        if session_id:
-            span.set_attribute("loom.session_id", session_id)
-            # The real conversation session from `identity`, not the tenant
-            # triple: otherwise every conversation would read as one session per
-            # agent, and per-conversation drill-down would be impossible.
-            span.set_attribute("langfuse.session.id", session_id)
-        span.set_attribute("langfuse.trace.tags", [f"org:{org}", f"namespace:{namespace}"])
-        # Name the trace explicitly. Left implicit, Langfuse names it after the
-        # root span — which is the ASGI span (`POST /v1/memory.search`) and, when
-        # children arrive in an earlier batch than the root, nothing at all (a
-        # correct trace with an EMPTY name). The loom operation is both stable
-        # and more useful than the HTTP route.
-        span.set_attribute("langfuse.trace.name", op_name)
+        # The span a call runs under is stamped too, so ClickStack's per-span
+        # erasure finds it by the same identity as the call's own trace.
+        for span in (trace.get_current_span(), invocation.enclosing_span()):
+            if span is None or not span.is_recording():
+                continue
+            span.set_attribute("loom.operation", op_name)
+            span.set_attribute("loom.org", org)
+            span.set_attribute("loom.namespace", namespace)
+            span.set_attribute("loom.agent", agent)
+            span.set_attribute("loom.request_id", request_id)
+            if user_id:
+                span.set_attribute("loom.user_id", user_id)
+                # OTel semconv attribute — HyperDX filters by user out of the box.
+                span.set_attribute("enduser.id", user_id)
+                # Langfuse groups traces by its own key.
+                span.set_attribute("langfuse.user.id", user_id)
+            if session_id:
+                span.set_attribute("loom.session_id", session_id)
+                # The real conversation session from `identity`, not the tenant
+                # triple: otherwise every conversation would read as one session per
+                # agent, and per-conversation drill-down would be impossible.
+                span.set_attribute("langfuse.session.id", session_id)
+            span.set_attribute("langfuse.trace.tags", [f"org:{org}", f"namespace:{namespace}"])
+            # Name the trace explicitly: left implicit, a trace whose children
+            # arrive before its root gets an empty name.
+            span.set_attribute("langfuse.trace.name", op_name)
     except Exception:  # noqa: BLE001 — trace attrs must never fail a request
         pass
+
+
+def stamp_token_identity(auth: Any, operation: str, request_id: str = "") -> None:
+    """Make an early refusal findable by the token's org and subject; the
+    requested namespace is not trusted yet."""
+    if auth is None:
+        return
+    set_loom_attributes(
+        op_name=operation,
+        org=org_or_sentinel(auth.org),
+        namespace="-",
+        agent="-",
+        user_id=auth.subject,
+        request_id=request_id,
+        capture_level="off",
+    )
 
 
 def _quality_histogram_views() -> list[Any]:

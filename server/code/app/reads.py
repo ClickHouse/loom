@@ -27,7 +27,7 @@ class CodeIndexReads(Protocol):
     ) -> dict[str, dict[tuple[str, str], str]]: ...
 
     async def items_by_number(
-        self, org: str, ns: str, numbers: list[int]
+        self, org: str, ns: str, numbers: list[int], *, within_head: bool = True
     ) -> dict[int, dict[str, Any]]: ...
 
     async def prs_by_number(

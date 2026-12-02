@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import copy
 import hashlib
+import json
 from dataclasses import replace
 from typing import Any
 
@@ -28,6 +29,7 @@ def _later_body() -> dict[str, Any]:
         probe_url="http://eu-2.internal:7790",
         current_fp=current,
         next_fp=None,
+        keys_fp="keys-eu-2",
     )
 
 
@@ -58,7 +60,17 @@ def pair_router(monkeypatch):
 
 @pytest.mark.parametrize(
     "fault",
-    ["missing-both", "missing-current", "missing-next", "current-type", "foreign", "first", "size"],
+    [
+        "missing-both",
+        "missing-current",
+        "missing-next",
+        "current-type",
+        "foreign",
+        "first",
+        "missing-keys",
+        "first-keys",
+        "two-org-sets",
+    ],
 )
 def test_http_registration_rejects_an_unclosed_pair_before_proof(pair_router, fault):
     client, listener, written = pair_router
@@ -75,10 +87,74 @@ def test_http_registration_rejects_an_unclosed_pair_before_proof(pair_router, fa
         body["current_fp"]["fields"]["deployment_id"] = "dep-other"
     elif fault == "first":
         body = _body(current_fp=copy.deepcopy(CURRENT), next_fp=None)
+    elif fault == "missing-keys":
+        del body["keys_fp"]
+    elif fault == "two-org-sets":
+        body["next_fp"] = copy.deepcopy(body["current_fp"])
+        body["next_fp"]["fields"]["configured_orgs"] = ["acme"]
     else:
-        body["current_fp"]["fields"]["opaque"] = "x" * MAX_BODY_BYTES
+        body = _body(keys_fp="keys-eu-1")
     answer = _post(client, body, cell="eu-2")
     assert answer.status_code in {400, 413}
+    assert listener.asked == []
+    assert written == []
+
+
+def test_http_registration_stores_a_later_pair_naming_an_unplaced_configured_org(pair_router):
+    """A later cell's configured org placed nowhere is a reservation: the pair registers."""
+    client, listener, written = pair_router
+    body = _later_body()
+    body["current_fp"]["fields"]["configured_orgs"] = ["acme"]
+    answer = _post(client, body, cell="eu-2")
+    assert answer.status_code == 200 and answer.json()["registered"] is True
+    assert listener.asked == ["http://eu-2.internal:7790/v1/health/deployment"]
+    (reg,) = written
+    assert reg.current_fp == body["current_fp"] and reg.next_fp is None
+    assert reg.current_fp["fields"]["configured_orgs"] == ["acme"]
+
+
+def test_http_registration_bounds_the_pair_as_it_is_stored(pair_router):
+    """The body fits its cap as UTF-8, but the pair re-encodes with escaped non-ASCII
+    characters past the bound."""
+    client, listener, written = pair_router
+    body = _later_body()
+    body["current_fp"]["fields"]["opaque"] = "\u00e9" * (MAX_BODY_BYTES // 3)
+    raw = json.dumps(body, ensure_ascii=False).encode()
+    assert len(raw) <= MAX_BODY_BYTES
+    answer = client.post(
+        "/cells/v1/operator/cells/eu-2/register",
+        content=raw,
+        headers={"Authorization": f"Bearer {OPERATOR}", "Content-Type": "application/json"},
+    )
+    assert answer.status_code == 400
+    assert answer.json()["error"] == "the registration fingerprint pair exceeds 48 KiB"
+    assert listener.asked == []
+    assert written == []
+
+
+def test_http_registration_names_the_upgrade_to_an_older_later_prepare(pair_router):
+    client, listener, written = pair_router
+    body = _later_body()
+    for name in ("upstream_url", "current_fp", "next_fp", "keys_fp"):
+        del body[name]
+    answer = _post(client, body, cell="eu-2")
+    assert answer.status_code == 400
+    reason = answer.json()["error"]
+    assert "upgraded `loom cell prepare`" in reason
+    assert all(name in reason for name in ("upstream_url", "current_fp", "next_fp", "keys_fp"))
+    assert listener.asked == []
+    assert written == []
+
+
+def test_http_registration_asks_a_later_prepare_without_addresses_for_its_probe_url(
+    pair_router,
+):
+    client, listener, written = pair_router
+    body = _later_body()
+    del body["probe_url"], body["upstream_url"]
+    answer = _post(client, body, cell="eu-2")
+    assert answer.status_code == 400
+    assert answer.json()["error"] == "a later cell names its probe_url"
     assert listener.asked == []
     assert written == []
 
@@ -101,6 +177,7 @@ def _registration() -> directory.Registration:
         processes_without_cell=0,
         current_fp=body["current_fp"],
         next_fp=body["next_fp"],
+        keys_fp=body["keys_fp"],
     )
 
 
@@ -124,6 +201,8 @@ class _DirectoryConnection:
             return {"cell": "first", "state": "serving", "mode": "enforced"} if self.first else None
         if "WHERE cell = $1" in sql:
             return copy.deepcopy(self.held)
+        if sql.startswith("SELECT org, cell FROM loom_router.placements "):
+            return None
         raise AssertionError("unexpected directory read")
 
     async def fetchval(self, _sql, *_args):
@@ -149,34 +228,10 @@ def directory_connection(monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("fault", ["missing-current", "next-type", "foreign", "first", "size"])
-async def test_direct_registration_revalidates_pair_before_any_insert(directory_connection, fault):
-    reg = _registration()
-    if fault == "missing-current":
-        reg = replace(reg, current_fp=None)
-    elif fault == "next-type":
-        reg = replace(reg, next_fp=False)
-    elif fault == "foreign":
-        reg.current_fp["fields"]["deployment_id"] = "dep-other"
-    elif fault == "first":
-        reg = replace(
-            reg,
-            is_first=True,
-            host="loom.example",
-            current_fp=copy.deepcopy(CURRENT),
-            probe_url="http://upstream.internal:7790",
-            upstream_url="http://upstream.internal:7777",
-        )
-    else:
-        reg.current_fp["fields"]["opaque"] = "x" * MAX_BODY_BYTES
-    conn = directory_connection(first=fault != "first")
-    with pytest.raises(directory.OperatorRefused):
-        await directory.register(reg)
-    assert conn.writes == []
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("fault", ["blank-old", "changed-current", "changed-next", "exact"])
+@pytest.mark.parametrize(
+    "fault",
+    ["blank-old", "blank-row", "changed-current", "changed-next", "changed-keys", "exact"],
+)
 async def test_registration_rerun_preserves_the_exact_published_pair(directory_connection, fault):
     reg = _registration()
     held = {
@@ -187,14 +242,19 @@ async def test_registration_rerun_preserves_the_exact_published_pair(directory_c
         "upstream_url": reg.upstream_url,
         "current_fp": copy.deepcopy(reg.current_fp),
         "next_fp": copy.deepcopy(reg.next_fp),
+        "keys_fp": reg.keys_fp,
     }
     if fault == "blank-old":
         held["current_fp"] = None
+    elif fault == "blank-row":
+        held.update(upstream_url="", current_fp=None, next_fp=None, keys_fp="")
     elif fault == "changed-current":
         reg.current_fp["fields"]["opaque"] = "changed"
     elif fault == "changed-next":
         reg = replace(reg, next_fp=copy.deepcopy(reg.current_fp))
         reg.next_fp["fields"]["opaque"] = "pending"
+    elif fault == "changed-keys":
+        reg = replace(reg, keys_fp="keys-rotated")
     before = copy.deepcopy(held)
     conn = directory_connection(held)
     if fault == "exact":
@@ -204,8 +264,22 @@ async def test_registration_rerun_preserves_the_exact_published_pair(directory_c
         assert row.current_fp == reg.current_fp
         assert row.next_fp == reg.next_fp
     else:
-        assert directory._rerun_refusal(held, reg)
-        with pytest.raises(directory.OperatorRefused):
+        why = directory._rerun_refusal(held, reg)
+        assert why
+        if fault in ("changed-current", "changed-next"):
+            assert "registered with another fingerprint pair" in why
+            assert "loom cell remove --cell eu-2" in why
+        if fault == "changed-keys":
+            assert "another root secret than it was prepared with" in why
+            assert "loom cell remove --cell eu-2" in why
+        if fault == "blank-row":
+            assert why == (
+                "cell 'eu-2' is registered with a blank upstream, which prepare never fills: "
+                "a cell with no placements may clear its state (fenced state cleanup), run "
+                "`loom cell remove --cell eu-2` and prepare again"
+            )
+        with pytest.raises(directory.OperatorRefused) as refused:
             await directory.register(reg)
+        assert refused.value.reason == why
     assert conn.writes == []
     assert held == before

@@ -1,3 +1,9 @@
+---
+description: Set retention for AI agent memory, erase a user or namespace, and review the residue check and receipt for a completed erasure.
+seo:
+  title: AI agent memory retention and erasure
+---
+
 # Retention and erasure
 
 Loom deletes no memory unless its writer, the namespace owner or the operator asks. Memory
@@ -21,11 +27,20 @@ A row leaves the served set only when:
   `memory.touch`, `run.complete(retain="expire")`, a reflection's `expires_in_days`;
 - **the owner or operator configured one**: see [configured retention](#configured-retention).
 
-Operational tables (telemetry, caches, queues) have fixed TTLs: `loom.search_trace_log`
-and `loom.memory_exposures` 180 days; `loom.erasure_requests` and
+Operational tables (telemetry, caches, queues) have fixed TTLs: `loom.search_trace_log`,
+`loom.memory_exposures`, `loom.code_search_trace` and `loom.code_search_outcome` 180 days;
+`loom.erasure_requests` and
 `loom.policy_decisions` 90 days; `loom.memory_drops`, `loom.memory_extraction_queue`,
 `loom.events` and `loom.embedding_cache` 30 days; `loom.llm_response_cache` 7 days. The
 [schema reference](../../reference/schema.md) lists every table's TTL.
+
+A code search trace row (`loom.code_search_trace`) holds the first 2,000 characters of the
+query a code read op was sent, the ids and paths it returned and the `user_id` the request
+named (`-` when it named none), under the repository's code namespace. A coding-agent
+plugin with its prompt pointers on sends a prompt's text as that query. A restricted
+namespace's row holds a digest of the query and no path. A `namespace` erasure deletes the
+namespace's rows and a `user_id` erasure the rows that carry the user id;
+`LOOM_CODE_TRACE_LOG_ENABLED=false` writes none.
 
 One worker removes data on a timer: `namespace_gc` purges namespaces of
 `kind = 'bench'` (matched by `LOOM_NAMESPACE_BENCH_PREFIXES` at auto-registration) with
@@ -37,14 +52,16 @@ other kinds. See [namespaces and sharing](../namespaces-and-sharing.md).
 A tombstone is a new version with `tombstoned_at` set. Reads stop serving it at once, but
 the row and its prior versions in `loom.memory_versions` stay on disk:
 
-- `memory.restore` revives a tombstoned key within 14 days (after that it answers
-  `expired=true`). It also reverses an automatic supersession.
+- Explicit deletion records permanent content refusal. `memory.restore` and snapshot
+  restoration cannot publish a refused value again. `memory.restore` still reverses an
+  automatic supersession or expiry when no refusal applies. See
+  [memory consent](../../architecture/memory-consent.md).
 - `memory.clear` (admin) tombstones every memory for an agent or user in a namespace;
   `confirm_subject` must repeat the concrete `user_id` or `agent` (neither `'*'` nor `'-'`
   confirms). `agent="*"` with a `user_id` clears that user's rows under every agent, and
   `user_id="*"` with an `agent` that agent's rows for every user. A scope that names nobody
   but `'-'` is refused, as a namespace-wide clear is. Locked rows stay and are counted in
-  `locked_skipped`. Cleared keys revive the same way.
+  `locked_skipped`. Cleared values receive the same permanent refusal as a point deletion.
 
 To remove the bytes, use an [erasure](#erasure). To strip one value but keep the row and
 audit trail, use [`memory.redact`](./history-and-provenance.md#scrubbing-history-memoryredact).
@@ -84,6 +101,11 @@ Postgres still serves, so the boot refuses `LOOM_RETENTION_MEMORY_DAYS`,
 ([storage authority](../../architecture/storage-authority.md)). A namespace's
 `retention_days` leaves `chunks` too, so a document that stays keeps the chunks search
 finds it by; `LOOM_RETENTION_CHUNKS_DAYS` still applies.
+
+Namespace `retention_days` never expires `audit_log` rows. Only
+`LOOM_RETENTION_AUDIT_LOG_DAYS` sets their deletion window; its default of 0 keeps them
+indefinitely. Namespace `warm_days` can still move audit rows to warm storage. Removing a
+namespace retention window does not change the deployment's explicit audit retention.
 
 The `retention_reconcile` worker applies the last two rows as one idempotent
 `ALTER TABLE … MODIFY TTL` per table, per `(org, namespace)` when overrides exist, and
@@ -167,17 +189,16 @@ flowchart TD
   hosts with Keeper, within one process without it. It waits up to 15 minutes for a pass
   to finish; past that the step fails with `LeaseBusy` and `erasure_recovery` retries it.
 - **Tombstone or purge.** By default the soft-delete tables (memory, embeddings, chunks,
-  summaries, links) are tombstoned, and `memory.restore` can still revive them inside
-  the window; `erasure.list` reports such revivals as `reversals_count`. `purge=true`
-  deletes the rows instead (a lightweight `DELETE FROM` on the wide tables). A scope
+  summaries, links) are tombstoned. Permanent refusal prevents publishing the captured
+  values again, including through `memory.restore`. `purge=true` deletes the rows instead
+  (a lightweight `DELETE FROM` on the wide tables). A scope
   that holds a namespace that has ever had a mirror is purged whole, every namespace in
   it, so none of them has such a window ([document
   sources](../../architecture/document-sources.md#the-mirror)). A user erasure finds
   what the user's memories fed through their keys, so in a purge its `loom.memory` rows,
   and the consolidated summaries built from them, are tombstoned first and deleted in
-  `memory.retire`, after every step that reads those keys; until then `memory.restore`
-  can revive them (the user's own rows count as a reversal, the summaries do not), and
-  `memory.retire` deletes what `memory.restore` revived.
+  `memory.retire`, after every step that reads those keys. Refusal fingerprints are
+  recorded before this content is removed and survive the erasure.
 - **Uploaded originals** of knowledge documents: the namespace's rows of
   `loom.document_blobs` are deleted first, and `blob_erased_at` is stamped. A user erasure
   deletes the originals that user uploaded and no other writer's live document shares,
@@ -331,12 +352,13 @@ What the receipt does not cover:
 - backups, point-in-time recovery, WAL and standbys of either service;
 - copies made outside Loom, such as a table built in an org's own Postgres from the
   [SQL surface](../../reference/sql-surface.md);
-- rows a worker writes after the census from a read it made before it
-  ([storage authority](../../architecture/storage-authority.md#erasure));
-- a `namespace.restore` from a snapshot taken before the erasure, which brings rows back:
-  run the erasure again, and its census is the new receipt;
+- an unrelated row written after the census, outside its erasure scope;
 - for a user scope, document originals in the bucket, which the census counts for a
   namespace scope only.
+
+Consent checks fence delayed memory publishers and refuse removed values in later
+snapshot restoration. See [memory consent](../../architecture/memory-consent.md) for
+the matching rules and the rollout required to enforce them.
 
 The erased id stays where the proof of erasure needs it: in the ledger row (until the
 table's TTL drops it, 90 days after the request), in audit, in `loom.erasure_reversals`, and

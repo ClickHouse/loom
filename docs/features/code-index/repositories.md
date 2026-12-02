@@ -15,8 +15,8 @@ optional precision upgrades and need their language toolchain in the worker imag
 
 ## Self-service repositories
 
-Needs `LOOM_CODE_SELF_SERVICE_ENABLED` and the `code_ingest` worker. Both are enabled by
-the stock development Compose deployment; custom deployments can disable either.
+Needs `LOOM_CODE_SELF_SERVICE_ENABLED` and the `code_ingest` worker. Both are on by
+default; a deployment can disable either.
 
 It also needs the [repository-job sandbox](../../operations/code-index-operations.md#repository-job-sandbox):
 a repository added here gets compiler tiers that execute its own build code, and its
@@ -38,7 +38,8 @@ tier and no compiler tier
 
 Each org holds at most `LOOM_CODE_SELF_SERVICE_MAX_REPOS` (20) entries.
 
-Any signed-in member of an org can add a repository and becomes its first maintainer.
+Any signed-in member of an org can add a repository and becomes its first maintainer:
+a sign-in carries the `writer` role, which `code.repo.add` asks of the token itself.
 With `LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY=true` only a platform admin can (see
 the rules below).
 The remote can be `owner/name` (GitHub shorthand), an HTTPS URL, or an SSH/scp-style
@@ -68,13 +69,27 @@ chunks carry a vector; until then `code.search` answers lexically
 | Op                          | Role   | Does                                                                                                                                                      |
 | --------------------------- | ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `code.repo.remote_branches` | viewer | what the Git remote shows before anything is written: provider, branches and heads, default branch, release-shaped branches, quota and readiness warnings |
-| `code.repo.add`             | viewer | add `repo@branch` (blank discovers the remote default), optionally more `branches`; access, filters, `scip_producer`, `access_token`                      |
+| `code.repo.add`             | writer | add `repo@branch` (blank discovers the remote default), optionally more `branches`; access, filters, `scip_producer`, `access_token`                      |
 | `code.repo.add_branch`      | admin  | index another branch of a repository you maintain; it inherits remote, token, prefixes and access                                                         |
 | `code.repo.set_access`      | admin  | set `classification` (`standard` / `restricted`) and `join_policy` (`open` / `approval` / `closed`)                                                       |
 | `code.repo.set_source`      | admin  | link the tracker namespaces this repository reads, primary first ([tracker overview](../tracker/overview.md#linking-a-tracker-to-a-repository))           |
 | `code.repo.remove`          | admin  | retire a self-service index; `confirm` must equal the namespace                                                                                           |
 
 Arguments are in the [operations reference](../../reference/operations.md#code).
+
+`code.repo.remote_branches`, `code.repo.add`, `code.repo.add_branch` and
+`code.repo.set_access` are not callable over MCP: a call answers `OP_NOT_ON_MCP`. Adding
+a repository clones it, stores and embeds its files and can run its build code, and its
+access setting decides who reads it. The four stay on HTTP with the roles above, for the
+dashboard, `loom call` and the SDKs.
+
+`code.repo.add` names no namespace, so the token's own role decides and no grant raises
+it. A token whose role is `viewer` adds no repository on any transport, so a coding-agent
+session given a read-only token cannot add one. A session that runs on a member's own
+sign-in, or on any other `writer` token, can still add one from a shell: the server
+cannot tell the agent's call from the member's.
+`LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY=true` (below) leaves adding to platform
+admins on every transport.
 
 Rules:
 
@@ -147,9 +162,8 @@ Rules:
   scoped token (`ns_roles`) and a trusted caller acting for another subject
   (`X-Loom-On-Behalf-Of`) are refused too. A call that carries no principal passes only
   with auth off, when no transport asks for a token. With auth on it is refused like any
-  caller that is not a platform admin: an MCP endpoint with `LOOM_MCP_AUTH_MODE=open`
-  takes such a call. The other `code.repo.*` ops keep their namespace admin gate, and the
-  platform admin who added a repository is its first maintainer.
+  caller that is not a platform admin. The other `code.repo.*` ops keep their namespace
+  admin gate, and the platform admin who added a repository is its first maintainer.
 - `LOOM_CODE_INTEL_ENABLED=false` refuses every `code.repo.*` op but `code.repo.remove`,
   with `PRECONDITION_FAILED`, as it does every other `code.*` op. A retirement with the
   switch off purges the index and this replica's mirror; the other replicas sweep their
@@ -205,14 +219,18 @@ until `loom code backfill` runs. Every setting is in the
 Code namespaces follow the usual grant rules
 ([identities and namespaces](../../concepts/identities-and-namespaces.md),
 [tokens and grants](../../guides/tokens-and-grants.md)): a token must name the code
-namespace (or `*`), or the call fails with `AUTH_INSUFFICIENT`. Three switches change
-that:
+namespace (or `*`), or the call fails with `AUTH_INSUFFICIENT`. An unscoped,
+undelegated, non-impersonating platform administrator may use its own platform role
+for viewer reads of registered repositories without namespace claims or grants,
+including restricted repositories. Writes retain their existing grant checks.
+`LOOM_RESTRICTED_SERVE=false` refuses every restricted read, including administrator
+reads. Three switches change ordinary namespace access:
 
 | Switch                                                            | Effect                                                                                                                                       |
 | ----------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
 | `LOOM_CODE_ORG_READABLE=true`, or the entry's `org_readable`      | every authenticated principal of the org reads without a grant (default off); writes stay grant-driven                                       |
 | `LOOM_CODE_REPO_PUBLIC=true`, or the entry's `public`             | the namespace registers `join_policy=open` and discoverable, so any org member joins as a reader at once; otherwise the policy is `approval` |
-| `classification: "restricted"` (entry, or `code.repo.set_access`) | never org-readable or public; a maintainer approves each reader, and every read needs a token naming the namespace plus a live direct grant  |
+| `classification: "restricted"` (entry, or `code.repo.set_access`) | never org-readable or public; ordinary readers need maintainer approval, a token naming the namespace and a live direct grant                |
 
 A `code.repo.set_access` row wins over the configured classification and join policy
 and survives restarts. `code.refresh` (writer) and the admin ops always need a grant.
@@ -226,7 +244,7 @@ and survives restarts. `code.refresh` (writer) and the admin ops always need a g
 | Adding a repository answers `AUTH_INSUFFICIENT`   | the message names `LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY`: only platform admins add repositories and branches on this deployment, with a token of their own that is not scoped to namespaces                                                                      |
 | A self-service card stays at `error`              | read `stage_detail` in `code.repos`; a failed clone retries next pass (timeout `LOOM_CODE_BOOTSTRAP_CLONE_TIMEOUT_S`)                                                                                                                                                  |
 | A private self-service repository stops fetching  | `LOOM_JWT_SECRET` was rotated; re-enter the token                                                                                                                                                                                                                      |
-| An entry is missing from `code.repos`             | check `loom.code.repos_config_errors`; `code.repos` also lists only what the caller may read                                                                                                                                                                           |
+| An entry is missing from `code.repos`             | check `loom.code.repos_config_errors`; `code.repos` lists only what the caller may read, plus permitted request-only and adoption rows with `readable: false`                                                                                                          |
 | Revoking or lowering an admin answers busy        | a revoke on a code namespace first re-reads `loom.code_repos`, so it sees the branches added here from another process, and answers busy while that read fails; retry once the read succeeds                                                                           |
 | A restricted branch added here has no admin       | its admins were all copies from branches added here, which the sync revokes; grant admin on one of the repository's operator entries (with none, the operator lists a branch of it in `LOOM_CODE_REPOS_JSON` first)                                                    |
 | A new maintainer lacks the other branches         | the admin grant was made before this process read `loom.code_repos` (that process logs `not synced` the first time); the next admin grant or approval on a branch of the repository, or a branch added, copies it; or grant it again                                   |

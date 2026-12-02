@@ -29,19 +29,22 @@ logger = logging.getLogger(__name__)
 
 
 def _ask_search_kwargs(
-    input: CodeAskInput, abstain_threshold: float, noise_floor: float
+    input: CodeAskInput, abstain_threshold: float, noise_floor: float, confident_similarity: float
 ) -> dict[str, Any]:
     """Retrieval settings code.ask grounds its synthesis on. The token
     budget is the caller's when given, else the deployment default — the
     judged bench sweeps it to place the tokens-vs-quality knee."""
     return {
         "top_k": 10,
-        "token_budget": input.token_budget or settings.code_ask_token_budget,
+        "token_budget": (
+            input.token_budget if input.token_budget is not None else settings.code_ask_token_budget
+        ),
         # The same rerank resolution as code.search ("" = the deployment default, "none" = off):
         # ask synthesizes FROM these excerpts.
         "rerank_endpoint": input.rerank,
         "abstain_threshold": abstain_threshold,
         "noise_floor": noise_floor,
+        "confident_similarity": confident_similarity,
     }
 
 
@@ -72,7 +75,7 @@ async def handle_code_ask(input: CodeAskInput) -> CodeAskOutput:
             override = settings.code_ask_llm_model
             llm = get_llm_client_for_model(override) if override else get_llm_client()
 
-    abstain_threshold, noise_floor = await resolve_code_thresholds(org, ns)
+    abstain_threshold, noise_floor, confident_similarity = await resolve_code_thresholds(org, ns)
     from server.code.app.answers import ask
 
     # The index head keys the negative cache; the block is the 30 s per-namespace one the
@@ -85,7 +88,9 @@ async def handle_code_ask(input: CodeAskInput) -> CodeAskOutput:
         question=input.question,
         embedder=embedder,
         llm=llm,
-        search_kwargs=_ask_search_kwargs(input, abstain_threshold, noise_floor),
+        search_kwargs=_ask_search_kwargs(
+            input, abstain_threshold, noise_floor, confident_similarity
+        ),
         allow_synthesis=input.synthesize,
         no_cache=input.no_cache,
         index_head=str(as_of.get("commit") or ""),

@@ -40,6 +40,7 @@ from server.core.errors import (
     unverified_class,
 )
 from server.core.naming import present
+from server.observability import capture_consent, genai, invocation, otel
 from server.observability.consumer import (
     bind_current_consumer,
     explicit_consumer,
@@ -227,11 +228,16 @@ class _HttpCall:
 
 
 def _begin_request(op: Operation, request: Request, response: Response) -> str:
-    """The request id, the schema header and the per-request context vars —
-    before the body is read. Returns the request id."""
+    """Set the request id, the schema and trace headers, and the per-request
+    context vars, before the body is read. Runs inside the call span, so
+    `X-Trace-Id` names the call's trace. Returns the request id."""
     request_id = request_id_from(request.headers.get("X-Request-Id"))
     response.headers["X-Request-Id"] = request_id
     response.headers["X-Schema-Version"] = SCHEMA_VERSION
+    # The call's trace id (Langfuse traceId, ClickStack TraceId), refusals included.
+    trace_id = current_trace_id()  # never raises
+    if trace_id:
+        response.headers["X-Trace-Id"] = trace_id
     bind_request(op.name, request_id)
 
     # Fresh per-op cost accumulator so one op's spend doesn't leak into
@@ -530,10 +536,8 @@ def _record_failure(
     # empty for HTTP and every error-rate panel reads clean while the
     # dashboard's users see 500s. Same attribute set as the success
     # tick in _finish_success, so the two series divide.
-    from server.observability import otel as _otel
-
     try:
-        _otel.record_op(
+        otel.record_op(
             op.name,
             namespace=identity["namespace"],
             success=False,
@@ -544,9 +548,8 @@ def _record_failure(
         pass
 
 
-async def _start_telemetry(op: Operation, response: Response, call: _HttpCall) -> None:
-    """The OTel span's Loom attributes (with the namespace's capture consent)
-    and the X-Trace-Id header."""
+def _stamp_admitted_tenant(op: Operation, call: _HttpCall) -> None:
+    """Stamp the authorized tenant on the call span and the span it runs under."""
     request_id, auth, identity = call.request_id, call.auth, call.identity
     # Tag the OTel span with Loom-specific attributes for tenant/op
     # filtering; no-op when OTel is disabled. Prefer the payload's
@@ -555,25 +558,13 @@ async def _start_telemetry(op: Operation, response: Response, call: _HttpCall) -
     effective_user_id = identity.get("user_id")
     if (not effective_user_id or effective_user_id == SENTINEL) and auth is not None:
         effective_user_id = auth.subject
-    from server.observability import otel as _otel
-
     # The payload session_id, not the tenant triple. SENTINEL ("-") means the
     # caller sent none, and must not become a literal session named "-".
     span_session_id = identity.get("session_id")
     if not span_session_id or span_session_id == SENTINEL:
         span_session_id = None
 
-    # Per-namespace consent for capturing prompt/completion text. Resolved
-    # here, once, from a 60s cache — never inside the provider call, which
-    # would put a ClickHouse round trip on every generation.
-    try:
-        from server.observability import capture_consent as _consent
-
-        _capture_level = await _consent.resolve(identity["org"], identity["namespace"])
-    except Exception:  # noqa: BLE001 — fail closed, not open
-        _capture_level = "off"
-
-    _otel.set_loom_attributes(
+    otel.set_loom_attributes(
         op_name=op.name,
         org=identity["org"],
         namespace=identity["namespace"],
@@ -581,16 +572,15 @@ async def _start_telemetry(op: Operation, response: Response, call: _HttpCall) -
         user_id=effective_user_id,
         request_id=request_id,
         session_id=span_session_id,
-        capture_level=_capture_level,
+        capture_level="off",
     )
 
-    # Hand the caller its trace id. It is the same 32-char hex Langfuse uses
-    # as its `traceId` and ClickStack stores as `TraceId`, so a client — a
-    # bench harness, a support engineer, an SDK — can go straight from "this
-    # call" to "this trace" instead of searching by timestamp and hoping.
-    trace_id = current_trace_id()  # never raises
-    if trace_id:
-        response.headers["X-Trace-Id"] = trace_id
+
+async def _grant_capture_level(call: _HttpCall) -> None:
+    """Set the call's capture level to its namespace's consent. Runs after the
+    replay gate, so a replay makes no consent lookup."""
+    level = await capture_consent.resolve_or_off(call.identity["org"], call.identity["namespace"])
+    genai.set_capture_level(level)
 
 
 async def _run_handler(op: Operation, payload: Any, call: _HttpCall) -> tuple[Any, int]:
@@ -684,7 +674,6 @@ async def _finish_success(
     the response body."""
     request_id, raw_body, auth, identity = call.request_id, call.raw_body, call.auth, call.identity
     from server.observability import metrics as _metrics
-    from server.observability import otel as _otel
 
     _emit_event(
         op,
@@ -695,7 +684,7 @@ async def _finish_success(
         error_code="",
         result=result,
     )
-    _otel.record_op(
+    otel.record_op(
         op.name,
         namespace=identity["namespace"],
         success=True,
@@ -751,6 +740,39 @@ async def _finish_success(
     return response_body
 
 
+def _with_error_headers(
+    endpoint: Callable[[Request, Response], Awaitable[Any]],
+) -> Callable[[Request, Response], Awaitable[Any]]:
+    async def respond(request: Request, response: Response) -> Any:
+        try:
+            return await endpoint(request, response)
+        except (HTTPException, LoomServerError) as error:
+            detail: Any
+            if isinstance(error, HTTPException):
+                status, detail, headers = error.status_code, error.detail, dict(error.headers or {})
+            else:
+                status, detail, headers = (
+                    error.status_code,
+                    error.to_detail(),
+                    dict(error.headers() or {}),
+                )
+            # FastAPI replaces the injected response on errors. Copy only
+            # diagnostic metadata, never body framing or cookies.
+            for name in (
+                "X-Request-Id",
+                "X-Schema-Version",
+                "X-Trace-Id",
+                "X-RateLimit-Limit",
+                "X-RateLimit-Remaining",
+                "X-RateLimit-Reset",
+            ):
+                if value := response.headers.get(name):
+                    headers[name] = value
+            raise HTTPException(status, detail=detail, headers=headers) from error
+
+    return respond
+
+
 def _make_endpoint(op: Operation) -> Callable[[Request, Response], Awaitable[Any]]:
     async def endpoint(request: Request, response: Response) -> Any:
         # The phases run in this order and each refusal raises its own HTTP
@@ -771,6 +793,7 @@ def _make_endpoint(op: Operation) -> Callable[[Request, Response], Awaitable[Any
         from server.auth.context import set_current_auth
 
         set_current_auth(auth)
+        otel.stamp_token_identity(auth, op.name, request_id)
         bind_claimed_class(auth)
         await gates.session_content(op, auth)
         body = await _read_body(op, request, request_id, auth)
@@ -792,10 +815,12 @@ def _make_endpoint(op: Operation) -> Callable[[Request, Response], Awaitable[Any
         payload = gates.with_target(op, payload, target)
         payload = await _bind_context_and_policy(op, request, call, target, payload)
         _rate_limit(op, response, call, target)
+        _stamp_admitted_tenant(op, call)
         replay = await _idempotency_gate(op, request, response, call, target, payload)
         if replay.hit is not None:
             return replay.hit.body
-        await _start_telemetry(op, response, call)
+
+        await _grant_capture_level(call)
 
         with required_call_exit(
             op_name=op.name,
@@ -811,7 +836,13 @@ def _make_endpoint(op: Operation) -> Callable[[Request, Response], Awaitable[Any
                 op, call, payload, result, elapsed_ms, (replay.scope, replay.body_hash)
             )
 
-    return endpoint
+    async def observed(request: Request, response: Response) -> Any:
+        with invocation.http_call(request.headers, op.name) as span:
+            result = await endpoint(request, response)
+            invocation.record_outcome(span, "success")
+            return result
+
+    return _with_error_headers(observed)
 
 
 def _success_headers(

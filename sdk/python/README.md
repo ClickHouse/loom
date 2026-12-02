@@ -1,6 +1,6 @@
 # clickhouse-loom
 
-Python SDK for [ClickHouse Loom](https://clickhouse.github.io/loom/), a self-hosted server that gives AI agents shared long-term memory, document search and a code index.
+Python SDK for [ClickHouse Loom](https://loom.clickhouse.com/docs/), a self-hosted server that gives AI agents shared long-term memory, document search and a code index.
 
 This package contains the **client SDK only**. The server runs as the Docker image `ghcr.io/clickhouse/loom` against ClickHouse: on your own machine as a single-user install, or as a team deployment an operator runs.
 
@@ -167,8 +167,24 @@ result = await tools.execute("loom_code_lookup", {"kind": "symbol", "target": "p
 
 Code results preserve valid JSON within the character cap and disclose whole-body or
 row omissions. Honor abstention, ambiguity, source citations and graph lower bounds.
-See the [code tools guide](https://clickhouse.github.io/loom/guides/code-tools/) and
+See the [code tools guide](https://loom.clickhouse.com/docs/guides/code-tools/) and
 [`examples/code_lookup.py`](https://github.com/ClickHouse/loom/blob/main/sdk/python/examples/code_lookup.py).
+
+A pipeline that writes a coding agent's prompt itself can put the code index's pointers
+above the task before the agent starts:
+
+```python
+block = await agent.code.pointer_block(issue_text, namespace="code-repo")
+prompt = f"{block}\n\n{task_prompt}" if block else task_prompt
+```
+
+It is built by the coding-agent plugins' rule (the same query, and the same gate and
+text for the same answer), or `""` when the index does not stand behind its answer. One
+`code.search` with no reranker and no model-backed leg, unless `server_defaults=True`
+leaves both to the deployment's settings; of the prompt it sends at most 2,000 characters of the request inside it, with
+credentials replaced. `python -m loom pointers --namespace code-repo < issue.md` prints
+the same block. See the
+[code pointers guide](https://loom.clickhouse.com/docs/guides/issue-code-pointers/).
 
 `loom_remember` returns the server's receipt: `stored` confirms a persisted row, while
 `noop` and `merged_into_key` distinguish reuse of an existing fact. Conflicts retain their

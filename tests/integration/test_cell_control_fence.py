@@ -453,7 +453,7 @@ async def test_backout_closure_serializes_queued_placement(
     async def call(path, body):
         response = await client.post("/cells/v1/operator/cells/first" + path, json=body)
         if response.status_code != 200:
-            raise cell_control._refused(response.json()["error"])
+            raise cell_control.refused(response.json()["error"])
         return response.json()
 
     async def wait_for_lock(key):
@@ -612,7 +612,7 @@ async def test_attach_lock_dies_between_confirmation_and_mode_write(local_contro
     }
 
     async def ready():
-        await admin.execute("SELECT pg_terminate_backend($1)", a.get_server_pid())
+        assert await admin.fetchval("SELECT pg_terminate_backend($1, 5000)", a.get_server_pid())
         await apg.take_lock(b, "successor")
         return []
 

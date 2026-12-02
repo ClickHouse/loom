@@ -21,6 +21,7 @@ import time
 from collections.abc import Iterable
 
 from server.core.errors import BackendUnavailableError
+from server.core.logging_config import log_value
 
 log = logging.getLogger(__name__)
 
@@ -77,10 +78,16 @@ async def kind_map(org: str, *, fail_closed: bool = False) -> dict[str, str]:
             raise _unreadable() from e
         if hit is not None:
             log.warning(
-                "namespace kind lookup failed for org %s; serving the last snapshot: %s", org, e
+                "namespace kind lookup failed for org %s; serving the last snapshot: %s",
+                log_value(org),
+                log_value(e),
             )
             return hit[1]
-        log.warning("namespace kind lookup failed for org %s; no narrowing: %s", org, e)
+        log.warning(
+            "namespace kind lookup failed for org %s; no narrowing: %s",
+            log_value(org),
+            log_value(e),
+        )
         return configured_kinds(org)
     out = configured_kinds(org)
     out.update((str(r.get("namespace") or ""), str(r.get("kind") or "")) for r in rows or [])

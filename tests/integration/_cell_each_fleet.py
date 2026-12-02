@@ -370,7 +370,7 @@ async def access(f: dict[str, Any], node: dict[str, Any]) -> str:
     import time
 
     async with httpx.AsyncClient(
-        verify=wire._tls({"ca_file": f["certificate"][0]}), trust_env=False
+        verify=wire.tls_context({"ca_file": f["certificate"][0]}), trust_env=False
     ) as client:
         token, _end = await wire._token(
             client, target(node), node["automation"]["key_file"], time.monotonic() + 30

@@ -239,6 +239,81 @@ async def statuses_by_ids(
     ]
 
 
+# The rows a memory was derived from: the `derived_from` links under its key that name
+# it. A tombstoned link counts too: a source an erasure removed is a source not known.
+# Read-your-writes, as the history below: the row may have been written a moment ago.
+_DERIVED_LINKS_SQL = """
+        SELECT toString(evidence_id) AS source_id
+        FROM loom.memory_belief_sources
+        WHERE org = {org:String} AND namespace = {ns:String} AND memory_key = {key:String}
+        GROUP BY evidence_id
+        HAVING argMax(memory_id, created_at) = {mid:UUID}
+           AND argMax(support_type, created_at) = 'derived_from'
+        ORDER BY evidence_id
+        LIMIT {limit:UInt32}
+        SETTINGS select_sequential_consistency = 1
+        """
+
+# Every class each id's versions held, from the history: a merged-away source is
+# tombstoned, and a row rewritten as `derived` held another class before. `AS id`, not
+# `AS memory_id`: a same-name alias shadows the column the filter reads.
+_VERSION_CLASSES_SQL = """
+        SELECT toString(memory_id) AS id,
+               argMax(memory_key, version) AS key,
+               source_class
+        FROM loom.memory_versions
+        PREWHERE org = {org:String} AND namespace = {ns:String}
+        WHERE memory_id IN {ids:Array(UUID)}
+        GROUP BY memory_id, source_class
+        ORDER BY id, source_class
+        LIMIT {cap:UInt32}
+        SETTINGS select_sequential_consistency = 1
+        """
+# The classes one id's versions can hold: more than the six there are.
+_CLASSES_PER_ID = 8  # not a setting: the bound of the statement above
+
+
+async def derived_sources(
+    org: str,
+    namespace: str,
+    memory_id: str,
+    memory_key: str,
+    *,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[dict[str, str]]:
+    """What a `derived` row was derived from, as [{memory_id, memory_key, source_class}]:
+    one entry per class each of its `derived_from` rows ever held, and per class its own
+    versions held (under its own id). A linked row the history does not hold comes with
+    an empty class; the derived row itself comes with the classes the history shows,
+    none while its first version is not there yet. At most `limit` linked rows are
+    read."""
+    ch = ch or _default_client()
+    scope: dict[str, Any] = {"org": org, "ns": namespace}
+    links = await ch.query_all(
+        _DERIVED_LINKS_SQL, params=scope | {"key": memory_key, "mid": memory_id, "limit": limit}
+    )
+    ids = [memory_id, *(str(r["source_id"]) for r in links)]
+    rows = await ch.query_all(
+        _VERSION_CLASSES_SQL, params=scope | {"ids": ids, "cap": len(ids) * _CLASSES_PER_ID}
+    )
+    out = [
+        {
+            "memory_id": str(r["id"]),
+            "memory_key": str(r["key"]),
+            "source_class": str(r["source_class"] or ""),
+        }
+        for r in rows
+    ]
+    held = {r["memory_id"] for r in out}
+    out += [
+        {"memory_id": mid, "memory_key": "", "source_class": ""}
+        for mid in ids
+        if mid != memory_id and mid not in held
+    ]
+    return out
+
+
 async def namespaces_of_id(
     org: str, memory_id: str, *, strong: bool, ch: _CHClient | None = None
 ) -> list[str]:
@@ -383,6 +458,7 @@ async def memory_rows_by_identity_keys(
     ch: _CHClient | None = None,
     sequential: bool = False,
     include_tombstoned: bool = False,
+    max_value_chars: int | None = None,
 ) -> dict[IdentityKey, MemoryRow]:
     """`get_by_key` for N exact identity keys, in statements whose keys each fit one form
     field (`query_all_sliced`): the same projection under FINAL, the full sort key in
@@ -393,19 +469,29 @@ async def memory_rows_by_identity_keys(
     if not keys:
         return {}
     if pg.enabled():
-        heads = await pg_memory.heads_by_keys(keys, include_tombstoned=include_tombstoned)
+        heads = await pg_memory.heads_by_keys(
+            keys, include_tombstoned=include_tombstoned, max_value_chars=max_value_chars
+        )
         return {k: _hydrate(h) for k, h in heads.items()}
     ch = ch or _default_client()
     # Bound a slice at a time: one parameter holds as many keys as a form field does.
+    where = []
+    if not include_tombstoned:
+        where.append("tombstoned_at IS NULL")
+    if max_value_chars is not None:
+        where.append(
+            "length(value) <= {value_cap:UInt64} AND "
+            "length(toString(value_json)) <= {value_cap:UInt64}"
+        )
     rows = await query_all_sliced(
         ch,
         f"""{_MEMORY_FINAL_PROJECTION}
         PREWHERE (org, namespace, agent, user_id, session_id, memory_key)
                  IN {{keys:{_IDENTITY_KEY_TUPLE}}}
-        {"" if include_tombstoned else "WHERE tombstoned_at IS NULL"}
+        {("WHERE " + " AND ".join(where)) if where else ""}
         {_SEQUENTIAL if sequential else ""}
         """,
-        {"keys": list(keys)},
+        {"keys": list(keys), "value_cap": max_value_chars},
         "keys",
     )
     return {identity_key(r): _hydrate(r) for r in rows}
@@ -823,7 +909,8 @@ _BULK_FETCH_SQL = """
             memory_key, memory_type, value, confidence, version, pinned,
             created_at, updated_at, expires_at, on_expire, expire_reason,
             valid_at, valid_to, temporal_anchor, temporal_confidence,
-            status, run_id, source_trace, source_resource_id, char_limit, tags, entities,
+            status, requires_review, run_id, source_trace, source_resource_id, char_limit,
+            tags, entities,
             content_sha256, duplicate_of, superseded_by, recall_count, last_recalled_at,
             verified_by, verified_at, verified_sha256, sensitivity, actor, source_class,
             lock_mode, lock_reason, lock_until, locked_by, locked_at
@@ -1054,6 +1141,7 @@ async def list_by_namespace(
     scope: ReadFilters,
     memory_type: str | None = None,
     pinned_only: bool = False,
+    conflicted_only: bool = False,
     key_prefix: str | None = None,
     source_trace: str | None = None,
     tag_filter: TagFilter | None = None,
@@ -1077,6 +1165,7 @@ async def list_by_namespace(
     Filters:
       - memory_type: exact match (e.g. "preference", "procedural")
       - pinned_only: only rows where pinned=1
+      - conflicted_only: only rows whose status is 'conflicted'
       - key_prefix:  startsWith(memory_key, prefix) — for hierarchical key spaces
       - tag_filter:  its tags matched as its `match` says: any one or every one in
                      any case, or any one exactly as memory.search matches
@@ -1131,6 +1220,8 @@ async def list_by_namespace(
         params["mt"] = memory_type
     if pinned_only:
         where.append("pinned = 1")
+    if conflicted_only:
+        where.append("status = 'conflicted'")
     if key_prefix is not None:
         where.append("startsWith(memory_key, {prefix:String})")
         params["prefix"] = key_prefix
@@ -1175,7 +1266,7 @@ async def list_by_namespace(
             memory_key, memory_type, value, 0 AS value_truncated, confidence, version, pinned,
             char_limit,
             created_at, updated_at, expires_at, valid_at, tombstoned_at, redacted_at,
-            status, run_id, source_trace, tags, entities,
+            status, requires_review, run_id, source_trace, tags, entities,
             evidence_count, recall_count, last_recalled_at, sensitivity,
             content_sha256, verified_by, verified_at, verified_sha256, actor, source_class
         FROM loom.memory FINAL
@@ -1210,7 +1301,7 @@ async def _locate_then_preview(
             memory_key, memory_type, value_len > 2048 AS value_truncated,
             confidence, version, pinned, char_limit,
             created_at, updated_at, expires_at, valid_at, tombstoned_at, redacted_at,
-            status, run_id, source_trace, tags, entities,
+            status, requires_review, run_id, source_trace, tags, entities,
             evidence_count, recall_count, last_recalled_at, sensitivity,
             content_sha256, verified_by, verified_at, verified_sha256, actor, source_class
         FROM loom.memory FINAL
@@ -1357,6 +1448,7 @@ async def count_by_namespace(
     scope: ReadFilters,
     memory_type: str | None = None,
     pinned_only: bool = False,
+    conflicted_only: bool = False,
     key_prefix: str | None = None,
     source_trace: str | None = None,
     tag_filter: TagFilter | None = None,
@@ -1399,6 +1491,8 @@ async def count_by_namespace(
         params["mt"] = memory_type
     if pinned_only:
         where.append("pinned = 1")
+    if conflicted_only:
+        where.append("status = 'conflicted'")
     if key_prefix is not None:
         where.append("startsWith(memory_key, {prefix:String})")
         params["prefix"] = key_prefix

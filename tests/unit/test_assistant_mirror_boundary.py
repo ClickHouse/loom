@@ -172,7 +172,7 @@ def test_mcp_failures_keep_the_mark_after_protocol_unwrapping(
                 error,
                 1,
                 "loom_assistant_ask",
-                SimpleNamespace(name="assistant.ask", idempotent=False),
+                SimpleNamespace(name="assistant.ask", idempotent=False, read_only=False),
                 {},
                 None,
                 _caller(),

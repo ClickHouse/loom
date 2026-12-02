@@ -118,10 +118,12 @@ such an override with `bearer_token_env_var` and `?toolset=coding`, and writes `
 | edits go through `apply_patch`                                   | file context and blast radius read the target paths out of the patch text (`*** Update File:` / `*** Add File:`)                                                                                                                                                                                                                                                           |
 | `transcript_path` may be missing or in Codex's own shape         | the hooks keep a turn journal: `loom-run` records each prompt, `loom-conversation` each reply (`last_assistant_message`) at Stop; the working-memory note, the run close, the conversation plane and session memory read it                                                                                                                                                |
 | no per-turn token counters in the payload                        | `loom-usage` is not wired                                                                                                                                                                                                                                                                                                                                                  |
+| no file for the session's shell environment                      | no [test report](claude-code.md#the-test-report): no option is added to `PYTEST_ADDOPTS`, and `loom-test-report` is not wired                                                                                                                                                                                                                                              |
 | `SessionEnd` hooks get about one second                          | only fire-and-forget scripts run there (capture, run close, session memory, session brief); conversation turns are sent at Stop                                                                                                                                                                                                                                            |
 | no `PostToolUseFailure` event                                    | a `PostToolUse` result flagged as an error (`is_error`, `isError` or `error`) is observed as type `error`                                                                                                                                                                                                                                                                  |
 | the mentor-hint hook matches every tool                          | it ignores results without a Loom `hint` and makes no request of its own                                                                                                                                                                                                                                                                                                   |
 | hooks run through `$SHELL -lc`, and through `cmd.exe` on Windows | each command starts its script through `bin/loom-node`, which finds Node 18+ on `PATH`, under a version manager or in the usual install directories; on Windows `commandWindows` runs `node` from the system `PATH`. Codex reads it from 0.131; an earlier build on Windows runs the `sh` command through `cmd.exe`, where it fails, so Windows needs Codex 0.131 or later |
+| no install-time option                                           | `LOOM_MODE=memory` or `LOOM_MODE=code` runs one plane's hooks ([modes](claude-code.md#modes)); the bundled MCP entry lists the same tools in every mode; `LOOM_TEST_GATE=stop` turns on the [test gate](claude-code.md#the-test-gate)'s hold of a stop, which is off by default                                                                                            |
 | identity                                                         | run ids are `cx-<session_id>`, the default agent is `codex`, session memories carry `source:codex`                                                                                                                                                                                                                                                                         |
 
 SessionStart fires on `startup`, `resume`, `clear` and `compact`; the primer is printed
@@ -131,16 +133,32 @@ names the client as the script's third argument (`… PostToolUse codex`).
 ## Skills
 
 The plugin carries `loom-memory`, `loom-code`, `loom-mentor`, `loom-optimize`,
-`loom-session`, `loom-status` and `improve-loom-for-my-repo`, described in
+`loom-session`, `loom-setup`, `loom-status` and `improve-loom-for-my-repo`, described in
 [claude-code.md](claude-code.md#skills). Codex loads them from the plugin; invoke one by
 name (`$loom-status`) or let its description trigger it.
 
-## AGENTS.md without the plugin
+## AGENTS.md
 
-With the plugin, the skills above carry the contract and `AGENTS.md` needs none. Codex
-without the plugin reads the block in [agent instructions](agent-instructions.md) from
-`AGENTS.md` at the repository root: the block names that repository's namespaces, so
-it does not belong in the global `~/.codex/AGENTS.md`.
+With the plugin, run the `loom-setup` skill (`$loom-setup`) once in each repository. It
+writes [the instruction block](claude-code.md#the-instruction-block) into `AGENTS.md` at
+the repository root; without that block the agent rarely searches Loom's code index. It
+writes nothing under `LOOM_MODE=memory` or in a checkout no index holds, and says why.
+Codex has no install option, so the variables decide
+[what a prompt gets](claude-code.md#what-a-prompt-gets): `LOOM_PROMPT_PACK` is `auto`
+when unset, which adds the code index's pointers to each prompt where the Loom the session
+talks to holds the checkout's own repository and sends no prompt text to the code index
+elsewhere, `on` or `off`; `LOOM_PROMPT_RECALL` sets the memory recall and
+`LOOM_PROMPT_CONTEXT=off` stops both. `LOOM_PROMPT_PACK=off` is the one line that turns the
+pointers off. The block's text follows `LOOM_PROMPT_PACK` and whether the checkout's own
+repository is indexed, so run the skill again after setting or unsetting the variable or
+once the repository is indexed; `LOOM_PROMPT_CONTEXT` does not change the block.
+`$loom-setup --remove` takes the block out, and the `loom-status` skill warns when a
+checkout has none.
+
+Codex without the plugin reads the longer block in
+[agent instructions](agent-instructions.md) from `AGENTS.md` at the repository root: that
+block names the repository's namespaces, so it does not belong in the global
+`~/.codex/AGENTS.md`.
 
 ## Headless
 
@@ -155,8 +173,13 @@ codex exec --json \
 ```
 
 Normal coding work needs only `?toolset=coding`; add `&schema_profile=compact` for a
-smaller tool listing ([MCP reference](../../reference/mcp.md)). The
-[headless bots guide](../../guides/headless-bots.md) covers scheduled and CI runs.
+smaller tool listing. An entry with only `url` and `bearer_token_env_var`, like the one
+above, sends no `X-Loom-Code-Scope` header and keeps every tool of the roster. An entry
+that also keeps the plugin's `http_headers_helper` sends the header for the checkout's
+repository, and with `&schema_profile=compact` on its URL lists the code tools alone
+([MCP reference](../../reference/mcp.md#endpoint)); a prompt that recalls or saves memory
+through such an entry leaves `schema_profile` off the URL.
+The [headless bots guide](../../guides/headless-bots.md) covers scheduled and CI runs.
 
 ## Checking it works
 
@@ -164,7 +187,8 @@ smaller tool listing ([MCP reference](../../reference/mcp.md)). The
   dashboard's **Settings → Tokens** tab.
 - After one session: the dashboard's Conversations page shows the conversation (when logging
   is on for the namespace), `run.get` on `cx-<session_id>` shows the run's observations,
-  and the next primer starts from the working-memory note.
+  and the next primer starts from the working-memory note, unless a new session's
+  checkout is on another branch than the note names.
 - Nothing arrives: run the `loom-status` skill. It checks the Node runtime and runs
   `bin/loom-client-status.mjs` from the plugin, with no Loom checkout or Python needed.
   `loom doctor --client` (operator CLI) adds the wiring checks.

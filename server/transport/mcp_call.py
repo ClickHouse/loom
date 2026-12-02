@@ -17,6 +17,8 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, ValidationError
 
+from server.code.api.models_search import CodeSearchInput
+from server.code.api.models_symbol import CodeSymbolInput
 from server.code.app.common import schedule_code_trace_validation_failure
 from server.code.app.repo_scope import session_repo_tag
 from server.code.domain.scope import apply_code_scope, current_code_scope
@@ -30,7 +32,7 @@ from server.core.errors import (
 from server.core.errors import ValidationError as LoomValidationError
 from server.core.naming import named, present
 from server.identity.app.caller_home import home_namespace
-from server.observability import genai
+from server.observability import capture_consent, genai, invocation, otel
 from server.observability.consumer import ASSISTANT_CONSUMER
 from server.observability.ledger import required_call_exit, run_id_of
 from server.operations.base import Operation
@@ -50,9 +52,10 @@ from server.transport._common import (
     validation_note,
 )
 from server.transport._common import validation_errors as _validation_errors
+from server.transport.arg_check import IDENTITY_KEYS
 from server.transport.arg_feedback import feedback, refused_result, tool_error
 from server.transport.assistant_call import answer_run, assistant_call, set_assistant_call
-from server.transport.lean_results import lean_result
+from server.transport.lean_results import lean_result, search_reply_is_places
 from server.transport.mcp_config import (
     _LOOM_ACTIVATE_TOOL_NAME,
     INVALID_PARAMS,
@@ -243,18 +246,18 @@ async def _call_tool(
     client_name: str | None = None,
     mcp_session_id: str = "",
     toolset: str | None = None,
+    schema_profile: str | None = None,
 ) -> dict[str, Any]:
     """One MCP `tools/call`, in phases (each below this function, in order):
     resolve the tool → session-content admission → bind the caller's identity →
     stamp the session run's id → argument refusal + validation → authorization → admission (traffic
-    class, policy, rate limit) → the session run begins → idempotency replay
-    (only for an admitted caller) → open the trace → span identity
-    (inline) → the handler → success telemetry → the response. Every phase
-    that can end the call returns its response and this function returns it
-    at once, so no gate runs after a refusal and none runs after the
-    handler."""
-    name = params.get("name")
-    arguments = params.get("arguments") or {}
+    class, policy, rate limit) → the session run begins → stamp admitted trace
+    identity → idempotency replay (only for an admitted caller) → capture consent
+    (so a replay skips its lookup) → the handler → success telemetry → the
+    response. Every phase that can end the call returns its response and this
+    function returns it at once, so no gate runs after a refusal and none runs
+    after the handler."""
+    name, arguments = params.get("name"), params.get("arguments") or {}
 
     if not name or not isinstance(name, str):
         return _err(req_id, INVALID_PARAMS, "tools/call requires 'name' (string)")
@@ -263,7 +266,9 @@ async def _call_tool(
 
     begin_call()
 
-    tool = await _resolve_connection_tool(req_id, name, arguments, auth, client_name, toolset)
+    tool = await _resolve_connection_tool(
+        req_id, name, arguments, auth, client_name, toolset, schema_profile
+    )
     if isinstance(tool, dict):
         return tool  # loom_activate's answer, or the not-available refusal
     op = tool
@@ -274,6 +279,7 @@ async def _call_tool(
     refused = await _another_cells_org(req_id, op, arguments, auth)
     if refused is not None:
         return refused
+    explicit_identity = not IDENTITY_KEYS.isdisjoint(arguments)
     request_id, defaults = await _bind_caller_identity(op, arguments, auth, client_name)
 
     run_caller, stamped_run = _stamp_session_run(op, arguments, defaults, mcp_session_id)
@@ -281,7 +287,12 @@ async def _call_tool(
     client_idem_key = _pop_idempotency_key(op, arguments)
 
     validated = _validated_input(
-        req_id, op, gates.with_resolved_org(op, arguments, auth), request_id
+        req_id,
+        op,
+        gates.with_resolved_org(op, arguments, auth),
+        request_id,
+        toolset=toolset,
+        include_example=not explicit_identity,
     )
     if isinstance(validated, dict):
         return validated  # misspelled-argument refusal, or VALIDATION_FAILED
@@ -317,42 +328,30 @@ async def _call_tool(
 
     await _bind_session_run(op, defaults, mcp_session_id, run_caller)
 
+    # Set before the replay gate and the handler: a replay's span needs the
+    # tenant's tags for erasure, and the handler's provider spans read this identity.
+    try:
+        span_identity = _span_identity(
+            op, input_obj, auth, request_id, mcp_session_id, org=rl_org, namespace=rl_ns
+        )
+        otel.set_loom_attributes(**span_identity, capture_level="off")
+    except Exception:  # noqa: BLE001 — identity stamping must not fail a tool call
+        # The identity could not be built: capture nothing, and name the op so its
+        # spans stay findable. Its model calls name no org, so they skip the model
+        # caches and refuse.
+        span_identity = None
+        genai.set_identity(operation=op.name, capture_level="off")
+
     # The replay cache is read only for an admitted caller.
     replay, idem_scope, idem_body_hash = await _idempotency_gate(call, name, client_idem_key)
     if replay is not None:
         return replay  # IDEMPOTENT_CONFLICT refusal, or the cached result replayed
 
-    # Scope the span and publish the identity ContextVar BEFORE the handler runs.
-    # The two `set_loom_attributes` calls after `op.handler(...)` (in
-    # `_handler_failed` / `_record_success_telemetry`) happen once it
-    # returns, which is fine for span attributes but useless for the provider
-    # spans: here `set_loom_attributes` sets the identity, and every `llm.*` /
-    # `embed.*` span of this request is created INSIDE the handler.
-    # Set later, MCP generations would carry no loom.org/namespace/operation
-    # and no Langfuse session or user. In a JSON-RPC batch the ContextVar is
-    # task-scoped, so entry N's provider spans would carry entry N-1's tenant.
-    # Setting it here, once per entry before any LLM call, prevents both.
-    try:
-        from server.observability import capture_consent as _consent
-        from server.observability import otel as _otel_pre
-
-        _ident = _span_identity(
-            op, input_obj, auth, request_id, mcp_session_id, org=rl_org, namespace=rl_ns
+    if span_identity is not None:
+        capture_level = await capture_consent.resolve_or_off(
+            span_identity["org"], span_identity["namespace"]
         )
-        # Same per-namespace consent resolution as the HTTP path: once per
-        # request, from a 60s cache, never inside the provider call.
-        try:
-            _ident["capture_level"] = await _consent.resolve(
-                str(_ident.get("org") or ""), str(_ident.get("namespace") or "")
-            )
-        except Exception:  # noqa: BLE001 — fail closed
-            _ident["capture_level"] = "off"
-        _otel_pre.set_loom_attributes(**_ident)
-    except Exception:  # noqa: BLE001 — identity stamping must not fail a tool call
-        # The identity could not be built: capture nothing, and name the op so its
-        # spans stay findable. Its model calls name no org, so they skip the model
-        # caches and refuse.
-        genai.set_identity(operation=op.name, capture_level="off")
+        genai.set_capture_level(capture_level)
 
     with required_call_exit(
         op_name=op.name,
@@ -366,7 +365,7 @@ async def _call_tool(
             with (
                 gates.tenant_slot(auth, target),
                 llm_free.serving(op),
-                hint_naming(toolset) as namer,
+                hint_naming(toolset, schema_profile) as namer,
             ):
                 result = await op.handler(input_obj)
         except Exception as e:  # noqa: BLE001 — any handler error becomes a refusal or RPC error
@@ -392,7 +391,7 @@ async def _call_tool(
         _record_success_telemetry(call, result, elapsed_ms)
 
         return await _success_response(
-            call, result, elapsed_ms, (idem_scope, idem_body_hash), mentor_hint
+            call, result, elapsed_ms, (idem_scope, idem_body_hash), mentor_hint, toolset=toolset
         )
 
 
@@ -485,6 +484,7 @@ async def _resolve_connection_tool(
     auth: Any,
     client_name: str | None,
     toolset: str | None,
+    schema_profile: str | None = None,
 ) -> Operation | dict[str, Any]:
     """`_resolve_tool`, and on the assistant toolset first its refusal of any tool it does
     not carry, then its forced arguments and consumer stamped over the model's own and the
@@ -494,7 +494,7 @@ async def _resolve_connection_tool(
     on_assistant = assistant_connection(toolset)
     set_assistant_call(on_assistant)
     if not on_assistant:
-        return await _resolve_tool(req_id, name, auth, client_name, toolset)
+        return await _resolve_tool(req_id, name, auth, client_name, toolset, schema_profile)
     refused = _assistant_refusal(req_id, name, auth)
     if refused is not None:
         return refused
@@ -515,6 +515,7 @@ async def _resolve_tool(
     auth: Any,
     client_name: str | None,
     toolset: str | None = None,
+    schema_profile: str | None = None,
     *,
     allow_hidden: bool = False,
 ) -> Operation | dict[str, Any]:
@@ -524,7 +525,9 @@ async def _resolve_tool(
     # loom_activate is answered before the registry lookup (it is no op); it
     # still emits observability so its calls aren't invisible.
     if name == _LOOM_ACTIVATE_TOOL_NAME:
-        primer = await _render_primer_and_emit(auth, client_name, "loom_activate", toolset)
+        primer = await _render_primer_and_emit(
+            auth, client_name, "loom_activate", toolset, schema_profile
+        )
         return _ok(
             req_id,
             {
@@ -543,7 +546,7 @@ async def _resolve_tool(
         # The code loom_op answers for a name no op answers to.
         body: dict[str, Any] = {"error": msg, "code": UNKNOWN_OP, "tool": name}
         if op is not None:  # A hidden op says why and what instead
-            body = {**(hidden_refusal(op.name, toolset) or {}), "tool": name}
+            body = {**(hidden_refusal(op.name, toolset, schema_profile) or {}), "tool": name}
             emit_token_refusal(op.name, auth, error_code="OP_NOT_ON_MCP")
             msg = f"{body.get('error', msg)}; instead: {body.get('instead', '')}"
         return _ok(
@@ -554,6 +557,7 @@ async def _resolve_tool(
                 "structuredContent": body,
             },
         )
+    invocation.name_call(op.name)
     return op
 
 
@@ -766,7 +770,13 @@ async def _idempotency_gate(
 
 
 def _validated_input(
-    req_id: Any, op: Operation, arguments: dict[str, Any], request_id: str
+    req_id: Any,
+    op: Operation,
+    arguments: dict[str, Any],
+    request_id: str,
+    *,
+    toolset: str | None = None,
+    include_example: bool = True,
 ) -> BaseModel | dict[str, Any]:
     """Phase 4 of `_call_tool`: the misspelled-argument refusal, then
     Pydantic validation. Returns the input model, or the refusal response
@@ -782,7 +792,9 @@ def _validated_input(
 
     # Validate input via Pydantic
     try:
-        input_obj = op.input_model.model_validate(mcp_default_arguments(op.name, arguments))
+        input_obj = op.input_model.model_validate(
+            mcp_default_arguments(op.name, arguments, toolset=toolset)
+        )
     except ValidationError as e:
         # The failing field on the row, and a code.* trace row (each once a batch).
         errors = _validation_errors(e)
@@ -794,7 +806,19 @@ def _validated_input(
             error=validation_note(errors),
         ):
             schedule_code_trace_validation_failure(op.name, arguments, errors)
-        return _ok(req_id, tool_error(*feedback(op, arguments, errors)))
+        return _ok(
+            req_id, tool_error(*feedback(op, arguments, errors, include_example=include_example))
+        )
+    if (
+        isinstance(input_obj, CodeSymbolInput)
+        and not input_obj.include_body
+        and "example_context_lines" not in arguments
+    ):
+        input_obj.example_context_lines = 0
+    if isinstance(input_obj, CodeSearchInput) and search_reply_is_places(arguments):
+        # The call's budget bounds the places. The op's own would elide the bodies
+        # their matching lines come from.
+        input_obj.token_budget = 0
     return input_obj
 
 

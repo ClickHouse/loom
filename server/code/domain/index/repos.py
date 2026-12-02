@@ -20,7 +20,7 @@ either:
         "include_contrib": false, "ignore_file": ".loomignore",
         "github_token": "", "org_readable": true,
         "git_extra_branches": "release/*",
-        "git_proxy_identity": "",
+        "git_proxy_identity": "", "forge": "",
         "classification": "standard"}]
 
 Missing per-repo fields fall back to the scalar settings, so a second repo only declares
@@ -87,6 +87,9 @@ class RepoConfig:
     # built-in rules are on; the repo-local ignore file honoured at the
     # indexed commit ('' disables).
     exclude: tuple[str, ...] = ()
+    # Globs indexed but never described or embedded (tests reached through the test
+    # map and the lexical leg rather than the vector leg).
+    embed_exclude: tuple[str, ...] = ()
     include_contrib: bool = False
     # Refuse files whose CONTENT says they are generated (Go's `// Code generated … DO
     # NOT EDIT.` header, the `@generated` marker). Off unless the entry says so: a
@@ -135,6 +138,9 @@ class RepoConfig:
     # what the fetch may reach and with which credential. '' = the deployment's
     # settings.code_git_proxy_identity. Not a secret.
     git_proxy_identity: str = ""
+    # `forgejo` when the entry's remote is a Forgejo host: its pull requests are then
+    # read from that host's REST API. '' = the host says (GitHub) or has no PR source.
+    forge: str = ""
 
     @property
     def label(self) -> str:
@@ -152,6 +158,14 @@ class RepoConfig:
             except ValueError:
                 pass
         return "git"
+
+    @property
+    def pr_source(self) -> str:
+        """Where the entry's merged-PR history is read from: `github`, `forgejo`, or ''
+        for a host with no PR source."""
+        if self.forge == "forgejo":
+            return "forgejo"
+        return "github" if self.provider == "github" else ""
 
     @property
     def profile(self) -> str:
@@ -206,6 +220,7 @@ def _scalar_repo(config: Settings) -> RepoConfig:
         git_extra_branches=str(config.code_git_extra_branches),
         git_fetch_pr_heads=bool(config.code_git_fetch_pr_heads),
         exclude=_prefixes(config.code_ingest_exclude),
+        embed_exclude=_prefixes(config.code_embed_exclude),
         ignore_file=str(config.code_ingest_ignore_file),
     )
 
@@ -233,6 +248,11 @@ def checkout_for(cfg: RepoConfig, producer: str) -> str:
     base = cfg.scip_checkout_dir or settings.code_scip_checkout_dir
     if producer == (cfg.scip_producer or "clang"):
         return base
+    return sibling_checkout(base, producer)
+
+
+def sibling_checkout(base: str, producer: str) -> str:
+    """The tree a tier other than the entry's primary one indexes, beside `base`."""
     return f"{base.rstrip('/')}.{producer}"
 
 
@@ -368,6 +388,14 @@ def configured_repos() -> list[RepoConfig]:
     silently stop all indexing) — loud once, then a gauge."""
     require_registry_read()
     return _with_registry(_operator_entries())
+
+
+def known_repo_count() -> int:
+    """How many entries this process knows are configured (no store read; a `realpath`
+    and a stat of each entry's clone dir): the operator's, and the self-service
+    registry's once it is read. Zero means no repository job is owed
+    (`sandbox.job_owed`)."""
+    return len(_operator_entries() if registry_unread() else configured_repos())
 
 
 def require_registry_read() -> None:
@@ -520,6 +548,9 @@ def _configured_from_env(config: Settings, errors: dict[str, str]) -> list[RepoC
     base = _scalar_repo(config)
     repos: list[RepoConfig] = []
     seen: set[str] = set()
+    # A fork and its upstream derive the same clone dir; in one clone each fetch would
+    # move the other's branch refs.
+    clone_holders: dict[str | tuple[int, int], tuple[str, str]] = {}
     for i, e in enumerate(entries):
         if not isinstance(e, dict) or not e.get("namespace"):
             errors[f"entry:{i}"] = f"code repo entry missing 'namespace', skipped: {e!r}"
@@ -563,6 +594,8 @@ def _configured_from_env(config: Settings, errors: dict[str, str]) -> list[RepoC
         proxy_identity = _entry_git_proxy_identity(e, ns, errors)
         if proxy_identity is None:
             continue
+        if _clone_taken(clone_holders, git_dir, git_remote, ns, errors):
+            continue
         repos.append(
             RepoConfig(
                 org=org,
@@ -574,7 +607,11 @@ def _configured_from_env(config: Settings, errors: dict[str, str]) -> list[RepoC
                 # An entry that names no prefixes indexes its whole tree (the denylist
                 # governs); the scalar's prefixes belong to the scalar entry alone
                 path_prefixes=_prefixes(str(e.get("path_prefixes") or "")) or WHOLE_TREE,
-                github_token=str(e.get("github_token") or base.github_token),
+                # The deployment's GitHub token never goes to another forge's host
+                github_token=str(
+                    e.get("github_token")
+                    or ("" if _entry_forge(e) == "forgejo" else base.github_token)
+                ),
                 org_readable=org_readable,
                 classification=classification,
                 public=(bool(e["public"]) if "public" in e else base.public)
@@ -597,6 +634,7 @@ def _configured_from_env(config: Settings, errors: dict[str, str]) -> list[RepoC
                     else base.git_fetch_pr_heads
                 ),
                 exclude=_globs(e.get("exclude")) or base.exclude,
+                embed_exclude=_globs(e.get("embed_exclude")) or base.embed_exclude,
                 include_contrib=bool(e.get("include_contrib", False)),
                 exclude_generated=bool(e.get("exclude_generated", False)),
                 include_contrib_paths=_globs(e.get("include_contrib_paths")),
@@ -605,11 +643,52 @@ def _configured_from_env(config: Settings, errors: dict[str, str]) -> list[RepoC
                 ),
                 ignore_file=(str(e["ignore_file"]) if "ignore_file" in e else base.ignore_file),
                 git_proxy_identity=proxy_identity,
+                forge=_entry_forge(e),
             )
         )
     if not repos:
         repos = _scalar_entries(config, errors)
     return repos
+
+
+def _clone_keys(git_dir: str) -> list[str | tuple[int, int]]:
+    """The keys one clone dir is held under: its canonical path, and its
+    `(st_dev, st_ino)` once it exists, so two spellings of one directory (a case alias
+    on a case-insensitive volume, a symlink, a bind mount) share a key. A directory
+    that cannot be read keeps the path key alone."""
+    keys: list[str | tuple[int, int]] = [os.path.realpath(git_dir)]
+    try:
+        st = os.stat(git_dir)
+    except OSError:
+        return keys
+    keys.append((st.st_dev, st.st_ino))
+    return keys
+
+
+def _clone_taken(
+    holders: dict[str | tuple[int, int], tuple[str, str]],
+    git_dir: str,
+    git_remote: str,
+    ns: str,
+    errors: dict[str, str],
+) -> bool:
+    """Whether an earlier entry holds `git_dir` with another `git_remote` (both after
+    `_entry_clone_fields` applies the defaults); records the entry's config error when
+    one does. The first entry claims a clone; branches share it by spelling the remote
+    the same way. Only this check treats two spellings of a directory as one (the same
+    canonical path, or the same directory by identity once it exists); the mirror
+    sweep, its lock files and `trunk_entry` compare `git_dir` as written."""
+    keys = _clone_keys(git_dir)
+    held_remote, held_ns = next((holders[k] for k in keys if k in holders), (git_remote, ns))
+    if held_remote == git_remote:
+        for k in keys:
+            holders.setdefault(k, (held_remote, held_ns))
+        return False
+    errors[f"git_dir:{ns}"] = (
+        f"code repo {ns} skipped: its clone {git_dir} is held by {held_ns} with another "
+        "git_remote; use one spelling of the remote, or set a separate git_dir"
+    )
+    return True
 
 
 def _entry_clone_fields(
@@ -637,6 +716,11 @@ def _entry_clone_fields(
         root = (os.path.dirname(base.git_dir.rstrip("/")) or ".") if base.git_dir else CLONE_ROOT
         git_dir = derived_git_dir(repo_name, root, fallback=ns)
     return git_dir, git_remote
+
+
+def _entry_forge(e: dict[str, Any]) -> str:
+    """An entry's `forge` ('' for GitHub), lowercased."""
+    return str(e.get("forge") or "").strip().lower()
 
 
 def _entry_git_proxy_identity(e: dict[str, Any], ns: str, errors: dict[str, str]) -> str | None:

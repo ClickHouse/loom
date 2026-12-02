@@ -6,6 +6,7 @@
 // A hook runs on the agent's critical path against a remote server, so no
 // request may outlast its bound and nothing here throws.
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -31,6 +32,7 @@ import { fileURLToPath } from "node:url";
 // than that, and a shorter grace would kill a fire-and-forget post before it
 // left a slow link.
 import { DEFAULT_BOUND_MS, boundMs, rttCachePath } from "./hook-bounds.mjs";
+import { entrypointHeaders, hookNameHeaders, promptHeaders } from "./prompt-context.mjs";
 import { readJsonFile, tmpStatePath, writeJsonFile } from "./tmp-state.mjs";
 
 let _rttCache;
@@ -91,6 +93,134 @@ export function envNumber(name, fallback, { min = -Infinity, max = Infinity, env
   return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback;
 }
 
+// --- mode and planes ----------------------------------------------------------
+// What a hook sends belongs to one of three planes. `memory` is everything the
+// session's memory is made of or read from: tool observations, the
+// conversation, briefs, the working-memory note, the session hand-off the
+// server extracts facts from, recall and a file's memories. `code` is the
+// code index: the shunt, prompt pointers, the blast radius, the test gate and
+// their outcome reports. `ledger` is the session's own record, the run and
+// its usage counters. The install's mode picks the planes: `both` runs all
+// three, `memory` and `code` run that plane and the ledger.
+export const MODES = ["both", "memory", "code"];
+export const PLANES = ["memory", "code", "ledger"];
+
+/** The install's mode: the `mode` option, which also picks the listing of
+ *  Claude Code's MCP entry, else LOOM_MODE (the wirings with no install
+ *  option: Codex, a hand-wired client). Anything else is `both`. */
+export function pluginMode(env = process.env) {
+  const v = String(env.CLAUDE_PLUGIN_OPTION_MODE || env.LOOM_MODE || "")
+    .trim()
+    .toLowerCase();
+  return MODES.includes(v) ? v : "both";
+}
+
+/** Whether the install's mode runs `plane`. Every hook script names its
+ *  plane in a call to this (tests/plugin-modes.test.mjs holds each to it). */
+export function planeEnabled(plane, env = process.env) {
+  if (!PLANES.includes(plane)) throw new Error(`unknown plane ${plane}`);
+  const mode = pluginMode(env);
+  return plane === "ledger" || mode === "both" || mode === plane;
+}
+
+// --- what a prompt gets -------------------------------------------------------
+// Two lookups can answer a prompt before the model reads it: the code index's
+// pointers (hooks/loom-prompt-pack.mjs) and the memory recall
+// (hooks/loom-prompt-recall.mjs). Each reads its switch here, the environment
+// above the install option, and `prompt_context` rules both out.
+
+/** Whether the plugin may add anything to a prompt: on unless
+ *  LOOM_PROMPT_CONTEXT, else the `prompt_context` option, turns it off, for a
+ *  session whose prompt already carries Loom's answer. */
+export function promptContextOn(env = process.env) {
+  return envSwitch("LOOM_PROMPT_CONTEXT", envSwitch("CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT", true, env), env);
+}
+
+/** A setting's word as written: trimmed and in lower case, "" when unset or blank. */
+const settingWord = (v) =>
+  String(v ?? "")
+    .trim()
+    .toLowerCase();
+
+/** The setting of the code index's pointers, `auto`, `on` or `off`:
+ *  LOOM_PROMPT_PACK, else the `prompt_pack` option. `auto` when neither is
+ *  set, `on` for any word `envSwitch` reads as on, and `off` for every other
+ *  value. A blank variable is unset and leaves the option in force. The
+ *  repository's instruction block follows this answer and the checkout's
+ *  index, never `prompt_context` (lib/agent-instructions.mjs): the block is a
+ *  committed file, and `prompt_context` off is one session's or one
+ *  pipeline's choice. */
+export function promptPointersSetting(env = process.env) {
+  const v = settingWord(env.LOOM_PROMPT_PACK) || settingWord(env.CLAUDE_PLUGIN_OPTION_PROMPT_PACK) || "auto";
+  if (v === "auto") return v;
+  return ON_WORDS.has(v) ? "on" : "off";
+}
+
+/** What a prompt's code pointers do in this session: the setting
+ *  (`promptPointersSetting`), and `off` with the prompt's context off. `on`:
+ *  the hook looks the checkout up and searches where it is indexed. `auto`:
+ *  it searches only where the plugin's last lookup of the checkout found it
+ *  indexed, and asks nothing where it did not (hooks/loom-prompt-pack.mjs). */
+export function promptPointersMode(env = process.env) {
+  return promptContextOn(env) ? promptPointersSetting(env) : "off";
+}
+
+/** The recall's setting as written: LOOM_PROMPT_RECALL, else the
+ *  `prompt_recall` option, trimmed and in lower case; "" when neither is set.
+ *  A blank variable is unset, as for `envSwitch`, and leaves the option in force. */
+function promptRecallValue(env) {
+  return settingWord(env.LOOM_PROMPT_RECALL) || settingWord(env.CLAUDE_PLUGIN_OPTION_PROMPT_RECALL);
+}
+
+/** The prompt recall's mode, `first`, `on` or `off`: `first` when nothing is
+ *  set, `on` for any word `envSwitch` reads as on, and `off` for every other
+ *  value (`unknownRecallValue` names one that is no word of either kind). */
+export function promptRecallMode(env = process.env) {
+  const v = promptRecallValue(env) || "first";
+  if (!promptContextOn(env)) return "off";
+  if (v === "first") return v;
+  return ON_WORDS.has(v) ? "on" : "off";
+}
+
+/** A recall setting that names no mode, "" when it names one or nothing is
+ *  set. `prompt_recall` is free text at install: such a value turns the recall
+ *  off, and the status check prints it, so only its first characters: text
+ *  pasted into the wrong option is not shown whole. */
+export function unknownRecallValue(env = process.env) {
+  const v = promptRecallValue(env);
+  return !v || v === "first" || ON_WORDS.has(v) || OFF_WORDS.has(v) ? "" : v.slice(0, 24);
+}
+
+// --- the test gate -------------------------------------------------------------
+// Read here and not in lib/test-gate.mjs: the launcher asks whether the gate
+// holds stops to leave its script unloaded at a Stop.
+
+/** What the test gate does (hooks/loom-test-gate.mjs), from LOOM_TEST_GATE,
+ *  else the `stop_test_gate` option. `advise`, when nothing is set: an edited
+ *  file's own test is named on the tool call that edited it, and no stop is
+ *  held. `stop` (the option on): it is named, and the stop of a session
+ *  that ran no test since its last code change is held once. `block`: nothing
+ *  is named at edit time, and a stop is held until the named tests ran.
+ *  `off`: neither. An on-word, or any other word, reads as nothing set. */
+export function gateMode(env = process.env) {
+  const v = String(env.LOOM_TEST_GATE ?? "")
+    .trim()
+    .toLowerCase();
+  if (["advise", "stop", "block"].includes(v)) return v;
+  if (OFF_WORDS.has(v)) return "off";
+  return envSwitch("CLAUDE_PLUGIN_OPTION_STOP_TEST_GATE", false, env) ? "stop" : "advise";
+}
+
+/** Whether the gate names a file's own test, at edit time and with a prompt. */
+export function gateAdvises(env = process.env) {
+  return ["advise", "stop"].includes(gateMode(env));
+}
+
+/** Whether the gate may hold a stop: it asks nothing at Stop otherwise. */
+export function gateHoldsStop(env = process.env) {
+  return ["stop", "block"].includes(gateMode(env));
+}
+
 // --- auth + scoping ----------------------------------------------------------
 
 // File-based config for a hosted/remote Loom: ~/.loom/config.json may hold
@@ -142,10 +272,20 @@ export function loomConfig() {
   return _loomConfigCache;
 }
 
+/** The token in the token file (`loomTokenPath`), "" when it is missing or empty. */
+function tokenFileToken() {
+  try {
+    return readFileSync(loomTokenPath(), "utf8").trim();
+  } catch {
+    return "";
+  }
+}
+
 /** The Loom bearer token and the lookup that supplied it (`kind`: "env",
  *  "agent", "option", "config", "file", or "" for none), in this order: env,
- *  an agent's exchanged token, the install option, ~/.loom/config.json,
- *  ~/.loom/token. */
+ *  an agent's exchanged token, the install option, the file
+ *  LOOM_API_KEY_FILE names, ~/.loom/config.json, and with that variable
+ *  unset ~/.loom/token. */
 export function tokenLookup() {
   const fromEnv = (process.env.LOOM_API_KEY || "").trim();
   if (fromEnv) return { token: fromEnv, kind: "env" };
@@ -158,15 +298,13 @@ export function tokenLookup() {
   // `userConfig` values to hook processes as CLAUDE_PLUGIN_OPTION_<KEY>.
   const fromOption = (process.env.CLAUDE_PLUGIN_OPTION_TOKEN || "").trim();
   if (fromOption) return { token: fromOption, kind: "option" };
+  // A file named by environment outranks a saved token, like LOOM_API_KEY.
+  const named = process.env.LOOM_API_KEY_FILE ? tokenFileToken() : "";
+  if (named) return { token: named, kind: "file" };
   const fromCfg = String(loomConfig().token || "").trim();
   if (fromCfg) return { token: fromCfg, kind: "config" };
-  try {
-    const fromFile = readFileSync(loomTokenPath(), "utf8").trim();
-    if (fromFile) return { token: fromFile, kind: "file" };
-  } catch {
-    // no token file; caller decides whether to no-op
-  }
-  return { token: "", kind: "" };
+  const fromFile = tokenFileToken();
+  return { token: fromFile, kind: fromFile ? "file" : "" };
 }
 
 export function resolveToken() {
@@ -370,9 +508,9 @@ function dirOf(cwd) {
 }
 
 /** One bounded git call's stdout, trimmed unless `raw` (a diff or porcelain
- *  output keeps its bytes); "" when git is missing, the directory is not a
+ *  output keeps its bytes); `fallback` when git is missing, the directory is not a
  *  repository, or the call fails, times out or writes past `maxBuffer`. */
-export function git(args, cwd, { timeoutMs = 1500, raw = false, maxBuffer = 16 * 1024 * 1024 } = {}) {
+export function git(args, cwd, { timeoutMs = 1500, raw = false, maxBuffer = 16 * 1024 * 1024, fallback = "" } = {}) {
   try {
     const out = execFileSync("git", args, {
       cwd: dirOf(cwd),
@@ -384,7 +522,7 @@ export function git(args, cwd, { timeoutMs = 1500, raw = false, maxBuffer = 16 *
     });
     return raw ? out : out.trim();
   } catch {
-    return "";
+    return fallback;
   }
 }
 
@@ -445,20 +583,42 @@ const gitSpelling = new Map();
 /** The checkout root for `cwd`, as realPath names it; "" outside a
  *  repository. */
 export function gitToplevel(cwd) {
+  // Scripts sharing a process ask about one directory: one git call for all.
+  const key = String(cwd ?? "");
+  if (shared && shared.tops.has(key)) return shared.tops.get(key);
   const top = git(["rev-parse", "--show-toplevel"], cwd);
-  if (!top) return "";
-  const real = realPath(top);
-  gitSpelling.set(real, top);
+  const real = top ? realPath(top) : "";
+  if (real) gitSpelling.set(real, top);
+  if (shared) shared.tops.set(key, real);
   return real;
 }
 
-/** The per-checkout repository cache every hook shares (lib/repo-scope.mjs
- *  reads and writes it): $TMPDIR/loom-shunt-<sha1(root)[0:12]>.json. A root
- *  path is keyed as realPath names it, so every spelling of one checkout
- *  shares the entry. */
-export function shuntCachePath(root, tmp = tmpdir()) {
-  const key = isAbsolute(String(root)) ? realPath(root) : String(root);
-  return tmpStatePath("shunt", key, { tmp });
+/** The state file of `kind` that every process shares for the checkout at
+ *  `root`: $TMPDIR/loom-<kind>-<sha1(root)[0:12]>.json. A root path is keyed
+ *  as realPath names it, so every spelling of one checkout shares the file. */
+export function checkoutStatePath(kind, root, tmp = tmpdir()) {
+  return tmpStatePath(kind, rootKey(root), { tmp });
+}
+
+/** A checkout's key: its root as realPath names it; any other key as it is. */
+const rootKey = (root) => (isAbsolute(String(root)) ? realPath(root) : String(root));
+
+/** The state file of `kind` for what one server answered one token about the
+ *  checkout at `root`: named, as every state file is, by a short hash of its
+ *  key (`tmpStatePath`), here the checkout's root, the server's URL and the
+ *  token. Which repositories a lookup lists depends on all three, so two
+ *  sessions in one checkout that talk to different servers, or as different
+ *  principals, never read each other's answer.
+ *  `asked` is {serverUrl, token}; unset, this process's own. */
+export function askedStatePath(kind, root, tmp = tmpdir(), asked = {}) {
+  const server = normalizeUrl(asked.serverUrl ?? resolveServerUrl());
+  return tmpStatePath(kind, `${rootKey(root)}\n${server}\n${asked.token ?? resolveToken()}`, { tmp });
+}
+
+/** The repository cache the hooks of one checkout share for one server and
+ *  one token (lib/repo-scope.mjs reads and writes it). */
+export function shuntCachePath(root, tmp = tmpdir(), asked = {}) {
+  return askedStatePath("shunt", root, tmp, asked);
 }
 
 /** The remote URL of the repository the checkout's index
@@ -477,11 +637,24 @@ function indexedRemoteUrl(dir, tmp, root) {
   return git(["config", "--get", `remote.${name}.url`], dir);
 }
 
+/** The URL of the first remote in `git remote` order that has one, the order
+ *  the index lookup tries the remotes other than `origin` and `upstream` in
+ *  (lib/repo-scope.mjs); "" with none. */
+function firstRemoteUrl(dir) {
+  for (const name of git(["remote"], dir).split("\n").filter(Boolean)) {
+    const url = git(["config", "--get", `remote.${name}.url`], dir);
+    if (url) return url;
+  }
+  return "";
+}
+
 /** The URL the checkout's repository identity comes from ("" when not a repo
  *  / no remote); bounded. `LOOM_REPO_REMOTE` wins; then the remote the
  *  shared index resolution matched (a fork's upstream); else
  *  the `upstream` remote over `origin`, so a fork and an upstream checkout
- *  tag their memories with one `repo:<id>`. */
+ *  tag their memories with one `repo:<id>`; else the first remote, so a
+ *  checkout that names its remotes otherwise has an identity whether or not
+ *  an index match is cached. */
 export function resolveRemote(cwd, { tmp = tmpdir(), top } = {}) {
   const override = (process.env.LOOM_REPO_REMOTE || "").trim();
   if (override) return override;
@@ -489,7 +662,8 @@ export function resolveRemote(cwd, { tmp = tmpdir(), top } = {}) {
   return (
     indexedRemoteUrl(dir, tmp, top === undefined ? gitToplevel(dir) : top) ||
     git(["config", "--get", "remote.upstream.url"], dir) ||
-    git(["config", "--get", "remote.origin.url"], dir)
+    git(["config", "--get", "remote.origin.url"], dir) ||
+    firstRemoteUrl(dir)
   );
 }
 
@@ -514,6 +688,16 @@ export function resolveRelDir(cwd, { top } = {}) {
  * both modes; the `repo:<id>` tag joins the project tag in tag mode.
  */
 export function resolveScope(cwd) {
+  if (!shared) return scopeFor(cwd);
+  // Scripts sharing a process ask about one directory: its git lookups run
+  // once, not once per script with the others' requests waiting behind them.
+  const key = String(cwd ?? "");
+  if (!shared.scopes.has(key)) shared.scopes.set(key, scopeFor(cwd));
+  const scope = shared.scopes.get(key);
+  return { ...scope, tags: [...scope.tags] };
+}
+
+function scopeFor(cwd) {
   const top = gitToplevel(cwd); // once: project, remote and relDir all need it
   const project = resolveProject(cwd, { top });
   const repo = repoIdentity(resolveRemote(cwd, { top }));
@@ -717,6 +901,11 @@ export function truncate(text, max = 2000) {
   return s.slice(0, max - 14).trimEnd() + "\n…[truncated]";
 }
 
+const _hookEntryHeaders = entrypointHeaders(process.argv[1], fileURLToPath(new URL("../hooks/", import.meta.url)));
+let _hookPromptHeaders = { ..._hookEntryHeaders };
+// The script a shared hook process is running (runHooksTogether), so each names itself.
+const _hookScript = new AsyncLocalStorage();
+
 // --- transport ----------------------------------------------------------------
 // Every request the plugin makes goes through requestJson: one bound, one
 // header set, one error shape. Nothing here throws or rejects.
@@ -736,6 +925,8 @@ export async function requestJson(
       headers: {
         ...(body === undefined ? {} : { "content-type": "application/json" }),
         ...(token ? { authorization: `Bearer ${token}` } : {}),
+        ..._hookPromptHeaders,
+        ...hookNameHeaders(_hookScript.getStore()),
         ...headers,
       },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -900,6 +1091,15 @@ export function redactHead(text, max, token = resolveToken()) {
   return redactSecrets(s, token);
 }
 
+/** `redactSecrets` over the end of `text` its caller keeps (`max` chars, plus
+ *  a margin), as `redactHead` does for the start. A secret split by the cut
+ *  is not matched and stays at the very start, so the margin is dropped. */
+export function redactTail(text, max, token = resolveToken()) {
+  const s = String(text ?? "");
+  const cut = max + REDACT_MARGIN;
+  return s.length <= cut ? redactSecrets(s, token) : redactSecrets(s.slice(-cut), token).slice(REDACT_MARGIN);
+}
+
 // What a hook's `git diff` passes so the user's diff settings cannot change what is
 // sent: no external tool, colour or textconv program, git's own path prefixes, a
 // submodule as one line rather than its commit subjects, and nearby hunks kept
@@ -1004,19 +1204,105 @@ export function diffHeaders(diff, max) {
   return out.join("\n");
 }
 
+// --- several hooks in one process --------------------------------------------
+// hooks/loom-record.mjs runs an event's scripts in one process.
+// While `shared` is set, a script's runHookMain keeps its main for
+// runHooksTogether to start, readStdinJson answers the payload that was
+// handed off, parsed once for all of them, resolveScope and gitToplevel look
+// a directory up once for all of them, and scheduleExit does nothing: the
+// process ends when every main has returned, not when the first one is done.
+let shared = null;
+
 /**
- * Run a hook's `main`. Whatever it throws, the hook exits 0: a hook never
- * fails the host session. With LOOM_HOOK_DEBUG=on the error's first line,
- * redacted, goes to stderr, which is how a broken hook shows itself.
+ * Import the hook scripts at `urls` and run their mains in this process, in
+ * that order, each on the payload text `raw` as if the host had started it.
+ * Resolves, when all of them have returned, to what each main returned (its
+ * answer for the host, or undefined); nothing they throw escapes. The
+ * sharing starts with the call: a scope the caller resolves before it
+ * awaits the result is the one the scripts get. `payload` is `raw` as a
+ * caller that read it already parsed it (`parsePayload`).
+ *
+ * `waits` is given by a caller that prints the answers: how long (ms) each
+ * script's answer is waited for, by its place in `urls`, a second short of
+ * the process's exit for a script with no wait of its own. A script still
+ * running by then has no answer, and the others keep theirs. Each main is
+ * called with a signal that is aborted then: a main that records what its
+ * answer showed reads it, since it runs on while another holds the process.
+ * Without `waits` every main runs to its end, or to the exit.
+ */
+export async function runHooksTogether(raw, urls, payload, waits) {
+  // Past any one hook's own bound: a settle of at most five seconds, then two requests.
+  const exitMs = 2 * requestTimeoutMs() + 10000;
+  scheduleExit(0, exitMs);
+  _hookPromptHeaders = { ..._hookEntryHeaders };
+  shared = { raw, payload, mains: [], scopes: new Map(), tops: new Map() };
+  for (const [i, url] of urls.entries()) {
+    shared.script = basename(url);
+    // The exit prints nothing: the answers that have come are printed before it.
+    shared.waitMs = waits && (waits[i] || exitMs - 1000);
+    try {
+      await import(url);
+    } catch (e) {
+      // A script that does not load records nothing; the others still run.
+      reportSwallowed(e, shared.script);
+    }
+  }
+  const run = async ({ main, script, waitMs }) => {
+    const wait = new AbortController();
+    let timer;
+    const late = new Promise((_, reject) => {
+      if (!waitMs) return;
+      timer = setTimeout(() => {
+        wait.abort();
+        reject(new Error(`no answer within ${waitMs} ms`));
+      }, waitMs);
+    });
+    try {
+      return await Promise.race([_hookScript.run(script, () => main(wait.signal)), late]);
+    } catch (e) {
+      // Swallowed, as runHookMain does: a script that throws, or is late, has no answer.
+      reportSwallowed(e, script);
+      return undefined;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  const answers = await Promise.all(shared.mains.map(run));
+  shared = null;
+  scheduleExit(0); // the grace each hook gives its last fire-and-forget post
+  return answers;
+}
+
+/** Print a hook's answer for the host: one line of JSON. */
+export function printHookAnswer(answer, done) {
+  process.stdout.write(JSON.stringify(answer) + "\n", done);
+}
+
+/** With LOOM_HOOK_DEBUG=on, the first line of an error `script` swallowed,
+ *  redacted, to stderr: how a broken hook shows itself. */
+function reportSwallowed(e, script) {
+  if (!envSwitch("LOOM_HOOK_DEBUG", false)) return;
+  const line = String((e && (e.stack || e.message)) || e).split("\n")[0];
+  process.stderr.write(`loom hook ${script}: ${redactHead(line, 300).slice(0, 300)}\n`);
+}
+
+/**
+ * Run a hook's `main` and print the answer it returns, if any. Whatever it
+ * throws, the hook exits 0: a hook never fails the host session, and
+ * LOOM_HOOK_DEBUG=on reports the error (reportSwallowed).
  */
 export function runHookMain(main) {
+  if (shared) {
+    shared.mains.push({ main, script: shared.script, waitMs: shared.waitMs });
+    return;
+  }
   Promise.resolve()
     .then(main)
+    .then((answer) => {
+      if (answer && typeof answer === "object") printHookAnswer(answer);
+    })
     .catch((e) => {
-      if (envSwitch("LOOM_HOOK_DEBUG", false)) {
-        const line = String((e && (e.stack || e.message)) || e).split("\n")[0];
-        process.stderr.write(`loom hook ${basename(process.argv[1] || "")}: ${redactHead(line, 300).slice(0, 300)}\n`);
-      }
+      reportSwallowed(e, basename(process.argv[1] || ""));
       scheduleExit(0);
     });
 }
@@ -1027,6 +1313,7 @@ export function runHookMain(main) {
  * but if fetch hangs past the grace window, this guarantees termination.
  */
 export function scheduleExit(code = 0, ms = exitGraceMs()) {
+  if (shared) return;
   setTimeout(() => process.exit(code), ms).unref();
 }
 
@@ -1073,32 +1360,27 @@ export function normalizePayload(raw) {
   return out;
 }
 
-/** Read the host's hook payload (JSON on stdin), normalized. Resolves to a
- *  plain object: {} on EOF, on malformed JSON, on any non-object value and
- *  on a payload over MAX_STDIN_CHARS;
- *  gives up waiting after a second, so a host that never closes stdin
- *  cannot hold a hook open. */
 const MAX_STDIN_CHARS = 32 * 1024 * 1024;
 
-export function readStdinJson() {
+/** Stdin read to its end: "" when it is empty, cannot be read or holds more
+ *  than MAX_STDIN_CHARS (an oversized payload is dropped, not parsed). Gives
+ *  up waiting after a second with what arrived, so a host that never closes
+ *  stdin cannot hold a hook open. */
+export function readStdinText() {
   return new Promise((resolve) => {
     let raw = "";
     let settled = false;
     const done = () => {
       if (settled) return;
       settled = true;
-      try {
-        resolve(normalizePayload(raw.trim() ? JSON.parse(raw) : {}));
-      } catch {
-        resolve({});
-      }
+      resolve(raw);
     };
     try {
       process.stdin.setEncoding("utf8");
       process.stdin.on("data", (c) => {
         raw += c;
         if (raw.length > MAX_STDIN_CHARS) {
-          raw = ""; // an oversized payload is dropped, not parsed
+          raw = "";
           done();
           process.stdin.destroy();
         }
@@ -1106,8 +1388,38 @@ export function readStdinJson() {
       process.stdin.on("end", done);
       process.stdin.on("error", done);
     } catch {
-      resolve({});
+      done();
     }
     setTimeout(done, 1000).unref();
   });
+}
+
+/** The host's hook payload in `raw` (JSON text), normalized: a plain object,
+ *  {} for empty text, malformed JSON and any non-object value. */
+export function parsePayload(raw) {
+  try {
+    return normalizePayload(raw.trim() ? JSON.parse(raw) : {});
+  } catch {
+    return {};
+  }
+}
+
+function attributeHookPayload(payload) {
+  const candidate = { ..._hookEntryHeaders, ...promptHeaders(payload) };
+  _hookPromptHeaders = Object.fromEntries(
+    Object.entries(candidate).filter(([, value]) => redactSecrets(value) === value),
+  );
+  return payload;
+}
+
+/** Read the host's hook payload (JSON on stdin), normalized. Resolves to a
+ *  plain object: {} on EOF, on malformed JSON, on any non-object value and
+ *  on a payload over MAX_STDIN_CHARS. Scripts that share a process share one
+ *  parse: each gets an object of its own whose values are the others' too,
+ *  and none changes them. Also sets the attribution headers (conversation,
+ *  prompt, tool call, hook event) that this process's requests carry. */
+export function readStdinJson() {
+  if (!shared) return readStdinText().then(parsePayload).then(attributeHookPayload);
+  shared.payload ??= parsePayload(shared.raw);
+  return Promise.resolve({ ...attributeHookPayload(shared.payload) });
 }

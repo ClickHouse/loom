@@ -8,7 +8,9 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, TypedDict, cast
 
+from server.code.domain import pr_reviews
 from server.code.store.index.base import CodeRepoBase
+from server.code.store.index.sql import _pr_within_head
 
 
 class ContextPackRow(TypedDict):
@@ -79,21 +81,23 @@ class ReviewsMixin(CodeRepoBase):
         """Inline review comments left on these paths in earlier merged PRs,
         newest first. Bots excluded by default (their comments are checks,
         not conventions); replies to other comments excluded (the convention
-        is in the opening comment, the thread is negotiation)."""
+        is in the opening comment, the thread is negotiation). A comment on a PR
+        merged after the indexed head is left out: it reviews code the index lacks."""
         if not paths:
             return []
         rows = await self._ch.query_all(
-            """
+            f"""
             SELECT pr_number, comment_id, path, line, author, body, comment_created_at
             FROM loom.code_pr_reviews FINAL
-            WHERE org = {org:String} AND namespace = {ns:String}
-              AND path IN {paths:Array(String)} AND tombstoned_at IS NULL
-              AND pr_number != {excl:UInt32} AND in_reply_to = 0
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND path IN {{paths:Array(String)}} AND tombstoned_at IS NULL
+              AND pr_number != {{excl:UInt32}} AND in_reply_to = 0
               AND comment_id != 0
-              AND (NOT {humans:Bool} OR is_bot = false)
+              AND (NOT {{humans:Bool}} OR is_bot = false)
               AND length(body) >= 40
+              {_pr_within_head()}
             ORDER BY comment_created_at DESC
-            LIMIT {limit:UInt32}
+            LIMIT {{limit:UInt32}}
             """,
             {
                 "org": org,
@@ -132,7 +136,7 @@ class ReviewsMixin(CodeRepoBase):
         (`(0, 0)` = any line), newest first, and `on_file`: the PR's count
         on the paths. A PR with comments on the paths but none in the range
         still returns one row (`in_range = 0`) so its count is known."""
-        nums = sorted({int(n) for n in pr_numbers if n})[:50]
+        nums = sorted({int(n) for n in pr_numbers if n})[: pr_reviews.MAX_PRS]
         if not nums or not paths or per_pr <= 0:
             return []
         lo, hi = lines if lines != (0, 0) else (0, 4294967295)
@@ -186,12 +190,15 @@ class ReviewsMixin(CodeRepoBase):
         )
 
     async def context_pack(self, org: str, ns: str, pr_number: int) -> ContextPackRow | None:
+        """The stored pack of one merged PR; None for a PR without one, and for one
+        merged after the indexed head."""
         row = await self._ch.query_one(
-            """
+            f"""
             SELECT pr_number, merge_commit_sha, pack, pack_tokens, created_at
             FROM loom.code_context_packs FINAL
-            WHERE org = {org:String} AND namespace = {ns:String}
-              AND pr_number = {pr:UInt32} AND tombstoned_at IS NULL
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND pr_number = {{pr:UInt32}} AND tombstoned_at IS NULL
+              {_pr_within_head(keyed="{pr:UInt32}")}
             """,
             {"org": org, "ns": ns, "pr": pr_number},
         )
@@ -202,7 +209,8 @@ class ReviewsMixin(CodeRepoBase):
     ) -> dict[str, Any] | None:
         """The stored review brief of one merged PR, by PR
         number, by merge commit, or both — the newest build when the PR
-        has several merge commits. A point read on the sort-key prefix."""
+        has several merge commits. A point read on the sort-key prefix. The brief of a
+        PR the ledger records as merged after the indexed head is not served."""
         if not pr_number and not merge_sha:
             return None
         clauses = ""
@@ -220,6 +228,7 @@ class ReviewsMixin(CodeRepoBase):
             FROM loom.code_review_briefs FINAL
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
               AND tombstoned_at IS NULL{clauses}
+              {_pr_within_head(keyed="{pr:UInt32}" if pr_number else "")}
             ORDER BY built_at DESC
             LIMIT 1
             """,
@@ -231,11 +240,13 @@ class ReviewsMixin(CodeRepoBase):
     ) -> tuple[list[dict[str, Any]], int]:
         """Newest-first page of live packs, decorated with the PR's title /
         author / merged_at when code_pr_history has the PR. Returns
-        (rows, total_live_packs)."""
+        (rows, total_live_packs). Packs of PRs merged after the indexed head are
+        neither listed nor counted."""
         # The filter sits inside the `p` subquery, where the outer alias is
         # not in scope: a bare `pr_number` (`p.pr_number` here is rejected
         # with UNKNOWN_IDENTIFIER).
         pr_clause = " AND pr_number = {pr:UInt32}" if pr_number else ""
+        within_head = _pr_within_head(keyed="{pr:UInt32}" if pr_number else "")
         params: dict[str, Any] = {"org": org, "ns": ns, "lim": limit, "off": offset}
         if pr_number:
             params["pr"] = pr_number
@@ -250,6 +261,7 @@ class ReviewsMixin(CodeRepoBase):
                 FROM loom.code_context_packs FINAL
                 WHERE org = {{org:String}} AND namespace = {{ns:String}}
                   AND tombstoned_at IS NULL{pr_clause}
+                  {within_head}
             ) AS p
             LEFT JOIN (
                 SELECT pr_number, title, author, merged_at
@@ -267,6 +279,7 @@ class ReviewsMixin(CodeRepoBase):
             SELECT count() AS n FROM loom.code_context_packs FINAL
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
               AND tombstoned_at IS NULL{pr_clause}
+              {within_head}
             """,
             params,
         )

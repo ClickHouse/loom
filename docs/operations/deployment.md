@@ -669,7 +669,7 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
 | ------------------------- | -------------------------------------------------------------- | ------------------------ |
 | `fake`                    | nothing; extraction produces nothing                           | `fake-echo-1`            |
 | `openai`                  | `OPENAI_API_KEY`                                               | `gpt-6-luna`             |
-| `anthropic`               | `ANTHROPIC_API_KEY`                                            | `claude-haiku-4-5`       |
+| `anthropic`               | `ANTHROPIC_API_KEY`                                            | `claude-sonnet-5-5`      |
 | `local`                   | a chat-completions server at `LOOM_LOCAL_LLM_BASE_URL`, no key | `qwen2.5:3b`             |
 
 - **Width.** `LOOM_EMBEDDING_DIM` must equal the model's width. It is fixed when the
@@ -731,6 +731,7 @@ job naming `LOOM_LLM_MODEL` itself, or a name with no provider prefix, runs on
 | `code.ask` synthesis                  | `LOOM_CODE_ASK_LLM_MODEL`               | `LOOM_LLM_MODEL`  |
 | `code.search` HyDE passage            | `LOOM_CODE_SEARCH_HYDE_MODEL`           | off               |
 | `code.search` concept expansion       | `LOOM_CODE_SEARCH_CONCEPT_EXPAND_MODEL` | off               |
+| `code.search` listwise pick           | `LOOM_CODE_SEARCH_PICK_MODEL`           | off               |
 | `code.bisect_candidates` rerank       | `LOOM_CODE_BISECT_LLM_RERANK_MODEL`     | `gpt-6-luna`      |
 | File and module summary cards         | `LOOM_CODE_SUMMARY_MODEL`               | `LOOM_LLM_MODEL`  |
 | Duplicate check rerank                | `LOOM_TRACKER_DUPCHECK_RERANK_MODEL`    | `gpt-6-luna`      |
@@ -763,10 +764,8 @@ search abstains.
 
 The fallback gates apply when adaptive thresholds are off or the embedder is a fake. If
 you pin `LOOM_ADAPTIVE_THRESHOLDS=false`, re-bench them after every embedder change.
-Over the cost cap, LLM-backed workers skip the namespace; `memory.ask` and
-`knowledge.synthesize` abstain with `budget_capped`; `code.search` query expansion and
-`code.ask` synthesis are skipped. Plain reads and writes are never refused for cost
-([cost and usage](../features/observability/cost-and-usage.md)).
+Over the cost cap, the [guarded workers and request paths](../features/observability/cost-and-usage.md#daily-spend-caps)
+skip or refuse their model work. Plain reads and writes are never refused for cost.
 
 ### Turning on an LLM-backed worker
 
@@ -803,7 +802,7 @@ Each is off until configured; `.env.example` has a commented block for each.
 
 | Area                     | Start with                                                                                                         | Read                                                                                                        |
 | ------------------------ | ------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------- |
-| Code index               | `LOOM_CODE_REPO` or `LOOM_CODE_REPOS_JSON`, `LOOM_CODE_INGEST_ENABLED`, `LOOM_MCP_CODE_TOOLS`                      | [Repositories](../features/code-index/repositories.md), [code-index operations](./code-index-operations.md) |
+| Code index               | `LOOM_CODE_REPO` or `LOOM_CODE_REPOS_JSON`, `LOOM_MCP_CODE_TOOLS`                                                  | [Repositories](../features/code-index/repositories.md), [code-index operations](./code-index-operations.md) |
 | Tracker records          | `LOOM_TRACKER_ORG`, `LOOM_TRACKER_SOURCES_JSON`, `LOOM_TRACKER_CREDENTIALS_JSON`                                   | [Tracker](../features/tracker/overview.md)                                                                  |
 | Telemetry                | `LOOM_OTEL_EXPORTER`: `ch` (the `otel_*` tables), `otlp` (a collector); empty picks `otlp` when an endpoint is set | [Telemetry](../features/observability/telemetry.md)                                                         |
 | Erasure in other systems | `LOOM_LANGFUSE_URL`, `LOOM_CLICKSTACK_DATABASE` and their credentials                                              | [Retention and erasure](../features/memory/retention-and-erasure.md)                                        |
@@ -826,23 +825,27 @@ and what it leaves:
   (`code.bisect_candidates`, `code.pr_check`, `code.impact`) or `assistant` (`code.search`,
   `code.symbol`) lists code tools that refuse. The plugins, `loom install` for Claude Code,
   Codex and Cursor, the lines `loom up` and `loom init` print, and the dashboard's Claude Code,
-  Codex and Cursor snippets ask for `coding`. Point those entries at `core` (with `tasks`
-  added where agents use the task inbox): the Claude Code plugin's `toolset` option
-  ([options](../features/integrations/claude-code.md#install)),
+  Codex and Cursor snippets ask for `coding`. Install the Claude Code plugin with
+  `mode=memory`, which lists no code tool
+  ([modes](../features/integrations/claude-code.md#modes)). Point the other entries at
+  `core` (with `tasks` added where agents use the task inbox):
   `loom install --toolset core`, or for the Codex plugin a `[mcp_servers.loom]` override in
   `~/.codex/config.toml` that keeps the plugin's `http_headers_helper` line, since the
   override replaces the entry whole
   ([the server](../features/integrations/codex.md#the-server)).
 - The plugin hooks find a session's repository through `code.repos`, which is refused, and
   ask again about once a minute. The session-start primer then adds a code-index line that
-  points the agent at the `loom_code_*` tools; set `LOOM_CODE_MAP=false` in the environment
-  the agent runs its hooks with to leave it out.
+  points the agent at the `loom_code_*` tools. The plugin's memory mode (`mode=memory`
+  under Claude Code, `LOOM_MODE=memory` for the Codex hooks) sends no code request and
+  prints no such line; in any other mode set `LOOM_CODE_MAP=false` in the environment
+  the agent runs its hooks with to leave the line out.
 - The switch also stops the coverage workers (`code_coverage_notify`, which delivers
   coverage watches, and `code_coverage_import`). Every other code and tracker worker has its
   own `LOOM_*_ENABLED` setting, which this switch does not change; with no repository and no
   tracker source configured, they find nothing to do: each pass reads a few rows and ends.
-  The git mirror warm-up and host loop do not run, and boot probes the repository-job
-  sandbox only when `LOOM_CODE_INGEST_ENABLED` or `LOOM_CODE_SANDBOX_REQUIRED` is on. Every
+  The git mirror warm-up and host loop do not run, and a process probes the repository-job
+  sandbox only once a repository is configured with `LOOM_CODE_INGEST_ENABLED` on, or
+  with `LOOM_CODE_SANDBOX_REQUIRED` on. Every
   process still re-reads the repository registry while `LOOM_CODE_SELF_SERVICE_ENABLED` is
   on and the tracker sources while `LOOM_TRACKER_SELF_SERVICE_ENABLED` is on: one small read
   per interval (`LOOM_CODE_REPOS_REFRESH_SECONDS`, `LOOM_TRACKER_SOURCES_REFRESH_SECONDS`).
@@ -903,7 +906,8 @@ with the same code at once, since whoever holds the code and claims first wins. 
 ends every token minted under the account before it; mint those again. See
 [agent claims](../architecture/security.md#identity-modes).
 
-There is no email verification and no self-serve password reset. For a lost account the
+Self-signup requires a well-formed email address. Loom checks its format. The address
+remains self-reported. There is no self-serve password reset. For a lost account the
 operator runs `loom claim-release --org <org> --namespace <ns>`: it revokes the grants,
 clears the owner and deactivates the namespace. The memories and the name stay, so a new
 signup cannot take the name and become admin over the old data. `erasure.request` with
@@ -1294,6 +1298,9 @@ sudo install -m644 deploy/apparmor/loom-repo-sandbox /etc/apparmor.d/loom-repo-s
 sudo apparmor_parser -r -W /etc/apparmor.d/loom-repo-sandbox
 ```
 
+Prepare the [writable git mirror directory](./code-index-operations.md#prerequisites)
+before the first redeploy.
+
 [`redeploy.sh`](../../redeploy.sh), run from the deploy checkout:
 
 1. in ordinary mode, fetches `origin/main` and rebases onto it, refusing a dirty tree that is behind and
@@ -1309,11 +1316,9 @@ sudo apparmor_parser -r -W /etc/apparmor.d/loom-repo-sandbox
 5. waits, within `LOOM_REDEPLOY_READY_TIMEOUT_S` (default 180 s), for its `/v1/health`
    to report `status: ok` with an empty `schema.pending`, and for its workers container
    to be healthy;
-6. runs [`dev/sandbox_probe.sh`](../../dev/sandbox_probe.sh): the repository-job
-   sandbox probe in both new containers. When the sandbox does not run under the profile,
-   or a container cannot be inspected, it removes the new colour's containers and exits,
-   the old one still serving (until then `LOOM_CODE_SANDBOX_REQUIRED` keeps the new
-   workers from running a repository job unsandboxed);
+6. runs [`dev/sandbox_probe.sh`](../../dev/sandbox_probe.sh) to check mirror directory
+   access and the repository-job sandbox in both containers. If either check fails,
+   the deploy removes the staged containers and leaves the old colour serving;
 7. rewrites `upstream.conf` and reloads nginx;
 8. tags the old colour's image `loom:prev` and stops the old colour (15 s not ready,
    uvicorn drains for up to 10 s, then the lifespan; `docker stop -t 75`). The old containers are **stopped, not removed**;

@@ -19,6 +19,10 @@ _MUTATION_RE = re.compile(
 # the inventory honest without trying to parse Python string concatenation.
 _EXPECTED_MUTATIONS = Counter(
     {
+        # An offline restore clears every raw crawl version's approval, so no restored
+        # history reactivates delegated source authority; a root-secret reseal rewrites
+        # every raw version's sealed approval, so no old part keeps the retired seal.
+        ("server/knowledge/store/sources.py", "knowledge_sources", "UPDATE"): 2,
         # The contradiction repair's edge close, end_edges, which ends a dropped fact's
         # edge with its triples (only when no live row keeps the pair), and the undo of
         # a close's own ends (reopen_closed_by).
@@ -29,8 +33,9 @@ _EXPECTED_MUTATIONS = Counter(
         # written meanwhile holds (rare: only in that race), and end_triples_now,
         # which ends now a dropped fact that ends later (only when one does).
         ("server/memory/app/projections.py", "entity_triples", "UPDATE"): 3,
-        # In-place retries cannot recreate a transcript erased before a delayed command lands.
-        ("server/memory/app/extraction_queue.py", "memory_extraction_queue", "UPDATE"): 1,
+        # In-place retries and refusal termination never copy an erased transcript.
+        ("server/memory/app/extraction_queue.py", "memory_extraction_queue", "UPDATE"): 2,
+        ("server/memory/store/blacklist.py", "blacklist", "UPDATE"): 1,
         ("server/memory/store/conflicts.py", "conflict_allowlist", "UPDATE"): 1,
         ("server/knowledge/store/conversations.py", "conversation_threads", "UPDATE"): 1,
         # tombstone_thread and conversation.compact's tombstone_messages.

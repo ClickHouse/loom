@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import contextlib
 import copy
-from dataclasses import replace
+from dataclasses import asdict, replace
 
 import pytest
 
 from server.router import directory
-from server.router.limits import MAX_BODY_BYTES, MAX_CELLS, MAX_CENSUS_BYTES
+from server.router.limits import MAX_BODY_BYTES, MAX_CELLS, MAX_RESERVATION_BYTES
+from tests.unit.test_cell_register import _row
 from tests.unit.test_cell_registration_pairs import _DirectoryConnection, _registration
 
 
@@ -19,8 +20,16 @@ class _ReservationConnection(_DirectoryConnection):
         self.reg = reg
         self.reservations = reservations
         self.reservation_reads = 0
+        self.placed = None
+        self.placement_reads = []
 
     async def fetchrow(self, sql, *args):
+        if sql == (
+            "SELECT org, cell FROM loom_router.placements WHERE org = ANY($1::text[]) "
+            "ORDER BY org LIMIT 1"
+        ):
+            self.placement_reads.append(args)
+            return self.placed
         if sql == "SELECT cell, state FROM loom_router.cells WHERE is_first":
             assert args == ()
             return {"cell": "first", "state": "serving"}
@@ -56,9 +65,8 @@ class _ReservationConnection(_DirectoryConnection):
             return []
         assert sql == directory._REGISTRATION_RESERVATIONS, "unexpected reservation read"
         assert args == (
-            MAX_CELLS + 1,
             MAX_CELLS,
-            MAX_CENSUS_BYTES,
+            MAX_RESERVATION_BYTES,
             MAX_BODY_BYTES,
         )
         self.reservation_reads += 1
@@ -72,7 +80,17 @@ def _scenario(kind):
     )
     other = copy.deepcopy(reg.current_fp)
     other["fields"].update(bearer_issuers=["https://other.example"], end_user_orgs=["other-*"])
-    rows = [{"cell": "other", "current_fp": other, "next_fp": None, "fits": True}]
+    rows = [
+        {
+            "cell": "other",
+            "current_fp": other,
+            "next_fp": None,
+            "keys_fp": "",
+            "values_fit": True,
+            "count_fits": True,
+            "total_fits": True,
+        }
+    ]
     if kind == "current-current":
         other["fields"]["bearer_issuers"] = ["https://target.example"]
         reason = "shared bearer issuer reservation"
@@ -87,15 +105,21 @@ def _scenario(kind):
         pending["fields"]["end_user_orgs"] = ["target-one*"]
         rows[0]["next_fp"] = pending
         reason = "overlapping end-user org pattern reservation"
+    elif kind == "same-keys":
+        rows[0]["keys_fp"] = reg.keys_fp
+        reason = "same root-secret fingerprint"
     elif kind == "unreadable":
         rows[0]["next_fp"] = {"v": True, "fields": {}}
         reason = "unreadable fingerprint reservation"
+    elif kind == "too-many":
+        rows[0].update(current_fp=None, next_fp=None, count_fits=False)
+        reason = "cells, its most"
+    elif kind == "too-large":
+        rows[0].update(current_fp=None, next_fp=None, total_fits=False)
+        reason = "bytes in total: shrink cell configurations"
     elif kind == "not-fits":
-        rows[0].update(current_fp=None, next_fp=None, fits=False)
-        reason = "count or byte bounds"
-    elif kind == "no-rows":
-        rows = []
-        reason = "count or byte bounds"
+        rows[0].update(current_fp=None, next_fp=None, values_fit=False)
+        reason = "pair value or keys_fp exceeds"
     elif kind == "null-pair":
         rows[0].update(current_fp=None, next_fp=None)
         reason = ""
@@ -114,9 +138,11 @@ def _scenario(kind):
         "current-current",
         "next-current",
         "current-next",
+        "same-keys",
         "unreadable",
+        "too-many",
+        "too-large",
         "not-fits",
-        "no-rows",
         "disjoint",
         "null-pair",
     ],
@@ -142,3 +168,64 @@ async def test_registration_checks_the_complete_bounded_reservation_carrier(monk
         assert conn.reservation_reads == 1
     assert conn.writes == []
     assert (reg, rows) == before
+
+
+class _InsertingConnection(_ReservationConnection):
+    async def fetchrow(self, sql, *args):
+        if sql == f"{directory._CELL} WHERE cell = $1":
+            return asdict(_row(self.reg))
+        return await super().fetchrow(sql, *args)
+
+
+@pytest.mark.asyncio
+async def test_later_registration_records_its_pair_and_root_secret_fingerprint(monkeypatch):
+    reg, rows, _ = _scenario("disjoint")
+    conn = _InsertingConnection(reg, rows)
+
+    @contextlib.asynccontextmanager
+    async def connection(**_kwargs):
+        yield conn
+
+    monkeypatch.setattr(directory, "_connection", connection)
+    _, written = await directory.register(reg)
+    assert written
+    [(sql, args)] = [w for w in conn.writes if w[0].startswith("INSERT INTO loom_router.cells ")]
+    assert "upstream_url, current_fp, next_fp, keys_fp)" in sql
+    assert args[-3:] == (reg.current_fp, reg.next_fp, "keys-eu-2")
+
+
+@pytest.mark.asyncio
+async def test_later_registration_audits_its_root_secret_fingerprint(monkeypatch):
+    reg, rows, _ = _scenario("disjoint")
+    conn = _InsertingConnection(reg, rows)
+
+    @contextlib.asynccontextmanager
+    async def connection(**_kwargs):
+        yield conn
+
+    monkeypatch.setattr(directory, "_connection", connection)
+    await directory.register(reg)
+    [(_, args)] = [w for w in conn.writes if w[0].startswith("INSERT INTO loom_router.audit ")]
+    assert args[0] == "register"
+    assert args[1]["keys_fp"] == "keys-eu-2" and args[1]["fingerprints_written"] is True
+
+
+@pytest.mark.asyncio
+async def test_later_registration_refuses_a_configured_org_placed_in_another_cell(monkeypatch):
+    """`loom cell update` refuses such an org, so the pair that names it never registers."""
+    reg, rows, _ = _scenario("disjoint")
+    reg.current_fp["fields"]["configured_orgs"] = ["acme", "globex"]
+    conn = _ReservationConnection(reg, rows)
+    conn.placed = {"org": "globex", "cell": "first"}
+
+    @contextlib.asynccontextmanager
+    async def connection(**_kwargs):
+        yield conn
+
+    monkeypatch.setattr(directory, "_connection", connection)
+    refusal = await directory.refusal_before_probe(reg)
+    assert refusal == "org 'globex' is placed in cell 'first'"
+    with pytest.raises(directory.OperatorRefused, match="is placed in cell 'first'"):
+        await directory.register(reg)
+    assert conn.placement_reads == [(["acme", "globex"],)] * 2
+    assert conn.writes == []

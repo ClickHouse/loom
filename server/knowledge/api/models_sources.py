@@ -1,12 +1,14 @@
-"""Wire models of `knowledge.source.*`: the document sources a namespace's admins
-register for Loom to pull from. No output carries a credential."""
+"""Wire models of `knowledge.source.*`: the document sources a namespace's admins, or
+its writers from their own connected accounts, register for Loom to pull from. No
+output carries a credential."""
 
 from __future__ import annotations
 
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
+from server.knowledge.domain.source_crawl import MAX_PEOPLE
 from server.knowledge.domain.sources import (
     MAX_DEPTH,
     MAX_ITEMS,
@@ -108,8 +110,13 @@ class KnowledgeSourceEntry(BaseModel):
     kind: str
     # The registration's credential class; never the credential or account identity.
     credential_mode: str = "shared"
+    # Whether the caller is this connected source's canonical owner; false when that cannot
+    # be verified. Its private details may still be withheld (no items, empty sync).
+    owned_by_caller: bool = False
     # Namespace-wide or checked mirrored document access.
     access: str = "namespace"
+    # Crawl selectors, only for a current org and namespace administrator.
+    crawl_options: dict[str, Any] = Field(default_factory=dict)
     # Canonical connected owner, only in the owner's permitted detail projection.
     owner_subject: str = ""
     # The things the source reads (folders, files, shared drives, filters, pages,
@@ -120,7 +127,7 @@ class KnowledgeSourceEntry(BaseModel):
     # The source's config in the form that names ids per kind, or {} when an item
     # has no place in it; never a credential.
     config: dict[str, Any] = Field(default_factory=dict)
-    # Token subject of the admin who added it; '' with auth off.
+    # Token subject of whoever added it (a connected source's owner); '' with auth off.
     created_by: str = ""
     # When it was added, ISO UTC.
     created_at: str = ""
@@ -145,6 +152,9 @@ class KnowledgeSourceListOutput(BaseModel):
     enabled: bool = False
     # False where add would refuse the namespace (PERSONAL_NAMESPACE, NAMESPACE_INACTIVE).
     accepts_sources: bool = True
+    # Whether knowledge.source.add and rotate answer on this deployment
+    # (LOOM_KNOWLEDGE_SOURCE_SELF_SERVICE_ENABLED); the page offers neither when false.
+    self_service: bool = True
 
 
 _ITEMS_DESCRIPTION = (
@@ -167,13 +177,63 @@ _LINKS_DESCRIPTION = (
 )
 
 
+class KnowledgeSourceCrawlSubject(BaseModel):
+    """An explicitly selected Workspace person or group, resolved through Directory."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    type: Literal["person", "group"] = Field(
+        ...,
+        description="`person`, or `group`, which the Directory expands to its members.",
+    )
+    email: str = Field(
+        ...,
+        max_length=512,
+        description="The selected person's address, or a group's primary address.",
+    )
+
+
+class KnowledgeSourceCrawlOptions(BaseModel):
+    """Delegation identity and the complete bounded union of selected people."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    directory_subject: str = Field(
+        ..., max_length=512, description="The delegated Directory reader's address."
+    )
+    subjects: list[KnowledgeSourceCrawlSubject] = Field(
+        ...,
+        min_length=1,
+        max_length=MAX_PEOPLE,
+        description="The people and groups to expand, at most 2000 people in total.",
+    )
+
+
+class KnowledgeSourceCrawlProof(BaseModel):
+    """The read-only delegation proof, without person addresses or credentials."""
+
+    # Each configured subject as a keyed hash of `kind:address`, so the proof names no
+    # address.
+    subject_hashes: list[str]
+    # The read-only scopes the delegation granted.
+    read_scopes: list[str]
+    # The write scopes the store refused the delegation.
+    write_denials: list[str]
+    # The eligible people the selection expanded to.
+    members: int
+
+
 class KnowledgeSourceAddInput(BaseModel):
-    """Register a document source on a namespace: a kind, what it reads (items
-    and links, or a config) and a read-only credential. A namespace admin may. The
-    credential is probed (a check of every item, or of the 20 given last, and a
-    listing) before anything is stored; a probe that fails stores nothing. A name is
-    refused while documents the sync worker wrote for an earlier source of that name
-    are live. The credential is stored encrypted and never returned."""
+    """Register a document source on a namespace, read with a shared credential, the
+    caller's connected account, or a delegated Workspace crawl. It names a kind and what
+    it reads (items and links, or a config). A namespace admin may with a shared
+    credential, and a writer with their own connected account. Access is probed (a check
+    of every item, or of the 20 given last, and a listing) before anything is stored; a
+    probe that fails stores nothing. A name is refused while documents the sync worker
+    wrote for an earlier source of that name are live. A shared credential is stored
+    encrypted and never returned; a connected source stores none. A crawl source
+    requires current org and namespace administration, and its probe checks the
+    delegation, not the items: each turn checks the items as each selected person."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(
@@ -212,9 +272,15 @@ class KnowledgeSourceAddInput(BaseModel):
         description="gdrive with items or links: the file kinds read, of docs, slides, pdf, "
         "pptx, docx (default all but docx).",
     )
-    credential_mode: Literal["shared", "connected"] = Field(
+    credential_mode: Literal["shared", "connected", "crawl"] = Field(
         "shared",
-        description="Use the supplied shared credential, or your own mirrored connected account.",
+        description=(
+            "Use shared credentials, your connected account, or approved Workspace delegation."
+        ),
+    )
+    crawl_options: KnowledgeSourceCrawlOptions | None = Field(
+        None,
+        description="Crawl only: delegation identity and explicit people or groups; default none.",
     )
     credential: str = Field(
         "",
@@ -229,6 +295,8 @@ class KnowledgeSourceAddInput(BaseModel):
 
 
 class KnowledgeSourceAddOutput(BaseModel):
+    # Crawl only: checked scope and keyed-subject proof; None for another credential mode.
+    crawl_proof: KnowledgeSourceCrawlProof | None = None
     # The registered source's name, normalised.
     name: str
     # The source kind, normalised.
@@ -249,10 +317,14 @@ class KnowledgeSourceAddOutput(BaseModel):
 
 class KnowledgeSourceUpdateInput(BaseModel):
     """Add items to a registered document source or remove them, or change a gdrive
-    source's file kinds. A namespace admin may. The added items are probed with the
-    stored credential (every one, or the 20 given last) before anything is stored, and
-    a changed `include` probes the file items the source keeps; a probe that fails
-    stores nothing. Removing every item is refused: remove the source instead."""
+    source's file kinds. A namespace admin may for a shared source, and its owner, with
+    writer, for a connected one. The added items are probed with the source's credential
+    or its owner's connection (every one, or the 20 given last) before anything is
+    stored, and a changed `include` probes the file items the source keeps; a probe that
+    fails stores nothing. Removing every item is refused: remove the source instead. A
+    crawl update requires org and namespace administration and reapproves its exact
+    selectors, items and credential for a fresh generation; it probes the delegation,
+    not the items, which each turn checks as each selected person."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")
@@ -291,6 +363,10 @@ class KnowledgeSourceUpdateInput(BaseModel):
             "the same id the source holds."
         ),
     )
+    crawl_options: KnowledgeSourceCrawlOptions | None = Field(
+        None,
+        description="Crawl only: replace the explicit delegation selectors; default unchanged.",
+    )
     include: list[str] | None = Field(
         None,
         description="gdrive only: the new file kinds read, of docs, slides, pdf, pptx, docx; "
@@ -299,6 +375,8 @@ class KnowledgeSourceUpdateInput(BaseModel):
 
 
 class KnowledgeSourceUpdateOutput(BaseModel):
+    # Crawl only: checked scope and keyed-subject proof; None for another credential mode.
+    crawl_proof: KnowledgeSourceCrawlProof | None = None
     # The source updated.
     name: str
     # The source's items as now stored.
@@ -373,8 +451,13 @@ class KnowledgeSourceInspectOutput(BaseModel):
     kind: str
     # The registration's credential class; never the credential or account identity.
     credential_mode: str = "shared"
+    # Whether the caller is this connected source's canonical owner; false when that cannot
+    # be verified. Its private details may still be withheld (no items, empty sync).
+    owned_by_caller: bool = False
     # Namespace-wide or checked mirrored document access.
     access: str = "namespace"
+    # Crawl selectors, only for a current org and namespace administrator.
+    crawl_options: dict[str, Any] = Field(default_factory=dict)
     # Canonical connected owner, only in the owner's permitted detail projection.
     owner_subject: str = ""
     # The things the source reads; [] for a recording source.
@@ -384,7 +467,7 @@ class KnowledgeSourceInspectOutput(BaseModel):
     # The source's config in the form that names ids per kind, or {} when an item
     # has no place in it; never a credential.
     config: dict[str, Any] = Field(default_factory=dict)
-    # Token subject of the admin who added it; '' with auth off.
+    # Token subject of whoever added it (a connected source's owner); '' with auth off.
     created_by: str = ""
     # When it was added, ISO UTC.
     created_at: str = ""
@@ -395,10 +478,12 @@ class KnowledgeSourceInspectOutput(BaseModel):
 
 
 class KnowledgeSourceCheckInput(BaseModel):
-    """Probe a registered document source with its stored credential now (a check of
-    every item, or of the 20 added last, and a listing), nothing written. A namespace
-    admin may; a connected owner may also check their own source. An administrator
-    checking another person's connection receives source-level standing only."""
+    """Probe a registered document source with its stored credential or its owner's
+    connection now (a check of every item, or of the 20 added last, and a listing),
+    nothing written. A namespace admin may; a connected owner may also check their own
+    source. An administrator checking another person's connection receives source-level
+    standing only. A crawl check requires org and namespace administration and proves
+    delegated scope standing without returning item titles or counts."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")
@@ -432,7 +517,9 @@ class KnowledgeSourceCheckOutput(BaseModel):
 
 class KnowledgeSourceRotateInput(BaseModel):
     """Replace a registered document source's credential. A namespace admin may;
-    the new credential is probed first, and a probe that fails stores nothing."""
+    the new credential is probed first, and a probe that fails stores nothing. A
+    crawl credential requires current org and namespace administration and a
+    fresh exact-source delegation approval."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")
@@ -445,6 +532,8 @@ class KnowledgeSourceRotateInput(BaseModel):
 
 
 class KnowledgeSourceRotateOutput(BaseModel):
+    # Crawl only: checked scope and keyed-subject proof; None for another credential mode.
+    crawl_proof: KnowledgeSourceCrawlProof | None = None
     # The source whose credential was replaced.
     name: str
     # What the probe with the new credential found.
@@ -455,14 +544,16 @@ class KnowledgeSourceRotateOutput(BaseModel):
 
 class KnowledgeSourceRemoveInput(BaseModel):
     """Retire a registered document source: its registry row goes inactive and its
-    credential is cleared. A namespace source's documents stay; with `delete_documents` true the
-    request to retire them is recorded on the row, and the sync worker retires them
-    over its next passes. With `delete_documents` true it also takes a source already
-    retired (removed keeping its documents, or retired with its namespace), so those
-    documents can still go; without it such a source answers SOURCE_NOT_FOUND. A
-    namespace admin may; `confirm` must equal the name. A mirrored source always
-    queues retirement of its own copies, regardless of `delete_documents`, and
-    answers no document count."""
+    credential is cleared. A namespace source's documents stay; with `delete_documents`
+    true the request to retire them is recorded on the row, and the sync worker retires
+    them over its next passes. With `delete_documents` true it also takes a source
+    already retired (removed keeping its documents, or retired with its namespace), so
+    those documents can still go; without it such a source answers SOURCE_NOT_FOUND. A
+    namespace admin may, a connected source's owner with writer, and for a crawl source
+    only an admin who also holds the org-wide role; `confirm` must equal the name. A
+    mirrored source always queues retirement of its own copies, regardless of
+    `delete_documents`, and answers no document count. A crawl source an offline restore
+    retired answers CREDENTIAL_REFUSED: the restore already queued its copies."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")
@@ -487,7 +578,8 @@ class KnowledgeSourceRemoveOutput(BaseModel):
 class KnowledgeSourceSyncNowInput(BaseModel):
     """Record a request to sync one document source in its sync state: the sync
     worker starts its next pass with it. Nothing is fetched on the request. A
-    namespace admin may."""
+    namespace admin may, a connected source's owner with writer, and for a crawl source
+    only an admin who also holds the org-wide role."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")

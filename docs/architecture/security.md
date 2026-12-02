@@ -276,13 +276,17 @@ authenticated call, from `gates.authorize` in both transports:
    creator holds that role somewhere in the org, and on a namespace needs its own claim to reach
    the role and the creator's live grant to reach it too (`_check_delegated`; restricted
    namespaces also take the restricted gate). Nothing below applies to it.
-3. A restricted namespace goes to the restricted gate only.
-4. A viewer read of an org-readable code namespace (`LOOM_CODE_ORG_READABLE` or the
+3. A restricted namespace goes to the restricted gate, including its repository read
+   exception below.
+4. An authenticated platform administrator using its own unscoped authority reads every
+   configured or registered repository, including closed and restricted entries. Deployment
+   tenancy still applies. This authority does not admit writes or any other namespace kind.
+5. A viewer read of an org-readable code namespace (`LOOM_CODE_ORG_READABLE` or the
    entry's `org_readable`) passes for any principal of that org.
-5. A scoped token's `ns_roles` decide for the namespaces they name, in the token's org
+6. A scoped token's `ns_roles` decide for the namespaces they name, in the token's org
    only. Grants are not consulted for them, except viewer reads of a code namespace.
-6. A token acts in its own org only (or `*`, or as platform admin).
-7. A flat token's roles apply to every namespace its claims cover. Otherwise a live grant
+7. A token acts in its own org only (or `*`, or as platform admin).
+8. A flat token's roles apply to every namespace its claims cover. Otherwise a live grant
    in `loom.namespace_grants` decides: unrevoked and `active` (`grant_sql.LIVE_GRANT`); a
    `pending` join request grants nothing. A service account with no grant reads its
    creator's. A grant raises a flat token's role, never lowers it. A failed read of
@@ -293,6 +297,31 @@ authenticated call, from `gates.authorize` in both transports:
 
 The `all_mine` fan-out and the org-wide rollups use the same predicate, so they never
 exceed the gate.
+
+`code.repo.add` names no namespace, so no grant is read for it (a grant is per
+namespace, and step 8 has none to read) and the token's own role decides. It asks for
+`writer`: the op makes a namespace, its caller's admin grant there and an indexing job
+that clones, stores and embeds a repository and can run its build code. A sign-in
+(password, OIDC, the device grant) and a sign-up (self-signup, agent sign-up) mint
+`writer`, or `platform_admin` for a name in `LOOM_PLATFORM_ADMINS`, so any member adds
+a repository. A token whose own role is `viewer` does not, and neither does a token
+scoped to namespaces (step 1). The ops on an existing index (`code.repo.add_branch`,
+`code.repo.set_access`, `code.repo.set_source`, `code.repo.remove`) ask for `admin` of
+its namespace. The server cannot tell a coding agent that runs on a member's token from
+the member, so the role keeps an agent from adding a repository only where the agent
+holds a read-only token; `LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY` leaves adding to
+platform admins
+([repositories](../features/code-index/repositories.md#self-service-repositories)).
+
+The tracker source writes name no namespace either (`tracker.source.add`,
+`tracker.source.set_mapping`, `tracker.source.rotate`, `tracker.source.remove`) and ask
+for `writer` the same way: `add` stores a credential and makes the source's namespaces
+and its caller's admin grant on them, and the other three change what every namespace of
+the source reads. A token whose own role is `viewer` is refused at the gate, whatever
+grants its subject holds, and so is a token scoped to namespaces (step 1). Their
+handlers decide the rest while `LOOM_TRACKER_SELF_SERVICE_ENABLED` is on: `add` takes
+any such principal of the org, and the other three take an admin of every namespace of
+the source.
 
 ### Row-scoped operations
 
@@ -333,8 +362,8 @@ foreign row and a missing row look the same.
 ### Restricted namespaces
 
 A namespace classified `restricted` (in `loom.namespaces` or its repository entry; either
-restricts) turns off every widening rule (`_check_restricted` in `server/auth/authz.py`).
-A call passes only when all of these hold:
+restricts) uses `_check_restricted` in `server/auth/authz.py`. Except for the repository
+read authority below, a call passes only when all of these hold:
 
 - the token's org is the namespace's (`*` does not count);
 - the token names the namespace literally;
@@ -342,7 +371,34 @@ A call passes only when all of these hold:
 - a live direct grant for the token's own subject reaches it (a service account does not
   inherit its creator's grant).
 
-No org-readable rule, `visibility=public`, `org_admin` or `platform_admin` bypasses it. A
+An authenticated `platform_admin` using its own unscoped authority reads every repository
+that `NamespaceDirectory.code_entry` recognizes in the current configuration or registry
+snapshot. This includes restricted, approval and closed repositories across the orgs the
+deployment holds. `authz.is_own_platform_admin` excludes scoped tokens, delegated tokens
+and impersonated subjects, even when their flat roles contain `platform_admin`. Namespace
+`admin` and `org_admin` confer no such authority. A name beginning with `code-` confers
+nothing without a repository entry.
+
+Repository indexes are deployment reference data, so platform administrators need a read
+authority independent of repository membership. Requiring a separate claim and direct
+grant for each repository would make this authority depend on token refreshes and grant
+provisioning. The exception is limited to viewer reads: writes, refreshes, registration,
+grant management and every non-repository namespace keep their existing checks. Collection
+and mirror boundaries run before repository admission; a repository read does not expose
+its document mirrors or internal data.
+
+The member-write fallback checks the ordinary read rules without the platform read
+exception. A live viewer grant alone cannot widen a token's restricted write scope.
+
+Classification must remain available, `restricted_serve=false` refuses restricted reads
+even for platform administrators, and tenancy and token verification still run first.
+Revoked or unverifiable credentials gain no authority. HTTP, MCP, row-scoped checks and
+repository listings share this decision through `check_authorized`. The listing returns
+actual heads and counts only after that gate admits the read. Restricted-access audit
+behavior also applies to platform administrators. No schema or stored-grant migration is
+needed. Auth-off behavior is unchanged.
+
+No org-readable rule, `visibility=public` or `org_admin` bypasses the restricted gate. A
 refusal is the generic "cannot access". If the classification cannot be read, access is
 denied.
 
@@ -1507,6 +1563,17 @@ bound parameter, on Loom's server and on any warehouse server that joins with it
 bucket's write role is bound to the export's own Kubernetes ServiceAccount, not to the web
 pods, and the upload never replaces an object.
 
+[Adoption telemetry](../features/observability/telemetry.md#self-hosted-adoption)
+is enabled by default and reads 12-hour windows from the ordinary request ledger.
+It sends deployment-wide counts and a reporting UUID derived from the storage
+authority's deployment ID to the Loom HTTPS collector. Reports include eligible
+namespace contact domains, which can come from self-reported addresses. The public
+directory uses aggregate activity for those domains from snapshots sent every five
+minutes and from completed daily reports.
+Set `LOOM_ADOPTION_TELEMETRY_ENABLED=false` to stop all adoption reporting. The
+collector is outside Loom's erasure boundary. Verified company attribution uses
+a separate warehouse enrollment record.
+
 ## The SQL surface
 
 The [SQL surface](../reference/sql-surface.md) lets an org's own SQL user read a
@@ -1616,6 +1683,14 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
   `sha256:<digest>/<length>`, not text (`server/observability/event_args.py`).
 - **Errors.** A 500 carries only the request id, never exception text.
 - **Repository.** `make lint` runs `scripts/gates/check_no_secrets.py` over tracked files.
+- **TypeScript SDK credentials.** When a token provider sets an `origin` (`MachineLogin`
+  always does), `Transport.providerBearer` (`sdk/typescript/src/transport.ts`) refuses its
+  token for a request to another origin, before reading the token. The constructor drops an
+  `Authorization` header of any letter case from `TransportOptions.headers`. `redactHeaders`
+  (`sdk/typescript/src/logging.ts`) prepares every logged header value. `toJSON` shows the
+  credential only as `apiKeyHint`, and the key lives in a private field that `inspect` does
+  not show. These hold for `post` in the
+  [transport property tests](../development/testing.md#sdk-transport-properties).
 
 ## Invariants
 

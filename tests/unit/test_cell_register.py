@@ -16,8 +16,9 @@ import pytest
 from starlette.testclient import TestClient
 
 from server.core import cell
+from server.core.cell_identity import IDENTITY_BYTES
 from server.router import app as router_app
-from server.router import directory
+from server.router import directory, routing
 from server.settings import settings
 
 OPERATOR = "lco_" + "7" * 128
@@ -57,6 +58,7 @@ def _body(**over: Any) -> dict[str, Any]:
             ),
         )
         body.setdefault("next_fp", None)
+        body.setdefault("keys_fp", "keys-eu-2")
     return {k: v for k, v in body.items() if v is not ...}
 
 
@@ -252,7 +254,7 @@ def test_an_address_is_written_one_way_however_it_is_spelled(router) -> None:
         ("http://[FD00:0:0:0:0:0:0:7]:7790", "http://[fd00::7]:7790"),
         ("https://eu-2.internal:443/", "https://eu-2.internal"),
     ):
-        assert router_app.routing.cell_address(spelled) == written
+        assert routing.cell_address(spelled) == written
 
 
 def test_a_rerun_the_directory_refuses_is_refused_before_the_probe(router) -> None:
@@ -270,12 +272,14 @@ def test_a_listener_echoing_the_longest_bucket_and_prefix_is_read(router) -> Non
     client, listener, calls = router
     longest = "\x01" * 1024  # six bytes each as JSON text, the most one character takes
     nonces = {k: "\x01" * 128 for k in NONCES}
+    # A deployment id holds no control character: twelve JSON bytes per four UTF-8 bytes.
+    deployment = "\U0001f600" * (IDENTITY_BYTES // 4)
     listener.answer = {
-        "deployment_id": longest,
+        "deployment_id": deployment,
         "nonces": nonces,
         "bucket": {"name": longest, "prefix": longest},
     }
-    body = _body(deployment_id=longest, bucket=longest, bucket_prefix=longest, nonces=nonces)
+    body = _body(deployment_id=deployment, bucket=longest, bucket_prefix=longest, nonces=nonces)
     assert _post(client, body).status_code == 200 and len(calls) == 1
 
 
@@ -499,6 +503,8 @@ def test_a_busy_or_unreachable_probe_answers_503_with_a_code(router) -> None:
         _body(bucket_prefix="eu-1/"),
         _body(bucket_prefix="/eu-1"),
         _body(deployment_id="dep\x001"),
+        _body(deployment_id="dep\x01"),  # a control character
+        _body(deployment_id="d" * (IDENTITY_BYTES + 1)),  # past a deployment id's bound
         _body(held=...),  # what prepare found in the stores is always named
         _body(held={"tenancy_rows": 0}),
         _body(held={**HELD, "tenancy_rows": -1}),
@@ -511,6 +517,19 @@ def test_a_busy_or_unreachable_probe_answers_503_with_a_code(router) -> None:
 def test_a_malformed_registration_answers_400_and_probes_nothing(router, body) -> None:
     client, listener, calls = router
     assert _post(client, body).status_code == 400 and listener.asked == [] and calls == []
+
+
+@pytest.mark.parametrize("deployment_id", [None, "d" * (IDENTITY_BYTES + 1), "d" * 2048])
+def test_a_bad_deployment_id_is_refused_with_its_own_byte_bound(router, deployment_id) -> None:
+    client, listener, calls = router
+    body = _body()
+    if deployment_id is None:
+        del body["deployment_id"]
+    else:
+        body["deployment_id"] = deployment_id
+    r = _post(client, body)
+    assert r.status_code == 400 and listener.asked == [] and calls == []
+    assert f"1 to {IDENTITY_BYTES} UTF-8 bytes" in r.json()["error"]
 
 
 def test_a_cell_never_registers_with_the_operator_credentials_hash(router) -> None:
@@ -600,7 +619,17 @@ class _CountingConnection:
     async def fetch(self, sql: str, *_a: Any) -> list[Any]:
         self.statements += 1
         if sql == directory._REGISTRATION_RESERVATIONS:
-            return [{"cell": None, "current_fp": None, "next_fp": None, "fits": True}]
+            return [
+                {
+                    "cell": None,
+                    "current_fp": None,
+                    "next_fp": None,
+                    "keys_fp": "",
+                    "values_fit": True,
+                    "count_fits": True,
+                    "total_fits": True,
+                }
+            ]
         return []
 
     def transaction(self) -> Any:

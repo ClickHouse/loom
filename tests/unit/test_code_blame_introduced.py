@@ -328,7 +328,7 @@ class _Cfg:
     def __init__(self, namespace: str, branch: str) -> None:
         self.org, self.namespace, self.git_branch = ORG, namespace, branch
         self.git_dir, self.repo = GIT, "ClickHouse/ClickHouse"
-        self.git_remote = "https://github.com/ClickHouse/ClickHouse.git"
+        self.git_remote, self.forge = "https://github.com/ClickHouse/ClickHouse.git", ""
 
 
 class _Repo:

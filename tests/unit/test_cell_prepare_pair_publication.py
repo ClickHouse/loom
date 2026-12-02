@@ -13,7 +13,7 @@ import httpx
 import pytest
 
 from server.cli import cell_attach_pg, cell_control, cell_prepare
-from server.core import cell
+from server.core import cell, deployment_config
 from server.router import app as router_app
 from server.router import directory
 from server.settings import settings
@@ -60,17 +60,16 @@ class RegistrationConnection(_CountingConnection):
     async def fetchrow(self, sql, *args):
         if "WHERE is_first" in sql:
             return await super().fetchrow(sql, *args)
-        assert sql.startswith("SELECT " + directory._CELL_COLUMNS + " FROM") or sql.startswith(
-            "SELECT "
-            + directory._CELL_COLUMNS
-            + ", bucket, bucket_prefix, probe_url, upstream_url FROM"
-        ), sql
+        if sql.startswith("SELECT org, cell FROM loom_router.placements "):
+            self.statements += 1
+            return None
+        assert sql.startswith((directory._CELL, directory._CELL_REGISTERED)), sql
         self.statements += 1
         if self.row is None:
             return None
         columns = [name.strip() for name in directory._CELL_COLUMNS.split(",")]
-        if "bucket_prefix" in sql:
-            columns += list(directory._REGISTERED)
+        if sql.startswith(directory._CELL_REGISTERED):
+            columns += list(directory._RERUN)
         return {name: copy.deepcopy(self.row[name]) for name in columns}
 
     async def fetchval(self, sql, *args):
@@ -84,18 +83,27 @@ class RegistrationConnection(_CountingConnection):
         return await super().fetchval(sql, *args)
 
     async def fetch(self, sql, *args):
-        from server.router.limits import MAX_BODY_BYTES, MAX_CELLS, MAX_CENSUS_BYTES
+        from server.router.limits import MAX_BODY_BYTES, MAX_CELLS, MAX_RESERVATION_BYTES
 
         assert sql == directory._REGISTRATION_RESERVATIONS
         assert args == (
-            MAX_CELLS + 1,
             MAX_CELLS,
-            MAX_CENSUS_BYTES,
+            MAX_RESERVATION_BYTES,
             MAX_BODY_BYTES,
         )
         self.statements += 1
         assert self.first is not None
-        return [{"cell": self.first, "current_fp": None, "next_fp": None, "fits": True}]
+        return [
+            {
+                "cell": self.first,
+                "current_fp": None,
+                "next_fp": None,
+                "keys_fp": "",
+                "values_fit": True,
+                "count_fits": True,
+                "total_fits": True,
+            }
+        ]
 
 
 class LocalConnection:
@@ -215,8 +223,8 @@ async def test_normal_prepare_publishes_later_pair_before_local_acknowledgment(
         return await work()
 
     monkeypatch.setattr(cell_prepare, "_read_beats", beats)
-    monkeypatch.setattr(cell_prepare, "_write_nonces", write_nonces)
-    monkeypatch.setattr(cell_prepare, "_delete_nonces", delete_nonces)
+    monkeypatch.setattr(cell_prepare, "write_nonces", write_nonces)
+    monkeypatch.setattr(cell_prepare, "delete_nonces", delete_nonces)
     monkeypatch.setattr(cell_control, "request", snapshot)
     monkeypatch.setattr(cell_control, "claim", claim)
     owner = SimpleNamespace(conn=local, transaction=run, call=run)
@@ -234,6 +242,9 @@ async def test_normal_prepare_publishes_later_pair_before_local_acknowledgment(
     assert local.own == {"current_fp": cell.as_value(fields), "next_fp": None}
     assert local.first == {"is_first": not later, "cell": name}
     assert local.mode == ("enforced" if later else "recording")
+    # What `loom cell update` sends: its directory calls on this row match it.
+    keys = deployment_config.fingerprints(settings)["keys_fp"] if later else ""
+    assert (sent[0].get("keys_fp", ""), conn.row["keys_fp"]) == (keys, keys)
     if boundary == "native-request":
         if later:
             assert (sent[0].get("current_fp"), sent[0].get("next_fp")) == (

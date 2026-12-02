@@ -1,10 +1,18 @@
+---
+description: Track coding-agent token usage, cache activity, and estimated model cost by session. Check for unpriced turns and view Loom's server-side spend separately.
+seo:
+  title: Track coding-agent token usage and cost by session
+---
+
 # Cost and usage
 
-Loom records every upstream dollar it spends on embedding and LLM calls against the
-operation that spent it, in the per-operation ledger `loom.agent_events`. The `cost.*` ops
-read that ledger through a one-minute roll-up. A separate series, `loom.agent_turn_usage`,
-holds what a coding agent spent on its own model turns. The two never overlap: one is
-Loom's provider bill, the other is the agent's.
+Loom records reported token usage and estimated provider costs for embedding and LLM
+calls against the operation that made them, in the per-operation ledger
+`loom.agent_events`. Missing usage or prices leave gaps; a zero estimate does not prove
+zero provider spend. The `cost.*` ops read that ledger through a one-minute roll-up. A
+separate series, `loom.agent_turn_usage`, holds what a coding agent spent on its own
+model turns. The two never overlap: one estimates Loom's provider usage, the other records
+the agent's.
 
 This page also covers memory **usage** (recalls, evidence, reliance), which the
 `usage_fold` worker folds back into ranking.
@@ -29,15 +37,18 @@ flowchart LR
 1. **Accumulator.** The transport binds a cost accumulator
    (`server/observability/cost_accumulator.py`) per operation; embedders and LLM clients
    report tokens and dollars into it. Prices come from `PRICE_PER_1K_TOKENS` in the same
-   module. **A model missing from the table bills $0.**
+   module; spans flag the gaps
+   ([cost accounting](../../architecture/llm-architecture.md#cost-accounting)).
 2. **Ledger row.** When the op finishes, the accumulator drains into its `agent_events`
    row: `input_tokens`, `output_tokens`, `embedding_tokens`, `upstream_cost_usd`, `model`,
    `llm_calls`, plus identity, latency and outcome ([the ledger](./telemetry.md#the-ledger)).
 3. **Worker spend.** A worker pass that spent calls `emit_worker_cost_event_for`
    (`server/workers/cost_event.py`): an `agent_events` row with `kind='worker'` under the
    `(org, namespace)` the work was for, plus the `loom.cost.usd` and `loom.tokens`
-   counters. `LOOM_WORKER_LEDGER_ROWS` (on) also writes a `worker.<name>.pass` row for each
-   pass that spent or failed, with what the pass itself drained on the same counters.
+   counters. A deferred `memory.set_from_messages` gets one `worker.extraction_queue` row
+   for each replay that spent, with the request's agent, user and session as well.
+   `LOOM_WORKER_LEDGER_ROWS` (on) also writes a `worker.<name>.pass` row for each pass
+   that spent or failed, with what the pass itself drained on the same counters.
 4. **Roll-up.** A refreshable materialized view appends to `loom.agent_cost_rollup_daily`
    (`AggregatingMergeTree` on `(org, namespace, agent, day, operation)`) every minute with a
    high-water mark `ts_hwm`. `cost.summary` merges the roll-up with the live tail of
@@ -58,8 +69,8 @@ flowchart LR
 Each row carries `ops`, `errors`, `tokens` (LLM input plus output), `embed_tokens`,
 `cost_usd` and `latency_p50_ms` / `p95` / `p99`. The output adds `total_ops`,
 `total_errors`, `total_cost_usd`, and `cache_hits` / `cache_saved_usd`: LLM calls served
-from the response cache and the price-table dollars they did not spend. `total_cost_usd`
-is what _was_ spent; the two never overlap.
+from the response cache and their estimated price-table savings. `total_cost_usd`
+sums recorded cost estimates, excluding those cache savings.
 
 Grouping or filtering by a dimension the roll-up lacks (`memory_key`, `user_id`, `model`,
 `traffic_class`, `instance_label`, `build_commit`) switches to a scan of `agent_events`:
@@ -91,15 +102,18 @@ The dashboard's **Spending** view reads `cost.summary` and `cost.budget_status`.
 ## Daily spend caps
 
 Each namespace has a rolling 24-hour spend cap: its own `daily_cost_cap_usd` (set with
-`namespace.register`) when above 0, else `LOOM_DEFAULT_DAILY_COST_CAP_USD` (`1.0`). 0 on
-both means uncapped.
+`namespace.register`, or `collection.budget_set` for a collection) when above 0, else
+`LOOM_DEFAULT_DAILY_COST_CAP_USD` (`1.0`). 0 on both means uncapped.
 
 `daily_user_cost_cap_usd` sets the same separate allowance for each named logical
 `user_id` in the namespace. 0 inherits `LOOM_DEFAULT_DAILY_USER_COST_CAP_USD` (default 0);
-0 on both tiers disables user caps. `memory.ask`, `code.ask`, `knowledge.synthesize`
-and `code.search` query expansion check both ceilings; `memory.ask` uses their largest spend fraction for budget-pressure
-routing, including whole-document synthesis. Workers and operations that record
-cost without a named user remain namespace-only. These are soft spend controls:
+0 on both tiers disables user caps. `memory.ask`, `code.ask`, `knowledge.synthesize` and
+the expansion and pick calls of `code.search` check both ceilings; `memory.ask` uses their
+largest spend fraction for budget-pressure routing, including whole-document synthesis.
+Workers and operations that record cost without a named user remain namespace-only.
+Deferred extraction records each request's user, so its spend counts toward that user's
+allowance and the namespace's.
+These are soft spend controls:
 concurrent calls can overshoot, and the logical user is the request's cost attribution,
 not the authenticated account or a billing identity.
 
@@ -111,16 +125,24 @@ older builds cannot enforce user caps or protect stored private warnings. Save t
 policies and reapply them after upgrading the whole fleet again.
 
 The guard (`namespace_over_cap` / `namespaces_over_cap` in
-`server/observability/budget.py`) gates LLM work. Over the cap, each of these skips its
-paid step:
+`server/observability/budget.py`) gates selected model work. Over the cap, these guarded
+callers skip their paid step, or refuse where noted:
 
-| Where        | Gated                                                                                                                      |
-| ------------ | -------------------------------------------------------------------------------------------------------------------------- |
-| workers      | entity extractor, code summarizer, code ingest                                                                             |
-| request path | `memory.ask` and `code.ask` synthesis (retrieval still answers), `knowledge.synthesize`, the `expand` leg of `code.search` |
+| Where        | Gated                                                                                                                                                                      |
+| ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| workers      | entity extractor, code summarizer, code ingest, conflict resolver, knowledge gaps, query history, document source sync                                                     |
+| request path | `memory.ask` and `code.ask` synthesis (retrieval still answers), `knowledge.synthesize`, the `expand` leg and pick call of `code.search`, `knowledge.gaps.draft` (refuses) |
 
-Embeddings (a `memory.set`, a search) are not gated. The guard is **fail-open**: if the
-spend read errors, the namespace reads as under its cap.
+Callers not in the table do not check the cap, for example embeddings in direct
+`memory.set` and search requests, and deferred extraction. The guard defaults to
+**fail-open**: a failed spend read counts as under the cap. The conflict resolver,
+knowledge gaps, query history, document source sync and the definition drafting step
+that query history and `knowledge.gaps.draft` share pass `fail_open=False` and instead
+fail closed: a failed spend read skips that model work.
+
+The native assistant checks its own share of the cap (`LOOM_ASSISTANT_BUDGET_SHARE`)
+instead. It refuses a question with a retry hint once its share or the namespace's whole
+cap is spent, or when its spend cannot be read.
 
 `cost.budget_status` reports the same computation:
 
@@ -128,7 +150,7 @@ spend read errors, the namespace reads as under its cap.
 | ------------------------ | -------------------------------------------------------------------------------------------------------------------------- |
 | `spent_24h_usd`          | Rolling 24h spend in USD; user mode withholds it as `null` except for a platform admin without namespace-role restrictions |
 | `cap_usd`, `cap_source`  | the effective cap and where it came from: `namespace`, `global`, `uncapped`, or `org` for the org-wide form                |
-| `over_cap`, `pct_of_cap` | Whether real spend reaches the selected cap; share spent (`null` when uncapped or user spend is withheld)                  |
+| `over_cap`, `pct_of_cap` | Whether recorded estimated cost reaches the selected cap; share used (`null` when uncapped or user spend is withheld)      |
 | `namespaces_with_spend`  | org-wide form only                                                                                                         |
 
 Omit `namespace` for the org-wide form, which is always uncapped and sums the namespaces
@@ -136,11 +158,12 @@ you can read. Supply both `namespace` and `user_id` for one user's allowance and
 `cap_source` then reads `namespace_user`, `global_user`, or `uncapped`.
 `namespace_over_cap` separately reports whether the namespace ceiling blocks that user.
 A token pinned to one user cannot select another user's status. Caps and routing count
-all actual spend even when the response withholds its amount.
+recorded estimated cost even when the response withholds its amount.
 
-Set `budget_alert_inbox` with `namespace.register` or the namespace settings dialog to
-an existing task inbox owned by that namespace. Empty disables warnings. A point budget
-check or `cost.budget_status` poll sends `budget.warning` when the observed spend reaches
+Set `budget_alert_inbox` with `namespace.register` or the namespace settings dialog (for
+a collection, `collection.budget_set` or the Library's **Budget…**) to an existing task
+inbox owned by that namespace. Empty disables warnings. A point budget check or
+`cost.budget_status` poll sends `budget.warning` when the observed spend reaches
 `LOOM_COST_BUDGET_ALERT_SHARE` (default 0.8) of a cap. Namespace checks warn for the
 namespace; user checks can also warn for that named user. There is no scan of every
 user's spend. Delivery is bounded and asynchronous: a failed delivery does not change
@@ -156,8 +179,9 @@ Updates and watch streams show only warnings inside the caller's user and sessio
 scope. A scope without the required identity receives no warnings. Other task events
 retain their shared inbox visibility.
 
-The $1 default stops a runaway extraction loop on a laptop. A production namespace that
-ingests heavily needs its own cap, or extraction stops partway through the day.
+The $1 default bounds runaway guarded model work on a laptop. A production namespace
+that ingests heavily needs its own cap, or the guarded workers stop partway through the
+day.
 
 ## The coding agent's own spend
 
@@ -176,12 +200,48 @@ stored with `cost_usd=0`, `priced=false`: read that as unknown, not free.
 `agent`, `day`, `model` (default), `consumer` or `session_id`. Rows carry turns, sessions,
 token classes, `cost_usd` and `unpriced_turns`.
 
+### Track token usage and cost by session
+
+Connect a coding client with writer access to the reporting namespace and finish a turn.
+The [Claude Code plugin](../integrations/claude-code.md#what-the-hooks-do) reports usage by
+default when the turn stops. For the report, use a viewer token with `read_scope: namespace`
+and access to the same namespace. Replace `acme` and `support` with your org and namespace.
+This request reads today's UTC turns and groups them by session.
+
+```bash
+usage_day="$(date -u +%F)"
+curl -fsS "$LOOM_BASE_URL/v1/cost.agent_summary" \
+  -H "Authorization: Bearer $LOOM_API_KEY" -H 'Content-Type: application/json' \
+  --data-binary @- <<JSON
+{
+  "org": "acme",
+  "namespace": "support",
+  "from_date": "$usage_day",
+  "to_date": "$usage_day",
+  "group_by": ["session_id"]
+}
+JSON
+```
+
+Read each row's `session_id`, `turns`, `input_tokens`, `output_tokens`, `cache_read_tokens`
+and `cache_write_tokens` to see where tokens went. `cost_usd` uses Loom's model price
+table. If `unpriced_turns` is positive, label the dollar amount as the priced portion and
+keep those turns in the token totals. Add `model` to `group_by` to identify the unpriced
+model in each session.
+
+If a session spans UTC days, extend the date range to include its turns. For a daily view,
+group by `day`. The server buffers incoming turns, so retry a report for a turn that just
+finished. If it stays empty, check the client's namespace, writer access, and `LOOM_USAGE`
+setting. Large reports can hit the [row limit](../../reference/operations/cost.md#costagent_summary),
+so use smaller date windows when you need the full set of sessions.
+
 ## Which agents are talking to Loom
 
 `agents.connected` rolls `agent_events` up per agent over `window_hours` (24, up to 720):
 `last_seen`, `first_seen` (within 30 days), `ops`, `namespaces_touched`,
 `primary_namespace`, `cost_usd`. Use it to confirm a new client reached the server, or to
-see which client drives spend.
+see which client drives spend. It counts an agent's own calls: a worker's row, such as
+the replay of the agent's deferred extraction, adds no op, last-seen time or cost here.
 
 ## Memory usage counters
 
@@ -242,13 +302,14 @@ See the [configuration reference](../../reference/configuration.md#runtime) for 
 
 ## Limits and failure modes
 
-- **The price table is a table.** Provider prices change; a model missing from
-  `PRICE_PER_1K_TOKENS` bills $0 on Loom's side and is `unpriced` on the agent side.
+- **Unpriced models.** A model missing from `PRICE_PER_1K_TOKENS` contributes zero
+  to Loom's cost estimate. The provider charge remains unknown to Loom.
 - **Telemetry is best-effort.** The ledger emitter is batched and never fails a request; a
   crash can lose the unflushed queue (`LOOM_EVENTS_STREAM_FLUSH_INTERVAL_S` bounds the
   window when the events stream is on).
 - **A cap is not a hard limit.** The guard reads spend before a batch, so one batch can
-  overshoot, and embeddings are not gated.
+  overshoot. Callers outside the guarded table, deferred extraction included, are not
+  gated ([daily spend caps](#daily-spend-caps)).
 - **Failed requests can have spent.** `loom.ops.paid_errors` counts requests that failed
   after spending upstream; their cost is still on the ledger row.
 
