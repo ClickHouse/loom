@@ -236,12 +236,15 @@ describe("Recent search with one key written by two sessions", () => {
       results: [ranked("one"), ranked("one", { namespace: "bob", version: 2, version_text: "2" })],
       embedding_model: "fake",
     } as never);
+    // The page's namespace holds a conflict under the key; bob's row of that key has none.
+    vi.mocked(conflictKeys).mockResolvedValue(["deploy_note"]);
     useStore.setState({ myNamespaces: [row("alice", "admin"), row("bob", "writer")] });
     await search();
 
     await screen.findByText("bob note");
     const rows = await screen.findAllByRole("button", { name: /deploy_note/ });
     expect(rows).toHaveLength(2);
+    await waitFor(() => expect(screen.getAllByText("Conflicted")).toHaveLength(1));
     await userEvent.click(rows[1]!);
     expect(useStore.getState().inspectedScope).toEqual({ namespace: "bob", exact: true });
     expect(document.querySelectorAll("[data-active]")).toHaveLength(1);
