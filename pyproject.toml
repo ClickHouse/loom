@@ -349,7 +349,6 @@ exclude = [
   "server/code/domain/extract/chunker.py",
   "server/code/domain/extract/context_text.py",
   "server/code/domain/extract/cpp_receivers.py",
-  "server/code/domain/extract/crossref.py",
   "server/code/domain/extract/edges_treesitter.py",
   "server/code/domain/extract/lang_bash.py",
   "server/code/domain/extract/lang_python.py",

@@ -677,8 +677,9 @@ settings:
   # auth_required: true
 
   # The one namespace auth-off mode serves (SPA identity, dashboard bootstrap, MCP/SDK
-  # caller defaults). Ignored when auth is required; `personal-*` and a mirror's name
-  # (`acl-` and 24 hex digits) are reserved and rejected. [restart]
+  # caller defaults). Ignored when auth is required; `personal-*` and a mirror's or code
+  # store's name (`acl-` or `crs-` and 24 hex digits) are reserved and rejected.
+  # [restart]
   # default_namespace: "local"
 
   # MCP one-click connect: dynamic client registration and /oauth/authorize on top of
@@ -1296,9 +1297,9 @@ settings:
   # code_git_pr_head_batch: 200
 
   # PEM bundle git verifies https remotes with, in place of its default roots (a server
-  # under a private authority); under /etc/ssl, which the job sandbox mounts.
-  # code_git_proxy_ca_file takes its place through the proxy. Empty = default roots.
-  # [restart]
+  # under a private authority); under /etc/ssl, which the job sandbox mounts. The
+  # Forgejo REST client verifies a Forgejo host against it too. code_git_proxy_ca_file
+  # takes its place through the proxy. Empty = default roots. [restart]
   # code_git_ca_file: ""
 
   # --- git through a forward proxy ---
@@ -1638,7 +1639,8 @@ settings:
 
   # --- PR history ---
 
-  # Merged-PR history sync (GitHub REST, cursor-resumable). [restart]
+  # Merged-PR history sync (GitHub REST, or the REST API of a Forgejo host;
+  # cursor-resumable). [restart]
   # code_pr_history_enabled: false
 
   # Seconds between PR-history sync passes. [restart]
@@ -2154,6 +2156,16 @@ settings:
   # the query asks for documentation or the search is constrained to paths; 1.0 = off.
   # [restart]
   # code_search_prose_penalty: 0.25
+
+  # Fusion multiplier for generated files (the path shapes code.symbol ranks last, such
+  # as `*.pb.go`, `*_pb2.py` and `generated/`, plus code_search_generated_globs) unless
+  # the search is constrained to paths or is a symbol lookup; 1.0 = off. [restart]
+  # code_search_generated_penalty: 1.0
+
+  # CSV of rg-style globs (`clients/**`, `**/openapi.json`) naming more generated files
+  # for code_search_generated_penalty; a comma inside `{...}` stays in its glob
+  # (`clients/{web,mobile}/api.py`); empty = the built-in path shapes only. [restart]
+  # code_search_generated_globs: ""
 
   # Chunk-kind ranking prior when the request names none: structural boosts the kind
   # named by the question; flat/default apply fixed tables; functions_first applies

@@ -34,7 +34,7 @@ from server.auth.fail_closed import (
     unreadable,
 )
 from server.core.grant_sql import GRANT_RANK_SQL, LIVE_GRANT
-from server.core.naming import MIRROR_REFUSED, is_mirror_name
+from server.core.naming import RESERVED_REFUSED, is_reserved_name
 from server.core.principals import USER, principal_id
 
 # Re-export from operations.base so there's one canonical Role definition.
@@ -268,7 +268,7 @@ async def _check_authorized_claims(
     """Raise PermissionError if `auth` lacks `required_role` or access to `(org,
     namespace)`. Consults `loom.namespace_grants` as a fallback when the JWT role alone
     is insufficient. With `auth is None` (LOOM_AUTH_REQUIRED=false) it refuses only a
-    mirror's name.
+    mirror's or a code store's name.
     `deployment_scoped`: the op reads the deployment's own facts and no namespace, so a
     scoped token is gated on its best per-namespace role instead of being refused as
     IDENTITY_INCOMPLETE. `row_scoped`: the op is addressed by an id and its handler
@@ -278,9 +278,10 @@ async def _check_authorized_claims(
     the restricted check): what a caller that already read them hands in."""
     from server.auth.jwt import AuthorizationClaims  # circular import sidestep
 
-    # A mirror opens to no token, with auth off too: only the stores' own workers reach one.
-    if namespace is not None and is_mirror_name(namespace):
-        raise PermissionError(MIRROR_REFUSED)
+    # A mirror or a code store opens to no token, with auth off too: only the stores' own
+    # workers reach one.
+    if namespace is not None and is_reserved_name(namespace):
+        raise PermissionError(RESERVED_REFUSED)
     if auth is None:
         return
 
@@ -624,7 +625,7 @@ def _platform_repository_read(
     caller checks tenancy and restricted safety guards before admitting it."""
     return (
         is_own_platform_admin(auth)
-        and not is_mirror_name(namespace)
+        and not is_reserved_name(namespace)
         and _code_namespace_read(required_role, org, namespace)
     )
 

@@ -72,13 +72,50 @@ def mirror_name_sql(column: str = "namespace") -> str:
     return f"match({column}, '^{_MIRROR_FORM}$')"
 
 
-def not_mirror_sql(column: str = "namespace") -> str:
-    """A WHERE term that leaves mirrors out of a read over `column`."""
-    return f"NOT {mirror_name_sql(column)}"
+# A code store holds the chunks that several branches of one repository share
+# (docs/architecture/code-index-architecture.md). Like a mirror it is internal: no token is
+# admitted to a name of this form and no org-wide scope reaches one. Both forms are
+# refused at the same places, and they are read through the helpers below, so a reader
+# that must leave out what no caller may name calls one function. (Not to be confused with
+# `reserved_for_sso`, which keeps a different prefix for the accounts single sign-on makes.)
+_STORE_FORM = "crs-[0-9a-f]{24}"
+_STORE_NAME = re.compile(_STORE_FORM)
+_RESERVED_FORM = "(acl|crs)-[0-9a-f]{24}"
+_RESERVED_NAME = re.compile(_RESERVED_FORM)
+STORE_REFUSED = "names of the form crs-<24 hex> are reserved for code stores"
+RESERVED_REFUSED = (
+    "names of the form acl-<24 hex> and crs-<24 hex> are reserved for mirrors and code stores"
+)
 
 
-# `not_mirror_sql` over `namespace`, in Postgres's regex operator.
-NOT_MIRROR_PG = f"namespace !~ '^{_MIRROR_FORM}$'"
+def is_store_name(namespace: str) -> bool:
+    """Whether `namespace` has a code store's name."""
+    return _STORE_NAME.fullmatch(namespace) is not None
+
+
+def store_name_sql(column: str = "namespace") -> str:
+    """`is_store_name` over `column`, as a ClickHouse term."""
+    return f"match({column}, '^{_STORE_FORM}$')"
+
+
+def is_reserved_name(namespace: str) -> bool:
+    """Whether `namespace` has a mirror's or a code store's name: a name the gate admits no
+    token to, and no org-wide read or export shows."""
+    return _RESERVED_NAME.fullmatch(namespace) is not None
+
+
+def reserved_name_sql(column: str = "namespace") -> str:
+    """`is_reserved_name` over `column`, as a ClickHouse term."""
+    return f"match({column}, '^{_RESERVED_FORM}$')"
+
+
+def not_reserved_sql(column: str = "namespace") -> str:
+    """A WHERE term that leaves mirrors and code stores out of a read over `column`."""
+    return f"NOT {reserved_name_sql(column)}"
+
+
+# `not_reserved_sql` over `namespace`, in Postgres's regex operator.
+NOT_RESERVED_PG = f"namespace !~ '^{_RESERVED_FORM}$'"
 
 
 def named(value: str | None, *, wildcard: bool = False) -> str | None:
