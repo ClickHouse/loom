@@ -269,12 +269,19 @@ async def _fill_hit_tags(
 
 
 def _get_call(h: Any, input: Any) -> str:
-    """The `memory.get` call that reads `h`'s whole value. A row from a namespace other than
-    the addressed one names its namespace, or the call would read the addressed one."""
+    """The `memory.get` call that reads `h`'s whole value. It names the row's namespace and
+    its user when they are not the reader's: memory.get reads the addressed namespace, and
+    after the caller's own row it reads the named user's row under any agent and session,
+    never another user's (`handlers._point_lookup`)."""
+    args = [f'memory_key="{h.memory_key}"']
     ns = str(getattr(h, "namespace", "") or "")
     if ns and ns != str(getattr(input, "namespace", "") or ""):
-        return f'memory.get(namespace="{ns}", memory_key="{h.memory_key}")'
-    return f'memory.get(memory_key="{h.memory_key}")'
+        args.insert(0, f'namespace="{ns}"')
+    who = getattr(h, "_row_identity", None)
+    user = str(who[1] if who else getattr(h, "user_id", "") or "")
+    if user and user != str(getattr(input, "user_id", None) or "-"):
+        args.append(f'user_id="{user}"')
+    return f"memory.get({', '.join(args)})"
 
 
 async def _expand_unit_bodies(

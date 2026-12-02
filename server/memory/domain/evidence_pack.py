@@ -46,9 +46,10 @@ class EvidenceItem:
     # commit that holds that change, or `unknown` (` changed_in=…` on the line,
     # `session_change.changed_in`).
     changed_in: str = ""
-    # The text is the head of a longer record (a summary served short): the line ends with
-    # the mark the coding-agent hooks print on a record they cut, naming `citation`.
-    cut: bool = False
+    # For a text that is the head of a longer record (a summary served short): the call
+    # that reads the whole record (the hit's `next`), which a mark at the line's end names.
+    # The citation alone does not name another user's row. "" for a whole text.
+    rest_call: str = ""
 
 
 @dataclass(frozen=True)
@@ -96,7 +97,7 @@ def _line(item: EvidenceItem) -> str:
     code += session_change.label(item.changed_in)
     source = "" if item.source == "fact" else f" source={item.source}"
     labels = f"{source}{item.author}{_derived(item)}{date}{marker}{code}"
-    rest = f" ...[cut here: the whole record is under {item.citation}]" if item.cut else ""
+    rest = f" ...[cut here: {item.rest_call} reads the whole record]" if item.rest_call else ""
     return one_item(f"- [{label_part(item.citation)}{labels}] {item.text}{rest}")
 
 

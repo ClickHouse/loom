@@ -38,6 +38,7 @@ from server.memory.app.search.tiers import (
     _prepend_anchor,
     _prepend_recent,
 )
+from server.memory.app.search_tag_filter import tagged_row_hit
 from server.memory.domain import code_change
 from server.memory.domain.context_block import keeps_served_place
 from server.memory.domain.memory_kinds import kind_tags, of_kind, serve_kinds_first
@@ -103,12 +104,13 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
     await _fill_hit_tags(hits, input)
     governed = [h for h in hits if h.governed]
     unit_counts = await _expand_unit_bodies(governed, input)
-    # A parked row holds its stored clip: `bodies` shapes it here, as the first page did,
-    # when its tags were parked with it. A row parked without them (by the previous build)
-    # cannot be told from a decision or a constraint, so it keeps its stored excerpt.
-    _apply_bodies([h for h in hits if h.governed or h._row_tags is not None], input)
+    # A parked row holds its stored clip: `bodies` shapes it here, as the first page did.
+    # A fact or anchor row parked without its tags (by the previous build) cannot be told
+    # from a decision or a constraint, so only `none` reaches it.
+    _apply_bodies([h for h in hits if _shaped_on_a_page(h, input)], input)
     apply_explain_default(hits, input)
-    if not payload.get("date_ordered"):
+    date_ordered = bool(payload.get("date_ordered"))
+    if not date_ordered:
         hits = _kinds_first(hits, input)
     verdict = _page_verdict(hits, nxt, offset)
     out = MemorySearchOutput(
@@ -132,7 +134,20 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
         retrieval_risk=verdict.retrieval_risk,
         score_explanation=verdict.score_explanation,
     )
+    out._date_ordered = date_ordered
     return out
+
+
+def _shaped_on_a_page(hit: _MemorySearchHit, input: MemorySearchInput) -> bool:
+    """Whether a parked page applies `bodies` to `hit`: every row under `none`; else a
+    governed definition, a row parked with its tags, and a row of a kind no leg stamps
+    tags on (a chunk, a digest, a record)."""
+    return (
+        input.bodies == "none"
+        or hit.governed
+        or hit._row_tags is not None
+        or not tagged_row_hit(hit)
+    )
 
 
 class _PageVerdict(NamedTuple):

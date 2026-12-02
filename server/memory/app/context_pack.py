@@ -824,7 +824,11 @@ async def _pack_memories(st: _PackState) -> None:
                     code_rev=str(getattr(h, "code_rev", "") or ""),
                     code_written=str(getattr(h, "created_at", "") or ""),
                     changed_in=session_change.changed_in(tags_of[id(h)]),
-                    cut=bool(getattr(h, "body_truncated", False)),
+                    rest_call=(
+                        str(getattr(h, "next", "") or "")
+                        if getattr(h, "body_truncated", False)
+                        else ""
+                    ),
                 )
             )
         packed = pack_evidence(

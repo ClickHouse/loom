@@ -6,6 +6,7 @@ one memory.get away, while every other row keeps `bodies`."""
 from __future__ import annotations
 
 import asyncio
+import json
 from types import SimpleNamespace
 from typing import Any
 
@@ -71,7 +72,7 @@ def test_the_served_rows_lead_with_the_requested_kinds_in_rank_order():
         _hit("mp", 0.5, "kind:maintainer_preference"),
     ]
     assert _keys(_lead(rows)) == ["fp", "mp", "s0", "s1"]
-    assert _lead(rows, frozenset()) is rows
+    assert _keys(_lead(rows, frozenset())) == _keys(rows)
 
 
 def test_rows_placed_by_something_other_than_rank_keep_their_places():
@@ -153,6 +154,17 @@ def test_a_summary_from_another_namespace_names_it_in_next(excerpt_chars: int):
     foreign = _hit("pr/1", 0.9, "kind:summary", text=LONG_SUMMARY, ns="other")
     assert _apply_bodies([foreign], _input("full", True)) == 1
     assert foreign.next == 'memory.get(namespace="other", memory_key="pr/1")'
+
+
+def test_a_summary_another_user_wrote_names_the_user_in_next(excerpt_chars: int):
+    """memory.get falls back to any agent and session of the caller's user, never to
+    another user, so the call names the row's user; the session needs no naming."""
+    other_user, other_session = (_hit(k, 0.9, "kind:summary", text=LONG_SUMMARY) for k in "ab")
+    other_user._row_identity = ("writer", "u2", "s1")
+    other_session._row_identity = ("writer", "-", "s1")
+    assert _apply_bodies([other_user, other_session], _input("full", True)) == 2
+    assert other_user.next == 'memory.get(memory_key="a", user_id="u2")'
+    assert other_session.next == 'memory.get(memory_key="b")'
 
 
 def test_under_excerpt_every_row_is_clipped_and_only_a_summary_is_marked(excerpt_chars: int):
@@ -463,6 +475,35 @@ def test_loom_search_keeps_an_answer_in_date_order(monkeypatch):
     assert _keys(_sections(["false_positive"])["memory"]["results"]) == ["older", "fp"]
 
 
+@pytest.mark.parametrize(
+    ("date_ordered", "keys"), [(True, ["older", "fp"]), (False, ["fp", "older"])]
+)
+def test_loom_search_keeps_a_later_page_in_date_order(
+    search_state, monkeypatch, date_ordered: bool, keys: list[str]
+):
+    from server.memory.app import search_pages as sp
+
+    tail = [_hit("older", 0.50, ns="ns"), _hit("fp", 0.45, "kind:false_positive", ns="ns")]
+    content = sp.encode_page(
+        query="q",
+        top_k=2,
+        candidates_total=2,
+        tail=tail,
+        namespaces_searched=["ns"],
+        namespaces_skipped=[],
+        date_ordered=date_ordered,
+    )
+
+    async def load_page(*a: Any, **k: Any) -> dict[str, Any]:
+        return json.loads(content)
+
+    monkeypatch.setattr(sp, "load_page", load_page)
+    _stub_loom_search_legs(monkeypatch, [])
+    page = sp.make_handle(sp.page_blob_key(content), 0)
+    payload = _sections(["false_positive"], page=page, namespace_scope="this", top_k=2)
+    assert _keys(payload["memory"]["results"]) == keys
+
+
 def test_loom_search_serves_a_summary_by_its_head(search_state, monkeypatch):
     search_state.hits_by_ns["ns"] = [
         _svc("pr/136432", 0.60, "kind:summary", text=LONG_SUMMARY),
@@ -500,5 +541,7 @@ def test_context_pack_serves_a_summary_by_its_head(search_state, monkeypatch):
     )
     assert "PR#136432" in pack.rendered
     assert "changes " * 30 not in pack.rendered
-    # the line says the record goes on, and where, as the hooks mark a record they cut
-    assert "… ...[cut here: the whole record is under memory:ns/pr/136432]" in pack.rendered
+    # the line says the record goes on, and the call that reads it
+    assert '… ...[cut here: memory.get(memory_key="pr/136432") reads the whole record]' in (
+        pack.rendered
+    )

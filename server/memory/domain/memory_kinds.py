@@ -34,8 +34,6 @@ def serve_kinds_first[HitT](
     """`hits` with the rows of a kind in `tags` ahead of the others, each group in its
     served order. It picks no row. A row `keeps_place` names stays where it is, and the
     rows around it fill the other positions."""
-    if not tags:
-        return hits
     slots = [i for i, h in enumerate(hits) if not keeps_place(h)]
     rows = [hits[i] for i in slots]
     ordered = [h for h in rows if of_kind(h, tags)] + [h for h in rows if not of_kind(h, tags)]

@@ -155,7 +155,9 @@ from the tags the search legs already read with each hit:
 - `short_summaries`: a `kind:summary` row, the summary of something longer such as a pull
   request, is served by its first `LOOM_MEMORY_SEARCH_EXCERPT_CHARS` (200) characters under
   `bodies` `full` and `excerpt`, with `body_truncated: true` and its `memory.get` in
-  `next` (with `namespace` for a row from another namespace). Every other row keeps
+  `next`. The call names `namespace` for a row from another namespace and `user_id` for a
+  row another user wrote: `memory.get` falls back to any agent and session of the caller's
+  user, never to another user's row. Every other row keeps
   `bodies`, a decision or constraint is served as stored, and `unit` and `source` serve
   whole values as asked. The stored row is not changed. `loom_search` and `context.pack`
   (the coding plugins' per-prompt recall) turn it on; `memory.search` and `memory.ask`
@@ -238,8 +240,9 @@ per writer and session, so a search can serve several rows of one key, each with
 aggregational and `temporal_diff` queries; 0 means no bound. With `paging=true` (the
 `loom_search` tool always asks), a larger pool is parked and `next_page` returns a
 handle to pass as `page=`. A page serves its rows with the `bodies`, `short_summaries`
-and `kinds_first` of the call that reads it. A row parked without its tags cannot be
-told from a decision or a constraint, so it keeps its stored excerpt.
+and `kinds_first` of the call that reads it, and keeps a date order. A fact row parked
+without its tags cannot be told from a decision or a constraint, so it keeps its stored
+excerpt unless `bodies="none"` blanks it.
 
 ### Example
 

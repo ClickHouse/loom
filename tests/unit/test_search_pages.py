@@ -267,14 +267,23 @@ async def _serve_page(monkeypatch: pytest.MonkeyPatch, content: str, **fields: A
 @pytest.mark.asyncio
 async def test_a_row_parked_without_its_tags_keeps_its_stored_excerpt(monkeypatch) -> None:
     """The previous build parks no tags: a constraint it parked cannot be told from any
-    other row, so `bodies` leaves the stored excerpt as it is."""
+    other row, so `excerpt` leaves the stored excerpt as it is. A chunk or a digest, which
+    no leg stamps tags on, is clipped as on the first page, and `none` blanks every row."""
     constraint, plain = _hit("c", 0.8, ns="n"), _hit("x", 0.5, ns="n")
-    constraint.content_excerpt = plain.content_excerpt = "never " * 100
+    chunk, digest = _hit("chunk:s1:0", 0.4, ns="n"), _hit("digest/1", 0.3, ns="n")
+    chunk.source, digest.source = "chunk", "digest"
+    rows = [constraint, plain, chunk, digest]
+    for row in rows:
+        row.content_excerpt = "never " * 100
     constraint._row_tags, plain._row_tags = ("constraint",), ()
-    page = json.loads(_encode(2, 2, [constraint, plain]))
+    page = json.loads(_encode(4, 4, rows))
     page["hits"][0].pop("row_tags")
-    out = await _serve_page(monkeypatch, json.dumps(page), top_k=2, bodies="excerpt")
-    assert [r.content_excerpt == "never " * 100 for r in out.results] == [True, False]
+    content = json.dumps(page)
+    out = await _serve_page(monkeypatch, content, top_k=4, bodies="excerpt")
+    kept = [r.content_excerpt == "never " * 100 for r in out.results]
+    assert kept == [True, False, False, False]
+    blank = await _serve_page(monkeypatch, content, top_k=4, bodies="none")
+    assert [r.content_excerpt for r in blank.results] == ["", "", "", ""]
 
 
 @pytest.mark.asyncio

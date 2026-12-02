@@ -12,6 +12,7 @@ Verifies:
 
 from __future__ import annotations
 
+import re
 import sys
 import uuid
 from pathlib import Path
@@ -245,6 +246,41 @@ async def test_kinds_first_leads_and_a_summary_is_served_short(agent) -> None:
     assert hits[0].body_truncated is False and "false positive" in hits[0].content_excerpt
     stored = await agent.memory.get(summary_key)
     assert stored is not None and stored["value"] == summary
+
+
+@pytest.mark.asyncio
+async def test_a_summary_served_short_names_the_get_that_reads_it(agent) -> None:
+    """A summary written under another session, and one written by another user, are
+    served short by search.query; the memory.get each one's `next` names reads its stored
+    value."""
+    query = "lightweight update of TTL columns"
+    summaries = {
+        "review/summary/136432": (
+            {"session_id": "s1"},
+            "PR#136432 (SQL): lightweight update of TTL columns is refused. "
+            + "The lightweight update of TTL columns checks every TTL expression. " * 4,
+        ),
+        "review/summary/140001": (
+            {"user_id": "u2"},
+            "PR#140001 (storage): lightweight update of TTL columns on a replicated table. "
+            + "Each replica applies the lightweight update of TTL columns after a merge. " * 4,
+        ),
+    }
+    for key, (writer, text) in summaries.items():
+        await agent.memory.set(key, text, memory_type="semantic", tags=["kind:summary"], **writer)
+
+    async def both_served():
+        out = await agent.call("search.query", query=query, top_k=5, namespace_scope="this")
+        rows = out["memory"]["results"]
+        return rows if len(rows) == 2 else None
+
+    rows = await eventually(both_served, description="both embedding rows to be flushed")
+    for row in rows:
+        assert row["body_truncated"] is True, row["memory_key"]
+        call = dict(re.findall(r'(\w+)="([^"]*)"', row["next"]))
+        got = await agent.memory.get(call["memory_key"], user_id=call.get("user_id"))
+        assert got is not None, row["next"]
+        assert got["value"] == summaries[row["memory_key"]][1]
 
 
 @pytest.mark.asyncio
