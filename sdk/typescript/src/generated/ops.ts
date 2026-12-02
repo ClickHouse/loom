@@ -4683,7 +4683,7 @@ export interface KnowledgeSourceLiveDocument {
 }
 
 export interface KnowledgeSourceLiveOutput {
-  /** One of ok, denied, reconnect, overloaded, timeout, unavailable or unsupported; only ok carries a document, and only overloaded and timeout are worth retrying. */
+  /** `ok` carries the document; otherwise `denied` (no current access), `reconnect` (re-authorize the upstream connection), `overloaded` or `timeout` (retry later),  */
   status: "ok" | "denied" | "reconnect" | "overloaded" | "timeout" | "unavailable" | "unsupported";
   /** The document when `status` is `ok`. */
   document?: KnowledgeSourceLiveDocument | null;

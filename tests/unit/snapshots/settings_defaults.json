@@ -672,7 +672,6 @@
  "knowledge_source_worker_live_timeout_s": 8.0,
  "knowledge_source_worker_publication_timeout_s": 2.0,
  "knowledge_source_worker_routes_file": "",
- "knowledge_source_worker_selection_parallelism": 2,
  "knowledge_sources_max_per_namespace": 8,
  "knowledge_upload_max_bytes": 67108864,
  "knowledge_upload_ttl_seconds": 86400,

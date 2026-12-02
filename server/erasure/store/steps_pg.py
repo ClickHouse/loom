@@ -370,6 +370,7 @@ async def _erase_knowledge_once(
         await _keep_evidence(conn, org, removed, quiet_s)
         async for page in documents_in_clickhouse(org, scoped, user_id):
             await _keep_evidence(conn, org, page, quiet_s)
+        worker_metadata = await _delete_worker_metadata(conn, where, org, arg)
         # Last, so their row locks are held only to the commit (a take skips a locked job,
         # `pg_jobs.take`); a run's next read or save of a deleted job finds no row and
         # stops (`JobGone`).
@@ -385,7 +386,6 @@ async def _erase_knowledge_once(
             org,
             arg,
         )
-        worker_metadata = await _delete_worker_metadata(conn, where, org, arg)
         await _mark_step(conn, org)
     count = len(heads) + len(leases) + int(jobs) + int(catalog) + worker_metadata
     return count, [*left, *earlier]

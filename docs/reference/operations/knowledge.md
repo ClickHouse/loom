@@ -727,7 +727,7 @@ Read one selected resource through the caller's current worker connection.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `status` | `Literal['ok', 'denied', 'reconnect', 'overloaded', 'timeout', 'unavailable', 'unsupported']` | One of ok, denied, reconnect, overloaded, timeout, unavailable or unsupported; only ok carries a document, and only overloaded and timeout are worth retrying. denied: no current access to this selected resource. reconnect: the caller's… |
+| `status` | `Literal['ok', 'denied', 'reconnect', 'overloaded', 'timeout', 'unavailable', 'unsupported']` | `ok` carries the document; otherwise `denied` (no current access), `reconnect` (re-authorize the upstream connection), `overloaded` or `timeout` (retry later), `unavailable` (worker or source unreachable) or `unsupported` (too large, or… |
 | `document` | `KnowledgeSourceLiveDocument \| None` | The document when `status` is `ok`. |
 
 ## `knowledge.source.parse_links`

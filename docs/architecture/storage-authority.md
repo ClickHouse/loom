@@ -1255,9 +1255,9 @@ of its own in one transaction:
    `LOOM_PG_COMMIT_LOCK_TIMEOUT_MS` and answers 503, so a scope with a long ClickHouse
    history holds them for its whole evidence read.
 2. It locks the scope's heads in a commit's key order, deletes the deliveries, the
-   heads, the ingestion jobs ([ingestion jobs](#ingestion-jobs)), the source worker
-   metadata ([source worker boundary](mcp-source-worker-boundary.md)) and, last, the
-   dataset catalog rows ([datasets](#datasets)), and keeps the `doc_id` of every version of the
+   heads, the source worker metadata ([source worker boundary](mcp-source-worker-boundary.md))
+   and, last, the ingestion jobs ([ingestion jobs](#ingestion-jobs)) and the dataset catalog
+   rows ([datasets](#datasets)), and keeps the `doc_id` of every version of the
    scope's documents, those ClickHouse holds included, in `loom.erased_documents` for
    `LOOM_PG_ERASURE_EVIDENCE_HOURS`. A row built from a read of a document keeps its
    `doc_id` (a delete's tombstone, a metadata edit), and a write that carries a live

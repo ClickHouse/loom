@@ -2594,9 +2594,6 @@ class KnowledgeSettings(BaseModel):
     # Seconds one response frame may spend acquiring authority locks and sending. At most
     # 1, the default; the remaining publication deadline can shorten it further.
     knowledge_source_worker_frame_timeout_s: float = Field(default=1.0, gt=0, le=1.0)
-    # Concurrent worker access checks when proving a selection for setup. At most 2, the
-    # default. No op proves a selection in this build, so it has no effect yet.
-    knowledge_source_worker_selection_parallelism: int = Field(default=2, ge=1, le=2)
     # Mirrored reads require a complete listing and group observation within this
     # many seconds; missing or older evidence admits nobody.
     knowledge_source_acl_stale_seconds: int = Field(default=3600, ge=1)

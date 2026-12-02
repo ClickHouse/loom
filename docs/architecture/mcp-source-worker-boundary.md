@@ -146,51 +146,7 @@ batches. Account revocation retains its generation fence until erasure. Enable
 writes only when owner erasure and worker approval take the same authority
 locks and every runnable eraser covers these tables.
 
-## Requirements for stored copies
+## Stored copies and refresh
 
-Worker copy writes and stored read authorization are not connected. Before they
-are, imports must use the existing original, document, chunk, extraction, indexing and
-accounting paths. The identity of a copy is its source UUID and the exact scoped
-resource identity. A display link is provenance only. The copy's stable source
-URI is never an outbound fetch target. Refresh must retain the copy identity while
-updating content or receipt time.
-
-Team collection membership is only one requirement. A reader also needs current
-upstream permission evidence for their own connection to the exact resource.
-Evidence binds the reader, collection, source and selection generation, worker,
-connection generation, resource identity and expiry. An import receipt from one
-reader cannot authorize another. Missing, expired, denied or disconnected
-evidence fails closed. Evidence from reading current content cannot establish
-access to historical content unless the approved upstream contract covers it.
-Apply the same check to search, direct reads, originals, contextual results and
-publication. Derived memory and cached results must not extend access.
-
-## Requirements for refresh and retirement
-
-The runtime does not schedule refresh or accept worker uploads. Before it does, Loom
-must schedule and claim bounded refresh jobs. Each claim targets one worker and
-the approved source revision, with a lease and a monotonically fenced attempt.
-The worker must upload an idempotent completion for the exact claim. The server
-must check the fence, deadline, registration and current connection before
-accepting writes and advance the checkpoint only for an accepted result. “Sync now”
-requests the same work as a schedule. Interruptions leave copies and originals
-intact; stale completion does not renew permission or replace a copy. Partial
-pages, missing items, timeouts and ambiguous errors do not prove deletion.
-
-The refresh metadata queue must remain separate from ingestion jobs. It must
-leave ingestion fairness and extractor scheduling intact. Postgres must commit
-the accepted receipt with the document head and its delivery obligation. Index
-delivery can recover after that commit. A deployment without Postgres knowledge
-authority refuses worker refresh; ordinary ingestion still follows its configured
-store. Install the queue schema and its erasure support before allowing writes,
-and admit work only when every runnable eraser can remove the queue's rows.
-
-Disconnect must invalidate live reads, claims and permissions without erasing
-stored bytes. The existing erasure pipeline handles a separate deletion request. Older
-builds must retain opaque registrations and must fail closed on worker-authorized
-copies. Keep manual import available throughout the transition. A native source
-keeps its stored copies, provenance and originals through upgrade. Reuse a copy
-identity only when the owner authorizes a replacement connection and the old and
-new resource identities have a verified one-to-one binding. An unmapped copy
-keeps its old address and erasure history. Deployment requires compatible builds,
-an approved worker binding and a separate operator cutover.
+Worker copies, refresh and retirement are not built: no store this page lists accepts a
+worker copy.

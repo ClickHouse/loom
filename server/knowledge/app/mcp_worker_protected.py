@@ -80,6 +80,77 @@ async def _retain(auth: AuthInfo, fence: request_tail.PublicationFence, deadline
         raise WorkerReadRefused("timeout" if loop.time() >= deadline else "denied")
 
 
+class _ProtectedRead:
+    """One live read's authority checks. `checked_source` is the source row the latest
+    check read; a frame's fence withholds it when the row has changed since."""
+
+    def __init__(
+        self,
+        auth: AuthInfo,
+        request: RequestedResource,
+        directory: LiveSourceDirectory,
+        fence_delivery: FenceDelivery,
+    ) -> None:
+        self.auth = auth
+        self.request = request
+        self.directory = directory
+        self.fence_delivery = fence_delivery
+        self.checked_source: KnowledgeSource | None = None
+
+    async def standing(self, target: RequestedResource) -> ReaderStanding | None:
+        _require_context(target.org, self.auth)
+        await session_admission.require(self.auth)
+        if not await authz.row_in_scope(target.org, target.namespace, Role.VIEWER):
+            return None
+        org, subject = await connected_accounts.own_subject(self.auth)
+        return ReaderStanding(org, subject, target.namespace)
+
+    async def source(self, org: str, namespace: str, name: str) -> KnowledgeSource | None:
+        self.checked_source = await self.directory.source(org, namespace, name)
+        return self.checked_source
+
+    async def recheck_source(self) -> None:
+        # Any change to the row since the latest check, a rewrite included, withholds the
+        # frame; the read must see every replica's commits.
+        request = self.request
+        with sequential_reads():
+            row = await self.directory.source(request.org, request.namespace, request.source_name)
+        if self.checked_source is None or self.checked_source != row:
+            raise WorkerReadRefused("denied")
+
+    async def fence(
+        self, scope: WorkerReadScope, check: Deliver, retain_until: float, deliver: Deliver
+    ) -> None:
+        _require_context(scope.org, self.auth)
+        loop = asyncio.get_running_loop()
+        with private_work():
+            start = loop.time()
+            end = min(retain_until, start + settings.knowledge_source_worker_frame_timeout_s)
+            if start >= end:
+                raise WorkerReadRefused("timeout")
+            # Tagged as this op's fence, not the mirror publication around it.
+            async with asyncio.timeout_at(end):
+                with query_tag("knowledge.source.live.fence"):
+                    with sequential_reads():
+                        await check()
+                    # The fence rereads the source under the source lock that source
+                    # writes hold exclusively, so a change committed after this check
+                    # still stops the frame.
+                    await self.fence_delivery(scope, deliver, end, self.recheck_source)
+
+    async def retain(self, scope: WorkerReadScope, check: Deliver, read_until: float) -> None:
+        # A completed worker read gets its own bounded time for accounting and send.
+        loop = asyncio.get_running_loop()
+        retain_until = (
+            min(read_until, loop.time()) + settings.knowledge_source_worker_publication_timeout_s
+        )
+
+        async def fence(deliver: Deliver) -> None:
+            await self.fence(scope, check, retain_until, deliver)
+
+        await _retain(self.auth, fence, retain_until)
+
+
 async def protected_live_read(
     request: RequestedResource, directory: LiveSourceDirectory, *, deadline: float
 ) -> LiveDocument:
@@ -93,72 +164,16 @@ async def protected_live_read(
             raise WorkerReadRefused("unavailable")
         if not request_work.mark_mirrored():
             raise WorkerReadRefused("denied")
-
-        async def standing(target: RequestedResource) -> ReaderStanding | None:
-            _require_context(target.org, auth)
-            await session_admission.require(auth)
-            if not await authz.row_in_scope(target.org, target.namespace, Role.VIEWER):
-                return None
-            org, subject = await connected_accounts.own_subject(auth)
-            return ReaderStanding(org, subject, target.namespace)
-
-        # The source row the latest authority check saw, which the fence compares.
-        checked_source: KnowledgeSource | None = None
-
-        async def source(org: str, namespace: str, name: str) -> KnowledgeSource | None:
-            nonlocal checked_source
-            checked_source = await directory.source(org, namespace, name)
-            return checked_source
-
+        read = _ProtectedRead(auth, request, directory, fence_delivery)
         current = CurrentRead(
             request,
-            standing,
-            source,
+            read.standing,
+            read.source,
             directory.connection,
             directory.enrollment,
             directory.worker_approval,
             "live",
         )
-
-        async def retain(scope: WorkerReadScope, check: Deliver, read_until: float) -> None:
-            # A completed worker read gets its own bounded time for accounting and send.
-            loop = asyncio.get_running_loop()
-            retain_until = (
-                min(read_until, loop.time())
-                + settings.knowledge_source_worker_publication_timeout_s
-            )
-
-            async def recheck_source() -> None:
-                # Any change to the row since this frame's check, a rewrite included,
-                # withholds the frame; the read must see every replica's commits.
-                with sequential_reads():
-                    row = await directory.source(
-                        request.org, request.namespace, request.source_name
-                    )
-                if checked_source is None or checked_source != row:
-                    raise WorkerReadRefused("denied")
-
-            async def fence(deliver: Deliver) -> None:
-                _require_context(scope.org, auth)
-                with private_work():
-                    start = loop.time()
-                    end = min(
-                        retain_until, start + settings.knowledge_source_worker_frame_timeout_s
-                    )
-                    if start >= end:
-                        raise WorkerReadRefused("timeout")
-                    # Tagged as this op's fence, not the mirror publication around it.
-                    async with asyncio.timeout_at(end):
-                        with query_tag("knowledge.source.live.fence"):
-                            with sequential_reads():
-                                await check()
-                            # The fence rereads the source under the source lock that
-                            # source writes hold exclusively, so a change committed
-                            # after this check still stops the frame.
-                            await fence_delivery(scope, deliver, end, recheck_source)
-
-            await _retain(auth, fence, retain_until)
-
         return await read_selected_live(
-            resolve=current.resolve, worker=directory.worker, retain=retain, deadline=deadline
+            resolve=current.resolve, worker=directory.worker, retain=read.retain, deadline=deadline
         )

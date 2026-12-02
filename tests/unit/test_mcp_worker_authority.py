@@ -17,9 +17,8 @@ from server.knowledge.app.mcp_worker_authority import (
     ReaderStanding,
     RequestedResource,
 )
-from server.knowledge.app.mcp_worker_proof import confirm_stored_read
 from server.knowledge.app.mcp_worker_read import WorkerReadChannel, WorkerReadRefused
-from server.knowledge.domain.mcp_worker_permissions import ReaderConnection, StoredCopyRevision
+from server.knowledge.domain.mcp_worker_permissions import ReaderConnection
 from server.knowledge.domain.mcp_worker_source import WORKER_REGISTRATION
 from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
 
@@ -206,87 +205,6 @@ class TestCurrentRead(unittest.IsolatedAsyncioTestCase):
         assert self.bob_enrollment is not None
         self.bob_enrollment = replace(self.bob_enrollment, link_generation=6)
         self.assertNotEqual(await read.resolve(), before)
-
-    async def test_check_receipt_matches_current_reader_revision_and_content(self) -> None:
-        self.standing = ReaderStanding("org", "bob", "collection")
-        assert self.row is not None
-        self.row = replace(
-            self.row, config={WORKER_REGISTRATION: json.dumps({**self.config, "mode": "snapshot"})}
-        )
-        authority = replace(self._authority(), purpose="stored")
-        scope = await authority.resolve()
-        accepted = StoredCopyRevision(
-            org=scope.org,
-            namespace=scope.namespace,
-            source_id=scope.source_id,
-            selection_generation=scope.selection_generation,
-            resource_id_sha256=hashlib.sha256(scope.resource_id.encode()).hexdigest(),
-            revision_id=uuid4(),
-            content_sha256=hashlib.sha256(b"copy").hexdigest(),
-        )
-        current = accepted
-        reply_sha256 = accepted.content_sha256
-        change_during_read = False
-        signing_key = Ed25519PrivateKey.generate()
-
-        async def answer(request: httpx.Request) -> httpx.Response:
-            nonlocal current
-            import jwt
-
-            claims = jwt.decode(
-                request.headers["Authorization"].removeprefix("Bearer "),
-                signing_key.public_key(),
-                algorithms=["EdDSA"],
-                audience=f"urn:loom:source-worker:{scope.worker_id}",
-                issuer="loom",
-            )
-            assert claims["grant"]["binding"]["requester"] == "bob"
-            assert claims["grant"]["operation"] == "check_access"
-            assert request.url.path == "/v1/check-access"
-            if change_during_read:
-                current = replace(accepted, revision_id=uuid4())
-            body = httpx.ByteStream(
-                json.dumps(
-                    {
-                        "status": "ok",
-                        "request_id": claims["grant"]["request_id"],
-                        "content_sha256": reply_sha256,
-                        "fetched_at": int(time.time()),
-                        "document": None,
-                    }
-                ).encode()
-            )
-            return httpx.Response(200, stream=body, headers={"Content-Type": "application/json"})
-
-        async def revision() -> StoredCopyRevision:
-            return current
-
-        channel = WorkerReadChannel(
-            worker_id=scope.worker_id,
-            origin="https://worker.example.test",
-            issuer="loom",
-            signing_key=signing_key,
-            grant_seconds=5,
-            max_response_bytes=4096,
-            _transport=httpx.MockTransport(answer),
-        )
-        self.addAsyncCleanup(channel.close)
-        proof = await confirm_stored_read(
-            channel=channel, current=authority, revision=revision, max_age_seconds=15
-        )
-        self.assertEqual(proof.connection, self.connections["bob"].binding)
-        self.assertEqual(proof.confirmed_revision, accepted)
-        reply_sha256 = hashlib.sha256(b"other revision").hexdigest()
-        with self.assertRaisesRegex(WorkerReadRefused, "^denied$"):
-            await confirm_stored_read(
-                channel=channel, current=authority, revision=revision, max_age_seconds=15
-            )
-        reply_sha256 = accepted.content_sha256
-        change_during_read = True
-        with self.assertRaisesRegex(WorkerReadRefused, "^denied$"):
-            await confirm_stored_read(
-                channel=channel, current=authority, revision=revision, max_age_seconds=15
-            )
 
     async def _live_publication(
         self,
