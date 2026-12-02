@@ -17,6 +17,7 @@ from server.code.store.index.rows import (
 )
 from server.core.datetimes import naive_utc_now as _now
 from server.core.repo_base import _CHClient, _default_client
+from server.core.versions import next_version
 
 
 class CodeRepoBase:
@@ -158,6 +159,31 @@ class CodeRepoBase:
                     "detail": detail,
                     "updated_at": _now(),
                     "version": version_now(),
+                }
+            ],
+        )
+
+    async def rewrite_state(
+        self, org: str, ns: str, key: str, value: str, detail: str = ""
+    ) -> None:
+        """`set_state` for a key that processes on several hosts rewrite in turn under a
+        claim (the dependents record): the row's version is past the key's newest row, on
+        ClickHouse's clock (`next_version`), so the writer that holds the claim replaces
+        that row under FINAL whatever its own clock."""
+        version = await next_version(
+            self._ch, "loom.code_index_state", {"org": org, "namespace": ns, "state_key": key}
+        )
+        await self._ch.insert(
+            "loom.code_index_state",
+            [
+                {
+                    "org": org,
+                    "namespace": ns,
+                    "state_key": key,
+                    "state_value": value,
+                    "detail": detail,
+                    "updated_at": _now(),
+                    "version": version,
                 }
             ],
         )

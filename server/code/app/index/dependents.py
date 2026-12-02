@@ -284,7 +284,7 @@ async def _rewrite_owed(
 ) -> None:
     async with _owed_claim(org, ns):
         record = change(await read_owed(repo, org, ns))
-        await repo.set_state(
+        await repo.rewrite_state(
             org,
             ns,
             OWED_KEY,

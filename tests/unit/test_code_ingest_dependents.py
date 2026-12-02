@@ -1,6 +1,6 @@
 """A changed file re-resolves the files that name it.
 
-CH-free. The derivation of a commit's dependents set, the closure repair of
+CH-free but for the owed record's versions, read back from clickhouse-local. The derivation of a commit's dependents set, the closure repair of
 declined sites, the per-commit cap + pending queue, the edges-only ingest
 path and the worker/reconcile wiring are each driven through stub repos.
 """
@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
@@ -18,7 +20,9 @@ import pytest
 from server.code.app.index import dependents as d
 from server.code.app.index import ingest, ingest_parse
 from server.code.app.index.denylist import Denylist
+from server.code.store.index import CodeRepo
 from server.settings import settings
+from tests.unit import clickhouse_local
 from tests.unit.code_fixtures import repo_config
 
 SHA = "c" * 40
@@ -167,6 +171,8 @@ class _Repo:
 
     async def set_state(self, org, ns, key, value, detail=""):
         self.state[key] = {"value": value, "detail": detail}
+
+    rewrite_state = set_state
 
     def rows(self, table: str) -> list[dict[str, Any]]:
         return [r for t, rows in self.inserts if t == table for r in rows]
@@ -1319,3 +1325,33 @@ async def test_the_dependents_queue_never_takes_the_heals_floor(
 
     assert drain_budgets == [drain_budget]
     assert len(healed_paths) + min(missing, max(0, backfill_left[0])) == heal_budget
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_a_writer_whose_clock_is_behind_keeps_the_paths_it_owes(tmp_path: Path) -> None:
+    """A worker whose clock runs an hour ahead has written the record. A heal on a clock
+    behind it adds a path under the claim, then a third writer settles the worker's path.
+    Each write must replace the one before under FINAL, so the heal's path stays owed."""
+    ch = clickhouse_local.KeptCH(tmp_path, clickhouse_local.ddl("code_index_state"))
+    repo = CodeRepo(ch)  # type: ignore[arg-type]
+    worker = {
+        "org": "o",
+        "namespace": "n",
+        "state_key": d.OWED_KEY,
+        "state_value": "1",
+        "detail": json.dumps({"paths": {"src/a.cpp": [["a", "id-a"]]}}),
+        "updated_at": "2026-01-01 00:00:00",
+        "version": time.time_ns() + 3600 * 10**9,
+    }
+
+    async def run() -> list[dict[str, Any]]:
+        await ch.insert("loom.code_index_state", [worker])
+        await d.owe(repo, "o", "n", {"src/b.cpp": [["b", "id-b"]]})
+        seen = [await d.read_owed(repo, "o", "n")]
+        await d.settle_owed(repo, "o", "n", {"src/a.cpp": [["a", "id-a"]]})
+        seen.append(await d.read_owed(repo, "o", "n"))
+        return seen
+
+    both, after = asyncio.run(run())
+    assert both == {"src/a.cpp": [["a", "id-a"]], "src/b.cpp": [["b", "id-b"]]}
+    assert after == {"src/b.cpp": [["b", "id-b"]]}

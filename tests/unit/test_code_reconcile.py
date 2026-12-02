@@ -31,6 +31,8 @@ class _Repo:
     async def set_state(self, org, ns, key, value, detail=""):
         self.state[key] = {"value": value, "detail": detail}
 
+    rewrite_state = set_state
+
     async def live_symbols_for_paths(self, org, ns, paths, tier):
         return {p: [] for p in paths}
 
@@ -589,6 +591,7 @@ def test_the_cli_heal_re_resolves_the_dependents_of_what_it_healed(
         await write(org, ns, key, value, detail)
 
     monkeypatch.setattr(repo, "set_state", logged)
+    monkeypatch.setattr(repo, "rewrite_state", logged)
     monkeypatch.setattr(code_index, "CodeRepo", lambda: repo)
     monkeypatch.setattr(gitrepo, "head_sha", AsyncMock(return_value=head))
     monkeypatch.setattr(reconcile, "find_stale_paths", find)
