@@ -1337,7 +1337,8 @@ again with it, so the pass that builds it records them `unavailable` instead of 
 the tier. A failing `module` record that no retry key names clears `scip_commit_go`
 (detail `module failure`), so the next passes run every module until one finishes. A
 delta refused from a retried module's base holds that module's run only: the window's
-modules still run and the watermark moves on.
+modules still run and the watermark moves on. Each refused run is held at its target; a
+pass with several holds runs the rest.
 
 The record is read where each reader already looks:
 

@@ -483,6 +483,26 @@ def _refusal_hold(base: str, target: str, caps: DeltaCaps, shape: Mapping[str, o
     )
 
 
+def _holds(raw: str | None) -> dict[str, str]:
+    """The refusals a tier holds (`open_tier_delta`), each with its target: a JSON list
+    of `_refusal_hold` values, or the one value an earlier build wrote."""
+    try:
+        held = json.loads(raw) if raw else []
+    except ValueError:
+        return {}
+    out: dict[str, str] = {}
+    for hold in held if isinstance(held, list) else [raw]:
+        if not isinstance(hold, str):
+            continue
+        try:
+            fields = json.loads(hold)
+        except (TypeError, ValueError):
+            continue
+        if isinstance(fields, dict):
+            out[hold] = str(fields.get("target", ""))
+    return out
+
+
 async def refusal_held(
     repo: CodeRepo,
     cfg: RepoConfig,
@@ -501,7 +521,7 @@ async def refusal_held(
     from server.code.app.index.delta_file import delta_caps
 
     held = await repo.get_state(cfg.org, cfg.namespace, f"{watermark}_refused")
-    if held != _refusal_hold(base, target, delta_caps(), shape):
+    if _refusal_hold(base, target, delta_caps(), shape) not in _holds(held):
         return False
     result.skipped.append(
         f"{cfg.namespace}: delta refused at {target[:12]}; held until its inputs change"
@@ -532,8 +552,13 @@ async def open_tier_delta(
     except FileRefused as e:
         if not e.changed:
             check_held()
-            hold = _refusal_hold(base, target, caps, shape)
-            await repo.set_state(cfg.org, cfg.namespace, f"{watermark}_refused", hold)
+            key = f"{watermark}_refused"
+            # A pass that runs from several bases (the Go tier's retries) holds each
+            # refused run: one hold alone would release the other's on alternate passes.
+            held = await repo.get_state(cfg.org, cfg.namespace, key)
+            holds = {h for h, at in _holds(held).items() if at == target}
+            holds.add(_refusal_hold(base, target, caps, shape))
+            await repo.set_state(cfg.org, cfg.namespace, key, json.dumps(sorted(holds)))
         raise
 
 

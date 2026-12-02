@@ -784,3 +784,61 @@ async def test_a_refused_retry_holds_its_own_run_not_the_window(
     with p1, p2:
         await w.run_pass()  # nothing else to run: the retry stays held
     assert len(calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_two_refused_retries_are_both_held_and_the_window_runs(
+    monkeypatch, tmp_path: Path
+) -> None:
+    from server.code.domain.index import tier_health
+
+    t0 = datetime(2026, 1, 1, tzinfo=UTC)
+    record = tier_health.failed(None, "go", "TierDegraded: svc, api: scip-go failed:", t0)
+    state = {
+        "git_head": "c" * 40,
+        "scip_commit_go": "b" * 40,
+        "scip_commit_go_retry": json.dumps({"svc": "1" * 40, "api": "2" * 40}),
+        "tier_health:go": record.to_json(),
+    }
+    monkeypatch.setattr(w.settings, "code_scip_delta_max_nodes", 10)
+    calls: list[tuple[str, str, list[str]]] = []
+
+    async def fake_harness(co, base, head, out_dir, modules, cfg):
+        calls.append((base, head, modules))
+        n = 0 if base == "b" * 40 else 5  # both retries' deltas are over the node cap
+        for m in modules:
+            files = [{"path": f"{m}/z{i}.go", "symbols": [], "edges": []} for i in range(n)]
+            (out_dir / f"{m}.json").write_text(
+                json.dumps({"delta_version": 1, "commit": head, "files": files})
+            )
+        return "".join(f"done {m}\n" for m in modules)
+
+    async def fake_apply(repo, org, ns, delta):
+        from server.code.app.index.scip_delta import ScipApplyStats
+
+        return ScipApplyStats(files=0)
+
+    _host(monkeypatch, tmp_path)
+    monkeypatch.setattr(w, "git", AsyncMock())
+    monkeypatch.setattr(w, "_run_harness", fake_harness)
+    monkeypatch.setattr(w, "_module_dirs", AsyncMock(return_value=["api", "lib", "svc"]))
+    monkeypatch.setattr(w, "_changed_paths", AsyncMock(return_value=["lib/a.go"]))
+    monkeypatch.setattr("server.code.app.index.scip_delta.apply_delta", fake_apply)
+    p1, p2 = _patched(_stateful_repo(state), [_Cfg()])
+    with p1, p2:
+        first = await w.run_pass()  # the run from `1` is refused and held
+    assert first.errors and "FileRefused" in first.errors[0]
+    with p1, p2:
+        second = await w.run_pass()  # it is skipped, the run from `2` is refused and held
+    assert second.errors and "FileRefused" in second.errors[0]
+    assert [c[0] for c in calls] == ["1" * 40, "2" * 40]
+    with p1, p2:
+        third = await w.run_pass()  # both are held: the window runs, the watermark moves
+    assert third.skipped and not third.errors, third.errors
+    assert calls[2:] == [("b" * 40, "c" * 40, ["lib"])]
+    assert state["scip_commit_go"] == "c" * 40
+    assert json.loads(state["scip_commit_go_retry"]) == {"svc": "1" * 40, "api": "2" * 40}
+    assert tier_health.parse("go", state["tier_health:go"]).failing
+    with p1, p2:
+        await w.run_pass()  # nothing else to run: both stay held
+    assert len(calls) == 3

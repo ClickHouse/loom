@@ -27,7 +27,8 @@ pass runs it again from that base until it builds, whether or not the branch mov
 a module noted `unavailable` runs again when a window changes it, or with a module
 that failed beside it. A module failure that no retry key names clears the
 watermark, so every module runs until a run gets as far as naming the modules that
-failed. A refused delta holds the run it came from: a retry's base, or the window's.
+failed. Each refused delta holds the run it came from (a retry's base, or the window's),
+and a pass runs the runs that are not held.
 
 House rule: the SERVER never parses protobuf — scip-go and the
 conversion run in subprocesses; the worker consumes the JSON deltas.
@@ -370,7 +371,8 @@ async def _build(
             )
             lines = module_failures(log)
             failed.extend(lines)
-            # A dependency this host cannot fetch is noted, not retried on every pass.
+            # A dependency this host cannot fetch is noted; it is retried only beside a
+            # module that failed (below).
             broken, unreachable = split_module_failures(lines)
             still_failing.update((_failed_dir(line), base) for line in broken)
             unfetched.update((_failed_dir(line), base) for line in unreachable)
