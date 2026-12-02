@@ -244,7 +244,10 @@ async def test_a_parked_page_answers_with_the_withheld_note_on_degraded(
     sources: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async def page(*_a: Any, **_k: Any) -> dict[str, Any]:
-        return {"hits": [_parked("note", "bot"), _parked("definition/arr", "_shared")]}
+        return {
+            "first_page_scope": [],
+            "hits": [_parked("note", "bot"), _parked("definition/arr", "_shared")],
+        }
 
     async def readable(*_a: Any) -> set[str]:
         return {""}
