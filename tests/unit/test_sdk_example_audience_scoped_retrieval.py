@@ -45,6 +45,7 @@ class Server:
         stale_listings: frozenset[int] = frozenset(),
         stale_searches: frozenset[int] = frozenset(),
         never_arrives: bool = False,
+        support_also_returns: str | None = None,
     ) -> None:
         self.searches_everything = searches_everything
         self.keeps_grants = keeps_grants
@@ -57,6 +58,9 @@ class Server:
         self.stale_listings = stale_listings
         self.stale_searches = stale_searches
         self.never_arrives = never_arrives  # every listing lags
+        self.stale_served = 0  # lagging answers actually given
+        # text a search naming the support collection also returns, labelled as support
+        self.support_also_returns = support_also_returns
         self.listing_count = 0
         self.search_count = 0
         self.revoked: set[tuple[str, str]] = set()  # (collection, user)
@@ -106,6 +110,7 @@ class Server:
                 if user in users or (self.lists_revoked and (c, user) in self.revoked)
             ]
             if self.never_arrives or self.listing_count in self.stale_listings:
+                self.stale_served += 1
                 rows = [r for r in rows if not r["namespace"].startswith(self.lagging_prefix)]
             self.listing_count += 1
             return httpx.Response(200, json={"collections": rows, "next_cursor": None})
@@ -146,6 +151,7 @@ class Server:
             stale = self.search_count in self.stale_searches
             self.search_count += 1
             if stale and any(n.startswith(self.lagging_prefix) for n in named):
+                self.stale_served += 1
                 return httpx.Response(403, json={"detail": {"code": "AUTH_INSUFFICIENT"}})
             everything = self.searches_everything or body.get("namespace_scope") == "all_mine"
             hits = [
@@ -161,6 +167,10 @@ class Server:
                 for (collection, uri), content in self.docs.items()
                 if (reads(collection) if everything else collection in named)
             ]
+            support = next((n for n in named if n.startswith("col-example-support-")), None)
+            if self.support_also_returns is not None and support is not None and hits:
+                extra = {**hits[0], "source_uri": "extra", "content": self.support_also_returns}
+                hits.append(extra | {"namespace": support})
             return httpx.Response(200, json={"results": hits})
         return httpx.Response(200, json={})
 
@@ -188,6 +198,7 @@ async def test_every_check_passes_and_the_run_removes_what_it_made(
     example = load_example(monkeypatch)
     monkeypatch.setattr(example, "SEARCH_POLL_S", 0)
     assert await example.main(sign=str) == 0
+    assert server.stale_served == len(listings) + len(searches)
     out = capsys.readouterr().out
     assert "all checks passed" in out
     private, _, shared = out.partition("shared reply in channel:support may draw on:")
@@ -223,6 +234,19 @@ async def test_a_shared_grant_that_never_arrives_fails_without_a_crash(
     out = capsys.readouterr().out
     assert "the shared conversation holds no citation to open" in out
     assert "4 check(s) failed" in out
+    assert not server.docs and not server.grants
+
+
+async def test_a_wrong_extra_passage_still_fails_after_the_wait(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    example = load_example(monkeypatch)
+    monkeypatch.setattr(example, "SEARCH_POLL_S", 0)
+    server = Server(support_also_returns=example.FINANCE)
+    server.install(monkeypatch)
+    assert await example.main(sign=str) == 1
+    out = capsys.readouterr().out
+    assert "the shared request got" in out
     assert not server.docs and not server.grants
 
 

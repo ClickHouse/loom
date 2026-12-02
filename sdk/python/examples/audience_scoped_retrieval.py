@@ -384,8 +384,8 @@ async def ask_after_a_revoke(host: Host, person: str, lead: str, support: str) -
     shared = host.conversation(person, "channel:support")
 
     # 5. The lead takes the person's grant away: the shared reply has nothing to draw
-    # on, and the citation it held no longer opens. Another server process enforces a
-    # revoke within its grant poll interval, so the check waits for it.
+    # on, and the citation it held no longer opens. Another server process applies a
+    # revoke within about one ACL poll, so the check waits for it.
     cited = next(iter(shared.passages), None)
     if cited is None:
         return ["the shared conversation holds no citation to open"]
