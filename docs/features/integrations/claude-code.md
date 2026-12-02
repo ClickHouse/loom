@@ -163,8 +163,8 @@ you remove it (`LOOM_SHUNT_LOG=off` stops it).
 
 In a checkout that configures pytest, one more file in that directory, mode 0600, holds
 the result of the session's last pytest run as pytest writes it (test names, failure
-messages and tracebacks): the plugin adds one option to `PYTEST_ADDOPTS` for the session's
-shell commands so that pytest writes it. The file is sent nowhere and is removed when the
+messages and tracebacks): the plugin adds its result-file option to `PYTEST_ADDOPTS` for
+the session's shell commands so that pytest writes it. The file is sent nowhere and is removed when the
 session ends; a digest of at most 700 characters, redacted, goes to the model after a
 failing run whose output was cut ([the test report](#the-test-report);
 `LOOM_TEST_REPORT=off` stops it).
@@ -867,7 +867,7 @@ claude plugin install loom@loom --config mode=code
   which loads a script the session waits for only where the mode runs its plane. In code
   mode a shell command starts no hook before it, unless it runs `gh`, and the launcher
   after it, which runs the test line, only for a command that may have written a file,
-  and the test report, only for one that starts a test runner; an edit runs the blast radius; a Stop runs the test gate where the install
+  and the test report, only for one that starts a test runner or shows a pytest refusing the report's option; an edit runs the blast radius; a Stop runs the test gate where the install
   asks for it (`stop_test_gate`). After a
   call that has only memory's scripts to wait for the launcher loads none of them. The
   recording scripts are loaded in every mode, and each checks its plane itself: one whose
@@ -1375,15 +1375,23 @@ write a result file on every run of the session, and after a test command whose 
 cut it adds the failure reasons to that command's result. It sends no request and stores
 nothing in Loom. It is pytest only.
 
-**Loom adds one option to `PYTEST_ADDOPTS` for the session's shell commands**:
-`--junitxml=<file>`, where the file is the session's own, mode 0600, in the system temp
-directory. At session start, in a checkout that configures pytest (one of pytest's
+**Loom adds its result-file option to `PYTEST_ADDOPTS` for the session's shell commands**:
+`--junitxml=<file> -o junit_family=xunit1`, where the file is the session's own, mode
+0600, in the system temp directory. `xunit1` is the family of result file that pytest's
+`record_property` and `record_xml_attribute` fixtures accept: with a result file in
+pytest's default family a test that takes one of them warns, and fails where the checkout
+turns warnings into errors (`filterwarnings = error`, `-W error`). At session start, in a checkout that configures pytest (one of pytest's
 settings files with its section, or a `conftest.py`, at the root or in `tests` or `test`),
 the plugin writes one line to the file Claude Code names in `CLAUDE_ENV_FILE`, whose text
 Claude Code runs before each shell command of the session (checked on Claude Code
 2.1.334). The line keeps the options the
-variable already holds and adds the option only where the command can write the file. It
-sets no other variable, and no hook rewrites a command or runs a test.
+variable already holds and adds its own only where the command can write the file and the
+file is the user's own and no link. It sets no other variable, and no hook rewrites a
+command or runs a test.
+
+With a result file set, pytest names it in one line of its summary, `- generated xml
+file: <file> -`, 60 to 110 characters by the temp directory's path, on every run that is not quiet (`-q`), a passing
+one too. A command that shows that part of pytest's output shows the line.
 
 Loom adds no option:
 
@@ -1397,8 +1405,8 @@ Loom adds no option:
   pytest runs as it would without the plugin.
 
 After a shell command that starts a test runner, whatever its exit status, the hook reads
-the result file only when a pytest run of that command wrote it, at most 2 MB. It adds
-nothing where no test failed, and nothing where the visible output already names a reason:
+the result file only when a pytest run of that command wrote it, at most 2 MB. The hook
+adds nothing where no test failed, and nothing where the visible output already names a reason:
 one of pytest's `E` lines, or `FAILED` or `ERROR` summary lines with their messages, none
 of them cut. In a pipe pytest cuts a summary line's message to 80 columns and ends it with
 `...`, which is not a reason. Otherwise the tool result carries:
@@ -1422,6 +1430,8 @@ What it does not tell apart:
 
 - a command that runs pytest twice reports the last run;
 - a run whose command line names a result file of its own keeps it and gets no digest;
+  that file is written in the `xunit1` family, whatever the settings file says, unless the
+  command names one (`-o junit_family=xunit2`);
 - a pytest that a test starts inherits the option;
 - pytest's settings are read at the root and in `tests` or `test` only: where a settings
   file in another folder names a result file in its `addopts`, the session's option
@@ -1433,9 +1443,12 @@ What it does not tell apart:
 Claude Code reads the session's file once, so a line cannot be taken out of a running
 session. A pytest that refuses the option (one started with `-p no:junitxml`) is handled
 through the result file instead. That run ends with `unrecognized arguments` and exit
-status 4, once: the hook reads the refusal from the command's text (`no:junitxml`), which
-is there when the command cut its output, or from output that shows it. It removes the
-file, so the line adds nothing, and tells the session to run the command again. The hook
+status 4. The hook reads the refusal from the command's text where the command itself
+names `-p no:junitxml`, which holds when the command cut its output, and otherwise from
+the output of any shell command that shows it, a test runner or not. It removes the file,
+so the line adds nothing, and tells the session to run the command again. A command that
+names the option therefore fails once. Where a Makefile, tox, nox or a script passes
+`-p no:junitxml` to pytest, each run fails until one shows its output. The hook
 keeps the refusal for a day, through the session's end: a compaction or a resume in that
 time does not bring the option back. `PYTEST_ADDOPTS= pytest ...` runs one command
 without the option.

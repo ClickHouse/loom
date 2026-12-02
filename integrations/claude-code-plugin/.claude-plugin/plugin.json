@@ -83,7 +83,7 @@
     "test_report": {
       "type": "boolean",
       "title": "Failure reasons after a cut pytest run",
-      "description": "On by default. In a checkout that configures pytest, the plugin adds one option to PYTEST_ADDOPTS for the session's shell commands (--junitxml, to a private file in the temp directory), and after a test command whose visible output names no failure's reason it adds a digest of that file to the tool result, at most 700 characters. No request is sent and nothing is stored. Off: no option and no digest, from the session's next start (LOOM_TEST_REPORT=off does the same).",
+      "description": "On by default. In a checkout that configures pytest, the plugin adds its result-file option to PYTEST_ADDOPTS for the session's shell commands (--junitxml, to a private file in the temp directory, with -o junit_family=xunit1), and after a test command whose visible output names no failure's reason it adds a digest of that file to the tool result, at most 700 characters. pytest names the file in one line of its summary on a run that is not quiet (-q). No request is sent and nothing is stored. Off: no option and no digest, from the session's next start (LOOM_TEST_REPORT=off does the same).",
       "default": true
     },
     "code_repo": {

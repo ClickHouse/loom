@@ -70,7 +70,8 @@ is JSON on stdin.
   prompt's two lookups and the test gate at Stop only the ones the options
   turn on, after a shell command the test line only when the command may
   have written a file (**loom-test-gate**, below), the test report only
-  when it starts a test runner (**loom-test-report**, below), and
+  when it starts a test runner or its output shows a pytest refusing the
+  report's option (**loom-test-report**, below), and
   none where there is none; the recording scripts are loaded in every mode,
   and each checks its plane itself. One that throws or does not load has no answer and the
   others keep theirs. So does one still running when the wait for its answer
@@ -203,7 +204,7 @@ record: the run and its usage counters.
   Stop, the options turn them on. In code mode a shell command starts no
   process before it, unless it runs `gh`, and `loom-record` after it, which
   runs the test line, only for a command that may have written a file, and
-  the test report, only for one that starts a test runner; no tool call is handed to a detached process unless the session
+  the test report, only for one that starts a test runner or shows a pytest refusing the report's option; no tool call is handed to a detached process unless the session
   asked the index something (**loom-capture**, below); a Stop runs the test
   gate alone, where the install asks for it; a
   compaction has nothing to record.
@@ -1108,10 +1109,21 @@ not hard. Run `pytest -n auto`.``). A prohibition in a sentence that
     owner-only, in the temp folder (`loom-pytest-report-<hash>.xml`) and
     adds one line to the file Claude Code names in `CLAUDE_ENV_FILE`. Claude
     Code reads that file once and runs its text before each shell command
-    of the session (checked on Claude Code 2.1.334). The line appends `--junitxml=<the file>` to
+    of the session (checked on Claude Code 2.1.334). The line appends
+    `--junitxml=<the file> -o junit_family=xunit1` to
     `PYTEST_ADDOPTS`, after the options the variable already holds, and
-    only where the command can write the file. It sets no other variable,
-    and no hook rewrites a command or runs a test. The line is written once
+    only where the command can write the file and the file is the user's
+    own and no link (`[ -w ]`, `[ -O ]`, `[ ! -L ]`): pytest opens the path
+    as it is, and would write through a link another user left at the
+    name. `xunit1` is the family pytest's `record_property` and
+    `record_xml_attribute` fixtures accept: with a result file in the
+    default family a test that takes one warns, and fails where the
+    checkout turns warnings into errors. The line sets no other variable,
+    and no hook rewrites a command or runs a test. With a result file set,
+    pytest names it in one line of its summary
+    (`- generated xml file: <the file> -`, 60 to 110 characters by the
+    temp folder's path) on every
+    run that is not quiet (`-q`), a passing one too. The line is written once
     per session: the hook also runs at a resume and after a compaction, and
     leaves a file that holds the session's line as it is.
   - **Where no option is added.** On Windows; under a client that names no
@@ -1142,7 +1154,9 @@ not hard. Run `pytest -n auto`.``). A prohibition in a sentence that
     it leaves out, and is redacted (`redactSecrets`) before it is cut.
   - **What it does not tell apart.** A command that runs pytest twice
     reports the last run. A run whose command line names a result file of
-    its own keeps it and gets no digest. A pytest that a test starts
+    its own keeps it and gets no digest; that file is written in the
+    `xunit1` family, whatever the settings file says, unless the command
+    names one (`-o junit_family=xunit2`). A pytest that a test starts
     inherits the option and writes the file before the outer run does.
     A settings file in another folder than the root, `tests` or `test` is
     not read: where its `addopts` names a result file, the session's option
@@ -1154,11 +1168,16 @@ not hard. Run `pytest -n auto`.``). A prohibition in a sentence that
     pytest run, not as the command's.
   - **A pytest that refuses the option** (one started with
     `-p no:junitxml`) ends with `unrecognized arguments` and exit status 4.
-    The hook reads a refusal from the command, whose text holds
-    `no:junitxml`, since the refusal's text ends in a blank line and a
+    The hook reads a refusal from a command that names `-p no:junitxml`
+    as an option (a command that only mentions the name turns nothing
+    off), since the refusal's text ends in a blank line and a
     command that cuts its output to the last line shows none of it; and
     from visible output that names `unrecognized arguments` with the
-    session's file. It removes the file, which is what the line checks
+    session's file, for which the launcher loads the script after any
+    Bash command, a test runner or not. Where a Makefile, tox, nox or a
+    script passes `-p no:junitxml` to pytest and the command cuts its
+    output, neither tells: each run ends that way until one shows its
+    output. The hook removes the file, which is what the line checks
     for, notes the refusal in the session's state, and says so once: no
     later command gets the option, and no later start of the session (a
     compaction, a resume) sets the report up again. The answer tells the

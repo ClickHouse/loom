@@ -2,7 +2,7 @@
 // output. A session pipes pytest into `tail` and sees the totals without the
 // exception text, then spends a model request on running the same tests again
 // to read it. So the SessionStart hook has pytest write a result file on every
-// run of the session, through one option added to PYTEST_ADDOPTS in the
+// run of the session, through the option added to PYTEST_ADDOPTS in the
 // session's shell, and hooks/loom-test-report.mjs adds a digest of that file
 // to the result of the command that wrote it.
 //
@@ -43,11 +43,17 @@ export function reportPath(sessionId, opts = {}) {
 }
 
 /** The line for the session's shell that has every pytest run write `file`.
- *  It adds the option to the ones the session has, and only where the command
- *  can write the file: a sandboxed command cannot, and pytest ends in an
- *  error on a result file it cannot write. */
+ *  It adds the options to the ones the session has, and only where the
+ *  command can write the file and the file is this user's own and no link: a
+ *  sandboxed command cannot write it, pytest ends in an error on a result
+ *  file it cannot write, and it would write through a link another user left
+ *  at the name. `junit_family=xunit1` is the family pytest's `record_property`
+ *  and `record_xml_attribute` fixtures accept: with a result file in the
+ *  default one they warn, and a checkout that turns warnings into errors
+ *  fails the test. */
 export function envLine(file) {
-  return `if [ -w "${file}" ]; then export PYTEST_ADDOPTS="\${PYTEST_ADDOPTS:+$PYTEST_ADDOPTS }--junitxml=${file}"; fi  ${MARKER}`;
+  const own = `[ -w "${file}" ] && [ -O "${file}" ] && [ ! -L "${file}" ]`;
+  return `if ${own}; then export PYTEST_ADDOPTS="\${PYTEST_ADDOPTS:+$PYTEST_ADDOPTS }--junitxml=${file} -o junit_family=xunit1"; fi  ${MARKER}`;
 }
 
 /** Whether a session in the checkout at `root` gets the option that writes
@@ -160,15 +166,27 @@ export function shownAlready(output) {
   return reasons.length > 0 && !reasons.some((line) => line.trimEnd().endsWith("..."));
 }
 
-/** True when the pytest of `command` refuses the option that writes `file`:
- *  the command turns off the pytest plugin that takes it, which is all that
- *  tells where the refusal's text was cut, or `output` shows the refusal. */
-export function rejectsOption(command, output, file) {
+/** What the session saw of the shell command of `payload`: its output
+ *  streams, and the error text of a call that failed. */
+export function visibleOutput(payload) {
+  const r = payload.tool_response;
+  const parts = typeof r === "string" ? [r] : r && typeof r === "object" ? [r.stdout, r.stderr, r.output] : [];
+  return [...parts, payload.error].filter((part) => typeof part === "string").join("\n");
+}
+
+/** True when `output` shows a pytest refusing the option that writes `file`. */
+export function showsRefusal(output, file) {
   const text = String(output ?? "");
-  return (
-    /no:junitxml\b/.test(String(command ?? "")) ||
-    (text.includes("unrecognized arguments:") && text.includes(`--junitxml=${file}`))
-  );
+  return text.includes("unrecognized arguments:") && text.includes(`--junitxml=${file}`);
+}
+
+/** True when the pytest of `command` refuses the option that writes `file`:
+ *  the command turns off the pytest plugin that takes it (`-p no:junitxml`,
+ *  read as that option's value and not where the command only mentions it),
+ *  which is all that tells where the refusal's text was cut, or `output`
+ *  shows the refusal. */
+export function rejectsOption(command, output, file) {
+  return /(?<![\w-])-p\s*["']?no:junitxml\b/.test(String(command ?? "")) || showsRefusal(output, file);
 }
 
 /** The hook's answer after a tool call of `payload`'s event: additional

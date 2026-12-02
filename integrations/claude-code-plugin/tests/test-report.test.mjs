@@ -56,9 +56,12 @@ const esc = (s) =>
     .replace(/"/g, "&quot;")
     .replace(/\n/g, "&#10;");
 
-/** One `<testcase>` as pytest writes it: `fail` is {message, text, kind}. */
+/** One `<testcase>` as pytest writes it in the family the line sets
+ *  (`xunit1`, which names the test's file and line): `fail` is {message,
+ *  text, kind}. */
 function testcase(classname, name, fail) {
-  const open = `<testcase classname="${esc(classname)}" name="${esc(name)}" time="0.001"`;
+  const file = `${classname.replace(/\./g, "/")}.py`;
+  const open = `<testcase classname="${esc(classname)}" name="${esc(name)}" file="${esc(file)}" line="3" time="0.001"`;
   if (!fail) return `${open} />`;
   const kind = fail.kind || "failure";
   const text = String(fail.text || "")
@@ -89,15 +92,18 @@ const ONE_FAILED = report(
   { tests: 2, failures: 1 },
 );
 
-test("the report is a private file of the session, and the line adds one option where that file can be written", () => {
+test("the report is a private file of the session, and the line adds its option where that file can be written", () => {
   const file = reportPath("session-1", { tmp: "/tmp" });
   assert.equal(path.dirname(file), path.normalize("/tmp"));
   assert.match(path.basename(file), /^loom-pytest-report-[0-9a-f]{12}\.xml$/);
   assert.equal(reportPath("session-1", { tmp: "/tmp" }), file);
   assert.notEqual(reportPath("session-2", { tmp: "/tmp" }), file);
+  // `junit_family=xunit1`: with a result file in pytest's default family the
+  // `record_property` fixture warns, and a test that takes it fails where
+  // warnings are errors.
   assert.equal(
     envLine("/tmp/r.xml"),
-    'if [ -w "/tmp/r.xml" ]; then export PYTEST_ADDOPTS="${PYTEST_ADDOPTS:+$PYTEST_ADDOPTS }--junitxml=/tmp/r.xml"; fi  # loom test report',
+    'if [ -w "/tmp/r.xml" ] && [ -O "/tmp/r.xml" ] && [ ! -L "/tmp/r.xml" ]; then export PYTEST_ADDOPTS="${PYTEST_ADDOPTS:+$PYTEST_ADDOPTS }--junitxml=/tmp/r.xml -o junit_family=xunit1"; fi  # loom test report',
   );
 });
 
@@ -396,10 +402,20 @@ test("a pytest refuses the option where its output says so about the session's r
   for (const command of [
     "pytest -p no:junitxml -q 2>&1 | tail -1",
     "python -m pytest -pno:junitxml tests >/dev/null 2>&1",
+    'pytest -p "no:junitxml" -q | tail -1',
+    'PYTEST_ADDOPTS="-p no:junitxml" pytest -q | tail -1',
   ]) {
     assert.equal(rejectsOption(command, "", file), true, command);
   }
-  assert.equal(rejectsOption("pytest -p no:junitxmlish -q | tail -1", "", file), false);
+  // A command that only mentions the plugin's name turns nothing off.
+  for (const command of [
+    "pytest -p no:junitxmlish -q | tail -1",
+    'pytest tests -q 2>&1 | grep -v "no:junitxml" | tail -3',
+    'git grep -n "no:junitxml"; pytest -q | tail -1',
+    'pytest -q -k "no:junitxml" | tail -1',
+  ]) {
+    assert.equal(rejectsOption(command, "", file), false, command);
+  }
 });
 
 // --- the hooks, started as the host starts them ----------------------------
@@ -587,6 +603,21 @@ test("a refusal whose text the command cut is seen in the command", { skip: WIND
   }
 });
 
+test("a refusal that a wrapper's output shows is read after a command that starts no test runner", {
+  skip: WINDOWS,
+}, async (t) => {
+  const quiet = { code: 0, stdout: "", stderr: "" };
+  const box = sandbox(t);
+  written(box);
+  const output = `python -m pytest: error: unrecognized arguments: --junitxml=${box.report}\n  inifile: None`;
+  // Without the refusal in its output the command loads no script and ends nothing.
+  assert.deepEqual(await afterCommand(box, { command: "just test", output: "error: recipe failed" }), quiet);
+  assert.equal(fs.existsSync(box.report), true);
+  assert.equal(context(await afterCommand(box, { command: "just test", output })), REFUSED);
+  assert.equal(fs.existsSync(box.report), false);
+  assert.deepEqual(await afterCommand(box, { command: "just test", output }), quiet);
+});
+
 /** The launcher after a shell command of the session that exited non-zero. */
 function afterFailedCommand(box, error, command = "python -m pytest tests -q") {
   return run("loom-record.mjs", ["PostToolUseFailure"], env(box), {
@@ -645,6 +676,24 @@ test("the launcher loads the report's script for a command that starts a test ru
     assert.ok(!after(COMMAND, mode, { LOOM_TEST_REPORT: "off" }).includes("loom-test-report"), mode);
     assert.ok(!after(COMMAND, mode, { CLAUDE_PLUGIN_OPTION_TEST_REPORT: "false" }).includes("loom-test-report"), mode);
   }
+  // A command that starts no runner loads it only where its output shows the refusal of the session's option.
+  const refusal = (file) => `error: unrecognized arguments: --junitxml=${file}`;
+  const shown = (text, event) =>
+    waitedScripts(
+      event,
+      {
+        session_id: SESSION,
+        tool_name: "Bash",
+        tool_input: { command: "./ci.sh" },
+        ...(event === "PostToolUse" ? { tool_response: { stdout: text, stderr: "" } } : { error: text }),
+      },
+      { LOOM_MODE: "code" },
+    );
+  for (const event of ["PostToolUse", "PostToolUseFailure"]) {
+    assert.ok(shown(refusal(reportPath(SESSION)), event).includes("loom-test-report"), event);
+    assert.ok(!shown(refusal("mine.xml"), event).includes("loom-test-report"), event);
+    assert.ok(!shown("error: unrecognized arguments: --cov", event).includes("loom-test-report"), event);
+  }
   // Wired for the shell tool whose commands the option reaches.
   assert.ok(
     !waitedScripts("PostToolUse", { tool_name: "PowerShell", tool_input: { command: COMMAND } }, {}).includes(
@@ -699,15 +748,21 @@ test("a session's start adds the option to the session's shell once, and creates
       child.stdout.on("data", (c) => (out += c));
       child.on("close", (code) => resolve({ code, out: out.trim() }));
     });
-  assert.deepEqual(await shell('echo "$PYTEST_ADDOPTS"'), { code: 0, out: `-x --junitxml=${box.report}` });
+  const added = (file) => `-x --junitxml=${file} -o junit_family=xunit1`;
+  assert.deepEqual(await shell('echo "$PYTEST_ADDOPTS"'), { code: 0, out: added(box.report) });
   fs.rmSync(box.report);
   assert.deepEqual(await shell('echo "$PYTEST_ADDOPTS"'), { code: 0, out: "-x" });
+  // A link left at the name, to a file this user can write: pytest would write through it.
+  fs.writeFileSync(path.join(box.tmp, "target.txt"), "");
+  fs.symlinkSync(path.join(box.tmp, "target.txt"), box.report);
+  assert.deepEqual(await shell('echo "$PYTEST_ADDOPTS"'), { code: 0, out: "-x" });
+  fs.rmSync(box.report);
   // A session that starts on a file that holds an ended session's line gets its own.
   const next = "report-session-2";
   const nextReport = reportPath(next, { tmp: box.tmp });
   assert.deepEqual(await startSession(box, { CLAUDE_ENV_FILE: envFile }, { session_id: next }), quiet);
   assert.deepEqual(loomLines(envFile), [envLine(box.report), envLine(nextReport)]);
-  assert.deepEqual(await shell('echo "$PYTEST_ADDOPTS"'), { code: 0, out: `-x --junitxml=${nextReport}` });
+  assert.deepEqual(await shell('echo "$PYTEST_ADDOPTS"'), { code: 0, out: added(nextReport) });
 });
 
 test("a session's start adds no option without pytest's configuration, with the switch off or under another client", {

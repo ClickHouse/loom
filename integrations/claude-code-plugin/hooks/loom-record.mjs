@@ -14,7 +14,8 @@
 // mode runs, of a prompt's two lookups and the test gate at Stop only the
 // ones the install's options turn on, and after a shell command the tests
 // line only when the command may have written a file and the test report only
-// when it starts a test runner: where none is, the hook loads no script.
+// when it starts a test runner or shows a pytest refusing the report's
+// option: where none is, the hook loads no script.
 //
 //   node loom-record.mjs <Event> [client]
 //       what the host runs, with the payload on stdin.
@@ -77,7 +78,7 @@ import {
 import { keepRunBegin, runLedgerEnabled } from "../lib/run-hook.mjs";
 import { readsOnly } from "../lib/shell-command.mjs";
 import { startsRunner } from "../lib/test-gate.mjs";
-import { endReport, testReportOn } from "../lib/test-report.mjs";
+import { endReport, reportPath, showsRefusal, testReportOn, visibleOutput } from "../lib/test-report.mjs";
 import { readPrivateFile, removeFile } from "../lib/tmp-state.mjs";
 
 /** The scripts each event records with, in the order they start. At
@@ -101,13 +102,18 @@ function recordedInHook(event, env = process.env) {
 }
 
 // Why a test failed rides the test command whose output was cut. It reads the
-// session's own report and sends nothing, so it runs in every mode.
+// session's own report and sends nothing, so it runs in every mode. A pytest
+// that refuses the report's option may be one a wrapper started (`just test`,
+// a script), which reads as no test runner: its refusal is read from the
+// output of any shell command.
 const TEST_REPORT = {
   script: "loom-test-report",
   tools: "Bash",
   planes: ["ledger"],
   on: testReportOn,
-  when: (payload) => startsRunner(commandText(payload.tool_input)),
+  when: (payload) =>
+    startsRunner(commandText(payload.tool_input)) ||
+    showsRefusal(visibleOutput(payload), reportPath(payload.session_id)),
 };
 
 /** The scripts whose answer the host waits for, in the order their answers
