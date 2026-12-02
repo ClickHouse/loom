@@ -8,6 +8,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, TypedDict, cast
 
+from server.code.domain import pr_reviews
 from server.code.store.index.base import CodeRepoBase
 from server.code.store.index.sql import _pr_within_head
 
@@ -135,7 +136,7 @@ class ReviewsMixin(CodeRepoBase):
         (`(0, 0)` = any line), newest first, and `on_file`: the PR's count
         on the paths. A PR with comments on the paths but none in the range
         still returns one row (`in_range = 0`) so its count is known."""
-        nums = sorted({int(n) for n in pr_numbers if n})[:50]
+        nums = sorted({int(n) for n in pr_numbers if n})[: pr_reviews.MAX_PRS]
         if not nums or not paths or per_pr <= 0:
             return []
         lo, hi = lines if lines != (0, 0) else (0, 4294967295)

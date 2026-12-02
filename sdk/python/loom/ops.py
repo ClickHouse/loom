@@ -6920,6 +6920,7 @@ class CodeHistoryInput(TypedDict, total=False):
     path: NotRequired[str]
     numbers: NotRequired[list[int]]
     limit: NotRequired[int]
+    offset: NotRequired[int]
     reviews_per_pr: NotRequired[int]
 
 
@@ -6934,6 +6935,7 @@ class CodeHistoryBody(TypedDict, total=False):
     path: NotRequired[str]
     numbers: NotRequired[list[int]]
     limit: NotRequired[int]
+    offset: NotRequired[int]
     reviews_per_pr: NotRequired[int]
 
 

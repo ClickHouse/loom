@@ -323,6 +323,10 @@ impl std::error::Error for ApiError {}
 pub enum Error {
     #[display("invalid client configuration: {_0}")]
     Configuration(String),
+    /// Credential acquisition or replacement failed.
+    #[display("credential error: {message}")]
+    #[non_exhaustive]
+    Credentials { message: String, retryable: bool },
     #[display("invalid request: {_0}")]
     Input(String),
     #[display("HTTP transport failed: {_0}")]
@@ -344,9 +348,17 @@ impl Error {
     /// Whose move the error is, for every variant. An API error resolves as
     /// [`ApiError::category`]. A transport failure or advice timeout is
     /// `Dependency`, an invalid response `Internal`, and an invalid request or
-    /// client configuration `Input`.
+    /// client configuration `Input`. Credential failures are `Auth` when a
+    /// new login is needed and `Dependency` when renewal can be retried.
     pub fn category(&self) -> ErrorCategory {
         match self {
+            Self::Credentials { retryable, .. } => {
+                if *retryable {
+                    ErrorCategory::Dependency
+                } else {
+                    ErrorCategory::Auth
+                }
+            }
             Self::Api(error) => error.category(),
             Self::Transport(_) | Self::Timeout => ErrorCategory::Dependency,
             Self::Protocol { .. } => ErrorCategory::Internal,
@@ -358,9 +370,10 @@ impl Error {
     /// every variant. An API error resolves as [`ApiError::retryable`]. A
     /// transport failure is retryable here only if it happened during
     /// connection setup. This error does not know the operation's retry
-    /// policy. No other SDK-raised error is retryable.
+    /// policy. A temporary credential failure is retryable before sending.
     pub fn retryable(&self) -> bool {
         match self {
+            Self::Credentials { retryable, .. } => *retryable,
             Self::Api(error) => error.retryable(),
             Self::Transport(source) => source.is_connect(),
             _ => false,
