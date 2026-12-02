@@ -680,7 +680,9 @@ async def test_delayed_prior_claim_invalidates_restore_without_reclaim(stores, m
     monkeypatch.setattr(cell_control, "request", observe)
     monkeypatch.setattr(cell_restore.Restore, "copy", grow)
     monkeypatch.setattr(cell_restore.Restore, "page", final)
-    with pytest.raises(cell_control.Refused, match="generation|registration"):
+    with pytest.raises(
+        cell_restore.RefusedAfterClaim, match="control generation or registration changed"
+    ):
         await cell_restore.Restore(
             argparse.Namespace(cell="first", wait=15), ROUTER, cell_restore.Budget(15)
         ).run(OfflineClickHouse())
@@ -718,7 +720,7 @@ async def test_lost_restore_session_never_reconnects_or_probes(stores, monkeypat
     monkeypatch.setattr(pg, "connect_dedicated", count_open)
     monkeypatch.setattr(cell_restore, "_migrate", lose_backend)
     ch = OfflineClickHouse()
-    with pytest.raises(cell_control.Refused, match="lock session lost|attach lock lost"):
+    with pytest.raises(cell_control.Refused, match="lock session lost|operator lock lost"):
         await cell_restore.Restore(
             argparse.Namespace(cell="first", wait=15), ROUTER, cell_restore.Budget(15)
         ).run(ch)

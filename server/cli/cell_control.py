@@ -59,7 +59,7 @@ async def check_lock(conn: Any) -> None:
             f"lock session lost ({type(e).__name__}): stop and rerun with a fresh claim"
         ) from None
     if not held:
-        raise refused("attach lock lost: stop and rerun with a fresh claim")
+        raise refused("operator lock lost: stop and rerun with a fresh claim")
 
 
 async def paired(conn: Any, row: dict[str, Any]) -> None:

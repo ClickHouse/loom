@@ -758,3 +758,23 @@ def test_a_directory_outage_on_restore_read_is_not_called_a_refusal():
     assert isinstance(error, cell_restore.NotRestored)
     assert str(error).startswith("the directory is unavailable for restore-read (503")
     assert "refused" not in str(error)
+
+
+def test_a_lost_router_reply_after_the_claim_names_one_next_step(monkeypatch, capsys):
+    calls = []
+
+    def operator(request, row):
+        calls.append(request.method)
+        if len(calls) > 2:  # the control read after the GET and the claim
+            raise httpx.ConnectError("gone")
+        return httpx.Response(200, json=row)
+
+    async def finish(self, first):
+        await self.budget.call(self.control(first["descriptor"]))
+
+    monkeypatch.setattr(stores, "nonces", AsyncMock())
+    monkeypatch.setattr(cell_restore.Restore, "finish", finish)
+    assert _restore_through_control(monkeypatch, operator) == 1
+    err = capsys.readouterr().err
+    assert "router reply unknown (ConnectError); outcome may be unknown; rerun" in err
+    assert "stop and rerun" not in err

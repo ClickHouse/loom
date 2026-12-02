@@ -114,6 +114,12 @@ def _refusal(status: int, answer: Any) -> ValueError:
     return ValueError(f"the router did not answer restore-read ({status})")
 
 
+def _reason(error: BaseException) -> str:
+    """The cause alone: restore names its own next step, so cell control's shared advice
+    ("stop and rerun ...") is dropped."""
+    return str(error).split(": stop and rerun")[0]
+
+
 def _args_problem(args: argparse.Namespace) -> str:
     if not cell.NAME.fullmatch(args.cell or "") or args.cell != settings.cell:
         return "--cell must name this configuration's LOOM_CELL"
@@ -180,8 +186,8 @@ async def _page(
 async def _migrate(conn: Any, seconds: float) -> None:
     from server.core.schema import pg_migrate
 
-    # Each migration statement gets the rest of --wait, and the server cancels it once
-    # the client's connection closes, so none outlives the restore.
+    # Migration statements get the --wait left when they start, and the server cancels the
+    # running one once the session closes at the deadline, so none outlives the restore.
     # Postgres takes at most 2**31 - 1 ms; a longer --wait is that bound.
     await conn.execute(f"SET statement_timeout = {min(max(1, int(seconds * 1000)), 2**31 - 1)}")
     await conn.execute("SET client_connection_check_interval = '1s'")
@@ -434,20 +440,20 @@ def cmd_restore(args: argparse.Namespace) -> int:
         raise
     except RefusedAfterClaim as error:
         print(
-            f"loom cell restore: {error}; metadata may be partly restored; "
+            f"loom cell restore: {_reason(error)}; metadata may be partly restored; "
             "rerun the same command after fixing the cause",
             file=sys.stderr,
         )
         return 1
     except NotRestored as error:
         print(
-            f"loom cell restore: {error}; the cell is not restored and must not start",
+            f"loom cell restore: {_reason(error)}; the cell is not restored and must not start",
             file=sys.stderr,
         )
         return 1
     except Exception as error:  # noqa: BLE001 — an incomplete repair must name its idempotent retry
         print(
-            f"loom cell restore: {error}; outcome may be unknown; "
+            f"loom cell restore: {_reason(error)}; outcome may be unknown; "
             "rerun the same command before starting the cell",
             file=sys.stderr,
         )
