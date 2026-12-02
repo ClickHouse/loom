@@ -1088,6 +1088,7 @@ export interface CodeHistoryInput {
   path?: string;
   numbers?: number[];
   limit?: number;
+  offset?: number;
   /** review comments per PR row on the queried file (0 = none) */
   reviews_per_pr?: number;
 }

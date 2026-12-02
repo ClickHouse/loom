@@ -123,7 +123,9 @@ async def handle_code_history(input: CodeHistoryInput) -> CodeHistoryOutput:
         raise NotFoundError("no symbol or path resolved for history lookup")
 
     with code_span("history.prs", seeds=len(paths)) as sp:
-        rows = await repo.pr_history_for(org, ns, paths=paths, limit=input.limit)
+        rows = await repo.pr_history_for(
+            org, ns, paths=paths, limit=input.limit, offset=input.offset
+        )
         span_attrs(sp, results=len(rows))
     reviews = await _history_reviews(repo, org, ns, rows, paths, input.reviews_per_pr)
     trace_run_id = new_trace_run_id()

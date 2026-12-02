@@ -147,7 +147,7 @@ class _HistoryRepo:
         self.review_calls: list[tuple[list[int], list[str], dict[str, Any]]] = []
 
     async def pr_history_for(
-        self, org: str, ns: str, *, paths: list[str], limit: int
+        self, org: str, ns: str, *, paths: list[str], limit: int, offset: int = 0
     ) -> list[dict[str, Any]]:
         return [
             {"pr_number": n, "title": f"PR {n}", "author": "x", "merged_at": T, "labels": []}

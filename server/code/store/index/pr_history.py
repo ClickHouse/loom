@@ -232,6 +232,7 @@ class PrHistoryMixin(CodeRepoBase):
         *,
         paths: list[str] | None = None,
         limit: int = 5,
+        offset: int = 0,
         within_head: bool = True,
     ) -> list[dict[str, Any]]:
         if not paths:
@@ -248,10 +249,10 @@ class PrHistoryMixin(CodeRepoBase):
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
               AND hasAny(files, {{paths:Array(String)}}) AND tombstoned_at IS NULL
               {_head_bound(within_head)}
-            ORDER BY merged_at DESC
-            LIMIT {{limit:UInt32}}
+            ORDER BY merged_at DESC, pr_number DESC
+            LIMIT {{limit:UInt32}} OFFSET {{offset:UInt32}}
             """,
-            {"org": org, "ns": ns, "paths": paths[:50], "limit": limit},
+            {"org": org, "ns": ns, "paths": paths[:50], "limit": limit, "offset": offset},
         )
 
     async def pr_history_under(

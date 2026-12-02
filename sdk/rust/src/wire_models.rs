@@ -10761,6 +10761,12 @@ pub struct CodeHistoryInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub offset: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub reviews_per_pr: Option<Integer>,
 }
 impl Default for CodeHistoryInput {
@@ -10781,6 +10787,7 @@ impl CodeHistoryInput {
             path: None,
             numbers: None,
             limit: None,
+            offset: None,
             reviews_per_pr: None,
         }
     }
@@ -10822,6 +10829,10 @@ impl CodeHistoryInput {
     }
     pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
         self.limit = Some(limit.into());
+        self
+    }
+    pub fn offset(mut self, offset: impl Into<Integer>) -> Self {
+        self.offset = Some(offset.into());
         self
     }
     pub fn reviews_per_pr(mut self, reviews_per_pr: impl Into<Integer>) -> Self {
