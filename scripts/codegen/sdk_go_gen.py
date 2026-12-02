@@ -267,6 +267,9 @@ class Emitter:
             return self.names[_ref_key(schema["$ref"])]
         if "anyOf" in schema:
             branches = [item for item in schema["anyOf"] if item.get("type") != "null"]
+            # A UInt64 that also takes a decimal string for JavaScript: Go's uint64 is exact.
+            if unsigned and {item.get("type") for item in branches} == {"integer", "string"}:
+                return "*uint64" if len(branches) < len(schema["anyOf"]) else "uint64"
             if len(branches) == 1 and len(branches) < len(schema["anyOf"]):
                 inner = self.render(branches[0], unsigned=unsigned)
                 return inner if inner == _RAW else f"*{inner}"
