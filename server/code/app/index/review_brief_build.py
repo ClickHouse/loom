@@ -23,10 +23,15 @@ from server.code.app.index.review_brief import (
     PAYLOAD_VERSION,
     SECTION_ORDER,
     SERVED,
+    WIRING_CONSTRUCTOR,
+    WIRING_FACTORY,
+    WIRING_KINDS,
+    WIRING_REGISTRATION,
     BriefInputs,
     CallOp,
     blame_verdict,
     canonical,
+    class_member,
     decisions_of,
     deleted_ranges,
     failed_section,
@@ -37,6 +42,7 @@ from server.code.app.index.review_brief import (
     settings_verdict,
     source_stems,
     tests_verdict,
+    wiring_kind,
 )
 
 logger = logging.getLogger(__name__)
@@ -181,24 +187,142 @@ async def _symbols_section(
         }
         for t in touched
     ]
+    ids: dict[tuple[str, str], str] = {}
+    counted = False
     if rows and repo is not None:
         try:
-            await _decorate_callers(rows, inp, repo, fn_rows or [])
+            ids = await _decorate_callers(rows, inp, repo, fn_rows or [])
+            counted = True
         except Exception as e:  # noqa: BLE001 — counts are decoration
             logger.info("review_brief: caller counts failed for PR %s: %s", inp.pr_number, e)
     rows.sort(key=lambda r: (-int(r["callers_hop1"]), r["qualified_name"], r["path"]))
     verdict = str(impact.get("verdict") or "") or ("touched" if rows else "no_symbols")
+    kept, collapsed = await _collapse(rows, fn_rows or [], ids if counted else {}, inp, repo)
     by_hop: dict[Any, Any] = dict(impact.get("by_hop_counts") or {})
     hop1 = int(by_hop.get(1) or by_hop.get("1") or 0)
-    note = f"{len(rows)} touched functions; {hop1} hop-1 call sites in total" if rows else ""
-    return section(
+    folded = sum(collapsed.values())
+    note = f"{len(kept)} touched functions" + (f" and {folded} collapsed" if folded else "")
+    out = section(
         SERVED,
         verdict=verdict,
         epistemic=str(impact.get("epistemic") or "lower_bound"),
         causes=[str(c) for c in (impact.get("causes") or [])],
-        rows=rows,
-        note=note,
+        rows=kept,
+        note=f"{note}; {hop1} hop-1 call sites in total" if rows else "",
     )
+    if collapsed:
+        # The key rides only when the brief folded something
+        out["collapsed"] = collapsed
+    return out
+
+
+# A factory or a constructor whose call sites outside a registration are all in methods of
+# its own class (`std::make_shared<FunctionX>` in `FunctionX::create`) is wiring; its
+# callers are read when it has at most this many call sites.
+# not a setting: it decides which functions the brief folds; a class builds itself from a
+# handful of sites, and a constructor called from more is not wiring
+OWN_CLASS_SITES = 8
+
+
+async def _collapse(
+    rows: list[dict[str, Any]],
+    fn_rows: list[dict[str, Any]],
+    ids: dict[tuple[str, str], str],
+    inp: BriefInputs,
+    repo: Any,
+) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    """(the rows the symbols section keeps, how many touched functions of each wiring kind
+    it folds, in `WIRING_KINDS` order). A registration function is folded always: nothing
+    calls one. A factory, a constructor or a one-line definition is folded when its call
+    sites were counted (`ids` holds it) and every one is a registration, or, for a factory
+    or a constructor, a method of its own class (`_own_class_only`)."""
+    kinds = [wiring_kind(r["qualified_name"], lines=_parser_lines(r, fn_rows)) for r in rows]
+    keys = [(r["path"], r["qualified_name"]) for r in rows]
+    outside = [int(r["callers_hop1"]) - int(r.get("callers_registration") or 0) for r in rows]
+    asked = [
+        i
+        for i, k in enumerate(kinds)
+        if k in (WIRING_FACTORY, WIRING_CONSTRUCTOR)
+        and keys[i] in ids
+        and outside[i] > 0
+        and int(rows[i]["callers_hop1"]) <= OWN_CLASS_SITES
+    ]
+    own = await _own_class_only(
+        repo, inp, [(ids[keys[i]], rows[i]["qualified_name"]) for i in asked]
+    )
+    folded: dict[str, int] = {}
+    kept: list[dict[str, Any]] = []
+    for i, (r, k) in enumerate(zip(rows, kinds, strict=True)):
+        counted = keys[i] in ids
+        if k == WIRING_REGISTRATION or (k and counted and (outside[i] == 0 or ids[keys[i]] in own)):
+            folded[k] = folded.get(k, 0) + 1
+        else:
+            kept.append(r)
+    return kept, {k: folded[k] for k in WIRING_KINDS if k in folded}
+
+
+async def _own_class_only(repo: Any, inp: BriefInputs, asked: list[tuple[str, str]]) -> set[str]:
+    """The symbol ids among `asked` (the id and qualified name of a factory or a
+    constructor) whose every caller is a registration function or a method of the same
+    class, from one read of their callers; none when the read fails, so the rows stay."""
+    if not asked or repo is None:
+        return set()
+    from server.code.domain.extract.registration import is_registration_caller
+
+    try:
+        edges = await repo.edges_for_symbols(
+            inp.org,
+            inp.ns,
+            [sid for sid, _ in asked],
+            direction="callers",
+            edge_kinds=["calls"],
+            # every site, in both tiers
+            per_match=2 * OWN_CLASS_SITES,
+            limit=2 * OWN_CLASS_SITES * len(asked),
+        )
+    except Exception as e:  # noqa: BLE001 — the rows stay; folding them is decoration
+        logger.info("review_brief: wiring callers read failed for PR %s: %s", inp.pr_number, e)
+        return set()
+    callers: dict[str, list[str]] = {}
+    for edge in edges:
+        callers.setdefault(str(edge["to_symbol_id"]), []).append(str(edge["from_qualified_name"]))
+    out: set[str] = set()
+    for sid, qn in asked:
+        owner = class_member(qn)[0]
+        names = callers.get(sid) or []
+        if (
+            owner
+            and names
+            and all(is_registration_caller(n) or class_member(n)[0] == owner for n in names)
+        ):
+            out.add(sid)
+    return out
+
+
+def _parser_lines(row: dict[str, Any], fn_rows: list[dict[str, Any]]) -> int:
+    """How many lines the parser holds the touched function `row` as; 0 when it is not
+    known. The compiler tier holds a definition as its first line alone, so its row counts
+    only when it carries a parser twin's id as well (`symbol_rank._prefer_scip`); else the
+    one parser row of the same class and member in the file stands for it."""
+    path, qn = row["path"], row["qualified_name"]
+    for f in fn_rows:
+        if str(f.get("path")) == path and str(f.get("qualified_name")) == qn:
+            if str(f.get("tier")) != "scip" or len(f.get("tier_ids") or []) > 1:
+                return _lines(f)
+    member = class_member(qn)
+    twins = [
+        f
+        for f in fn_rows
+        if str(f.get("path")) == path
+        and str(f.get("tier")) != "scip"
+        and class_member(str(f.get("qualified_name") or "")) == member
+    ]
+    return _lines(twins[0]) if len(twins) == 1 else 0
+
+
+def _lines(f: dict[str, Any]) -> int:
+    start, end = int(f.get("start_line") or 0), int(f.get("end_line") or 0)
+    return end - start + 1 if 0 < start <= end else 0
 
 
 async def _decorate_callers(
@@ -206,10 +330,10 @@ async def _decorate_callers(
     inp: BriefInputs,
     repo: Any,
     fn_rows: list[dict[str, Any]],
-) -> None:
+) -> dict[tuple[str, str], str]:
     """symbol_id per (path, qualified_name) through the functions the index holds in the
     touched paths, then one grouped edge read for hop-1 call sites and the weekly fan-in
-    stats when they are on."""
+    stats when they are on. Returns the ids the counts were read for."""
     from server.code.app import fan_in as code_fan_in
 
     ids: dict[tuple[str, str], str] = {}
@@ -237,6 +361,7 @@ async def _decorate_callers(
         st = stats.get(sid) or {}
         r["fan_in"] = int(st.get("fan_in_calls") or 0)
         r["fan_in_nontest"] = int(st.get("fan_in_nontest") or 0)
+    return ids
 
 
 async def _tests_section(
@@ -277,14 +402,19 @@ async def _tests_section(
         if isinstance(res, BaseException):
             causes.append(f"coverage_claim:{type(res).__name__}")
             continue
-        tests = list(res.get("tests") or [])
+        # The claim's strongest evidence tier and the tests of that tier alone, by their
+        # repository paths: a count of the claim's every tier would carry the grep of a
+        # bare name (`create` is in thousands of test files).
+        tier = str(res.get("strongest_tier") or "")
+        at_tier = [t for t in res.get("tests") or [] if str(t.get("tier") or "") == tier]
         rows.append(
             {
                 "kind": kind,
                 "subject": subject,
                 "verdict": str(res.get("verdict") or "unknown"),
-                "tests_total": int(res.get("tests_total") or 0),
-                "tests": [str(t.get("test_path") or "") for t in tests[:2]],
+                "strongest_tier": tier,
+                "tests": [str(t.get("test_path") or "") for t in at_tier[:2]],
+                "tests_at_tier": len(at_tier),
                 "epistemic": str(res.get("epistemic") or "lower_bound"),
             }
         )

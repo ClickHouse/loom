@@ -19,12 +19,15 @@ strongest kind, so a kind about the definition comes before a kind about the fil
 row then names the test and the definition it links to, and a row named after an edited
 module says so in `named_for` whatever its kind.
 
-A chain of two or more calls and a neighbour are leads, not links: a base class every
-test reaches through its subclasses, a file half the suite calls into. When a change has
-nothing but leads, at most `SHORT_LIST` of them are named, the strongest first, and
-`tests_unnamed` counts the rest. The cut never falls between neighbours the order cannot
-tell apart: seven files that each call one definition of the file name none. A chain
-links a test to a touched definition, so chains of one strength are cut by path: a
+A chain of two or more calls, a test-map row and a neighbour are leads, not links: a base
+class every test reaches through its subclasses, a suite that calls every function of a
+directory, a file half the suite calls into. At most `SHORT_LIST` leads are named, the
+strongest first, beside every row of another kind, and `tests_unnamed` counts the rest.
+Test-map rows are ranked by what ties the test to the edited file (`_map_class`): a
+co-change, then a name, then a coverage run alone, so a suite every function's file maps to
+falls behind the tests that name the file. The cut never falls between neighbours the
+order cannot tell apart: seven files that each call one definition of the file name none.
+A chain links a test to a touched definition, so chains of one strength are cut by path: a
 change a chain links a test to always names one.
 
 A static graph cannot prove that no test runs a definition: tests reach code through
@@ -263,11 +266,28 @@ def static_test_files(
 
 
 def _is_lead(row: dict[str, Any]) -> bool:
-    """Whether a row is a lead and not a link: a neighbour, which is about the file, or a
-    chain of two or more calls, which reaches a touched definition through another one."""
-    return row["why"] == FILE_NEIGHBOR or (
+    """Whether a row is a lead and not a link: a neighbour or a test-map row, which are
+    about the file, or a chain of two or more calls, which reaches a touched definition
+    through another one."""
+    return row["why"] in (FILE_NEIGHBOR, TEST_MAP) or (
         row["why"] == STATIC_CALL and int(row.get("hop") or 0) > 1
     )
+
+
+# What ties a test-map row's test to the edited file, the surest first: the two changed
+# together in merged PRs, then a name (the test's path, an include, a name the file
+# registers, a grep). Last, a coverage run alone: one that a verified run measured
+# executing a touched definition is a `coverage` row of its own, so a run left here
+# executed some line of the file, as a suite that calls every function does for every one.
+_COCHANGE, _NAMED, _RUN_ONLY = 0, 1, 2
+
+
+def _map_class(methods: list[str] | None) -> int:
+    """The class of a test-map row from its methods; a row read without them is `_NAMED`."""
+    found = set(methods or ())
+    if "pr_cooccurrence" in found:
+        return _COCHANGE
+    return _RUN_ONLY if found and found <= {"coverage"} else _NAMED
 
 
 def _test_rows(
@@ -277,6 +297,7 @@ def _test_rows(
     static call chain links a test to, the leads left unnamed: see `SHORT_LIST`)."""
     rows: dict[str, dict[str, Any]] = {}
     rank: dict[str, tuple[int, int]] = {}  # test_path -> (touched definitions linked, tests)
+    map_class: dict[str, int] = {}  # test_path -> `_map_class` of its test-map row
 
     def add(test_path: str, why: str, **extra: Any) -> bool:
         if not test_path or test_path in rows:
@@ -342,21 +363,27 @@ def _test_rows(
         partners = stem_partners(tp, src_changed)
         if partners:
             add(tp, STEM_PARTNER, evidence=f"stem of {partners[0]}", src_path=partners[0])
-    # 6. the mined test map, most confident first
-    for t in sorted(inp.test_map, key=lambda r: -float(r.get("confidence") or 0.0)):
-        add(
-            str(t.get("test_path") or ""),
+    # 6. the mined test map, the surest class first (`_map_class`), then the most confident
+    for t in sorted(
+        inp.test_map,
+        key=lambda r: (_map_class(r.get("methods")), -float(r.get("confidence") or 0.0)),
+    ):
+        tp, methods = str(t.get("test_path") or ""), list(t.get("methods") or ())
+        how = f" ({', '.join(methods)})" if methods else ""
+        if add(
+            tp,
             TEST_MAP,
-            evidence=f"test map, confidence {float(t.get('confidence') or 0.0):.2f}",
+            evidence=f"test map{how}, confidence {float(t.get('confidence') or 0.0):.2f}",
             src_path=str(t.get("src_path") or ""),
             confidence=round(float(t.get("confidence") or 0.0), 3),
-        )
+        ):
+            map_class[tp] = _map_class(methods)
     # 7. tests that call other definitions of the edited files, while the list is short:
     # about the file, not about any touched definition. Beside a stronger row they fill
     # the list; with nothing but leads every one is a candidate for the cut below.
-    leads = all(_is_lead(r) for r in rows.values())
+    only_leads = all(_is_lead(r) for r in rows.values())
     for n in inp.neighbors if len(rows) < SHORT_LIST else ():
-        if not leads and len(rows) >= SHORT_LIST:
+        if not only_leads and len(rows) >= SHORT_LIST:
             break
         callees = int(n.get("callees") or 0)
         add(
@@ -371,8 +398,9 @@ def _test_rows(
         stronger. Within a kind: a file a call chain names a test in, the nearest hop
         first, then the file that links to more of the touched definitions, then the one
         with more tests doing so (a module's own test file calls it from many tests, a
-        bystander from one), then the more specific map row: the file whose tests run
-        lines few other tests reach. The path only makes the order total."""
+        bystander from one), then the surer test-map class, then the more specific map
+        row: the file whose tests run lines few other tests reach. The path only makes the
+        order total."""
         return (
             min(_ORDER[r["why"]], _NAMED_ORDER) if "named_for" in r else _ORDER[r["why"]],
             "hop" not in r,
@@ -380,18 +408,23 @@ def _test_rows(
             -rank.get(r["test_path"], (0, 0))[0],
             -rank.get(r["test_path"], (0, 0))[1],
             -int(r.get("callees") or 0),
+            map_class.get(r["test_path"], _COCHANGE),
             -float(r.get("confidence") or 0.0),
             r["test_path"],
         )
 
     ordered = sorted(rows.values(), key=order)
-    if not leads or len(ordered) <= SHORT_LIST:
+    leads = [r for r in ordered if _is_lead(r)]
+    if len(leads) <= SHORT_LIST:
         return ordered, linked, 0
-    # Nothing but leads, and more than a short list of them: the strongest are named. A
-    # neighbour the order tells apart from the first one left out by its path alone is not
-    # named; a chain is, since it links a test to a touched definition.
-    tied = order(ordered[SHORT_LIST])[:-1]
-    kept = [r for r in ordered[:SHORT_LIST] if r["why"] != FILE_NEIGHBOR or order(r)[:-1] != tied]
+    # More than a short list of leads: the strongest are named beside every other row. A
+    # neighbour the order tells apart from the first lead left out by its path alone is
+    # not named; a chain or a test-map row is, since the order ranks it by what it is.
+    tied = order(leads[SHORT_LIST])[:-1]
+    shown = {
+        id(r) for r in leads[:SHORT_LIST] if r["why"] != FILE_NEIGHBOR or order(r)[:-1] != tied
+    }
+    kept = [r for r in ordered if not _is_lead(r) or id(r) in shown]
     return kept, linked, len(ordered) - len(kept)
 
 

@@ -350,17 +350,19 @@ class FacetsMixin(CodeRepoBase):
         self, org: str, ns: str, paths: list[str], *, limit: int = 30
     ) -> list[dict[str, Any]]:
         """The strongest `limit` (src_path, test_path) rows for the first 50
-        `paths`. The order is total: nearly every row ties
-        at one confidence, and a page cut from a tied `ORDER BY confidence
-        DESC` follows the server's whim — two processes could serve different
-        `impacted_tests` pages for one shape. `src_path, test_path` closes
-        the tie; the caller decides which 50 paths arrive (and in what
-        order), so it must hand them over in a fixed order too."""
+        `paths`, each with the sorted `methods` that mined it. The order is
+        total: nearly every row ties at one confidence, and a page cut from a
+        tied `ORDER BY confidence DESC` follows the server's whim — two
+        processes could serve different `impacted_tests` pages for one shape.
+        `src_path, test_path` closes the tie; the caller decides which 50
+        paths arrive (and in what order), so it must hand them over in a
+        fixed order too."""
         if not paths:
             return []
         return await self._ch.query_all(
             """
-            SELECT src_path, test_path, max(confidence) AS confidence
+            SELECT src_path, test_path, max(confidence) AS confidence,
+                   arraySort(groupUniqArray(method)) AS methods
             FROM loom.code_test_map FINAL
             WHERE org = {org:String} AND namespace = {ns:String}
               AND src_path IN {paths:Array(String)} AND tombstoned_at IS NULL

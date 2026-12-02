@@ -10297,6 +10297,16 @@ fn code_review_brief() {
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     assert_eq!(
+        encoded["verdict"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "code.review_brief:verdict"
+    );
+    assert_eq!(
+        encoded["verdict_causes"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.review_brief:verdict_causes"
+    );
+    assert_eq!(
         encoded["pr_number"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "code.review_brief:pr_number"

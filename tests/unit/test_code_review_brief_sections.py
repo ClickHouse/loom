@@ -140,6 +140,76 @@ def test_section_verdicts_are_decisions_not_lists() -> None:
     assert rb.blame_verdict([{"latest_pr": 7, "candidates": [{}]}], ranges=1) == "candidates"
 
 
+def test_the_brief_verdict_is_read_off_the_section_verdicts() -> None:
+    def secs(**v: str) -> dict[str, dict[str, Any]]:
+        base = {
+            "paths": "src",
+            "symbols": "touched",
+            "tests": "covered",
+            "history": "clean",
+            "settings": "none",
+        }
+        return {n: {"verdict": x} for n, x in (base | v).items()}
+
+    assert rb.brief_verdict(secs()) == ("covered_no_gaps", [])
+    assert rb.brief_verdict(secs(history="file_fixes", settings="known")) == ("covered_no_gaps", [])
+    # every gap is named, and a gap answers before anything else
+    assert rb.brief_verdict(
+        secs(
+            paths="test_only",
+            tests="uncovered",
+            history="regressions",
+            settings="randomized",
+            rationale="check",
+        )
+    ) == (
+        "gaps",
+        ["uncovered_symbol", "symbol_with_regressions", "randomized_setting", "rationale_check"],
+    )
+    assert rb.brief_verdict(secs(paths="test_only", tests="no_subjects")) == (
+        "no_source_change",
+        [],
+    )
+    assert rb.brief_verdict(secs(paths="no_src")) == ("no_source_change", [])
+    # source changed, and nothing but wiring or code outside a function was touched
+    assert rb.brief_verdict(secs(tests="no_subjects", history="no_symbols")) == (
+        "nothing_to_check",
+        [],
+    )
+    assert rb.brief_verdict(secs(symbols="unknown", tests="no_subjects")) == (
+        "unsettled",
+        ["symbols:unknown"],
+    )
+    assert rb.brief_verdict(secs(tests="partly_covered", history="unknown")) == (
+        "unsettled",
+        ["tests:partly_covered", "history:unknown"],
+    )
+    # the wire's values are the five, and '' when no brief was found
+    from typing import get_args
+
+    from server.code.api.models_review import CodeReviewBriefOutput
+
+    wire = get_args(CodeReviewBriefOutput.model_fields["verdict"].annotation)
+    assert set(wire) == {"", *rb.BRIEF_VERDICTS}
+
+
+def test_wiring_kinds_are_the_index_name_rules() -> None:
+    assert rb.wiring_kind("DB::REGISTER_FUNCTION", lines=12) == "registration"
+    assert rb.wiring_kind("DB::registerStorageMergeTree", lines=40) == "registration"
+    assert rb.wiring_kind("DB::FunctionGetMacro::create(ContextPtr)", lines=4) == "factory"
+    assert rb.wiring_kind("DB::FunctionGetMacro::FunctionGetMacro", lines=3) == "constructor"
+    assert rb.wiring_kind("pkg::mod::Widget::__init__", lines=5) == "constructor"
+    assert rb.wiring_kind("DB::FunctionGetMacro::isDeterministic", lines=1) == "one_line"
+    # a function of more lines, or of an extent the index does not hold, is not wiring
+    assert rb.wiring_kind("DB::FunctionGetMacro::isDeterministic", lines=0) == ""
+    assert rb.wiring_kind("DB::FunctionGetMacro::executeImpl", lines=30) == ""
+    assert rb.wiring_kind("DB::Widget::~Widget", lines=3) == ""
+    # the compiler tier's file-local scope and the parser's name agree on class and member
+    anon = "DB::$anonymous_namespace_src/Functions/getMacro.cpp::FunctionGetMacro::create(int)"
+    assert rb.class_member(anon) == rb.class_member("DB::FunctionGetMacro::create")
+    assert rb.class_member("main") == ("", "main")
+
+
 def test_tiers_select_sections_and_budget_trims_whole_rows_largest_first() -> None:
     assert rb.tier_sections("trivial", []) == ["paths", "symbols", "do_not_flag"]
     # `risk` and `rationale` ride the standard tier when the payload has them
@@ -291,12 +361,25 @@ class _Calls:
         if op == "code.coverage_claim":
             subject = body.get("symbol") or body.get("setting")
             covered = subject == "DB::MergeTreeData::loadDataParts"
+            # the claim's shape: every tier's tests, the strongest first, and a total that
+            # counts the grep of a bare name too
             return {
                 "verdict": "covered_by" if covered else "uncovered",
-                "tests": [{"test_path": "tests/queries/0_stateless/02994_parts.sql"}]
+                "strongest_tier": "exact_scoped" if covered else "",
+                "tests": [
+                    {
+                        "test_path": "tests/queries/0_stateless/02994_parts.sql",
+                        "tier": "exact_scoped",
+                    },
+                    {"test_path": "tests/integration/test_parts/test.py", "tier": "exact_scoped"},
+                    {
+                        "test_path": "tests/integration/test_create/test.py",
+                        "tier": "short_name_grep",
+                    },
+                ]
                 if covered
                 else [],
-                "tests_total": 3 if covered else 0,
+                "tests_total": 4523 if covered else 0,
                 "epistemic": "lower_bound",
             }
         if op == "code.test_home":
@@ -428,6 +511,16 @@ async def test_build_assembles_every_section_with_verdicts_and_decisions() -> No
     ) in kinds
     assert kinds[-1][0] == "home" and secs["tests"]["rows"][-1]["home"].endswith("02994_parts.sql")
     assert secs["tests"]["verdict"] == "uncovered"
+    # a claim row keeps its strongest tier and that tier's tests by path; the grep total
+    # of every tier is not carried
+    claim = secs["tests"]["rows"][kinds.index(("symbol", "DB::MergeTreeData::loadDataParts"))]
+    assert claim["strongest_tier"] == "exact_scoped" and claim["tests_at_tier"] == 2
+    assert claim["tests"] == [
+        "tests/queries/0_stateless/02994_parts.sql",
+        "tests/integration/test_parts/test.py",
+    ]
+    assert "tests_total" not in claim
+    assert "collapsed" not in secs["symbols"]
     # settings: the three names the diff touched; max_threads randomized in CI decides
     names = {r["name"]: r for r in secs["settings"]["rows"]}
     assert set(names) == {"old_flag", "new_flag", "max_threads"}
@@ -534,6 +627,143 @@ async def test_a_failing_op_fails_its_section_open_and_the_rest_stand() -> None:
     }
     assert secs["history"]["verdict"] == "no_symbols"
     assert secs["settings"]["verdict"] == "randomized"  # settings come off the diff, not off impact
+
+
+_MACRO, _SETTING = "src/Functions/getMacro.cpp", "src/Functions/getSetting.cpp"
+_ANON = "DB::$anonymous_namespace_src/Functions/getMacro.cpp::"
+
+
+def _fn(sid: str, path: str, qn: str, start: int, end: int, tier: str) -> dict[str, Any]:
+    return {
+        "symbol_id": sid,
+        "path": path,
+        "qualified_name": qn,
+        "start_line": start,
+        "end_line": end,
+        "tier": tier,
+    }
+
+
+class _WiringRepo:
+    """A PR that adds two SQL functions: the registrations, factories, constructor and
+    one-line override it touches beside the two functions that carry its logic."""
+
+    def __init__(self, *, counts_fail: bool = False, edges_fail: bool = False) -> None:
+        self.counts_fail, self.edges_fail = counts_fail, edges_fail
+        self.asked: list[list[str]] = []
+
+    async def functions_for_paths(self, *a: Any, **kw: Any) -> list[dict[str, Any]]:
+        return [
+            _fn("s-reg1", _MACRO, "DB::REGISTER_FUNCTION", 90, 95, "treesitter"),
+            _fn("s-reg2", _SETTING, "DB::REGISTER_FUNCTION", 70, 75, "treesitter"),
+            _fn("s-create1", _MACRO, "DB::FunctionGetMacro::create", 20, 23, "treesitter"),
+            # the compiler tier holds a definition as its first line
+            _fn("s-ctor", _MACRO, "DB::FunctionGetMacro::FunctionGetMacro", 25, 25, "scip"),
+            _fn("s-ctor-ts", _MACRO, "DB::FunctionGetMacro::FunctionGetMacro", 25, 28, "ts"),
+            _fn("s-det", _MACRO, _ANON + "FunctionGetMacro::isDeterministic", 42, 42, "scip"),
+            _fn("s-det-ts", _MACRO, "DB::FunctionGetMacro::isDeterministic", 40, 40, "ts"),
+            _fn("s-exec", _MACRO, "DB::FunctionGetMacro::executeImpl", 50, 80, "treesitter"),
+            _fn("s-create2", _SETTING, "DB::FunctionGetSetting::create", 20, 23, "treesitter"),
+        ]
+
+    async def caller_counts(self, org: str, ns: str, ids: list[str]) -> dict[str, dict[str, int]]:
+        if self.counts_fail:
+            raise RuntimeError("edges down")
+        return {
+            "s-ctor": {"call_sites": 1, "registration": 0},
+            "s-exec": {"call_sites": 1, "registration": 1},
+            "s-create2": {"call_sites": 2, "registration": 1},
+        }
+
+    async def symbol_stats(self, *a: Any, **kw: Any) -> dict[str, dict[str, Any]]:
+        return {}
+
+    async def edges_for_symbols(
+        self, org: str, ns: str, ids: list[str], **kw: Any
+    ) -> list[dict[str, Any]]:
+        assert kw["direction"] == "callers" and kw["edge_kinds"] == ["calls"]
+        self.asked.append(sorted(ids))
+        if self.edges_fail:
+            raise RuntimeError("edges down")
+        return [
+            # `std::make_shared<FunctionGetMacro>` in its own `create`
+            {"to_symbol_id": "s-ctor", "from_qualified_name": "DB::FunctionGetMacro::create"},
+            {"to_symbol_id": "s-create2", "from_qualified_name": "DB::FunctionFactory::get"},
+            {"to_symbol_id": "s-create2", "from_qualified_name": "DB::REGISTER_FUNCTION"},
+        ]
+
+    async def get_state(self, org: str, ns: str, key: str) -> str:
+        return SHA
+
+    async def insert_rows(self, table: str, rows: list[dict[str, Any]]) -> None:
+        return None
+
+
+class _WiringCalls(_Calls):
+    async def __call__(self, op: str, body: dict[str, Any]) -> dict[str, Any]:
+        if op != "code.impact":
+            return await super().__call__(op, body)
+        self.calls.append((op, body))
+        fns = await _WiringRepo().functions_for_paths()
+        return {
+            **_impact_out(),
+            "touched_symbols": [
+                {k: f[k] for k in ("qualified_name", "path", "start_line", "tier")}
+                for f in fns
+                if f["tier"] != "ts"
+            ],
+        }
+
+
+@pytest.mark.asyncio
+async def test_the_symbols_section_collapses_the_wiring_nothing_else_reaches() -> None:
+    repo, calls = _WiringRepo(), _WiringCalls()
+    payload = await review_brief_build.build_brief(
+        _inputs(), call=calls, repo=repo, tracker_rows=_tracker_not_bound, now=_fixed_now
+    )
+    sym = payload["sections"]["symbols"]
+    # a factory another class calls stays, and a function a registration alone calls
+    # stays when it is not wiring
+    assert [r["qualified_name"] for r in sym["rows"]] == [
+        "DB::FunctionGetSetting::create",
+        "DB::FunctionGetMacro::executeImpl",
+    ]
+    assert sym["collapsed"] == {"registration": 2, "factory": 1, "constructor": 1, "one_line": 1}
+    assert sym["note"].startswith("2 touched functions and 5 collapsed;")
+    # the callers are read once, for the factories and constructors with outside sites
+    assert repo.asked == [["s-create2", "s-ctor"]]
+    # the fan-out runs over the rows the section keeps
+    claimed = {b.get("symbol") for op, b in calls.calls if op == "code.coverage_claim"}
+    assert claimed - {None} == {
+        "DB::FunctionGetSetting::create",
+        "DB::FunctionGetMacro::executeImpl",
+    }
+    history = {b["name"] for op, b in calls.calls if op == "code.symbol_history"}
+    assert history == {"DB::FunctionGetSetting::create", "DB::FunctionGetMacro::executeImpl"}
+
+    # callers read failed: a constructor whose one site is unread stays
+    payload = await review_brief_build.build_brief(
+        _inputs(),
+        call=_WiringCalls(),
+        repo=_WiringRepo(edges_fail=True),
+        tracker_rows=_tracker_not_bound,
+        now=_fixed_now,
+    )
+    assert payload["sections"]["symbols"]["collapsed"] == {
+        "registration": 2,
+        "factory": 1,
+        "one_line": 1,
+    }
+    # call sites uncounted: only the registrations, which nothing calls, fold
+    payload = await review_brief_build.build_brief(
+        _inputs(),
+        call=_WiringCalls(),
+        repo=_WiringRepo(counts_fail=True),
+        tracker_rows=_tracker_not_bound,
+        now=_fixed_now,
+    )
+    sym = payload["sections"]["symbols"]
+    assert sym["collapsed"] == {"registration": 2} and len(sym["rows"]) == 5
 
 
 @pytest.mark.asyncio
@@ -654,6 +884,9 @@ async def test_miss_builds_once_and_stores_then_the_next_read_is_a_point(
     assert wired["built"][0]["changed_paths"] == PATHS
     assert [t for t, _ in repo.inserted] == ["code_review_briefs"]
     assert out.decisions["randomized_setting"] is True and out.token_budget == 0
+    gaps = ["uncovered_symbol", "symbol_with_regressions", "randomized_setting"]
+    assert out.verdict == "gaps" and out.verdict_causes == gaps
+    assert list(out.model_dump())[:2] == ["verdict", "verdict_causes"]
     assert set(out.sections) == set(rb.SERVED_ORDER)
     assert out.tokens_used == sum(section["tokens"] for section in out.sections.values())
     assert not any(section["truncated"] for section in out.sections.values())
@@ -666,6 +899,8 @@ async def test_miss_builds_once_and_stores_then_the_next_read_is_a_point(
     out2 = await h.handle_code_review_brief(CodeReviewBriefInput(pr_number=117354, tier="trivial"))
     assert out2.source == "precomputed" and wired["built"] == [] and repo2.inserted == []
     assert list(out2.sections) == ["paths", "symbols", "do_not_flag"] and out2.token_budget == 0
+    # the verdict is the brief's, whatever the tier serves
+    assert out2.verdict == "gaps" and out2.verdict_causes == gaps
     assert out2.built_at == "2026-09-15T20:00:00Z" and out2.indexed_commit == SHA
     assert repo2.reads == [(117354, "")]
     # a merge_sha-only read passes the sha through, lower-cased
@@ -709,6 +944,7 @@ async def test_rationale_is_read_on_every_call_and_never_stored(
     out = await h.handle_code_review_brief(CodeReviewBriefInput(pr_number=117354))
     sec = out.sections["rationale"]
     assert sec["verdict"] == "check" and sec["rows"][0]["names"] == ["new_flag"]
+    assert out.verdict == "gaps" and out.verdict_causes[-1] == "rationale_check"
     # the stored payload carries no rationale
     assert reads == [(NS, PATHS)] and diffs == [117354]
     stored_row = repo.inserted[0][1][0]

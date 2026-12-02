@@ -21,9 +21,12 @@ tokens, truncated}`:
 - `paths` — the class of every changed path and whether
                 the change is test-only;
 - `symbols`   — the functions the hunks touch, with hop-1 call sites and
-                weekly fan-in;
-- `tests`     — a coverage claim per touched function and setting, and the
-                test file this PR's fingerprint belongs in;
+                weekly fan-in; the wiring that nothing but a registry or its own
+                class reaches (`WIRING_KINDS`) is a count per kind in `collapsed`,
+                not a row, and no other section fans out over it;
+- `tests`     — a coverage claim per touched function and setting, with the
+                claim's strongest evidence tier and only the tests of that tier,
+                and the test file this PR's fingerprint belongs in;
 - `settings`  — the facts of every setting the diff declares, changes in the
                 history file or uses in a new stateless test;
 - `history`   — each touched function's regression record;
@@ -42,7 +45,8 @@ tokens, truncated}`:
                 (`rationale_section`).
 
 Tiers select sections; a positive request budget trims whole rows, largest section
-first. A trimmed section keeps its verdict and says `truncated`.
+first. A trimmed section keeps its verdict and says `truncated`. The read answers
+with one `verdict` before any section (`brief_verdict`), from the section verdicts.
 
 Pure helpers (diff parsing, section verdicts, tiering, canonical JSON) are
 module functions; the reads go through the caller's `call(op, body)` — the op
@@ -59,7 +63,7 @@ import logging
 import re
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal, get_args
 
 from server.code.domain.anchor import bare_name, mentions
 from server.memory.domain import code_change
@@ -477,6 +481,108 @@ def decisions_of(sections: dict[str, dict[str, Any]]) -> dict[str, bool]:
     return out
 
 
+# The brief's one answer, from the section verdicts and never their rows, so every tier
+# and budget of a brief carries the same one, in the order `brief_verdict` tries them.
+BriefVerdict = Literal[
+    "gaps", "no_source_change", "nothing_to_check", "covered_no_gaps", "unsettled"
+]
+BRIEF_VERDICTS: tuple[BriefVerdict, ...] = get_args(BriefVerdict)
+# Section verdicts that leave nothing open.
+_SETTLED_HISTORY = frozenset({"clean", "file_fixes", "no_symbols"})
+_SETTLED_SETTINGS = frozenset({"none", "known", "not_a_setting"})
+# A symbols verdict under which the brief cannot say which functions the PR touched: the
+# section failed (`unknown`) or the index could not answer (`verdicts.ABSTAIN_VERDICTS`).
+_UNREAD_SYMBOLS = frozenset({"unknown", "not_covered", "no_match"})
+
+
+def brief_verdict(sections: dict[str, dict[str, Any]]) -> tuple[BriefVerdict, list[str]]:
+    """(verdict, causes) of a brief over every section it holds, served or not:
+
+    - `gaps`: a touched function or setting is uncovered, a touched function has a
+      regression record, a setting CI randomizes, or a design decision to read against
+      the diff (`rationale` says `check`); the causes name each, as the `decisions`
+      key that holds it or `rationale_check`;
+    - `no_source_change`: every changed path is a test, a document, configuration or
+      outside the index;
+    - `nothing_to_check`: source changed, but no touched function or setting is left
+      to claim coverage for (the hunks sit outside every function, or touch only the
+      wiring the symbols section collapses);
+    - `covered_no_gaps`: every claim says `covered_by`, the regression record is clean
+      or file-level, every setting is known and nothing above holds;
+    - `unsettled`: none of those holds; the causes name each section that did not
+      settle as `<section>:<verdict>`.
+
+    `rationale` counts only where the read served it (it is never stored)."""
+    v = {n: str((sections.get(n) or {}).get("verdict") or "") for n in SERVED_ORDER}
+    hits = (
+        ("uncovered_symbol", v["tests"] == "uncovered"),
+        ("symbol_with_regressions", v["history"] == "regressions"),
+        ("randomized_setting", v["settings"] == "randomized"),
+        ("rationale_check", v[RATIONALE] == "check"),
+    )
+    gaps = [name for name, hit in hits if hit]
+    if gaps:
+        return "gaps", gaps
+    if v["paths"] in ("test_only", "no_src", "no_paths"):
+        return "no_source_change", []
+    if v["symbols"] in _UNREAD_SYMBOLS:
+        return "unsettled", [f"symbols:{v['symbols']}"]
+    if v["tests"] == "no_subjects":
+        return "nothing_to_check", []
+    open_ = [f"tests:{v['tests']}"] if v["tests"] != "covered" else []
+    if v["history"] not in _SETTLED_HISTORY:
+        open_.append(f"history:{v['history']}")
+    if v["settings"] not in _SETTLED_SETTINGS:
+        open_.append(f"settings:{v['settings']}")
+    return ("unsettled", open_) if open_ else ("covered_no_gaps", [])
+
+
+# Touched functions that wire a class into a registry rather than carry what a review
+# checks. The symbols section counts them in `collapsed` instead of a row each when nothing
+# reaches them but a registration (a factory and a constructor: or a method of their own
+# class), and no other section fans out over them.
+WIRING_REGISTRATION = "registration"  # `REGISTER_FUNCTION(X)`, `registerStorageFoo`
+WIRING_FACTORY = "factory"  # `create`, the method a registry builds its class through
+WIRING_CONSTRUCTOR = "constructor"  # `A::A`, `__init__`, `__new__`
+WIRING_ONE_LINE = "one_line"  # a definition the parser holds as one line
+WIRING_KINDS: tuple[str, ...] = (
+    WIRING_REGISTRATION,
+    WIRING_FACTORY,
+    WIRING_CONSTRUCTOR,
+    WIRING_ONE_LINE,
+)
+_FACTORY_NAME = "create"  # the factory of `registration.INTERFACE_METHODS`
+_PY_CONSTRUCTORS = ("__init__", "__new__")
+
+
+def wiring_kind(qualified_name: str, *, lines: int) -> str:
+    """The wiring kind of a touched function by the index's own name rules, '' for any
+    other function: a registration function (`registration.is_registration_caller`), a
+    factory, a constructor (`edges_treesitter.is_constructor_name`, or a Python
+    `__init__` / `__new__`), or a definition `lines` (its parser extent; 0 when unknown)
+    says is one line, such as `bool isDeterministic() const override { return false; }`."""
+    from server.code.domain.extract.edges_treesitter import is_constructor_name
+    from server.code.domain.extract.registration import is_registration_caller
+
+    if is_registration_caller(qualified_name):
+        return WIRING_REGISTRATION
+    bare = qualified_name.split("(", 1)[0].strip().rsplit("::", 1)[-1]
+    if bare == _FACTORY_NAME:
+        return WIRING_FACTORY
+    if is_constructor_name(qualified_name) or bare in _PY_CONSTRUCTORS:
+        return WIRING_CONSTRUCTOR
+    return WIRING_ONE_LINE if lines == 1 else ""
+
+
+def class_member(qualified_name: str) -> tuple[str, str]:
+    """(class, member) of a qualified name: its last two `::` parts, a parameter list
+    dropped; the class is '' for a name with one part. The compiler tier scopes a
+    file-local class under `$anonymous_namespace_<path>`, the parser does not, and both
+    agree on these two."""
+    parts = qualified_name.split("(", 1)[0].strip().split("::")
+    return (parts[-2] if len(parts) > 1 else "", parts[-1])
+
+
 def paths_verdict(rows: list[dict[str, Any]]) -> str:
     classes = {str(r.get("class") or "") for r in rows}
     if not classes:
@@ -766,6 +872,7 @@ def serve(
 
 
 __all__ = [
+    "BRIEF_VERDICTS",
     "DEFAULT_TIER",
     "EMPTY",
     "FAILED",
@@ -779,12 +886,15 @@ __all__ = [
     "SERVED",
     "SERVED_ORDER",
     "TIERS",
+    "WIRING_KINDS",
     "BriefInputs",
     "DiffFacts",
     "added_text",
     "apply_budget",
+    "brief_verdict",
     "canonical",
     "checked_names",
+    "class_member",
     "decisions_of",
     "deleted_ranges",
     "has_check",
@@ -795,4 +905,5 @@ __all__ = [
     "serve",
     "source_stems",
     "tier_sections",
+    "wiring_kind",
 ]

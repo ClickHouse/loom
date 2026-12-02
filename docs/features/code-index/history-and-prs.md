@@ -199,6 +199,35 @@ so.
 every changed file, the touched functions with their callers and fan-in, the tests that
 cover them, and what reviewers said.
 
+The answer comes first: `verdict` and `verdict_causes`, read off the verdicts of every
+section the brief holds, whatever the tier serves, and off `rationale` when the tier
+serves it. The values are tried in this order:
+
+| `verdict`          | Meaning                                                                                                                                                                                                                                                                                         |
+| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `gaps`             | something to act on; `verdict_causes` names each: `uncovered_symbol` (the coverage claim of a touched function or setting says `uncovered`), `symbol_with_regressions` (a fix PR or revert names a touched function), `randomized_setting` (CI randomizes a touched setting), `rationale_check` |
+| `no_source_change` | every changed path is a test, a document, configuration or outside the index                                                                                                                                                                                                                    |
+| `nothing_to_check` | source changed, but no touched function or setting is left to claim coverage for: the hunks sit outside every function, or touch only the wiring the symbols section collapses                                                                                                                  |
+| `covered_no_gaps`  | every claim says `covered_by`, the regression record is clean or file-level, and every setting is known                                                                                                                                                                                         |
+| `unsettled`        | a check could not settle; `verdict_causes` names each as `<section>:<verdict>`, such as `tests:partly_covered` or `symbols:unknown`                                                                                                                                                             |
+| `""`               | no brief was found (`source` is `missing`)                                                                                                                                                                                                                                                      |
+
+The symbols section lists the touched wiring as counts in `collapsed`, not as rows, and
+the tests and history sections do not fan out over it. The kinds follow the index's own
+name rules: `registration` (`REGISTER_FUNCTION`, `registerStorageMergeTree`: always
+collapsed, nothing calls one), `factory` (`create`), `constructor` (`A::A`, `__init__`)
+and `one_line` (a definition the parser holds as one line, such as a trivial override).
+A factory, constructor or one-line definition is collapsed only when its call sites were
+counted and none is outside a registration function, or, for a factory or a constructor
+called from at most eight sites, outside the methods of its own class (the
+`std::make_shared<FunctionX>` in `FunctionX::create`). The section's `note` gives both
+counts.
+
+Each `tests` row of a symbol or setting carries the coverage claim's `verdict`, its
+`strongest_tier` (`code.coverage_claim`'s evidence tiers), up to two `tests` of that tier
+by repository path, and `tests_at_tier`, how many tests of that tier the claim listed. The
+weaker tiers' tests are left out: a short name's grep can reach thousands of files.
+
 At the `standard` and `full` tiers the brief also has a `rationale` section: the design
 decisions and constraints (rows typed `decision`, or tagged `decision` or `constraint`,
 active or conflicted as the pre-edit block shows them) in the repository's trunk code

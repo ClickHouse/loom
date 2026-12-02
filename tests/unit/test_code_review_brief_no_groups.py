@@ -18,7 +18,7 @@ from server.code.app.index import review_brief as rb
 from server.code.app.index import review_brief_build
 
 # pinned canonical digest of the brief below
-PAYLOAD_DIGEST = "be5a9ced5f1a839c827119e7994f84ca9ddfb18446900c31f96dcba01c2e0402"
+PAYLOAD_DIGEST = "371745ba5fb4b3d64c9829a02e034872f0d9b44abecfd07431244110fdfb896f"
 ORG, NS = "clickhouse", "code-clickhouse"
 SHA = "1e93c0a25f177d3a971668e058745a6e8bfe3e2c"
 PARENT = "b41b780feecc85780bebca041acda03358719a79"
@@ -207,7 +207,10 @@ async def _call(op: str, body: dict[str, Any]) -> dict[str, Any]:
         covered = body.get("symbol") == "DB::MergeTreeData::loadDataParts"
         return {
             "verdict": "covered_by" if covered else "uncovered",
-            "tests": [{"test_path": "tests/queries/0_stateless/02994_parts.sql"}]
+            "strongest_tier": "exact_scoped" if covered else "",
+            "tests": [
+                {"test_path": "tests/queries/0_stateless/02994_parts.sql", "tier": "exact_scoped"}
+            ]
             if covered
             else [],
             "tests_total": 2 if covered else 0,

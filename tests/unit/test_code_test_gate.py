@@ -211,7 +211,7 @@ def test_a_map_row_follows_the_call_chain_rows_and_its_stem_partner() -> None:
 
 
 def test_file_neighbours_fill_a_short_list_and_take_no_rows_place() -> None:
-    """Thirty neighbour files beside one test-map row: the map row is listed, and the
+    """Thirty neighbour files beside one test-map row: the map row is listed first, and the
     neighbours fill the list to four, whatever the page limit."""
     neighbors = [{"path": f"tests/test_n{i:02}.py", "callees": 30 - i} for i in range(30)]
     mapped = {"test_path": "tests/test_history.py", "src_path": "src/a.py", "confidence": 0.3}
@@ -237,10 +237,11 @@ def test_file_neighbours_fill_a_short_list_and_take_no_rows_place() -> None:
     ]
     assert g.tests_total == 4 and g.tests[1]["callees"] == 30
     # With nothing else known the four neighbours that call the most of the file are the
-    # lead, and the other twenty-six are counted.
+    # lead, and the other twenty-six are counted; beside the map row, a lead too,
+    # twenty-seven.
     alone = gate()
     assert [r["test_path"] for r in alone.tests] == [f"tests/test_n0{i}.py" for i in range(4)]
-    assert (alone.tests_unnamed, g.tests_unnamed) == (26, 0)
+    assert (alone.tests_unnamed, g.tests_unnamed) == (26, 27)
     # Four tests a call chain links leave room for none.
     linked = {f"t{i}": _node(f"test_{i}", f"tests/test_linked_{i}.py", 1, ["s1"]) for i in range(4)}
     assert {r["why"] for r in gate(impacted=linked).tests} == {"static_call"}
@@ -352,18 +353,21 @@ def test_chains_of_one_strength_are_cut_by_path() -> None:
     assert [r["why"] for r in g.tests] == ["static_call"] * 3 and g.tests_unnamed == 7
 
 
-def test_a_row_that_is_not_a_lead_keeps_the_whole_list() -> None:
-    """The cut is for a change with nothing but leads. A test that calls the touched
-    definition itself, a file named after the edited module that no chain of two or more
-    calls links, or a test-map row keeps every row, and neighbours then only fill the list
-    to four."""
+def test_the_leads_beside_a_row_that_is_not_one_are_cut_to_four() -> None:
+    """A test that calls the touched definition itself or a file named after the edited
+    module is always named; the leads beside it (chains of two or more calls, test-map
+    rows, neighbours) are cut to the strongest four, and neighbours only fill the list to
+    four."""
     far = _chains([2] * 10)
     ones = [{"path": f"tests/test_n{i}.py", "callees": 1} for i in range(7)]
     direct = _leads(impacted={**far, "d": _node("test_d", "tests/test_direct.py", 1, ["s1"])})
-    assert (len(direct.tests), direct.tests_unnamed) == (11, 0)
-    assert direct.tests[0]["test_path"] == "tests/test_direct.py"
+    assert [r["test_path"] for r in direct.tests] == [
+        "tests/test_direct.py",
+        *[f"tests/test_f0{i}.py" for i in range(4)],
+    ]
+    assert (direct.tests_total, direct.tests_unnamed) == (5, 6)
     named = _leads(impacted=far, neighbors=ones, named={"tests/test_a.py": "src/a.py"})
-    assert (len(named.tests), named.tests_unnamed) == (11, 0)
+    assert (len(named.tests), named.tests_unnamed) == (5, 6)
     assert named.tests[0]["named_for"] == "src/a.py"
     # The named file reached in two calls is a lead like the others: it is first of four.
     far_named = _leads(impacted=far, named={"tests/test_f07.py": "src/a.py"})
@@ -372,10 +376,50 @@ def test_a_row_that_is_not_a_lead_keeps_the_whole_list() -> None:
         *[f"tests/test_f0{i}.py" for i in range(3)],
     ]
     assert (far_named.tests[0]["why"], far_named.tests_unnamed) == ("static_call", 6)
+    # A map row is named before neighbours of one strength, which name none.
     mapped = {"test_path": "tests/test_history.py", "src_path": "src/a.py", "confidence": 0.3}
     filled = _leads(test_map=[mapped], neighbors=ones)
-    assert [r["why"] for r in filled.tests] == ["test_map", *["file_neighbor"] * 3]
-    assert filled.tests_unnamed == 0
+    assert [r["why"] for r in filled.tests] == ["test_map"] and filled.tests_unnamed == 7
+
+
+def test_map_rows_rank_by_what_ties_them_to_the_file_and_are_cut_beside_a_changed_test() -> None:
+    """A changed test beside ninety-three map rows of one source file: the row that changed
+    with the file, then the rows that name it, then a suite only a coverage run ties to it,
+    whatever their confidence; four are named and the rest counted."""
+    src, q = "src/Functions/serverSetting.cpp", "tests/queries/0_stateless/"
+    suite = [
+        {
+            "test_path": f"{q}00534_functions_bad_arguments{i:02}.sh",
+            "src_path": src,
+            "confidence": 0.9,
+            "methods": ["coverage"],
+        }
+        for i in range(90)
+    ]
+    tied = [
+        (f"{q}03400_get_server_setting.sql", 0.7, ["content_reference", "path_convention"]),
+        (f"{q}04241_live_values.sql", 0.6, ["path_convention", "pr_cooccurrence"]),
+        (f"{q}03401_reads.sql", 0.5, ["coverage", "grep"]),
+    ]
+    rows = [{"test_path": p, "src_path": src, "confidence": c, "methods": m} for p, c, m in tied]
+    g = tg.build_gate(
+        tg.GateInputs(
+            changed_paths=[src, f"{q}04242_new.sql"],
+            touched=[_touched("s1", src, "DB::FunctionGetServerSetting::executeImpl")],
+            impacted={},
+            test_map=[*suite, *rows],
+            limit=30,
+        )
+    )
+    assert [(r["test_path"].removeprefix(q), r["why"]) for r in g.tests] == [
+        ("04242_new.sql", "changed_test"),
+        ("04241_live_values.sql", "test_map"),
+        ("03400_get_server_setting.sql", "test_map"),
+        ("03401_reads.sql", "test_map"),
+        ("00534_functions_bad_arguments00.sh", "test_map"),
+    ]
+    assert (g.tests_total, g.tests_unnamed) == (5, 89)
+    assert g.tests[1]["evidence"] == "test map (path_convention, pr_cooccurrence), confidence 0.60"
 
 
 def test_static_rows_put_the_file_with_more_links_and_more_tests_first() -> None:

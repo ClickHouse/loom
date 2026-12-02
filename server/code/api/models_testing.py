@@ -26,9 +26,9 @@ class CodeTestGateInput(_CodeIdentity):
     partner of a changed source file, then the mined test map, then (while the list is
     shorter than four) tests that call other definitions of the edited files — each row
     saying why it is there and how to run it (or `run_unknown` when the harness is not
-    derivable from the path; never a guessed command). A change linked to tests only
-    through other definitions names at most four of them, with a lower bound on the rest
-    in `tests_unnamed`."""
+    derivable from the path; never a guessed command). At most four leads (a chain
+    through other definitions, a test-map row, a neighbour) are named beside the other
+    rows, with a lower bound on the rest in `tests_unnamed`."""
 
     # Changed file paths; a test file here is itself a test to run. Unioned with the
     # diff's paths; files and/or `diff` must be given.
@@ -178,16 +178,17 @@ class CodeTestGateOutput(BaseModel):
     # constructor, `enclosing` when it calls the function a touched nested function is
     # defined in or `fixture` when it reaches through a fixture), `stem_partner` (its name
     # holds the stem of a changed source file: `src_path`), `test_map` (mined history
-    # about the file: `src_path`, `confidence`), `file_neighbor` (it calls `callees` other
-    # definitions of the edited files and says nothing about the touched
-    # ones; listed only while the other kinds leave fewer than four rows, and never more
-    # than fill the list to four). A row carries `named_for` when the file is the one test
-    # file named after an edited Python module (`test_foo.py` for `foo.py`, the path of
-    # the module): it comes right after the `changed_test` and `coverage` rows, as a
-    # `stem_partner` row unless a call chain links the file too. Within a kind a file a
-    # call chain names a test in is first, the nearest hop before the others, then the
-    # file linked to more of the touched definitions, then the one with more tests or
-    # callees, then the higher `confidence`.
+    # about the file: `src_path`, `confidence`, the methods that mined it in `evidence`;
+    # a co-change first, then a name, then a coverage run alone), `file_neighbor` (it
+    # calls `callees` other definitions of the edited files and says nothing about the
+    # touched ones; listed only while the other kinds leave fewer than four rows, and
+    # never more than fill the list to four). A row carries `named_for` when the file is
+    # the one test file named after an edited Python module (`test_foo.py` for `foo.py`,
+    # the path of the module): it comes right after the `changed_test` and `coverage`
+    # rows, as a `stem_partner` row unless a call chain links the file too. Within a kind
+    # a file a call chain names a test in is first, the nearest hop before the others,
+    # then the file linked to more of the touched definitions, then the one with more
+    # tests or callees, then the surer test-map class, then the higher `confidence`.
     tests: list[dict[str, Any]] = Field(default_factory=list)
     # Touched source definitions a coverage run measured unexecuted, at a commit the index
     # verified: {qualified_name, path, start_line, commit}. Empty without such a run. The
@@ -214,14 +215,15 @@ class CodeTestGateOutput(BaseModel):
     obligations: bool = False
     # Rows of `tests` before `limit`.
     tests_total: int = 0
-    # At least this many test files are left out of `tests` when every row is a lead: a
-    # `static_call` row at two or more hops or a `file_neighbor` row, as for a base class
-    # every test reaches through its subclasses. At most four leads are named, the
-    # strongest first. Of `file_neighbor` rows the order cannot tell apart at the cut none
-    # is named (seven files that each call one definition of the edited file name none);
-    # `static_call` rows of one strength are cut by path, so a change a call chain links
-    # to tests names one. A lower bound: at most 200 neighbour files are read, and none is
-    # counted beside four or more `static_call` rows. 0 when any row is of another kind.
+    # At least this many test files are left out of `tests` as leads: a `static_call` row
+    # at two or more hops, a `test_map` row or a `file_neighbor` row, as for a base class
+    # every test reaches through its subclasses or a suite that runs every function of a
+    # directory. At most four leads are named, the strongest first, beside every row of
+    # another kind. Of `file_neighbor` rows the order cannot tell apart at the cut none is
+    # named (seven files that each call one definition of the edited file name none);
+    # `static_call` and `test_map` rows of one strength are cut by path. A lower bound: at
+    # most 200 test-map rows and 200 neighbour files are read, and no neighbour is counted
+    # beside four or more other rows. 0 when four or fewer rows are leads.
     tests_unnamed: int = 0
     # Rows of `untested` before `limit`.
     untested_total: int = 0

@@ -116,6 +116,8 @@ async def handle_code_review_brief(input: Any) -> Any:
     sections: dict[str, dict[str, Any]] = {}
     tokens_used, budget = 0, int(input.token_budget)
     decisions: dict[str, bool] = {}
+    # (verdict, verdict_causes); '' when no brief was found
+    answer: tuple[rb.BriefVerdict | Literal[""], list[str]] = ("", [])
     if payload is not None:
         served = payload
         if rb.RATIONALE in rb.tier_sections(tier, list(input.sections)):
@@ -134,6 +136,8 @@ async def handle_code_review_brief(input: Any) -> Any:
             budget=int(input.token_budget or 0),
         )
         decisions = dict(payload.get("decisions") or rb.decisions_of(payload.get("sections") or {}))
+        # Over every section the brief holds, the tier's or not, and this read's rationale
+        answer = rb.brief_verdict(served.get("sections") or {})
         pr_number = int(payload.get("pr_number") or pr_number)
         merge_sha = "" if is_open else str(payload.get("merge_sha") or merge_sha)
     overlay_fields: dict[str, Any] = {}
@@ -177,6 +181,8 @@ async def handle_code_review_brief(input: Any) -> Any:
         consumer=input.consumer,
     )
     return CodeReviewBriefOutput(
+        verdict=answer[0],
+        verdict_causes=answer[1],
         pr_number=pr_number,
         merge_sha=merge_sha,
         source=source,
