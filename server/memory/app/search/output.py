@@ -14,7 +14,7 @@ from server.embedding import get_embedder
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput, _MemorySearchHit
 from server.memory.app.search import pg_validation, term_leg
 from server.memory.app.search.context import SearchContext
-from server.memory.app.search.evidence import _decorate_hits
+from server.memory.app.search.evidence import _decorate_hits, _floor_exempt
 from server.memory.app.search.knobs import _ground_relative_excerpts_enabled
 from server.memory.app.search.payload import (
     _apply_bodies,
@@ -38,6 +38,7 @@ from server.memory.app.search.tiers import (
     _prepend_anchor,
     _prepend_recent,
 )
+from server.memory.app.search.verdict import _flag_below_threshold
 from server.memory.app.search_tag_filter import tagged_row_hit
 from server.memory.domain import code_change
 from server.memory.domain.context_block import keeps_served_place
@@ -136,6 +137,17 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
     )
     out._date_ordered = date_ordered
     return out
+
+
+def _mark_parked_tail(ctx: SearchContext) -> None:
+    """Mark the rows a page parks as the served rows are marked: under the abstain
+    threshold (`below_threshold`) and under the similarity floor (`below_floor`). The tail
+    is split off before either mark, and a later page's `kinds_first` keeps a marked row
+    where it is."""
+    _flag_below_threshold(ctx.page_tail, ctx.abstain_threshold)
+    for h in ctx.page_tail:
+        if 0.0 < 1.0 - h.distance < ctx.noise_floor and not _floor_exempt(h):
+            h.score_components = {**h.score_components, "below_floor": 1.0}
 
 
 def _shaped_on_a_page(hit: _MemorySearchHit, input: MemorySearchInput) -> bool:
@@ -468,6 +480,7 @@ async def _finish_search_output(
             from server.memory.app import search_pages as _pages
             from server.settings import settings as _pg_settings
 
+            _mark_parked_tail(ctx)
             _content = _pages.encode_page(
                 query=input.query,
                 top_k=int(input.top_k),

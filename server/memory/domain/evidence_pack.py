@@ -97,7 +97,7 @@ def _line(item: EvidenceItem) -> str:
     code += session_change.label(item.changed_in)
     source = "" if item.source == "fact" else f" source={item.source}"
     labels = f"{source}{item.author}{_derived(item)}{date}{marker}{code}"
-    rest = f" ...[cut here: {item.rest_call} reads the whole record]" if item.rest_call else ""
+    rest = f" [cut here: {item.rest_call} reads the whole record]" if item.rest_call else ""
     return one_item(f"- [{label_part(item.citation)}{labels}] {item.text}{rest}")
 
 

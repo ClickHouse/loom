@@ -224,7 +224,7 @@ guide change.
   synonyms, a `builtin:openai` reranker). A caller that wants those steps calls `memory.search` with the recipe.
 - Its memory search serves a `kind:summary` row by its head, the rest one `memory.get` away
   ([kinds](./memory/search-and-ask.md#kinds)), so a long summary does not take the budget from the rows after it. Its
-  line ends with `...[cut here: <call> reads the whole record]`, naming that `memory.get` call.
+  line ends with `[cut here: <call> reads the whole record]`, naming that `memory.get` call.
 - `tokens_estimate` and `fill_ratio` report budget pressure.
 - `session_id` names the session that reads. The working-memory and stack sections read the rows filed under it. The
   memories, decisions and procedures sections read every session's rows, so a new session is served what earlier ones

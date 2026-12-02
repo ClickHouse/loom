@@ -735,8 +735,8 @@ class MemorySearchOutput(BaseModel):
     _settled_input: MemorySearchInput | None = None
     # The rows are in date order (a question about order in time); private, never on the wire.
     _date_ordered: bool = False
-    # The served hits in rank order, or in date order for a question about order in time,
-    # with the rows of `kinds_first` ahead; empty when nothing passed the noise floor.
+    # The served hits in rank order with the rows of `kinds_first` ahead, or in date order
+    # for a question about order in time; empty when nothing passed the noise floor.
     results: list[_MemorySearchHit]
     # What the search compared, of the `results` this output was built with: no code
     # for an `unlinked` hit, and for any other `code_state` the repository as indexed,

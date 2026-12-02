@@ -17,7 +17,7 @@ from server.memory.api.models_search import MemorySearchInput, MemorySearchOutpu
 from server.memory.app.search.payload import _apply_bodies
 from server.memory.domain.context_block import keeps_served_place
 from server.memory.domain.memory_kinds import kind_tags, serve_kinds_first
-from server.memory.domain.search_types import SearchHit
+from server.memory.domain.search_types import SHARED_AGENT, SearchHit
 from tests.unit.memory_search_fakes import install_search_fakes
 
 LESSONS = kind_tags(["false_positive", "maintainer_preference"])
@@ -156,15 +156,23 @@ def test_a_summary_from_another_namespace_names_it_in_next(excerpt_chars: int):
     assert foreign.next == 'memory.get(namespace="other", memory_key="pr/1")'
 
 
-def test_a_summary_another_user_wrote_names_the_user_in_next(excerpt_chars: int):
-    """memory.get falls back to any agent and session of the caller's user, never to
-    another user, so the call names the row's user; the session needs no naming."""
-    other_user, other_session = (_hit(k, 0.9, "kind:summary", text=LONG_SUMMARY) for k in "ab")
-    other_user._row_identity = ("writer", "u2", "s1")
-    other_session._row_identity = ("writer", "-", "s1")
-    assert _apply_bodies([other_user, other_session], _input("full", True)) == 2
-    assert other_user.next == 'memory.get(memory_key="a", user_id="u2")'
-    assert other_session.next == 'memory.get(memory_key="b")'
+def test_a_summary_names_the_identity_of_its_row_in_next(excerpt_chars: int):
+    """One key holds a row per writer and session, and memory.get's first read is of the
+    identity it is given: the call names each part of the row's that is not the reader's,
+    a '-' too, and none for a shared row."""
+    other, own, dashed, shared = (_hit(k, 0.9, "kind:summary", text=LONG_SUMMARY) for k in "abcd")
+    other._row_identity = ("writer", "u2", "s1")
+    own._row_identity = ("me", "-", "s9")
+    dashed._row_identity = ("me", "-", "-")
+    shared._row_identity = (SHARED_AGENT, "-", "-")
+    reader = SimpleNamespace(**vars(_input("full", True)), agent="me", session_id="s9")
+    assert _apply_bodies([other, own, dashed, shared], reader) == 4
+    assert other.next == (
+        'memory.get(memory_key="a", agent="writer", user_id="u2", session_id="s1")'
+    )
+    assert own.next == 'memory.get(memory_key="b")'
+    assert dashed.next == 'memory.get(memory_key="c", session_id="-")'
+    assert shared.next == 'memory.get(memory_key="d")'
 
 
 def test_under_excerpt_every_row_is_clipped_and_only_a_summary_is_marked(excerpt_chars: int):
@@ -335,6 +343,30 @@ def test_an_answer_in_date_order_keeps_it(search_state, monkeypatch):
     assert out._date_ordered is True and "kinds_first_served" not in out.retrieval_work
 
 
+def test_the_unit_body_budget_follows_the_served_order(search_state, monkeypatch):
+    import server.memory.store as repo
+
+    async def bodies(identity: Any, keys: list[str], **_: Any) -> list[Any]:
+        return [SimpleNamespace(memory_key=k, value="w" * 600, sensitivity="") for k in keys]
+
+    monkeypatch.setattr(repo, "get_many_by_keys", bodies)
+    search_state.hits_by_ns["ns"] = [
+        _svc("s0", 0.62, "kind:summary"),
+        _svc("fp", 0.55, "kind:false_positive"),
+    ]
+    # each body costs 150 tokens of the 200: the first row served gets it
+    common: dict[str, Any] = {"top_k": 2, "bodies": "unit", "body_budget_tokens": 200}
+    ranked, lead = _search(**common), _search(**common, kinds_first=["false_positive"])
+    assert [(h.memory_key, h.body_truncated) for h in ranked.results] == [
+        ("s0", False),
+        ("fp", True),
+    ]
+    assert [(h.memory_key, h.body_truncated) for h in lead.results] == [
+        ("fp", False),
+        ("s0", True),
+    ]
+
+
 def test_the_search_serves_a_summary_by_its_head(search_state):
     search_state.hits_by_ns["ns"] = [
         _svc("pr/136432", 0.60, "kind:summary", text=LONG_SUMMARY),
@@ -432,6 +464,31 @@ def test_loom_search_judges_its_lead_in_rank_order_then_serves_the_kinds_first(m
     assert len(payload["conversations"]["results"]) == 1
     # the memory search ran in rank order; loom_search ordered its kept rows
     assert [(i.kinds_first, i.short_summaries) for i in seen] == [([], True)]
+
+
+def test_search_query_passes_kinds_first_to_the_fan_out(monkeypatch):
+    from server.memory.app.loom_search import handler
+
+    seen: dict[str, Any] = {}
+
+    async def namespaces(org: str, ns: str, scope: Any) -> tuple[list[str], list[str]]:
+        return [ns], []
+
+    async def nothing(*a: Any, **k: Any) -> Any:
+        return None
+
+    async def sections(**kw: Any) -> dict[str, Any]:
+        seen.update(kw)
+        empty: dict[str, Any] = {"results": []}
+        return {"namespaces_skipped": [], "memory": empty, "knowledge": empty}
+
+    monkeypatch.setattr("server.auth.fanout.namespaces_to_search", namespaces)
+    monkeypatch.setattr("server.observability.capture_consent.narrow_to", nothing)
+    monkeypatch.setattr(handler, "repo_namespace_in_scope", nothing)
+    monkeypatch.setattr(handler, "search_sections", sections)
+    query = SearchInput(org="o", namespace="ns", agent="a", query="q", kinds_first=["fp"])
+    asyncio.run(handler.handle_search(query))
+    assert seen["kinds_first"] == ["fp"]
 
 
 def _memory_leg(monkeypatch: pytest.MonkeyPatch, out: MemorySearchOutput) -> None:
@@ -542,6 +599,6 @@ def test_context_pack_serves_a_summary_by_its_head(search_state, monkeypatch):
     assert "PR#136432" in pack.rendered
     assert "changes " * 30 not in pack.rendered
     # the line says the record goes on, and the call that reads it
-    assert '… ...[cut here: memory.get(memory_key="pr/136432") reads the whole record]' in (
+    assert '… [cut here: memory.get(memory_key="pr/136432") reads the whole record]' in (
         pack.rendered
     )

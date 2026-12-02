@@ -242,7 +242,8 @@ async def test_kinds_first_leads_and_a_summary_is_served_short(agent) -> None:
     # the excerpt is of the stored JSON string, so it opens with its quote
     assert short.content_excerpt.startswith('"PR#136432') and len(short.content_excerpt) <= 200
     assert short.body_truncated is True
-    assert short.next == f'memory.get(memory_key="{summary_key}")'
+    # the search read every agent's rows, so the call names the row's writer
+    assert short.next == f'memory.get(memory_key="{summary_key}", agent="test-agent")'
     assert hits[0].body_truncated is False and "false positive" in hits[0].content_excerpt
     stored = await agent.memory.get(summary_key)
     assert stored is not None and stored["value"] == summary
@@ -281,6 +282,43 @@ async def test_a_summary_served_short_names_the_get_that_reads_it(agent) -> None
         got = await agent.memory.get(call["memory_key"], user_id=call.get("user_id"))
         assert got is not None, row["next"]
         assert got["value"] == summaries[row["memory_key"]][1]
+
+
+@pytest.mark.asyncio
+async def test_each_row_of_one_key_names_the_get_that_reads_that_row(agent) -> None:
+    """One key holds a row per writer and session. Each row served short names the
+    memory.get that reads that row, not the newest row of the key."""
+    query = "lightweight update of TTL columns"
+    key = "review/summary/136432"
+    rows = {
+        "PR#136432": {"agent_id": "pr-bot", "session_id": "s1"},
+        "PR#136433": {"agent_id": "pr-bot", "session_id": "s2"},
+        "PR#136434": {"agent_id": "pr-bot", "user_id": "u2"},
+    }
+    texts = {}
+    for marker, writer in rows.items():
+        texts[marker] = (
+            f"{marker} (SQL, {writer}): lightweight update of TTL columns is refused. "
+            + f"{marker} checks every TTL expression of the lightweight update of TTL columns. " * 3
+        )
+        await agent.memory.set(key, texts[marker], tags=["kind:summary"], **writer)
+
+    async def all_served():
+        out = await agent.call("search.query", query=query, top_k=5, namespace_scope="this")
+        served = [r for r in out["memory"]["results"] if r["memory_key"] == key]
+        return served if len(served) == 3 else None
+
+    served = await eventually(all_served, description="the three embedding rows to be flushed")
+    for row in served:
+        marker = next(m for m in texts if m in row["content_excerpt"])
+        call = dict(re.findall(r'(\w+)="([^"]*)"', row["next"]))
+        got = await agent.memory.get(
+            key,
+            agent_id=call.get("agent"),
+            user_id=call.get("user_id"),
+            session_id=call.get("session_id"),
+        )
+        assert got is not None and got["value"] == texts[marker], row["next"]
 
 
 @pytest.mark.asyncio

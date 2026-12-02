@@ -165,6 +165,7 @@ def _calibrate_final_hits(
         _settings.memory_search_abstain_threshold,
         run.ns_calibration,
     )
+    ctx.abstain_threshold = abstain_threshold
     from server.memory.domain.retrieval_calibration import calibrate_retrieval
 
     # KNOWN ISSUE, deliberately not fixed here. The first row of `gate_order` (the served rank

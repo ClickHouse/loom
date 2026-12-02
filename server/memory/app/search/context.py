@@ -104,6 +104,10 @@ class SearchContext:
     # assemble stage.
     page_tail: list[_MemorySearchHit] = field(default_factory=list)
     candidates_total: int = 0
+    # The abstain threshold and the similarity floor the served rows were judged by (the
+    # verdict and floor stages); the parked tail is marked by them too.
+    abstain_threshold: float = 0.0
+    noise_floor: float = 0.0
     # What the term leg did (`MemorySearchOutput.term_leg`), set when it is joined.
     term_leg_status: TermLegStatus = "off"
     # Under the Postgres authority: the hits validation dropped (`pg_validation`).

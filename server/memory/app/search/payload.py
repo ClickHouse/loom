@@ -269,18 +269,25 @@ async def _fill_hit_tags(
 
 
 def _get_call(h: Any, input: Any) -> str:
-    """The `memory.get` call that reads `h`'s whole value. It names the row's namespace and
-    its user when they are not the reader's: memory.get reads the addressed namespace, and
-    after the caller's own row it reads the named user's row under any agent and session,
-    never another user's (`handlers._point_lookup`)."""
+    """The `memory.get` call that reads `h`'s row. It names the row's namespace, agent, user
+    and session where they are not the reader's: memory.get reads the addressed namespace,
+    and its first read is of the identity it is given (`handlers._point_lookup`); its
+    fallback reads the newest row of the key, which one key's other writers and sessions
+    can hold. A shared row, which no loom.memory identity holds, names its namespace only."""
     args = [f'memory_key="{h.memory_key}"']
     ns = str(getattr(h, "namespace", "") or "")
     if ns and ns != str(getattr(input, "namespace", "") or ""):
         args.insert(0, f'namespace="{ns}"')
     who = getattr(h, "_row_identity", None)
-    user = str(who[1] if who else getattr(h, "user_id", "") or "")
-    if user and user != str(getattr(input, "user_id", None) or "-"):
-        args.append(f'user_id="{user}"')
+    if who is not None and who[0] != SHARED_AGENT:
+        reader = (
+            str(getattr(input, "agent", "") or "*"),
+            str(getattr(input, "user_id", None) or "-"),
+            str(getattr(input, "session_id", None) or "-"),
+        )
+        for name, theirs, mine in zip(("agent", "user_id", "session_id"), who, reader, strict=True):
+            if str(theirs) != mine:
+                args.append(f'{name}="{theirs}"')
     return f"memory.get({', '.join(args)})"
 
 
@@ -601,12 +608,9 @@ def _apply_bodies(hits: list[Any], input: Any) -> int:
             new = body
         if new == body:
             continue
-        try:
-            h.content_excerpt = new
-            if summary and new:
-                h.body_truncated = True
-                h.next = _get_call(h, input)
-                shortened += 1
-        except Exception:  # noqa: BLE001
-            pass
+        h.content_excerpt = new
+        if summary and new:
+            h.body_truncated = True
+            h.next = _get_call(h, input)
+            shortened += 1
     return shortened

@@ -305,8 +305,8 @@ def cap_chunk_share(
 
 
 def keeps_served_place(hit: Any) -> bool:
-    """A row a step that reorders the served rows leaves where it is: computed or pinned
-    evidence, a governed definition, and a row `code_change.holds_place` names (placed by a
+    """A row a step that reorders the served rows leaves where it is: computed evidence or
+    an observation, a governed definition, and a row `code_change.holds_place` names (placed by a
     tier or an identifier match, served as filler, or moved for stale code)."""
     return (
         _source_of(hit) in _TIER0_SOURCES
