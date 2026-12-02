@@ -82,7 +82,8 @@ async def _observe(org: str | None, namespace: str | None) -> dict[str, object]:
                 raise ValueError("configured stores do not match the cell")
 
         async def authorized_scope() -> ReadFilters:
-            if org is None or not await tenancy.is_held(org):  # observe passes both names
+            assert org is not None  # observe calls this only with both names
+            if not await tenancy.is_held(org):
                 raise PermissionError("scope unavailable")
             return WHOLE_NAMESPACE
 

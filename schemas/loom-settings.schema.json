@@ -332,7 +332,7 @@
           "maximum": 3600.0,
           "minimum": 0.001,
           "type": "number",
-          "description": "Native capacity statement deadline, seconds, in ClickHouse and Postgres; 1 ms..1 h."
+          "description": "Native capacity statement deadline, seconds, in ClickHouse and Postgres; 1 ms..1 h, capped at LOOM_CAPACITY_OBSERVATION_TIMEOUT_S."
         },
         "capacity_rollup_max_lag_s": {
           "default": 300.0,

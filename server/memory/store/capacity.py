@@ -14,6 +14,10 @@ from server.memory.store.reads import _SERVED_ROWS
 from server.settings import settings
 
 
+class StatementDeadline(Exception):
+    """A capacity statement stopped at its native deadline (the scan budget)."""
+
+
 def native_deadline_s() -> float:
     """The statement deadline: no longer than the outer one, so no statement outlives the
     observation that admitted it (ClickHouse keeps running a read its client left)."""
@@ -103,7 +107,7 @@ async def live_heads(
         except Exception as e:
             # SQLSTATE 57014, query_canceled: the statement deadline, the native budget.
             if getattr(e, "sqlstate", None) == "57014":
-                raise TimeoutError("capacity statement deadline") from e
+                raise StatementDeadline from e
             raise
     params: dict[str, Any] = {
         "org": org,

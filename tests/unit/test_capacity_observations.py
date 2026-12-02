@@ -165,7 +165,7 @@ def test_one_scope_has_separate_bounded_live_and_physical_vector_counts(
     scope = _selected(app)
     assert scope["org"] == "org" and scope["namespace"] == "private"
     assert scope["live_heads"]["value"] == count and scope["live_heads"]["status"] == status
-    assert scope["live_heads"]["at_or_above_scan_policy"] is flag
+    assert scope["live_heads"]["at_or_above_threshold"] is flag
     assert scope["vector_physical_rows"]["value"] == 12
     assert scope["vector_physical_rows"]["source"] == "clickhouse.memory_embeddings"
     assert scope["live_heads"]["source"] == "clickhouse.memory FINAL"
@@ -201,7 +201,7 @@ def test_scan_budget_failure_is_unknown_while_independent_vector_count_survives(
     scope = _selected(app)
     assert scope["live_heads"]["status"] == "unknown" and scope["live_heads"]["value"] is None
     assert scope["live_heads"]["reason"] == "scan_limit_hit"
-    assert scope["live_heads"]["at_or_above_scan_policy"] is None
+    assert scope["live_heads"]["at_or_above_threshold"] is None
     assert scope["vector_physical_rows"]["value"] == 12
     assert "private-store-secret" not in json.dumps(scope)
 
@@ -559,3 +559,11 @@ def test_the_native_deadline_never_outlives_the_outer_one(monkeypatch: pytest.Mo
     assert "max_execution_time = 3," in store._ch_bounds()
     monkeypatch.setattr(settings, "capacity_read_max_execution_s", 2.0)
     assert store.native_deadline_s() == 2.0
+
+
+def test_an_outer_deadline_reports_a_timeout_not_the_scan_budget(
+    app: FastAPI, observed: _CH
+) -> None:
+    observed.head_error = TimeoutError()
+    heads = _selected(app)["live_heads"]
+    assert (heads["status"], heads["reason"]) == ("unknown", "timeout")

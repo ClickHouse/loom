@@ -5219,8 +5219,8 @@ settings:
   # [restart]
   # capacity_scope_max_rows: 1000000
 
-  # Native capacity statement deadline, seconds, in ClickHouse and Postgres; 1 ms..1 h.
-  # [restart]
+  # Native capacity statement deadline, seconds, in ClickHouse and Postgres; 1 ms..1 h,
+  # capped at LOOM_CAPACITY_OBSERVATION_TIMEOUT_S. [restart]
   # capacity_read_max_execution_s: 2.0
 
   # Bytes one capacity read may scan or allocate in ClickHouse; at least 1 byte.

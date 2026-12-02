@@ -125,18 +125,19 @@ async def _count(read: Awaitable[dict[str, Any] | None], source: str) -> dict[st
             "source": source,
             "observed_at": _date(row["observed_at"]).isoformat(),
             "read_s": round(time.monotonic() - started, 6),
-            "at_or_above_scan_policy": value >= settings.capacity_scope_max_rows,
+            "at_or_above_threshold": value >= settings.capacity_scope_max_rows,
         }
     except Exception as e:  # noqa: BLE001 — a bounded diagnostic never fabricates a count
-        reason = (
-            "scan_limit_hit"
-            if isinstance(e, TimeoutError) or error_code(e) in (158, 159, 241, 307, 396)
-            else "unavailable"
-        )
+        if isinstance(e, store.StatementDeadline) or error_code(e) in (158, 159, 241, 307, 396):
+            reason = "scan_limit_hit"
+        elif isinstance(e, TimeoutError):  # the outer deadline: a stall outside the statement
+            reason = "timeout"
+        else:
+            reason = "unavailable"
         return {
             **_unknown(source, reason),
             "read_s": round(time.monotonic() - started, 6),
-            "at_or_above_scan_policy": None,
+            "at_or_above_threshold": None,
         }
 
 
@@ -161,9 +162,9 @@ async def _scope_counts(
         "caveat": (
             "Separate point-in-time reads, not a commit admission count. Live heads use "
             "inventory's served status and tombstone predicates; expiry waits for its sweep. "
-            "Vector rows include tombstones and the versions merges have not folded yet in "
-            "memory_embeddings "
-            "only, not every vector table. FINAL may scan more versions than its output. "
+            "Vector rows count memory_embeddings only, including tombstones and versions "
+            "merges have not folded yet; other vector tables are not counted. FINAL may scan "
+            "more versions than its output. "
             "Native limits can overshoot by blocks; a limited read is unknown."
         ),
     }
