@@ -1436,3 +1436,167 @@ echo "mvn $*" >>"$(dirname "$0")/../calls"
     text = calls.read_text()
     assert "semanticdb_to_scip.py" not in text  # the stale payload was purged
     assert "deleted A.scala" in text  # its old compiler rows are retired
+
+
+def _payload_work(tmp_path: Path, name: str, scala_files: dict[str, str]):
+    work = tmp_path / name
+    work.mkdir()
+    _git(work, "init", "-q", "-b", "main")
+    (work / "pom.xml").write_text(_POM.replace("__ARTIFACT__", "parent"))
+    for rel, text in scala_files.items():
+        path = work / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    _git(work, "add", "-A")
+    _git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+    return work
+
+
+def _bins(tmp_path: Path, mvn_body: str | None = None) -> Path:
+    bins = tmp_path / "bin"
+    bins.mkdir(exist_ok=True)
+    for fname, body in (
+        ("python", _FAKE_PYTHON),
+        ("scip-java", _FAKE_SCIP_JAVA),
+        ("mvn", mvn_body or _FAKE_MVN),
+    ):
+        (bins / fname).write_text(body)
+        (bins / fname).chmod(0o755)
+    return bins
+
+
+def test_cleanup_keeps_a_tracked_fixture_but_purges_stale_target_output(tmp_path: Path) -> None:
+    """Cleanup is limited to a build's own target/ output: a tracked
+    SemanticDB fixture (or a local edit) must survive, while stale generated
+    output from a previous pass must not be published."""
+    work = _payload_work(tmp_path, "clean-work", {"A.scala": "object A {}\n"})
+    tracked = work / "fixtures" / "META-INF" / "semanticdb" / "keep.scala.semanticdb"
+    tracked.parent.mkdir(parents=True)
+    tracked.write_bytes(b"tracked fixture")
+    _git(work, "add", "-A")
+    _git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "fixture")
+    stale = work / "target" / "classes" / "META-INF" / "semanticdb" / "A.scala.semanticdb"
+    stale.parent.mkdir(parents=True)
+    stale.write_bytes(b"stale output")
+    head = _git(work, "rev-parse", "HEAD")
+    bins = _bins(tmp_path, '#!/usr/bin/env bash\necho "mvn $*" >>"$(dirname "$0")/../calls"\n')
+    calls = tmp_path / "calls"
+    done = subprocess.run(
+        ["bash", str(_SCRIPT), str(work), "--full", head],
+        env={
+            **os.environ,
+            "LOOM_REPO_JOB_HARNESS": "1",
+            "CALLS": str(calls),
+            "PYTHON": str(bins / "python"),
+            "SCIP_JAVA": str(bins / "scip-java"),
+            "MAVEN": str(bins / "mvn"),
+            "DELTA_OUT": str(tmp_path / "delta.json"),
+        },
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 0, done.stderr
+    assert tracked.is_file(), "a tracked fixture was deleted"
+    assert not stale.exists(), "stale target output survived"
+    assert "semanticdb_to_scip.py" not in calls.read_text()
+
+
+def test_a_parent_without_payload_does_not_retire_a_live_childs_scala(tmp_path: Path) -> None:
+    work = _payload_work(
+        tmp_path,
+        "nested-work",
+        {"Root.scala": "object Root {}\n", "child/A.scala": "object A {}\n"},
+    )
+    (work / "child" / "pom.xml").write_text(_POM.replace("__ARTIFACT__", "child"))
+    _git(work, "add", "-A")
+    _git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "child pom")
+    head = _git(work, "rev-parse", "HEAD")
+    # The child DOES emit a payload; only the parent has none. The parent
+    # must retire Root.scala and leave the live child's sources alone.
+    child_mvn = """#!/usr/bin/env bash
+echo "mvn $*" >>"$(dirname "$0")/../calls"
+mkdir -p child/target/classes/META-INF/semanticdb
+: >child/target/classes/META-INF/semanticdb/A.scala.semanticdb
+"""
+    bins = _bins(tmp_path, child_mvn)
+    calls = tmp_path / "calls"
+    done = subprocess.run(
+        ["bash", str(_SCRIPT), str(work), "--full", head],
+        env={
+            **os.environ,
+            "LOOM_REPO_JOB_HARNESS": "1",
+            "CALLS": str(calls),
+            "PYTHON": str(bins / "python"),
+            "SCIP_JAVA": str(bins / "scip-java"),
+            "MAVEN": str(bins / "mvn"),
+            "DELTA_OUT": str(tmp_path / "delta.json"),
+        },
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 0, done.stderr
+    text = calls.read_text()
+    assert "deleted Root.scala" in text
+    assert "deleted child/A.scala" not in text
+
+
+def test_a_failed_settings_resolve_refuses_the_build(tmp_path: Path) -> None:
+    """A settings file that cannot be resolved must not silently disable the
+    sandbox requirement: the pass fails instead of running unsandboxed."""
+    work = _payload_work(tmp_path, "settings-work", {"A.java": "class A {}\n"})
+    head = _git(work, "rev-parse", "HEAD")
+    bins = _bins(tmp_path)
+    done = subprocess.run(
+        ["bash", str(_SCRIPT), str(work), "--full", head],
+        env={
+            **os.environ,
+            "LOOM_SETTINGS_FILE": str(tmp_path / "missing.yaml"),
+            "LOOM_ENV_FILE": "",
+            "LOOM_REPO_JOB_HARNESS": "1",
+            "CALLS": str(tmp_path / "calls"),
+            "PYTHON": str(bins / "python"),
+            "SCIP_JAVA": str(bins / "scip-java"),
+            "MAVEN": str(bins / "mvn"),
+            "DELTA_OUT": str(tmp_path / "delta.json"),
+        },
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode != 0
+    assert "cannot resolve the sandbox settings" in done.stderr
+
+
+def test_partial_payload_coverage_retires_only_the_missing_sources(tmp_path: Path) -> None:
+    """A module whose build emits documents for only some of its Scala
+    sources must retire the rows of the missing ones, not keep them live."""
+    work = _payload_work(
+        tmp_path,
+        "partial-work",
+        {"a/A.scala": "object A {}\n", "a/B.scala": "object B {}\n"},
+    )
+    head = _git(work, "rev-parse", "HEAD")
+    sem = """#!/usr/bin/env bash
+echo "mvn $*" >>"$(dirname "$0")/../calls"
+mkdir -p target/classes/META-INF/semanticdb/a
+: >target/classes/META-INF/semanticdb/a/A.scala.semanticdb
+"""
+    bins = _bins(tmp_path, sem)
+    calls = tmp_path / "calls"
+    done = subprocess.run(
+        ["bash", str(_SCRIPT), str(work), "--full", head],
+        env={
+            **os.environ,
+            "LOOM_REPO_JOB_HARNESS": "1",
+            "CALLS": str(calls),
+            "PYTHON": str(bins / "python"),
+            "SCIP_JAVA": str(bins / "scip-java"),
+            "MAVEN": str(bins / "mvn"),
+            "DELTA_OUT": str(tmp_path / "delta.json"),
+        },
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 0, done.stderr
+    text = calls.read_text()
+    assert "deleted a/B.scala" in text
+    assert "deleted a/A.scala" not in text

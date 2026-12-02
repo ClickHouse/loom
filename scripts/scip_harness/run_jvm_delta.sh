@@ -187,11 +187,15 @@ done
 # vars all rank here) before clearing it. Forwarding only exported variables
 # would lose a requirement an operator put in a settings file, and an
 # unset boolean cannot be passed as an empty string (pydantic refuses it).
+if ! "$PYTHON" "$HARNESS_DIR/jvm_settings.py" >"$WORK/settings.env" 2>"$WORK/settings.log"; then
+  echo "jvm harness: cannot resolve the sandbox settings — refusing to build with an unverified environment: $(tail -1 "$WORK/settings.log")" >&2
+  exit 1
+fi
 while IFS='=' read -r key value; do
   if [[ -n "$key" && "$key" == LOOM_CODE_SANDBOX_* ]]; then
     BUILD_ENV+=("$key=$value")
   fi
-done < <("$PYTHON" "$HARNESS_DIR/jvm_settings.py" 2>/dev/null || true)
+done <"$WORK/settings.env"
 
 # A partial module selection cannot advance the repository-wide watermark:
 # modules outside MODULES keep their changed sources unindexed at head. It is
@@ -315,8 +319,27 @@ if ((jvm_files > 0)); then
   # was removed, a successful build emits no payload but the stale files
   # would still be converted and published at the new commit. Delete them
   # before the build: everything the scan finds is then fresh output.
-  find "$CHECKOUT" -type d -path '*META-INF/semanticdb' -prune -exec rm -rf {} + \
-    >"$WORK/clean.log" 2>&1 || true
+  if ! find "$CHECKOUT" -type d -path '*META-INF/semanticdb' -print \
+    >"$WORK/clean-list.txt" 2>"$WORK/clean.log"; then
+    echo "jvm harness: cannot list stale payload directories: $(tail -1 "$WORK/clean.log")" >&2
+    exit 1
+  fi
+  while IFS= read -r semdir; do
+    rel=${semdir#"$CHECKOUT"/}
+    # Only a build's own output under target/ is stale. A tracked fixture
+    # (or a local edit) that happens to live under META-INF/semanticdb is
+    # user data and must survive.
+    if [[ "$rel" != *"/target/"* && "$rel" != target/* ]]; then
+      continue
+    fi
+    if git_paths -C "$CHECKOUT" ls-files -- "$rel/" | grep -q .; then
+      continue
+    fi
+    if ! rm -rf -- "$semdir" 2>>"$WORK/clean.log"; then
+      echo "jvm harness: cannot remove stale payload $rel — refusing to publish stale output" >&2
+      exit 1
+    fi
+  done <"$WORK/clean-list.txt"
   if ! run_build "$CHECKOUT" "$WORK" "$MAVEN" -B -ntp install -DskipTests \
     >"$WORK/mvn.log" 2>&1; then
     echo "skip jvm: mvn failed: $(tail -1 "$WORK/mvn.log")" >&2
@@ -338,6 +361,26 @@ FAIL=""
 # One module's documents into the pass index. A producer failure fails the
 # pass (nothing uploads; the next pass retries the whole window) — a partial
 # upload would advance the watermark past an un-indexed module.
+# The sources a module owns: its own tree minus the subtrees of modules
+# nested under it. Used both for source counts and for retiring rows, so a
+# parent can never tombstone a live child's sources.
+module_sources() {
+  local dir=$1 ext=$2 src other skip
+  local specs=("$dir/*.$ext")
+  [[ "$dir" == "." ]] && specs=("*.$ext")
+  while IFS= read -r src; do
+    skip=0
+    for other in "${DIRS[@]}"; do
+      [[ "$other" == "$dir" || "$other" == "." ]] && continue
+      if [[ "$src" == "$other/"* ]]; then
+        skip=1
+        break
+      fi
+    done
+    if ((skip == 0)); then printf '%s\n' "$src"; fi
+  done < <(git_paths -C "$CHECKOUT" ls-files -- "${specs[@]}")
+}
+
 build_module() {
   local dir=$1 work prefix
   work=$(mktemp -d)
@@ -422,23 +465,17 @@ except Exception:  # a malformed pom must not kill the module: the fallback stan
   # (scip-java emits .java, the converter .scala: a path never comes from
   # both). No payloads where no pom declares the plugin: Java-only, a skip
   # line.
-  local semdir found=0
+  local -a semdirs=()
   while IFS= read -r semdir; do
-    found=1
-    if ! (cd "$CHECKOUT/$dir" && "$PYTHON" "$HARNESS_DIR/semanticdb_to_scip.py" \
-      --sourceroot "$CHECKOUT" --semanticdb-dir "$semdir" \
-      --package-name "$pkg" --package-version "$ver" \
-      --out "$INDEX" --prefix "$prefix" \
-      >"$work/converter.log" 2>&1); then
-      echo "fail $dir: semanticdb conversion failed: $(tail -1 "$work/converter.log")" >&2
-      FAIL=1
-      return 0
-    fi
+    semdirs+=("$semdir")
   done < <(
+    # Only a build's own target/ output is a payload. A tracked fixture
+    # under META-INF/semanticdb is repository data, not compiler output.
     cd "$CHECKOUT/$dir" && find . -type d -path '*META-INF/semanticdb' | sort \
-      | while IFS= read -r semdir; do
+      | grep -E '(^|/)target/' \
+      | while IFS= read -r cand; do
         skip=0
-        # `find` starts in $CHECKOUT/$dir, so $semdir is relative to that
+        # `find` starts in $CHECKOUT/$dir, so $cand is relative to that
         # module; DIRS entries are repository-relative. A child module's
         # directory relative to this module is the DIRS entry with the
         # current module's prefix removed.
@@ -450,25 +487,57 @@ except Exception:  # a malformed pom must not kill the module: the fallback stan
           elif [[ "$dir" != "." ]]; then
             continue # a sibling is outside this module's tree
           fi
-          if [[ "$semdir" == "./$local_rel/"* ]]; then
+          if [[ "$cand" == "./$local_rel/"* ]]; then
             skip=1
             break
           fi
         done
-        if ((skip == 0)); then printf '%s\n' "$semdir"; fi
+        if ((skip == 0)); then printf '%s\n' "$cand"; fi
       done
   )
-  if ((n_scala > 0 && found == 0)); then
-    # The build ran and emitted no payload: the plugin is not declared (or
-    # was removed). Sources that had compiler rows last pass must be retired,
-    # not left live behind an advanced watermark.
-    echo "skip $dir: no semanticdb payloads (is the plugin declared? Java-only)"
-    if [[ "$dir" == "." ]]; then
-      git_paths -C "$CHECKOUT" ls-files -- '*.scala'
-    else
-      git_paths -C "$CHECKOUT" ls-files -- "$dir/*.scala"
-    fi >>"$WORK/deleted.txt"
-    sort -u "$WORK/deleted.txt" -o "$WORK/deleted.txt"
+  local semdir found=0
+  for semdir in "${semdirs[@]}"; do
+    found=1
+    if ! (cd "$CHECKOUT/$dir" && "$PYTHON" "$HARNESS_DIR/semanticdb_to_scip.py" \
+      --sourceroot "$CHECKOUT" --semanticdb-dir "$semdir" \
+      --package-name "$pkg" --package-version "$ver" \
+      --out "$INDEX" --prefix "$prefix" \
+      >"$work/converter.log" 2>&1); then
+      echo "fail $dir: semanticdb conversion failed: $(tail -1 "$work/converter.log")" >&2
+      FAIL=1
+      return 0
+    fi
+  done
+
+  # A source with no emitted document must not keep last pass's compiler
+  # row. Payload files are named after the module-relative source path, so
+  # the difference between the module's own sources and the emitted paths
+  # is exactly what to retire. Excluding nested modules keeps a parent from
+  # tombstoning a live child; unrecognisable (synthetic) payload names are
+  # left alone rather than guessed at.
+  if ((n_scala > 0)); then
+    : >"$work/emitted.txt"
+    for semdir in "${semdirs[@]}"; do
+      (cd "$CHECKOUT/$dir" && find "$semdir" -name '*.semanticdb' -print) 2>/dev/null \
+        | while IFS= read -r f; do
+          rel=${f#*META-INF/semanticdb/}
+          rel=${rel%.semanticdb}
+          printf '%s\n' "$rel"
+        done >>"$work/emitted.txt"
+    done
+    if grep -q '\.scala$' "$work/emitted.txt" || ((found == 0)); then
+      if ((found == 0)); then
+        echo "skip $dir: no semanticdb payloads (is the plugin declared? Java-only)"
+      fi
+      while IFS= read -r src; do
+        mod_src=$src
+        [[ "$dir" != "." ]] && mod_src=${src#"$dir"/}
+        if ! grep -Fxq "$mod_src" "$work/emitted.txt"; then
+          printf '%s\n' "$src" >>"$WORK/deleted.txt"
+        fi
+      done < <(module_sources "$dir" scala)
+      sort -u "$WORK/deleted.txt" -o "$WORK/deleted.txt"
+    fi
   fi
 }
 
