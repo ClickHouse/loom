@@ -1,7 +1,8 @@
 {
-  "about": "Pointer lists the prompt hook sent for bug reports whose fix is known, reduced to what the rule on a prompt that speaks of none of its answer's places reads (`places` in lib/prompt-pack.mjs). `sessions`: seven lists that recorded sessions received, none of them a picked answer. `reports`: 23 lists built with the report's text as the prompt. A pointer is as it was sent (`path`, its lines, `symbol`); `fix` marks a file the report's fix changed and `left_out` a pointer the rule does not send. `names` holds the words of the prompt that name one of the list's pointers, a definition's name or a file as the prompt spells it, and `asks` what the search request asked for (`tests`, `docs`): a list with no name, none of whose pointers the request asked for, keeps its first pointer only. The kind of a unit was not recorded: the test reads a pointer with a definition as a function and one without as module-level code.",
+  "about": "Pointer lists of the prompt hook for bug reports whose fix is known, reduced to what the rule on a prompt that speaks of none of its answer's places reads (`places` in lib/prompt-pack.mjs). `report` is the repository and the number of the report in its tracker. `sessions`: seven lists that recorded sessions received, none of them a picked answer. `reports`: 23 lists as the hook sent them with the report's text as the prompt. `others`: the lists of two or more pointers that the place test sends of a recorded search answer for 33 further reports, one list per report. A pointer is as it was sent (`path`, its lines, `symbol`); `fix` marks a file the report's fix changed, `left_out` a pointer the rule does not send and `unsent` a place of the answer that another pointer stands for (a class the prompt names, sent as its method). `names` holds every word of the prompt that names one of the list's pointers, a definition's name or a file as the prompt spells it, found with the hook's own two tests over the whole prompt, and `asks` what the search request asked for (`tests`, `docs`): a list with no name, none of whose pointers the request asked for, keeps its first pointer only. The reports' text is their repositories' own and is not copied here: the test reads the rule on these words and cannot find a name the reduction missed. The kind of a unit is not kept: the test reads a pointer with a definition as a function and one without as module-level code.",
   "sessions": [
     {
+      "report": "django/django#36945",
       "names": ["FilteredRelation"],
       "pointers": [
         {
@@ -26,6 +27,7 @@
       ]
     },
     {
+      "report": "pydata/xarray#10928",
       "names": ["chunk"],
       "pointers": [
         {
@@ -43,6 +45,7 @@
       ]
     },
     {
+      "report": "pydata/xarray#11466",
       "names": ["open_zarr", "Dataset", "to_zarr"],
       "pointers": [
         {
@@ -67,6 +70,7 @@
       ]
     },
     {
+      "report": "pylint-dev/pylint#10801",
       "asks": ["tests"],
       "names": [],
       "pointers": [
@@ -89,6 +93,7 @@
       ]
     },
     {
+      "report": "pylint-dev/pylint#8147",
       "names": [],
       "pointers": [
         {
@@ -107,6 +112,7 @@
       ]
     },
     {
+      "report": "pylint-dev/pylint#8192",
       "names": [],
       "pointers": [
         {
@@ -133,6 +139,7 @@
       ]
     },
     {
+      "report": "sympy/sympy#28838",
       "names": ["MatrixSymbol"],
       "pointers": [
         {
@@ -158,6 +165,7 @@
   ],
   "reports": [
     {
+      "report": "aws/sagemaker-python-sdk#4137",
       "names": ["_get_compose_cmd_prefix"],
       "pointers": [
         {
@@ -184,6 +192,7 @@
       ]
     },
     {
+      "report": "aws/sagemaker-python-sdk#6171",
       "asks": ["tests"],
       "names": [],
       "pointers": [
@@ -197,6 +206,7 @@
       ]
     },
     {
+      "report": "aws/sagemaker-python-sdk#6191",
       "names": ["from_describe_hub_content_response", "walk_and_apply_json"],
       "pointers": [
         {
@@ -215,6 +225,7 @@
       ]
     },
     {
+      "report": "django/django#36945",
       "names": ["FilteredRelation"],
       "pointers": [
         {
@@ -239,6 +250,7 @@
       ]
     },
     {
+      "report": "django/django#37263",
       "names": ["get_search_results", "get_queryset", "django/contrib/admin/views/main.py", "get_prep_value"],
       "pointers": [
         {
@@ -263,6 +275,7 @@
       ]
     },
     {
+      "report": "django/django#37474",
       "names": ["get_order_by", "django/db/models/sql/compiler.py", "setup_query", "get_select"],
       "pointers": [
         {
@@ -286,6 +299,7 @@
       ]
     },
     {
+      "report": "pydata/xarray#10900",
       "names": ["interp", "xarray/core/dataarray.py"],
       "pointers": [
         {
@@ -312,6 +326,7 @@
       ]
     },
     {
+      "report": "pydata/xarray#10928",
       "names": ["chunk"],
       "pointers": [
         {
@@ -329,6 +344,7 @@
       ]
     },
     {
+      "report": "pydata/xarray#11019",
       "names": ["attrs", "assign_attrs"],
       "pointers": [
         {
@@ -353,6 +369,7 @@
       ]
     },
     {
+      "report": "pydata/xarray#11466",
       "names": ["open_zarr", "Dataset", "to_zarr"],
       "pointers": [
         {
@@ -377,6 +394,7 @@
       ]
     },
     {
+      "report": "pydata/xarray#11651",
       "names": [
         "_flox_reduce",
         "xarray/core/groupby.py",
@@ -408,6 +426,7 @@
       ]
     },
     {
+      "report": "pydata/xarray#11899",
       "asks": ["tests"],
       "names": ["test_rolling.py", "main", "Rolling", "xarray/computation/rolling.py"],
       "pointers": [
@@ -433,6 +452,7 @@
       ]
     },
     {
+      "report": "pydata/xarray#7527",
       "names": ["idxmax"],
       "pointers": [
         {
@@ -457,6 +477,7 @@
       ]
     },
     {
+      "report": "pydata/xarray#8985",
       "names": ["to_netcdf"],
       "pointers": [
         {
@@ -483,6 +504,7 @@
       ]
     },
     {
+      "report": "pylint-dev/pylint#10801",
       "asks": ["tests"],
       "names": [],
       "pointers": [
@@ -501,6 +523,7 @@
       ]
     },
     {
+      "report": "pylint-dev/pylint#11530",
       "names": [
         "check_astroid_module",
         "pylint/lint/pylinter.py",
@@ -533,6 +556,7 @@
       ]
     },
     {
+      "report": "pylint-dev/pylint#11809",
       "names": [],
       "pointers": [
         {
@@ -552,6 +576,7 @@
       ]
     },
     {
+      "report": "pylint-dev/pylint#8147",
       "names": [],
       "pointers": [
         {
@@ -570,6 +595,7 @@
       ]
     },
     {
+      "report": "pylint-dev/pylint#8192",
       "names": [],
       "pointers": [
         {
@@ -596,6 +622,7 @@
       ]
     },
     {
+      "report": "pytest-dev/pytest#15436",
       "asks": ["tests"],
       "names": ["fixture", "execute", "child"],
       "pointers": [
@@ -622,6 +649,7 @@
       ]
     },
     {
+      "report": "sympy/sympy#26206",
       "names": ["Integer", "__trunc__"],
       "pointers": [
         {
@@ -648,6 +676,7 @@
       ]
     },
     {
+      "report": "sympy/sympy#28838",
       "names": ["MatrixSymbol"],
       "pointers": [
         {
@@ -671,6 +700,7 @@
       ]
     },
     {
+      "report": "sympy/sympy#29392",
       "names": ["UnevaluatedExpr"],
       "pointers": [
         {
@@ -692,6 +722,734 @@
           "end_line": 675,
           "symbol": "sympy.printing.str::StrPrinter::_print_UnevaluatedExpr",
           "fix": true
+        }
+      ]
+    }
+  ],
+  "others": [
+    {
+      "report": "astropy/astropy#5449",
+      "names": ["_format_image", "astropy/io/fits/card.py"],
+      "pointers": [
+        {
+          "path": "astropy/io/fits/card.py",
+          "start_line": 995,
+          "end_line": 1042,
+          "symbol": "astropy.io.fits.card::Card::_format_image",
+          "fix": true
+        },
+        {
+          "path": "astropy/io/fits/header.py",
+          "start_line": 1583,
+          "end_line": 1954,
+          "symbol": "astropy.io.fits.header::Header"
+        }
+      ]
+    },
+    {
+      "report": "django/django#18305",
+      "names": ["save_base", "TextField", "save"],
+      "pointers": [
+        {
+          "path": "django/db/models/base.py",
+          "start_line": 753,
+          "end_line": 800,
+          "symbol": "django.db.models.base::Model::save_base",
+          "fix": true
+        },
+        {
+          "path": "django/db/models/fields/__init__.py",
+          "start_line": 2044,
+          "end_line": 2067,
+          "symbol": "django.db.models.fields.__init__::TextField"
+        },
+        {
+          "path": "django/db/models/base.py",
+          "start_line": 666,
+          "end_line": 750,
+          "symbol": "django.db.models.base::Model::save",
+          "fix": true
+        }
+      ]
+    },
+    {
+      "report": "django/django#26433",
+      "names": ["When"],
+      "pointers": [
+        {
+          "path": "django/db/models/expressions.py",
+          "start_line": 730,
+          "end_line": 784,
+          "symbol": "django.db.models.expressions::When",
+          "fix": true
+        },
+        {
+          "path": "django/db/models/fields/__init__.py",
+          "start_line": 96,
+          "end_line": 775,
+          "symbol": "django.db.models.fields.__init__::Field"
+        }
+      ]
+    },
+    {
+      "report": "django/django#26517",
+      "names": ["BooleanField", "ExpressionWrapper"],
+      "pointers": [
+        {
+          "path": "django/db/models/fields/__init__.py",
+          "start_line": 970,
+          "end_line": 1037,
+          "symbol": "django.db.models.fields.__init__::BooleanField"
+        },
+        {
+          "path": "django/db/models/expressions.py",
+          "start_line": 707,
+          "end_line": 727,
+          "symbol": "django.db.models.expressions::ExpressionWrapper",
+          "fix": true
+        }
+      ]
+    },
+    {
+      "report": "django/django#27914",
+      "names": ["CharField"],
+      "pointers": [
+        {
+          "path": "django/db/models/fields/__init__.py",
+          "start_line": 968,
+          "end_line": 1028,
+          "symbol": "django.db.models.fields.__init__::CharField"
+        },
+        {
+          "path": "django/forms/fields.py",
+          "start_line": 206,
+          "end_line": 237,
+          "symbol": "django.forms.fields::CharField"
+        }
+      ]
+    },
+    {
+      "report": "django/django#29896",
+      "asks": ["tests"],
+      "names": ["ForeignKey", "save"],
+      "pointers": [
+        {
+          "path": "django/db/models/fields/related.py",
+          "start_line": 759,
+          "end_line": 986,
+          "symbol": "django.db.models.fields.related::ForeignKey",
+          "unsent": true
+        },
+        {
+          "path": "django/db/models/base.py",
+          "start_line": 647,
+          "end_line": 725,
+          "symbol": "django.db.models.base::Model::save",
+          "fix": true
+        },
+        {
+          "path": "django/db/models/fields/related.py",
+          "start_line": 782,
+          "end_line": 813,
+          "symbol": "django.db.models.fields.related::ForeignKey::__init__"
+        }
+      ]
+    },
+    {
+      "report": "django/django#32177",
+      "names": ["ManagementUtility"],
+      "pointers": [
+        {
+          "path": "django/core/management/__init__.py",
+          "start_line": 334,
+          "end_line": 408,
+          "symbol": "django.core.management.__init__::ManagementUtility::execute",
+          "fix": true
+        },
+        {
+          "path": "django/core/management/__init__.py",
+          "start_line": 184,
+          "end_line": 408,
+          "symbol": "django.core.management.__init__::ManagementUtility",
+          "fix": true,
+          "unsent": true
+        },
+        {
+          "path": "django/core/management/base.py",
+          "start_line": 275,
+          "end_line": 321,
+          "symbol": "django.core.management.base::BaseCommand::create_parser"
+        }
+      ]
+    },
+    {
+      "report": "matplotlib/matplotlib#20736",
+      "names": ["lib/matplotlib/figure.py", "SubFigure"],
+      "pointers": [
+        {
+          "path": "lib/matplotlib/figure.py",
+          "start_line": 1599,
+          "end_line": 1662,
+          "symbol": "lib.matplotlib.figure::FigureBase::get_tightbbox",
+          "fix": true
+        },
+        {
+          "path": "lib/matplotlib/figure.py",
+          "start_line": 1937,
+          "end_line": 2121,
+          "symbol": "lib.matplotlib.figure::SubFigure",
+          "fix": true
+        },
+        {
+          "path": "lib/matplotlib/axes/_base.py",
+          "start_line": 4552,
+          "end_line": 4655,
+          "symbol": "lib.matplotlib.axes._base::_AxesBase::get_tightbbox"
+        }
+      ]
+    },
+    {
+      "report": "matplotlib/matplotlib#20877",
+      "names": ["hexbin"],
+      "pointers": [
+        {
+          "path": "lib/matplotlib/axes/_axes.pyi",
+          "start_line": 398,
+          "end_line": 560,
+          "symbol": "lib.matplotlib.axes._axes.__stub__::Axes"
+        },
+        {
+          "path": "lib/matplotlib/axes/_axes.py",
+          "start_line": 2213,
+          "end_line": 7022,
+          "symbol": "lib.matplotlib.axes._axes::Axes",
+          "fix": true
+        },
+        {
+          "path": "lib/matplotlib/pyplot.py",
+          "start_line": 3054,
+          "end_line": 3101,
+          "symbol": "lib.matplotlib.pyplot::hexbin"
+        }
+      ]
+    },
+    {
+      "report": "matplotlib/matplotlib#26319",
+      "names": ["print_figure", "backend_bases.py", "FigureCanvasBase"],
+      "pointers": [
+        {
+          "path": "lib/matplotlib/backend_bases.py",
+          "start_line": 2122,
+          "end_line": 2192,
+          "symbol": "lib.matplotlib.backend_bases::FigureCanvasBase::print_figure"
+        },
+        {
+          "path": "lib/matplotlib/backend_bases.pyi",
+          "start_line": 299,
+          "end_line": 369,
+          "symbol": "lib.matplotlib.backend_bases.__stub__::FigureCanvasBase"
+        },
+        {
+          "path": "lib/matplotlib/axes/_axes.py",
+          "start_line": 477,
+          "end_line": 512,
+          "symbol": "lib.matplotlib.axes._axes::Axes::indicate_inset"
+        }
+      ]
+    },
+    {
+      "report": "matplotlib/matplotlib#26468",
+      "names": ["adjust_bbox", "matplotlib/_tight_bbox.py", "inset_axes", "mpl_toolkits/axes_grid1/inset_locator.py"],
+      "pointers": [
+        {
+          "path": "lib/matplotlib/_tight_bbox.py",
+          "start_line": 8,
+          "end_line": 70,
+          "symbol": "lib.matplotlib._tight_bbox::adjust_bbox"
+        },
+        {
+          "path": "lib/mpl_toolkits/axes_grid1/inset_locator.py",
+          "start_line": 293,
+          "end_line": 372,
+          "symbol": "lib.mpl_toolkits.axes_grid1.inset_locator::inset_axes",
+          "fix": true
+        },
+        {
+          "path": "lib/matplotlib/axes/_axes.py",
+          "start_line": 327,
+          "end_line": 399,
+          "symbol": "lib.matplotlib.axes._axes::Axes::inset_axes"
+        }
+      ]
+    },
+    {
+      "report": "psf/requests#2933",
+      "names": ["prepare_body", "requests/models.py", "_encode_params"],
+      "pointers": [
+        {
+          "path": "requests/models.py",
+          "start_line": 406,
+          "end_line": 459,
+          "symbol": "requests.models::PreparedRequest::prepare_body",
+          "fix": true
+        },
+        {
+          "path": "requests/models.py",
+          "start_line": 74,
+          "end_line": 99,
+          "symbol": "requests.models::RequestEncodingMixin::_encode_params",
+          "fix": true
+        }
+      ]
+    },
+    {
+      "report": "psf/requests#2938",
+      "names": ["requests/models.py", "prepare_request", "requests/sessions.py"],
+      "pointers": [
+        {
+          "path": "requests/models.py",
+          "start_line": 324,
+          "end_line": 396,
+          "symbol": "requests.models::PreparedRequest::prepare_url",
+          "fix": true
+        },
+        {
+          "path": "requests/sessions.py",
+          "start_line": 352,
+          "end_line": 390,
+          "symbol": "requests.sessions::Session::prepare_request"
+        }
+      ]
+    },
+    {
+      "report": "psf/requests#6031",
+      "names": ["ProxyError", "requests/adapters.py"],
+      "pointers": [
+        {
+          "path": "requests/exceptions.py",
+          "start_line": 46,
+          "end_line": 47,
+          "symbol": "requests.exceptions::ProxyError"
+        },
+        {
+          "path": "requests/adapters.py",
+          "start_line": 293,
+          "end_line": 318,
+          "symbol": "requests.adapters::HTTPAdapter::get_connection"
+        }
+      ]
+    },
+    {
+      "report": "pydata/xarray#3891",
+      "names": ["drop_attrs"],
+      "pointers": [
+        {
+          "path": "xarray/core/dataarray.py",
+          "start_line": 7646,
+          "end_line": 7666,
+          "symbol": "xarray.core.dataarray::DataArray::drop_attrs",
+          "fix": true
+        },
+        {
+          "path": "xarray/core/dataset.py",
+          "start_line": 10428,
+          "end_line": 10468,
+          "symbol": "xarray.core.dataset::Dataset::drop_attrs",
+          "fix": true
+        }
+      ]
+    },
+    {
+      "report": "pydata/xarray#6946",
+      "names": ["reset_index"],
+      "pointers": [
+        {
+          "path": "xarray/core/dataset.py",
+          "start_line": 4108,
+          "end_line": 4182,
+          "symbol": "xarray.core.dataset::Dataset::reset_index",
+          "fix": true
+        },
+        {
+          "path": "xarray/core/dataarray.py",
+          "start_line": 2254,
+          "end_line": 2281,
+          "symbol": "xarray.core.dataarray::DataArray::reset_index"
+        }
+      ]
+    },
+    {
+      "report": "pydata/xarray#6959",
+      "names": ["reset_index"],
+      "pointers": [
+        {
+          "path": "xarray/core/dataset.py",
+          "start_line": 4108,
+          "end_line": 4182,
+          "symbol": "xarray.core.dataset::Dataset::reset_index",
+          "fix": true
+        },
+        {
+          "path": "xarray/core/dataarray.py",
+          "start_line": 2254,
+          "end_line": 2281,
+          "symbol": "xarray.core.dataarray::DataArray::reset_index"
+        },
+        {
+          "path": "xarray/core/indexes.py",
+          "start_line": 877,
+          "end_line": 916,
+          "symbol": "xarray.core.indexes::PandasMultiIndex::sel",
+          "fix": true
+        }
+      ]
+    },
+    {
+      "report": "pydata/xarray#6969",
+      "asks": ["tests"],
+      "names": ["unstack", "xarray/core/dataarray.py", "data", "xarray/core/variable.py", "xarray/core/dataset.py"],
+      "pointers": [
+        {
+          "path": "xarray/core/dataarray.py",
+          "start_line": 2384,
+          "end_line": 2445,
+          "symbol": "xarray.core.dataarray::DataArray::unstack"
+        },
+        {
+          "path": "xarray/core/variable.py",
+          "start_line": 2787,
+          "end_line": 2792,
+          "symbol": "xarray.core.variable::IndexVariable::data"
+        },
+        {
+          "path": "xarray/core/dataset.py",
+          "start_line": 4601,
+          "end_line": 4702,
+          "symbol": "xarray.core.dataset::Dataset::unstack",
+          "fix": true
+        }
+      ]
+    },
+    {
+      "report": "pydata/xarray#6989",
+      "names": ["reset_index"],
+      "pointers": [
+        {
+          "path": "xarray/core/dataset.py",
+          "start_line": 4108,
+          "end_line": 4182,
+          "symbol": "xarray.core.dataset::Dataset::reset_index",
+          "fix": true
+        },
+        {
+          "path": "xarray/core/dataarray.py",
+          "start_line": 2254,
+          "end_line": 2281,
+          "symbol": "xarray.core.dataarray::DataArray::reset_index"
+        }
+      ]
+    },
+    {
+      "report": "scikit-learn/scikit-learn#9287",
+      "names": ["LatentDirichletAllocation"],
+      "pointers": [
+        {
+          "path": "sklearn/decomposition/online_lda.py",
+          "start_line": 513,
+          "end_line": 582,
+          "symbol": "sklearn.decomposition.online_lda::LatentDirichletAllocation::fit"
+        },
+        {
+          "path": "sklearn/decomposition/online_lda.py",
+          "start_line": 135,
+          "end_line": 226,
+          "symbol": "sklearn.decomposition.online_lda::LatentDirichletAllocation"
+        }
+      ]
+    },
+    {
+      "report": "scikit-learn/scikit-learn#24846",
+      "names": ["MLPClassifier"],
+      "pointers": [
+        {
+          "path": "sklearn/neural_network/_multilayer_perceptron.py",
+          "start_line": 850,
+          "end_line": 889,
+          "symbol": "sklearn.neural_network._multilayer_perceptron::MLPClassifier",
+          "fix": true
+        },
+        {
+          "path": "sklearn/utils/estimator_checks.py",
+          "start_line": 3851,
+          "end_line": 3989,
+          "symbol": "sklearn.utils.estimator_checks::check_dataframe_column_names_consistency"
+        }
+      ]
+    },
+    {
+      "report": "sphinx-doc/sphinx#2549",
+      "names": ["resolve_xref"],
+      "pointers": [
+        {
+          "path": "sphinx/domains/python.py",
+          "start_line": 1181,
+          "end_line": 1205,
+          "symbol": "sphinx.domains.python::PythonDomain::resolve_xref",
+          "fix": true
+        },
+        {
+          "path": "sphinx/domains/__init__.py",
+          "start_line": 317,
+          "end_line": 333,
+          "symbol": "sphinx.domains.__init__::Domain::resolve_xref"
+        }
+      ]
+    },
+    {
+      "report": "sphinx-doc/sphinx#7498",
+      "names": [],
+      "pointers": [
+        {
+          "path": "sphinx/pycode/ast.py",
+          "start_line": 71,
+          "end_line": 205,
+          "symbol": "sphinx.pycode.ast::_UnparseVisitor",
+          "fix": true
+        },
+        {
+          "path": "sphinx/domains/cpp.py",
+          "start_line": 6722,
+          "end_line": 6776,
+          "symbol": "sphinx.domains.cpp::CPPObject::add_target_and_index",
+          "left_out": true
+        }
+      ]
+    },
+    {
+      "report": "sphinx-doc/sphinx#11620",
+      "asks": ["docs"],
+      "names": ["__init__", "sphinx/environment/__init__.py", "docname"],
+      "pointers": [
+        {
+          "path": "sphinx/environment/__init__.py",
+          "start_line": 149,
+          "end_line": 262,
+          "symbol": "sphinx.environment.__init__::BuildEnvironment::__init__"
+        },
+        {
+          "path": "sphinx/environment/__init__.py",
+          "start_line": 544,
+          "end_line": 547,
+          "symbol": "sphinx.environment.__init__::BuildEnvironment::docname"
+        },
+        {
+          "path": "CHANGES",
+          "start_line": 4174,
+          "end_line": 4293
+        }
+      ]
+    },
+    {
+      "report": "sphinx-doc/sphinx#11648",
+      "asks": ["docs"],
+      "names": [],
+      "pointers": [
+        {
+          "path": "doc/extdev/appapi.rst",
+          "start_line": 241,
+          "end_line": 360
+        },
+        {
+          "path": "CHANGES",
+          "start_line": 4174,
+          "end_line": 4293
+        },
+        {
+          "path": "doc/internals/contributing.rst",
+          "start_line": 1,
+          "end_line": 120
+        }
+      ]
+    },
+    {
+      "report": "sympy/sympy#11441",
+      "names": ["parse_expr"],
+      "pointers": [
+        {
+          "path": "sympy/parsing/sympy_parser.py",
+          "start_line": 905,
+          "end_line": 913,
+          "symbol": "sympy.parsing.sympy_parser::eval_expr",
+          "fix": true
+        },
+        {
+          "path": "sympy/parsing/ast_parser.py",
+          "start_line": 64,
+          "end_line": 79,
+          "symbol": "sympy.parsing.ast_parser::parse_expr"
+        },
+        {
+          "path": "sympy/parsing/sympy_parser.py",
+          "start_line": 916,
+          "end_line": 1026,
+          "symbol": "sympy.parsing.sympy_parser::parse_expr",
+          "fix": true
+        }
+      ]
+    },
+    {
+      "report": "sympy/sympy#14973",
+      "names": ["lambdify"],
+      "pointers": [
+        {
+          "path": "sympy/plotting/experimental_lambdify.py",
+          "start_line": 174,
+          "end_line": 238,
+          "symbol": "sympy.plotting.experimental_lambdify::lambdify"
+        },
+        {
+          "path": "sympy/printing/mathml.py",
+          "start_line": 16,
+          "end_line": 105,
+          "symbol": "sympy.printing.mathml::MathMLPrinterBase"
+        }
+      ]
+    },
+    {
+      "report": "sympy/sympy#18115",
+      "names": [
+        "intersection_sets",
+        "sympy/sets/handlers/intersection.py",
+        "ImageSet",
+        "simplify_intersection",
+        "sympy/sets/sets.py"
+      ],
+      "pointers": [
+        {
+          "path": "sympy/sets/handlers/intersection.py",
+          "start_line": 223,
+          "end_line": 348,
+          "symbol": "sympy.sets.handlers.intersection::intersection_sets",
+          "fix": true
+        },
+        {
+          "path": "sympy/sets/fancysets.py",
+          "start_line": 273,
+          "end_line": 496,
+          "symbol": "sympy.sets.fancysets::ImageSet"
+        },
+        {
+          "path": "sympy/sets/sets.py",
+          "start_line": 2225,
+          "end_line": 2298,
+          "symbol": "sympy.sets.sets::simplify_intersection"
+        }
+      ]
+    },
+    {
+      "report": "sympy/sympy#18196",
+      "names": ["diophantine"],
+      "pointers": [
+        {
+          "path": "sympy/solvers/diophantine.py",
+          "start_line": 212,
+          "end_line": 351,
+          "symbol": "sympy.solvers.diophantine::diophantine",
+          "fix": true
+        },
+        {
+          "path": "sympy/combinatorics/permutations.py",
+          "start_line": 643,
+          "end_line": 1014,
+          "symbol": "sympy.combinatorics.permutations::Permutation"
+        }
+      ]
+    },
+    {
+      "report": "sympy/sympy#19976",
+      "names": ["Integer"],
+      "pointers": [
+        {
+          "path": "sympy/core/numbers.py",
+          "start_line": 1778,
+          "end_line": 2231,
+          "symbol": "sympy.core.numbers::Integer",
+          "fix": true
+        },
+        {
+          "path": "sympy/printing/mathml.py",
+          "start_line": 547,
+          "end_line": 622,
+          "symbol": "sympy.printing.mathml::MathMLPresentationPrinter::mathml_tag"
+        }
+      ]
+    },
+    {
+      "report": "sympy/sympy#20567",
+      "names": [],
+      "pointers": [
+        {
+          "path": "sympy/codegen/ast.py",
+          "start_line": 160,
+          "end_line": 329,
+          "symbol": "sympy.codegen.ast::Token"
+        },
+        {
+          "path": "sympy/utilities/lambdify.py",
+          "start_line": 655,
+          "end_line": 782,
+          "symbol": "sympy.utilities.lambdify::lambdify",
+          "left_out": true
+        }
+      ]
+    },
+    {
+      "report": "sympy/sympy#20571",
+      "names": ["parse_expr"],
+      "pointers": [
+        {
+          "path": "sympy/parsing/sympy_parser.py",
+          "start_line": 916,
+          "end_line": 1026,
+          "symbol": "sympy.parsing.sympy_parser::parse_expr",
+          "fix": true
+        },
+        {
+          "path": "sympy/parsing/ast_parser.py",
+          "start_line": 64,
+          "end_line": 79,
+          "symbol": "sympy.parsing.ast_parser::parse_expr"
+        },
+        {
+          "path": "sympy/core/expr.py",
+          "start_line": 714,
+          "end_line": 789,
+          "symbol": "sympy.core.expr::Expr::equals"
+        }
+      ]
+    },
+    {
+      "report": "sympy/sympy#21149",
+      "names": ["parse_expr"],
+      "pointers": [
+        {
+          "path": "sympy/core/expr.py",
+          "start_line": 20,
+          "end_line": 349,
+          "symbol": "sympy.core.expr::Expr"
+        },
+        {
+          "path": "sympy/parsing/sympy_parser.py",
+          "start_line": 916,
+          "end_line": 1026,
+          "symbol": "sympy.parsing.sympy_parser::parse_expr",
+          "fix": true
+        },
+        {
+          "path": "sympy/parsing/ast_parser.py",
+          "start_line": 64,
+          "end_line": 79,
+          "symbol": "sympy.parsing.ast_parser::parse_expr"
         }
       ]
     }

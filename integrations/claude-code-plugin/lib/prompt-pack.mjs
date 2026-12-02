@@ -366,9 +366,9 @@ export const pickAsked = (body) => body?.rerank === PICK;
  *  settings), or `minConfidence` when the caller names one. Low risk says the
  *  index probably holds code about the prompt: a prompt about another
  *  repository usually reads medium or high, and about one in five still read
- *  low. It does not say the pointers are the right ones, and it says nothing
- *  of one rank: a file to change was among the first three for about two
- *  prompts in three, so for a prompt that names none of the answer's places
+ *  low. It does not say the pointers are the right ones: a file to change was
+ *  among the first three for about two prompts in three. It says nothing of
+ *  one rank either, so for a prompt that names none of the answer's places
  *  `places` sends the first only. A search with no semantic leg (no embedding
  *  model, a failed leg) reads medium. The model re-reads the pointers on
  *  every later request, so a medium or high risk sends none. */
@@ -565,7 +565,8 @@ export const LONG_RANGE_LINES = 200;
 /**
  * The pointers a search answer sends: the units that pass the place test
  * (`isPlace`), in rank order, at most `cap`, and no range inside another;
- * the first of them only, when the prompt speaks of none of them. The
+ * the first of them only, when the prompt speaks of none of them and the
+ * answer is not a `picked` one. The
  * model re-reads the pointers on every later request, so a unit that fails
  * the test is not carried by one that passes. The test reads a unit's path
  * and kind: it does not say the fix is made there, and no rule here drops an
@@ -586,15 +587,10 @@ export const LONG_RANGE_LINES = 200;
  * (`namesDefinition`) or its file (`namesFile`), or when the place is one
  * only because of what `query` asks for: a test, a document, module-level
  * code. An answer with no such place was matched by resemblance alone, and
- * neither the low-risk label nor the pick's confidence says anything of a
- * result below the first, so only the first is sent: a session can read a
- * listed range whose name resembles its task before it searches. On 23
- * recorded bug reports whose fix is known, the five pointers below the first
- * of the lists whose report names none of their pointers were on no file the
- * fix changed; of the 34 below the first of the other lists, 17 were, four
- * of them pointers the report does not name. So a pointer is not held to
- * being named itself, and each of the 18 lists that held a pointer on such a
- * file still does (tests/fixtures/pointer-ranks.json).
+ * the low-risk label says nothing of a result below the first, so only the
+ * first is sent. One place spoken of sends the list whole: a pointer is not
+ * held to being named itself. The recorded lists the rule was read from, and
+ * what it leaves out of them, are tests/fixtures/pointer-ranks.json.
  *
  * `query` is the text the search was asked with (it says whether tests or
  * documentation were asked for) and `text` the prompt (it says what is named:
@@ -602,7 +598,8 @@ export const LONG_RANGE_LINES = 200;
  * what not to edit and in a pasted traceback). For a `picked` answer the
  * server's confidence is in its first result, and the pick was measured on
  * its first `cap`: when the first is no place nothing is sent, and no result
- * below them is.
+ * below them is. A model read the prompt to choose them, so they are sent
+ * whether or not the prompt names one.
  */
 export function places(res, { query, text = query, cap = 3, picked = false } = {}) {
   const asks = { tests: asksForTests(query), docs: asksForDocs(query) };
@@ -637,7 +634,7 @@ export function places(res, { query, text = query, cap = 3, picked = false } = {
   const list = ranked.filter((unit) => sent.has(unit) && apart(unit)).slice(0, cap);
   const spoken = (unit) =>
     named(unit) || namesFile(prompt, String(unit.path || "")) || !isPlace(unit, { tests: false, docs: false }, prompt);
-  return ranked.some(spoken) ? list : list.slice(0, 1);
+  return picked || ranked.some(spoken) ? list : list.slice(0, 1);
 }
 
 export function pointerOf(unit) {

@@ -457,7 +457,8 @@ host writes itself when a background command ends (it opens with
   A place is named by its definition or by its file, and a test, a document
   or module-level code the request asks for counts as named. One such place
   and the list is sent whole; with none the index's low-risk label says
-  nothing of one rank ([hooks](hooks/HOOKS.md)).
+  nothing of one rank. A list the pick model chose is sent whole
+  ([hooks](hooks/HOOKS.md)).
 - **`/loom:loom-status` says why pointers do or do not arrive.** Its
   `pointers` line gives the mode, the option as set, whether this Loom holds
   the checkout's own repository, whether the token reads that index, the

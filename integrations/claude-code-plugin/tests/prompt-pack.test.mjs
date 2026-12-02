@@ -38,7 +38,7 @@ const INTENT = JSON.parse(readFileSync(new URL("./fixtures/search-intent.json", 
 // tests/unit/test_sdk_pointer_block.py and sdk/typescript/src/pointers.test.ts
 // run the same cases.
 const BLOCKS = JSON.parse(readFileSync(new URL("./fixtures/pointer-block.json", import.meta.url), "utf8"));
-// Pointer lists the hook sent for bug reports whose fix is known.
+// Recorded pointer lists for bug reports whose fix is known.
 const RANKS = JSON.parse(readFileSync(new URL("./fixtures/pointer-ranks.json", import.meta.url), "utf8"));
 
 const RES = {
@@ -354,18 +354,18 @@ test("a prompt that speaks of none of the answer's places gets the first only", 
   const second = at("Uploader::retry_after", 50, 80, "pkg/io/upload.py");
   const third = at("Session::close", 5, 30, "pkg/io/session.py");
   const results = [first, second, third];
-  // Neither the low-risk label nor a pick says anything of a rank below the first.
-  for (const picked of [false, true]) {
-    const of = (text) => places({ results }, { query: text, picked });
-    assert.deepEqual(of("the upload fails after one bucket timeout"), [first]);
-    // One definition the prompt names, the last segment of its name as a whole word, and the list is sent.
-    assert.deepEqual(of("retry_after is ignored when the upload fails"), results);
-    assert.deepEqual(of("retry_after_seconds is ignored when the upload fails"), [first]);
-    // So does one file, as the place test reads a file's name, and the first place counts as any other.
-    assert.deepEqual(of("the upload fails and pkg/io/session.py leaks a socket"), results);
-    assert.deepEqual(of("session.py leaks a socket when the upload fails"), results);
-    assert.deepEqual(of("Uploader.send() fails after one bucket timeout"), results);
-  }
+  // The low-risk label says nothing of a rank below the first.
+  const of = (text) => places({ results }, { query: text });
+  assert.deepEqual(of("the upload fails after one bucket timeout"), [first]);
+  // One definition the prompt names, the last segment of its name as a whole word, and the list is sent.
+  assert.deepEqual(of("retry_after is ignored when the upload fails"), results);
+  assert.deepEqual(of("retry_after_seconds is ignored when the upload fails"), [first]);
+  // So does one file, as the place test reads a file's name, and the first place counts as any other.
+  assert.deepEqual(of("the upload fails and pkg/io/session.py leaks a socket"), results);
+  assert.deepEqual(of("session.py leaks a socket when the upload fails"), results);
+  assert.deepEqual(of("Uploader.send() fails after one bucket timeout"), results);
+  // A picked answer is a list a model chose for the prompt: it is sent whole.
+  assert.deepEqual(places({ results }, { query: "the upload fails after one bucket timeout", picked: true }), results);
   // The first pointer is the first place: a unit that is none does not count as one.
   const header = { path: "pkg/io/upload.py", start_line: 1, end_line: 4, kind: "file_header" };
   assert.deepEqual(sent([header, second, third], "the upload fails after one bucket timeout"), [second]);
@@ -399,20 +399,29 @@ const tally = (lists) => {
       symbol,
       kind: symbol ? "function" : "other",
     }));
+    const of = (unit) => list.pointers[results.indexOf(unit)];
+    const sent = results.filter((unit) => !of(unit).unsent);
     const kept = places({ results }, { query: (list.asks || []).join(" "), text: list.names.join("\n") });
     // What is left out is below the first, in a list the rule sends one pointer of.
-    for (const [rank, pointer] of list.pointers.entries())
-      assert.equal(Boolean(pointer.left_out), rank > 0 && kept.length === 1);
+    for (const [rank, unit] of sent.entries()) assert.equal(Boolean(of(unit).left_out), rank > 0 && kept.length === 1);
     assert.deepEqual(
       kept,
-      results.filter((_, rank) => !list.pointers[rank].left_out),
+      sent.filter((unit) => !of(unit).left_out),
+      list.report,
     );
-    const onFix = (units) => units.some((unit) => list.pointers.find((p) => p.path === unit.path).fix);
-    [results.length, kept.length, onFix(results) ? 1 : 0, onFix(kept) ? 1 : 0].forEach((n, at) => {
+    const onFix = (units) => units.some((unit) => of(unit).fix);
+    [sent.length, kept.length, onFix(sent) ? 1 : 0, onFix(kept) ? 1 : 0].forEach((n, at) => {
       counts[at + 1] += n;
     });
   }
   return counts;
+};
+
+/** The pointers below the first of each list: the ones the rule leaves out and the ones it sends, each with those on a fix file. */
+const below = (lists) => {
+  const pointers = lists.flatMap((list) => list.pointers.filter((p) => !p.unsent).slice(1));
+  const count = (some) => [some.length, some.filter((p) => p.fix).length];
+  return [count(pointers.filter((p) => p.left_out)), count(pointers.filter((p) => !p.left_out))];
 };
 
 test("recorded lists of answers the pick was not asked for keep their first pointer only when the prompt speaks of none", () => {
@@ -421,11 +430,22 @@ test("recorded lists of answers the pick was not asked for keep their first poin
 
 test("on recorded reports whose fix is known no list loses its pointer on a fix file", () => {
   assert.deepEqual(tally(RANKS.reports), [23, 62, 57, 18, 18]);
-  // Below the first: none of the five left out was on a file the fix changed, and 17 of the 34 sent were.
-  const below = RANKS.reports.flatMap((list) => list.pointers.slice(1));
-  const count = (pointers) => [pointers.length, pointers.filter((p) => p.fix).length];
-  assert.deepEqual(count(below.filter((p) => p.left_out)), [5, 0]);
-  assert.deepEqual(count(below.filter((p) => !p.left_out)), [34, 17]);
+  assert.deepEqual(tally(RANKS.others), [33, 79, 77, 25, 25]);
+  // Below the first: none of the seven left out was on a file the fix changed, and 28 of the 78 sent were.
+  assert.deepEqual(below(RANKS.reports), [
+    [5, 0],
+    [34, 17],
+  ]);
+  assert.deepEqual(below(RANKS.others), [
+    [2, 0],
+    [44, 11],
+  ]);
+  // The six lists that name none of their pointers are the reports of three repositories, four of them of one.
+  const cut = [...RANKS.reports, ...RANKS.others].filter((list) => list.pointers.some((p) => p.left_out));
+  assert.deepEqual(
+    cut.map((list) => list.report.split("#")[0]),
+    [...Array(4).fill("pylint-dev/pylint"), "sphinx-doc/sphinx", "sympy/sympy"],
+  );
 });
 
 test("a range over the stated length is pointed at by its first line and its length", () => {

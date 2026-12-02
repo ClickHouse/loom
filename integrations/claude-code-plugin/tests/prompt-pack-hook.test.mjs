@@ -740,9 +740,9 @@ test("search pointers follow the index's own risk label unless a confidence is n
 });
 
 test("with the pick option on, a bug report's pointers are sent only on the model's high confidence", async (t) => {
-  // Both name a definition of the answer: a prompt that names none of its places gets the first only.
-  const unnamed = "The parser crashes on a nested record prefix that ends with a dot";
-  const report = `${unnamed}: combine3 never sees it`;
+  const report = "The parser crashes on a nested record prefix that ends with a dot";
+  // With no pick a prompt names a place of its answer, or it gets the first only.
+  const named = `${report}: combine3 never sees it`;
   const question = "How does combine4 join nested record prefixes before validation?";
   const results = [1, 2, 3, 4].map((n) => ({
     path: `src/parser${n}.py`,
@@ -758,21 +758,19 @@ test("with the pick option on, a bug report's pointers are sent only on the mode
 
   // off: the request and the answer are the ones without the option
   const off = await contractFixture(t, answer("medium"), { LOOM_PROMPT_PACK_TOP_K: "4" });
-  assert.match(context(await off.ask(report)), /src\/parser4\.py:10-14 combine4/);
+  assert.match(context(await off.ask(named)), /src\/parser4\.py:10-14 combine4/);
   assert.equal(off.seen[0].body.rerank, "none");
 
   for (const option of [{ LOOM_PROMPT_PACK_PICK: "on" }, { CLAUDE_PLUGIN_OPTION_PROMPT_PACK_PICK: "true" }]) {
     const sure = await contractFixture(t, answer("high"), { ...option, LOOM_PROMPT_PACK_TOP_K: "4" });
     const sent = context(await sure.ask(report));
     assert.equal(sure.seen[0].body.rerank, "builtin:pick");
-    // at most three pointers of a picked answer, whatever the page holds
+    // at most three pointers of a picked answer, whatever the page holds, and all three though the report names none
     assert.match(sent, /src\/parser3\.py:10-14 combine3/);
     assert.doesNotMatch(sent, /parser4/);
-    // the confidence is in the first pick: a report that names none of the picks gets that one
-    assert.match(context(await sure.ask(unnamed)), /^[^\n]+\n- src\/parser1\.py:10-14 combine1$/);
     // a question is not a bug report: no pick is asked and the answer is sent as before
     assert.match(context(await sure.ask(question)), /src\/parser4\.py:10-14 combine4/);
-    assert.equal(sure.seen[2].body.rerank, "none");
+    assert.equal(sure.seen[1].body.rerank, "none");
     // The pick is the one model call asked for: no model-backed leg beside it.
     assert.equal(sure.seen[0].body.llm_legs, "none");
   }
@@ -788,7 +786,7 @@ test("with the pick option on, a bug report's pointers are sent only on the mode
   const misplaced = await contractFixture(t, reply, { LOOM_PROMPT_PACK_PICK: "on" });
   assert.deepEqual(await misplaced.ask(report), { code: 0, out: "", err: "" });
   const unpicked = await contractFixture(t, reply);
-  assert.match(context(await unpicked.ask(report)), /^[^\n]+\n- src\/parser2\.py:10-14 combine2\n/);
+  assert.match(context(await unpicked.ask(named)), /^[^\n]+\n- src\/parser2\.py:10-14 combine2\n/);
   // the environment outranks the install option
   const env = { LOOM_PROMPT_PACK_PICK: "off", CLAUDE_PLUGIN_OPTION_PROMPT_PACK_PICK: "true" };
   const stays = await contractFixture(t, answer(""), env);

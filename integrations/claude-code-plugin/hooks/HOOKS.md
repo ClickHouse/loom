@@ -828,17 +828,22 @@ in.
   file, each as above, or when the place is one only because of what the
   request asks for: a test, a document, module-level code. One such place
   and the list is sent whole. With none the answer was matched by
-  resemblance alone: neither the low-risk label nor a pick's confidence
-  says anything of a result below the first, and a session can read a
-  listed range whose name resembles its task before it searches. On 23
-  recorded bug reports whose fix is known, the five pointers below the first
-  of the lists whose report names none of their pointers were on no file the
-  fix changed; of the 34 below the first of the other lists 17 were, four of
-  them pointers the report does not name, so a pointer is not held to being
-  named itself. Each of the 18 lists that held a pointer on such a file
-  still does (`tests/fixtures/pointer-ranks.json`). For a
-  picked answer (`LOOM_PROMPT_PACK_PICK`) the model's confidence is in its
-  first result, and the pick was measured on its first three: when the first is no place nothing is sent, and no result below the third is. The low-risk label
+  resemblance alone: the low-risk label says nothing of a result below the
+  first, and the model re-reads every pointer on every later request. The
+  rule was read from 23 recorded bug reports whose fix is known: four of
+  them, all of one repository, name none of their list's pointers. Of 33
+  further reports of eight repositories two do. The seven pointers left out
+  of those six lists were on no file the fix changed; of the 78 below the
+  first that are still sent 28 were, six of them pointers the report does
+  not name, so a pointer is not held to being named itself. Each of the 43
+  lists that held a pointer on such a file still does
+  (`tests/fixtures/pointer-ranks.json`). Seven pointers are too few to show
+  that what is left out is worse than what is sent, and no session was
+  recorded with the rule. A picked answer (`LOOM_PROMPT_PACK_PICK`) is sent
+  whether or not the prompt names one of its places: a model read the prompt
+  to choose them. Its confidence is in its first result, and the pick was
+  measured on its first three: when the first is no place nothing is sent,
+  and no result below the third is. The low-risk label
   says the index holds code about the prompt, not that the pointers are where
   a fix is made, and no field of the answer tells the two apart. The place
   test reads a unit's path and kind and does not tell them apart either: an
@@ -888,9 +893,7 @@ in.
   `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS` (6,000 ms), and the server pays for the
   call. The pick was measured on bug reports of public repositories a model
   may know: there about three lists in ten were sent and about four in five
-  of them held a definition the fix changed among their first three results
-  (not the list that is sent: a report that names none of them gets the
-  first only, and that list was not measured), and about three quarters of
+  of them held a definition the fix changed, and about three quarters of
   the pick's gain was on reports where the model could name the changed
   function with no index, so the gain on private code is unconfirmed. The
   predicted effect on a session's total cost is small, about 1% on the
