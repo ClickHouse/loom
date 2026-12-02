@@ -25,6 +25,8 @@ from server.code.store.index.symbol_rank import (
 from server.core.ch_params import FIELD_BYTES, chunks
 
 NameCandidates = dict[str, list[tuple[str, str, str]]]
+# The kinds `functions_for_paths` reads unless asked for others.
+FUNCTION_KINDS: tuple[str, ...] = ("function", "method", "fixture")
 
 
 def _concat_key_parts(refs: list[str]) -> str:
@@ -415,7 +417,7 @@ class SymbolsMixin(CodeRepoBase):
         paths: list[str],
         *,
         limit: int = 400,
-        kinds: tuple[str, ...] = ("function", "method", "fixture"),
+        kinds: tuple[str, ...] = FUNCTION_KINDS,
         with_extent_only: bool = False,
         per_statement: int = 20,
         with_revision: bool = False,

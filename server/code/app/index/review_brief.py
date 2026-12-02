@@ -66,6 +66,8 @@ from dataclasses import dataclass, field
 from typing import Any, Literal, get_args
 
 from server.code.domain.anchor import bare_name, mentions
+from server.code.domain.index.epistemic import CAUSE_UNMAPPED
+from server.code.domain.index.verdicts import ABSTAIN_VERDICTS
 from server.memory.domain import code_change
 
 logger = logging.getLogger(__name__)
@@ -424,7 +426,10 @@ def section(
     causes: list[str] | None = None,
     rows: list[dict[str, Any]] | None = None,
     note: str = "",
+    failed: list[str] | None = None,
 ) -> dict[str, Any]:
+    """One section. `failed` names the reads of it that raised (`failure_cause`), which are
+    among its `causes` too; the key rides only when there are any."""
     rows = rows or []
     out: dict[str, Any] = {
         "status": status if rows or status != SERVED else EMPTY,
@@ -438,6 +443,8 @@ def section(
     }
     if note:
         out["note"] = note
+    if failed:
+        out["failed"] = list(failed)
     return out
 
 
@@ -446,23 +453,18 @@ def failure_cause(op: str, exc: BaseException) -> str:
     return f"{op}:{type(exc).__name__}"
 
 
-# `failure_cause`'s shape; no other cause has an upper-case word after its colon.
-_FAILURE_CAUSE = re.compile(r"^[a-z_.]+:[A-Z]\w*$")
-
-
 def failed_reads(sections: dict[str, dict[str, Any]]) -> list[str]:
-    """`<section>:<cause>` for each read of the brief's sections that raised. A brief with
-    any is served and not stored, so the next read builds it again."""
+    """`<section>:<read>` for each read of the brief's sections that raised (a section's
+    `failed`). A brief with any is served and not stored, so the next read builds it
+    again."""
     return [
-        f"{name}:{c}"
-        for name, sec in sections.items()
-        for c in (sec or {}).get("causes") or []
-        if _FAILURE_CAUSE.match(str(c))
+        f"{name}:{c}" for name, sec in sections.items() for c in (sec or {}).get("failed") or []
     ]
 
 
 def failed_section(op: str, exc: BaseException) -> dict[str, Any]:
-    return section(FAILED, verdict="unknown", causes=[failure_cause(op, exc)])
+    cause = failure_cause(op, exc)
+    return section(FAILED, verdict="unknown", causes=[cause], failed=[cause])
 
 
 def tier_sections(
@@ -550,8 +552,8 @@ _SETTLED_HISTORY = frozenset({"clean", "file_fixes", "no_symbols"})
 _SETTLED_SETTINGS = frozenset({"none", "known", "not_a_setting"})
 _SETTLED_RATIONALE = frozenset({"clear", "none"})
 # A symbols verdict under which the brief cannot say which functions the PR touched: the
-# section failed (`unknown`) or the index could not answer (`verdicts.ABSTAIN_VERDICTS`).
-_UNREAD_SYMBOLS = frozenset({"unknown", "not_covered", "no_match"})
+# section failed (`unknown`) or the index could not answer.
+_UNREAD_SYMBOLS = frozenset({"unknown", *ABSTAIN_VERDICTS})
 
 
 def brief_verdict(
@@ -603,10 +605,13 @@ def brief_verdict(
         unread.append("paths:no_paths")
     if v["symbols"] in _UNREAD_SYMBOLS:
         unread.append(f"symbols:{v['symbols']}")
+    # a read that raised, a cap, and lines impact mapped to no function (outside every
+    # definition, in a class body or in a source file with none)
+    failed = set(symbols.get("failed") or [])
     unread += [
         f"symbols:{c}"
         for c in symbols.get("causes") or []
-        if c.startswith(NOT_READ) or _FAILURE_CAUSE.match(c)
+        if c.startswith(NOT_READ) or c == CAUSE_UNMAPPED or c in failed
     ]
     if overlay_note:
         unread.append("overlay:partial")
@@ -653,23 +658,25 @@ WIRING_KINDS: tuple[str, ...] = (
     WIRING_CONSTRUCTOR,
     WIRING_ONE_LINE,
 )
-_FACTORY_NAME = "create"  # the factory of `registration.INTERFACE_METHODS`
 _PY_CONSTRUCTORS = ("__init__", "__new__")
 
 
-def wiring_kind(qualified_name: str, *, lines: int) -> str:
+def wiring_kind(qualified_name: str, *, lines: int, path: str) -> str:
     """The wiring kind of a touched function by the index's own name rules, '' for any
-    other function: a registration function (`registration.is_registration_caller`), a
-    factory, a constructor (`edges_treesitter.is_constructor_name`, or a Python
-    `__init__` / `__new__`), or a definition `lines` (its parser extent; 0 when unknown)
-    says is one line, such as `bool isDeterministic() const override { return false; }`."""
+    other function: a registration function of a C++ file (the registry convention
+    `registration.is_registration_caller` models, and the one the edge extractor binds),
+    a factory (the `create` of `registration.INTERFACE_METHODS`), a constructor
+    (`edges_treesitter.is_constructor_name`, or a Python `__init__` / `__new__`), or a
+    definition `lines` (its parser extent; 0 when unknown) says is one line, such as
+    `bool isDeterministic() const override { return false; }`."""
     from server.code.domain.extract.edges_treesitter import is_constructor_name
-    from server.code.domain.extract.registration import is_registration_caller
+    from server.code.domain.extract.registration import INTERFACE_METHODS, is_registration_caller
+    from server.code.domain.extract.treesitter import lang_for_path
 
-    if is_registration_caller(qualified_name):
+    if lang_for_path(path) == "cpp" and is_registration_caller(qualified_name):
         return WIRING_REGISTRATION
     bare = class_member(qualified_name)[1]
-    if bare == _FACTORY_NAME:
+    if bare == INTERFACE_METHODS[0]:
         return WIRING_FACTORY
     if is_constructor_name(qualified_name) or bare in _PY_CONSTRUCTORS:
         return WIRING_CONSTRUCTOR

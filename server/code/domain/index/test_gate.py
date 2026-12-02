@@ -43,6 +43,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import PurePosixPath
 from typing import Any
 
@@ -281,6 +282,10 @@ def _is_lead(row: dict[str, Any]) -> bool:
 # executing a touched definition is a `coverage` row of its own, so a run left here
 # executed some line of the file, as a suite that calls every function does for every one.
 _COCHANGE, _NAMED, _RUN_ONLY = 0, 1, 2
+# A test-map row of a test changed together with the file stands among the call chains,
+# after a direct one and ahead of a chain through another definition: merged PRs that
+# changed both are surer evidence than a path the graph walks to reach it.
+_COCHANGE_HOP = 1.5
 
 
 def _map_class(methods: list[str] | None) -> int:
@@ -394,26 +399,7 @@ def _test_rows(
             callees=callees,
         )
 
-    def order(r: dict[str, Any]) -> tuple[Any, ...]:
-        """A row named after an edited module stands at `_NAMED_ORDER` unless its kind is
-        stronger. Within a kind: a file a call chain names a test in, the nearest hop
-        first, then the file that links to more of the touched definitions, then the one
-        with more tests doing so (a module's own test file calls it from many tests, a
-        bystander from one), then the surer test-map class, then the more specific map
-        row: the file whose tests run lines few other tests reach. The path only makes the
-        order total."""
-        return (
-            min(_ORDER[r["why"]], _NAMED_ORDER) if "named_for" in r else _ORDER[r["why"]],
-            "hop" not in r,
-            int(r.get("hop") or 0),
-            -rank.get(r["test_path"], (0, 0))[0],
-            -rank.get(r["test_path"], (0, 0))[1],
-            -int(r.get("callees") or 0),
-            map_class.get(r["test_path"], _COCHANGE),
-            -float(r.get("confidence") or 0.0),
-            r["test_path"],
-        )
-
+    order = partial(_row_order, rank=rank, map_class=map_class)
     ordered = sorted(rows.values(), key=order)
     leads = [r for r in ordered if _is_lead(r)]
     if len(leads) <= SHORT_LIST:
@@ -427,6 +413,32 @@ def _test_rows(
     }
     kept = [r for r in ordered if not _is_lead(r) or id(r) in shown]
     return kept, linked, len(ordered) - len(kept)
+
+
+def _row_order(
+    r: dict[str, Any], *, rank: dict[str, tuple[int, int]], map_class: dict[str, int]
+) -> tuple[Any, ...]:
+    """A row named after an edited module stands at `_NAMED_ORDER` unless its kind is
+    stronger, and a co-change test-map row at `_COCHANGE_HOP` among the call chains.
+    Within a kind: a file a call chain names a test in, the nearest hop first, then the
+    file that links to more of the touched definitions (`rank`), then the one with more
+    tests doing so (a module's own test file calls it from many tests, a bystander from
+    one), then the surer test-map class, then the more specific map row: the file whose
+    tests run lines few other tests reach. The path only makes the order total."""
+    cochange = r["why"] == TEST_MAP and map_class.get(r["test_path"]) == _COCHANGE
+    kind = _ORDER[STATIC_CALL] if cochange else _ORDER[r["why"]]
+    hop = _COCHANGE_HOP if cochange else r.get("hop")
+    return (
+        min(kind, _NAMED_ORDER) if "named_for" in r else kind,
+        hop is None,
+        float(hop or 0),
+        -rank.get(r["test_path"], (0, 0))[0],
+        -rank.get(r["test_path"], (0, 0))[1],
+        -int(r.get("callees") or 0),
+        map_class.get(r["test_path"], _COCHANGE),
+        -float(r.get("confidence") or 0.0),
+        r["test_path"],
+    )
 
 
 def build_gate(inp: GateInputs) -> Gate:

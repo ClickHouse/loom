@@ -157,7 +157,9 @@ class _Repo:
         self.calls.append(("functions_for_paths", paths))
         return FN_ROWS
 
-    async def caller_counts(self, org: str, ns: str, ids: list[str]) -> dict[str, dict[str, int]]:
+    async def caller_counts(
+        self, org: str, ns: str, ids: dict[str, str]
+    ) -> dict[str, dict[str, int]]:
         return {"s-load-scip": {"call_sites": 3, "registration": 0}}
 
     async def edges_for_symbols(

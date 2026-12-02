@@ -667,7 +667,9 @@ class CodeImpactOutput(_LessonsOut):
     # treesitter_only_files, external_calls, ctor_edges_absent (a
     # constructor seed with no edge in an index that predates constructor
     # calls through factories), truncated (the walk or its page stopped short
-    # of the graph)}.
+    # of the graph), unmapped_changes (diff shape: a changed source line sits in
+    # no function the index holds, such as module-level code, a class body or a
+    # file with no definition)}.
     epistemic: str = "lower_bound"
     # Why `epistemic` is `lower_bound`, from the set above; empty when it is `exact`.
     causes: list[str] = Field(default_factory=list)

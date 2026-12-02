@@ -179,8 +179,9 @@ class CodeReviewBriefOutput(BaseModel):
     # deleted_lines_blamed
     decisions: dict[str, bool] = Field(default_factory=dict)
     # name -> {status, verdict, epistemic, causes, rows, rows_total, tokens, truncated};
-    # `symbols` adds `collapsed` ({registration | factory | constructor | one_line: count})
-    # for the wiring the PR adds that it lists as counts, not rows.
+    # `failed` names the reads of a section that raised, among its causes; `symbols` adds
+    # `collapsed` ({registration | factory | constructor | one_line: count}) for the
+    # wiring the PR adds that it lists as counts, not rows.
     sections: dict[str, dict[str, Any]] = Field(default_factory=dict)
     # Id of this call's trace row; pass it to `code.outcome`.
     trace_run_id: str = ""

@@ -382,6 +382,29 @@ def test_the_leads_beside_a_row_that_is_not_one_are_cut_to_four() -> None:
     assert [r["why"] for r in filled.tests] == ["test_map"] and filled.tests_unnamed == 7
 
 
+def test_a_test_changed_with_the_file_is_named_ahead_of_longer_call_chains() -> None:
+    """Beside a direct test and four chains of two calls, the test-map row of a test that
+    changed together with the file is named after the direct test and the longer chains
+    give way to it; a test-map row that only names the file does not."""
+    direct = {"d": _node("test_d", "tests/test_direct.py", 1, ["s1"])}
+    rows = {**_chains([2] * 4), **direct}
+    cochange = {
+        "test_path": "tests/test_history.py",
+        "src_path": "src/a.py",
+        "confidence": 0.2,
+        "methods": ["pr_cooccurrence"],
+    }
+    gate = _leads(impacted=rows, test_map=[cochange])
+    assert [r["test_path"] for r in gate.tests] == [
+        "tests/test_direct.py",
+        "tests/test_history.py",
+        *[f"tests/test_f0{i}.py" for i in range(3)],
+    ]
+    assert gate.tests_unnamed == 1
+    named = _leads(impacted=rows, test_map=[{**cochange, "methods": ["path_convention"]}])
+    assert "tests/test_history.py" not in [r["test_path"] for r in named.tests]
+
+
 def test_map_rows_rank_by_what_ties_them_to_the_file_and_are_cut_beside_a_changed_test() -> None:
     """A changed test beside ninety-three map rows of one source file: the row that changed
     with the file, then the rows that name it, then a suite only a coverage run ties to it,

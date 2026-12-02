@@ -9,7 +9,7 @@ from __future__ import annotations
 import dataclasses
 import json
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, ClassVar
 
 import pytest
 
@@ -17,6 +17,7 @@ import server.code.app.review_brief as h
 from server.code.api.models_review import CodeReviewBriefInput
 from server.code.app.index import review_brief as rb
 from server.code.app.index import review_brief_build, review_brief_sources
+from tests.unit import clickhouse_local
 
 pytestmark = pytest.mark.usefixtures("mirror_here")
 
@@ -192,9 +193,21 @@ def test_the_brief_verdict_is_read_off_the_section_verdicts() -> None:
         "unsettled",
         ["paths:no_paths"],
     )
-    assert rb.brief_verdict(secs(symbols=("unknown", ["code.impact:TimeoutError"]))) == (
+    raised = secs(symbols=("unknown", ["code.impact:TimeoutError"]))
+    raised["symbols"]["failed"] = ["code.impact:TimeoutError"]
+    assert rb.brief_verdict(raised) == (
         "unsettled",
         ["symbols:unknown", "symbols:code.impact:TimeoutError"],
+    )
+    # a changed source line impact mapped to no function: its check did not run
+    assert rb.brief_verdict(secs(symbols=("touched", ["unmapped_changes"]))) == (
+        "unsettled",
+        ["symbols:unmapped_changes"],
+    )
+    # what impact did not read of the PR
+    assert rb.brief_verdict(secs(paths=("src", ["diff_cut", "not_read:11"]))) == (
+        "unsettled",
+        ["paths:diff_cut", "paths:not_read:11"],
     )
     assert rb.brief_verdict(secs(paths="no_src", symbols="not_covered")) == (
         "unsettled",
@@ -257,16 +270,27 @@ def test_the_brief_verdict_is_read_off_the_section_verdicts() -> None:
 
 
 def test_wiring_kinds_are_the_index_name_rules() -> None:
-    assert rb.wiring_kind("DB::REGISTER_FUNCTION", lines=12) == "registration"
-    assert rb.wiring_kind("DB::registerStorageMergeTree", lines=40) == "registration"
-    assert rb.wiring_kind("DB::FunctionGetMacro::create(ContextPtr)", lines=4) == "factory"
-    assert rb.wiring_kind("DB::FunctionGetMacro::FunctionGetMacro", lines=3) == "constructor"
-    assert rb.wiring_kind("pkg::mod::Widget::__init__", lines=5) == "constructor"
-    assert rb.wiring_kind("DB::FunctionGetMacro::isDeterministic", lines=1) == "one_line"
+    cpp = "src/Functions/getMacro.cpp"
+    assert rb.wiring_kind("DB::REGISTER_FUNCTION", lines=12, path=cpp) == "registration"
+    assert rb.wiring_kind("DB::registerStorageMergeTree", lines=40, path=cpp) == "registration"
+    # the registry convention is C++'s: a Python `registerHandler` is a function
+    assert rb.wiring_kind("pkg.api.registerHandler", lines=2, path="pkg/api.py") == ""
+    assert rb.wiring_kind("DB::FunctionGetMacro::create(ContextPtr)", lines=4, path=cpp) == (
+        "factory"
+    )
+    assert rb.wiring_kind("DB::FunctionGetMacro::FunctionGetMacro", lines=3, path=cpp) == (
+        "constructor"
+    )
+    assert rb.wiring_kind("pkg::mod::Widget::__init__", lines=5, path="pkg/mod.py") == (
+        "constructor"
+    )
+    assert rb.wiring_kind("DB::FunctionGetMacro::isDeterministic", lines=1, path=cpp) == (
+        "one_line"
+    )
     # a function of more lines, or of an extent the index does not hold, is not wiring
-    assert rb.wiring_kind("DB::FunctionGetMacro::isDeterministic", lines=0) == ""
-    assert rb.wiring_kind("DB::FunctionGetMacro::executeImpl", lines=30) == ""
-    assert rb.wiring_kind("DB::Widget::~Widget", lines=3) == ""
+    assert rb.wiring_kind("DB::FunctionGetMacro::isDeterministic", lines=0, path=cpp) == ""
+    assert rb.wiring_kind("DB::FunctionGetMacro::executeImpl", lines=30, path=cpp) == ""
+    assert rb.wiring_kind("DB::Widget::~Widget", lines=3, path=cpp) == ""
     # the compiler tier's file-local scope and the parser's name agree on class and member
     anon = "DB::$anonymous_namespace_src/Functions/getMacro.cpp::FunctionGetMacro::create(int)"
     assert rb.class_member(anon) == rb.class_member("DB::FunctionGetMacro::create")
@@ -358,7 +382,9 @@ class _Repo:
             },
         ]
 
-    async def caller_counts(self, org: str, ns: str, ids: list[str]) -> dict[str, dict[str, int]]:
+    async def caller_counts(
+        self, org: str, ns: str, ids: dict[str, str]
+    ) -> dict[str, dict[str, int]]:
         assert set(ids) == {"s-load-scip", "s-other"}  # scip id preferred per (path, name)
         # The count comes with how many sites are registration functions
         return {"s-load-scip": {"call_sites": 7, "registration": 2}}
@@ -408,16 +434,23 @@ def _impact_out() -> dict[str, Any]:
 class _Calls:
     """Canned op outputs keyed by op; records every call body."""
 
-    def __init__(self, *, fail: set[str] = frozenset(), history_fixes: int = 1) -> None:
+    def __init__(
+        self,
+        *,
+        fail: set[str] = frozenset(),
+        history_fixes: int = 1,
+        error: type[Exception] = RuntimeError,
+    ) -> None:
         # one touched function has a fix PR that names it; the other only file-level fixes
         self.calls: list[tuple[str, dict[str, Any]]] = []
         self.fail = set(fail)
+        self.error = error
         self.history_fixes = history_fixes
 
     async def __call__(self, op: str, body: dict[str, Any]) -> dict[str, Any]:
         self.calls.append((op, body))
         if op in self.fail:
-            raise RuntimeError(f"{op} down")
+            raise self.error(f"{op} down")
         assert body["org"] == ORG and body["namespace"] == NS
         if op == "code.impact":
             return _impact_out()
@@ -690,28 +723,86 @@ async def test_a_failing_op_fails_its_section_open_and_the_rest_stand() -> None:
     }
     assert secs["history"]["verdict"] == "no_symbols"
     assert secs["settings"]["verdict"] == "randomized"  # settings come off the diff, not off impact
-    # every claim, record and setting read raised: no subject was checked, so the brief
-    # is open on each, never `nothing_to_check`
+    # every claim, record and setting read raised (an exception class of any spelling,
+    # `zlib.error`): no subject was checked, so the brief is open on each, never
+    # `nothing_to_check`, and each section records the reads that raised
+    import zlib
+
+    failing = {"code.coverage_claim", "code.symbol_history", "code.setting_facts"}
     payload = await review_brief_build.build_brief(
         _inputs(),
-        call=_Calls(fail={"code.coverage_claim", "code.symbol_history", "code.setting_facts"}),
+        call=_Calls(fail=failing, error=zlib.error),
         repo=_Repo(),
         tracker_rows=_tracker_not_bound,
         now=_fixed_now,
     )
-    assert payload["sections"]["tests"]["verdict"] == "no_subjects"
-    assert rb.brief_verdict(payload["sections"]) == (
+    secs = payload["sections"]
+    assert secs["tests"]["verdict"] == "no_subjects"
+    assert secs["tests"]["failed"] == ["coverage_claim:error"] * 5
+    assert "failed" not in secs["paths"] and "failed" not in secs["blame"]
+    assert set(rb.failed_reads(secs)) == {
+        "tests:coverage_claim:error",
+        "history:symbol_history:error",
+        "settings:setting_facts:error",
+    }
+    assert rb.brief_verdict(secs) == (
         "unsettled",
         [
-            "tests:coverage_claim:RuntimeError",
-            "history:symbol_history:RuntimeError",
-            "settings:setting_facts:RuntimeError",
+            "tests:coverage_claim:error",
+            "history:symbol_history:error",
+            "settings:setting_facts:error",
             "rationale:unread",
         ],
     )
 
 
+class _CutCalls(_Calls):
+    """Impact as it answers a request cut to its caps: the first fifty files, the first
+    `MAX_DIFF_CHARS` of the diff; every coverage claim covered."""
+
+    async def __call__(self, op: str, body: dict[str, Any]) -> dict[str, Any]:
+        if op == "code.coverage_claim":
+            return {"verdict": "covered_by", "strongest_tier": "exact", "tests": []}
+        if op != "code.impact":
+            return await super().__call__(op, body)
+        assert len(body["files"]) == rb.IMPACT_SEED_FILES
+        assert len(body["diff"]) == rb.MAX_DIFF_CHARS
+        return {
+            "touched_symbols": [],
+            "verdict": "no_indexed_paths",
+            "epistemic": "exact",
+            "causes": [],
+            "paths_seen": [{"path": p, "class": "doc"} for p in body["files"]],
+        }
+
+
+@pytest.mark.asyncio
+async def test_what_the_impact_read_left_out_of_the_pr_keeps_the_verdict_open() -> None:
+    """Sixty documents ahead of a settings file whose hunk lies past the diff impact reads:
+    impact sees documents alone, but the paths section classifies every changed path and
+    names the cut, so the brief is not `no_source_change` beside the setting it lists."""
+    docs = [f"docs/en/page{i:02}.md" for i in range(60)]
+    long_line = "x" * 3500
+    filler = "".join(
+        f"diff --git a/{p} b/{p}\n--- a/{p}\n+++ b/{p}\n@@ -1 +1 @@\n-a\n+{long_line}\n"
+        for p in docs
+    )
+    settings_hunk = DIFF.split("diff --git a/src/Core/SettingsChangesHistory.cpp")[0]
+    inp = dataclasses.replace(
+        _inputs(), diff=filler + settings_hunk, changed_paths=[*docs, "src/Core/Settings.cpp"]
+    )
+    payload = await review_brief_build.build_brief(
+        inp, call=_CutCalls(), repo=_Repo(), tracker_rows=_tracker_not_bound, now=_fixed_now
+    )
+    secs = payload["sections"]
+    assert secs["paths"]["verdict"] == "src" and len(secs["paths"]["rows"]) == 61
+    assert secs["paths"]["causes"] == ["diff_cut", "not_read:1"]
+    assert {r["name"] for r in secs["settings"]["rows"]} == {"old_flag", "new_flag"}
+    assert rb.brief_verdict(secs) == ("unsettled", ["paths:diff_cut", "paths:not_read:1"])
+
+
 _MACRO, _SETTING = "src/Functions/getMacro.cpp", "src/Functions/getSetting.cpp"
+_STORAGE, _SCIP_ONLY = "src/Storages/StorageFoo.cpp", "src/Functions/getSettingOrDefault.cpp"
 _FACTORY = "src/Functions/FunctionFactory.cpp"
 _ANON = "DB::$anonymous_namespace_src/Functions/getMacro.cpp::"
 
@@ -721,11 +812,13 @@ def _new_file(path: str, lines: int) -> str:
     return f"diff --git a/{path} b/{path}\n--- /dev/null\n+++ b/{path}\n@@ -0,0 +1,{lines} @@\n{body}\n"
 
 
-# The PR adds two files and changes two lines of the factory: its one-line override at
+# The PR adds four files and changes two lines of the factory: its one-line override at
 # line 20 and `registerFunction` at line 200
 _WIRING_DIFF = (
     _new_file(_MACRO, 100)
     + _new_file(_SETTING, 80)
+    + _new_file(_STORAGE, 80)
+    + _new_file(_SCIP_ONLY, 30)
     + f"diff --git a/{_FACTORY} b/{_FACTORY}\n--- a/{_FACTORY}\n+++ b/{_FACTORY}\n"
     + "@@ -20 +20 @@\n-    bool isDeterministic() const override { return true; }\n"
     + "+    bool isDeterministic() const override { return false; }\n"
@@ -734,8 +827,17 @@ _WIRING_DIFF = (
 
 
 def _fn(
-    sid: str, path: str, qn: str, start: int, end: int, tier: str, kind: str = "function"
+    sid: str,
+    path: str,
+    qn: str,
+    start: int,
+    end: int,
+    tier: str = "treesitter",
+    kind: str = "function",
+    tier_ids: list[str] | None = None,
 ) -> dict[str, Any]:
+    """One definition as `functions_for_paths` serves it: where both tiers hold it, the
+    compiler row with the parser's extent, and `tier_ids` when the two ids differ."""
     return {
         "symbol_id": sid,
         "path": path,
@@ -744,58 +846,105 @@ def _fn(
         "end_line": end,
         "tier": tier,
         "kind": kind,
+        **({"tier_ids": tier_ids} if tier_ids else {}),
     }
 
 
 class _WiringRepo:
-    """A PR that adds two SQL functions: the registrations, factory, constructor and
-    one-line override it adds beside the functions that carry its logic, and the
+    """A PR that adds SQL functions and a storage: the registrations, factory, constructor
+    and one-line override it adds beside the functions that carry its logic, and the
     factory's members it changes."""
+
+    # call sites per edge target id; the parser's ids (`-ts`) carry the sites only the
+    # parser saw
+    SITES: ClassVar[dict[str, tuple[int, int]]] = {
+        "s-ctor-ts": (1, 0),  # `std::make_shared<FunctionGetMacro>` in its own `create`
+        "s-const-ts": (1, 0),  # an adaptor in a file the compiler tier does not build
+        "s-exec": (1, 1),
+        "s-create2": (2, 1),
+        "s-alias": (40, 40),
+        "s-regfn": (300, 300),
+    }
 
     def __init__(self, *, counts_fail: bool = False, edges_fail: bool = False) -> None:
         self.counts_fail, self.edges_fail = counts_fail, edges_fail
         self.asked: list[list[str]] = []
 
     async def functions_for_paths(self, *a: Any, **kw: Any) -> list[dict[str, Any]]:
+        macro = "DB::FunctionGetMacro"
         return [
-            _fn("c-macro", _MACRO, "DB::FunctionGetMacro", 10, 85, "treesitter", "class"),
-            _fn("c-setting", _SETTING, "DB::FunctionGetSetting", 8, 50, "treesitter", "class"),
-            _fn("c-factory", _FACTORY, "DB::FunctionFactory", 1, 300, "treesitter", "class"),
-            _fn("s-reg1", _MACRO, "DB::REGISTER_FUNCTION", 90, 95, "treesitter"),
-            _fn("s-reg2", _SETTING, "DB::REGISTER_FUNCTION", 70, 75, "treesitter"),
-            _fn("s-create1", _MACRO, "DB::FunctionGetMacro::create", 20, 23, "treesitter"),
-            # the compiler tier holds a definition as its first line
-            _fn("s-ctor", _MACRO, "DB::FunctionGetMacro::FunctionGetMacro", 25, 25, "scip"),
-            _fn("s-ctor-ts", _MACRO, "DB::FunctionGetMacro::FunctionGetMacro", 25, 28, "ts"),
+            _fn("c-macro", _MACRO, macro, 10, 85, "scip", "class"),
+            _fn("c-setting", _SETTING, "DB::FunctionGetSetting", 8, 50, "scip", "class"),
+            _fn("c-factory", _FACTORY, "DB::FunctionFactory", 1, 300, "scip", "class"),
+            _fn("s-reg1", _MACRO, "DB::REGISTER_FUNCTION", 90, 95),
+            _fn("s-reg2", _SETTING, "DB::REGISTER_FUNCTION", 70, 75),
+            # both tiers under one id: the compiler row with the parser's extent
+            _fn("s-create1", _MACRO, f"{macro}::create", 20, 23, "scip"),
+            _fn(
+                "s-ctor",
+                _MACRO,
+                f"{macro}::FunctionGetMacro",
+                25,
+                28,
+                "scip",
+                "function",
+                ["s-ctor", "s-ctor-ts"],
+            ),
             # overloads: the parser's names carry no parameter list
-            _fn("s-name1", _MACRO, "DB::FunctionGetMacro::getName", 30, 30, "treesitter"),
-            _fn("s-name2", _MACRO, "DB::FunctionGetMacro::getName", 31, 35, "treesitter"),
-            _fn("s-det", _MACRO, _ANON + "FunctionGetMacro::isDeterministic", 42, 42, "scip"),
-            _fn("s-det-ts", _MACRO, "DB::FunctionGetMacro::isDeterministic", 40, 40, "ts"),
-            _fn("s-exec", _MACRO, "DB::FunctionGetMacro::executeImpl", 50, 80, "treesitter"),
-            _fn("s-free", _SETTING, "DB::create", 1, 3, "treesitter"),
+            _fn("s-name1", _MACRO, f"{macro}::getName", 30, 30),
+            _fn("s-name2", _MACRO, f"{macro}::getName", 31, 35),
+            _fn(
+                "s-det",
+                _MACRO,
+                _ANON + "FunctionGetMacro::isDeterministic",
+                40,
+                40,
+                "scip",
+                "function",
+                ["s-det", "s-det-ts"],
+            ),
+            _fn(
+                "s-const",
+                _MACRO,
+                f"{macro}::useDefaultImplementationForConstants",
+                41,
+                41,
+                "scip",
+                "function",
+                ["s-const", "s-const-ts"],
+            ),
+            _fn("s-exec", _MACRO, f"{macro}::executeImpl", 50, 80, "scip"),
+            _fn("s-free", _SETTING, "DB::create", 1, 3),
             # a `create` that parses its arguments
-            _fn("s-create2", _SETTING, "DB::FunctionGetSetting::create", 10, 40, "treesitter"),
+            _fn("s-create2", _SETTING, "DB::FunctionGetSetting::create", 10, 40, "scip"),
             # a registry method: every registration calls it
+            _fn("s-alias", _SETTING, "DB::IFactoryWithAliases::registerAlias", 60, 62),
+            _fn("s-regfn", _FACTORY, "DB::FunctionFactory::registerFunction", 195, 205),
+            _fn("s-fdet", _FACTORY, "DB::FunctionFactory::isDeterministic", 20, 20),
+            # a registration whose creator lambda checks the engine's arguments
+            _fn("s-storage", _STORAGE, "DB::registerStorageFoo", 10, 69),
+            # a file only the compiler tier holds: its one-line spans are no extents
             _fn(
-                "s-alias", _SETTING, "DB::IFactoryWithAliases::registerAlias", 60, 62, "treesitter"
+                "s-orig",
+                _SCIP_ONLY,
+                "DB::FunctionGetSettingOrDefault::isDeterministic",
+                12,
+                12,
+                "scip",
             ),
-            _fn(
-                "s-regfn", _FACTORY, "DB::FunctionFactory::registerFunction", 195, 205, "treesitter"
-            ),
-            _fn("s-fdet", _FACTORY, "DB::FunctionFactory::isDeterministic", 20, 20, "treesitter"),
         ]
 
-    async def caller_counts(self, org: str, ns: str, ids: list[str]) -> dict[str, dict[str, int]]:
+    async def caller_counts(self, org: str, ns: str, definitions: dict[str, str]) -> Any:
         if self.counts_fail:
             raise RuntimeError("edges down")
-        return {
-            "s-ctor": {"call_sites": 1, "registration": 0},
-            "s-exec": {"call_sites": 1, "registration": 1},
-            "s-create2": {"call_sites": 2, "registration": 1},
-            "s-alias": {"call_sites": 40, "registration": 40},
-            "s-regfn": {"call_sites": 300, "registration": 300},
-        }
+        assert definitions["s-ctor-ts"] == "s-ctor"  # every tier id, by its definition
+        out: dict[str, dict[str, int]] = {}
+        for tid, d in definitions.items():
+            n, reg = self.SITES.get(tid, (0, 0))
+            c = out.setdefault(d, {"call_sites": 0, "registration": 0})
+            c["call_sites"] += n
+            c["registration"] += reg
+        return out
 
     async def symbol_stats(self, *a: Any, **kw: Any) -> dict[str, dict[str, Any]]:
         return {}
@@ -807,8 +956,9 @@ class _WiringRepo:
         self.asked.append(sorted(ids))
         if self.edges_fail:
             raise RuntimeError("edges down")
-        # `std::make_shared<FunctionGetMacro>` in its own `create`
-        return [{"to_symbol_id": "s-ctor", "from_qualified_name": "DB::FunctionGetMacro::create"}]
+        return [
+            {"to_symbol_id": "s-ctor-ts", "from_qualified_name": "DB::FunctionGetMacro::create"},
+        ]
 
     async def get_state(self, org: str, ns: str, key: str) -> str:
         return SHA
@@ -818,12 +968,13 @@ class _WiringRepo:
 
 
 class _WiringCalls(_Calls):
-    """Impact touches every definition but the compiler twins, the classes and the
-    overload the diff does not reach; `covered` claims every subject covered."""
+    """Impact touches every definition but the classes and the overload the diff does not
+    reach, and reads every file; `covered` claims every subject covered, `overlay` answers
+    as for an open PR."""
 
-    def __init__(self, *, covered: bool = False) -> None:
+    def __init__(self, *, covered: bool = False, overlay: bool = False) -> None:
         super().__init__()
-        self.covered = covered
+        self.covered, self.overlay = covered, overlay
 
     async def __call__(self, op: str, body: dict[str, Any]) -> dict[str, Any]:
         if op == "code.coverage_claim" and self.covered:
@@ -838,16 +989,16 @@ class _WiringCalls(_Calls):
             "touched_symbols": [
                 {k: f[k] for k in ("qualified_name", "path", "start_line", "tier")}
                 for f in fns
-                if f["tier"] != "ts" and f["kind"] != "class" and f["symbol_id"] != "s-name2"
+                if f["kind"] != "class" and f["symbol_id"] != "s-name2"
             ],
-            "paths_seen": [{"path": p, "class": "src"} for p in (_MACRO, _SETTING, _FACTORY)],
+            "paths_seen": [{"path": p, "class": "src"} for p in body["files"]],
+            **({"overlay": True} if self.overlay else {}),
         }
 
 
 def _wiring_inputs() -> rb.BriefInputs:
-    return dataclasses.replace(
-        _inputs(), diff=_WIRING_DIFF, changed_paths=[_MACRO, _SETTING, _FACTORY]
-    )
+    paths = [_MACRO, _SETTING, _STORAGE, _SCIP_ONLY, _FACTORY]
+    return dataclasses.replace(_inputs(), diff=_WIRING_DIFF, changed_paths=paths)
 
 
 @pytest.mark.asyncio
@@ -859,31 +1010,37 @@ async def test_the_symbols_section_collapses_the_wiring_the_pr_adds_and_nothing_
         _wiring_inputs(), call=calls, repo=repo, tracker_rows=_tracker_not_bound, now=_fixed_now
     )
     sym = payload["sections"]["symbols"]
-    # kept: a registry method every registration calls, a `create` of 31 lines, a free
-    # `create`, the factory's members the PR changes (a one-line override among them), an
-    # overload whose sibling shares its count, and a function only a registration calls
+    # kept: a registry method every registration calls, a `create` of 31 lines, a
+    # one-line override a caller only the parser saw calls, the factory's members the PR
+    # changes (a one-line override among them), an overload whose sibling shares its
+    # count, a definition whose extent the parser does not hold, a free `create`, a
+    # registration of 60 lines, and a function only a registration calls
     kept = [
         "DB::FunctionFactory::registerFunction",
         "DB::IFactoryWithAliases::registerAlias",
         "DB::FunctionGetSetting::create",
         "DB::FunctionGetMacro::executeImpl",
+        "DB::FunctionGetMacro::useDefaultImplementationForConstants",
         "DB::FunctionFactory::isDeterministic",
         "DB::FunctionGetMacro::getName",
+        "DB::FunctionGetSettingOrDefault::isDeterministic",
         "DB::create",
+        "DB::registerStorageFoo",
     ]
     assert [r["qualified_name"] for r in sym["rows"]] == kept
     assert sym["collapsed"] == {"registration": 2, "factory": 1, "constructor": 1, "one_line": 1}
-    assert sym["note"].startswith("7 touched functions and 5 collapsed;")
-    # the callers are read once, for the factories and constructors with outside sites
-    assert repo.asked == [["s-ctor"]]
-    # the fan-out runs over the first six rows the section keeps, and names the seventh
+    assert sym["note"].startswith("10 touched functions and 5 collapsed;")
+    # the callers are read once, in both tiers, for the factories and constructors with
+    # outside sites: the constructor's one site is in the parser's edges
+    assert repo.asked == [["s-ctor", "s-ctor-ts"]]
+    # the fan-out runs over the first six rows the section keeps, and names the rest
     claimed = {b.get("symbol") for op, b in calls.calls if op == "code.coverage_claim"}
     assert claimed == set(kept[:6])
     history = {b["name"] for op, b in calls.calls if op == "code.symbol_history"}
     assert history == set(kept[:6])
     assert rb.brief_verdict(payload["sections"]) == (
         "unsettled",
-        ["tests:not_claimed:1", "history:not_read:1", "rationale:unread"],
+        ["tests:not_claimed:4", "history:not_read:4", "rationale:unread"],
     )
 
     # callers read failed: a constructor whose one site is unread stays
@@ -899,16 +1056,47 @@ async def test_the_symbols_section_collapses_the_wiring_the_pr_adds_and_nothing_
         "factory": 1,
         "one_line": 1,
     }
-    # call sites uncounted: nothing folds
-    payload = await review_brief_build.build_brief(
-        _wiring_inputs(),
-        call=_WiringCalls(),
-        repo=_WiringRepo(counts_fail=True),
-        tracker_rows=_tracker_not_bound,
-        now=_fixed_now,
+    # call sites uncounted, or an open PR (its index rows are its base's): nothing folds
+    for repo, calls in (
+        (_WiringRepo(counts_fail=True), _WiringCalls()),
+        (_WiringRepo(), _WiringCalls(overlay=True)),
+    ):
+        payload = await review_brief_build.build_brief(
+            _wiring_inputs(), call=calls, repo=repo, tracker_rows=_tracker_not_bound, now=_fixed_now
+        )
+        sym = payload["sections"]["symbols"]
+        assert "collapsed" not in sym and len(sym["rows"]) == 15
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+async def test_caller_counts_read_every_tier_id_of_a_definition_and_count_a_site_once() -> None:
+    """The compiler's edge and the parser's at one file and line are one call site; a site
+    only the parser saw, under the parser's id, counts for the definition, and so does its
+    registration caller; a tombstoned edge does not count. Real SQL on clickhouse-local."""
+    from server.code.store.index import CodeRepo
+
+    def edge(tier: str, to: str, caller: str, path: str, line: int, gone: str = "NULL") -> str:
+        return f"('o', 'n', '{tier}', 'calls', '{to}', '{caller}', '{path}', {line}, " + (
+            f"'{caller}', {gone})"
+        )
+
+    rows = [
+        edge("scip", "s-scip", "DB::FunctionFactory::get", "src/F.cpp", 10),
+        edge("treesitter", "s-ts", "DB::FunctionFactory::get", "src/F.cpp", 10),
+        edge("treesitter", "s-ts", "DB::registerStorageFoo", "src/S.cpp", 5),
+        edge("scip", "s-scip", "DB::Old::caller", "src/O.cpp", 3, "now()"),
+        edge("scip", "s-other", "DB::X::y", "src/X.cpp", 1),
+    ]
+    ch = clickhouse_local.LocalCH(
+        clickhouse_local.ddl("code_edges"),
+        "INSERT INTO loom.code_edges (org, namespace, tier, edge_kind, to_symbol_id, "
+        "from_symbol_id, path, line, from_qualified_name, tombstoned_at) VALUES " + ", ".join(rows),
     )
-    sym = payload["sections"]["symbols"]
-    assert "collapsed" not in sym and len(sym["rows"]) == 12
+    counts = await CodeRepo(ch).caller_counts(  # type: ignore[arg-type]
+        "o", "n", {"s-scip": "s-scip", "s-ts": "s-scip"}
+    )
+    assert counts == {"s-scip": {"call_sites": 2, "registration": 1}}
 
 
 @pytest.mark.asyncio

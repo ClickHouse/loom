@@ -619,7 +619,9 @@ A `static_call` row at two or more hops, a `test_map` row and a `file_neighbor` 
 leads: a base class that every test reaches through its subclasses, a suite that runs
 every function of a directory, or a file many tests call into, links to dozens of test
 files. `tests` names at most four leads, the strongest first, beside every row of
-another kind, and `tests_unnamed` counts the leads left out. The cut does not fall
+another kind, and `tests_unnamed` counts the leads left out. A `test_map` row of a file
+changed with the edited file in merged PRs ranks among the `static_call` rows, after a
+one-hop chain and ahead of a longer one. The cut does not fall
 between `file_neighbor` rows the order cannot tell apart: when the fifth lead is as
 strong as the fourth, every neighbour of that strength is left out, so seven files that
 each call one definition of the edited file name none. `static_call` and `test_map` rows

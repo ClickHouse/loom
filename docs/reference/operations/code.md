@@ -1468,7 +1468,7 @@ A merged PR's review brief: the point read of what the ingest built at merge —
 | `tokens_used` | `int` | Estimated tokens of the sections served. |
 | `token_budget` | `int` | The budget the sections were cut to: the request's, else the tier's. |
 | `decisions` | `dict[str, bool]` | one-bit answers read off the section verdicts: test_only, symbol_with_regressions, uncovered_symbol, randomized_setting, deleted_lines_blamed |
-| `sections` | `dict[str, dict[str, Any]]` | name -> {status, verdict, epistemic, causes, rows, rows_total, tokens, truncated}; `symbols` adds `collapsed` ({registration \| factory \| constructor \| one_line: count}) for the wiring the PR adds that it lists as counts, not rows. |
+| `sections` | `dict[str, dict[str, Any]]` | name -> {status, verdict, epistemic, causes, rows, rows_total, tokens, truncated}; `failed` names the reads of a section that raised, among its causes; `symbols` adds `collapsed` ({registration \| factory \| constructor \| one_line: count})… |
 | `trace_run_id` | `str` | Id of this call's trace row; pass it to `code.outcome`. |
 
 ## `code.scip_ingest`

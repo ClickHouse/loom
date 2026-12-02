@@ -83,11 +83,49 @@ def test_a_pr_that_changed_no_file_is_stored_without_a_diff(
     assert len(_build(monkeypatch, git_ok=False, changed=[]).inserted) == 1
 
 
+def test_an_open_brief_without_its_diff_is_served_unstored(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def run(git_dir: str, *args: str) -> str:
+        raise gitrepo.GitError("fatal: bad revision")
+
+    async def build_brief(inp: Any, **kw: Any) -> dict[str, Any]:
+        assert inp.diff == ""
+        return {"pr_number": inp.pr_number, "merge_sha": "", "sections": {}}
+
+    async def call(*a: Any, **kw: Any) -> Any:
+        return None
+
+    monkeypatch.setattr(gitrepo, "run", run)
+    monkeypatch.setattr(rbb, "build_brief", build_brief)
+    monkeypatch.setattr(rbb, "brief_row", lambda org, ns, payload: payload)
+    repo = _Repo()
+    payload = asyncio.run(
+        rbb.build_for_open(
+            repo,
+            "acme",
+            "code-widgets",
+            git_dir="/nonexistent",
+            pr_number=7,
+            title="t",
+            head_sha="h" * 40,
+            base_sha="b" * 40,
+            changed_paths=["src/a.cpp"],
+            call=call,
+        )
+    )
+    assert repo.inserted == [] and payload["stored"] is False
+
+
 def test_a_brief_one_of_whose_reads_raised_is_served_unstored(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    failed = {"tests": {"verdict": "no_subjects", "causes": ["coverage_claim:TimeoutError"]}}
+    cause = "coverage_claim:TimeoutError"
+    failed = {"tests": {"verdict": "no_subjects", "causes": [cause], "failed": [cause]}}
     assert _build(monkeypatch, git_ok=True, changed=["src/a.cpp"], sections=failed).inserted == []
+    # an exception class of any spelling (`zlib.error`)
+    lower = {"settings": {"verdict": "none", "causes": ["x:error"], "failed": ["x:error"]}}
+    assert _build(monkeypatch, git_ok=True, changed=["src/a.cpp"], sections=lower).inserted == []
     # a cap is no failure: the next build cuts the same subjects
     capped = {"tests": {"verdict": "covered", "causes": ["not_claimed:2"]}}
     stored = _build(monkeypatch, git_ok=True, changed=["src/a.cpp"], sections=capped).inserted
