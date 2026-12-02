@@ -36,6 +36,16 @@ from tests.unit.test_crawl_worker_observation import _file
 pytestmark = pytest.mark.asyncio
 
 
+@pytest.fixture(autouse=True)
+def _directory_bounds(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The turns read the directory under these tests' small bounds."""
+    monkeypatch.setattr(
+        settings, "knowledge_crawl_directory_max_response_bytes", _BOUNDS.body_bytes
+    )
+    monkeypatch.setattr(settings, "knowledge_crawl_directory_max_pages", _BOUNDS.member_pages)
+    monkeypatch.setattr(settings, "knowledge_crawl_max_groups", _BOUNDS.groups)
+
+
 async def _work(
     world: _World, *, left: int = 10, asked: dict[str, Any] | None = None
 ) -> tuple[sync.TurnResult, sync.Pass]:
@@ -44,7 +54,7 @@ async def _work(
     run = sync.Pass(sync.PassBudget(now, now + 20), left)
     with acting_as(None), pipeline_actor(SYNC_WORKER_ACTOR), private_sync.scope():
         result = await source_sync_crawl.turn(
-            world.source, {"detail": json.dumps(asked or {})}, run, bounds=_BOUNDS
+            world.source, {"detail": json.dumps(asked or {})}, run
         )
     return result, run
 
@@ -481,7 +491,7 @@ async def test_a_turn_cut_by_time_in_retirement_still_records_its_listing(
 
     monkeypatch.setattr(source_sync_crawl, "_gone", out_of_time)
     with acting_as(None), pipeline_actor(SYNC_WORKER_ACTOR), private_sync.scope():
-        result = await source_sync_crawl.turn(world.source, {"detail": "{}"}, run, bounds=_BOUNDS)
+        result = await source_sync_crawl.turn(world.source, {"detail": "{}"}, run)
     # The authority's deadline came from the budget plus its margin, so the cut turn's
     # closing checks still run and it records its listing.
     assert result.status == "ok" and sync.TurnMark.PASS_BOUND in result.marks

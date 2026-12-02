@@ -12,7 +12,7 @@ from server.clients import gdrive
 from server.clients._checked_access import CheckedAccess
 from server.clients._vendor import VendorError
 from server.core.ch import sequential_reads, set_query_tag
-from server.knowledge.app import crawl_authority, crawl_expansion, mirrors, private_sync
+from server.knowledge.app import crawl_authority, mirrors, private_sync
 from server.knowledge.app import source_gdrive_items as items
 from server.knowledge.app import source_sync as sync
 from server.knowledge.app import source_sync_mirror as mirror_sync
@@ -128,12 +128,10 @@ async def turn(
     source: KnowledgeSource,
     state: dict[str, str],
     run: sync.Pass,
-    *,
-    bounds: crawl_expansion.Limits | None = None,
 ) -> sync.TurnResult:
     """Publish only a complete observation under the exact retained registration."""
     set_query_tag("knowledge.crawl.sync")
-    bounds = bounds or crawl_authority.configured_bounds()
+    bounds = crawl_authority.configured_bounds()
     # The pass stops new work at its budget; the authority lasts a little longer, so the
     # checks that close a cut turn and its listing guard still run. The options are read
     # only once `resolve` has validated them.
