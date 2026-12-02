@@ -248,7 +248,10 @@ def _client(source: _Source, **config: Any) -> MCPSourceClient:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("status", "code"), [(401, "reconnect"), (403, "denied")])
+@pytest.mark.parametrize(
+    ("status", "code"),
+    [(401, "reconnect"), (403, "denied"), (408, "unavailable"), (429, "unavailable")],
+)
 async def test_preserves_the_upstream_auth_refusal(status: int, code: str, pin: list[str]) -> None:
     def refuse(request: httpx.Request) -> httpx.Response:
         return httpx.Response(status, text="private provider diagnostic")

@@ -265,11 +265,12 @@ worker clocks synchronized.
 The read handler returns JSON: `200` with `ok` on success, `403` for `denied`,
 `409` for `reconnect`, `422` for `unsupported`, `429` for `overloaded`, `503` for
 `unavailable`, and `504` for `timeout`. DNS resolver outages, connection
-errors, upstream 5xx and an expired stateful MCP session return `unavailable`.
-DNS timeouts return `timeout`. Prohibited addresses return `denied`, as does an
-endpoint name that does not resolve or resolves to no address. Any retry needs
-current authority and a new session; the worker does not retry inside the
-failed read. The handler refuses a body or query with `400`.
+errors, upstream 408, 429 and 5xx and an expired stateful MCP session return
+`unavailable`. DNS timeouts return `timeout`. Prohibited addresses return
+`denied`, as does an endpoint name that does not resolve or resolves to no
+address. Any retry needs current authority and a new session; the worker does
+not retry inside the failed read. The handler refuses a body or query with
+`400`.
 
 The handler's `429 overloaded` means no read slot is available. The listener
 enforces a separate connection and task limit before the handler runs. When

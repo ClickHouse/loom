@@ -100,7 +100,8 @@ def _check_response(
         raise MCPSourceError("reconnect")
     if response.is_redirect or status == 403:
         raise MCPSourceError("denied")
-    if 500 <= status < 600:
+    # A throttled or timed-out upstream is temporary, like a server error.
+    if status in {408, 429} or 500 <= status < 600:
         raise MCPSourceError("unavailable")
     if status == 404 and has_session:
         if method == "DELETE":
