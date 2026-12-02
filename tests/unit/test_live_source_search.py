@@ -376,6 +376,7 @@ async def test_default_filtered_and_page_calls_do_not_start_live_work(native, in
     assert native.events == []
     assert not native.started.is_set()
 
+
 async def test_live_search_dynamic_quota_and_fault_tolerance(native, indexed, monkeypatch):
     """Verify dynamic quota rebalancing and that a timed-out subsequent source does not discard earlier hits."""
     from server.settings import settings
