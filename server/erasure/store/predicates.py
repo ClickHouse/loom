@@ -192,14 +192,13 @@ REPORT_FILED = (
     "(has({spellings:Array(String)}, lowerUTF8(reporter))"
     " OR has({spellings:Array(String)}, lowerUTF8(user_id)))"
 )
-# A knowledge report the user maintained: took it, wrote a version (`actor` is
-# `kind:subject`, an end user's subject `user:<id>`) or gave its reason or the resolution
-# of a report with no target (`reason_by`). The report stays its reporter's.
+# A knowledge report the user maintained: took it, wrote a version (`written_by`, the person
+# its token stood for, folded as the reporter is: a service account's `actor` names the
+# account, not its creator) or gave its reason or the resolution of a report with no target
+# (`reason_by`). The report stays its reporter's.
 REPORT_TAKEN = "has({spellings:Array(String)}, lowerUTF8(assignee))"
 REPORT_REASON_BY = "has({spellings:Array(String)}, lowerUTF8(reason_by))"
-REPORT_WRITER = (
-    "has({spellings:Array(String)}, lowerUTF8(replaceRegexpOne(actor, '^[a-z]+:(user:)?', '')))"
-)
+REPORT_WRITER = "has({spellings:Array(String)}, lowerUTF8(written_by))"
 REPORT_MAINTAINED = f"({REPORT_TAKEN} OR {REPORT_REASON_BY} OR {REPORT_WRITER})"
 REPORT_PERSON = f"({REPORT_FILED} OR {REPORT_MAINTAINED})"
 # A projection failure's writer: its payload's identity (a bulk write's, a replay's), or

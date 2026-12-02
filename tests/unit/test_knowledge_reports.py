@@ -489,6 +489,29 @@ def test_each_version_is_stamped_with_the_token_that_wrote_it(
     ]
 
 
+def test_a_service_account_s_version_names_the_person_behind_it(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _as(monkeypatch, "alice")
+    _target(monkeypatch, (3, "a" * 64))
+    rid = _submit().report_id
+    linked = _submit(problem="Also the currency.").report_id
+    bot = AuthInfo(
+        subject="sa:maria-bot",
+        org=ORG,
+        namespaces=(NS,),
+        roles=(Role.ADMIN,),
+        is_service_account=True,
+        creator="maria",
+    )
+    monkeypatch.setattr("server.auth.context.current_auth", lambda: bot)
+    # A link names maria nowhere else: the version's writer is what a user erasure matches.
+    _update(report_id=rid, related=[linked])
+    row = store.rows[rid]
+    assert (row["actor"], row.get("written_by")) == ("process:sa:maria-bot", "maria")
+    assert [r.get("written_by") for r in store.inserts] == ["alice", "alice", "maria"]
+
+
 @pytest.mark.parametrize(
     ("served", "revision", "message"),
     [

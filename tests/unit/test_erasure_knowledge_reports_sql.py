@@ -1,8 +1,8 @@
 """A user erasure clears a maintainer from the knowledge reports they wrote on, run as real
-SQL on clickhouse-local. An end user's token stamps `human:user:<id>`, while the erasure
-names the user by the bare id and its aliases, so the writer match strips both prefixes.
-A resolution with no target is the maintainer's words and goes with them. The reporter's
-versions and words stay."""
+SQL on clickhouse-local. A version's `actor` is the token's principal, such as an end
+user's `human:user:<id>` or a service account's `process:sa:<name>`, and `written_by` the
+person it stands for, which the erasure matches. A resolution with no target is the
+maintainer's words and goes with them. The reporter's versions and words stay."""
 
 from __future__ import annotations
 
@@ -24,10 +24,21 @@ NAMED = f"SELECT count() AS n FROM loom.knowledge_reports WHERE org = 'o' AND {R
 FAQ = "See the billing FAQ."
 
 
+def _versions(*rows: str) -> str:
+    """Every version in one part, not folded on insert: the test reads each version, and a
+    later local process may merge separate parts down to each report's newest."""
+    return (
+        "INSERT INTO loom.knowledge_reports (org, namespace, report_id, version, kind, state,"
+        " target_kind, problem, related, reporter, reason, reason_by, resolution_revision,"
+        " actor, written_by, created_at) SETTINGS optimize_on_insert = 0 VALUES " + ", ".join(rows)
+    )
+
+
 def _version(
     report_id: str,
     version: int,
     actor: str,
+    writer: str,
     *,
     reason: str = "",
     reason_by: str = "",
@@ -37,12 +48,9 @@ def _version(
 ) -> str:
     links = ", ".join(f"'{r}'" for r in related)
     return (
-        "INSERT INTO loom.knowledge_reports (org, namespace, report_id, version, kind, state,"
-        " target_kind, problem, related, reporter, reason, reason_by, resolution_revision,"
-        " actor, created_at)"
-        f" VALUES ('o', 'ns', '{report_id}', {version}, 'incorrect', 'open', '{target_kind}',"
+        f"('o', 'ns', '{report_id}', {version}, 'incorrect', 'open', '{target_kind}',"
         f" 'The price changed.', [{links}], 'alice', '{reason}', '{reason_by}',"
-        f" '{resolution}', '{actor}', now64(3))"
+        f" '{resolution}', '{actor}', '{writer}', now64(3))"
     )
 
 
@@ -61,30 +69,39 @@ async def test_an_end_user_maintainer_is_cleared_from_every_version(tmp_path: Pa
     ch = KeptCH(
         tmp_path,
         ddl("knowledge_reports"),
-        _version("r1", 1, "human:alice"),
-        # erin asked for evidence without taking the report; alice's version carries it.
-        _version("r1", 2, "human:user:erin", reason="Which invoice?", reason_by="erin"),
-        _version("r1", 3, "human:alice", reason="Which invoice?", reason_by="erin"),
-        # erin only linked a related report: her name is the writer and nothing else.
-        _version("r2", 1, "human:alice"),
-        _version("r2", 2, "human:user:erin"),
+        _versions(
+            _version("r1", 1, "human:alice", "alice"),
+            # erin asked for evidence without taking the report; alice's version carries it.
+            _version("r1", 2, "human:user:erin", "erin", reason="Which invoice?", reason_by="erin"),
+            _version("r1", 3, "human:alice", "alice", reason="Which invoice?", reason_by="erin"),
+            # erin only linked a related report: her name is the writer and nothing else.
+            _version("r2", 1, "human:alice", "alice"),
+            _version("r2", 2, "human:user:erin", "erin"),
+            # erin linked another through her service account, whose principal is not her name.
+            _version("r5", 1, "human:alice", "alice"),
+            _version("r5", 2, "process:sa:erin-bot", "erin"),
+        ),
     )
     erin = {"spellings": ["erin"]}
-    assert (await ch.query_one(NAMED, erin))["n"] == 3
+    assert (await ch.query_one(NAMED, erin))["n"] == 4
 
     await ledger_steps.delete_knowledge_reports_by_user("o", ["erin"], ch=ch)
 
     assert (await ch.query_one(NAMED, erin))["n"] == 0
     rows = await ch.query_all(
-        "SELECT report_id, version, problem, reason, reason_by, actor"
+        "SELECT report_id, version, problem, reason, reason_by, actor, written_by"
         " FROM loom.knowledge_reports ORDER BY report_id, version"
     )
-    assert [(r["report_id"], r["version"], r["actor"], r["reason_by"]) for r in rows] == [
-        ("r1", 1, "human:alice", ""),
-        ("r1", 2, "", ""),
-        ("r1", 3, "human:alice", ""),
-        ("r2", 1, "human:alice", ""),
-        ("r2", 2, "", ""),
+    assert [
+        (r["report_id"], r["version"], r["actor"], r["written_by"], r["reason_by"]) for r in rows
+    ] == [
+        ("r1", 1, "human:alice", "alice", ""),
+        ("r1", 2, "", "", ""),
+        ("r1", 3, "human:alice", "alice", ""),
+        ("r2", 1, "human:alice", "alice", ""),
+        ("r2", 2, "", "", ""),
+        ("r5", 1, "human:alice", "alice", ""),
+        ("r5", 2, "", "", ""),
     ]
     assert {r["reason"] for r in rows} == {""}
     assert {r["problem"] for r in rows} == {"The price changed."}
@@ -96,15 +113,26 @@ async def test_a_targetless_resolution_goes_with_its_author(tmp_path: Path) -> N
     ch = KeptCH(
         tmp_path,
         ddl("knowledge_reports"),
-        _version("r3", 1, "human:alice", target_kind=""),
-        # erin resolved a missing-knowledge report in her own words; mark's link carried them.
-        _version("r3", 2, "human:erin", target_kind="", resolution=FAQ, reason_by="erin"),
-        _version(
-            "r3", 3, "human:mark", target_kind="", resolution=FAQ, reason_by="erin", related=("r4",)
+        _versions(
+            _version("r3", 1, "human:alice", "alice", target_kind=""),
+            # erin resolved a missing-knowledge report in her own words; mark's link carried them.
+            _version(
+                "r3", 2, "human:erin", "erin", target_kind="", resolution=FAQ, reason_by="erin"
+            ),
+            _version(
+                "r3",
+                3,
+                "human:mark",
+                "mark",
+                target_kind="",
+                resolution=FAQ,
+                reason_by="erin",
+                related=("r4",),
+            ),
+            # A target's resolution is the checked revision number, no one's words.
+            _version("r4", 1, "human:alice", "alice"),
+            _version("r4", 2, "human:erin", "erin", resolution="7"),
         ),
-        # A target's resolution is the checked revision number, no one's words.
-        _version("r4", 1, "human:alice"),
-        _version("r4", 2, "human:erin", resolution="7"),
     )
     erin = {"spellings": ["erin"]}
     assert (await ch.query_one(NAMED, erin))["n"] == 3

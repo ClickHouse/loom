@@ -70,6 +70,7 @@ def _row(org: str, report_id: str, **kw: Any) -> dict[str, Any]:
         "reason_by": "",
         "resolution_revision": "",
         "actor": "human:alice",
+        "written_by": "alice",
         "source_class": "asserted",
         "created_at": T0,
         "updated_at": T0,
@@ -92,6 +93,7 @@ async def test_a_version_stores_every_column_and_the_latest_wins() -> None:
         state="taken",
         assignee="maria",
         actor="human:maria",
+        written_by="maria",
         updated_at=T0 + timedelta(minutes=1),
     )
     await reports_store.insert_version(taken)
@@ -146,13 +148,13 @@ async def test_handlers_file_take_and_add_evidence_under_the_claim(
     )
     assert again.report_id == out.report_id and again.version == 1
 
-    async def writer() -> tuple[str, str]:
+    async def writer() -> tuple[str, str, str]:
         row = await reports_store.latest(org, NS, out.report_id)
         assert row is not None
-        return row["actor"], row["source_class"]
+        return row["actor"], row["written_by"], row["source_class"]
 
     # Each version names its own writer; with auth off, the identity's agent or "-".
-    assert await writer() == ("cli", "asserted")
+    assert await writer() == ("cli", "cli", "asserted")
 
     upd = {"org": org, "namespace": NS, "report_id": out.report_id}
     taken = await reports_app.handle_knowledge_reports_update(
@@ -162,14 +164,14 @@ async def test_handlers_file_take_and_add_evidence_under_the_claim(
         KnowledgeReportsUpdateInput(**upd, action="request_evidence", reason="Which runs?")
     )
     assert (taken.version, asked.state, asked.version) == (2, "needs_evidence", 3)
-    assert await writer() == ("-", "asserted")
+    assert await writer() == ("-", "-", "asserted")
     # A run the report cites must exist in the namespace.
     await handle_run_begin(RunBeginInput(**body, run_id="r9", goal="Find the refund policy."))
     added = await reports_app.handle_knowledge_reports_evidence(
         KnowledgeReportsEvidenceInput(**upd, evidence=["run:r9"])
     )
     assert (added.state, added.version) == ("taken", 4)
-    assert await writer() == ("cli", "asserted")
+    assert await writer() == ("cli", "cli", "asserted")
 
     got = await reports_app.handle_knowledge_reports_get(KnowledgeReportsGetInput(**upd))
     assert got.found and got.report is not None
@@ -194,13 +196,14 @@ async def test_a_user_erasure_deletes_filed_reports_and_clears_the_taker() -> No
 async def test_a_user_erasure_clears_what_a_maintainer_wrote_in_every_version() -> None:
     org = unique_org("reportsm")
     asked = {"reporter": "carol", "reason": "Which run?", "reason_by": "alice"}
-    await reports_store.insert_version(_row(org, "asked", actor="human:carol"))
+    carol = {"actor": "human:carol", "written_by": "carol"}
+    await reports_store.insert_version(_row(org, "asked", **carol))
     # alice asked for evidence without taking the report; carol's evidence carried it on.
     await reports_store.insert_version(
         _row(org, "asked", version=2, state="needs_evidence", actor="human:Alice", **asked)
     )
     await reports_store.insert_version(
-        _row(org, "asked", version=3, evidence=["run:r1", "run:r2"], actor="human:carol", **asked)
+        _row(org, "asked", version=3, evidence=["run:r1", "run:r2"], **carol, **asked)
     )
     # alice resolved a missing-knowledge report in her own words; mark's link carried them.
     missing = {
@@ -212,7 +215,7 @@ async def test_a_user_erasure_clears_what_a_maintainer_wrote_in_every_version() 
         "target_sha256": "",
     }
     resolved = {**missing, "state": "resolved", "resolution_revision": "See the FAQ."}
-    await reports_store.insert_version(_row(org, "missing", actor="human:carol", **missing))
+    await reports_store.insert_version(_row(org, "missing", **carol, **missing))
     await reports_store.insert_version(
         _row(org, "missing", version=2, actor="human:Alice", reason_by="alice", **resolved)
     )
@@ -223,6 +226,7 @@ async def test_a_user_erasure_clears_what_a_maintainer_wrote_in_every_version() 
             version=3,
             related=["other", "asked"],
             actor="human:mark",
+            written_by="mark",
             reason_by="alice",
             **resolved,
         )
@@ -239,7 +243,7 @@ async def test_a_user_erasure_clears_what_a_maintainer_wrote_in_every_version() 
     left = await get_client().query_one(
         "SELECT count() AS n FROM loom.knowledge_reports WHERE org = {org:String}"
         " AND (reason_by != '' OR reason != '' OR resolution_revision != ''"
-        " OR lowerUTF8(actor) = 'human:alice')",
+        " OR lowerUTF8(actor) = 'human:alice' OR written_by = 'alice')",
         {"org": org},
     )
     assert left["n"] == 0
@@ -257,6 +261,41 @@ async def test_a_user_erasure_clears_what_a_maintainer_wrote_in_every_version() 
         "resolved",
         "human:mark",
         ["other", "asked"],
+    )
+
+
+async def test_a_user_erasure_finds_the_versions_their_service_account_wrote() -> None:
+    org = unique_org("reportss")
+    carol = {"reporter": "carol", "actor": "human:carol", "written_by": "carol"}
+    await reports_store.insert_version(_row(org, "linked", **carol))
+    # alice linked a related report through her service account, whose principal is not her
+    # name: the version's writer is all that ties it to her.
+    await reports_store.insert_version(
+        _row(
+            org,
+            "linked",
+            version=2,
+            reporter="carol",
+            related=["other", "x"],
+            actor="process:sa:alice-bot",
+            written_by="alice",
+        )
+    )
+    census = (
+        "SELECT count() AS n FROM loom.knowledge_reports FINAL"
+        f" WHERE org = {{org:String}} AND {REPORT_PERSON}"
+    )
+    params = {"org": org, "spellings": ["alice"]}
+    assert (await get_client().query_one(census, params))["n"] == 1
+    await steps_ledgers.delete_knowledge_reports_by_user(org, ["alice"])
+    assert (await get_client().query_one(census, params))["n"] == 0
+    kept = await reports_store.latest(org, NS, "linked")
+    assert kept is not None
+    assert (kept["actor"], kept["written_by"], kept["reporter"], kept["related"]) == (
+        "",
+        "",
+        "carol",
+        ["other", "x"],
     )
 
 

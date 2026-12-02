@@ -298,7 +298,8 @@ _REPORT_SCRUB = (
     f" reason = if({REPORT_REASON_BY}, '', reason),"
     f" resolution_revision = if(target_kind = '' AND {REPORT_REASON_BY}, '', resolution_revision),"
     f" reason_by = if({REPORT_REASON_BY}, '', reason_by),"
-    f" actor = if({REPORT_WRITER}, '', actor)"
+    f" actor = if({REPORT_WRITER}, '', actor),"
+    f" written_by = if({REPORT_WRITER}, '', written_by)"
 )
 
 

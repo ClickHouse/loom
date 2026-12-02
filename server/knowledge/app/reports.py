@@ -76,12 +76,14 @@ def _require_rollout() -> None:
         )
 
 
-def _stamped(row: dict[str, Any], fallback: str) -> dict[str, Any]:
-    """The version with its writer stamped from the token, never the body: `fallback`
-    names the writer when no token does (auth off), as `_caller` does."""
+def _stamped(row: dict[str, Any], writer: str) -> dict[str, Any]:
+    """The version with its writer stamped from the token, never the body: `actor` is the
+    token's principal and `written_by` the person it stands for (`writer`, from `_caller`),
+    whom a user erasure matches. With auth off `writer` is the actor too."""
     return {
         **row,
-        "actor": writer_actor(fallback),
+        "actor": writer_actor(writer),
+        "written_by": writer,
         "source_class": source_class_for(default="asserted"),
     }
 
@@ -319,6 +321,7 @@ def _first_version(
         "reason": "",
         "reason_by": "",
         "resolution_revision": "",
+        "written_by": "",
         "created_at": now,
         "updated_at": now,
         "deleted": False,
@@ -372,7 +375,7 @@ async def handle_knowledge_reports_submit(
                 report_id=report_id, state=existing["state"], version=int(existing["version"])
             )
         people = {row["reporter"], row["user_id"]}
-        await _fenced_insert(_stamped(row, input.agent), started_s, people)
+        await _fenced_insert(_stamped(row, row["reporter"]), started_s, people)
     return KnowledgeReportsSubmitOutput(report_id=report_id, state="open", version=1)
 
 
@@ -501,7 +504,7 @@ async def handle_knowledge_reports_update(
             )
         next_row["version"] = int(row["version"]) + 1
         next_row["updated_at"] = naive_utc_now()
-        await _fenced_insert(_stamped(next_row, "-"), started_s, {*_named(row), maintainer})
+        await _fenced_insert(_stamped(next_row, maintainer), started_s, {*_named(row), maintainer})
     return KnowledgeReportsUpdateOutput(
         report_id=row["report_id"], state=next_row["state"], version=next_row["version"]
     )

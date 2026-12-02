@@ -118,7 +118,9 @@ async insert, so the next read on any replica sees the change.
 Every version carries the `actor` and `source_class` of the write that made it, stamped by
 the server from the token (`writer_actor`, `source_class_for(default="asserted")`), never
 from the body: a maintainer's change names the maintainer, added evidence the reporter.
-With auth off the writer is the agent that filed the report, or `-` for an update.
+`written_by` holds the person that token stands for, folded as the reporter is, so a
+service account's version names its creator while its `actor` names the account. With
+auth off the writer is the agent that filed the report, or `-` for an update.
 
 ## Read scope
 
@@ -131,11 +133,12 @@ the queue and a report hold other people's words.
 A user erasure deletes every version of the reports the user filed, as reporter or under
 their `user_id`, by the same spellings it erases knowledge gaps with. On the reports the
 user maintained it clears, in every version, what names them or is their words: the
-assignee, the writer `actor` (matched on its subject, without the `human:` or `process:`
-kind and an end user's `user:` prefix), a `reason`, and the resolution of a report with no
-target. `reason_by` names who wrote those words, since later versions carry them forward
-under another writer, such as a maintainer who only links a related report. A target's
-resolution is a checked revision number and stays. The reporter's words stay
+assignee, the writer's `actor` and `written_by` (matched on `written_by`, so a write
+through the user's service account or as an end user is found), a `reason`, and the
+resolution of a report with no target. `reason_by` names who wrote those words, since
+later versions carry them forward under another writer, such as a maintainer who only
+links a related report. A target's resolution is a checked revision number and stays. The
+reporter's words stay
 (`delete_knowledge_reports_by_user` in `server/erasure/store/steps_ledgers.py`). A
 namespace erasure deletes the namespace's reports. The residue census counts both scopes.
 

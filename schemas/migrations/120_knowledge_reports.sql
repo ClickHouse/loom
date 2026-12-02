@@ -4,7 +4,9 @@
 -- next, read with FINAL. A report about a memory claim holds its key, version and
 -- content hash; one about a document holds its source URI, revision and content hash;
 -- a missing-knowledge report holds no target. Each version carries the `actor` and
--- `source_class` the server stamped on the write that made it. `problem` and
+-- `source_class` the server stamped on the write that made it, and in `written_by` the
+-- person that token stands for, folded as the reporter is, whom a user erasure matches
+-- (a service account's version names its creator). `problem` and
 -- `suggested_correction` are the reporter's words, erased with the reporter (user erasure)
 -- and the namespace; `reason`, and the `resolution_revision` of a report with no target,
 -- are the words of the maintainer `reason_by` names, erased with them. Nothing is copied
@@ -36,6 +38,7 @@ CREATE TABLE IF NOT EXISTS loom.knowledge_reports
     `reason_by` String DEFAULT '',
     `resolution_revision` String DEFAULT '',
     `actor` String DEFAULT '',
+    `written_by` String DEFAULT '',
     `source_class` LowCardinality(String) DEFAULT '',
     `created_at` DateTime64(3, 'UTC'),
     `updated_at` DateTime64(3, 'UTC') DEFAULT now64(3),

@@ -2285,6 +2285,7 @@ CREATE TABLE IF NOT EXISTS loom.knowledge_reports
     `reason_by` String DEFAULT '',
     `resolution_revision` String DEFAULT '',
     `actor` String DEFAULT '',
+    `written_by` String DEFAULT '',
     `source_class` LowCardinality(String) DEFAULT '',
     `created_at` DateTime64(3, 'UTC'),
     `updated_at` DateTime64(3, 'UTC') DEFAULT now64(3),
