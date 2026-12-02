@@ -21,7 +21,6 @@ services:
       timeout: 3s
       retries: 3
       start_period: 30s
-      start_interval: 1s
     networks: [worker-egress]
     volumes:
       - type: bind
