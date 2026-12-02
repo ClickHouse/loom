@@ -543,7 +543,8 @@ def test_the_cli_heal_re_resolves_the_dependents_of_what_it_healed(
     """`loom code reconcile --heal` leaves its files no longer stale, so no later
     reconcile rebuilds what they changed in the name table: the CLI records the files
     before it heals them and runs the dependents step from the rows against that
-    record, then clears it."""
+    record, then clears it. The clear is its last state write, after the step's own
+    writes, so a reader keyed on the newest state row sees them."""
     import argparse
     import types
     from unittest.mock import AsyncMock
@@ -567,10 +568,12 @@ def test_the_cli_heal_re_resolves_the_dependents_of_what_it_healed(
 
     async def do_heal(_repo: Any, _cfg: Any, _head: str, paths: list[str], **_k: Any) -> Any:
         assert paths == ["src/a.py"]
+        events.append("heal")
         return healed
 
     async def resolve(_repo: Any, cfg_: Any, head_: str, stats_: Any, **kw: Any) -> Any:
         seen.update(cfg=cfg_, head=head_, stats=stats_)
+        events.append("step")
         kw["result"].closure_resolved += 1
         return dependents.DependentsResult(candidates=2, reingested=2)
 
@@ -578,6 +581,14 @@ def test_the_cli_heal_re_resolves_the_dependents_of_what_it_healed(
     monkeypatch.setattr(code_maintenance, "connect_declared", AsyncMock())
     monkeypatch.setattr(ch_mod, "get_client", lambda: object())
     repo = _Repo([])
+    events: list[str] = []
+    write = repo.set_state
+
+    async def logged(org: str, ns: str, key: str, value: str, detail: str = "") -> None:
+        events.append(key)
+        await write(org, ns, key, value, detail)
+
+    monkeypatch.setattr(repo, "set_state", logged)
     monkeypatch.setattr(code_index, "CodeRepo", lambda: repo)
     monkeypatch.setattr(gitrepo, "head_sha", AsyncMock(return_value=head))
     monkeypatch.setattr(reconcile, "find_stale_paths", find)
@@ -592,3 +603,6 @@ def test_the_cli_heal_re_resolves_the_dependents_of_what_it_healed(
     assert (seen["cfg"], seen["head"]) == (cfg, head)
     assert [s.path for s in seen["stats"]] == ["src/a.py"], "the healed path, from the record"
     assert dependents.OWED_FIELD not in json.loads(repo.state["dependents_pending"]["detail"])
+    assert events == ["dependents_pending", "heal", "step", "dependents_pending"], (
+        "recorded before the heal, cleared after the step"
+    )
