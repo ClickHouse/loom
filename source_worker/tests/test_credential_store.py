@@ -117,6 +117,8 @@ class TestCredentialStore(unittest.IsolatedAsyncioTestCase):
             "https://privileged@backend.example.test",
             "https://backend.example.test/prefix",
             "https://backend.example.test?scope=other",
+            "https://backend.example.test/",
+            "https://backend.example.test:443",
         ):
             with self.assertRaisesRegex(ValueError, "invalid credential backend"):
                 self._store(origin)

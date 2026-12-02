@@ -13,6 +13,7 @@ from uuid import UUID
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
 
+from ._syntax import https_origin, visible_ascii
 from .protocol import ConnectionBinding
 from .read_service import ReadFailure
 
@@ -50,27 +51,6 @@ class _Reply(BaseModel):
     model_config = ConfigDict(strict=True, hide_input_in_errors=True)
 
     data: _Data
-
-
-def visible_ascii(value: str, maximum: int) -> bool:
-    return 0 < len(value) <= maximum and all(33 <= ord(char) <= 126 for char in value)
-
-
-def https_origin(value: str) -> bool:
-    """Whether value is written exactly as an `https://host[:port]` origin."""
-    if not visible_ascii(value, 2048) or any(char in value for char in "%\\?#@"):
-        return False
-    try:
-        url = httpx.URL(value)
-    except httpx.InvalidURL:
-        return False
-    return (
-        url.scheme == "https"
-        and bool(url.host)
-        and (url.port is None or 1 <= url.port <= 65_535)
-        and url.raw_path == b"/"
-        and str(url).removesuffix("/") == value
-    )
 
 
 class VaultCredentialStore:

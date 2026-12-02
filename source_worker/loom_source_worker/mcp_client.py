@@ -28,6 +28,7 @@ from referencing import Registry
 from referencing.exceptions import Unresolvable
 
 from ._mcp_transport import AddressResolutionError, private_work, resolve_public_address
+from ._syntax import visible_ascii
 
 ErrorCode = Literal[
     "config",
@@ -783,8 +784,7 @@ class MCPSourceClient:
             or origin != _origin(config.bearer_audience)
             or credential.audience != config.bearer_audience
             or not isinstance(credential.token, str)
-            or not 0 < len(credential.token) <= 8192
-            or any(not 33 <= ord(c) <= 126 for c in credential.token)
+            or not visible_ascii(credential.token, 8192)
         ):
             raise MCPSourceError("config")
         if config.read is not None:

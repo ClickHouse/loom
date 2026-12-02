@@ -11,7 +11,8 @@ from uuid import UUID
 
 import httpx
 
-from .credential_store import CredentialRecord, https_origin, visible_ascii
+from ._syntax import https_origin, visible_ascii
+from .credential_store import CredentialRecord
 from .mcp_client import MCPBearer, MCPSourceClient, MCPSourceConfig, MCPSourceError
 from .protocol import ConnectionBinding, ReadBinding
 from .read_service import BoundReader, CurrentAccess, Document, FailureCode, ReadFailure
