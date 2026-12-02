@@ -353,13 +353,10 @@ def _schema_kind(node: dict[str, Any]) -> str | None:
 
 
 def _schema_children(node: dict[str, Any], *, root: bool = False) -> list[Any]:
-    dialect = node.get("$schema") if root else None
-    if (
-        root
-        and "$schema" in node
-        and not (isinstance(dialect, str) and dialect in _SCHEMA_DIALECTS)
-    ):
-        raise MCPSourceError("schema")
+    if root and "$schema" in node:
+        dialect = node["$schema"]
+        if not isinstance(dialect, str) or dialect not in _SCHEMA_DIALECTS:
+            raise MCPSourceError("schema")
     keys = set(node) - ({"$defs", "$schema"} if root else set())
     if "enum" in node and (not isinstance(node["enum"], list) or len(node["enum"]) > 32):
         raise MCPSourceError("schema")

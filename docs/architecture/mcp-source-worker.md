@@ -48,8 +48,8 @@ The worker checks the connection record when a read starts, before each upstream
 request, around each MCP operation and once more after any read that did not time out:
 after a completed read before it replies, and after a failed one so that a revocation
 that landed during the read is reported as the refusal it is, not as the upstream error
-it caused. A byte, request, page, count or parser limit ends the read as `unsupported`, the deadline as
-`timeout` and a full read slot as `overloaded`, with no upstream text.
+it caused. A byte, request, page, count or parser limit ends the read as `unsupported`,
+the deadline as `timeout` and a full read slot as `overloaded`, with no upstream text.
 
 A profile digest covers every parsed field and default, so a worker version that adds a
 field or changes a default, like a profile edit, changes the digests that records and

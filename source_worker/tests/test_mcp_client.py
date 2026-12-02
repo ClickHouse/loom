@@ -649,7 +649,9 @@ _DIALECT = "https://json-schema.org/draft/2020-12/schema"
         {"type": "object", "properties": {"id": {"type": "string", "deprecated": True}}},
     ],
 )
-def test_mapping_refuses_unlisted_schema_keywords(schema: dict[str, Any]) -> None:
+def test_mapping_refuses_unlisted_schema_keywords_and_unknown_dialects(
+    schema: dict[str, Any],
+) -> None:
     mapping = MCPToolMapping("read", {"type": "object"}, schema, "id")
     with pytest.raises(MCPSourceError, match="^MCP source schema$"):
         validate_mcp_tool_mapping(mapping, policy=MCPDataPolicy())
