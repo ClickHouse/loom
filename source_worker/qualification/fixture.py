@@ -143,7 +143,6 @@ def prepare(root: Path) -> None:
         MCPSourceConfig(f"{PRIVATE_MCP}/mcp", bearer_audience=PRIVATE_MCP), (ORG,)
     )
     profile_config = asdict(profile)
-    del profile_config["config"]["approved_resource_ids"]
     settings = {
         "transport": "tls_proxy_unix",
         "worker_id": worker_id,

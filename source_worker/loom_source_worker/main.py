@@ -116,8 +116,6 @@ def _parse_settings(raw: bytes) -> _Settings:
             _known_fields(profile, ApprovedProfile)
             source = profile.get("config")
             _known_fields(source, MCPSourceConfig)
-            if "approved_resource_ids" in source:
-                raise ValueError("profile cannot select resources")
             for name, model in (("limits", MCPLimits), ("data_policy", MCPDataPolicy)):
                 if name in source:
                     _known_fields(source[name], model)

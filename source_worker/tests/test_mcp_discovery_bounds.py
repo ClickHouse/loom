@@ -96,7 +96,6 @@ def _mapped_client(source: _Source, policy: MCPDataPolicy) -> MCPSourceClient:
         _ENDPOINT,
         read=MCPToolMapping("read", _INPUT_SCHEMA, _OUTPUT_SCHEMA, "id"),
         data_policy=policy,
-        approved_resource_ids=(_DOCUMENT,),
     )
     return MCPSourceClient(config, None, validate_access=_authorized, _transport=source)
 
@@ -193,7 +192,6 @@ async def test_malformed_json_finishes_rpc_before_sdk_close(method: str) -> None
     config = MCPSourceConfig(
         _ENDPOINT,
         limits=MCPLimits(timeout_seconds=20, request_seconds=15),
-        approved_resource_ids=(_DOCUMENT,),
     )
     client = MCPSourceClient(config, None, validate_access=_authorized, _transport=source)
     with pytest.raises(MCPSourceError, match="^MCP source protocol$"):

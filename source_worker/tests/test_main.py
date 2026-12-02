@@ -89,7 +89,6 @@ def test_resource_profile_and_transport_settings(config):
     assert settings.vault.origin == "https://vault.example:8200"
     assert settings.vault.timeout_seconds == 3
     assert settings.profiles[0].organizations == ("tenant",)
-    assert settings.profiles[0].config.approved_resource_ids == ()
     with pytest.raises(FrozenInstanceError):
         settings.profiles[0].config.endpoint = "https://other.example/rpc"
 

@@ -89,8 +89,7 @@ other address, such as a private, loopback or multicast one. The stored audience
 must exactly match `bearer_audience`, including any path. The configured
 audience and endpoint must have the same HTTPS origin. For an anonymous profile,
 omit `bearer_audience` and use an `anonymous` record without a token, audience
-or expiration. Do not set `approved_resource_ids` in either profile; the issuer
-selects one exact resource in each grant.
+or expiration.
 
 Save the worker configuration as `config.json`:
 

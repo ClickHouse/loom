@@ -5,7 +5,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass
 from typing import Protocol
 from uuid import UUID
 
@@ -41,8 +41,6 @@ class ApprovedProfile:
     link_origins: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
-        if self.config.approved_resource_ids:
-            raise ValueError("profile cannot select resources")
         organizations, origins = self.organizations, self.link_origins
         if (
             not 1 <= len(organizations) <= 256
@@ -93,7 +91,6 @@ class _MCPReader:
     async def read_exact(
         self, resource_id: str, *, authorize: CurrentAccess, deadline: float
     ) -> Document:
-        config = replace(self.profile.config, approved_resource_ids=(resource_id,))
         bearer = self._bearer()
         if bearer is not None and bearer.token in resource_id:
             raise ReadFailure("denied")
@@ -107,7 +104,7 @@ class _MCPReader:
 
         try:
             async with MCPSourceClient(
-                config, bearer, validate_access=require_current, deadline=deadline
+                self.profile.config, bearer, validate_access=require_current, deadline=deadline
             ) as client:
                 item = await client.read(resource_id)
         except MCPSourceError as error:

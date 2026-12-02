@@ -214,7 +214,6 @@ class MCPSourceConfig:
     bearer_audience: str | None = None
     read: MCPToolMapping | None = None
     limits: MCPLimits = field(default_factory=MCPLimits)
-    approved_resource_ids: tuple[str, ...] = ()
     data_policy: MCPDataPolicy = field(default_factory=MCPDataPolicy)
 
 
@@ -596,10 +595,14 @@ class _PinnedTransport(httpx.AsyncBaseTransport):
         deadline: float,
         validate_access: Callable[[], Awaitable[None]],
         *,
+        closing: Callable[[], bool],
+        session_failure: Callable[[], ErrorCode | None],
         transport: httpx.AsyncBaseTransport | None = None,
         guard_tool_dispatch: Callable[[], None] | None = None,
     ) -> None:
         self.guard_tool_dispatch = guard_tool_dispatch
+        # The client owns the closing flag and the rule for which failures stop a request.
+        self.closing, self.session_failure = closing, session_failure
         self.endpoint = _endpoint_url(config.endpoint)
         self.credential, self.deadline, self.limits = credential, deadline, config.limits
         self.validate_access = validate_access
@@ -612,7 +615,6 @@ class _PinnedTransport(httpx.AsyncBaseTransport):
         self.target: httpx.URL | None = None
         self.pin_lock = asyncio.Lock()
         self.failed: asyncio.Future[ErrorCode] = asyncio.get_running_loop().create_future()
-        self.terminate_only = False
 
     @property
     def failure(self) -> ErrorCode | None:
@@ -624,11 +626,7 @@ class _PinnedTransport(httpx.AsyncBaseTransport):
         return self.failed.result()
 
     def _check_state(self) -> None:
-        failure = self.failure
-        if self.terminate_only and failure not in _CLOSE_REFUSALS:
-            # The closing DELETE still releases a session whose read failed.
-            failure = None
-        _guard_state(self.deadline, failure)
+        _guard_state(self.deadline, self.session_failure())
 
     async def _authorize(self) -> None:
         self._check_state()
@@ -681,12 +679,13 @@ class _PinnedTransport(httpx.AsyncBaseTransport):
         try:
             async with asyncio.timeout_at(self.deadline):
                 self._check_state()
-                if self.terminate_only and request.method != "DELETE":
+                closing = self.closing()
+                if closing and request.method != "DELETE":
                     raise asyncio.CancelledError
                 if request.url != self.endpoint or request.method not in {"POST", "GET", "DELETE"}:
                     raise MCPSourceError("denied")
                 # The closing DELETE ends the session; it is outside the read's budget.
-                if not self.terminate_only:
+                if not closing:
                     self.requests += 1
                     if self.requests > self.limits.max_requests:
                         raise MCPSourceError("limit")
@@ -823,30 +822,25 @@ class MCPSourceClient:
         self._resources = False
         self._tool_epoch = 0
         self._tool_dispatch_epoch: int | None = None
-        if len(config.approved_resource_ids) > config.limits.max_results:
-            raise MCPSourceError("config")
-        self._selected_ids = frozenset(
-            _string(identity) for identity in config.approved_resource_ids
-        )
-        if config.read is None:
-            for identity in self._selected_ids:
-                _resource_url(identity)
 
     def __repr__(self) -> str:
         return "MCPSourceClient(<redacted>)"
 
-    def _check_state(self, *, require_session: bool = False) -> None:
-        owner = self._owner_task
-        lifecycle = not require_session and asyncio.current_task() is owner
+    def _failure(self, *, closing: bool) -> ErrorCode | None:
         failures = (
             self._operation_failure,
             self._owner_failure,
             self._transport.failure if self._transport is not None else None,
         )
-        failure = next((code for code in failures if code is not None), None)
         # A failed or cancelled read still releases its stateful session with current authority.
-        if lifecycle and self._closing and not _CLOSE_REFUSALS.intersection(failures):
-            failure = None
+        if closing and not _CLOSE_REFUSALS.intersection(failures):
+            return None
+        return next((code for code in failures if code is not None), None)
+
+    def _check_state(self, *, require_session: bool = False) -> None:
+        owner = self._owner_task
+        lifecycle = not require_session and asyncio.current_task() is owner
+        failure = self._failure(closing=lifecycle and self._closing)
         active = (
             owner is not None
             and not owner.done()
@@ -926,6 +920,8 @@ class MCPSourceClient:
             self._credential,
             self._deadline,
             self._transport_authorize,
+            closing=lambda: self._closing,
+            session_failure=lambda: self._failure(closing=self._closing),
             transport=self._test_transport,
             guard_tool_dispatch=self._check_tool_dispatch,
         )
@@ -960,7 +956,6 @@ class MCPSourceClient:
         if not self._closing:
             self._closing = True
             if self._transport is not None:
-                self._transport.terminate_only = True
                 self._transport.deadline = min(
                     self._deadline, asyncio.get_running_loop().time() + 1
                 )
@@ -1152,8 +1147,6 @@ class MCPSourceClient:
     async def read(self, resource_id: str) -> MCPEvidence:
         async def action(session: ClientSession) -> MCPEvidence:
             identity = _string(resource_id)
-            if identity not in self._selected_ids:
-                raise MCPSourceError("denied")
             if self._config.read is not None:
                 return await self._read_tool(session, identity)
             if not self._resources:

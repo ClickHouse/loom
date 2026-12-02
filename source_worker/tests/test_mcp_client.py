@@ -276,7 +276,7 @@ async def test_resource_read_pins_origin_and_sends_only_exact_audience_bearer(
     pin: list[str],
 ) -> None:
     source = _Source()
-    config = MCPSourceConfig(_ENDPOINT, _AUDIENCE, approved_resource_ids=(_DOCUMENT,))
+    config = MCPSourceConfig(_ENDPOINT, _AUDIENCE)
     with pytest.raises(MCPSourceError, match="^MCP source config$"):
         MCPSourceClient(config, MCPBearer("synthetic", _ENDPOINT), validate_access=_authorized)
     client = MCPSourceClient(
@@ -310,7 +310,7 @@ async def test_revoked_access_reaches_no_upstream_before_the_first_request(
     async def revoked() -> None:
         raise MCPSourceError("denied")
 
-    config = MCPSourceConfig(_ENDPOINT, approved_resource_ids=(_DOCUMENT,))
+    config = MCPSourceConfig(_ENDPOINT)
     with pytest.raises(MCPSourceError, match="^MCP source denied$"):
         async with MCPSourceClient(config, None, validate_access=revoked, _transport=source):
             pytest.fail("a revoked caller opened a session")
@@ -328,7 +328,7 @@ async def test_an_established_session_checks_the_credential_once_per_request(
         nonlocal checks
         checks += 1
 
-    config = MCPSourceConfig(_ENDPOINT, approved_resource_ids=(_DOCUMENT,))
+    config = MCPSourceConfig(_ENDPOINT)
     async with MCPSourceClient(config, None, validate_access=current, _transport=source) as c:
         await c.read(_DOCUMENT)
         before, requests = checks, len(source.calls)
@@ -354,7 +354,7 @@ async def test_revocation_during_name_resolution_sends_nothing(
             raise MCPSourceError("denied")
 
     monkeypatch.setattr(mcp_client, "resolve_public_address", resolve)
-    config = MCPSourceConfig(_ENDPOINT, approved_resource_ids=(_DOCUMENT,))
+    config = MCPSourceConfig(_ENDPOINT)
     with pytest.raises(MCPSourceError, match="^MCP source denied$"):
         async with MCPSourceClient(config, None, validate_access=current, _transport=source):
             pytest.fail("a caller revoked during resolution opened a session")
@@ -377,13 +377,13 @@ async def test_redirect_is_not_followed(pin: list[str]) -> None:
 @pytest.mark.asyncio
 async def test_closing_delete_is_outside_the_request_budget(pin: list[str]) -> None:
     counted = _Source()
-    async with _client(counted, approved_resource_ids=(_DOCUMENT,)) as client:
+    async with _client(counted) as client:
         await client.read(_DOCUMENT)
     used = sum(request.method != "DELETE" for request, _ in counted.calls)
     assert any(request.method == "DELETE" for request, _ in counted.calls)
     source = _Source()
     limits = MCPLimits(max_requests=used)
-    async with _client(source, approved_resource_ids=(_DOCUMENT,), limits=limits) as client:
+    async with _client(source, limits=limits) as client:
         assert (await client.read(_DOCUMENT)).resource_id == _DOCUMENT
     assert [method for _, method in source.calls][-1] == "DELETE"
 
@@ -398,7 +398,7 @@ async def test_failed_closing_delete_keeps_a_completed_read(
 ) -> None:
     source = _Source()
     source.termination_status, source.termination_error = status, error
-    async with _client(source, approved_resource_ids=(_DOCUMENT,)) as client:
+    async with _client(source) as client:
         item = await client.read(_DOCUMENT)
     assert item.text == "synthetic text"
     assert [method for _, method in source.calls][-1] == "DELETE"
@@ -415,7 +415,7 @@ async def test_revocation_at_the_closing_delete_replaces_a_completed_read(
         if revoked:
             raise MCPSourceError("denied")
 
-    config = MCPSourceConfig(_ENDPOINT, approved_resource_ids=(_DOCUMENT,))
+    config = MCPSourceConfig(_ENDPOINT)
     with pytest.raises(MCPSourceError, match="^MCP source denied$"):
         async with MCPSourceClient(
             config, None, validate_access=validate_access, _transport=source
@@ -439,21 +439,22 @@ async def test_failed_read_still_terminates_the_session(pin: list[str], failure:
         source.tool_result["structuredContent"]["text"] = "x" * 1024
         config["limits"] = MCPLimits(max_wire_bytes=1024)
     code = failure.rpartition(" ")[2]
-    async with _client(source, approved_resource_ids=(_DOCUMENT,), **config) as client:
+    async with _client(source, **config) as client:
         with pytest.raises(MCPSourceError, match=f"^MCP source {code}$"):
             await client.read(_DOCUMENT)
     assert [method for _, method in source.calls][-1] == "DELETE"
 
 
 @pytest.mark.asyncio
-async def test_unapproved_resource_id_poison_session(pin: list[str]) -> None:
-    source = _Source()
-    async with _client(source, approved_resource_ids=(_DOCUMENT,)) as client:
-        with pytest.raises(MCPSourceError, match="^MCP source denied$"):
-            await client.read("mcp://fixture/unapproved")
-        with pytest.raises(MCPSourceError, match="^MCP source denied$"):
+async def test_mapped_read_of_another_identity_poisons_session(pin: list[str]) -> None:
+    source, mapping = _mapped_source()
+    source.tool_result["structuredContent"]["id"] = "mcp://fixture/other"
+    async with _client(source, read=mapping) as client:
+        with pytest.raises(MCPSourceError, match="^MCP source protocol$"):
             await client.read(_DOCUMENT)
-    assert "resources/read" not in [method for _, method in source.calls]
+        with pytest.raises(MCPSourceError, match="^MCP source protocol$"):
+            await client.read(_DOCUMENT)
+    assert sum(method == "tools/call" for _, method in source.calls) == 1
 
 
 @pytest.mark.asyncio
@@ -504,7 +505,6 @@ async def test_content_limits_count_utf8_bytes_not_escapes(pin: list[str]) -> No
     async with _client(
         source,
         read=mapping,
-        approved_resource_ids=(_DOCUMENT,),
         limits=MCPLimits(max_content_bytes=1000),
     ) as client:
         assert (await client.read(_DOCUMENT)).text == text
@@ -528,7 +528,6 @@ async def test_content_limit_counts_only_the_mapped_document_text(
     async with _client(
         source,
         read=mapping,
-        approved_resource_ids=(_DOCUMENT,),
         limits=MCPLimits(max_content_bytes=1000),
     ) as client:
         if over:
@@ -541,7 +540,7 @@ async def test_content_limit_counts_only_the_mapped_document_text(
 @pytest.mark.asyncio
 async def test_mapping_snapshots_approved_schemas_and_refuses_drift(pin: list[str]) -> None:
     source, mapping = _mapped_source()
-    async with _client(source, read=mapping, approved_resource_ids=(_DOCUMENT,)) as client:
+    async with _client(source, read=mapping) as client:
         item = await client.read(_DOCUMENT)
         assert (item.resource_id, item.text) == (_DOCUMENT, "text")
         assert source.tool is not None
@@ -555,7 +554,7 @@ async def test_mapping_snapshots_approved_schemas_and_refuses_drift(pin: list[st
 async def test_tool_list_notification_invalidates_an_inflight_discovery(pin: list[str]) -> None:
     source, mapping = _mapped_source()
     source.change_tools_during_discovery = True
-    async with _client(source, read=mapping, approved_resource_ids=(_DOCUMENT,)) as client:
+    async with _client(source, read=mapping) as client:
         with pytest.raises(MCPSourceError, match="^MCP source schema$"):
             await client.read(_DOCUMENT)
     assert sum(method == "tools/list" for _, method in source.calls) == 2
@@ -572,7 +571,6 @@ async def test_advertised_schema_cannot_replace_a_boolean_with_a_number(pin: lis
     async with _client(
         source,
         read=replace(mapping, input_schema=approved),
-        approved_resource_ids=(_DOCUMENT,),
     ) as client:
         with pytest.raises(MCPSourceError, match="^MCP source schema$"):
             await client.read(_DOCUMENT)
@@ -669,7 +667,6 @@ async def test_tool_response_is_bounded_even_with_permissive_schema(pin: list[st
     async with _client(
         source,
         read=mapping,
-        approved_resource_ids=(_DOCUMENT,),
         data_policy=MCPDataPolicy(max_items=1),
     ) as client:
         with pytest.raises(MCPSourceError, match="^MCP source limit$"):
@@ -690,7 +687,7 @@ async def test_stream_rejects_over_budget_or_compressed_data(
     source = _Source()
     source.content_encoding = encoding
     source.resource_text = "x" * 1024
-    async with _client(source, approved_resource_ids=(_DOCUMENT,), limits=limits) as client:
+    async with _client(source, limits=limits) as client:
         with pytest.raises(MCPSourceError, match=f"^MCP source {error}$"):
             await client.read(_DOCUMENT)
     assert source.closed
@@ -711,14 +708,14 @@ class _MeasuredSource(_Source):
 @pytest.mark.asyncio
 async def test_wire_budget_counts_every_response_of_a_read(pin: list[str]) -> None:
     measured = _MeasuredSource()
-    async with _client(measured, approved_resource_ids=(_DOCUMENT,)) as client:
+    async with _client(measured) as client:
         await client.read(_DOCUMENT)
     total = sum(measured.sizes)
     assert max(measured.sizes) < total - 1
     for budget, refused in ((total - 1, True), (total, False)):
         source = _Source()
         limits = MCPLimits(max_wire_bytes=budget)
-        async with _client(source, approved_resource_ids=(_DOCUMENT,), limits=limits) as client:
+        async with _client(source, limits=limits) as client:
             if refused:
                 with pytest.raises(MCPSourceError, match="^MCP source limit$"):
                     await client.read(_DOCUMENT)
@@ -735,7 +732,7 @@ async def test_revalidation_refusal_prevents_more_requests(pin: list[str]) -> No
         if revoked.is_set():
             raise MCPSourceError("denied")
 
-    config = MCPSourceConfig(_ENDPOINT, approved_resource_ids=(_DOCUMENT,))
+    config = MCPSourceConfig(_ENDPOINT)
     async with MCPSourceClient(
         config, None, validate_access=validate_access, _transport=source
     ) as client:
@@ -755,7 +752,7 @@ async def test_stateful_read_accepts_idle_notifications_and_does_not_drain_termi
     source.notifications, source.termination = _IdleBody(), _IdleBody()
     async with (
         asyncio.timeout(2),
-        _client(source, approved_resource_ids=(_DOCUMENT,)) as client,
+        _client(source) as client,
     ):
         await source.notifications.started.wait()
         assert (await client.read(_DOCUMENT)).text == source.resource_text
@@ -763,6 +760,7 @@ async def test_stateful_read_accepts_idle_notifications_and_does_not_drain_termi
     assert source.termination.closed and not source.termination.started.is_set()
 
 
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "identity",
     [
@@ -771,11 +769,14 @@ async def test_stateful_read_accepts_idle_notifications_and_does_not_drain_termi
         "https://user:password@source.example/item",
     ],
 )
-def test_resource_selection_refuses_a_uri_the_sdk_would_rewrite(identity: str) -> None:
+async def test_resource_read_refuses_a_uri_the_sdk_would_rewrite(
+    pin: list[str], identity: str
+) -> None:
     source = _Source()
-    with pytest.raises(MCPSourceError, match="^MCP source unsupported$"):
-        _client(source, approved_resource_ids=(identity,))
-    assert not source.calls
+    async with _client(source) as client:
+        with pytest.raises(MCPSourceError, match="^MCP source unsupported$"):
+            await client.read(identity)
+    assert "resources/read" not in [method for _, method in source.calls]
 
 
 @pytest.mark.asyncio
@@ -783,7 +784,7 @@ async def test_resource_read_requires_exact_wire_uri(pin: list[str]) -> None:
     source = _Source()
     source.resource_uri = "https://source.example"
     identity = "https://source.example/"
-    async with _client(source, approved_resource_ids=(identity,)) as client:
+    async with _client(source) as client:
         with pytest.raises(MCPSourceError, match="^MCP source unsupported$"):
             await client.read(identity)
     assert source.read_started.is_set()
@@ -799,7 +800,7 @@ async def test_resource_content_respects_tightened_data_caps(
 ) -> None:
     source = _Source()
     source.resource_parts, source.resource_text = parts, text
-    async with _client(source, approved_resource_ids=(_DOCUMENT,), data_policy=policy) as client:
+    async with _client(source, data_policy=policy) as client:
         with pytest.raises(MCPSourceError, match="^MCP source limit$"):
             await client.read(_DOCUMENT)
 
@@ -818,7 +819,7 @@ async def test_resource_parser_bounds_cover_metadata_and_extensions(
 ) -> None:
     source = _Source()
     source.resource_extensions = extensions
-    async with _client(source, approved_resource_ids=(_DOCUMENT,), data_policy=policy) as client:
+    async with _client(source, data_policy=policy) as client:
         with pytest.raises(MCPSourceError, match="^MCP source limit$"):
             await client.read(_DOCUMENT)
 
@@ -833,7 +834,7 @@ async def test_revocation_after_remote_read_is_reported_without_waiting_for_time
         if source.read_started.is_set():
             raise MCPSourceError("denied")
 
-    config = MCPSourceConfig(_ENDPOINT, approved_resource_ids=(_DOCUMENT,))
+    config = MCPSourceConfig(_ENDPOINT)
     async with (
         asyncio.timeout(2),
         MCPSourceClient(config, None, validate_access=validate_access, _transport=source) as client,
@@ -851,7 +852,7 @@ async def test_revocation_after_remote_read_is_reported_without_waiting_for_time
 async def test_interrupted_response_retains_transport_status(pin, failure, status) -> None:
     source = _Source()
     source.resource_transport_error = failure("synthetic upstream detail")
-    async with _client(source, approved_resource_ids=(_DOCUMENT,)) as client:
+    async with _client(source) as client:
         with pytest.raises(MCPSourceError, match=f"^MCP source {status}$"):
             await client.read(_DOCUMENT)
     assert source.closed
@@ -862,7 +863,7 @@ async def test_session_deadline_cancels_stalled_read(pin: list[str]) -> None:
     source = _Source()
     source.stall = True
     limits = MCPLimits(timeout_seconds=1, request_seconds=3)
-    async with _client(source, approved_resource_ids=(_DOCUMENT,), limits=limits) as client:
+    async with _client(source, limits=limits) as client:
         with pytest.raises(MCPSourceError, match="^MCP source timeout$"):
             await client.read(_DOCUMENT)
     assert source.read_started.is_set() and source.read_cancelled.is_set() and source.closed
@@ -880,7 +881,7 @@ async def test_cancel_joins_sdk_and_only_terminates_current_session(
         if revoked and source.read_started.is_set():
             raise MCPSourceError("denied")
 
-    config = MCPSourceConfig(_ENDPOINT, approved_resource_ids=(_DOCUMENT,))
+    config = MCPSourceConfig(_ENDPOINT)
     async with MCPSourceClient(
         config, None, validate_access=validate_access, _transport=source
     ) as client:
@@ -924,7 +925,7 @@ async def test_catalog_invalidation_refuses_mapped_read(
             await release.wait()
 
     monkeypatch.setattr(httpx.Request, "aread", mark_tool_request)
-    config = MCPSourceConfig(_ENDPOINT, read=mapping, approved_resource_ids=(_DOCUMENT,))
+    config = MCPSourceConfig(_ENDPOINT, read=mapping)
     async with MCPSourceClient(
         config, None, validate_access=validate_access, _transport=source
     ) as client:
@@ -966,6 +967,8 @@ async def test_refuses_invalid_post_response(
         None,
         asyncio.get_running_loop().time() + 1,
         _authorized,
+        closing=lambda: False,
+        session_failure=lambda: None,
         transport=httpx.MockTransport(respond),
     )
     async with httpx.AsyncClient(transport=transport) as client:
@@ -980,7 +983,7 @@ async def test_native_resources_preserve_exact_hostless_identity(
 ) -> None:
     source = _Source()
     source.resource_uri = identity
-    async with _client(source, approved_resource_ids=(identity,)) as client:
+    async with _client(source) as client:
         item = await client.read(identity)
     assert item.resource_id == identity
     for request, method in source.calls:
@@ -990,6 +993,6 @@ async def test_native_resources_preserve_exact_hostless_identity(
 
 @pytest.mark.asyncio
 async def test_resource_read_titles_the_document_with_its_uri(pin: list[str]) -> None:
-    async with _client(_Source(), approved_resource_ids=(_DOCUMENT,)) as client:
+    async with _client(_Source()) as client:
         item = await client.read(_DOCUMENT)
     assert item.title == item.uri == _DOCUMENT

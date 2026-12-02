@@ -7,7 +7,7 @@ import ipaddress
 import json
 import time
 from collections.abc import AsyncIterator, Callable
-from dataclasses import asdict, replace
+from dataclasses import asdict
 from typing import Any, Literal
 from uuid import UUID, uuid4
 
@@ -220,11 +220,7 @@ async def test_read_and_proof_with_two_accounts(mode: str, monkeypatch: pytest.M
                 },
                 "profiles": [
                     {
-                        "config": {
-                            key: value
-                            for key, value in asdict(config).items()
-                            if key != "approved_resource_ids"
-                        },
+                        "config": asdict(config),
                         "organizations": ["org"],
                     }
                 ],
@@ -347,16 +343,16 @@ async def test_upstream_http_refusal_at_sdk_boundary(
     async def validate() -> None:
         return None
 
-    def client_for(token: str, selected: str) -> mcp_client.MCPSourceClient:
+    def client_for(token: str) -> mcp_client.MCPSourceClient:
         return mcp_client.MCPSourceClient(
-            replace(config, approved_resource_ids=(selected,)),
+            config,
             mcp_client.MCPBearer(token, _ENDPOINT),
             validate_access=validate,
             _transport=_FragmentedASGI(app=app),
         )
 
     monkeypatch.setattr(mcp_client, "resolve_public_address", _synthetic_pin)
-    alice = client_for("synthetic-alice", _DOC)
+    alice = client_for("synthetic-alice")
     async with manager.run():
         if phase == "initialize":
             with pytest.raises(mcp_client.MCPSourceError, match=f"^MCP source {code}$") as refusal:
@@ -366,7 +362,7 @@ async def test_upstream_http_refusal_at_sdk_boundary(
             assert posts == [(alice_header, "initialize")]
             assert reads == 0
         else:
-            async with client_for("synthetic-bob", _PEER_DOC) as peer:
+            async with client_for("synthetic-bob") as peer:
                 async with alice:
                     evidence = await alice.read(_DOC)
                     assert evidence.resource_id == _DOC
@@ -381,8 +377,6 @@ async def test_upstream_http_refusal_at_sdk_boundary(
                     assert refusal.value.code == code
 
                 assert (await peer.read(_PEER_DOC)).resource_id == _PEER_DOC
-                with pytest.raises(mcp_client.MCPSourceError, match="^MCP source denied$"):
-                    await peer.read(_DOC)
 
             read_bearers = [bearer for bearer, method in posts if method == read_method]
             alice_reads = [alice_header] * (1 if phase == "discover" else 2)
@@ -605,7 +599,7 @@ async def test_cancel_terminates_an_active_stateful_sdk_session(
         return None
 
     monkeypatch.setattr(mcp_client, "resolve_public_address", _synthetic_pin)
-    config = MCPSourceConfig(endpoint=_ENDPOINT, approved_resource_ids=(_DOC,))
+    config = MCPSourceConfig(endpoint=_ENDPOINT)
     async with (
         asyncio.timeout(5),
         manager.run(),
