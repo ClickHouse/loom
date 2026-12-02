@@ -92,20 +92,20 @@ async def _finish_child(
     original: BaseException | None,
 ) -> None:
     """Stop owned producers and attempt both store closings without replacing failure."""
+    from server.insights.app.provider_barrier import SHUTDOWN_RETIRE_S
+
     failures: list[tuple[str, BaseException]] = []
+    retirement.get_gate().close()
+    for producer in tuple(retirement.get_gate().producers):
+        producer.cancel()
+    for task in services:
+        task.cancel()
     try:
-        retirement.get_gate().close()
-        for producer in tuple(retirement.get_gate().producers):
-            producer.cancel()
-        for task in services:
-            task.cancel()
         await asyncio.gather(*services, return_exceptions=True)
-    except BaseException as error:  # noqa: BLE001 — retain failure while closing both stores.
+    except BaseException as error:  # noqa: BLE001 — an outer cancel still closes both stores.
         failures.append(("services", error))
     beat.cancel()
     try:
-        from server.insights.app.provider_barrier import SHUTDOWN_RETIRE_S
-
         await boot.leave_deployment(ch, budget_s=SHUTDOWN_RETIRE_S)
     except BaseException as error:  # noqa: BLE001 — retain failure while closing both stores.
         failures.append(("deployment leave", error))
