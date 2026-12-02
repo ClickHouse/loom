@@ -110,13 +110,15 @@ export function SourceAccountField({
             ? `An operator must configure ${label} connections on this deployment before you can use this account.`
             : account.entry?.connected
               ? `Using ${account.entry.account_email || `your ${label} account`}.`
-              : `Connect your ${label} account to continue.`}
+              : account.entry?.stored
+                ? `Your ${label} connection is stored but cannot be used now: reconnect it to continue.`
+                : `Connect your ${label} account to continue.`}
         </p>
       )}
       {!account.reading && account.entry?.connect_available !== false && (
         <div>
           <ExternalLink href={`/settings/connected-accounts?kind=${kind}`}>
-            {account.entry?.connected ? `Manage ${label} connection` : `Connect ${label}`}
+            {account.entry?.connected || account.entry?.stored ? `Manage ${label} connection` : `Connect ${label}`}
           </ExternalLink>
         </div>
       )}
@@ -124,7 +126,8 @@ export function SourceAccountField({
       {!account.reading &&
         !account.error &&
         account.entry?.connect_available !== false &&
-        !account.entry?.connected && (
+        !account.entry?.connected &&
+        !account.entry?.stored && (
           <p className="text-xs text-text-muted">
             After connecting, return to this tab. Your source details stay here.
           </p>

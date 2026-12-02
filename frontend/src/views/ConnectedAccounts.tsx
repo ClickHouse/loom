@@ -129,7 +129,9 @@ function OwnConnections({ org, subject }: { org: string; subject: string }) {
           setConnections(
             (rows) =>
               rows?.map((row) =>
-                row.kind === entry.kind ? { ...row, connected: false, account_email: null, scopes: [] } : row,
+                row.kind === entry.kind
+                  ? { ...row, connected: false, stored: false, account_email: null, scopes: [] }
+                  : row,
               ) ?? null,
           );
           toast(`${PROVIDER_LABELS[entry.kind]} disconnected`, "ok");
@@ -208,7 +210,9 @@ function OwnConnections({ org, subject }: { org: string; subject: string }) {
                   />
                   {kept && !entry?.connected && (
                     <p className="m-0 mt-1 text-sm text-text-muted">
-                      This connection is stored but cannot be used now. Reconnect to replace it, or disconnect it.
+                      {unavailable
+                        ? "This connection is stored but cannot be used now. You can disconnect it."
+                        : "This connection is stored but cannot be used now. Reconnect to replace it, or disconnect it."}
                     </p>
                   )}
                   {unavailable && <p className="m-0 mt-1 text-sm text-text-muted">{unavailable}</p>}

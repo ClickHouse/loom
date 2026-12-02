@@ -81,8 +81,6 @@ async def test_list_reports_configuration_separately_from_own_connection_status(
 async def test_list_reports_a_stored_connection_the_server_cannot_use(
     configured: None, monkeypatch: pytest.MonkeyPatch, active: bool
 ) -> None:
-    from types import SimpleNamespace
-
     async def own_subject(_auth: Any) -> tuple[str, str]:
         return "team", "person"
 

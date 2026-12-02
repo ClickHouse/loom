@@ -25,6 +25,8 @@ function entries(email = "reader@example.com"): api.ConnectionEntry[] {
   return api.CONNECTION_KINDS.map((kind) => ({
     kind,
     connected: kind === "gdrive",
+    // As the server answers: a usable connection is a stored one.
+    stored: kind === "gdrive",
     account_email: kind === "gdrive" ? email : null,
     scopes: ["private-scope-proof"],
     connect_url: `/settings/connected-accounts?kind=${kind}`,
@@ -213,10 +215,14 @@ describe("Connected accounts", () => {
     });
     render(<ConnectedAccounts />);
     expect(await screen.findByText("Not usable")).toBeInTheDocument();
-    // It can be removed as well as replaced.
-    expect(screen.getByRole("button", { name: "Disconnect Google Drive" })).toBeInTheDocument();
+    expect(
+      screen.getByText("This connection is stored but cannot be used now. Reconnect to replace it, or disconnect it."),
+    ).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Reconnect Google Drive" }));
     expect(confirmAction).toHaveBeenCalledWith(expect.objectContaining({ confirmLabel: "Reconnect" }));
+    // It can be removed as well as replaced.
+    await userEvent.click(screen.getByRole("button", { name: "Disconnect Google Drive" }));
+    expect(api.disconnectConnection).toHaveBeenCalledWith("acme", "gdrive", { signal: expect.any(AbortSignal) });
   });
 
   it("starts no consent when the reconnect is not confirmed", async () => {
@@ -239,6 +245,15 @@ describe("Connected accounts", () => {
     expect(api.disconnectConnection).toHaveBeenCalledWith("acme", "gdrive", { signal: expect.any(AbortSignal) });
     await waitFor(() => expect(api.listConnections).toHaveBeenCalledTimes(2));
     expect(toast).toHaveBeenCalledWith("Google Drive disconnected", "ok");
+  });
+
+  it("shows a disconnected account as not connected while the list is read again", async () => {
+    render(<ConnectedAccounts />);
+    await screen.findByRole("button", { name: "Disconnect Google Drive" });
+    vi.mocked(api.listConnections).mockReturnValueOnce(new Promise(() => {}));
+    await userEvent.click(screen.getByRole("button", { name: "Disconnect Google Drive" }));
+    expect(await screen.findAllByText("Not connected")).not.toHaveLength(0);
+    expect(screen.queryByText("Not usable")).not.toBeInTheDocument();
   });
 
   it("does not disconnect when confirmation is cancelled", async () => {

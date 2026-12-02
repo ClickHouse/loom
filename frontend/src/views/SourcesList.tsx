@@ -269,7 +269,9 @@ function ScopedSourcesList({
     const items = closed ? [check, retire] : [check, sync, ...(rotates ? [rotate] : []), retire];
     // Editing items needs the source's details, which the server may withhold from an owner
     // whose account standing it cannot confirm; check, sync, retire and the connection stay.
-    if (!closed && !detailsHidden(s) && ["gdrive", "notion", "linear"].includes(s.kind))
+    // The server edits a shared source's items only while it is read by its namespace.
+    const editable = (s.credential_mode ?? "shared") !== "shared" || (s.access ?? "namespace") === "namespace";
+    if (!closed && editable && !detailsHidden(s) && ["gdrive", "notion", "linear"].includes(s.kind))
       items.splice(1, 0, {
         label: "Edit items",
         icon: "pencil",
