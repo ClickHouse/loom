@@ -34,7 +34,7 @@ class TestCurrentRead(unittest.IsolatedAsyncioTestCase):
             "bob": CurrentConnection(bob, True, "approved-realm"),
         }
         self.config = {
-            "version": 2,
+            "version": 1,
             "worker_id": str(worker),
             "profile_digest": alice.profile_digest,
             "owner_connection_id": str(alice.connection_id),

@@ -29,7 +29,10 @@ revocation that commits before a frame's handoff withholds that frame.
 The operator mounts a worker routes file and sets
 `LOOM_KNOWLEDGE_SOURCE_WORKER_ROUTES_FILE` to its path. An empty setting leaves the
 worker directory disabled. Live reads and worker metadata also require Postgres
-knowledge authority so the store that serves the metadata erases it. Version 1 of the
+knowledge authority so the store that serves the metadata erases it, required
+authentication (`LOOM_AUTH_REQUIRED`) and mirrored sources
+(`LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED`, off by default); without any of them every
+live read answers `denied`. Version 1 of the
 JSON file contains a `workers` list. Each entry names a `worker_id`, HTTPS `origin`,
 grant `issuer`, and a `profiles` map from exact organization names to lists of profile
 entries. Each entry lists a `digest`, approved `modes` (any of `live`, `snapshot` and
@@ -91,7 +94,10 @@ not to a Unix socket. A Postgres outage in the lookups before the response, or i
 source write's lock, answers 503; one during a frame's handoff withholds the response.
 A build without the lock takes only the source lease when it writes, so during a
 rolling upgrade a retirement from such a replica can let the one frame already past
-its reread through; the next frame's reread stops the response.
+its reread through; the next frame's reread stops the response. The same holds if a
+writer's Postgres session ends during its write (a failover, or a keepalive drop): the
+lock is released and a frame can pass its reread before the write lands, and the next
+frame's reread stops the response.
 
 `knowledge.source.live` is experimental. It requires a protected session with a
 namespace-scoped token, an approved route, and a current source selection. It

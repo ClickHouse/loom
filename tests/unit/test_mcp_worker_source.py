@@ -17,7 +17,7 @@ class TestWorkerSource(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
         connection = str(uuid4())
         self.config = {
-            "version": 2,
+            "version": 1,
             "worker_id": str(uuid4()),
             "profile_digest": "a" * 64,
             "owner_connection_id": connection,
@@ -50,7 +50,7 @@ class TestWorkerSource(unittest.IsolatedAsyncioTestCase):
 
     def test_never_interprets_older_or_inactive_authority(self) -> None:
         cases = (
-            {"config": {WORKER_REGISTRATION: json.dumps({**self.config, "version": 1})}},
+            {"config": {WORKER_REGISTRATION: json.dumps({**self.config, "version": 2})}},
             {"kind": "linear"},
             {"credential_mode": "connected"},
             {"credential_enc": "legacy"},

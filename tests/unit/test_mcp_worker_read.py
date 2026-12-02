@@ -289,7 +289,7 @@ class TestWorkerReadChannel(unittest.IsolatedAsyncioTestCase):
         def refuse(*args):
             self.fail("directory was used by an unprotected request")
 
-        directory = LiveSourceDirectory(refuse, refuse, refuse, refuse, refuse)
+        directory = LiveSourceDirectory(refuse, refuse, refuse, refuse, refuse, refuse)
         with self.assertRaisesRegex(WorkerReadRefused, "^denied$"):
             await protected_live_read(
                 RequestedResource("org", "team", "source", self.scope.resource_id),

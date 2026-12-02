@@ -41,7 +41,7 @@ class LiveSourceDirectory:
     enrollment: GetEnrollment
     worker: ResolveWorker
     worker_approval: GetWorkerApproval
-    fence_delivery: FenceDelivery | None = None
+    fence_delivery: FenceDelivery
 
 
 def _require_context(org: str, auth: AuthInfo) -> None:
@@ -90,12 +90,10 @@ class _ProtectedRead:
         auth: AuthInfo,
         request: RequestedResource,
         directory: LiveSourceDirectory,
-        fence_delivery: FenceDelivery,
     ) -> None:
         self.auth = auth
         self.request = request
         self.directory = directory
-        self.fence_delivery = fence_delivery
         self.checked_source: KnowledgeSource | None = None
 
     async def standing(self, target: RequestedResource) -> ReaderStanding | None:
@@ -137,7 +135,7 @@ class _ProtectedRead:
                     # The fence rereads the source under the source lock that source
                     # writes hold exclusively, so a change committed after this check
                     # still stops the frame.
-                    await self.fence_delivery(scope, deliver, end, self.recheck_source)
+                    await self.directory.fence_delivery(scope, deliver, end, self.recheck_source)
 
     async def retain(self, scope: WorkerReadScope, check: Deliver, read_until: float) -> None:
         # A completed worker read gets its own bounded time for accounting and send.
@@ -160,12 +158,9 @@ async def protected_live_read(
         if auth is None or not request_tail.required_active():
             raise WorkerReadRefused("denied")
         _require_context(request.org, auth)
-        fence_delivery = directory.fence_delivery
-        if fence_delivery is None:
-            raise WorkerReadRefused("unavailable")
         if not request_work.mark_mirrored():
             raise WorkerReadRefused("denied")
-        read = _ProtectedRead(auth, request, directory, fence_delivery)
+        read = _ProtectedRead(auth, request, directory)
         current = CurrentRead(
             request,
             read.standing,
