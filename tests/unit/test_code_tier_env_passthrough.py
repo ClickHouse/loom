@@ -105,7 +105,7 @@ async def _cpp_delta_env(
     monkeypatch.setenv("NPM_TOKEN", "t0k")
     monkeypatch.setenv("OTHER_TOKEN", "nope")
     monkeypatch.setattr(code_scip_delta.settings, "code_tier_env_passthrough", "NPM_TOKEN,PYTHON")
-    run = AsyncMock(return_value=(1, "stop"))
+    run = AsyncMock(return_value=(1, "stop", output_mask.Unmasked(b"stop")))
     monkeypatch.setattr(code_scip_delta, "run_harness", run)
     monkeypatch.setenv("PYTHON", "/not/the/tiers/python")
     cfg = repo_config(
@@ -215,7 +215,7 @@ async def test_a_forwarded_value_a_compiler_harness_prints_is_masked(
     out_dir = tmp_path / "out"
     out_dir.mkdir()
     env = {**compiler_tier.passthrough_env(repo_config()), "PATH": os.defpath}
-    returncode, output = await compiler_tier.run_harness(
+    returncode, output, _ = await compiler_tier.run_harness(
         harness, checkout, [], env, out_dir=out_dir, timeout_s=60, readonly=[harness.parent]
     )
     assert returncode == 1 and "401 Unauthorized, token" in output
@@ -331,7 +331,7 @@ async def test_a_forwarded_value_that_is_not_utf8_is_masked(
     harness = _printing_tool(tmp_path / "harness", "run.sh")
     out_dir = tmp_path / "out"
     out_dir.mkdir()
-    returncode, output = await compiler_tier.run_harness(
+    returncode, output, _ = await compiler_tier.run_harness(
         harness, checkout, [], env, out_dir=out_dir, timeout_s=60, readonly=[harness.parent]
     )
     assert returncode == 1
@@ -400,3 +400,250 @@ def test_a_three_byte_value_is_masked_in_base64_at_every_offset(before: int, aft
         copy = encode(b"u" * before + b"!?#" + b"v" * after)
         masked = output_mask.redact(copy, output_mask.spellings("!?#"), sandbox.FORWARDED_MASK)
         assert sandbox.FORWARDED_MASK in masked
+
+
+# --- classification reads the output as printed; what leaves the process is masked ---
+
+# The Go harness's line for a module that would not build, and the values that spell
+# part of its `skip <module>: ... failed` shape.
+_MODULE_LINE = "./svc: go mod download failed: 401 Unauthorized"
+
+
+class _DictRepo(_StateRepo):
+    """The entry's state rows, for a whole tier pass."""
+
+    def __init__(self, **state: str) -> None:
+        super().__init__()
+        self.state.update(state)
+
+
+def _go_tier(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: str, script: str) -> Any:
+    """A Go tier pass whose harness is `script`, with NPM_TOKEN holding `value` forwarded:
+    the entry's state repository the pass records into."""
+    from server.code.workers import scip_go_delta
+
+    monkeypatch.setenv("NPM_TOKEN", value)
+    monkeypatch.setattr(compiler_tier.settings, "code_tier_env_passthrough", "NPM_TOKEN")
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    git(checkout, "init", "-q")
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    for name in ("go", "scip-go"):
+        (tools / name).write_text("")
+    harness = tools / "run_go_monorepo_delta.sh"
+    harness.write_text(script)
+    monkeypatch.setattr(scip_go_delta, "_HARNESS", harness)
+    monkeypatch.setattr(scip_go_delta.settings, "code_scip_go_bin_dir", str(tools))
+    monkeypatch.setattr(scip_go_delta.settings, "code_scip_go_path", "scip-go")
+    monkeypatch.setattr(scip_go_delta.settings, "code_scip_go_modcache", str(tmp_path / "mod"))
+    monkeypatch.setattr(
+        scip_go_delta, "_resolve_paths", lambda cfg: (checkout, tmp_path / "bare", None)
+    )
+    monkeypatch.setattr(scip_go_delta, "git", AsyncMock(return_value=None))
+    monkeypatch.setattr(scip_go_delta, "_module_dirs", AsyncMock(return_value=["svc"]))
+    repo = _DictRepo(git_head="b" * 40)
+    cfg = repo_config(org="o", namespace="ns", scip_producer="go")
+    monkeypatch.setattr("server.code.store.index.CodeRepo", lambda: repo)
+    monkeypatch.setattr("server.code.domain.index.repos.configured_repos", lambda: [cfg])
+    return repo
+
+
+def _masked(text: str, value: str) -> str:
+    """`text` as the job's output shows it with `value` forwarded."""
+    spelled = output_mask.spellings(value)
+    return output_mask.redact(text.encode(), spelled, sandbox.FORWARDED_MASK).decode()
+
+
+@pytest.mark.parametrize("value", ["go", "mod", "s", "i"])
+async def test_a_forwarded_value_in_a_go_module_line_does_not_hide_its_failure(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    value: str,
+) -> None:
+    """The harness exits 0 and names the module it skipped: the tier fails its record
+    with kind `module`, and the module's line is masked wherever the pass shows it."""
+    from server.code.workers import scip_go_delta
+
+    repo = _go_tier(tmp_path, monkeypatch, value, f"printf 'skip {_MODULE_LINE}\\n'\n")
+    with caplog.at_level(logging.WARNING):
+        result = await scip_go_delta.run_pass()
+    record = tier_health.parse("go", repo.state.get(tier_health.state_key("go"), ""))
+    assert record is not None and record.failing and record.kind == "module"
+    shown = _masked(_MODULE_LINE, value)
+    assert result.modules_skipped == [f"ns: {shown}"]
+    assert record.error == f"TierDegraded: {shown}"
+    assert _MODULE_LINE not in caplog.text
+
+
+_GO_FAILURES = {
+    "credential": "fatal: Authentication failed for 'https://example.com/org/repo/'",
+    "timeout": "go: downloading example.com/x: timed out after 30s",
+}
+
+
+@pytest.mark.parametrize("value", ["t", "e"])
+@pytest.mark.parametrize("kind", sorted(_GO_FAILURES))
+async def test_a_forwarded_value_does_not_change_the_kind_of_a_harness_failure(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    kind: str,
+    value: str,
+) -> None:
+    from server.code.workers import scip_go_delta
+
+    line = _GO_FAILURES[kind]
+    repo = _go_tier(tmp_path, monkeypatch, value, f'printf "%s\\n" "{line}"\nexit 1\n')
+    with caplog.at_level(logging.WARNING):
+        result = await scip_go_delta.run_pass()
+    record = tier_health.parse("go", repo.state.get(tier_health.state_key("go"), ""))
+    assert record is not None and record.failing and record.kind == kind
+    shown = _masked(line, value)
+    for seen in (record.error, caplog.text, "\n".join(result.errors)):
+        assert shown in seen and line not in seen
+
+
+@pytest.mark.parametrize("value", ["t", "e"])
+async def test_a_forwarded_value_does_not_change_the_kind_of_an_install_failure(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    value: str,
+) -> None:
+    monkeypatch.setenv("NPM_TOKEN", value)
+    monkeypatch.setattr(compiler_tier.settings, "code_tier_env_passthrough", "NPM_TOKEN")
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    git(checkout, "init", "-q")
+    (checkout / "package.json").write_text('{"name":"smoke","version":"1.0.0"}')
+    (checkout / "package-lock.json").write_text("{}")
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    line = "npm error Authentication failed for the registry"
+    npm = tools / "npm"
+    npm.write_text(f'#!/bin/sh\necho "{line}"\nexit 1\n')
+    npm.chmod(0o755)
+    env = {
+        **compiler_tier.passthrough_env(repo_config()),
+        "PATH": f"{tools}:{os.defpath}",
+        "HOME": str(tmp_path),
+    }
+    repo: Any = _StateRepo()
+    with caplog.at_level(logging.WARNING), pytest.raises(RuntimeError) as failed:
+        await typescript_dependencies.prepare_dependencies(checkout, (), env)
+    await recorder.record(repo, "o", "ns", scip_ts_delta.PRODUCER, failed.value)
+    record = tier_health.parse("x", repo.state[tier_health.state_key(scip_ts_delta.PRODUCER)])
+    assert record is not None and record.kind == "credential"
+    shown = _masked(line, value)
+    for seen in (record.error, caplog.text, str(failed.value)):
+        assert shown in seen and line not in seen
+
+
+def _printed(text: bytes, value: str) -> Any:
+    """`text` as a job with `value` forwarded printed it."""
+    return output_mask.Unmasked.masking(text, output_mask.spellings(value), sandbox.FORWARDED_MASK)
+
+
+def test_the_output_as_printed_gives_out_only_a_kind_or_masked_text() -> None:
+    import copy
+    import dataclasses
+    import pickle
+
+    line = f"skip {_MODULE_LINE}".encode()
+    printed = _printed(line, "go")
+    done = sandbox.JobResult(0, printed.masked(), b"", printed)
+    for shown in (repr(printed), str(printed), f"{printed}", repr(done), str(done)):
+        assert b"go mod" not in shown.encode()
+    with pytest.raises(TypeError):
+        bytes(printed)  # type: ignore[call-overload]
+    for take in (copy.copy, copy.deepcopy, pickle.dumps, dataclasses.asdict):
+        with pytest.raises(TypeError):
+            take(done if take is dataclasses.asdict else printed)
+    assert printed.kind("harness exit 1: ", chars=2000) == "module"
+    assert printed.module_failures() == ([_masked(_MODULE_LINE, "go")], [])
+    assert done.stdout == _masked(line.decode(), "go").encode()
+
+
+def test_a_module_line_is_masked_whole_when_a_value_spans_its_line_break() -> None:
+    """A value holding a line break masks across it: the module's line keeps no part."""
+    printed = _printed(b"warm\nskip ./a: scip-go failed: x\nup\n", "x\nup")
+    broken, unreachable = printed.module_failures()
+    assert unreachable == [] and broken == ["./a: scip-go failed: <forwarded-value>"]
+
+
+def test_a_module_whose_dependency_cannot_be_fetched_is_told_apart_as_printed() -> None:
+    printed = _printed(
+        b"skip ./a: go mod download failed: terminal prompts disabled\n"
+        b"skip ./b: go mod download failed: 500\n",
+        "terminal",
+    )
+    broken, unreachable = printed.module_failures()
+    assert broken == ["./b: go mod download failed: 500"]
+    assert unreachable == ["./a: go mod download failed: <forwarded-value> prompts disabled"]
+
+
+async def test_the_output_is_masked_once_off_the_event_loop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`redact` is not idempotent when a value is in the mask (`e` in `<forwarded-value>`):
+    `run_job` masks each stream once, in a worker thread, and the tiers' classification
+    reads the spans that pass found rather than masking again."""
+    import threading
+
+    env = _forward(monkeypatch, "e")
+    calls: list[str] = []
+    spans = output_mask.spans
+
+    def counted(output: bytes, secrets: Any) -> Any:
+        calls.append(threading.current_thread().name)
+        return spans(output, secrets)
+
+    monkeypatch.setattr(output_mask, "spans", counted)
+    done = await sandbox.run_job(
+        ["printf", "skip ./e: go mod download failed: e\\n"],
+        env=env,
+        timeout_s=30,
+        merge_stderr=True,
+        forwarded=compiler_tier.forwarded_values(env),
+    )
+    printed = done.printed()
+    assert printed.module_failures()[0] and printed.kind("", chars=2000) == "module"
+    assert len(calls) == 2 and threading.main_thread().name not in calls
+    assert done.stdout.count(sandbox.FORWARDED_MASK) == 3
+
+
+async def test_a_large_output_does_not_stall_the_event_loop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A one-letter value in a MiB of output: the mask and the tail cut run in a worker
+    thread while the loop keeps serving."""
+    import asyncio
+    import time
+
+    env = _forward(monkeypatch, "a")
+    gaps: list[float] = []
+
+    async def tick() -> None:
+        last = time.monotonic()
+        while True:
+            await asyncio.sleep(0.005)
+            now = time.monotonic()
+            gaps.append(now - last)
+            last = now
+
+    ticker = asyncio.create_task(tick())
+    try:
+        done = await sandbox.run_job(
+            ["sh", "-c", "head -c 2097152 /dev/zero | tr '\\0' a"],
+            env=env,
+            timeout_s=60,
+            merge_stderr=True,
+            forwarded=compiler_tier.forwarded_values(env),
+        )
+        await asyncio.sleep(0.05)  # the tick after a stall records it
+    finally:
+        ticker.cancel()
+    assert done.returncode == 0 and done.stdout == sandbox.FORWARDED_MASK
+    assert max(gaps) < 0.25, max(gaps)

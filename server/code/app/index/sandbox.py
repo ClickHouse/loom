@@ -19,7 +19,7 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Required, TypedDict, Unpack
 
@@ -116,9 +116,21 @@ SECCOMP_RET_ALLOW = 0x7FFF0000
 
 @dataclass(frozen=True)
 class JobResult:
+    """A repository job's exit and its output, the values it carries masked
+    (`run_job`). Only the tiers' failure classification reads stdout as printed
+    (`printed`)."""
+
     returncode: int
     stdout: bytes
     stderr: bytes
+    _printed: output_mask.Unmasked | None = field(default=None, repr=False, compare=False)
+
+    def printed(self) -> output_mask.Unmasked:
+        """stdout as the job printed it, for failure classification: it gives out only
+        a kind or masked text (`output_mask.Unmasked`)."""
+        if self._printed is not None:
+            return self._printed
+        return output_mask.Unmasked(self.stdout)  # nothing was masked
 
 
 def seccomp_filter(machine: str = "") -> bytes:
@@ -689,7 +701,10 @@ async def _read(
             buf.clear()
             _signal_group(proc)
         elif not keep_all and len(buf) > _TAIL_BYTES:
-            _cut(buf, secrets)
+            if secrets:  # a long run of copies takes time: off the event loop
+                await asyncio.to_thread(_cut, buf, secrets)
+            else:
+                del buf[: len(buf) - _TAIL_BYTES]
     return None if overflowed else bytes(buf)
 
 
@@ -702,7 +717,8 @@ def _cut(buf: bytearray, secrets: Sequence[bytes]) -> None:
     while moved:
         moved = False
         for secret in secrets:
-            at = buf.find(secret, max(0, cut - len(secret) + 1), cut + len(secret) - 1)
+            # the last copy that starts before the cut and ends after it
+            at = buf.rfind(secret, max(0, cut - len(secret) + 1), cut + len(secret) - 1)
             if 0 <= at < cut:
                 cut, moved = at + len(secret), True
     del buf[:cut]
@@ -756,14 +772,27 @@ async def run_job(argv: Sequence[str], **job: Unpack[JobOptions]) -> JobResult:
     (`git_proxy.job_env`) and the password taken out of what git says; GitProxyRefused
     when it cannot go through the proxy.
 
-    On either path the values in `forwarded` are masked in the job's output, before
-    a tier logs it or keeps it in the entry's tier-health record."""
+    On either path the values in `forwarded` are masked in the job's output, once and
+    in a worker thread, before a tier logs it, keeps it in the entry's tier-health record
+    or puts it in an error. stdout as printed stays in the result for the tiers' failure
+    classification alone (`JobResult.printed`)."""
     if sandbox_available():
         done = await run_sandboxed(argv, **job)
     else:
         done = await _run_plain(argv, **job)
     forwarded = _forwarded_spellings(job)
-    return _masked(done, forwarded, FORWARDED_MASK, parsed_stdout=False)
+    if not forwarded:
+        return done
+    return await asyncio.to_thread(_mask_forwarded, done, forwarded)
+
+
+def _mask_forwarded(done: JobResult, forwarded: Sequence[bytes]) -> JobResult:
+    """`done` with the spellings in `forwarded` masked in stdout and stderr, one pass
+    each (`output_mask.redact` is not idempotent), and stdout as printed kept for the
+    tiers' failure classification."""
+    printed = output_mask.Unmasked.masking(done.stdout, forwarded, FORWARDED_MASK)
+    stderr = output_mask.redact(done.stderr, forwarded, FORWARDED_MASK)
+    return JobResult(done.returncode, printed.masked(), stderr, printed)
 
 
 def _forwarded_spellings(job: JobOptions) -> tuple[bytes, ...]:
@@ -785,7 +814,7 @@ async def _run_plain(argv: Sequence[str], **job: Unpack[JobOptions]) -> JobResul
     # Stdout the caller parses is the remote's refs, which git never mixes its own
     # words into: masking a ref that happens to spell the password would corrupt it.
     parsed = job.get("keep_stdout", False) and not job.get("merge_stderr", False)
-    return _masked(done, secrets, git_proxy.REDACTED, parsed_stdout=parsed)
+    return await asyncio.to_thread(_masked, done, secrets, git_proxy.REDACTED, parsed_stdout=parsed)
 
 
 def _masked(

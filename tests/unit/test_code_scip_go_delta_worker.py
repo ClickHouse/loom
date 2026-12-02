@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from server.code.app.index.output_mask import Unmasked
 from server.code.workers import scip_go_delta as w
 from tests.unit.code_fixtures import repo_config
 
@@ -143,7 +144,7 @@ async def test_first_run_is_full_over_every_module_and_applies_each_delta(monkey
                     }
                 )
             )
-        return "done svc\nskip experiments/broken: go mod download failed: x\ndone lib\n"
+        return Unmasked(b"done svc\nskip experiments/broken: go mod download failed: x\ndone lib\n")
 
     monkeypatch.setattr(w, "git", fake_git)
     monkeypatch.setattr(w, "_run_harness", fake_harness)
@@ -191,7 +192,7 @@ async def test_a_window_runs_only_the_modules_it_touched(monkeypatch, tmp_path: 
 
     async def fake_harness(co, base, head, out_dir, modules, cfg):
         harness_calls.append((base, modules))
-        return "done svc\n"
+        return Unmasked(b"done svc\n")
 
     monkeypatch.setattr(w, "git", fake_git)
     monkeypatch.setattr(w, "_changed_paths", fake_changed)
@@ -255,7 +256,7 @@ async def test_a_changed_generated_rule_releases_a_refused_delta(monkeypatch, tm
         (out_dir / "lib.json").write_text(
             json.dumps({"delta_version": 1, "commit": head, "files": files})
         )
-        return "done lib\n"
+        return Unmasked(b"done lib\n")
 
     async def fake_apply(repo, org, ns, delta):
         from server.code.app.index.scip_delta import ScipApplyStats
@@ -396,8 +397,9 @@ async def test_a_harness_that_failed_outright_is_a_harness_failure_not_a_module(
 ) -> None:
     from server.code.domain.index import tier_health
 
-    async def failed(*_: Any, **__: Any) -> tuple[int, str]:
-        return 123, "skip a: go mod download failed: 404\ndone b\nconvert_delta: panic: boom\n"
+    async def failed(*_: Any, **__: Any) -> tuple[int, str, Unmasked]:
+        out = "skip a: go mod download failed: 404\ndone b\nconvert_delta: panic: boom\n"
+        return 123, out, Unmasked(out.encode())
 
     monkeypatch.setattr(w, "_harness_env", lambda *_: {})
     monkeypatch.setattr(w, "_make_cache_dirs", lambda *_: [])
@@ -437,7 +439,7 @@ async def _one_pass(monkeypatch, tmp_path: Path, state: dict[str, str], log: str
     _host(monkeypatch, Path(tempfile.mkdtemp(dir=tmp_path)))  # each pass its own host dirs
 
     async def fake_harness(co, base, head, out_dir, modules, cfg):
-        return log
+        return Unmasked(log.encode())
 
     monkeypatch.setattr(w, "git", AsyncMock())
     monkeypatch.setattr(w, "_run_harness", fake_harness)

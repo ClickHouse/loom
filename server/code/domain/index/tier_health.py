@@ -98,10 +98,14 @@ def from_state(state: IndexState) -> dict[str, TierHealth]:
     return out
 
 
-def failed(prev: TierHealth | None, tier: str, error: str, now: datetime) -> TierHealth:
-    """The record after a failed pass: the run of failures goes on from `prev`."""
+def failed(
+    prev: TierHealth | None, tier: str, error: str, now: datetime, *, kind: str = ""
+) -> TierHealth:
+    """The record after a failed pass: the run of failures goes on from `prev`. Its
+    kind is `kind` when given (read from a tool's output as printed, where `error` holds
+    it masked), else `error`'s."""
     text = redact(error)
-    kind = classify(text)
+    kind = kind or classify(text)
     kept = text[-ERROR_CHARS:]
     at = _iso(now)
     ongoing = prev if prev is not None and prev.failing else None
@@ -311,20 +315,20 @@ _KINDS: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 
 
-def _is_module_line(line: str) -> bool:
+def is_module_line(line: str) -> bool:
     """The Go harness's `skip <dir>: ... failed: ...` line for a module it could not build."""
     return line.startswith("skip ") and bool(_MODULE_FAILED.search(line))
 
 
 def module_failures(text: str) -> list[str]:
     """The module lines in `text`, without `skip `."""
-    return [line[5:] for line in text.splitlines() if _is_module_line(line)]
+    return [line[5:] for line in text.splitlines() if is_module_line(line)]
 
 
 def without_module_failures(text: str) -> str:
     """`text` without the module lines: for a run that failed outright, an earlier
     module the harness skipped is not the cause."""
-    return "\n".join(line for line in text.splitlines() if not _is_module_line(line))
+    return "\n".join(line for line in text.splitlines() if not is_module_line(line))
 
 
 def classify(text: str) -> str:

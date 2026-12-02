@@ -61,13 +61,9 @@ from server.code.app.index.gitrepo import (
     git_config_env,
     nul_fields,
 )
+from server.code.app.index.output_mask import Unmasked
 from server.code.app.index.sandbox import tool_mounts
 from server.code.app.index.tier_health import note_unavailable
-from server.code.domain.index.tier_health import (
-    module_failures,
-    split_module_failures,
-    without_module_failures,
-)
 from server.core.paths import SCIP_HARNESS_DIR
 from server.settings import settings
 
@@ -256,9 +252,12 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResu
 
     with tempfile.TemporaryDirectory(prefix="scip_go_delta_") as tmp:
         out_dir = Path(tmp)
-        log = await _run_harness(checkout, scip_commit or "--full", target, out_dir, modules, cfg)
-        failed = module_failures(log)
-        result.modules_skipped.extend(f"{cfg.namespace}: {line}" for line in failed)
+        printed = await _run_harness(
+            checkout, scip_commit or "--full", target, out_dir, modules, cfg
+        )
+        # picked from the output as printed: a value it carries can spell part of a line
+        broken, unreachable = printed.module_failures()
+        result.modules_skipped.extend(f"{cfg.namespace}: {line}" for line in unreachable + broken)
         from server.code.app.index.scip_delta import apply_delta
 
         # One delta per module the harness ran over (a full run: every go.mod it lists)
@@ -288,9 +287,8 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResu
     # noted, not failed; one that would not build for another reason fails the tier
     # (its record names both, the broken last, where the kept tail keeps them). A run
     # that builds without either clears the record.
-    broken, unreachable = split_module_failures(failed)
     if broken:
-        raise TierDegraded("; ".join(unreachable + broken))
+        raise TierDegraded("; ".join(unreachable + broken), kind="module")
     if unreachable:
         await note_unavailable(repo, cfg.org, cfg.namespace, PRODUCER, "; ".join(unreachable))
         return False  # the note stands for this run: no success record clears it
@@ -379,14 +377,15 @@ async def _run_harness(
     out_dir: Path,
     modules: list[str],
     cfg: RepoConfig,
-) -> str:
+) -> Unmasked:
     """`run_go_monorepo_delta.sh` in DELTA_OUT_DIR mode over `modules` (every
     module when empty): index, convert, write one JSON delta per module — no
-    upload, no watermark read (the worker owns both). Returns the log. Module
-    downloads go through the sandbox's egress proxy."""
+    upload, no watermark read (the worker owns both). Returns its output as printed,
+    whose module lines `_run_repo` reads. Module downloads go through the sandbox's
+    egress proxy."""
     env = await asyncio.to_thread(_harness_env, out_dir, modules, cfg)
     caches = await asyncio.to_thread(_make_cache_dirs, cfg)
-    returncode, text = await run_harness(
+    returncode, text, printed = await run_harness(
         _HARNESS,
         checkout,
         [base, head],
@@ -399,8 +398,8 @@ async def _run_harness(
     )
     if returncode != 0:
         # failed outright: a module it skipped earlier is not the cause
-        raise harness_failure(returncode, without_module_failures(text)[-2000:])
-    return text
+        raise harness_failure(returncode, text, printed, without_module_lines=True)
+    return printed
 
 
 __all__ = ["PRODUCER", "WATERMARK", "CodeScipGoDeltaResult", "modules_for_window", "run_pass"]

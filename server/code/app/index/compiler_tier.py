@@ -24,10 +24,12 @@ from server.code.app.index import erasing, tier_health
 from server.code.app.index.entry_lock import EntryLockHeld, EntryLockLost, check_held, entry_lock
 from server.code.app.index.git_proxy import GitProxyRefused, NetworkGit
 from server.code.app.index.gitrepo import is_local_remote, upload_pack_args
+from server.code.app.index.output_mask import Unmasked
 from server.code.app.index.producer_inference import worker_owns
 from server.code.app.index.repo_modes import PRIVATE_DIR_MODE, set_repo_dir_mode
 from server.code.app.index.sandbox import JobOptions, run_job, sandbox_available
 from server.code.app.index.untrusted_files import FileRefused
+from server.code.domain.index import tier_health as tier_health_rules
 from server.code.domain.index.repos import checkout_for
 from server.core.errors import caller_text
 from server.settings import settings
@@ -53,7 +55,8 @@ class BaseUnknown(RuntimeError):
 
 class TierDegraded(tier_health.ToolOutputError):
     """The entry's run finished and moved its watermark, but part of it failed (a Go
-    module that would not build): the tier's record says failing, the pass is no error."""
+    module that would not build): the tier's record says failing, the pass is no error.
+    Raised with kind `module`: the failed modules are picked from the output as printed."""
 
 
 class TierResult(Protocol):
@@ -445,11 +448,25 @@ def resolve_checkout(cfg: RepoConfig, producer: str) -> tuple[Path, Path, str | 
     return checkout, bare.resolve(), None
 
 
-def harness_failure(returncode: int | None, tail: str) -> RuntimeError:
-    """The error for a harness exit: `BaseUnknown` for `BASE_UNKNOWN_EXIT`."""
+# How much of a failed harness's output its error keeps.
+HARNESS_TAIL_CHARS = 2000
+
+
+def harness_failure(
+    returncode: int | None, output: str, printed: Unmasked, *, without_module_lines: bool = False
+) -> RuntimeError:
+    """The error for a harness exit: `BaseUnknown` for `BASE_UNKNOWN_EXIT`. Its message
+    ends with the end of `output` (masked); its kind is read from the output as printed
+    (`printed`). With `without_module_lines` the Go harness's module lines are left out
+    of both: for a run that failed outright, a module it skipped earlier is not the cause."""
+    if without_module_lines:
+        output = tier_health_rules.without_module_failures(output)
+    tail = output[-HARNESS_TAIL_CHARS:]
     if returncode == BASE_UNKNOWN_EXIT:
         return BaseUnknown(f"harness exit {returncode}: base commit unknown: {tail[-500:]}")
-    return tier_health.ToolOutputError(f"harness exit {returncode}: {tail}")
+    head = f"harness exit {returncode}: "
+    kind = printed.kind(head, chars=HARNESS_TAIL_CHARS, without_module_lines=without_module_lines)
+    return tier_health.ToolOutputError(f"{head}{tail}", kind=kind)
 
 
 async def restart_full(
@@ -726,8 +743,10 @@ async def run_harness(
     writable: Sequence[Path] = (),
     readonly: Sequence[Path] = (),
     network: bool = False,
-) -> tuple[int, str]:
-    """A tier harness as a repository job: (exit code, output). It runs the
+) -> tuple[int, str, Unmasked]:
+    """A tier harness as a repository job: (exit code, output, output as printed). The
+    output is masked (`run_job`); the output as printed is for `harness_failure` and the
+    Go tier's module lines alone. It runs the
     repository's own build files, so only the checkout, `out_dir` and `writable`
     are writable; the checkout's .git stays read-only (a hook or config planted
     there would run outside the sandbox later), as do the harness scripts.
@@ -747,4 +766,4 @@ async def run_harness(
         )
     except TimeoutError:
         raise tier_health.ToolOutputError(f"harness timed out after {timeout_s}s") from None
-    return done.returncode, done.stdout.decode("utf-8", "replace")
+    return done.returncode, done.stdout.decode("utf-8", "replace"), done.printed()

@@ -677,8 +677,11 @@ memory the workers process has. The full index of such a tree takes about an hou
   around it and stays as printed, and a value of one or two bytes is masked there only
   as its own whole encoding (`MQ==` for `1`). Every copy of a short value is masked, so
   a named variable that holds a flag or a port (`1`, `true`, `443`) masks those
-  characters wherever the job's output has them, the text the tier-health kind is read
-  from included: name only credentials. A repository's `.npmrc` or `.yarnrc.yml`
+  characters wherever the job's output is shown: name only credentials. The tiers read
+  the output as printed, inside the worker, to classify a failure and to find the Go
+  modules that would not build, so a value that spells part of a tool's words (`go`,
+  `t`) changes neither; the log, the record, `code.index_status` and every error get
+  the masked text alone. A repository's `.npmrc` or `.yarnrc.yml`
   decides which host receives a named token, and its build files can read a named
   value and send it on in any form, so a named variable is as readable as the
   repository's own files are writable: name only a credential scoped to the registries

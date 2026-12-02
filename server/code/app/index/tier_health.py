@@ -35,7 +35,13 @@ logger = logging.getLogger("loom.code_index.tier_health")
 class ToolOutputError(RuntimeError):
     """A tier failure whose message is the tier's own tool output about the entry (a
     harness exit and its tail), or the tier's own words about that tool (it is missing,
-    it timed out): kept in the record for its fix."""
+    it timed out): kept in the record for its fix. `kind`, when given, is the record's
+    kind, read from the tool's output as printed (`output_mask.Unmasked.kind`): the
+    message holds that output masked, which can read as another kind."""
+
+    def __init__(self, *args: object, kind: str = "") -> None:
+        super().__init__(*args)
+        self.kind = kind
 
 
 def error_text(error: BaseException | str) -> str:
@@ -67,7 +73,8 @@ async def record(
                 return None
             new = tier_health.recovered(tier, utc_now())
         else:
-            new = tier_health.failed(prev, tier, error_text(error), utc_now())
+            kind = error.kind if isinstance(error, ToolOutputError) else ""
+            new = tier_health.failed(prev, tier, error_text(error), utc_now(), kind=kind)
         await repo.set_state(org, ns, key, new.to_json(), detail=new.kind)
     except Exception as e:  # noqa: BLE001 — a health record never fails the pass it describes
         logger.warning("tier health %s/%s %s not recorded: %s", org, ns, tier, e)

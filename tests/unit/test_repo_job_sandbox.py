@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from server.code.app.index import sandbox
+from server.code.app.index.output_mask import Unmasked
 from tests.unit.code_fixtures import git_config, repo_config
 
 EPERM = sandbox.SECCOMP_RET_ERRNO_EPERM
@@ -805,7 +806,7 @@ async def test_scip_full_runs_its_harness_as_a_gated_repository_job(
     repo.get_state.return_value = "a" * 40
     monkeypatch.setattr(store_index, "CodeRepo", lambda: repo)
     monkeypatch.setattr(scip_full, "move_checkout", AsyncMock())
-    harness = AsyncMock(return_value=(1, "harness output\n"))
+    harness = AsyncMock(return_value=(1, "harness output\n", Unmasked(b"harness output\n")))
     monkeypatch.setattr(compiler_tier, "run_harness", harness)
     cfg = repo_config(
         git_dir=str(tmp_path / "bare.git"), scip_checkout_dir=str(tmp_path / "checkout")
@@ -838,7 +839,7 @@ async def test_scip_full_runs_in_the_clang_tree_when_clang_is_an_extra_tier(
     repo.get_state.return_value = "a" * 40
     monkeypatch.setattr(store_index, "CodeRepo", lambda: repo)
     monkeypatch.setattr(scip_full, "move_checkout", AsyncMock())
-    harness = AsyncMock(return_value=(1, "harness output\n"))
+    harness = AsyncMock(return_value=(1, "harness output\n", Unmasked(b"harness output\n")))
     monkeypatch.setattr(compiler_tier, "run_harness", harness)
     cfg = repo_config(
         git_dir=str(tmp_path / "bare.git"),
@@ -937,11 +938,11 @@ async def test_a_scip_full_harness_timeout_is_reported_as_one(tmp_path: Path, mo
 
     from server.code.app.index import compiler_tier, scip_full
 
-    async def _timed_out(*_a: object, **_k: object) -> tuple[int, str]:
+    async def _timed_out(*_a: object, **_k: object) -> tuple[int, str, Unmasked]:
         raise RuntimeError("harness timed out after 21600s")
 
     monkeypatch.setattr(compiler_tier, "run_harness", _timed_out)
-    rc, _ = await scip_full.run_full_harness(
+    rc, _, _ = await scip_full.run_full_harness(
         tmp_path, tmp_path / "scip-clang", tmp_path / "delta.json", cfg=repo_config(), timeout_s=1
     )
     assert rc == 124
@@ -973,7 +974,7 @@ async def test_scip_full_hands_the_sandbox_an_absolute_checkout(
     monkeypatch.setattr(store_index, "CodeRepo", lambda: repo)
     move = AsyncMock()
     monkeypatch.setattr(scip_full, "move_checkout", move)
-    harness = AsyncMock(return_value=(1, ""))
+    harness = AsyncMock(return_value=(1, "", Unmasked(b"")))
     monkeypatch.setattr(compiler_tier, "run_harness", harness)
     cfg = repo_config(git_dir=str(tmp_path / "bare.git"), scip_checkout_dir="")
     args = argparse.Namespace(checkout="../checkout", jobs=0, apply_delta="", keep_delta="")

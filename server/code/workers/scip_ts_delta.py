@@ -247,7 +247,7 @@ async def _run_harness(
     the JSON delta — no upload, no watermark read (the worker owns both)."""
     env = await asyncio.to_thread(_harness_env, delta_path, projects, paths, cfg)
     binary = await asyncio.to_thread(resolve_binary, settings.code_scip_typescript_path)
-    returncode, out = await run_harness(
+    returncode, out, printed = await run_harness(
         _HARNESS,
         checkout,
         [base, head],
@@ -257,7 +257,7 @@ async def _run_harness(
         readonly=tool_mounts(binary.parent),
     )
     if returncode != 0:
-        raise harness_failure(returncode, out[-2000:])
+        raise harness_failure(returncode, out, printed)
 
 
 __all__ = ["PRODUCER", "WATERMARK", "CodeScipTsDeltaResult", "run_pass"]

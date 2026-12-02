@@ -166,7 +166,7 @@ async def _run_harness(
     readonly = tool_mounts(binary.parent)
     if "SCIP_ENV_JSON" in env:
         readonly.append(Path(env["SCIP_ENV_JSON"]))
-    returncode, out = await run_harness(
+    returncode, out, printed = await run_harness(
         _HARNESS,
         checkout,
         [base, head],
@@ -176,7 +176,7 @@ async def _run_harness(
         readonly=readonly,
     )
     if returncode != 0:
-        raise harness_failure(returncode, out[-2000:])
+        raise harness_failure(returncode, out, printed)
 
 
 __all__ = ["PRODUCER", "WATERMARK", "CodeScipPyDeltaResult", "run_pass"]
