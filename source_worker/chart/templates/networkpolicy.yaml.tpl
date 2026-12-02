@@ -1,4 +1,15 @@
 {{- if .Values.enabled }}
+{{- /* An empty peer list would render as "all sources", so each is required here as
+in the schema, which a Helm run can skip. */}}
+{{- if not .Values.network.callers }}
+{{- fail "source worker needs at least one approved caller" }}
+{{- end }}
+{{- if not (or .Values.network.dns.nameservers .Values.network.dns.pods) }}
+{{- fail "source worker needs at least one DNS nameserver or DNS Pod" }}
+{{- end }}
+{{- if not (or .Values.network.httpsCidrs .Values.network.httpsPods) }}
+{{- fail "source worker needs at least one HTTPS egress destination" }}
+{{- end }}
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:

@@ -116,13 +116,18 @@ class TestCredentialStore(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ReadFailure, "^denied$"):
             await store.get(uuid4())
 
-    async def test_distinguishes_expiry_denial_and_backend_outage(self) -> None:
+    async def test_expired_token_reconnects_and_backend_refusals_are_unavailable(self) -> None:
         store = self._store()
         self.addAsyncCleanup(store.aclose)
         self.record["expires_at"] = int(time.time()) - 1
         with self.assertRaisesRegex(ReadFailure, "^reconnect$"):
             await store.get(self.binding.connection_id)
-        statuses = ((401, "unavailable"), (403, "unavailable"), (404, "reconnect"), (503, "unavailable"))
+        statuses = (
+            (401, "unavailable"),
+            (403, "unavailable"),
+            (404, "reconnect"),
+            (503, "unavailable"),
+        )
         for status, expected in statuses:
             self.status = status
             with self.assertRaisesRegex(ReadFailure, f"^{expected}$"):

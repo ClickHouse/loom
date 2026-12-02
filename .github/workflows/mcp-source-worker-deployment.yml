@@ -117,3 +117,10 @@ jobs:
           for cidr in 999.0.2.44/32 192.0.2.44/24 2001:db8::/32 2001:db8::/48; do
             refused "network.httpsCidrs[0].cidr=$cidr"
           done
+          # Without callers the policy would admit every source, so the templates refuse it.
+          if out=$(helm template source-worker "$chart" -f "$values" \
+            --skip-schema-validation --set network.callers=null 2>&1); then
+            echo 'accepted without callers' >&2
+            exit 1
+          fi
+          grep -Fq 'needs at least one approved caller' <<< "$out"
