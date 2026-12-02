@@ -468,8 +468,8 @@ in.
   definitions the agent can name), so the
   server marks no tool schema to load up front and its startup instructions
   say nothing about the code tools (in code mode there are none); every tool
-  stays listed for the client's tool search, and the first Loom call of a
-  session costs one tool-search request. The header needs a server that
+  stays listed for the client's tool search, and a Loom call costs one
+  tool-search request first. The header needs a server that
   reads it: an older one keeps its own loading and its own startup
   instructions. An entry in memory mode sends none, and binds no checkout.
   The tag is one short instruction to save memory about the repository with

@@ -34,10 +34,12 @@ const CHECK = "- The index holds committed code: check what it returns against t
 // spends a request locating them and another reading them; this call returns
 // their bodies and tests in one reply. Only for two or more: a single
 // definition costs the agent one command of its own, and the reply holds the
-// whole body. The line names the tool and its argument and no more: the
-// client loads the schema, which says the rest, through its tool search.
+// whole body. The line names the tool, its argument and the two forms a name
+// takes, which an agent that has not loaded the schema cannot see, and no
+// more: the client loads the schema, which says the rest, through its tool
+// search.
 const READ_NAMED =
-  "- `loom_code_edit_context` with `names` (`path:symbol`) reads two or more definitions you can name, " +
+  "- `loom_code_edit_context` with `names` (`symbol` or `path:symbol`) reads two or more definitions you can name, " +
   "and their tests, in one call.";
 // The block has two texts, one for prompts that get the index's pointers and
 // one for prompts that do not (`blockPointers`). Without them nothing has

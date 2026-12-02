@@ -333,15 +333,15 @@ yet) it is:
 ## Loom
 
 - Call `loom_code_search` only when your own search misses the code or the task names no file or symbol.
-- `loom_code_edit_context` with `names` (`path:symbol`) reads two or more definitions you can name, and their tests, in one call.
+- `loom_code_edit_context` with `names` (`symbol` or `path:symbol`) reads two or more definitions you can name, and their tests, in one call.
 - `loom_code_callers` and `loom_code_impact` give a symbol's callers and tests.
 - The index holds committed code: check what it returns against the files.
 
 <!-- loom:end -->
 ```
 
-The block is 58 words and 490 bytes. Claude Code does not pass the two marker comments
-to the model; what it does pass is 398 bytes, read by every request of a session.
+The block is 60 words and 502 bytes. Claude Code does not pass the two marker comments
+to the model; what it does pass is 410 bytes, read by every request of a session.
 
 The block asks for no first call. The first line says when a search of the index is
 worth a request: after the agent's own search has missed the code, or for a task that
@@ -357,8 +357,8 @@ call for a single definition, which costs the agent one command of its own. The 
 line names the tools that answer with a symbol's callers and the tests linked to it.
 
 **Where prompts get the code index's pointers** ([`prompt_pack`](#what-a-prompt-gets):
-at its default in an indexed checkout, or `on`) setup writes another text, 53 words and
-439 bytes (347 passed to the model):
+at its default in an indexed checkout, or `on`) setup writes another text, 55 words and
+451 bytes (359 passed to the model):
 
 ```markdown
 <!-- loom:start (managed by Loom setup: edits here are overwritten) -->
@@ -367,7 +367,7 @@ at its default in an indexed checkout, or `on`) setup writes another text, 53 wo
 
 - Loom's code pointers come with a prompt: paths and line ranges to read.
 - Call `loom_code_search` only when none came or none fits.
-- `loom_code_edit_context` with `names` (`path:symbol`) reads two or more definitions you can name, and their tests, in one call.
+- `loom_code_edit_context` with `names` (`symbol` or `path:symbol`) reads two or more definitions you can name, and their tests, in one call.
 - The index holds committed code: check what it returns against the files.
 
 <!-- loom:end -->
@@ -512,15 +512,15 @@ brings the index's pointers with the prompt, for a task they miss, and the pre-e
 read for two or more definitions the agent can name. Every request of a session
 re-reads each schema loaded up front, called or not, so the entry's header helper asks
 the server to load none up front (`X-Loom-Tool-Loading: on-demand`). Every tool stays listed
-for tool search, the first Loom call of a session costs one tool-search request, and
+for tool search, a Loom call costs one tool-search request first, and
 the startup instructions say nothing about the code tools (in code mode there are none).
-In an indexed checkout whose prompt carries
-three pointers, in a project that holds the pointers block, the plugin adds
-about 2,000 bytes to the first request in code mode: the three skill
-descriptions, the tool names, the pointers, the block and the checkout's line.
+In an indexed checkout whose connection carries it, in a project that holds the
+pointers block, the plugin's text in the first request in code mode is about
+1,400 bytes before a prompt's pointers: the three skill descriptions, the tool
+names and the block.
 With `prompt_pack` off, or in a checkout no index holds, no pointers are added
 to that request. The
-three schemas would be about 4,100 bytes more. A server that does not read the
+three schemas would be about 4,000 bytes more. A server that does not read the
 header keeps its own loading and its own startup instructions.
 
 `LOOM_MCP_ALWAYS_LOAD_TOOLS=auto` selects the defaults above. Supply a comma-separated
