@@ -149,6 +149,8 @@ _CREATED = re.compile(r'\s*\{\s*"type"\s*:\s*"create"')
 # Text of a patch or of code: a fence, a hunk or file header, an added or removed line.
 _PATCH_TEXT = re.compile(r"```|^(?:@@ |diff --git |\+\+\+ |--- |[+-]\s*\S)", re.M)
 _FIXED_IN = re.compile(r"\bfixed in\b", re.I)
+# What a record ends with, after what its "Fixed in" clause says was changed (`_closed`).
+_TESTS_PASSED = " Tests passed after the change: "
 
 
 @dataclass(frozen=True)
@@ -484,6 +486,22 @@ def fixed_clause(value: str) -> str:
     return value[found[-1].start() :].strip() if found else ""
 
 
+def through_clause(value: str) -> str:
+    """A record's text up to the test commands: its cause and what its "Fixed in" clause
+    says was changed. '' for a text without the phrase."""
+    found = list(_FIXED_IN.finditer(value))
+    if not found:
+        return ""
+    end = value.find(_TESTS_PASSED, found[-1].end())
+    return value if end < 0 else value[:end]
+
+
+def opens_fixed(value: str) -> bool:
+    """Whether a record's text opens with "Fixed in": it states no cause before the
+    clause, as the record stated from the client's names does (`written`)."""
+    return bool(_FIXED_IN.match(value.lstrip()))
+
+
 def _definitions(clause: str) -> list[str]:
     """The definitions a "Fixed in" clause names, in one order for every wording."""
     return sorted({m.name.lower() for m in mentions(clause, cap=64) if not m.in_prose})
@@ -499,6 +517,23 @@ def waiting_names(tags: Sequence[Any], value: str) -> frozenset[str]:
     if FIX_RECORD_TAG not in [str(t).lower() for t in tags]:
         return frozenset()
     return frozenset(m.name for m in mentions(_parts(value)[1], cap=64) if not m.in_prose)
+
+
+def respelled(tags: Sequence[Any], value: str) -> bool:
+    """Whether a fix record's text names one of its waiting names (`waiting_names`) by
+    another spelling too: `load_rows` in its cause, or as a word of its prose, beside
+    `Reader.load_rows` after "Fixed in". The link pass holds a name back by its spelling,
+    so the other one is linked to the definition as trunk has it before the change, and
+    a link of such a record does not show its change."""
+    held = waiting_names(tags, value)
+    dotted = [n.replace("::", ".") for n in held]
+    for m in mentions(value, cap=64):
+        other = m.name.replace("::", ".")
+        if m.name not in held and any(
+            other == n or other.endswith("." + n) or n.endswith("." + other) for n in dotted
+        ):
+            return True
+    return False
 
 
 def waiting_files(tags: Sequence[Any], value: str) -> frozenset[str]:
@@ -604,7 +639,7 @@ def _closed(value: str, activity: Activity | None) -> str:
     commands = activity.commands if activity else ()
     ran = ", ".join(f"`{c.replace('`', chr(39))}`" for c in commands)
     ending = "" if value.endswith((".", "!", "?")) else "."
-    return f"{value}{ending} Tests passed after the change: {ran}."
+    return f"{value}{ending}{_TESTS_PASSED}{ran}."
 
 
 def _places(activity: Activity) -> list[tuple[str, list[str]]]:

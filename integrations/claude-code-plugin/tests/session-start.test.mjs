@@ -22,6 +22,7 @@ import {
   notIndexedLine,
   opensConversation,
   ownsMcpEntry,
+  recallFollows,
   renderPrimer,
   repoTagLine,
   runsLimit,
@@ -278,6 +279,65 @@ test("the pack asked again without the bookmark differs in that field alone", ()
   assert.equal(body(true).session_block, "session:hooktest");
   assert.equal(body(false).session_block, "-");
   assert.deepEqual({ ...body(false), session_block: "" }, { ...body(true), session_block: "" });
+});
+
+// The prompt recall searches with the prompt as its query: a session it is
+// still ahead of is not searched for at its start, with a query no prompt wrote.
+// With no query a startup pack lists the pinned and newest memories, so the
+// request keeps every section.
+test("the pack of a session whose prompt recall is ahead sends no query and restricts no section", () => {
+  const payload = { session_id: "s1", cwd: "/repo" };
+  const searched = {
+    org: "o",
+    namespace: "coding",
+    agent: "claude-code",
+    query: "Resume work on loom. Recent decisions, conventions, open issues, recurring errors.",
+    run_id: "cc-s1",
+    mode: "startup",
+    token_budget: 1200,
+    top_k: 5,
+    session_block: "session:loom",
+    session_id: "s1",
+  };
+  for (const options of [{}, { recallAhead: false }]) {
+    const body = startPackBody(scope, payload, { runId: "cc-s1", env: {}, ...options });
+    assert.equal(JSON.stringify(body), JSON.stringify(searched));
+  }
+  const ahead = startPackBody(scope, payload, { runId: "cc-s1", env: {}, recallAhead: true });
+  // Nothing else of the request differs.
+  const { query: _query, ...rest } = searched;
+  assert.deepEqual(ahead, rest);
+});
+
+test("the prompt recall follows the primer in a plugin's wiring with the recall on, and in no other", () => {
+  const plugin = { CLAUDE_PLUGIN_ROOT: "/p" };
+  for (const mode of [undefined, "first", "on"]) {
+    const env = mode ? { LOOM_PROMPT_RECALL: mode } : {};
+    assert.equal(recallFollows({ ...plugin, ...env }, "claude-code"), true, String(mode));
+    assert.equal(recallFollows(env, "codex"), true, String(mode));
+  }
+  const endpoint = (mode) => ({
+    CLAUDE_PLUGIN_OPTION_SERVER_URL: `http://h/mcp?toolset=coding&schema_profile=plugin&mode=${mode}`,
+  });
+  assert.equal(recallFollows({ ...plugin, ...endpoint("memory") }, "claude-code"), true);
+  // The plugin's plane is its endpoint's: there LOOM_MODE does not turn memory off.
+  assert.equal(recallFollows({ ...plugin, ...endpoint("code") }, "claude-code"), false);
+  assert.equal(recallFollows({ ...plugin, LOOM_MODE: "code" }, "claude-code"), true);
+  for (const off of [
+    { LOOM_PROMPT_RECALL: "off" },
+    { CLAUDE_PLUGIN_OPTION_PROMPT_RECALL: "false" },
+    { LOOM_PROMPT_CONTEXT: "off" },
+    { CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT: "false" },
+  ]) {
+    assert.equal(recallFollows({ ...plugin, ...off }, "claude-code"), false, JSON.stringify(off));
+    assert.equal(recallFollows(off, "codex"), false, JSON.stringify(off));
+  }
+  // The recall is the memory plane's; Codex takes its plane from LOOM_MODE.
+  assert.equal(recallFollows({ LOOM_MODE: "code" }, "codex"), false);
+  // A hand-wired client (hooks/hooks.generic.json) wires no recall, whatever it names itself.
+  assert.equal(recallFollows({}, "claude-code"), false);
+  assert.equal(recallFollows({ LOOM_CLIENT: "my-agent" }), false);
+  assert.equal(recallFollows({ CLAUDE_PLUGIN_ROOT: "/p", LOOM_CLIENT: "my-agent" }), false);
 });
 
 const CODE = '# Loom code index: acme/app @ main; pass namespace "code-app" on loom_code_* calls.';
@@ -1376,4 +1436,45 @@ test("a new session outside any checkout keeps a bookmark that names a branch", 
     loom.packs.map((body) => body.session_block),
     [key],
   );
+});
+
+test("a plugin's new session asks the pack for no search and prints the memories it lists; a continued one, the recall off and a hand-wired client keep the search", async (t) => {
+  const { home, dir } = checkout(t);
+  // What the server lists for a pack with no query: the pinned and newest rows.
+  const LISTED = "<memories>\n- [conventions/format source=fact] Run make format before committing.\n</memories>";
+  const loom = await fakeLoom({ pack: (body) => ({ rendered: "query" in body ? "" : LISTED }) });
+  t.after(loom.close);
+  const MEMORY = { ...PLUGIN, CLAUDE_PLUGIN_OPTION_SERVER_URL: pluginEndpoint(loom.url, "memory") };
+  const start = async (opts) => {
+    const sent = loom.packs.length;
+    const out = await startSession(loom.url, dir, home, opts);
+    return { out, bodies: loom.packs.slice(sent) };
+  };
+  for (const opts of [
+    { env: MEMORY, source: "startup" },
+    { env: MEMORY, source: "clear" },
+    { env: { ...MEMORY, LOOM_PROMPT_RECALL: "on" }, source: "startup" },
+    { client: "codex", env: { LOOM_MODE: "memory" }, source: "startup" },
+  ]) {
+    const { out, bodies } = await start(opts);
+    assert.equal(bodies.length, 1, JSON.stringify(opts));
+    assert.equal("query" in bodies[0], false, JSON.stringify(opts));
+    assert.equal(bodies[0].only_sections, undefined, JSON.stringify(opts));
+    // A standing row reaches the session before any prompt, whatever the prompt asks.
+    assert.match(out, /Run make format before committing\./, JSON.stringify(opts));
+  }
+  for (const opts of [
+    // Under `first` a continued session may have had its recall.
+    { env: MEMORY, source: "resume" },
+    { env: MEMORY, source: "compact" },
+    { env: MEMORY },
+    { env: { ...MEMORY, LOOM_PROMPT_RECALL: "off" }, source: "startup" },
+    { env: { ...MEMORY, LOOM_PROMPT_CONTEXT: "off" }, source: "startup" },
+    { env: { LOOM_MODE: "memory" }, source: "startup" },
+  ]) {
+    const { bodies } = await start(opts);
+    assert.equal(bodies.length, 1, JSON.stringify(opts));
+    assert.match(bodies[0].query, /^Resume work on /, JSON.stringify(opts));
+    assert.equal(bodies[0].only_sections, undefined, JSON.stringify(opts));
+  }
 });
