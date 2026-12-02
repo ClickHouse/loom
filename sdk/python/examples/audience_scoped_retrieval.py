@@ -422,9 +422,9 @@ async def search_until(
     behind a grant or a revoke for about one ACL poll; the caller checks the last result."""
     deadline = time.monotonic() + wait_s
     while True:
-        found = await host.call_tool(talk, "search", {"query": QUESTION})
-        if done(list(found)) or time.monotonic() >= deadline:
-            return list(found)
+        found = list(await host.call_tool(talk, "search", {"query": QUESTION}))
+        if done(found) or time.monotonic() >= deadline:
+            return found
         await asyncio.sleep(SEARCH_POLL_S)
 
 

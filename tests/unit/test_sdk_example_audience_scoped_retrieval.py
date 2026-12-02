@@ -50,14 +50,13 @@ class Server:
         self.keeps_collections = keeps_collections
         self.keeps_notes = keeps_notes
         self.lists_revoked = lists_revoked  # collection.list lags behind a revoke
-        # collection.list calls, counted from 0, that lag behind the finance grant
         # collection.list and knowledge.search calls, counted from 0, that a process
         # lagging behind the grant of the `lagging` collection answers: the listing
         # leaves it out and a search naming it is refused
         self.lagging = f"col-example-{lagging}-"
         self.stale_listings = stale_listings
         self.stale_searches = stale_searches
-        self.listings = 0
+        self.listing_count = 0
         self.search_count = 0
         self.revoked: set[tuple[str, str]] = set()  # (collection, user)
         self.grants: dict[str, set[str]] = {}  # collection → users who read it
@@ -105,9 +104,9 @@ class Server:
                 for c, users in sorted(self.grants.items())
                 if user in users or (self.lists_revoked and (c, user) in self.revoked)
             ]
-            if self.listings in self.stale_listings:
+            if self.listing_count in self.stale_listings:
                 rows = [r for r in rows if not r["namespace"].startswith(self.lagging)]
-            self.listings += 1
+            self.listing_count += 1
             return httpx.Response(200, json={"collections": rows, "next_cursor": None})
         if op == "collection.create":
             self.grants[ns] = {user}
