@@ -213,3 +213,34 @@ async def test_a_provider_outage_answers_retryably_and_a_refusal_does_not(
         request_work._current.reset(marker)
     if not retryable:
         assert caught.value.to_detail()["code"] == "CREDENTIAL_REFUSED"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("item", ["folder-identifier", "folder-unheld"])
+async def test_a_non_operator_learns_nothing_of_the_items_from_an_update(
+    monkeypatch: pytest.MonkeyPatch, item: str
+) -> None:
+    from server.core import request_work
+    from server.knowledge.api.models_sources import KnowledgeSourceUpdateInput
+
+    async def refused(*_a: Any) -> None:
+        raise crawl_sources.unavailable()
+
+    monkeypatch.setattr(crawl_sources, "_draft", refused)
+    marker = request_work._current.set(None)
+    request_work.begin()
+    try:
+        with pytest.raises(ValidationError) as caught:
+            await crawl_sources.update(
+                _SOURCE,
+                KnowledgeSourceUpdateInput(
+                    org="org",
+                    namespace="team",
+                    name="workspace",
+                    remove_items=[{"type": "folder", "id": item}],
+                ),
+            )
+    finally:
+        request_work._current.reset(marker)
+    # A held and an unheld item answer alike, before the change is compared.
+    assert caught.value.to_detail()["code"] == "CREDENTIAL_REFUSED"

@@ -15,12 +15,11 @@ from typing import Any
 from server.auth import login, machines, source_registration
 from server.auth.context import current_auth, current_caller
 from server.clients import gdrive
-from server.clients._vendor import RateLimited, Unreachable, VendorError
+from server.clients._vendor import CredentialRefused, RateLimited, Unreachable, VendorError
 from server.core import request_work
 from server.core.ch import get_client, own_write_reads, set_query_tag
 from server.core.diagnostics import private_work
 from server.core.errors import BackendUnavailableError, OverloadedError, ValidationError
-from server.core.secrets_at_rest import unseal
 from server.knowledge.api.models_sources import (
     KnowledgeSourceAddInput,
     KnowledgeSourceAddOutput,
@@ -278,6 +277,10 @@ async def update(
 ) -> KnowledgeSourceUpdateOutput:
     set_query_tag("knowledge.crawl.update")
     async with private():
+        # The operator is proven before the items are compared, so a refusal of the change
+        # says nothing about which items a source reads to a caller who may not see them.
+        await _draft(source, source)
+        await crawl_authority.validate_indexed(source)
         added = ops._items_of("gdrive", input.add_items, input.add_links, "add_", held=source)
         removed = ops._as_held(
             source, ops._items_of("gdrive", input.remove_items, input.remove_links, "remove_")
@@ -291,16 +294,10 @@ async def update(
                 else source.crawl_options
             ),
         )
-        # Credential access follows current presenter and exact source standing.
-        # One draft proves the operator and the stored source before the credential opens.
-        await _draft(source, source)
-        await crawl_authority.validate_indexed(source)
-        credential = unseal(ops._SECRET_PURPOSE, source.secret_enc, warn=False)
-        if (
-            not credential
-            or hashlib.sha256(credential.encode()).hexdigest() != source.crawl_credential_hash
-        ):
-            raise unavailable()
+        try:
+            credential = crawl_authority.open_credential(source)
+        except CredentialRefused:
+            raise unavailable() from None
         changed, draft = await _approve(_renew(candidate, credential), credential, expected=source)
         await _commit(changed, draft)
         return KnowledgeSourceUpdateOutput(

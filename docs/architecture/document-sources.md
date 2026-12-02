@@ -162,8 +162,10 @@ and writes the source at its next version under the namespace's source lease. It
 row, and `add`'s, names the namespace, the name and the items added and removed, with a
 crawl's `subjects` and every field of a mirrored source's items as keyed hashes (below).
 Removing every item is refused (`BAD_CONFIG`); `remove` ends a source. Changing `access`
-is a new source. For a `crawl`, `update` also takes `crawl_options` (its new `subjects`,
-probed like added items, and `directory_subject`). Every `update` and `rotate` of a
+is a new source. For a `crawl`, `update` also takes `crawl_options` (its new `subjects`
+and `directory_subject`). A crawl update proves the operator before it compares the
+change, probes the delegation and the directory instead of the items, and its audit row
+counts the items added and removed instead of naming them. Every `update` and `rotate` of a
 crawl needs the same roles as `add`, since its credential reads every listed person's
 drive: a namespace admin without an org-wide role cannot change whose drives it reads,
 what it reads of them (items, `include`) or the key it reads with.
@@ -377,7 +379,8 @@ workspace administrator granted domain-wide delegation for `drive.readonly`,
 `admin.directory.group.member.readonly` and `admin.directory.user.readonly`. Its
 `crawl_options` field holds `directory_subject` (a workspace administrator the directory
 reads impersonate) and `subjects`: people (emails) and groups (group emails), whose
-members the directory read lists at each turn, at most 2000 people (not a setting). For
+members the directory read lists at each turn, at most 2000 people, and at most 2000
+member rows of any type in one group (neither a setting). For
 each person the sync exchanges the key for a token that impersonates them (the JWT
 bearer grant with `sub`) and lists the source's items as them. A typical config is one
 `meet_recordings` item and a `filter` with `kinds: [docs]`, over a group: every member's
@@ -1314,8 +1317,8 @@ statements and census keys against these, and its tests pin each one:
   selected person until an admin updates it; the group membership rows name them until
   the next complete turn rewrites them; and a copy other people still present keeps the
   permission list Drive reports, which drops them when Drive does. None of these admits
-  them, since they cannot sign in; erasing them is the namespace's or the source's
-  erasure.
+  them, since they cannot sign in. Removing the source leaves its group membership rows
+  until the namespace's erasure deletes them; they admit nobody once its copies retire.
 - `erasure.request` refuses an `acl-` scope for every caller but a platform admin with
   auth on, and `erasure.export` refuses one for every caller (an export would read the
   mirror's chunks with no permission check); with auth off both refuse it for everyone.

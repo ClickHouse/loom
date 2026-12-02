@@ -122,6 +122,16 @@ def _shape(source: KnowledgeSource) -> None:
     Options.parse(source.crawl_options)
 
 
+def open_credential(source: KnowledgeSource) -> str:
+    """The source's sealed credential, only when it is the one its registration bound."""
+    plain = unseal(source_ops._SECRET_PURPOSE, source.secret_enc, warn=False)
+    if not plain or not secrets.compare_digest(
+        hashlib.sha256(plain.encode()).hexdigest(), source.crawl_credential_hash
+    ):
+        raise CredentialRefused("crawl source unavailable")
+    return plain
+
+
 async def resolve(
     source: KnowledgeSource,
     *,
@@ -141,12 +151,7 @@ async def resolve(
         authority = Authority(source, approval, deadline, bounds, presenter=presenter)
         await authority.validate()
         # Credentials are touched only after the source and registrant proof.
-        plain = unseal(source_ops._SECRET_PURPOSE, source.secret_enc, warn=False)
-        if not plain or not secrets.compare_digest(
-            hashlib.sha256(plain.encode()).hexdigest(), source.crawl_credential_hash
-        ):
-            raise CredentialRefused("crawl source unavailable")
-        authority._account = gdrive.parse_service_account(plain)
+        authority._account = gdrive.parse_service_account(open_credential(source))
         await authority.validate()
         return authority
 

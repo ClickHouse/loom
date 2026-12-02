@@ -109,12 +109,11 @@ def crawl_access(person: Person, file: dict[str, Any]) -> AccessList:
         and owner["emailAddress"].lower() in person.addresses
         for owner in owners
     )
-    explicit = not parsed.unread and bool(person.addresses.intersection(parsed.emails))
     if parsed.unread:
         return AccessList(emails=(person.email,)) if owned else UNREAD
     # Keep actual provider ACLs, but do not invent an entry for a link-only reader.
     addresses = set(parsed.emails)
-    if owned or explicit:
+    if owned or person.addresses.intersection(parsed.emails):
         addresses.add(person.email)
     return AccessList(
         emails=tuple(addresses), groups=parsed.groups, domains=parsed.domains, anyone=parsed.anyone
@@ -127,8 +126,6 @@ def union_access(left: AccessList, right: AccessList) -> AccessList:
         return right
     if right.unread:
         return left
-    if left.owner or right.owner:
-        raise ValueError("a crawl has no connected owner")
     return AccessList(
         emails=(*left.emails, *right.emails),
         groups=(*left.groups, *right.groups),

@@ -36,8 +36,9 @@ _TOKEN_URL = "https://oauth2.googleapis.com/token"
 _DIRECTORY = "https://admin.googleapis.com/admin/directory/v1"
 # not a setting: Directory members.list has a fixed documented page maximum.
 _PAGE_SIZE = 200
-# Equal to server.knowledge.domain.source_crawl.MAX_PEOPLE; a platform client imports no plane.
-MAX_PEOPLE = 2000  # not a setting: the selector wire protocol caps the total people at 2000
+# One group's member rows of every type, eligible or not; the expansion bounds the eligible
+# people it admits separately.
+MAX_GROUP_MEMBERS = 2000  # not a setting: a bound on one listing, as large as a selection
 type MemberKind = Literal["USER", "GROUP", "CUSTOMER"]
 
 
@@ -420,7 +421,7 @@ async def group_members(
             if identity in members:
                 raise VendorError("directory membership changed during pagination")
             members[identity] = member
-            if len(members) > MAX_PEOPLE:
+            if len(members) > MAX_GROUP_MEMBERS:
                 raise TooLarge("directory membership exceeds the crawl bound")
         if "nextPageToken" not in value:
             return tuple(members.values())
