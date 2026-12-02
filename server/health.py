@@ -497,6 +497,9 @@ async def _capacity_observation(
     from server.memory.app import capacity
     from server.operations.base import Role
 
+    # As a transport binds its caller before any statement: one quota key for every
+    # read, and the audit row's credential.
+    set_current_auth(auth)
     if org is None and namespace is None:
         return await capacity.observe()
     # No enumeration, wildcard, arbitrary-size selector or implicit scope selection.
@@ -511,9 +514,7 @@ async def _capacity_observation(
             raise PermissionError("scope unavailable")
         await authz.check_authorized(auth, Role.VIEWER, org, namespace)
         scope = resolve_read_filters(requested=None, user_id=None, session_id=None, auth=auth)
-        # The row the op gate writes for an admitted restricted namespace, stamped with
-        # the credential that made the request, as a transport binds it.
-        set_current_auth(auth)
+        # The row the op gate writes for an admitted restricted namespace.
         await note_restricted_access(
             auth, op="health.capacity", org=org, namespace=namespace, transport="http"
         )

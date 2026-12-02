@@ -39,6 +39,7 @@ _END = _MARK.replace(second=0)
 class _CH:
     def __init__(self) -> None:
         self.calls: list[tuple[str, dict[str, Any]]] = []
+        self.quota_keys: set[str] = set()
         self.heads = 8
         self.vectors = 12
         self.mark: datetime | None = _MARK
@@ -48,6 +49,7 @@ class _CH:
 
     async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:
         self.calls.append((sql, dict(params or {})))
+        self.quota_keys.add(ch_module.quota_key_var.get())
         if "sli_minute" in sql:
             if self.entered is not None:
                 self.entered.set()
@@ -710,3 +712,5 @@ def test_a_selected_restricted_scope_leaves_one_audit_row_and_a_refused_one_none
     assert audited[0]["subject"]["op"] == "health.capacity"
     assert audited[0]["subject"]["transport"] == "http"
     assert audited[0]["token_id"] == audited[0]["subject"]["token_id"] == jti
+    # Every statement of the observation draws the admin's one quota bucket.
+    assert len(observed.quota_keys) == 1 and "" not in observed.quota_keys
