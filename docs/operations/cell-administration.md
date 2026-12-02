@@ -30,11 +30,12 @@ bot-registration endpoints before writing the public pair. Neither private key i
 the router. A later cell, which stays `attaching`, can provision while it holds no
 placements. Its local tenancy mode must be enforced, and its local first row and both
 accepted fingerprints must match the registration, with distinct published main and probe
-origins and a serving first cell. Incomplete preparation refuses; provisioning changes
-nothing but the control generation, the public pair and their audit rows. The fleet
-administration command still requires every cell serving and enforced. The cell's own
-administration read keeps answering 503 until it serves, so the recorded pair is read only
-through the directory.
+origins and a serving, enforced first cell. Incomplete preparation refuses; provisioning
+changes nothing but the control generation, the public pair and their audit rows. The fleet
+administration command still requires every cell serving and enforced. While the cell stays
+`attaching`, every read of the recorded pair refuses: the cell's own administration read
+answers 503 and the operator point read 409 `CELL_NOT_READY`, so the pair shows only in the
+command's answer and the directory's `administration` audit row.
 
 Create a private credential manifest with these fields:
 

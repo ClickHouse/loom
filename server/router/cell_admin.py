@@ -132,8 +132,8 @@ def provisioning_refusal(row: Any) -> str:
             return "prepared cell registration is incomplete"
         _text(row["deployment_id"], IDENTITY_BYTES)
         for name in ("upstream_url", "probe_url"):
-            value = _text(row[name], 2048)
-            if routing.cell_address(value) != value:
+            value = row[name]
+            if not is_text(value, 2048) or routing.cell_address(value) != value:
                 return "prepared cell addresses are incomplete"
         if normalise_host(host) != host or row["upstream_url"] == row["probe_url"]:
             return "prepared cell addresses are incomplete"

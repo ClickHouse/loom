@@ -61,7 +61,7 @@ _FIRST = "the first cell must be serving and enforced"
         ("first", _LATER),
         ("begun", _LATER),
         ("placed", _LATER),
-        ("upstream", "prepared cell registration is incomplete"),
+        ("upstream", "prepared cell addresses are incomplete"),
         ("probe", "prepared cell addresses are incomplete"),
         ("fingerprint", "current_fp's deployment_id differ"),
         ("next-fp", "next_fp's deployment_id differ"),
