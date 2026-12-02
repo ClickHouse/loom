@@ -393,12 +393,13 @@ export function accept(res, minConfidence = null) {
 const DEFINITION_KINDS = new Set(["function", "class_skeleton", "symbol"]);
 const DEFINITION_SOURCE_RE =
   /\.(?:py|pyi|pyw|c|cc|cpp|cxx|h|hpp|hxx|ipp|inl|ts|tsx|mts|cts|js|jsx|mjs|cjs|go|rs|java)$/i;
-// The hook's own reading of a test path: a test, tests, __tests__, spec or
-// specs directory, or a test-named file in any language. The index's ranking
-// demotes test directories and C++ test files only, and examples, fuzzers and
-// benchmarks with them.
+// The hook's own reading of a test path: a test, tests, __tests__, spec, specs
+// or test data (`test-data`, `testdata`, `test_data`) directory, or a
+// test-named file in any language. The index's ranking demotes test
+// directories and C++ test files only, and examples, fuzzers and benchmarks
+// with them.
 const TEST_PATH_RE =
-  /(?:^|\/)(?:tests?|__tests__|specs?)\/|(?:^|\/)(?:g?test_[^/]+|[^/]+[_-]test|[^/]+\.(?:test|spec)|[^/]*Tests?)\.\w+$/;
+  /(?:^|\/)(?:tests?|__tests__|specs?|test[-_]?data)\/|(?:^|\/)(?:g?test_[^/]+|[^/]+[_-]test|[^/]+\.(?:test|spec)|[^/]*Tests?)\.\w+$/;
 // A document: the index's document suffixes, a change log, release notes or a
 // README by its name, and a text file of a documentation directory that is
 // not a build file. `changelog`, `release notes` and `readme` name one in any
@@ -413,12 +414,16 @@ const DOCUMENT_RES = [
   /(?:^|\/)(?:docs?|documentation)\/(?:.*\/)?(?!(?:requirements|constraints)[^/]*$|CMakeLists\.txt$)[^/]+\.txt$/i,
 ];
 // Other files a fix is not made in: a Python migration file named by its
-// number, and at the top of a repository its `extern` and `release`
-// directories and its packaging scripts. A framework's migration code
-// (`migrations/state.py`) and a migration written by hand in SQL or another
-// language are source. Generated and vendored files need no rule here: the
-// indexer's denylist keeps them out of the index.
-const NOT_SOURCE_RES = [/(?:^|\/)migrations\/\d[^/]*\.py$/, /^(?:(?:extern|release)\/|(?:setup|fabfile|noxfile)\.py$)/];
+// number, a C or C++ file of a library directory under an `external`
+// directory at any depth, and at the top of a repository its `extern` and
+// `release` directories, its packaging scripts and `pyproject.toml`. A
+// framework's migration code (`migrations/state.py`), a migration written by
+// hand in SQL or another language and any other file under an `external`
+// directory (`src/external/billing/client.py`) are source.
+const NOT_SOURCE_RES = [
+  /(?:^|\/)(?:migrations\/\d[^/]*\.py|external\/[^/]+\/.*\.(?:c|cc|cpp|cxx|h|hpp|hxx|ipp|inl))$/,
+  /^(?:(?:extern|release)\/|(?:(?:setup|fabfile|noxfile)\.py|pyproject\.toml)$)/,
+];
 
 // The index ranks tests first for a query that holds one of these words. The
 // hook reads the query the same way, so it keeps the tests the index ranked on
