@@ -4,7 +4,7 @@ first other one, are served directly after the first unit of the ranking, never 
 it. The innermost frames of a pasted Python traceback are read by file and name and
 served there first, each as the chunk that holds its source line, and the names are
 then read outside the traceback. A caller that searches with the opening of a report
-sends the report for the leg to read, and a name such a report writes without its
+sends the report for the leg to read, and a name a long report writes without an
 owner places no class. A plain word is never looked up, an owner is
 kept as written, an ambiguous name is dropped, a name the text only calls from pasted
 Python names no method, and the fusion, every stage that orders the ranking and the
@@ -279,8 +279,8 @@ def test_what_a_python_block_holds_besides_its_code_is_no_pasted_python() -> Non
 # ---- the definitions read for them --------------------------------------------------
 
 
-def _sym(name: str, qualified: str, path: str) -> dict[str, Any]:
-    return {"name": name, "qualified_name": qualified, "path": path}
+def _sym(name: str, qualified: str, path: str, kind: str = "function") -> dict[str, Any]:
+    return {"name": name, "qualified_name": qualified, "path": path, "kind": kind}
 
 
 _SYMBOLS = [
@@ -343,6 +343,7 @@ def test_a_report_that_mentions_a_test_gets_the_source_definition(monkeypatch) -
                 "m",
                 query=query,
                 report=report,
+                long_report=False,  # as `search()` says of these short queries
                 run=True,
                 work={},
                 path_prefix="",
@@ -544,12 +545,13 @@ def _reindexed(live: list[dict[str, Any]], dead: list[dict[str, Any]]) -> CodeRe
     def write(rows: list[dict[str, Any]], version: int, tombstoned_at: str) -> str:
         values = ", ".join(
             f"('o', 'n', '{r.get('tier', 'treesitter')}', '{r['qualified_name']}', "
-            f"'{r['symbol_id']}', '{r['name']}', '{r['path']}', {tombstoned_at}, {version})"
+            f"'{r['symbol_id']}', '{r['name']}', '{r['path']}', '{r['kind']}', "
+            f"{tombstoned_at}, {version})"
             for r in rows
         )
         return (
             "INSERT INTO loom.code_symbols (org, namespace, tier, qualified_name, symbol_id, "
-            f"name, path, tombstoned_at, version) VALUES {values}"
+            f"name, path, kind, tombstoned_at, version) VALUES {values}"
         )
 
     return CodeRepo(  # type: ignore[arg-type]
@@ -1024,7 +1026,9 @@ class _Framed:
         return [c for c in _CHUNKS if (c["path"], c["scope"]) in definitions]
 
 
-def _framed_leg(repo: _Framed, query: str = _REPORT, **kw: Any) -> tuple[list[str], dict[str, int]]:
+def _framed_leg(
+    repo: _Framed, query: str = _REPORT, *, long_report: bool = False
+) -> tuple[list[str], dict[str, int]]:
     from server.code.app.search.definitions import _definition_leg
 
     work: dict[str, int] = {}
@@ -1035,11 +1039,11 @@ def _framed_leg(repo: _Framed, query: str = _REPORT, **kw: Any) -> tuple[list[st
             "n",
             "m",
             query=query,
+            long_report=long_report,
             run=True,
             work=work,
             path_prefix="",
             scope=None,
-            **kw,
         )
     )
     return [row["scope"] for row in rows], work
@@ -1100,16 +1104,18 @@ def test_a_traceback_whose_frames_resolve_to_nothing_adds_no_name_of_its_own() -
 
 
 class _Defined:
-    """The leg's reads over definitions given as `(path, qualified name)`."""
+    """The leg's reads over definitions given as `(path, qualified name)`, each a
+    function unless `kinds` names its symbol kind."""
 
-    def __init__(self, *definitions: tuple[str, str]) -> None:
+    def __init__(self, *definitions: tuple[str, str], kinds: dict[str, str] | None = None) -> None:
         self.rows = [
             {
                 "chunk_id": f"{path}:{name}",
                 "path": path,
                 "scope": name,
-                "name": name.rsplit("::", 1)[-1],
+                "name": name.replace(".", "::").rsplit("::", 1)[-1],
                 "qualified_name": name,
+                "kind": (kinds or {}).get(name, "function"),
                 "content": "",
             }
             for path, name in definitions
@@ -1201,39 +1207,77 @@ def test_a_builtin_called_in_a_pasted_reproducer_takes_no_place() -> None:
     )
 
 
-def test_a_report_places_no_class_for_a_name_written_without_its_owner() -> None:
+def test_a_long_report_places_no_class_for_a_name_written_without_an_owner() -> None:
     repo = _Defined(
         ("pkg/core/dataset.py", "pkg.core.dataset::Dataset"),
         ("pkg/core/dataset.py", "pkg.core.dataset::Dataset::interp"),
         ("pkg/backends/store.py", "pkg.backends.store::encode_variable"),
         ("pkg/timing.py", "pkg.timing::Timer"),
         ("pkg/compat.py", "pkg.compat::Timer"),
+        kinds={"pkg.core.dataset::Dataset": "class", "pkg.timing::Timer": "class"},
     )
-    classes = {"pkg.core.dataset::Dataset", "pkg.timing::Timer"}
-    for row in repo.rows:
-        row["kind"] = "class_skeleton" if row["scope"] in classes else "function"
 
-    def served(text: str, *, report_sent: bool = True) -> list[str]:
-        return _framed_leg(repo, text, report_sent=report_sent)[0]  # type: ignore[arg-type]
+    def served(text: str, *, long_report: bool = True) -> list[str]:
+        return _framed_leg(repo, text, long_report=long_report)[0]  # type: ignore[arg-type]
 
     report = "Writing a `Dataset` with a string variable fails in encode_variable()."
-    # the report mentions the class as a noun: the function named after it takes the place
+    # the report names the class as a noun: the function named after it takes the place
     assert served(report) == ["pkg.backends.store::encode_variable"]
+    # as it does when the report only constructs the class in a pasted block
+    pasted = "```python\nds = Dataset()\n```\nThat fails in encode_variable()."
+    assert served(pasted) == ["pkg.backends.store::encode_variable"]
     # with no function named, the leg serves nothing in the class's place
     mention = "Writing a `Dataset` with a string variable fails."
-    assert _framed_leg(repo, mention, report_sent=True) == ([], {})  # type: ignore[arg-type]
+    assert _framed_leg(repo, mention, long_report=True) == ([], {})  # type: ignore[arg-type]
     # a name two files define, one of them as a class, keeps its function
     assert served("A `Timer` started twice reports a negative time.") == ["pkg.compat::Timer"]
-    # a class spelled with its module, and a member spelled with its class, are placed
+    # a class spelled with an owner, and a member spelled with its class, are placed
     assert served("`dataset.Dataset` loses its encoding in `Dataset.interp`.") == [
         "pkg.core.dataset::Dataset",
         "pkg.core.dataset::Dataset::interp",
     ]
-    # a question that is the whole text gets the class it names
-    assert served(report, report_sent=False) == ["pkg.core.dataset::Dataset"]
-    assert served("A `Timer` started twice reports a negative time.", report_sent=False) == [
+    # any other text gets the class it names
+    assert served(report, long_report=False) == ["pkg.core.dataset::Dataset"]
+    assert served(pasted, long_report=False) == ["pkg.core.dataset::Dataset"]
+    assert served("A `Timer` started twice reports a negative time.", long_report=False) == [
         "pkg.compat::Timer",
         "pkg.timing::Timer",
+    ]
+
+
+def test_a_long_report_places_a_constant_or_a_macro_and_no_constructor_of_its_class() -> None:
+    repo = _Defined(
+        ("src/retry.ts", "src.retry::DEFAULT_RETRY_OPTIONS"),
+        ("src/log.rs", "log::my_macro"),
+        ("src/Storages/StorageS3Queue.h", "DB::StorageS3Queue"),
+        ("src/Storages/StorageS3Queue.cpp", "DB::StorageS3Queue::StorageS3Queue"),
+        ("src/Storages/StorageS3Queue.cpp", "DB::StorageS3Queue::processFiles"),
+        ("app/Store.java", "app.Store::Outer.Queue"),
+        ("app/Store.java", "app.Store::Outer.Queue.Queue"),
+        ("app/Store.java", "app.Store::Outer.Queue.drain"),
+        kinds={
+            "src.retry::DEFAULT_RETRY_OPTIONS": "const",
+            "log::my_macro": "macro",
+            "DB::StorageS3Queue": "class",
+            "app.Store::Outer.Queue": "class",
+        },
+    )
+
+    def served(text: str, *, long_report: bool = True) -> list[str]:
+        return _framed_leg(repo, text, long_report=long_report)[0]  # type: ignore[arg-type]
+
+    # a constant and a macro are chunked as skeletons, and that chunk is the definition
+    assert served("DEFAULT_RETRY_OPTIONS is too aggressive.") == [
+        "src.retry::DEFAULT_RETRY_OPTIONS"
+    ]
+    assert served("my_macro! expands twice.") == ["log::my_macro"]
+    # a constructor is a function named after its class: the same word reaches it
+    table = "A StorageS3Queue table loses rows in processFiles()."
+    assert served(table) == ["DB::StorageS3Queue::processFiles"]
+    assert served("A `Queue` loses rows in drain().") == ["app.Store::Outer.Queue.drain"]
+    assert served(table, long_report=False) == [
+        "DB::StorageS3Queue::StorageS3Queue",
+        "DB::StorageS3Queue",
     ]
 
 
@@ -1374,28 +1418,33 @@ def test_the_leg_reads_the_report_a_caller_sends_with_its_query() -> None:
     assert [u.unit_id for u in _search(_Repo(), query, report="").units] == ["a", "c", "b"]
 
 
-def test_a_class_is_served_for_a_question_that_names_it_and_not_for_a_report() -> None:
+def test_a_class_is_served_for_a_question_that_names_it_and_not_for_a_long_report(
+    monkeypatch,
+) -> None:
     class _Class(_Repo):
         async def symbols_named(self, *a: Any, **k: Any) -> list[dict[str, Any]]:
-            return [_sym("Quota", "DB::Quota", "src/d.cpp")]
+            return [_sym("Quota", "DB::Quota", "src/d.cpp", "class")]
 
         async def definition_chunks(self, *a: Any, **k: Any) -> list[dict[str, Any]]:
             unit = {**_UNIT, "kind": "class_skeleton"}
             return [{"chunk_id": "d", "path": "src/d.cpp", "scope": "DB::Quota", **unit}]
 
-    query = "how does quota enforcement work"
+    monkeypatch.setattr(settings, "code_search_query_max_tokens", 48)
+
+    def served(query: str, report: str = "") -> tuple[list[str], int]:
+        res = _search(_Class(), query, report=report)
+        return [u.unit_id for u in res.units], res.retrieval_work.get("named_definitions", 0)
+
     mention = "A `Quota` with no interval is never enforced."
-    # the request sends a report beside its query: the class it mentions takes no place
-    res = _search(_Class(), query, report=f"{query}\n\n{mention}")
-    assert [u.unit_id for u in res.units] == ["a", "c", "b"]
-    assert "named_definitions" not in res.retrieval_work
-    # the same sentence as the whole question: its class is served after the first unit
-    res = _search(_Class(), mention)
-    assert [(u.unit_id, u.kind) for u in res.units][:2] == [
-        ("a", "function"),
-        ("d", "class_skeleton"),
-    ]
-    assert res.retrieval_work["named_definitions"] == 1
+    body = " ".join(f"word{i}" for i in range(50))  # an issue body
+    # an issue body sent as a report beside its opening: the class it names takes no place
+    assert served(f"{body} {mention}", f"{body}\n\n{mention}") == (["a", "c", "b"], 0)
+    # a question of two lines is sent as a report too, and gets the class it names
+    question = "What does `Quota` hold?\nI need to extend it."
+    assert served(" ".join(question.split()), question) == (["a", "d", "c", "b"], 1)
+    # as does a text that is the whole query, at either length
+    assert served(mention) == (["a", "d", "c", "b"], 1)
+    assert served(f"{body} {mention}") == (["a", "d", "c", "b"], 1)
 
 
 def test_the_first_named_definition_is_served_after_the_first_unit() -> None:

@@ -5,8 +5,8 @@ the query spells out as code, read from the symbol table: each name written with
 owner, then the first other name. A name the text only calls in a fenced Python block
 names no method of a Python file. The lexical leg scores a chunk that defines a name
 like any chunk that calls it. A caller that searches with the opening of a longer
-text hands the leg the whole text (`report`), where a name written without its owner
-places no class."""
+text hands the leg the whole text (`report`); when that text is an issue body, a name
+it writes without an owner places no class."""
 
 from __future__ import annotations
 
@@ -50,6 +50,11 @@ _MAX_FRAME_DEFINITIONS = 2  # not a setting: where the measured rate falls off
 # and the chunks one read returns for them.
 _MAX_FRAMES = 64  # not a setting: a bound on one query's reads
 _MAX_FRAME_CHUNKS = 400  # not a setting: the same bound, in chunks
+# The symbol kinds a long report names as nouns (`a Dataset with a variable of type
+# ...`): measured on Python classes, and a struct is the class of a language that has
+# one. The other kinds chunked as a skeleton (a constant, a macro, an interface, an
+# enum, a type alias, a module) are placed like any definition.
+_NOUN_KINDS = frozenset({"class", "struct"})
 # How a Python chunk after the first of a long definition starts
 # (`server/code/domain/extract/chunker.py`; a unit test chunks one against this).
 _CONTINUED = "# … continued from "
@@ -123,6 +128,25 @@ def _reached_by_bare_call(path: str, qualified_name: str) -> bool:
     stays: this reads how Python calls and how its qualified names are scoped."""
     python = path.lower().endswith(LANGUAGE_EXTENSIONS["python"])
     return not python or qualified_name.count("::") == 1
+
+
+def _nouns(symbols: list[dict[str, Any]]) -> set[tuple[str, str]]:
+    """The `(path, qualified name)` definitions among `symbols` that a bare name of a
+    long report does not place: a class or a struct (`_NOUN_KINDS`), and the
+    constructor a language names after it (`Quota::Quota`, `Quota.Quota`), which the
+    same word reaches. The kind is the symbol's: a chunk's `class_skeleton` is also
+    that of a constant or a macro."""
+    constructors = {
+        f"{row['qualified_name']}{sep}{row['name']}"
+        for row in symbols
+        if row["kind"] in _NOUN_KINDS
+        for sep in ("::", ".")
+    }
+    return {
+        (str(row["path"]), str(row["qualified_name"]))
+        for row in symbols
+        if row["kind"] in _NOUN_KINDS or str(row["qualified_name"]) in constructors
+    }
 
 
 def _chunked_function(function: str) -> tuple[str, ...]:
@@ -262,7 +286,7 @@ async def _name_leg(
     pasted_calls: frozenset[tuple[str, ...]],
     *,
     asks_tests: bool,
-    report_sent: bool,
+    long_report: bool,
     path_prefix: str,
     scope: SearchScope | None,
 ) -> list[dict[str, Any]]:
@@ -270,12 +294,12 @@ async def _name_leg(
     (`Query.clone`), which says which definition is meant, then the first other name
     that has one (a field or a constant has a symbol row and no chunk of its own). One
     bare name, because the order of mention ranks nothing among them and each
-    definition takes a place from the legs' answers. In a report (`report_sent`) a
-    class is no definition of a bare name: the text mentions it as a noun (`a Dataset
-    with a variable of type ...`), and the chunk a class starts in, its signature and
-    docstring, does not say where the fault is. A name of `pasted_calls` is read as
-    `named_definitions` reads one. Two keyed reads; `scope` filters the chunks after
-    the names are counted."""
+    definition takes a place from the legs' answers. In a `long_report` a class is no
+    definition of a bare name (`_nouns`): the text names it as a noun (`a Dataset with
+    a variable of type ...`), and its skeleton does not say where the fault is. The
+    name's other definitions were counted with it and stay. A name of `pasted_calls`
+    is read as `named_definitions` reads one. Two keyed reads; `scope` filters the
+    chunks after the names are counted."""
     if not names:
         return []
     symbols = await repo.symbols_named(
@@ -297,6 +321,9 @@ async def _name_leg(
 
     owned = wanted([name for name in names if len(name) > 1])
     bare = wanted([name for name in names if len(name) == 1])
+    if long_report:
+        nouns = _nouns(symbols)
+        bare = [[d for d in name if d not in nouns] for name in bare]
     found = await repo.definition_chunks(
         org, ns, model, [d for name in owned + bare for d in name], scope=scope
     )
@@ -306,11 +333,7 @@ async def _name_leg(
         return [[chunk[d] for d in name if d in chunk] for name in wanted_names]
 
     rows = [row for hit in hits(owned) for row in hit]
-    placed = (
-        [row for row in hit if not report_sent or row["kind"] != "class_skeleton"]
-        for hit in hits(bare)
-    )
-    rows += next((hit for hit in placed if hit), [])
+    rows += next((hit for hit in hits(bare) if hit), [])
     # two spellings of one definition (`save_base`, `Model.save_base`) take one place
     return list({str(row["chunk_id"]): row for row in rows}.values())
 
@@ -333,7 +356,7 @@ async def _definition_leg(
     *,
     query: str,
     report: str = "",
-    report_sent: bool = False,
+    long_report: bool,
     run: bool,
     work: dict[str, int],
     path_prefix: str,
@@ -344,11 +367,12 @@ async def _definition_leg(
     frames of a pasted traceback come first, then the names spelled out as code
     (`_name_leg`); a name is read outside the traceback, whose first code-shaped name
     is its outermost frame. That holds whether or not a frame resolved: a traceback
-    whose frames name nothing in the index adds no name of its own. `report_sent` says
-    the request sent `report` beside its query: a bare name then places no class.
-    Whether tests are asked for is read from `query`, as the ranking reads it: a place
-    must not undo the noise penalty. Keyed reads, no embedding; `scope` is the
-    constraint's predicate, None when unconstrained."""
+    whose frames name nothing in the index adds no name of its own. `long_report` says
+    the request sent `report` beside a query long enough to be an issue body
+    (`priors._is_long`): a bare name then places no class. Whether tests are asked for
+    is read from `query`, as the ranking reads it: a place must not undo the noise
+    penalty. Keyed reads, no embedding; `scope` is the constraint's predicate, None
+    when unconstrained."""
     if not run:
         return []
     traces, prose = _traces(report or query)
@@ -381,7 +405,7 @@ async def _definition_leg(
                     names,
                     pasted_calls,
                     asks_tests=asks_tests,
-                    report_sent=report_sent,
+                    long_report=long_report,
                     path_prefix=path_prefix,
                     scope=scope,
                 ),

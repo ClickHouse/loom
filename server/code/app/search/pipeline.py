@@ -9,7 +9,7 @@ from server.code.app.search.calibrate import _calibrate
 from server.code.app.search.fusion import _fuse
 from server.code.app.search.gather import _gather_legs
 from server.code.app.search.history import _serve_history_anchors
-from server.code.app.search.priors import asks_for_docs, asks_for_tests
+from server.code.app.search.priors import _is_long, asks_for_docs, asks_for_tests
 from server.code.app.search.rank import _rank_units
 from server.code.app.search.routes import _route_before_legs
 from server.code.app.search.serve import _abstain_no_hits, _explain_score, _serve_page
@@ -141,7 +141,7 @@ async def search(
         st,
         query=query,
         report=as_sent,
-        report_sent=bool(report),
+        long_report=bool(report) and _is_long(code_tokens(query)),
         embedder=embedder,
         vec_embedder=vec_embedder,
         shortlist_n=shortlist_n,
