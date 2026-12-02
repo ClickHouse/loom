@@ -1,6 +1,7 @@
 """`code_calibration` calibrates a code namespace once it is embedded and has no
 calibration row under the served embedder, one namespace a pass; and a row written
-under another embedder reads as missing."""
+under another embedding space (another model, or the same label at another endpoint or
+width) reads as missing."""
 
 from __future__ import annotations
 
@@ -31,8 +32,15 @@ class _Cfg:
         self.org, self.namespace = ORG, ns
 
 
+def _stored(model: str) -> str:
+    """The `embedder_model` a calibration row for `model` carries when written under the
+    current embedding settings."""
+    c = ec.derive_thresholds([0.7, 0.8, 0.9], [0.4, 0.5, 0.6], [0.1, 0.2], embedder_model=model)
+    return str(ec.namespace_calibration_row(ORG, "ns", c)["embedder_model"])
+
+
 class _CH:
-    """`loom.namespace_calibration_result`: the embedder each namespace's row names."""
+    """`loom.namespace_calibration_result`: the `embedder_model` each namespace's row stores."""
 
     def __init__(self, rows: dict[str, str]) -> None:
         self.rows = rows
@@ -159,7 +167,7 @@ async def test_a_drained_namespace_without_a_row_is_calibrated(
 async def test_a_row_under_another_embedder_is_recalibrated(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _namespaces(monkeypatch, {"a": (0, 5)}, {"a": "m-old"})
+    _namespaces(monkeypatch, {"a": (0, 5)}, {"a": _stored("m-old")})
     await _pass()
     assert world.calibrated == ["a"]
 
@@ -193,7 +201,7 @@ async def test_a_namespace_still_being_built_is_not_calibrated(
 async def test_a_row_under_the_served_embedder_is_kept(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _namespaces(monkeypatch, {"a": (0, 5)}, {"a": SERVED})
+    _namespaces(monkeypatch, {"a": (0, 5)}, {"a": _stored(SERVED)})
     await _pass()
     assert world.calibrated == []
 
@@ -281,7 +289,9 @@ def test_the_pass_deadline_fits_one_calibration_not_the_default() -> None:
 async def test_a_memory_row_under_another_embedder_reads_as_missing(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr("server.core.ch.get_client", lambda: _CH({"mem": "m-old", "now": SERVED}))
+    monkeypatch.setattr(
+        "server.core.ch.get_client", lambda: _CH({"mem": _stored("m-old"), "now": _stored(SERVED)})
+    )
     assert await ec.get_namespace_calibration(ORG, "mem") is None
     current = await ec.get_namespace_calibration(ORG, "now")
     assert current is not None and current.embedder_model == SERVED
@@ -292,8 +302,45 @@ async def test_a_code_row_under_another_embedder_reads_as_missing_for_the_gates(
 ) -> None:
     from server.code.app.common import resolve_code_thresholds
 
-    monkeypatch.setattr("server.core.ch.get_client", lambda: _CH({"code-a": "m-old"}))
+    monkeypatch.setattr("server.core.ch.get_client", lambda: _CH({"code-a": _stored("m-old")}))
     stale = await resolve_code_thresholds(ORG, "code-a")
-    monkeypatch.setattr("server.core.ch.get_client", lambda: _CH({"code-a": SERVED}))
+    monkeypatch.setattr("server.core.ch.get_client", lambda: _CH({"code-a": _stored(SERVED)}))
     ec.clear_ns_overrides()
     assert await resolve_code_thresholds(ORG, "code-a") != stale
+
+
+def test_a_namespace_row_names_its_embedding_space() -> None:
+    assert _stored(SERVED) == ec.shared_key(SERVED) != SERVED
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("embedding_base_url", "https://other-endpoint.example/v1"),
+        ("embedding_dim", 1024),
+    ],
+)
+async def test_a_rebuild_that_keeps_the_model_label_reads_the_row_as_missing(
+    world: _World, monkeypatch: pytest.MonkeyPatch, field: str, value: Any
+) -> None:
+    """The label stays and the vectors are rebuilt at another endpoint or width: the row
+    written before describes the old space, so it is missing and the namespace recalibrates."""
+    _namespaces(monkeypatch, {"a": (0, 5)}, {"a": _stored(SERVED)})
+    assert await ec.get_namespace_calibration(ORG, "a") is not None
+    await _pass()
+    assert world.calibrated == []
+    ec.clear_ns_overrides()
+    monkeypatch.setattr(ec.settings, field, value)
+    assert await ec.get_namespace_calibration(ORG, "a") is None
+    await _pass()
+    assert world.calibrated == ["a"]
+
+
+async def test_a_row_written_before_the_space_joined_the_key_reads_as_missing(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A row that holds the bare model label does not name its space: it is recalibrated once."""
+    _namespaces(monkeypatch, {"a": (0, 5)}, {"a": SERVED})
+    assert await ec.get_namespace_calibration(ORG, "a") is None
+    await _pass()
+    assert world.calibrated == ["a"]
