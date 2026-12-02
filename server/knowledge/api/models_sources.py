@@ -224,17 +224,16 @@ class KnowledgeSourceCrawlProof(BaseModel):
 
 
 class KnowledgeSourceAddInput(BaseModel):
-    """Register a document source on a namespace: a kind, what it reads (items and
-    links, or a config) and how it reads them: a read-only shared credential, the
-    caller's own connected account, or a delegated Workspace crawl of selected people. A
-    namespace admin may with a shared credential, and a writer with their own connected
-    account. Access is probed (a check of every item, or
-    of the 20 given last, and a listing) before anything is stored; a probe that fails
-    stores nothing. A name is refused while documents the sync worker wrote for an
-    earlier source of that name are live. A shared credential is stored encrypted and
-    never returned; a connected source stores none. A crawl source requires current org
-    and namespace administration, and its probe checks the delegation, not the items:
-    each turn checks the items as each selected person."""
+    """Register a document source on a namespace, read with a shared credential, the
+    caller's connected account, or a delegated Workspace crawl. It names a kind and what
+    it reads (items and links, or a config). A namespace admin may with a shared
+    credential, and a writer with their own connected account. Access is probed (a check
+    of every item, or of the 20 given last, and a listing) before anything is stored; a
+    probe that fails stores nothing. A name is refused while documents the sync worker
+    wrote for an earlier source of that name are live. A shared credential is stored
+    encrypted and never returned; a connected source stores none. A crawl source
+    requires current org and namespace administration, and its probe checks the
+    delegation, not the items: each turn checks the items as each selected person."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(

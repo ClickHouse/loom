@@ -212,7 +212,9 @@ export function syncBadge(sync: KnowledgeSourceSync, credentialMode?: string): S
         tip:
           credentialMode === "connected"
             ? "Your account connection stopped working. Reconnecting replaces it and retires the sources that use it, this one included, with their imported copies: add them again afterwards."
-            : "The stored credential no longer works: rotate it.",
+            : credentialMode === "crawl"
+              ? "The delegated credential no longer works: an org admin replaces it with knowledge.source.rotate."
+              : "The stored credential no longer works: rotate it.",
       };
     case "failed":
       return {
@@ -618,8 +620,8 @@ export function actorScope(s: Pick<AppState, "identity" | "whoami">): string {
   ]);
 }
 
-/** Whether the server withheld a connected or crawl source's private details from this
- *  caller: it then answers no items, and such a source always holds at least one. */
+/** Whether the server withheld a source's private details from this caller: every source
+ *  but a shared one holds at least one item, so one answered with none had them withheld. */
 export function detailsHidden(s: Pick<KnowledgeSource, "credential_mode" | "items">): boolean {
   return s.credential_mode !== "shared" && !s.items?.length;
 }

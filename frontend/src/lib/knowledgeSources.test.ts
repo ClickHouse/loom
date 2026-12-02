@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  detailsHidden,
   credentialLabel,
   emptySourceForm,
   folderIds,
@@ -354,5 +355,15 @@ describe("connected source requests", () => {
         links: Array.from({ length: 21 }, (_, n) => `https://linear.app/project/${n}`).join("\n"),
       }),
     ).toContain("Use at most 20 links.");
+  });
+});
+
+describe("detailsHidden", () => {
+  it("reads a non-shared source answered with no items as withheld", () => {
+    expect(detailsHidden({ credential_mode: "crawl", items: [] })).toBe(true);
+    expect(detailsHidden({ credential_mode: "connected", items: [] })).toBe(true);
+    expect(detailsHidden({ credential_mode: "later-mode", items: [] })).toBe(true);
+    expect(detailsHidden({ credential_mode: "crawl", items: [{ type: "folder", id: "f" }] })).toBe(false);
+    expect(detailsHidden({ credential_mode: "shared", items: [] })).toBe(false);
   });
 });

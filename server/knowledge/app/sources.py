@@ -6,7 +6,7 @@ transport's namespace gate decides who may call: readers list and inspect and pa
 links, and writers add, update, check, remove and ask for a sync. A shared source also
 needs the namespace's admin for each of those. A connected source needs its owner, or
 that admin for check, sync and remove; only an admin rotates. A crawl source needs, for
-every op but list and inspect, a namespace admin who also holds the org-wide role (see
+every op but list and inspect, a namespace admin who is also an org admin (see
 `crawl_sources`). The credential is sealed at rest under its own purpose (one for a
 source a build without items can read, another for the rest, see `store`), held in
 memory only for a probe, and never returned or audited.
