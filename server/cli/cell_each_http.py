@@ -295,7 +295,8 @@ async def _census(
     ):
         raise Unready(
             f"Cell {answer['cell']} has no administration identities; "
-            "run `loom cell automation` for it, then run this again"
+            "run `loom cell automation` for it, then run this again (with --resume once "
+            "an outcome file exists)"
         )
     if (
         status == 409
@@ -303,7 +304,8 @@ async def _census(
         and is_cell_name(answer.get("cell"))
     ):
         raise Unready(
-            f"Cell {answer['cell']} is not serving and enforced yet; run this again once it is"
+            f"Cell {answer['cell']} is not serving and enforced yet; run this again once it "
+            "is (with --resume once an outcome file exists)"
         )
     if (
         status != 200
@@ -678,6 +680,8 @@ async def _cell(
             raise _refuse()
         preview = _context(target, state)
         preview["attempt"] += 1
+        # Unreachable while the state file bounds arguments by ARGUMENTS_BYTES; kept so a
+        # change to either bound cannot send a body the cell refuses unread.
         if len(_encoded({"context": preview, **state["command"]["arguments"]})) > _BODY_LIMIT:
             raise _refuse()
     except Exception as e:  # noqa: BLE001 — preflight has invoked no administration business helper

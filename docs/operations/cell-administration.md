@@ -7,8 +7,8 @@ ClickHouse connection, server profile, or root signing secret.
 
 Every cell must be serving and enforced. A cell closed to placements remains a target. An
 attaching cell, unsupported server, changed deployment, missing key or incomplete automation
-registration refuses the run. A census that holds a cell whose attach has not finished stops
-the run before any action, naming the cell: finish its attach, then run the command again.
+registration refuses the run, and the command names a cell whose attach has not finished or
+that has no automation bot.
 
 ## Prepare credentials
 
@@ -150,16 +150,16 @@ Each cell's entry under `outcomes` has a `status` and, for a cell that did not c
 `code`. These codes are written by `loom cell each` to its own file; they are not server
 error codes.
 
-| `status`          | `code`               | Meaning                                                                                                                                  |
-| ----------------- | -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| `pending`         | empty                | Not attempted yet.                                                                                                                       |
-| `completed`       | empty                | The cell confirmed the action.                                                                                                           |
-| `known-no-action` | `PREFLIGHT_REFUSED`  | A check before the action failed: the router point read, the bot token, its remaining lifetime, the capability read or the request size. |
-| `known-no-action` | `RATE_LIMITED`       | A call before the action got HTTP 429. Resume later.                                                                                     |
-| `known-no-action` | `READ_INCOMPLETE`    | A read was sent but not confirmed. A read changes nothing, so resume repeats it.                                                         |
-| `known-no-action` | a cell refusal code  | The cell refused before running the action; the code is the cell's, in upper case.                                                       |
-| `dispatching`     | empty                | The action may have been sent; the run stopped before recording an answer.                                                               |
-| `UNSETTLED`       | `COMPLETION_UNKNOWN` | A mutation was sent and its completion is not confirmed.                                                                                 |
+| `status`          | `code`               | Meaning                                                                                                                |
+| ----------------- | -------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `pending`         | empty                | Not attempted yet.                                                                                                     |
+| `completed`       | empty                | The cell confirmed the action.                                                                                         |
+| `known-no-action` | `PREFLIGHT_REFUSED`  | A check before the action failed: the router point read, the bot token, its remaining lifetime or the capability read. |
+| `known-no-action` | `RATE_LIMITED`       | A call before the action got HTTP 429. Resume later.                                                                   |
+| `known-no-action` | `READ_INCOMPLETE`    | A read was sent but not confirmed. A read changes nothing, so resume repeats it.                                       |
+| `known-no-action` | a cell refusal code  | The cell refused before running the action; the code is the cell's, in upper case.                                     |
+| `dispatching`     | empty                | The action may have been sent; the run stopped before recording an answer.                                             |
+| `UNSETTLED`       | `COMPLETION_UNKNOWN` | A mutation was sent and its completion is not confirmed.                                                               |
 
 The cell refusal codes are `AUTOMATION_REQUIRED`, `BROWSER_REFUSED`, `SECURITY_UNAVAILABLE`,
 `SHORT_TOKEN_REQUIRED`, `CELL_UNAVAILABLE`, `CELL_IDENTITY_CHANGED`,
@@ -172,9 +172,8 @@ verification and before the started audit is confirmed; both answer 503 and can 
 `AUTOMATION_UNPROVISIONED` answers 409 when the cell cannot read its automation bot from the
 router, and no retry passes until the cause is fixed: run `loom cell automation` when the
 router names no automation bot for the cell, fix the cell's router URL and credential
-configuration, or replace a stale cell credential with `loom cell credential`. A census that
-holds a cell with no automation bot stops the run before any action, naming the cell.
-A `known-no-action` cell is attempted again on resume; `dispatching` and `UNSETTLED` stop
+configuration, or replace a stale cell credential with `loom cell credential`. A
+`known-no-action` cell is attempted again on resume; `dispatching` and `UNSETTLED` stop
 resume as described above.
 
 Keep outcome files private. They contain public target identities, command arguments,

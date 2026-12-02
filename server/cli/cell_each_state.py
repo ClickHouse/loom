@@ -78,6 +78,12 @@ _ARGUMENT_TYPES = {
     "activate_in": (float,),
 }
 
+# The action body is {"context": ..., **arguments} under the cell's 65536-byte limit.
+# The largest `"context":{...},` member has a 32-byte cell name, 64-byte identities sent
+# as \uXXXX escapes and a seven-digit attempt (test_cell_each_command_extensions.py).
+CONTEXT_BYTES = 655  # not a setting: derived from the identity bounds
+ARGUMENTS_BYTES = 65536 - CONTEXT_BYTES  # not a setting: derived
+
 
 def _bad() -> ValueError:
     return ValueError("Invalid private cell administration state")
@@ -154,7 +160,7 @@ def _command(value: Any) -> None:
         raise _bad()
     if type(value["action"]) is not str or value["action"] not in _ACTIONS:
         raise _bad()
-    if type(value["arguments"]) is not dict or len(_json(value["arguments"])) > 65536:
+    if type(value["arguments"]) is not dict or len(_json(value["arguments"])) > ARGUMENTS_BYTES:
         raise _bad()
     if value["arguments"].keys() != _ARGUMENTS[value["action"]]:
         raise _bad()

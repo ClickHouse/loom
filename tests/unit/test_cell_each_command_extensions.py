@@ -188,7 +188,7 @@ def test_argument_limits_apply_before_normalization():
 
 
 def test_context_allowance_is_the_largest_context_a_run_sends():
-    from server.cli import cell_each
+    from server.cli import cell_each_state
     from server.cli.cell_each_http import _context, _encoded
 
     # A 2-byte character is sent as a 6-byte \uXXXX escape, the most per UTF-8 byte.
@@ -200,7 +200,7 @@ def test_context_allowance_is_the_largest_context_a_run_sends():
         "command": {"digest": "0" * 64},
     }
     member = len(_encoded({"context": _context(target, state), "x": ""}))
-    assert member - len(_encoded({"x": ""})) == cell_each._CONTEXT_BYTES
+    assert member - len(_encoded({"x": ""})) == cell_each_state.CONTEXT_BYTES
 
 
 def _settings_set_near_limit() -> list[str]:
