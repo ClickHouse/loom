@@ -204,6 +204,7 @@ def _json_request(body: bytes):
 @pytest.mark.parametrize("entry", ["single", "batch", "version", "surrogate", "null", "missing"])
 async def test_live_mcp_refuses_invalid_id_at_the_endpoint(monkeypatch, tool, entry) -> None:
     import json
+    from types import SimpleNamespace
 
     import httpx
     from fastapi import FastAPI
@@ -217,7 +218,8 @@ async def test_live_mcp_refuses_invalid_id_at_the_endpoint(monkeypatch, tool, en
 
     request_id = {"surrogate": "\ud800", "null": None, "missing": None}.get(entry, 1 << 128)
     screen = AsyncMock(return_value={"jsonrpc": "2.0", "id": request_id, "result": {}})
-    monkeypatch.setattr(mcp, "_verify_bearer", AsyncMock(return_value=object()))
+    auth = SimpleNamespace(org="test-org", subject="test-subject")
+    monkeypatch.setattr(mcp, "_verify_bearer", AsyncMock(return_value=auth))
     monkeypatch.setattr(mcp, "_screen_tool_call", screen)
     arguments = {"namespace": "docs"}
     params = (

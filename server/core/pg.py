@@ -325,7 +325,7 @@ def _pool_close_task() -> tuple[Any, asyncio.Task[Any]] | None:
 
         def ended(task: asyncio.Task[Any]) -> None:
             gate.active -= 1
-            _retrieve_task(task)
+            retrieve_task(task)
 
         task = asyncio.create_task(close())
         task.add_done_callback(ended)
@@ -529,7 +529,7 @@ def _terminate(conn: Any) -> None:
         conn.terminate()
 
 
-def _retrieve_task(task: asyncio.Task[Any]) -> None:
+def retrieve_task(task: asyncio.Task[Any]) -> None:
     if not task.cancelled():
         task.exception()
 
@@ -555,7 +555,7 @@ async def _wait_owned(task: asyncio.Task[Any], *, end: float, abort: Callable[[]
             pass
         if not task.done():
             task.cancel()
-        task.add_done_callback(_retrieve_task)
+        task.add_done_callback(retrieve_task)
         if interrupted is not None:
             raise interrupted from None
         raise
@@ -632,7 +632,7 @@ def may_have_committed(e: BaseException) -> bool:
     return isinstance(e, PostgresUnavailableError) and bool(e.extra.get("outcome_unknown"))
 
 
-async def _connect_dedicated(
+async def connect_dedicated(
     *,
     statement_timeout_ms: int = 0,
     marked: bool = True,
@@ -773,7 +773,7 @@ async def dedicated(*, statement_timeout_ms: int = 0, marked: bool = True) -> As
     without it)."""
     import asyncpg
 
-    conn = await _connect_dedicated(statement_timeout_ms=statement_timeout_ms, marked=marked)
+    conn = await connect_dedicated(statement_timeout_ms=statement_timeout_ms, marked=marked)
     try:
         try:
             yield conn
@@ -830,7 +830,7 @@ async def transaction() -> AsyncIterator[Any]:
 
 # A transactional logical message: the commit that carries it writes WAL, so it waits
 # for the synchronous standbys even when the transaction wrote nothing else.
-_DURABLE_MESSAGE = "SELECT pg_logical_emit_message(true, 'loom.durable', '')"
+DURABLE_MESSAGE = "SELECT pg_logical_emit_message(true, 'loom.durable', '')"
 
 
 @asynccontextmanager
@@ -846,14 +846,14 @@ async def durable_transaction() -> AsyncIterator[Any]:
     to send."""
     async with transaction() as conn:
         yield conn
-        await conn.execute(_DURABLE_MESSAGE)
+        await conn.execute(DURABLE_MESSAGE)
 
 
 async def check_durable_message() -> None:
     """Write the logical message `durable_transaction` commits, in a transaction rolled
     back so nothing waits for a standby: raises for a role that may not."""
     async with rolled_back() as conn:
-        await conn.execute(_DURABLE_MESSAGE)
+        await conn.execute(DURABLE_MESSAGE)
 
 
 @asynccontextmanager

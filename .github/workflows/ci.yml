@@ -1147,7 +1147,10 @@ jobs:
           tail -100 server.log
           exit 1
       - name: pytest (Postgres authority, memory, knowledge, isolation and the SQL surface)
+        id: storage_pytest
         if: ${{ matrix.profile == 'storage' }}
+        env:
+          NATIVE_BOT_BOOTSTRAP_RECEIPT: ${{ runner.temp }}/native-bot-bootstrap-receipt.json
         run: >-
           pytest -q
           tests/integration/test_pg_authority.py
@@ -1196,8 +1199,12 @@ jobs:
           tests/integration/test_pg_owned_cleanup.py
           tests/integration/test_cell_unset_gate_pg.py
           tests/integration/test_cell_prepare.py
+          tests/integration/test_cell_bot_bootstrap_native.py
           tests/integration/test_cell_attach.py
           tests/integration/test_cell_place.py
+          tests/integration/test_cell_restore.py
+          tests/integration/test_cell_restore_directory.py
+          tests/integration/test_cell_restore_reconcile.py
           tests/integration/test_cell_update_directory.py
           tests/integration/test_cell_update_addresses.py
           tests/integration/test_cell_update_run_pg.py
@@ -1227,6 +1234,13 @@ jobs:
           tests/integration/test_marked_rollup_migration_native.py
           tests/integration/test_marked_durable_folds_native.py
           tests/integration/test_marked_sql_surface_native.py
+      - name: Upload native bot bootstrap receipt
+        if: ${{ !cancelled() && steps.storage_pytest.outcome != 'skipped' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-bot-bootstrap-postgres-${{ matrix.postgres }}
+          path: ${{ runner.temp }}/native-bot-bootstrap-receipt.json
+          if-no-files-found: error
       - name: pytest online-index durability on a private physical standby
         if: ${{ matrix.profile == 'storage' }}
         timeout-minutes: 8
@@ -1256,6 +1270,46 @@ jobs:
           bash dev/ci_start_postgres.sh
           docker update --memory 1g --memory-swap 1g loom-scale-index-drill-pg loom-scale-index-drill-pg-standby
           pytest -q tests/integration/test_pg_online_index_durability.py
+      - name: pytest restore durability on a private physical standby
+        if: ${{ matrix.profile == 'storage' }}
+        timeout-minutes: 8
+        env:
+          LOOM_PG_IMAGE: postgres:${{ matrix.postgres }}
+          LOOM_PG_CONTAINER: loom-scale-restore-drill-pg
+          LOOM_PG_HOST_PORT: "0"
+          LOOM_CELL_RESTORE_DRILL: "1"
+        run: |
+          set -euo pipefail
+          for name in loom-scale-restore-drill-pg loom-scale-restore-drill-pg-standby; do
+            if docker container inspect "$name" >/dev/null 2>&1; then
+              echo "drill container already exists: $name" >&2
+              exit 1
+            fi
+          done
+          if docker network inspect loom-scale-restore-drill-pg-net >/dev/null 2>&1; then
+            echo "drill network already exists" >&2
+            exit 1
+          fi
+          cleanup() {
+            docker rm -f -v loom-scale-restore-drill-pg loom-scale-restore-drill-pg-standby || true
+            docker network rm loom-scale-restore-drill-pg-net || true
+          }
+          trap cleanup EXIT
+          bash dev/ci_start_postgres.sh
+          # Docker reserves the host port; use only this primary's loopback mapping.
+          mapping=$(docker port "$LOOM_PG_CONTAINER" 5432/tcp)
+          if [[ ! "$mapping" =~ ^127\.0\.0\.1:([1-9][0-9]{0,4})$ ]]; then
+            echo "invalid restore drill loopback mapping" >&2
+            exit 1
+          fi
+          port=${BASH_REMATCH[1]}
+          if (( port > 65535 )); then
+            echo "invalid restore drill loopback mapping" >&2
+            exit 1
+          fi
+          export LOOM_CELL_RESTORE_DRILL_DSN="postgres://loom:loomdev@127.0.0.1:$port/loom"
+          docker update --memory 1g --memory-swap 1g loom-scale-restore-drill-pg loom-scale-restore-drill-pg-standby
+          pytest -q tests/integration/test_cell_restore_durability.py
       - name: pytest placement durability on a private physical standby
         if: ${{ matrix.profile == 'storage' }}
         timeout-minutes: 8

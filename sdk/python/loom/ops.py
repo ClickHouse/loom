@@ -6528,6 +6528,7 @@ class CodeEditContextTarget(TypedDict, total=False):
     hierarchy: NotRequired[dict[str, list[dict[str, Any]]]]
     documented_in: NotRequired[list[dict[str, Any]]]
     trace_run_id: NotRequired[str]
+    picked_by: NotRequired[str]
 
 
 class CodeEditReadSource(TypedDict, total=False):
@@ -7635,7 +7636,7 @@ class CodeRepoSetSourceOutput(TypedDict, total=False):
 
 
 class CodeReposInput(TypedDict, total=False):
-    "Lists the code namespaces (repo@branch entries) configured on this"
+    "List readable repositories and permitted request-only or adoption metadata."
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -7648,7 +7649,7 @@ class CodeReposInput(TypedDict, total=False):
 
 
 class CodeReposBody(TypedDict, total=False):
-    "Lists the code namespaces (repo@branch entries) configured on this"
+    "List readable repositories and permitted request-only or adoption metadata."
 
     org: NotRequired[str]
     namespace: NotRequired[str]

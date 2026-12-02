@@ -21,6 +21,7 @@ from typing import Any
 
 from server.auth.fail_closed import note_unreadable
 from server.core.datetimes import as_aware_utc
+from server.core.logging_config import log_value
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -79,7 +80,12 @@ async def sa_creator(org: str, sa_subject: str, *, ch: Any | None = None) -> SAC
     try:
         row = await _creator_row(org, sa_subject, ch=ch)
     except Exception as e:  # noqa: BLE001 — a failed read inherits nothing (fail closed)
-        log.warning("service_accounts lookup failed for %s/%s: %s", org, sa_subject, e)
+        log.warning(
+            "service_accounts lookup failed for %s/%s: %s",
+            log_value(org),
+            log_value(sa_subject),
+            log_value(e),
+        )
         note_unreadable()
         return None
     if row is not None and row["revoked_at"] is not None:

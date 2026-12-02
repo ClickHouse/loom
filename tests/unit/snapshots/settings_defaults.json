@@ -373,6 +373,8 @@
  "code_search_fanout_max_namespaces": 8,
  "code_search_fanout_timeout_ms": 3000,
  "code_search_file_saturation": 0.5,
+ "code_search_generated_globs": "",
+ "code_search_generated_penalty": 1.0,
  "code_search_history_anchor_max_files": 5,
  "code_search_history_max_prs": 3,
  "code_search_history_route": "number",

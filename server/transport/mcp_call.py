@@ -33,7 +33,7 @@ from server.core.errors import ValidationError as LoomValidationError
 from server.core.naming import named, present
 from server.core.operation_privacy import KNOWLEDGE_SOURCE_LIVE, retains_no_payload
 from server.identity.app.caller_home import home_namespace
-from server.observability import genai
+from server.observability import capture_consent, genai, invocation, otel
 from server.observability.consumer import ASSISTANT_CONSUMER
 from server.observability.ledger import required_call_exit, run_id_of
 from server.operations.base import Operation
@@ -246,16 +246,10 @@ def _forbidden_result(
 
 
 async def _capture_level(operation: str, identity: dict[str, Any]) -> str:
-    from server.observability import capture_consent
-
+    """The namespace's consent, or "off" for an op that retains no payload."""
     if retains_no_payload(operation):
         return "off"
-    try:
-        return await capture_consent.resolve(
-            str(identity.get("org") or ""), str(identity.get("namespace") or "")
-        )
-    except Exception:  # noqa: BLE001 — fail closed
-        return "off"
+    return await capture_consent.resolve_or_off(identity["org"], identity["namespace"])
 
 
 async def _call_tool(
@@ -270,12 +264,12 @@ async def _call_tool(
     """One MCP `tools/call`, in phases (each below this function, in order):
     resolve the tool → session-content admission → bind the caller's identity →
     stamp the session run's id → argument refusal + validation → authorization → admission (traffic
-    class, policy, rate limit) → the session run begins → idempotency replay
-    (only for an admitted caller) → open the trace → span identity
-    (inline) → the handler → success telemetry → the response. Every phase
-    that can end the call returns its response and this function returns it
-    at once, so no gate runs after a refusal and none runs after the
-    handler."""
+    class, policy, rate limit) → the session run begins → stamp admitted trace
+    identity → idempotency replay (only for an admitted caller) → capture consent
+    (so a replay skips its lookup) → the handler → success telemetry → the
+    response. Every phase that can end the call returns its response and this
+    function returns it at once, so no gate runs after a refusal and none runs
+    after the handler."""
     name, arguments = params.get("name"), params.get("arguments") or {}
 
     if not name or not isinstance(name, str):
@@ -347,36 +341,27 @@ async def _call_tool(
 
     await _bind_session_run(op, defaults, mcp_session_id, run_caller)
 
+    # Set before the replay gate and the handler: a replay's span needs the
+    # tenant's tags for erasure, and the handler's provider spans read this identity.
+    try:
+        span_identity = _span_identity(
+            op, input_obj, auth, request_id, mcp_session_id, org=rl_org, namespace=rl_ns
+        )
+        otel.set_loom_attributes(**span_identity, capture_level="off")
+    except Exception:  # noqa: BLE001 — identity stamping must not fail a tool call
+        # The identity could not be built: capture nothing, and name the op so its
+        # spans stay findable. Its model calls name no org, so they skip the model
+        # caches and refuse.
+        span_identity = None
+        genai.set_identity(operation=op.name, capture_level="off")
+
     # The replay cache is read only for an admitted caller.
     replay, idem_scope, idem_body_hash = await _idempotency_gate(call, name, client_idem_key)
     if replay is not None:
         return replay  # IDEMPOTENT_CONFLICT refusal, or the cached result replayed
 
-    # Scope the span and publish the identity ContextVar BEFORE the handler runs.
-    # The two `set_loom_attributes` calls after `op.handler(...)` (in
-    # `_handler_failed` / `_record_success_telemetry`) happen once it
-    # returns, which is fine for span attributes but useless for the provider
-    # spans: here `set_loom_attributes` sets the identity, and every `llm.*` /
-    # `embed.*` span of this request is created INSIDE the handler.
-    # Set later, MCP generations would carry no loom.org/namespace/operation
-    # and no Langfuse session or user. In a JSON-RPC batch the ContextVar is
-    # task-scoped, so entry N's provider spans would carry entry N-1's tenant.
-    # Setting it here, once per entry before any LLM call, prevents both.
-    try:
-        from server.observability import otel as _otel_pre
-
-        _ident = _span_identity(
-            op, input_obj, auth, request_id, mcp_session_id, org=rl_org, namespace=rl_ns
-        )
-        # Same per-namespace consent resolution as the HTTP path: once per
-        # request, from a 60s cache, never inside the provider call.
-        _ident["capture_level"] = await _capture_level(op.name, _ident)
-        _otel_pre.set_loom_attributes(**_ident)
-    except Exception:  # noqa: BLE001 — identity stamping must not fail a tool call
-        # The identity could not be built: capture nothing, and name the op so its
-        # spans stay findable. Its model calls name no org, so they skip the model
-        # caches and refuse.
-        genai.set_identity(operation=op.name, capture_level="off")
+    if span_identity is not None:
+        genai.set_capture_level(await _capture_level(op.name, span_identity))
 
     with required_call_exit(
         op_name=op.name,
@@ -582,6 +567,7 @@ async def _resolve_tool(
                 "structuredContent": body,
             },
         )
+    invocation.name_call(op.name)
     return op
 
 

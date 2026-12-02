@@ -548,6 +548,9 @@ class AssistantUpstreamError(LoomServerError):
 # an error that knows better (a refusal whose check could not run) sets its own.
 ErrorCategory = Literal["input", "auth", "capacity", "dependency", "configuration", "internal"]
 
+# Codes that mean a call ran out of time, whatever their category.
+TIMEOUT_CODES = frozenset({"BACKEND_TIMEOUT", "EMBED_TIMEOUT"})
+
 CLASS_BY_CODE: dict[str, tuple[ErrorCategory, bool]] = {
     # Busy or not ready, not down: the same request succeeds once that passes. On an op
     # that is not idempotent a handler's answer may follow a write (OVERLOADED too: each
