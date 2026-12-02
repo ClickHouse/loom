@@ -50,10 +50,10 @@ class Server:
         self.keeps_collections = keeps_collections
         self.keeps_notes = keeps_notes
         self.lists_revoked = lists_revoked  # collection.list lags behind a revoke
-        # collection.list and knowledge.search calls, counted from 0, that a process
-        # lagging behind the grant of the `lagging` collection answers: the listing
-        # leaves it out and a search naming it is refused
-        self.lagging = f"col-example-{lagging}-"
+        # collection.list calls, and knowledge.search calls past the namespace check,
+        # counted from 0, that a process lagging behind the grant of the `lagging`
+        # collection answers: the listing leaves it out and a search naming it is refused
+        self.lagging_prefix = f"col-example-{lagging}-"
         self.stale_listings = stale_listings
         self.stale_searches = stale_searches
         self.listing_count = 0
@@ -105,7 +105,7 @@ class Server:
                 if user in users or (self.lists_revoked and (c, user) in self.revoked)
             ]
             if self.listing_count in self.stale_listings:
-                rows = [r for r in rows if not r["namespace"].startswith(self.lagging)]
+                rows = [r for r in rows if not r["namespace"].startswith(self.lagging_prefix)]
             self.listing_count += 1
             return httpx.Response(200, json={"collections": rows, "next_cursor": None})
         if op == "collection.create":
@@ -142,7 +142,7 @@ class Server:
             named = {ns, *map(name, body.get("namespaces", []))}
             stale = self.search_count in self.stale_searches
             self.search_count += 1
-            if stale and any(n.startswith(self.lagging) for n in named):
+            if stale and any(n.startswith(self.lagging_prefix) for n in named):
                 return httpx.Response(403, json={"detail": {"code": "AUTH_INSUFFICIENT"}})
             if not all(reads(n) for n in named):
                 return httpx.Response(403, json={"detail": {"code": "AUTH_INSUFFICIENT"}})
