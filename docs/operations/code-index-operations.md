@@ -1340,8 +1340,8 @@ delta refused from a retried module's base holds that module's run only: the win
 modules still run and the watermark moves on. Each refused run is held at its target; a
 pass with several holds runs the rest. A held module is still owed, so its pass never
 records the tier `ok` or `unavailable`: the refusal's record stands, or a module that
-fails beside it names the held one too, and the unreachable modules of that pass run
-again with it once the hold releases.
+fails beside it names the held one too, and the unreachable modules of that pass stay
+owed with it, running again on every pass until it builds.
 
 The record is read where each reader already looks:
 

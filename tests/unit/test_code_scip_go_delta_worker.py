@@ -920,3 +920,44 @@ async def test_a_held_retry_keeps_the_tier_failing_whatever_its_window_does(
     owed = {"lib": "b" * 40} if window == "broken" else {}
     assert json.loads(state["scip_commit_go_retry"] or "{}") == owed
     assert state["scip_commit_go"] == "c" * 40
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cleared", ["ok", ""])
+async def test_a_held_retry_fails_a_record_another_writer_cleared(
+    monkeypatch, tmp_path: Path, cleared: str
+) -> None:
+    from server.code.domain.index import tier_health
+
+    state = {
+        "git_head": "c" * 40,
+        "scip_commit_go": "c" * 40,
+        "scip_commit_go_retry": json.dumps({"svc": "a" * 40}),
+    }
+    monkeypatch.setattr(w.settings, "code_scip_delta_max_nodes", 10)
+    calls: list[tuple[str, str, list[str]]] = []
+
+    async def fake_harness(co, base, head, out_dir, modules, cfg):
+        calls.append((base, head, modules))
+        for m in modules:
+            files = [{"path": f"{m}/z{i}.go", "symbols": [], "edges": []} for i in range(5)]
+            (out_dir / f"{m}.json").write_text(
+                json.dumps({"delta_version": 1, "commit": head, "files": files})
+            )
+        return "".join(f"done {m}\n" for m in modules)
+
+    _host(monkeypatch, tmp_path)
+    monkeypatch.setattr(w, "git", AsyncMock())
+    monkeypatch.setattr(w, "_run_harness", fake_harness)
+    p1, p2 = _patched(_stateful_repo(state), [_Cfg()])
+    with p1, p2:
+        await w.run_pass()  # the retry's delta is refused: its run is held from now on
+    # an older build's pass at this commit clears a refusal's record (or the entry was
+    # not run and its record dropped); the retry key and the hold stand
+    t1 = datetime(2026, 1, 2, tzinfo=UTC)
+    state["tier_health:go"] = tier_health.recovered("go", t1).to_json() if cleared else ""
+    with p1, p2:
+        await w.run_pass()
+    assert calls == [("a" * 40, "c" * 40, ["svc"])]  # held: no harness run
+    record = tier_health.parse("go", state["tier_health:go"])
+    assert record is not None and record.failing and "svc" in record.error

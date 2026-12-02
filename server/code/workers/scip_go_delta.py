@@ -342,7 +342,12 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResu
     if broken:
         raise TierDegraded("; ".join(unreachable + held + broken))
     if held:
-        return False  # the refusal's record stands; the unreachable run again with it
+        # The refusal's record stands. One another writer cleared (an older build's pass
+        # at this commit, or a record dropped while the entry was not run) fails again.
+        record = await _tier_record(repo, cfg)
+        if record is None or not record.failing:
+            raise TierDegraded("; ".join(unreachable + held))
+        return False  # the unreachable run again with the held module
     if unreachable:
         await note_unavailable(repo, cfg.org, cfg.namespace, PRODUCER, "; ".join(unreachable))
         return False  # the note stands for this run: no success record clears it
