@@ -298,6 +298,25 @@ async def test_an_account_active_again_before_erasure_is_refused(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_an_account_active_again_still_lets_the_other_accounts_be_erased(monkeypatch):
+    world = _World(monkeypatch, kinds=("gdrive", "notion"))
+    _held(monkeypatch, set())
+    revoke = connections._revoke
+
+    async def gdrive_reconnected_after_the_last_revocation(account, **kw):
+        await revoke(account, **kw)
+        if account.kind == "notion":
+            key = ("team", "person", "gdrive")
+            world.accounts[key] = replace(world.accounts[key], active=True)
+
+    monkeypatch.setattr(connections, "_revoke", gdrive_reconnected_after_the_last_revocation)
+    with pytest.raises(ValidationError, match="connected account is unavailable"):
+        await connections.stop_subjects(["person"], org="team", erase_owner=True)
+    assert world.accounts["team", "person", "gdrive"].active
+    assert ("team", "person", "notion") not in world.accounts
+
+
+@pytest.mark.asyncio
 async def test_owner_erasure_refuses_an_owner_with_only_worker_history(monkeypatch):
     world = _World(monkeypatch)
     _held(monkeypatch, {("team", "worker-only")})

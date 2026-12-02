@@ -566,6 +566,7 @@ async def _erase_stopped_owners(
     """Erase the owners whose accounts this call stopped and revoked, holding back an owner
     with worker history this build cannot erase; then refuse if any owner was held. It
     runs after revocation, so neither a slow listing nor a refusal skips one."""
+    refused: ValidationError | None = None
     async with asyncio.timeout(settings.knowledge_connected_stop_timeout_s):
         # A listing that cannot be read erases nothing; the stops and revocations stand.
         held = await _worker_owners_covered(subjects, found, org)
@@ -584,12 +585,17 @@ async def _erase_stopped_owners(
                 except PreconditionFailedError:
                     # Worker history written since the listing: hold it too.
                     held.add(owner)
+                except ValidationError as e:
+                    # Active again since its stop: refuse, after erasing the other owners.
+                    refused = refused or e
     # A held owner refuses when this call stopped one of its accounts or it has none listed
     # here; one whose accounts the revocation cutoff left untouched is not being erased.
     listed = {(account.org, account.subject) for account in found}
     stopped_owners = {(account.org, account.subject) for account in stopped_accounts}
     if any(owner in stopped_owners or owner not in listed for owner in held):
         raise PreconditionFailedError(_WORKER_HISTORY_HELD)
+    if refused is not None:
+        raise refused
 
 
 async def _source_standing(source: KnowledgeSource, account: ConnectedAccount) -> None:

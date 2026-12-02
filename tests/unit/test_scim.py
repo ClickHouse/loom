@@ -177,6 +177,7 @@ class _Table:
         self.token_inserts = 0
         self.claimed: set[tuple[str, str]] = set()  # token names a claim holds
         self.shuffle: random.Random | None = None  # the store's rows come in no set order
+        self.worker_owners: list[dict[str, str]] = []  # owners holding worker source history
 
     def token(self, org: str, name: str) -> dict[str, Any] | None:
         rows = [r for r in self.tokens if (r["org"], r["name"]) == (org, name)]
@@ -300,7 +301,7 @@ class _Table:
                 for o in self.reached_in.get(s, ["acme"])
             ]
         if "SELECT DISTINCT org, owner_subject FROM loom.knowledge_sources" in sql:
-            return []  # no owner here holds worker source history
+            return self.worker_owners
         return self.listed(sql, params)[params["skip"] : params["skip"] + params["count"]]
 
     async def insert(self, table: str, rows: list[dict[str, Any]]) -> None:
@@ -1373,6 +1374,16 @@ def test_a_provider_creates_finds_and_deactivates_a_person(client: TestClient, w
     assert client.delete(f"/scim/v2/Users/{uid}").status_code == 204
     assert client.get(f"/scim/v2/Users/{uid}").status_code == 404
     assert client.get("/scim/v2/Users").json()["totalResults"] == 0
+
+
+def test_a_delete_held_for_worker_history_answers_409_each_time(
+    client: TestClient, world: _World
+) -> None:
+    world.accounts["lee@example.com"] = ["lee"]
+    world.table.worker_owners = [{"org": "acme", "owner_subject": "lee"}]
+    uid = client.post("/scim/v2/Users", json={"userName": "lee@example.com"}).json()["id"]
+    assert client.delete(f"/scim/v2/Users/{uid}").status_code == 409
+    assert client.delete(f"/scim/v2/Users/{uid}").status_code == 409
 
 
 def test_bad_requests_answer_scim_errors(client: TestClient) -> None:
