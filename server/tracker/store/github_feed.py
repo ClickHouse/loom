@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -45,7 +46,16 @@ COMMENT_COLUMNS = {
     "created_at": "DateTime64(3, 'UTC')",
     "updated_at": "DateTime64(3, 'UTC')",
 }
-TABLES = ("feed_owner", "feed_repositories", "feed_issues", "feed_prs", "feed_comments")
+# Which provider feeds a repository; a repository without a row is a GitHub one.
+PROVIDER_COLUMNS = {**IDENTITY, "repository": "String", "provider": "String"}
+TABLES = (
+    "feed_owner",
+    "feed_repositories",
+    "feed_issues",
+    "feed_prs",
+    "feed_comments",
+    "feed_providers",
+)
 VIEWS = ("github_issues", "github_prs", "edges")
 
 
@@ -135,6 +145,7 @@ def statements() -> list[str]:
         create_table("feed_issues", item_columns("github_issues"), "org, repository, number"),
         create_table("feed_prs", item_columns("github_prs"), "org, repository, number"),
         create_table("feed_comments", COMMENT_COLUMNS, "org, repository, review, comment_id"),
+        create_table("feed_providers", PROVIDER_COLUMNS, "org, repository"),
         item_view("github_issues"),
         item_view("github_prs"),
         """CREATE VIEW IF NOT EXISTS edges DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
@@ -175,8 +186,9 @@ async def objects(ch: _CHClient) -> list[dict[str, Any]]:
 async def table_engines(ch: _CHClient) -> list[dict[str, Any]]:
     return await ch.query_all(
         "SELECT name, engine FROM system.tables WHERE database = currentDatabase() "
-        "AND name IN {tables:Array(String)} LIMIT 5 SETTINGS select_sequential_consistency = 1",
-        {"tables": list(TABLES)},
+        "AND name IN {tables:Array(String)} LIMIT {limit:UInt64} "
+        "SETTINGS select_sequential_consistency = 1",
+        {"tables": list(TABLES), "limit": len(TABLES)},
     )
 
 
@@ -205,6 +217,44 @@ async def repository(ch: _CHClient, org: str, repo: str) -> dict[str, Any] | Non
         "SETTINGS select_sequential_consistency = 1",
         {"org": org, "repo": repo},
     )
+
+
+async def provider(ch: _CHClient, org: str, repo: str) -> str | None:
+    row = await ch.query_one(
+        "SELECT provider FROM feed_providers FINAL "
+        "WHERE org = {org:String} AND lower(repository) = lower({repo:String}) LIMIT 1 "
+        "SETTINGS select_sequential_consistency = 1",
+        {"org": org, "repo": repo},
+    )
+    return str(row["provider"]) if row else None
+
+
+# not a setting: the stored comments one turn rewrites for the items it retracts.
+MAX_RETRACTED_COMMENTS = 10000
+
+
+async def item_comments(
+    ch: _CHClient, org: str, repo: str, numbers: Sequence[int]
+) -> tuple[list[dict[str, Any]], bool]:
+    """Up to MAX_RETRACTED_COMMENTS stored comments of `numbers` that still carry text or
+    an author, newest first as the issue view orders each issue's comments, and whether
+    more are left."""
+    if not numbers:
+        return [], False
+    rows = await ch.query_all(
+        "SELECT comment_id, item_number, review, created_at, updated_at FROM feed_comments FINAL "
+        "WHERE org = {org:String} AND repository = {repo:String} "
+        "AND item_number IN {numbers:Array(UInt64)} AND (body != '' OR author != '') "
+        "ORDER BY updated_at DESC, review DESC, comment_id DESC "
+        "LIMIT {limit:UInt64} SETTINGS select_sequential_consistency = 1",
+        {"org": org, "repo": repo, "numbers": list(numbers), "limit": MAX_RETRACTED_COMMENTS + 1},
+    )
+    return rows[:MAX_RETRACTED_COMMENTS], len(rows) > MAX_RETRACTED_COMMENTS
+
+
+async def put_provider(ch: _CHClient, row: dict[str, Any]) -> None:
+    """Record a repository's provider under the record writer's lease."""
+    await ch.insert("feed_providers", [{key: row[key] for key in PROVIDER_COLUMNS}])
 
 
 async def put_items(

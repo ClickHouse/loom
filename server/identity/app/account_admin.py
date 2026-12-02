@@ -14,6 +14,7 @@ from typing import Any
 
 from server.auth import agents, machines, revocation, sso_links
 from server.auth.grant_claims import account_change, bot_change, trusts_change
+from server.core.logging_config import log_value
 from server.core.naming import SSO_NAMESPACE_PREFIX
 from server.observability import audit
 from server.settings import settings
@@ -571,7 +572,7 @@ async def create_bot(bot: machines.Machine, *, by: str, replace: bool) -> None:
             },
         )
     except Exception as e:  # noqa: BLE001 — the bot is saved; its caller must keep the key
-        log.warning("bot %s saved, but its audit row was not: %s", name, e)
+        log.warning("bot %s saved, but its audit row was not: %s", log_value(name), log_value(e))
 
 
 async def _refuse_overlap(name: str) -> None:

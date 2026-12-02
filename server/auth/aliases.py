@@ -38,6 +38,7 @@ from typing import Any
 
 from server.auth.fail_closed import note_unreadable
 from server.core.grant_sql import VERIFIED_EMAIL_SQL
+from server.core.logging_config import log_value
 from server.core.principals import has_aliases
 
 log = logging.getLogger("loom.auth.aliases")
@@ -71,7 +72,10 @@ async def subject_aliases(org: str, subject: str, *, ch: object | None = None) -
         out = await read_aliases(org, subject, ch)
     except Exception:
         log.warning(
-            "aliases: lookup failed for %r in %r; subject stands alone", subject, org, exc_info=True
+            "aliases: lookup failed for %s in %s; subject stands alone",
+            log_value(repr(subject)),
+            log_value(repr(org)),
+            exc_info=True,
         )
         note_unreadable()
         return [subject]
