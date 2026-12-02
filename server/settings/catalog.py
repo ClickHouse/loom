@@ -2526,8 +2526,9 @@ class KnowledgeSettings(BaseModel):
     # Native parent lookups per Notion membership check, from zero to three.
     # Zero accepts directly registered pages and database membership without parent fetches.
     knowledge_live_search_max_ancestors: int = Field(default=3, ge=0, le=3)
-    # Seconds for local connection stops, including their source retirement writes; owner
-    # erasure after the stops gets the same bound again.
+    # Seconds for local connection stops, including their source retirement writes. Owner
+    # erasure after the stops gets a second bound of this length, except in a failed SCIM
+    # delete's repair, where one bound covers both.
     knowledge_connected_stop_timeout_s: float = Field(default=20.0, gt=0)
     # Seconds for best-effort provider revocation after every local stop has committed.
     knowledge_connected_revoke_timeout_s: float = Field(default=5.0, gt=0)

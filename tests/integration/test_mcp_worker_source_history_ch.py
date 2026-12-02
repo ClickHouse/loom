@@ -50,6 +50,7 @@ class Registry:
         active: bool = False,
         shared: bool = False,
         sealed: bool = False,
+        owner: str = OWNER,
     ) -> tuple[str, str, str]:
         source_id = str(uuid4())
         connection = UUID(connection_id) if connection_id else uuid4()
@@ -64,7 +65,7 @@ class Registry:
             "kind": "mcp" if legacy_only else "",
             "source_kind": "mcp" if worker and not legacy_only else "notion",
             "credential_mode": "shared" if shared else mode,
-            "owner_subject": OWNER,
+            "owner_subject": owner,
             "connection_id": str(connection) if worker else f"{connection.hex}/0{uuid4().hex[1:]}",
             "access": "mirrored",
             "config_json": RAW_CONFIG if worker else "{}",
@@ -229,3 +230,14 @@ async def test_native_mirror_inventory_excludes_legacy_worker_history(registry: 
             "source_id": native_id,
         }
     ]
+
+
+async def test_worker_history_is_found_by_owner_in_any_namespace(registry: Registry) -> None:
+    set_query_tag("test.mcp-worker-source-history.owners")
+    await registry.seed("elsewhere", worker=True, namespace="other-namespace")
+    await registry.seed("ownerless", worker=True, owner="")
+    await registry.seed("native", worker=False, owner="native-owner")
+    org = registry.org
+    assert await sources.worker_history_exists(owner=(org, OWNER), ch=registry.ch)
+    assert not await sources.worker_history_exists(owner=(org, "native-owner"), ch=registry.ch)
+    assert await sources.worker_history_owners(org=org, ch=registry.ch) == [(org, OWNER)]

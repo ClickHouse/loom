@@ -3360,7 +3360,7 @@
           "default": 20.0,
           "exclusiveMinimum": 0,
           "type": "number",
-          "description": "Seconds for local connection stops, including their source retirement writes; owner erasure after the stops gets the same bound again."
+          "description": "Seconds for local connection stops, including their source retirement writes. Owner erasure after the stops gets a second bound of this length, except in a failed SCIM delete's repair, where one bound covers both."
         },
         "knowledge_crawl_directory_max_pages": {
           "default": 256,
