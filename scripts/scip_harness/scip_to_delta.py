@@ -292,8 +292,9 @@ def _ts_symbol_file(symbol: str) -> str | None:
     return None
 
 
-def _ts_needs_failed_kind(doc: Any, failed: set[str]) -> bool:
-    """`doc` refers to a term defined in one of the `failed` files whose kind the index
+def _ts_needs_failed_kind(doc: Any, failed: set[str], skipped: set[str]) -> bool:
+    """`doc` refers to a term defined in one of the `failed` files (their indexer
+    failed) or `skipped` ones (their document did not decode) whose kind the index
     does not hold. A term's kind decides whether a reference is a `calls` edge, and
     only its definition gives it (`_ts_prepass`)."""
     if _TS is None:
@@ -302,7 +303,10 @@ def _ts_needs_failed_kind(doc: Any, failed: set[str]) -> bool:
         symbol = occ.symbol
         if occ.symbol_roles & 0x1 or not symbol.endswith(".") or symbol.endswith(")."):
             continue
-        if symbol not in _TS.def_kinds and _ts_symbol_file(symbol) in failed:
+        if symbol in _TS.def_kinds:
+            continue
+        file = _ts_symbol_file(symbol)
+        if file in failed or file in skipped:
             return True
     return False
 
@@ -1368,10 +1372,12 @@ class DeltaStream:
         for i, doc in _indexed_documents(data, scip_pb2, self._skips, changed, True):
             if changed is not None and doc.relative_path not in changed:
                 continue
-            if self._failed and _ts_needs_failed_kind(doc, self._failed):
-                # Converted, it would lose the `calls` edges into the failed files that a
-                # complete index writes: its rows stay instead, marked stale.
-                failure = ValueError("refers to a definition in a file whose indexer failed")
+            if (self._failed or self._skips.paths) and _ts_needs_failed_kind(
+                doc, self._failed, self._skips.paths
+            ):
+                # Converted, it would lose the `calls` edges into the failed or skipped
+                # files that a complete index writes: its rows stay instead, marked stale.
+                failure = ValueError("refers to a definition in a file the index lacks")
                 self._skips.add(doc.relative_path, failure, i)
                 continue
             try:

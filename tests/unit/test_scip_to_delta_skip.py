@@ -293,6 +293,43 @@ def test_a_document_that_calls_into_a_failed_member_is_skipped_too(tmp_path: Pat
     assert plain["files"][0]["edges"] == []
 
 
+def _ts_index_with_undecodable_b(tmp_path: Path) -> tuple[Path, Path]:
+    """`_ts_index` with b's document in the index, but one string of it not UTF-8: it is
+    skipped at parse time and defines nothing, so `helper`'s kind is unknown."""
+    index, root = _ts_index(tmp_path, with_b=True)
+    pb = _pb()
+    parsed = pb.Index()
+    parsed.ParseFromString(index.read_bytes())
+    b = next(d for d in parsed.documents if d.relative_path == "pkg/b/b.ts")
+    b.occurrences.add(
+        range=[0, 0, 1], symbol="scip-typescript npm fx 0.0.0 pkg/b/`b.ts`/" + _MARK.decode()
+    )
+    raw = parsed.SerializeToString()
+    assert raw.count(_MARK) == 1
+    index.write_bytes(raw.replace(_MARK, b"\xff\xfe" + _MARK[2:]))
+    return index, root
+
+
+def test_a_document_that_calls_into_a_skipped_document_is_skipped_too(tmp_path: Path) -> None:
+    """b's document fails to decode, so `helper` is in no `def_kinds`. Converted anyway,
+    pkg/a/a.ts would lose its `calls` edge to it with no stale mark on a.ts, and the
+    apply would tombstone the edge. It keeps its rows instead, marked stale, as for a
+    failed member's files; the window or the whole run, the same."""
+    conv = _converter()
+    index, root = _ts_index_with_undecodable_b(tmp_path)
+    window = {"pkg/a/a.ts", "pkg/b/b.ts"}
+    delta = conv.convert(str(index), window, [], "h" * 40, "b" * 40, source_root=str(root))
+    assert delta["files"] == []
+    assert delta["skipped_files"] == ["pkg/a/a.ts", "pkg/b/b.ts"]
+    assert delta["delta_version"] == 2
+    full = conv.convert(str(index), None, [], "h" * 40, "", source_root=str(root), full=True)
+    assert full["files"] == []
+    assert full["skipped_files"] == ["pkg/a/a.ts", "pkg/b/b.ts"]
+    # a window of the skipped document alone lists it and nothing else
+    alone = conv.convert(str(index), {"pkg/b/b.ts"}, [], "h" * 40, "b" * 40, source_root=str(root))
+    assert alone["skipped_files"] == ["pkg/b/b.ts"]
+
+
 def test_failed_files_are_warned_about_and_counted(tmp_path: Path, capsys) -> None:
     """A failed member's files are named on stderr in the skipped-document format the
     server logs, and counted in `skipped_failed`; a window only its own."""
