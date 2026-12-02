@@ -447,3 +447,33 @@ async def test_a_cold_start_folds_a_retraction_the_last_leader_had_not_reached(
         }
     finally:
         status_store.reset_for_tests()
+
+
+async def test_a_full_retraction_still_folds_after_the_totals_merge(fold_db: KeptCH) -> None:
+    """Once a retraction cancels a memory's every credit, its totals sum to zero. The fold
+    finds the memory by the totals' `bumped_at`, so it relies on the merged row staying:
+    `bumped_at` is a max column, not a summed one, so the row is kept with every count at
+    zero, and the next pass writes the memory's base back from it."""
+    from datetime import timedelta
+
+    kept = fold_db
+    await _memory(kept, ("o", "a", "k1", MID))
+    await _used(kept, MID, 1, SEEN)
+    await usage_fold.run_pass(ch=kept)
+    boosted = await kept.query_all(
+        "SELECT reinforcement_count FROM loom.memory_reinforcement FINAL"
+    )
+    assert [int(r["reinforcement_count"]) for r in boosted] != [1]
+    retracted = SEEN + timedelta(days=1)
+    await _used(kept, MID, -1, retracted)
+    await kept.execute("OPTIMIZE TABLE loom.memory_usage_totals FINAL")
+    merged = await kept.query_all(
+        "SELECT used_count, bumped_at FROM loom.memory_usage_totals WHERE memory_id = {m:UUID}",
+        params={"m": MID},
+    )
+    assert [(int(r["used_count"]), r["bumped_at"]) for r in merged] == [
+        (0, retracted.replace(tzinfo=None))
+    ]
+    await usage_fold.run_pass(ch=kept)
+    rows = await kept.query_all("SELECT reinforcement_count FROM loom.memory_reinforcement FINAL")
+    assert [int(r["reinforcement_count"]) for r in rows] == [1]

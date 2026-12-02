@@ -297,8 +297,8 @@ class RunClient:
         improvements: list[str], confidence} — process learning stored as a
         `reflection` memory, excluded from plain recall (search it with
         memory_type="reflection"). Returns {run_id, status, duration_ms,
-        used_applied, evidence_applied, memories_written, recalled,
-        observations, reflection_key}."""
+        used_applied, evidence_applied, undelivered, memories_written,
+        recalled, observations, reflection_key}."""
         payload: dict[str, Any] = {
             "org": self._agent.org,
             "namespace": self._agent.namespace,

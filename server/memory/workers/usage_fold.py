@@ -354,9 +354,14 @@ def _targets(
                 or harm_total > 0
                 or retracted
             )
-            # A compensation is no activity: it never moves the decay clock forward, so
-            # a retraction never lifts the boost it lowers.
-            bumped = _utc(ident.get("last_credited") if retracted else row.get("bumped"))
+            # Neither a compensation nor the label it cancelled is activity: a retracted
+            # memory's clock is its newest credit that still counts, else its own write,
+            # so a retraction never lifts the boost it lowers.
+            bumped = (
+                max(_utc(ident.get("last_credited")), _utc(ident.get("written_at")))
+                if retracted
+                else _utc(row.get("bumped"))
+            )
             base_rc = int(ident.get("reinforcement_count") or 1)
             out.append(
                 _Target(
@@ -528,33 +533,42 @@ async def _derive_watermark(ch: _CHClient, hwm: datetime) -> datetime:
 # used_count, so memory.ask's `used_cited` credit is summed here from the events table,
 # beside run.retract_credit's compensations (its negative labels): their count, so a
 # memory whose every credit a retraction cancelled is refolded with every total at 0, and
-# the newest credit's time, which stands for the totals' `bumped_at` (a compensation's
-# own time) as the memory's last activity. A credit's time is its `credited_at`: a
-# label's own `ts`, and on the positive row that puts back an over-cancel, the
-# cancelled label's, so that row never counts as new activity. Recalls, most of a
-# namespace's events, are dropped in PREWHERE before the scope test and the aggregation:
-# none is a credit or a compensation, and their newest time is the totals'
-# `last_recalled`, which the last activity already takes beside this one.
+# the newest time of a credit that still counts, which stands for the totals'
+# `bumped_at` (a compensation's own time) as the memory's last activity. Events are netted
+# per label first, under the keys a compensation copies, so a cancelled label adds no
+# time; a credit's time is its `credited_at`. `written_at` is the memory's own write, the
+# clock of a retracted memory nothing else counts for. Recalls, most of a namespace's
+# events, are dropped in PREWHERE before the scope test and the aggregation: none is a
+# credit or a compensation, and their newest time is the totals' `last_recalled`, which
+# the last activity already takes beside this one.
 IDENTITY_STATEMENT = f"""
         SELECT toString(m.memory_id) AS mid, m.org AS org, m.namespace AS namespace,
                m.agent AS agent, m.user_id AS user_id, m.memory_key AS memory_key,
                m.reinforcement_count AS reinforcement_count,
                coalesce(c.used_cited_total, 0) AS used_cited_total,
                coalesce(c.retractions, 0) AS retractions,
-               coalesce(c.last_credited, toDateTime(0)) AS last_credited
+               coalesce(c.last_credited, toDateTime(0)) AS last_credited,
+               m.last_reinforced_at AS written_at
         FROM (
-            SELECT memory_id, org, namespace, agent, user_id, memory_key, reinforcement_count
+            SELECT memory_id, org, namespace, agent, user_id, memory_key, reinforcement_count,
+                   last_reinforced_at
             FROM loom.memory FINAL
             WHERE {_FOLD_SCOPE} AND tombstoned_at IS NULL
         ) AS m
         LEFT JOIN (
             SELECT org, namespace, memory_id,
-                   sumIf(event_count, event_type = 'used_cited') AS used_cited_total,
-                   countIf(event_count < 0) AS retractions,
-                   maxIf(credited_at, event_count > 0) AS last_credited
-            FROM loom.memory_usage_events
-            PREWHERE event_type != 'recall'
-            WHERE {_FOLD_SCOPE}
+                   sumIf(net, event_type = 'used_cited') AS used_cited_total,
+                   sum(cancels) AS retractions,
+                   maxIf(credited_at, net > 0) AS last_credited
+            FROM (
+                SELECT org, namespace, memory_id, event_type, credited_at,
+                       sum(event_count) AS net, countIf(event_count < 0) AS cancels
+                FROM loom.memory_usage_events
+                PREWHERE event_type != 'recall'
+                WHERE {_FOLD_SCOPE}
+                GROUP BY org, namespace, memory_id, event_type, credited_at,
+                         run_id, actor, agent, consumer
+            )
             GROUP BY org, namespace, memory_id
         ) AS c ON c.org = m.org AND c.namespace = m.namespace AND c.memory_id = m.memory_id
 """

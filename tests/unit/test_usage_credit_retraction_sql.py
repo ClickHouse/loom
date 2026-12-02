@@ -28,6 +28,8 @@ M1 = "6b47c9b7-0000-0000-0000-0000000000a1"
 M2 = "6b47c9b7-0000-0000-0000-0000000000a2"
 STARTED = datetime(2026, 1, 5, 9, 0, 0)
 NOW = datetime(2026, 2, 1, 12, 0, 0)
+# When M1 and M2 were written, before any label.
+WRITTEN = datetime(2026, 1, 2, 0, 0, 0)
 ALICE, BOB = "user:alice", "user:bob"
 
 
@@ -61,6 +63,18 @@ async def _labels(kept: KeptCH, *rows: tuple[str, str, int, str, str, str]) -> N
     await kept.execute(
         "INSERT INTO loom.memory_usage_events (memory_id, org, namespace, event_type, "
         f"event_count, run_id, actor, agent, consumer, ts) VALUES {values}"
+    )
+
+
+async def _memories(kept: KeptCH) -> None:
+    kept.create(ddl("memory"))
+    await kept.execute(
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+        "memory_id, value, version, reinforcement_count, last_reinforced_at) VALUES "
+        + ", ".join(
+            f"('o', 'n', 'bot', '-', '-', '{key}', '{mid}', 'v', 1, 1, '{WRITTEN}')"
+            for key, mid in (("k1", M1), ("k2", M2))
+        )
     )
 
 
@@ -213,12 +227,7 @@ async def test_a_double_cancel_is_repaired_by_the_next_retraction(kept: KeptCH) 
 async def test_the_fold_counts_a_memory_with_compensations_as_reinforcing(kept: KeptCH) -> None:
     """M2's every total is zero after the retraction; its compensations make the fold
     write its base back instead of leaving the boost it last folded."""
-    kept.create(ddl("memory"))
-    await kept.execute(
-        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
-        f"memory_id, value, version, reinforcement_count) VALUES "
-        f"('o', 'n', 'bot', '-', '-', 'k2', '{M2}', 'v', 1, 1)"
-    )
+    await _memories(kept)
     await _seed_run(kept)
     await _retract(kept, run_id="r1", ts_from=STARTED, actors=[ALICE])
     keys = [("o", "n", M2)]
@@ -241,7 +250,8 @@ async def test_the_fold_counts_a_memory_with_compensations_as_reinforcing(kept: 
     ]
     by_id = {("o", "n", M2): idents}
     (target,) = usage_fold._targets(totals, by_id)
-    assert target.reinforcement == 1
+    # No credit of M2 still counts and it was never recalled: its clock is its own write.
+    assert target.reinforcement == 1 and target.last_activity.replace(tzinfo=None) == WRITTEN
     idents[0]["retractions"] = 0
     (untouched,) = usage_fold._targets(totals, by_id)
     assert untouched.reinforcement is None
@@ -272,12 +282,7 @@ async def _target(kept: KeptCH, mid: str) -> usage_fold._Target:
 async def test_a_retraction_never_moves_the_decay_clock(kept: KeptCH) -> None:
     """M1 keeps r2's credit after r1 is retracted: its boost is refolded lower, and its
     last activity stays r2's label, not the compensation written at NOW."""
-    kept.create(ddl("memory"))
-    await kept.execute(
-        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
-        f"memory_id, value, version, reinforcement_count) VALUES "
-        f"('o', 'n', 'bot', '-', '-', 'k1', '{M1}', 'v', 1, 1)"
-    )
+    await _memories(kept)
     await _seed_run(kept)
     before = await _target(kept, M1)
     await _retract(kept, run_id="r1", ts_from=STARTED, actors=[ALICE])
@@ -292,12 +297,7 @@ async def test_a_retraction_never_moves_the_decay_clock(kept: KeptCH) -> None:
 async def test_putting_back_a_double_cancel_never_moves_the_decay_clock(kept: KeptCH) -> None:
     """The row that puts back an over-cancel is positive and written at NOW, but carries
     the cancelled label's credit time: M1's last activity stays r2's label."""
-    kept.create(ddl("memory"))
-    await kept.execute(
-        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
-        f"memory_id, value, version, reinforcement_count) VALUES "
-        f"('o', 'n', 'bot', '-', '-', 'k1', '{M1}', 'v', 1, 1)"
-    )
+    await _memories(kept)
     await _seed_run(kept)
     await kept.execute(
         "INSERT INTO loom.memory_usage_events (memory_id, org, namespace, event_type, "
@@ -315,15 +315,26 @@ async def test_putting_back_a_double_cancel_never_moves_the_decay_clock(kept: Ke
     assert after.last_activity.replace(tzinfo=None) == datetime(2026, 1, 7, 10, 0, 0)
 
 
+async def test_retracting_the_newest_credit_moves_the_clock_back_to_the_one_before(
+    kept: KeptCH,
+) -> None:
+    """r2's label is M1's newest credit. Once it is retracted, M1's last activity is the
+    newest credit left (bob's harm on r1), not the time of the label it cancelled."""
+    await _memories(kept)
+    await _seed_run(kept)
+    before = await _target(kept, M1)
+    assert before.last_activity.replace(tzinfo=None) == datetime(2026, 1, 7, 10, 0, 0)
+    await _retract(kept, run_id="r2", ts_from=STARTED, actors=[ALICE])
+    after = await _target(kept, M1)
+    assert after.last_activity.replace(tzinfo=None) == datetime(2026, 1, 6, 10, 0, 0)
+    assert after.reinforcement is not None and before.reinforcement is not None
+    assert after.reinforcement < before.reinforcement
+
+
 async def test_a_later_recall_stays_a_retracted_memorys_last_activity(kept: KeptCH) -> None:
     """The identity read leaves recalls out; their time comes from the totals'
     `last_recalled`, so a retraction never moves the clock back past a later recall."""
-    kept.create(ddl("memory"))
-    await kept.execute(
-        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
-        f"memory_id, value, version, reinforcement_count) VALUES "
-        f"('o', 'n', 'bot', '-', '-', 'k1', '{M1}', 'v', 1, 1)"
-    )
+    await _memories(kept)
     await _seed_run(kept)
     await _labels(kept, (M1, "recall", 1, "", "", "2026-01-10 08:00:00"))
     await _retract(kept, run_id="r1", ts_from=STARTED, actors=[ALICE])

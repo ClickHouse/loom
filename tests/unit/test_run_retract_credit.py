@@ -184,11 +184,13 @@ def test_a_retried_compensation_names_the_same_block() -> None:
     }
     (row,) = usage_credit.compensating_rows("o", "n", [group], now=NOW)
     assert row["event_count"] == -2 and row["credited_at"] == STARTED and "n" not in row
-    token = usage_credit.compensation_token([group])
-    assert usage_credit.compensation_token([dict(group)]) == token
-    assert usage_credit.compensation_token([{**group, "net": 1}]) != token
+    token = usage_credit.compensation_token("o", "n", [group])
+    assert usage_credit.compensation_token("o", "n", [dict(group)]) == token
+    assert usage_credit.compensation_token("o", "n", [{**group, "net": 1}]) != token
     # +2, its -2, then +2 more under the same keys: the net is 2 again, over 3 rows.
-    assert usage_credit.compensation_token([{**group, "n": 3}]) != token
+    assert usage_credit.compensation_token("o", "n", [{**group, "n": 3}]) != token
+    # A namespace restored from another's snapshot keeps its memory ids.
+    assert usage_credit.compensation_token("o", "restored", [group]) != token
 
 
 async def test_the_compensation_is_a_committed_insert_under_its_token() -> None:
@@ -374,7 +376,7 @@ async def test_a_stale_column_list_never_drops_a_compensations_provenance(stale)
     driver, client = stale
     rows = usage_credit.compensating_rows("o", "n", [_GROUP], now=NOW)
     await usage_credit.insert_compensation(
-        rows, token=usage_credit.compensation_token([_GROUP]), ch=client
+        rows, token=usage_credit.compensation_token("o", "n", [_GROUP]), ch=client
     )
     ((row),) = driver.committed
     # The client marks the naive credit time UTC on its way to the driver.
@@ -411,20 +413,6 @@ async def test_a_stale_column_list_keeps_a_labels_stamps_and_projects_server_eve
     assert set(by_kind["recall"]) == set(_BEFORE_120)
     assert (by_kind["used"]["run_id"], by_kind["used"]["actor"]) == ("r1", "human:alice")
     assert usage._USAGE_BUFFER == []
-
-
-def test_the_net_statement_scopes_by_run_or_by_window_and_actor() -> None:
-    by_run = usage_credit.net_credit_sql(by_run=True, by_actor=False)
-    assert "run_id = {run_id:String}" in by_run and "credited_at >=" not in by_run
-    assert "actor IN" not in by_run
-    window = usage_credit.net_credit_sql(by_run=False, by_actor=True)
-    assert (
-        "credited_at >= {since:DateTime}" in window and "credited_at < {until:DateTime}" in window
-    )
-    assert "actor IN {actors:Array(String)}" in window and "run_id =" not in window
-    for sql in (by_run, window):
-        assert "org = {org:String}" in sql and "namespace = {ns:String}" in sql
-        assert "HAVING net != 0" in sql and "LIMIT {lim:UInt32}" in sql
 
 
 # ---------------------------------------------------------------- the labels
@@ -659,13 +647,13 @@ async def test_a_scope_that_delivered_more_than_complete_takes_still_closes(agen
     RunCompleteInput.model_validate(complete)
 
 
-async def test_each_answer_adds_only_its_own_cited_keys(agent) -> None:
+async def test_every_answers_cited_keys_are_used_once(agent) -> None:
     from loom.run import credit_answer
 
     a, sent = agent
     async with a.run.scope(goal="g") as run:
-        credit_answer({"source": "synthesized", "memory_keys": ["a"]})
-        seen = []
-        run.used = lambda *keys: seen.append(keys)  # type: ignore[method-assign]
-        credit_answer({"source": "synthesized", "memory_keys": ["b"]})
-    assert seen == [("b",)] and run.cited_keys == ["a", "b"]
+        credit_answer({"source": "synthesized", "memory_keys": ["a", "b"]})
+        run.used("x")
+        credit_answer({"source": "synthesized", "memory_keys": ["b", "c"]})
+    (complete,) = [p for path, p in sent if path == "/v1/run.complete"]
+    assert complete["memories_used"] == ["a", "b", "x", "c"]

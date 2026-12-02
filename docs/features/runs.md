@@ -110,9 +110,10 @@ labels wrote: `run.complete(memories_used)`, `memory.outcome` and `memory.outcom
 under the run. Use it when a client credited memories the model never read, or when a
 run's verdict was wrong. It never deletes anything. Each label gets a compensating event
 with the negated count, so the usage totals net to zero and the history keeps both events.
-The next `usage_fold` pass writes the memory's reinforcement back from what is left. A
-compensation is not activity: the memory keeps the time of its last credit, so the decay a
-boost fades by does not restart.
+The next `usage_fold` pass writes the memory's reinforcement back from what is left.
+Neither a compensation nor the label it cancels is activity: the memory's clock goes back
+to its newest credit or recall that still counts, or to its own write when none does, so
+the decay a boost fades by does not restart.
 
 - `run_id` addresses one run. A writer cancels the labels its own principal posted on
   it, and a namespace admin cancels every principal's labels. A run the caller cannot see
@@ -129,12 +130,25 @@ boost fades by does not restart.
 - `dry_run=true` reports the counts and writes nothing. One call cancels at most 5,000
   labels; `more=true` says some are left, and the next call continues.
 
+```python
+from datetime import UTC, datetime, timedelta
+
+await agent.run.retract_credit(run.run_id)  # every label of the run the caller may cancel
+# The caller's own labels credited in the last week, counted but not cancelled:
+week_ago = datetime.now(UTC) - timedelta(days=7)
+preview = await agent.run.retract_credit(since=week_ago, dry_run=True)
+print(preview["used_retracted"], preview["events_written"], preview["more"])
+```
+
 A retraction reaches only labels that carry a principal, never the server's own usage
 events (recalls, an answer's citations); a label with no principal stamped on it is out of
 reach. It leaves:
 
 - the `evidence_count` and `recall_count` kept on the memory row, which only ever grow and
-  which the list score reads;
+  which the list score reads. `memory.get` shows the usage totals' evidence count instead
+  while it is above zero, so it drops as labels are retracted, and shows the row's count
+  again (the most it reached, plus one for the write) once a retraction brings the
+  totals to zero;
 - a quarantine that negative outcomes triggered;
 - the run row's `memories_used`, and the procedure runs `run.complete` recorded from it;
 - a label still in another server process's write buffer, which lands within a second (the
@@ -251,8 +265,10 @@ run, for callers that grade in bulk rather than naming keys.
 
 The Python SDK's `run.scope` opens the run on entry and closes it on exit. The keys a
 `memory.ask` answer cited inside the block, plus any passed to `used()`, become
-`memories_used`; an exception closes the run as `failed` (outcome negative) and then
-propagates. Writes inside the block carry the run's id.
+`memories_used`. Once `delivered()` names the keys the client put in front of the model,
+only the used keys among them and the cited ones earn credit. An exception closes the run
+as `failed` (outcome negative) and then propagates. Writes inside the block carry the
+run's id.
 
 ```python
 from loom import Agent
@@ -261,6 +277,7 @@ async with Agent(org="acme", namespace="support", agent="triage-bot") as agent:
     async with agent.run.scope(goal="Answer ticket 4411: refund policy for annual plans") as run:
         answer = await agent.memory.ask("what is the refund policy for annual plans?")
         run.used("policy/refunds/annual")  # relied on beyond what the answer cited
+        run.delivered("policy/refunds/annual", "policy/refunds/monthly")  # what the prompt showed
         run.final_response = answer["answer"]
 
     replay = await agent.run.get(run.run_id)

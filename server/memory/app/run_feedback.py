@@ -115,7 +115,7 @@ async def retract_credit(
         rows = usage_credit.compensating_rows(org, namespace, groups, now=naive_utc_now())
         if not dry_run:
             await usage_credit.insert_compensation(
-                rows, token=usage_credit.compensation_token(groups), ch=ch
+                rows, token=usage_credit.compensation_token(org, namespace, groups), ch=ch
             )
 
     def memories(kind: str) -> int:

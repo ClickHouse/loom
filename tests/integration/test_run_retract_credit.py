@@ -1,7 +1,9 @@
 """run.retract_credit end to end on the auth-on server: a writer cancels only the labels
 its own principal posted on a run, a namespace admin's dry run sees every principal's, a
 second call writes nothing, a run the namespace does not hold answers 404, and an admin
-and a writer retracting one run at once cancel each label once.
+and a writer retracting one run at once cancel each label once. A `memory.outcome` label
+bound to a run by `X-Loom-Run-Id` goes with the run, and the window form cancels only the
+caller's own labels.
 
 Needs a server that enforces auth (the isolation step of CI); skips otherwise, and without
 LOOM_BASE_URL (tests/integration/conftest.py).
@@ -10,6 +12,7 @@ LOOM_BASE_URL (tests/integration/conftest.py).
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -129,3 +132,64 @@ async def test_a_runs_credit_is_retracted_per_principal_and_once(
         )
         assert sum(o["events_written"] for o in outs) == 3
         assert _net(ch_client, org, again_id) == {mine: 0, theirs: 0}
+
+
+def _labels_by_actor(ch_client: Any, org: str) -> dict[str, int]:
+    """Every principal's labels in the org netted, in any run or none."""
+    rows = ch_client.query(
+        "SELECT actor, sum(event_count) FROM loom.memory_usage_events "
+        "WHERE org = {org:String} AND actor != '' GROUP BY actor",
+        parameters={"org": org},
+    ).result_rows
+    return {str(actor): int(n) for actor, n in rows}
+
+
+@pytest.mark.asyncio
+async def test_a_run_bound_outcome_and_a_window_of_own_labels_are_retracted(
+    control_plane_url: str, ch_client: Any, mint_test_token: Any
+) -> None:
+    org, ns = unique_org("retract-window"), "credit"
+    alice = mint_test_token(org=org, namespaces=[ns], subject=ALICE)
+    bob = mint_test_token(org=org, namespaces=[ns], subject=BOB)
+    base = {"org": org, "namespace": ns, "agent": "bot"}
+    mine, theirs = f"process:{ALICE}", f"process:{BOB}"
+    since = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=30) as c:
+        r = await c.post("/v1/run.get", json={**base, "run_id": "r"})
+        if r.status_code == 200:
+            pytest.skip("the server does not enforce auth")
+        await _ok(c, alice, "memory.set", {**base, "memory_key": "ci/runner", "value": "drifted"})
+        run_id = (await _ok(c, alice, "run.begin", {**base, "goal": "fix CI"}))["run_id"]
+        outcome = {**base, "memory_key": "ci/runner", "outcome": "used"}
+        bound = await c.post(
+            "/v1/memory.outcome",
+            json=outcome,
+            headers={"Authorization": f"Bearer {alice}", "X-Loom-Run-Id": run_id},
+        )
+        assert bound.status_code == 200 and bound.json()["recorded"], bound.text[:400]
+
+        async def bound_labelled() -> bool:
+            return _net(ch_client, org, run_id) == {mine: 1}
+
+        await eventually(bound_labelled, description="the run-bound outcome to flush")
+        out = await _ok(c, alice, "run.retract_credit", {**base, "run_id": run_id})
+        assert (out["used_retracted"], out["events_written"]) == (1, 1)
+        assert _net(ch_client, org, run_id) == {mine: 0}
+
+        # Outside any run: one label of alice's and one of bob's, in the same window.
+        await _ok(c, alice, "memory.outcome", outcome)
+        await _ok(c, bob, "memory.outcome", outcome)
+
+        async def unbound_labelled() -> bool:
+            return _labels_by_actor(ch_client, org) == {mine: 1, theirs: 1}
+
+        await eventually(unbound_labelled, description="the unbound outcomes to flush")
+        window = {**base, "since": since}
+        dry = await _ok(c, alice, "run.retract_credit", {**window, "dry_run": True})
+        assert (dry["used_retracted"], dry["events_written"]) == (1, 0)
+        # The run's label and its compensation are both in the window and net to zero.
+        done = await _ok(c, alice, "run.retract_credit", window)
+        assert (done["used_retracted"], done["events_written"], done["more"]) == (1, 1, False)
+        assert _labels_by_actor(ch_client, org) == {mine: 0, theirs: 1}
+        again = await _ok(c, alice, "run.retract_credit", window)
+        assert again["events_written"] == 0

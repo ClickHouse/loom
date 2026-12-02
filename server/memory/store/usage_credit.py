@@ -119,12 +119,14 @@ def compensating_rows(
     ]
 
 
-def compensation_token(groups: list[dict[str, Any]]) -> str:
-    """The insert's dedup token, from the groups it cancels: their keys, net and row
-    count. A retry of the same read lands once; a read taken after more rows landed in
-    a group gets its own token, even when the net came back to the same value."""
+def compensation_token(org: str, namespace: str, groups: list[dict[str, Any]]) -> str:
+    """The insert's dedup token, from the namespace and the groups it cancels: their
+    keys, net and row count. A retry of the same read lands once; a read taken after more
+    rows landed in a group gets its own token, even when the net came back to the same
+    value, and so does another namespace's (a restore keeps memory ids)."""
     keyed = sorted(json.dumps(g, default=str, sort_keys=True) for g in groups)
-    return "usage.retract:" + hashlib.sha256("\n".join(keyed).encode()).hexdigest()
+    body = "\n".join([json.dumps([org, namespace]), *keyed])
+    return "usage.retract:" + hashlib.sha256(body.encode()).hexdigest()
 
 
 async def insert_compensation(

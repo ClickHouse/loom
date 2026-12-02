@@ -981,19 +981,15 @@ async def handle_run_retract_credit(input: RunRetractCreditInput) -> RunRetractC
     On a run, a writer cancels the labels its own principal posted and an admin of the
     namespace every principal's; a run outside the caller's read scope answers like a
     missing one. The window form always keeps to the caller's own labels."""
-    from server.memory.app.provenance import label_actor
-    from server.memory.app.search.trace import reader_actors
-
     run_id = named(input.run_id.strip()) or ""
     if bool(run_id) == (input.since is not None):
         raise ValidationError("pass exactly one of run_id or since")
     if input.until is not None and input.since is None:
         raise ValidationError("until bounds a window: pass it with since")
-    actors = await reader_actors(input.org, label_actor())
     if run_id:
-        done = await _retract_run(input, run_id, actors)
+        done = await _retract_run(input, run_id)
     else:
-        done = await _retract_window(input, actors)
+        done = await _retract_window(input)
     return RunRetractCreditOutput(
         run_id=run_id,
         used_retracted=done.used,
@@ -1005,9 +1001,15 @@ async def handle_run_retract_credit(input: RunRetractCreditInput) -> RunRetractC
     )
 
 
-async def _retract_run(
-    input: RunRetractCreditInput, run_id: str, actors: list[str]
-) -> run_feedback.CreditRetraction:
+async def _caller_actors(org: str) -> list[str]:
+    """Every spelling of the caller's principal a label may carry."""
+    from server.memory.app.provenance import label_actor
+    from server.memory.app.search.trace import reader_actors
+
+    return await reader_actors(org, label_actor())
+
+
+async def _retract_run(input: RunRetractCreditInput, run_id: str) -> run_feedback.CreditRetraction:
     """The run's labels: the caller's own, or every principal's for a namespace admin."""
     from server.auth.authz import row_in_scope
     from server.operations.base import Role
@@ -1029,15 +1031,13 @@ async def _retract_run(
         ts_from=(
             started - timedelta(days=1) if isinstance(started, datetime) else datetime(1970, 1, 1)
         ),
-        actors=None if admin else actors,
+        actors=None if admin else await _caller_actors(input.org),
         dry_run=input.dry_run,
         limit=RETRACT_MAX_LABELS,
     )
 
 
-async def _retract_window(
-    input: RunRetractCreditInput, actors: list[str]
-) -> run_feedback.CreditRetraction:
+async def _retract_window(input: RunRetractCreditInput) -> run_feedback.CreditRetraction:
     """The caller's own labels credited in [since, until), `until` at most now."""
     now = _now()
     since = to_naive_utc(input.since)
@@ -1052,7 +1052,7 @@ async def _retract_window(
         since=since,
         until=until,
         ts_from=since,
-        actors=actors,
+        actors=await _caller_actors(input.org),
         dry_run=input.dry_run,
         limit=RETRACT_MAX_LABELS,
     )
