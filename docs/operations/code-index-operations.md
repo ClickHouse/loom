@@ -385,7 +385,8 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   GitHub's rate limit (`LOOM_CODE_PR_BACKFILL_MONTHS`, default 12), or from a Forgejo
   host's API. With a token the `code_pr_history` worker walks a GitHub entry's window
   too, `LOOM_CODE_PR_BACKFILL_PRS_PER_HOUR` (800) PRs an hour, so the command only fills
-  it sooner. `backfill-reviews`
+  it sooner; on one token the two share GitHub's 30 searches a minute, and a rate limit
+  stops either until it runs again. `backfill-reviews`
   adds inline review comments, `backfill-assignees` requested reviewers, and
   `backfill-items` issues and PRs in any state.
 - **The worker does not start a first index for a configured entry.** An entry without a

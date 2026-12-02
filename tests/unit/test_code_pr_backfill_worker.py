@@ -5,7 +5,7 @@ the command runs the same walk to its end."""
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from datetime import date, datetime
 from types import SimpleNamespace
 from typing import Any
@@ -81,10 +81,29 @@ def _merged(day: str, n: int) -> MergedPR:
 
 
 def _two_a_day(asked: list[tuple[str, str]]) -> Any:
-    async def window(name: str, _token: str, day: str, **_: Any) -> list[MergedPR]:
+    """A day window of two PRs per (repository, day), numbered on first sight, that
+    skips the numbers it is told to and paces as the walk asks."""
+    numbers: dict[tuple[str, str], tuple[int, int]] = {}
+
+    async def window(
+        name: str, _token: str, day: str, *, skip: Any = (), pace: Any = None, **_: Any
+    ) -> AsyncIterator[MergedPR]:
+        if pace is not None:
+            await pace()
         asked.append((name, day))
-        n = 1000 - 10 * len(asked)
-        return [_merged(day, n), _merged(day, n + 1)]
+        first = 1000 + 2 * len(numbers)
+        for n in numbers.setdefault((name, day), (first, first + 1)):
+            if n not in skip:
+                yield _merged(day, n)
+
+    return window
+
+
+def _raising(exc: Exception) -> Any:
+    async def window(*_: Any, **__: Any) -> AsyncIterator[MergedPR]:
+        for pr in ():
+            yield pr
+        raise exc
 
     return window
 
@@ -133,22 +152,24 @@ async def test_the_walk_reads_its_hourly_share_and_the_next_hour_resumes(
     state = _indexed("code-a", "code-b")
     repo, written = _repo(state)
     asked: list[tuple[str, str]] = []
+    window = _two_a_day(asked)
     entries = [_entry("code-a"), _entry("code-b")]
 
-    first = await _pass(entries, repo, _two_a_day(asked))
-    # A day is written whole, so the hour's 5 are spent on the third day, and the next
-    # entry waits.
+    first = await _pass(entries, repo, window)
+    # The hour's 5 are spent on the third day's first PR, and the next entry waits.
     assert asked == [("Org/code-a", d) for d in ("2026-12-02", "2026-12-01", "2026-11-30")]
-    assert first.prs_backfilled == 6 and len(written) == 6
-    assert state[("code-a", "pr_backfill_date")] == "2026-11-29"
+    assert first.prs_backfilled == len(written) == 5
+    assert state[("code-a", "pr_backfill_date")] == "2026-11-30"
 
     # A pass in the same hour reads nothing, whatever the interval.
-    assert (await _pass(entries, repo, _two_a_day(asked))).prs_backfilled == 0
+    assert (await _pass(entries, repo, window)).prs_backfilled == 0
     assert len(asked) == 3
 
+    # An hour on, the walk reads the rest of the cut day first, and nothing twice.
     clock.advance(3600)
-    await _pass(entries, repo, _two_a_day(asked))
-    assert [d for _, d in asked[3:]] == ["2026-11-29", "2026-11-28", "2026-11-27"]
+    assert (await _pass(entries, repo, window)).prs_backfilled == 5
+    assert [d for _, d in asked[3:]] == ["2026-11-30", "2026-11-29", "2026-11-28"]
+    assert len(set(written)) == len(written) == 10
 
 
 @pytest.mark.asyncio
@@ -157,11 +178,11 @@ async def test_a_rate_limit_stops_the_walk_on_that_token_only() -> None:
     repo, written = _repo(state)
     asked: list[str] = []
 
-    async def window(name: str, _token: str, day: str, **_: Any) -> list[MergedPR]:
+    async def window(name: str, _token: str, day: str, **_: Any) -> AsyncIterator[MergedPR]:
         asked.append(name)
         if name == "Org/code-a":
             raise RateLimited("rate limited until 1796210000")
-        return [_merged(day, 7)]
+        yield _merged(day, 7)
 
     entries = [_entry("code-a"), _entry("code-b"), _entry("code-c", github_token="other")]
     result = await _pass(entries, repo, window)
@@ -183,11 +204,11 @@ async def test_a_failed_walk_is_recorded_and_waits_an_hour_while_the_next_is_wal
     repo, written = _repo(state)
     asked: list[str] = []
 
-    async def window(name: str, _token: str, day: str, **_: Any) -> list[MergedPR]:
+    async def window(name: str, _token: str, day: str, **_: Any) -> AsyncIterator[MergedPR]:
         asked.append(name)
         if name == "Org/code-a":
             raise GitHubError("GET /search/issues -> 502")
-        return [_merged(day, 8 if name == "Org/code-b" else 9)]
+        yield _merged(day, 8 if name == "Org/code-b" else 9)
 
     def insert(table: str, rows: list[dict[str, Any]]) -> None:
         if rows[0]["namespace"] == "code-b":
@@ -205,8 +226,9 @@ async def test_a_failed_walk_is_recorded_and_waits_an_hour_while_the_next_is_wal
     assert ("code-b", "pr_backfill_date") not in state
     assert written == [9, 9]
 
-    # With 3 of the hour's 5 left, code-a waits the hour out after GitHub's error, the
-    # failed insert is tried again at the next pass, and code-c is done.
+    # With 2 of the hour's 5 left (code-b's read is charged though its write failed),
+    # code-a waits the hour out after GitHub's error, the failed insert is tried again
+    # at the next pass, and code-c is done.
     asked.clear()
     await _pass(entries, repo, window)
     assert asked == ["Org/code-b"]
@@ -217,22 +239,23 @@ async def test_a_failed_walk_is_recorded_and_waits_an_hour_while_the_next_is_wal
 
 
 @pytest.mark.asyncio
-async def test_a_walk_whose_third_write_fails_is_charged_for_the_two_before() -> None:
+async def test_a_walk_whose_write_fails_is_charged_for_what_it_read() -> None:
     state = _indexed("code-a", "code-b")
     repo, written = _repo(state)
     asked: list[tuple[str, str]] = []
     store = repo.insert_rows.side_effect
 
     def insert(table: str, rows: list[dict[str, Any]]) -> None:
-        if rows[0]["namespace"] == "code-a" and len(written) == 4:
+        if len(written) == 4:
             raise RuntimeError("insert refused")
         store(table, rows)
 
     repo.insert_rows.side_effect = insert
     result = await _pass([_entry("code-a"), _entry("code-b")], repo, _two_a_day(asked))
-    # code-a wrote 4 of the hour's 5 before its third day's write failed: code-b reads one day.
-    assert [n for n, _ in asked] == ["Org/code-a"] * 3 + ["Org/code-b"]
-    assert result.prs_backfilled == len(written) == 6
+    # code-a read the hour's fifth PR on its third day before that write failed: the read
+    # is charged, so code-b waits.
+    assert [n for n, _ in asked] == ["Org/code-a"] * 3
+    assert result.prs_backfilled == len(written) == 4
     assert result.errors == ["o/code-a backfill: RuntimeError"]
 
 
@@ -245,31 +268,43 @@ async def test_every_entry_syncs_before_any_is_walked() -> None:
     repo, _ = _repo(state)
     events: list[str] = []
 
-    async def window(name: str, *_: Any, **__: Any) -> list[MergedPR]:
+    async def window(name: str, *_: Any, **__: Any) -> AsyncIterator[MergedPR]:
         events.append(name)
-        return []
+        for pr in ():
+            yield pr
 
     await _pass([_entry("code-a"), _entry("code-b")], repo, window, synced=events)
     assert events == ["code-a", "code-b", "Org/code-a", "Org/code-b"]
 
 
 @pytest.mark.asyncio
-async def test_a_walk_that_fails_after_writing_days_is_charged_for_them() -> None:
-    state = _indexed("code-a", "code-b")
+async def test_a_github_error_inside_a_day_keeps_the_prs_read_before_it(
+    clock: ManualClock,
+) -> None:
+    near_end = date.fromordinal(NOW.date().toordinal() - 359).isoformat()  # two days left
+    state = {**_indexed("code-a"), ("code-a", "pr_backfill_date"): near_end}
     repo, written = _repo(state)
-    asked: list[tuple[str, str]] = []
-    two = _two_a_day(asked)
+    failed: list[int] = []
 
-    async def window(name: str, token: str, day: str, **kw: Any) -> list[MergedPR]:
-        if name == "Org/code-a" and day == "2026-11-30":
-            raise RuntimeError("connection reset")
-        return await two(name, token, day, **kw)
+    async def window(_name: str, _token: str, day: str, *, skip: Any, **_: Any) -> Any:
+        for n in (11, 12) if day == near_end else (21,):
+            if n in skip:
+                continue
+            if n == 12 and not failed:
+                failed.append(n)
+                raise GitHubError("GET /repos/Org/code-a/pulls/12 -> 502")
+            yield _merged(day, n)
 
-    result = await _pass([_entry("code-a"), _entry("code-b")], repo, window)
-    # code-a wrote 4 of the hour's 5 before it failed, so code-b reads one day.
-    assert [n for n, _ in asked] == ["Org/code-a", "Org/code-a", "Org/code-b"]
-    assert result.prs_backfilled == len(written) == 6
-    assert result.errors == ["o/code-a backfill: RuntimeError"]
+    result = await _pass([_entry("code-a")], repo, window, per_hour=10)
+    assert written == [11] and result.prs_backfilled == 1
+    assert result.errors == ["o/code-a backfill: GET /repos/Org/code-a/pulls/12 -> 502"]
+    assert state[("code-a", "pr_backfill_date")] == near_end
+
+    await _pass([_entry("code-a")], repo, window, per_hour=10)
+    assert written == [11]  # within the hour the entry waits
+    clock.advance(3600)
+    await _pass([_entry("code-a")], repo, window, per_hour=10)
+    assert written == [11, 12, 21]  # 11 is not read again
 
 
 @pytest.mark.asyncio
@@ -321,28 +356,26 @@ async def test_a_day_the_budget_cuts_is_finished_by_the_next_passes_then_the_nex
     budget = _Cut()
     reads: list[tuple[str, list[int]]] = []
 
-    async def window(name: str, _token: str, day: str, *, skip: Any, stop: Any, **_: Any) -> Any:
-        out: list[MergedPR] = []
+    async def window(name: str, _token: str, day: str, *, skip: Any, **_: Any) -> Any:
+        reads.append((name, []))
         for n in (1, 2, 3) if name == "Org/code-a" else ():
-            if n in skip:
-                continue
-            if stop():
-                break
-            out.append(_merged(day, n))
-            budget.over = True
-        reads.append((name, [pr.number for pr in out]))
-        return out
+            if n not in skip:
+                budget.over = True
+                reads[-1][1].append(n)
+                yield _merged(day, n)
 
+    charged = []
     for _ in range(4):
         budget.over = False
-        await _pass([_entry("code-a"), _entry("code-b")], repo, window, budget=budget)
-    # Each cut pass reads the next of code-a's PRs and charges it; code-b waits until the
+        result = await _pass([_entry("code-a"), _entry("code-b")], repo, window, budget=budget)
+        charged.append(result.prs_backfilled)
+    # Each cut pass reads and writes the next of code-a's PRs; code-b waits until the
     # fourth pass finds the day done.
     assert reads == [
         ("Org/code-a", [1]), ("Org/code-a", [2]), ("Org/code-a", [3]), ("Org/code-a", []),
         ("Org/code-b", []),
     ]  # fmt: skip
-    assert written == [1, 2, 3]
+    assert charged == [1, 1, 1, 0] and written == [1, 2, 3]
     assert state[("code-a", "pr_backfill_date")] < LAST
 
 
@@ -373,14 +406,14 @@ async def test_a_lost_lease_stops_the_walk_before_it_writes() -> None:
     assert written == [] and state == {}
 
 
-def _github(monkeypatch: pytest.MonkeyPatch, search: dict[str, Any]) -> list[int]:
+def _github(monkeypatch: pytest.MonkeyPatch, search: Callable[[int], dict[str, Any]]) -> list[int]:
     from server.clients import github
 
     pulled: list[int] = []
 
-    async def get_object(url: str, _token: str, _params: Any = None) -> dict[str, Any]:
+    async def get_object(url: str, _token: str, params: Any = None) -> dict[str, Any]:
         if url.endswith("/search/issues"):
-            return search
+            return search(params["page"])
         pulled.append(int(url.rsplit("/", 1)[1]))
         at = "2026-12-01T10:00:00Z"
         return {"number": pulled[-1], "merged_at": at, "updated_at": at}
@@ -394,26 +427,43 @@ def _github(monkeypatch: pytest.MonkeyPatch, search: dict[str, Any]) -> list[int
 
 
 @pytest.mark.asyncio
-async def test_a_day_window_read_skips_held_prs_and_stops_before_the_next_when_asked(
+async def test_a_day_window_read_skips_held_prs_and_paces_each_search_page(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from server.clients import github
 
-    pulled = _github(monkeypatch, {"items": [{"number": n} for n in (1, 2, 3, 4)]})
-    prs = await github.merged_prs_window(
-        "o/r", "tok", "2026-12-01", skip={2}, stop=lambda: len(pulled) == 2
+    pages = {1: [{"number": n} for n in range(1, 101)], 2: [{"number": 101}]}
+    pulled = _github(monkeypatch, lambda page: {"items": pages.get(page, [])})
+    paced: list[int] = []
+
+    async def pace() -> None:
+        paced.append(len(pulled))
+
+    window = github.merged_prs_window(
+        "o/r", "tok", "2026-12-01", skip=set(range(1, 100)), pace=pace
     )
-    assert [pr.number for pr in prs] == pulled == [1, 3]
+    assert [pr.number async for pr in window] == pulled == [100, 101]
+    assert paced == [0, 1]  # before each of the two search pages
 
 
 @pytest.mark.asyncio
 async def test_a_search_github_did_not_finish_is_an_error(monkeypatch: pytest.MonkeyPatch) -> None:
     from server.clients import github
 
-    pulled = _github(monkeypatch, {"incomplete_results": True, "items": [{"number": 1}]})
+    pulled = _github(
+        monkeypatch, lambda _page: {"incomplete_results": True, "items": [{"number": 1}]}
+    )
     with pytest.raises(GitHubError, match="timed out"):
-        await github.merged_prs_window("o/r", "tok", "2026-12-01")
+        [pr async for pr in github.merged_prs_window("o/r", "tok", "2026-12-01")]
     assert pulled == []
+
+
+@pytest.mark.asyncio
+async def test_the_sync_answers_false_when_github_does_not_answer() -> None:
+    repo, _ = _repo({})
+    for exc in (RateLimited("rate limited until 1796210000"), GitHubError("GET /pulls -> 502")):
+        with patch.object(w, "_merged_prs", AsyncMock(side_effect=exc)):
+            assert await w._sync_repo(_entry("code-a"), repo, w.CodePrHistoryResult()) is False
 
 
 @pytest.mark.asyncio
@@ -423,19 +473,22 @@ async def test_one_tokens_searches_are_paced_across_walks_and_a_walk_stops_when_
     state: dict[tuple[str, str], str] = {}
     repo, written = _repo(state)
     asked: list[tuple[str, str]] = []
-    checks = iter([False] * 4 + [True])  # asked before and after each day
     with (
         patch("server.clients.github.merged_prs_window", _two_a_day(asked)),
         patch.object(w, "naive_utc_now", return_value=NOW),
     ):
         step = await w.walk_window(
-            _entry("code-a"), repo, months=12, max_prs=100, stop=lambda: next(checks)
+            _entry("code-a"),
+            repo,
+            months=12,
+            max_prs=100,
+            stop=lambda: state.get(("code-a", "pr_backfill_date")) == "2026-11-30",
         )
         await w.walk_window(_entry("code-b"), repo, months=12, max_prs=1)
         await w.walk_window(_entry("code-c", github_token="other"), repo, months=12, max_prs=1)
     assert [n for n, _ in asked] == ["Org/code-a", "Org/code-a", "Org/code-b", "Org/code-c"]
     assert step.resume_day == state[("code-a", "pr_backfill_date")] == "2026-11-30"
-    assert len(written) == 8
+    assert len(written) == 6  # code-b's step stops at its one PR
     # The token's second and third searches wait; the other token's first does not.
     assert clock.sleeps == [w._SEARCH_GAP_S, w._SEARCH_GAP_S]
 
@@ -463,9 +516,7 @@ async def test_backfill_prs_runs_the_walk_to_its_end_or_to_a_rate_limit(
     asked: list[tuple[str, str]] = []
     args = SimpleNamespace(months=1, max_prs=100_000)
 
-    async def limited(*_: Any, **__: Any) -> Any:
-        raise RateLimited("rate limited until 1796210000")
-
+    limited = _raising(RateLimited("rate limited until 1796210000"))
     with patch.object(code_prs, "_repo_cfg", return_value=_entry("code-a")):
         assert await _backfill_prs(args, repo, limited) == 1
         assert "cursor kept at 2026-11-04" in capsys.readouterr().err
@@ -488,7 +539,7 @@ async def test_backfill_prs_without_a_namespace_writes_under_the_entry_it_reads(
     repo.insert_rows.side_effect = lambda table, rows: namespaces.extend(
         x["namespace"] for x in rows
     )
-    args = SimpleNamespace(org="o", namespace=None, months=1, max_prs=1)
+    args = SimpleNamespace(org="o", namespace=None, months=1, max_prs=3)  # a day and one PR
     with (
         patch.object(r, "default_code_namespace", return_value="code-scalar"),
         patch.object(r, "repo_for_namespace", return_value=None),
@@ -519,6 +570,7 @@ async def test_the_ledger_names_the_prs_it_holds_for_a_utc_day_tombstoned_ones_t
             _ledger_row(1, "n", "2026-12-01 00:10:00"),
             _ledger_row(2, "n", "2026-12-01 23:50:00"),
             _ledger_row(3, "n", "2026-11-30 23:59:59"),
+            _ledger_row(6, "n", "2026-12-02 00:00:00"),
             _ledger_row(4, "n", "2026-12-01 12:00:00", tombstoned=True),
             _ledger_row(5, "other", "2026-12-01 12:00:00"),
         )

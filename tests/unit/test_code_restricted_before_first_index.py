@@ -44,7 +44,8 @@ async def _pr_history_pass(cfg: Any, repo: AsyncMock) -> list[str]:
 
     async def _window(*_a: Any, **_k: Any) -> Any:
         called.append("window")
-        return []
+        for pr in ():
+            yield pr
 
     with (
         patch("server.code.store.index.CodeRepo", return_value=repo),
