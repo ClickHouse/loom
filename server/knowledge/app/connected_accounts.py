@@ -517,7 +517,6 @@ async def stop_subjects(
     PreconditionFailedError after every stop and revocation."""
     set_query_tag("knowledge.connected_accounts.stop_subjects")
     ended = []
-    stopped_accounts: list[ConnectedAccount] = []
     async with asyncio.timeout(settings.knowledge_connected_stop_timeout_s):
         found = await store.owned(subjects, org=org)
         if respect_cutoff:
@@ -546,7 +545,7 @@ async def stop_subjects(
                         if revoke
                         else ""
                     )
-                    stopped_accounts.append(await _stop_locked(current))
+                    await _stop_locked(current)
                     ended.append((current, credential))
     if revoke:
         # All local owners and sources are fenced before the first slow provider call.
@@ -554,7 +553,7 @@ async def stop_subjects(
         for account, credential in ended:
             await _revoke(account, credential=credential, deadline=deadline)
     if erase_owner:
-        await _erase_stopped_owners(subjects, found, stopped_accounts, org)
+        await _erase_stopped_owners(subjects, found, [account for account, _ in ended], org)
 
 
 async def _erase_stopped_owners(
