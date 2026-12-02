@@ -282,7 +282,7 @@ describe("SourcesList", () => {
   });
 
   it.each([
-    ["a worker connection", { credential_mode: "worker" }],
+    ["a worker connection", { credential_mode: "worker", kind: "mcp" }],
     ["a shared row carrying the worker kind", { kind: "mcp" }],
   ])("offers no action on %s", async (_name, change) => {
     useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });

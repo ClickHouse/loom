@@ -81,7 +81,7 @@ describe("SourceDetailsDialog", () => {
   });
 
   it.each([
-    ["a worker connection", { credential_mode: "worker" }],
+    ["a worker connection", { credential_mode: "worker", kind: "mcp" }],
     ["a shared row carrying the worker kind", { kind: "mcp" }],
   ])("shows %s's details as not shown, not as never synced", async (_name, change) => {
     vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({

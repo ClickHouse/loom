@@ -150,7 +150,7 @@ async def test_partial_worker_marker_is_never_native(kind, mode):
     assert not mirror_synced(replace(source, access="mirrored"))
 
 
-async def test_owner_worker_history_is_checked_in_every_namespace_of_the_org():
+async def test_owner_worker_history_reads_every_replicas_writes():
     def worker_history(_sql, _params):
         # Every replica's writes count, as for deployment restore.
         return [{"present": 1}] if query_settings().get("select_sequential_consistency") else []

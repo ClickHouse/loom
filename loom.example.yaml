@@ -3095,8 +3095,8 @@ settings:
   # knowledge_live_search_max_ancestors: 3
 
   # Seconds for local connection stops, including their source retirement writes. Owner
-  # erasure after the stops gets a second bound of this length, except in a failed SCIM
-  # delete's repair, where one bound covers both. [restart]
+  # erasure after the stops gets its own bound of this length, unless the caller holds
+  # one bound around both. [restart]
   # knowledge_connected_stop_timeout_s: 20.0
 
   # Seconds for best-effort provider revocation after every local stop has committed.

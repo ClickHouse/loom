@@ -626,8 +626,8 @@ export function actorScope(s: Pick<AppState, "identity" | "whoami">): string {
 
 /** A row a source worker owns: the server serves no action on it and shows none of its
  *  details, and answers its kind as `mcp` whichever marker the row carries. */
-export function isWorkerSource(s: Pick<KnowledgeSource, "kind" | "credential_mode">): boolean {
-  return s.kind === "mcp" || s.credential_mode === "worker";
+export function isWorkerSource(s: Pick<KnowledgeSource, "kind">): boolean {
+  return s.kind === "mcp";
 }
 
 /** Whether the server withheld a source's private details from this caller: every source

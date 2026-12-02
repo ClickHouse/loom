@@ -42,7 +42,7 @@ source outlives its namespace with a sealed credential or writes back what an er
 took. A worker source registration goes inactive with its stored bytes and no queued
 cleanup. Native mirror retirement finds a source's copies by the sync worker's actor and
 the source's `source-id` tag, which a worker's copies need not carry, so it cannot
-tell them apart. A namespace erasure still purges every mirror the namespace has had,
+find them. A namespace erasure still purges every mirror the namespace has had,
 worker copies included; after `namespace.delete`, `collection.delete` or
 `code.repo.remove`, which retire sources without erasing, copies a later build wrote for
 a worker source stay until a build with worker cleanup removes them.
