@@ -543,7 +543,9 @@ async def test_a_returned_citation_with_userinfo_is_unsupported(pin: list[str]) 
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("identity", ["", "a\tb", "a\x7f", "x" * (MAX_METADATA_BYTES + 1)])
+@pytest.mark.parametrize(
+    "identity", ["", "a\tb", "a\x7f", "\ud800", "x" * (MAX_METADATA_BYTES + 1)]
+)
 async def test_an_identity_the_worker_cannot_accept_sends_no_request(
     pin: list[str], identity: str
 ) -> None:

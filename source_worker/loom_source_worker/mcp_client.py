@@ -1212,11 +1212,14 @@ class MCPSourceClient:
             raise MCPSourceError("protocol")
         return evidence
 
-    async def read(self, resource_id: str) -> MCPEvidence:
+    async def read(self, identity: str) -> MCPEvidence:
         # An identity the worker could never accept back is content it does not serve:
         # refused before any tool or resource request.
-        identity = resource_id
-        if not identity or _has_control(identity) or len(identity.encode()) > MAX_METADATA_BYTES:
+        try:
+            size = len(identity.encode())
+        except UnicodeError:
+            raise MCPSourceError("unsupported") from None
+        if not identity or _has_control(identity) or size > MAX_METADATA_BYTES:
             raise MCPSourceError("unsupported")
 
         async def action(session: ClientSession) -> MCPEvidence:
