@@ -263,7 +263,7 @@ async def owners(subjects: list[str], *, org: str | None = None) -> list[tuple[s
     """The (org, subject) pairs holding a row of `SUBJECT_TABLES` under any of
     `subjects`, in `org` alone when given."""
     names = [subject for subject in subjects if not pg.unstorable(subject)]
-    if not pg.enabled() or not names or (org is not None and pg.unstorable(org)):
+    if not names or (org is not None and pg.unstorable(org)):
         return []
     rows = await pg.fetch(_OWNERS + " ORDER BY org, subject", names, org)
     return [(row["org"], row["subject"]) for row in rows]
@@ -273,7 +273,7 @@ async def owner_identities(*, org: str | None = None) -> list[tuple[str, str]]:
     """Every (org, subject) holding a row of `SUBJECT_TABLES`, in `org` alone when given,
     for owner deletion to match verified aliases; past the registry scan bound it
     refuses rather than miss an owner."""
-    if not pg.enabled() or (org is not None and pg.unstorable(org)):
+    if org is not None and pg.unstorable(org):
         return []
     maximum = settings.knowledge_connected_registry_scan_limit
     rows = await pg.fetch(_IDENTITIES + " ORDER BY org, subject LIMIT $2", org, maximum + 1)
@@ -289,7 +289,7 @@ async def erase_subject(org: str, subject: str, *, before: int | None = None) ->
     locks it; a live frame holds that lock shared until it is handed off. A namespace
     that gains a row once the locks are held starts the transaction again holding it
     too, so the locks are always taken in one order."""
-    if not pg.enabled() or pg.unstorable((org, subject)):
+    if pg.unstorable((org, subject)):
         return 0
     known: set[str] = set()
     while True:

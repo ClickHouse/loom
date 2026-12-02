@@ -14,7 +14,7 @@ then find every copy that arrives within that bound.
 
 `pg_knowledge.delete` does the same for knowledge documents: it removes the scope's
 heads, deliveries, ingestion jobs and dataset catalog rows, and a namespace's source
-worker metadata (`PG_NAMESPACE_ONLY`), under the namespaces' document lock, keeps the
+worker metadata (`_PG_WORKER_METADATA`), under the namespaces' document lock, keeps the
 document ids of every version of the scope's documents as evidence that refuses a
 write built from them (`loom.erased_documents`), and waits out the removed deliveries'
 publishers.

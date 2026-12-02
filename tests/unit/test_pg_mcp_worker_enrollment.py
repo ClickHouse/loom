@@ -238,11 +238,10 @@ async def test_owner_discovery_reads_subjects_in_one_org_or_every_org(
     )
     await enrollment.owners([_REQUESTER])
     assert fetch.await_args.args[2] is None
-    monkeypatch.setattr(enrollment.pg, "enabled", lambda: False)
     fetch.reset_mock()
-    assert await enrollment.owners([_REQUESTER]) == []
-    assert await enrollment.owner_identities() == []
-    assert await enrollment.erase_subject(_ORG, _REQUESTER) == 0
+    # A spelling Postgres cannot store holds no row; nothing is read for it.
+    assert await enrollment.owners(["\x00"]) == []
+    assert await enrollment.erase_subject(_ORG, "\x00") == 0
     fetch.assert_not_awaited()
 
 
