@@ -67,9 +67,8 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# A name returns the source of this many definitions, and a name a batch placed lists
-# this many others.
-# not a setting: the cap the operations page states for the candidates of a placed name
+# The definitions a name returns source for, and the candidates a placed name lists.
+# not a setting: the operations page states this cap
 MAX_DEFINITIONS = 10
 
 
@@ -681,18 +680,16 @@ def _edit_batch_names(names: list[str]) -> tuple[str, ...]:
     )
 
 
-def _batch_near_paths(
-    resolved: dict[str, list[dict[str, Any]]], spelled: dict[str, str]
-) -> list[str]:
-    """The files that place a named batch: every path a name spells, and the files of
-    every name with one definition. A bare name several files define names no file."""
-    near: list[str] = []
-    for name, rows in resolved.items():
-        if name in spelled:
-            near.append(spelled[name])
-        if name in spelled or _uses_brief.single_declaration(rows):
-            near.extend(str(row["path"]) for row in rows)
-    return near
+def _batch_near_paths(resolved: dict[str, list[dict[str, Any]]], spelled: set[str]) -> list[str]:
+    """The files that place a named batch: those of the definitions a name resolved to,
+    when the name spells a path or has one definition. A bare name several files define
+    names no file, and neither does a spelled path that holds no definition of its name."""
+    return [
+        str(row["path"])
+        for name, rows in resolved.items()
+        if name in spelled or _uses_brief.single_declaration(rows)
+        for row in rows
+    ]
 
 
 async def _named_edit_targets(
@@ -713,9 +710,7 @@ async def _named_edit_targets(
         )
     resolved = dict(zip(names, found, strict=True))
     # `path:line` and `path:symbol` name their file; every other name is bare.
-    spelled = {
-        name: at[0] for name in names if (at := _parse_location(name) or _parse_file_symbol(name))
-    }
+    spelled = {name for name in names if _parse_location(name) or _parse_file_symbol(name)}
     near = _batch_near_paths(resolved, spelled)
     targets: dict[str, EditTarget] = {}
     for name, rows in resolved.items():

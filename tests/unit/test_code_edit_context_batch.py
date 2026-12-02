@@ -1,6 +1,7 @@
 """code.edit_context(names=[...]): a bare name several files define returns the one
 definition the batch's other names place, and lists the rest as candidates. A batch that
-places nothing or only a test helper, and a single name, return every definition."""
+places nothing or only a test helper or a generated file, and a single name, return every
+definition."""
 
 from __future__ import annotations
 
@@ -51,7 +52,16 @@ class _Repo:
     async def functions_for_paths(self, org, ns, paths, **_kw):
         return [r for r in self.rows if r["path"] in paths]
 
+    async def file_rows_for_paths(self, org, ns, paths):
+        return {p: {} for p in paths if any(r["path"] == p for r in self.rows)}
+
+    async def paths_by_suffix(self, org, ns, suffixes, **_kw):
+        return {s: [r["path"] for r in self.rows if r["path"].endswith(f"/{s}")] for s in suffixes}
+
     async def symbols_fuzzy(self, org, ns, needle, **_kw):
+        return []
+
+    async def outline_for_path(self, org, ns, path):
         return []
 
     async def grep_chunks(self, org, ns, pattern, **_kw):
@@ -135,6 +145,29 @@ def test_a_spelled_path_places_a_bare_name(spelled, served):
     assert (get.picked_by, get.candidates) == ("same_file", OTHERS)
 
 
+@pytest.mark.parametrize(
+    ("spelled", "elsewhere"),
+    [
+        # The lookup binds `pkg/io/reader.py` by suffix: the top-level `io/` is not named.
+        ("io/reader.py:open_reader", "io/cache.py"),
+        # No file of that name holds the symbol: the repository root is not named.
+        ("reader.py:open_reader", "app.py"),
+    ],
+)
+def test_a_spelled_path_that_holds_no_definition_of_its_name_places_nothing(spelled, elsewhere):
+    rows = [
+        _row("get-elsewhere", "elsewhere::Cache::get", elsewhere),
+        GET_IN_LIB,
+        _row("open", "pkg.io.reader::open_reader", "pkg/io/reader.py"),
+    ]
+    get = _target(out := _edit(_Repo(rows), names=[spelled, "get"]), "get")
+    assert [out.definitions[i].unit_id for i in get.definition_indices] == [
+        "get-elsewhere",
+        "get-lib",
+    ]
+    assert not get.candidates and "picked_by" not in get.model_dump()
+
+
 def test_both_tiers_of_the_placed_definition_stay_and_the_mcp_reply_keeps_the_candidates():
     from server.transport.lean_results import mcp_op_result
 
@@ -173,9 +206,11 @@ def test_a_placed_name_lists_as_many_candidates_as_a_name_returns_bodies():
     [
         ("tests/helpers.py", "tests/test_io.py"),  # a test in the batch, a fake beside it
         ("src/io/reader_test.py", "src/io/open.py"),  # a test file beside the source
+        ("src/io/mock_reader.go", "src/io/open.go"),  # a generated mock beside the source
+        ("src/io/reader_pb2.py", "src/io/open.py"),  # a generated module beside the source
     ],
 )
-def test_a_test_helper_is_not_placed_while_a_source_file_defines_the_name(
+def test_a_helper_or_a_generated_file_is_not_placed_while_a_source_file_defines_the_name(
     helper_path, placing_path
 ):
     loads = [
@@ -192,6 +227,52 @@ def test_a_test_helper_is_not_placed_while_a_source_file_defines_the_name(
     ]
     assert load.status == "ambiguous" and not load.candidates
     assert "picked_by" not in load.model_dump()
+
+
+@pytest.mark.parametrize(
+    ("fake_path", "names", "picked_by"),
+    [
+        # A test file beside the source definition ties with it on the directory.
+        ("src/io/reader_test.py", ["load", "open_reader"], "same_dir"),
+        # A test named in the batch holds a fake: its file ties with the source file.
+        ("tests/test_io.py", ["load", "open_reader", "test_roundtrip"], "same_file"),
+        # A generated module beside the source definition.
+        ("src/io/reader_pb2.py", ["load", "open_reader"], "same_dir"),
+    ],
+)
+def test_a_helper_beside_a_source_definition_does_not_keep_it_from_being_placed(
+    fake_path, names, picked_by
+):
+    placing_path = "src/io/reader.py" if picked_by == "same_file" else "src/io/open.py"
+    rows = [
+        _row("load-reader", "src.io.reader::Reader::load", "src/io/reader.py"),
+        _row("load-fake", "fakes::FakeReader::load", fake_path),
+        _row("load-cache", "lib.cache::Cache::load", "lib/cache.py"),
+        _row("open", "src.io::open_reader", placing_path),
+        _row("roundtrip", "tests.test_io::test_roundtrip", "tests/test_io.py"),
+    ]
+    load = _target(out := _edit(_Repo(rows), names=names), "load")
+    assert [out.definitions[i].unit_id for i in load.definition_indices] == ["load-reader"]
+    assert (load.status, load.picked_by) == ("resolved", picked_by)
+    assert [c["path"] for c in load.candidates] == [fake_path, "lib/cache.py"]
+
+
+def test_one_source_definition_is_placed_only_by_its_own_file_or_directory():
+    rows = [
+        _row("load-reader", "src.io.reader::Reader::load", "src/io/reader.py"),
+        _row("load-fake", "tests.test_io::FakeReader::load", "tests/test_io.py"),
+        _row("open", "src.io::open_reader", "src/io/open.py"),
+        _row("roundtrip", "tests.test_io::test_roundtrip", "tests/test_io.py"),
+    ]
+    near_source = _target(_edit(_Repo(rows), names=["load", "open_reader"]), "load")
+    assert (near_source.picked_by, near_source.definition_indices) == ("same_dir", [0])
+    assert [c["path"] for c in near_source.candidates] == ["tests/test_io.py"]
+    near_fake = _target(out := _edit(_Repo(rows), names=["load", "test_roundtrip"]), "load")
+    assert [out.definitions[i].unit_id for i in near_fake.definition_indices] == [
+        "load-reader",
+        "load-fake",
+    ]
+    assert not near_fake.candidates and "picked_by" not in near_fake.model_dump()
 
 
 def test_a_test_in_the_batch_places_a_name_only_test_paths_define():
@@ -239,7 +320,7 @@ def test_a_single_name_returns_every_definition():
     assert out.ambiguous and not out.candidates and not out.edit_targets
 
 
-def test_a_batch_of_names_with_one_definition_each_serves_the_reply_it_served_before():
+def test_a_batch_of_single_definition_names_carries_no_picked_by_and_no_candidates():
     rows = [
         _row("open", "pkg.a.x::open_reader", "pkg/a/x.py"),
         _row("close", "pkg.a.y::close_reader", "pkg/a/y.py"),
