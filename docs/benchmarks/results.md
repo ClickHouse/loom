@@ -1452,6 +1452,7 @@ PYTHONPATH=$PWD .venv/bin/python bench/local_relation_extraction.py --arms chat 
 # erase the namespaces under --loom-run afterwards
 PYTHONPATH=$PWD .venv/bin/python bench/local_relation_extraction.py --arms loom-stated \
     --span-model fastino/gliner2-large-v1 --threshold 0.6 --loom-url http://localhost:7777
+mkdir -p bench/out
 python3 - > bench/out/sample60.jsonl <<'SAMPLE'
 import collections, json
 seen = collections.Counter()
