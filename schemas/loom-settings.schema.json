@@ -3360,7 +3360,7 @@
           "default": 20.0,
           "exclusiveMinimum": 0,
           "type": "number",
-          "description": "Seconds for local connection stops, including their source retirement writes."
+          "description": "Seconds for local connection stops, including their source retirement writes; owner erasure after those stops and revocations gets the same bound again."
         },
         "knowledge_crawl_directory_max_pages": {
           "default": 256,

@@ -334,7 +334,9 @@ def is_primary(value: Any) -> bool:
 
 async def delete(uid: str) -> bool:
     """A SCIM DELETE: the user is deactivated and answers 404 from now on.
-    A retry of one whose token step failed finishes it, and still answers 404."""
+    A retry of one whose token step failed finishes it, and still answers 404. While the
+    user owns source worker history, it and every retry answer 409 after the stops and
+    revocations."""
     cleanup_row: dict[str, Any] | None = None
     try:
         async with _held(_user_lease(uid)):

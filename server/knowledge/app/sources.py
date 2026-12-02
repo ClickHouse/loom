@@ -1261,9 +1261,9 @@ async def deactivate_namespace_sources(org: str, namespace: str) -> list[str]:
 
     for src in found:
         if domain.is_worker_source(src):
-            await store.insert_source(
-                dataclasses.replace(src, active=False, credential_enc="", secret_enc="")
-            )
+            # Inactive without credentials, or a crawl approval a partial marker carries;
+            # nothing is queued.
+            await store.insert_source(_retired(src, src.pending_delete))
             continue
         pending = await _queue_retirement(src) if src.access == domain.MIRRORED_ACCESS else False
         await retire(src)

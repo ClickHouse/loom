@@ -118,6 +118,26 @@ def test_namespace_retirement_retires_a_worker_row_in_place(
     assert worker.worker_history == before[worker_key].worker_history
 
 
+def test_namespace_retirement_clears_a_crawl_approval_on_a_worker_marked_row(
+    fake: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, worker_key = _seed_worker_row(fake, False)
+    fake.rows[worker_key] = dataclasses.replace(
+        fake.rows[worker_key],
+        credential_mode="crawl",
+        approval_enc="sealed-approval",
+        registrant_subject="admin",
+    )
+
+    async def forbidden(*args: Any, **kwargs: Any) -> bool:
+        raise AssertionError("native retirement cannot queue worker cleanup")
+
+    monkeypatch.setattr(sources, "_queue_retirement", forbidden)
+    asyncio.run(sources.deactivate_namespace_sources(ORG, NS))
+    worker = fake.rows[worker_key]
+    assert not worker.active and not worker.approval_enc and not worker.registrant_subject
+
+
 @pytest.mark.parametrize("legacy_only", [False, True])
 def test_remove_refuses_a_worker_row_before_authorization(
     fake: Any, monkeypatch: pytest.MonkeyPatch, legacy_only: bool

@@ -407,13 +407,6 @@ async def _stop_locked(account: ConnectedAccount, *, strict: bool = False) -> Co
 _WORKER_HISTORY_HELD = "an owner has worker source history; erasure needs worker-aware cleanup"
 
 
-async def _refuse_owner_worker_history(org: str, subject: str) -> None:
-    """Owner erasure deletes native rows only; this build cannot erase a worker row, so
-    the owner's worker history, in any namespace, refuses erasure until it can."""
-    if await source_store.worker_history_exists(owner=(org, subject)):
-        raise PreconditionFailedError(_WORKER_HISTORY_HELD)
-
-
 async def _erase_locked(account: ConnectedAccount, *, keep_marker: bool) -> None:
     from server.erasure.app.connected_accounts import require_erased, require_sources_erased
     from server.knowledge.app import sources as source_ops
@@ -427,7 +420,10 @@ async def _erase_locked(account: ConnectedAccount, *, keep_marker: bool) -> None
     ):
         raise unavailable()
     if not keep_marker:
-        await _refuse_owner_worker_history(account.org, account.subject)
+        # Owner erasure deletes native rows only; this build cannot erase a worker row,
+        # so the owner's worker history, in any namespace, refuses erasure until it can.
+        if await source_store.worker_history_exists(owner=(account.org, account.subject)):
+            raise PreconditionFailedError(_WORKER_HISTORY_HELD)
         for namespace in await source_store.connected_owner_namespaces(
             account.org, account.subject, account.kind
         ):
@@ -516,10 +512,12 @@ async def stop_subjects(
     erase_owner: bool = False,
     respect_cutoff: bool = False,
 ) -> None:
-    """Revocation callers pass every spelling they covered, including repeat/error tails."""
+    """Revocation callers pass every spelling they covered, including repeat/error tails.
+    With `erase_owner`, an owner with worker history this build cannot erase raises
+    PreconditionFailedError after every stop and revocation."""
     set_query_tag("knowledge.connected_accounts.stop_subjects")
     ended = []
-    stopped: list[ConnectedAccount] = []
+    stopped_accounts: list[ConnectedAccount] = []
     async with asyncio.timeout(settings.knowledge_connected_stop_timeout_s):
         found = await store.owned(subjects, org=org)
         if respect_cutoff:
@@ -548,7 +546,7 @@ async def stop_subjects(
                         if revoke
                         else ""
                     )
-                    stopped.append(await _stop_locked(current))
+                    stopped_accounts.append(await _stop_locked(current))
                     ended.append((current, credential))
     if revoke:
         # All local owners and sources are fenced before the first slow provider call.
@@ -556,13 +554,13 @@ async def stop_subjects(
         for account, credential in ended:
             await _revoke(account, credential=credential, deadline=deadline)
     if erase_owner:
-        await _erase_stopped_owners(subjects, found, stopped, org)
+        await _erase_stopped_owners(subjects, found, stopped_accounts, org)
 
 
 async def _erase_stopped_owners(
     subjects: list[str],
     found: list[ConnectedAccount],
-    stopped: list[ConnectedAccount],
+    stopped_accounts: list[ConnectedAccount],
     org: str | None,
 ) -> None:
     """Erase the owners whose accounts this call stopped and revoked, holding back an owner
@@ -571,7 +569,7 @@ async def _erase_stopped_owners(
     async with asyncio.timeout(settings.knowledge_connected_stop_timeout_s):
         # A listing that cannot be read erases nothing; the stops and revocations stand.
         held = await _worker_owners_covered(subjects, found, org)
-        for account in stopped:
+        for account in stopped_accounts:
             owner = (account.org, account.subject)
             if owner in held:
                 continue
@@ -589,8 +587,8 @@ async def _erase_stopped_owners(
     # A held owner refuses when this call stopped one of its accounts or it has none listed
     # here; one whose accounts the revocation cutoff left untouched is not being erased.
     listed = {(account.org, account.subject) for account in found}
-    erased = {(account.org, account.subject) for account in stopped}
-    if any(owner in erased or owner not in listed for owner in held):
+    stopped_owners = {(account.org, account.subject) for account in stopped_accounts}
+    if any(owner in stopped_owners or owner not in listed for owner in held):
         raise PreconditionFailedError(_WORKER_HISTORY_HELD)
 
 
