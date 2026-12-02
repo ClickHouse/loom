@@ -133,8 +133,8 @@ its default first:
   and each upstream request. A read never runs longer than
   `read_limits.timeout_seconds` (at most 30) or its grant.
 - `max_pages` (8, 32): `tools/list` discovery pages.
-- `max_results` (100, 1000): tools in discovery, per page and in total, and content
-  parts of a `resources/read` reply.
+- `max_results` (100, 1000): tools in discovery, per page and in total, and
+  content parts of a `resources/read` reply.
 - `max_content_bytes` (1,000,000, 4,000,000): the document text.
 - `max_wire_bytes` (4,000,000, 16,000,000): all upstream response bytes in one
   read. At the default, the 16 MiB budget above allows at most four concurrent

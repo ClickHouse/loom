@@ -734,8 +734,9 @@ class _PinnedTransport(httpx.AsyncBaseTransport):
                 if resolving:
                     await self._authorize()
                 else:
-                    # A catalog change since the first check still stops the send.
+                    # A failure recorded since the check, or the deadline, stops the send.
                     self._check_state()
+                # A stale tool catalog refuses a tools/call here.
                 expects_post_reply = self._expects_post_reply(request.method, body)
                 response = await self.inner.handle_async_request(outgoing)
                 self._check_state()

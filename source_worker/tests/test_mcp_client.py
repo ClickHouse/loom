@@ -317,6 +317,26 @@ async def test_revoked_access_reaches_no_upstream_before_the_first_request(
 
 
 @pytest.mark.asyncio
+async def test_an_established_session_checks_the_credential_once_per_request(
+    pin: list[str],
+) -> None:
+    source = _Source()
+    checks = 0
+
+    async def current() -> None:
+        nonlocal checks
+        checks += 1
+
+    config = MCPSourceConfig(_ENDPOINT, approved_resource_ids=(_DOCUMENT,))
+    async with MCPSourceClient(config, None, validate_access=current, _transport=source) as c:
+        await c.read(_DOCUMENT)
+        before, requests = checks, len(source.calls)
+        await c.read(_DOCUMENT)
+        # Around the operation, then once for its single upstream request.
+        assert (checks - before, len(source.calls) - requests) == (3, 1)
+
+
+@pytest.mark.asyncio
 async def test_revocation_during_name_resolution_sends_nothing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
