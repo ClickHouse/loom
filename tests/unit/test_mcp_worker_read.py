@@ -129,6 +129,8 @@ class TestWorkerReadChannel(unittest.IsolatedAsyncioTestCase):
             ("é" * 2_000_001, None, "unsupported"),
             ("a" * 4_000_001, None, "unsupported"),
             ("é" * 2_000_001, "0" * 64, "denied"),
+            # The worker answers an empty document as unsupported; Loom does too.
+            ("", None, "unsupported"),
         )
         for too_large, digest, reason in cases:
             with self.subTest(chars=len(too_large), reason=reason):

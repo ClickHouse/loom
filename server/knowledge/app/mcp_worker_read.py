@@ -34,7 +34,7 @@ def live_grant_seconds(live_timeout_s: float) -> int:
     return math.ceil(live_timeout_s) + 1 + _CLOCK_SKEW_S
 
 
-_Statuses: dict[int, WorkerFailure] = {
+_STATUSES: dict[int, WorkerFailure] = {
     401: "denied",
     403: "denied",
     409: "reconnect",
@@ -117,8 +117,8 @@ class WorkerDocument(BaseModel):
         repr=False
     )
     title: Annotated[str, StringConstraints(max_length=4096)] = Field(repr=False)
-    # The UTF-8 byte budget is checked after the digest, so oversize reads are unsupported.
-    text: Annotated[str, StringConstraints(min_length=1)] = Field(repr=False)
+    # The digest binds it; an empty or oversize text is checked after it, as unsupported.
+    text: str = Field(repr=False)
     revision: Annotated[str, StringConstraints(max_length=2048)] | None = Field(repr=False)
     source_link: Annotated[str, StringConstraints(max_length=2048)] | None = Field(repr=False)
     mime_type: Annotated[str, StringConstraints(min_length=1, max_length=128)]
@@ -147,7 +147,8 @@ def _validate_reading(payload: bytearray, scope: WorkerReadScope, issued: _Issue
         digest = hashlib.sha256(content).hexdigest()
         if digest != reading.content_sha256:
             raise WorkerReadRefused("denied")
-        if len(content) > MAX_LIVE_TEXT_BYTES:
+        # The worker answers an empty document as unsupported; one that arrives is too.
+        if not content or len(content) > MAX_LIVE_TEXT_BYTES:
             raise WorkerReadRefused("unsupported")
         return reading
     except (ValidationError, UnicodeError):
@@ -209,7 +210,7 @@ class WorkerReadChannel:
         data = bytearray()
         async with self._client.stream("POST", url, headers=headers) as response:
             if response.status_code != 200:
-                raise WorkerReadRefused(_Statuses.get(response.status_code, "denied"))
+                raise WorkerReadRefused(_STATUSES.get(response.status_code, "denied"))
             if (
                 response.headers.get("content-encoding", "identity") != "identity"
                 or response.headers.get("content-type", "").partition(";")[0] != "application/json"

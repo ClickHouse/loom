@@ -112,17 +112,17 @@ this request individually` and answers the rest. A live request has its own read
 deadline and admission limit, a bounded delivery budget after the read, and no durable
 payload queue. Loom checks the size of the document before publication. Document text is
 limited to 4,000,000 UTF-8 bytes, and the encoded document with its escaped MCP text
-copy to 16 MiB. A document beyond either limit returns `unsupported` with no document.
-Delivery rechecks authority for each 512 KiB chunk within the publication deadline. When
-that deadline passes during delivery, the client gets a truncated response after the
-status line, not `timeout`. A slow client, slow authority reads, a source write holding
-the source lock, or a revocation between chunks can each cause it. The transports also
-reject echoed argument names and MCP request IDs that exceed their size limits or cannot
-be encoded as UTF-8. Loom returns ignored argument names to the caller without logging
-or caching them. Denial, reconnect, saturation, unavailable and timeout remain distinct
-outcomes. Team viewers without current source enrollment see the same denial for
-selected and unselected IDs. Every refusal returns the explicit status, never a stored
-copy.
+copy to 16 MiB. A document beyond either limit, or an empty one, returns `unsupported`
+with no document. Delivery rechecks authority for each 512 KiB chunk within the
+publication deadline. When that deadline passes during delivery, the client gets a
+truncated response after the status line, not `timeout`. A slow client, slow authority
+reads, a source write holding the source lock, or a revocation between chunks can each
+cause it. The transports also reject echoed argument names and MCP request IDs that
+exceed their size limits or cannot be encoded as UTF-8. Loom returns ignored argument
+names to the caller without logging or caching them. Denial, reconnect, saturation,
+unavailable and timeout remain distinct outcomes. Team viewers without current source
+enrollment see the same denial for selected and unselected IDs. Every refusal returns
+the explicit status, never a stored copy.
 
 Each worker resolves approved profiles to its own endpoint and read mappings.
 Resource reads and validated tool reads share the same bounds. Caller input and
