@@ -186,8 +186,8 @@ async def configure(
     repo: str,
     token: str,
     allowed_repos: set[str],
-    provider_name: str = "github",
-    open_repos: set[str] | frozenset[str] = frozenset(),
+    provider_name: str,
+    open_repos: set[str] | frozenset[str],
     max_pages: int = 5,
 ) -> None:
     spec = _PROVIDERS.get(provider_name)

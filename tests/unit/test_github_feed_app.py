@@ -224,6 +224,8 @@ async def test_old_configure_observation_cannot_overwrite_newer_private_state(en
             repo="widgets/repo",
             token="read-only-secret",
             allowed_repos={"widgets/repo"},
+            provider_name="github",
+            open_repos=set(),
         )
     assert env.row["is_private"] == 1 and not env.writes
 
@@ -328,6 +330,8 @@ async def test_configure_reused_repository_name_hides_previous_identity(env, mon
             repo="widgets/repo",
             token="read-only-secret",
             allowed_repos={"widgets/repo"},
+            provider_name="github",
+            open_repos=set(),
         )
     assert env.row["available"] == 0
     assert env.row["visible_until"] == app.domain.EPOCH
@@ -349,6 +353,8 @@ async def test_name_reuse_hides_current_row_even_if_snapshot_revision_changed(en
             repo="widgets/repo",
             token="read-only-secret",
             allowed_repos={"widgets/repo"},
+            provider_name="github",
+            open_repos=set(),
         )
     assert env.row["available"] == 0 and env.row["token_enc"] == "rotated-secret"
 
@@ -388,6 +394,8 @@ async def test_private_observation_tightens_access_after_revision_change(env, mo
                 repo="widgets/repo",
                 token="read-only-secret",
                 allowed_repos={"widgets/repo"},
+                provider_name="github",
+                open_repos=set(),
             )
         else:
             await sync()
@@ -424,6 +432,8 @@ async def test_configure_preserves_registered_repository_spelling(env, monkeypat
         repo="widgets/REPO",
         token="read-only-secret",
         allowed_repos={registered},
+        provider_name="github",
+        open_repos=set(),
     )
     assert env.row["repository"] == registered
     data = dict(number=1, created_at=NOW.isoformat(), updated_at=NOW.isoformat())
@@ -455,6 +465,8 @@ async def test_configure_refuses_one_page_before_any_provider_request(env, monke
             token="read-only-secret",
             allowed_repos={"widgets/repo"},
             max_pages=1,
+            provider_name="github",
+            open_repos=set(),
         )
     app.provider.metadata.assert_not_awaited()
     assert not env.writes
@@ -504,6 +516,8 @@ async def test_configure_replays_content_only_when_repository_becomes_public(
         repo="widgets/repo",
         token="read-only-secret",
         allowed_repos={"widgets/repo"},
+        provider_name="github",
+        open_repos=set(),
     )
     replay = before_private and not after_private
     assert app.json.loads(env.row["cursors"]) == ({} if replay else cursors)
@@ -608,6 +622,8 @@ async def test_github_configure_on_a_version_two_record_writes_its_provider(env,
         repo="widgets/repo",
         token="read-only-secret",
         allowed_repos={"widgets/repo"},
+        provider_name="github",
+        open_repos=set(),
     )
     assert [(row["repository"], row["provider"]) for row in markers] == [("widgets/repo", "github")]
     assert markers[0]["actor"] == "process:tracker-github-feed"

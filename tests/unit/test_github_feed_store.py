@@ -162,6 +162,8 @@ async def test_repository_controls_replace_persisted_rows_despite_clock_rollback
             token="rotated-read-only-secret",
             allowed_repos={"widgets/repo"},
             max_pages=7,
+            provider_name="github",
+            open_repos=set(),
         )
     else:
         assert await app._publish(
