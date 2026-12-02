@@ -18,7 +18,8 @@ Arms (`--arms`, comma-separated):
           from a local directory.
   chat    a local chat model behind an OpenAI-compatible endpoint
           (`--chat-base-url`, `--chat-model`), asked for the declared types as
-          JSON. Its compute is the model server's, so memory is not reported.
+          JSON. No credential is sent unless `--chat-token-env` names the
+          variable that holds one. Its compute is the model server's, so memory is not reported.
   loom-extract
           each note through `memory.set_from_messages` on a Loom server
           (`--loom-url`), so the server's own extractor (`LOOM_LLM_PROVIDER`,
@@ -28,8 +29,8 @@ Arms (`--arms`, comma-separated):
           and `relations`, read back with `facts.list`; `round_trip_lost` lists
           each written relation that did not come back.
 
-The Loom arms write one namespace per note under `--loom-run`; erase them after
-the run. The graph keeps no entity types and stores names normalised, so an
+The Loom arms write one namespace per arm and note under `--loom-run`; erase
+them after the run. The graph keeps no entity types and stores names normalised, so an
 endpoint read back takes the span and type of the entity it names among those the
 writer stated: the span model's for loom-stated, the labels for loom-extract,
 whose entity scores are therefore an upper bound. A Loom arm's entities are the
@@ -626,11 +627,16 @@ class ChatArm:
 
     in_process = False
 
-    def __init__(self, base_url: str, model: str, timeout_s: float) -> None:
+    def __init__(self, base_url: str, model: str, timeout_s: float, token_env: str = "") -> None:
         self._url = base_url.rstrip("/") + "/chat/completions"
         self._model, self._timeout_s = model, timeout_s
+        # No credential unless the caller names one for this endpoint: an inherited
+        # provider key must not reach an arbitrary model server.
+        self._token_env = token_env
         self.version = model
         self._client: Any = None
+        # Each reply, so a parser change can rescore the arm without the model.
+        self.extra: dict[str, Any] = {"chat_replies": []}
 
     def _ask(self, text: str) -> str:
         body = {
@@ -641,11 +647,11 @@ class ChatArm:
                 {"role": "user", "content": text},
             ],
         }
-        key = os.environ.get("OPENAI_API_KEY", "")
-        headers = {"Authorization": f"Bearer {key}"} if key else {}
-        reply = self._client.post(self._url, json=body, headers=headers)
-        reply.raise_for_status()
-        return str(reply.json()["choices"][0]["message"]["content"])
+        from _http import post_json
+
+        token = os.environ.get(self._token_env, "") if self._token_env else ""
+        reply = post_json(self._client, self._url, body, token=token, timeout_s=self._timeout_s)
+        return str(reply["choices"][0]["message"]["content"])
 
     def load(self) -> None:
         if not self._model:
@@ -653,14 +659,17 @@ class ChatArm:
         try:
             import httpx
 
-            self._client = httpx.Client(timeout=self._timeout_s)
+            if self._client is None:
+                self._client = httpx.Client(timeout=self._timeout_s)
             self._ask("checkout-api depends on ledger-db.")
         except Exception as e:  # noqa: BLE001 — an unreachable model server is a reported outcome
             raise ExtractorUnavailable(f"{type(e).__name__}: {e}") from e
 
     def extract(self, text: str) -> Extraction:
         try:
-            return parse_chat_reply(text, self._ask(text))
+            reply = self._ask(text)
+            self.extra["chat_replies"].append(reply)
+            return parse_chat_reply(text, reply)
         except Exception as e:  # noqa: BLE001 — one bad reply skips its note, not the run
             raise NoteSkipped(f"{type(e).__name__}: {e}") from e
 
@@ -668,16 +677,21 @@ class ChatArm:
 def parse_chat_reply(text: str, reply: str) -> Extraction:
     """The reply's last non-empty JSON object as spans of `text`; an entity not found in the
     note is dropped. Some models print an empty object before the answer."""
-    decoder, objects, at = json.JSONDecoder(), [], reply.index("{")
-    while at >= 0:
-        obj, end = decoder.raw_decode(reply, at)
-        objects.append(obj)
-        at = reply.find("{", end)
+    decoder, objects, brace = json.JSONDecoder(), [], reply.index("{")
+    while brace >= 0:
+        try:
+            obj, end = decoder.raw_decode(reply, brace)
+            objects.append(obj)
+        except json.JSONDecodeError:
+            end = brace + 1  # a brace in the prose around the answer
+        brace = reply.find("{", end)
     data: dict[str, Any] = next((o for o in reversed(objects) if o), {})
     by_surface: dict[str, Entity] = {}
     taken: list[Entity] = []
     lowered = text.lower()
-    for raw in data.get("entities") or []:
+    # Longest first: a short name listed before a longer one holding it must not take its span.
+    listed = [r for r in data.get("entities") or [] if isinstance(r, dict)]
+    for raw in sorted(listed, key=lambda r: -len(str(r.get("text", "")))):
         surface, kind = str(raw.get("text", "")), str(raw.get("type", ""))
         if not surface or kind not in ENTITY_TYPES or surface.lower() in by_surface:
             continue
@@ -713,6 +727,7 @@ _LOOM_RELATIONS = {
     "read_from": ("depends_on", False),
     "call": ("depends_on", False),
     "use": ("depends_on", False),
+    "back": ("depends_on", True),
 }
 
 
@@ -721,7 +736,9 @@ def _named(text: str, stated: tuple[Entity, ...] | list[Entity], name: str) -> l
     graph keeps no entity types and stores names normalised ("audit-postgres" as
     "audit-postgre"), so an endpoint is read as a stated entity its name falls in."""
     lowered = text.lower()
-    forms = [f for f in dict.fromkeys((name, name.replace("_", "-"), name.replace("_", " "))) if f]
+    # The extractor writes a name with hyphens, spaces or underscores, whatever the note's.
+    variants = (name, re.sub(r"[ _-]", "-", name), re.sub(r"[ _-]", " ", name))
+    forms = [f for f in dict.fromkeys(variants) if f]
     spelled = [e for e in stated if lowered[e.start : e.end] in forms]
     near: list[Entity] = []
     for form in forms:
@@ -789,6 +806,7 @@ class LoomExtractArm:
     read back with `facts.list`."""
 
     in_process = False
+    name = "loom-extract"
 
     def __init__(self, notes: list[Note], base_url: str, run: str) -> None:
         self._by_text = {n.text: n for n in notes}
@@ -832,7 +850,8 @@ class LoomExtractArm:
 
     def extract(self, text: str) -> Extraction:
         note = self._by_text[text]
-        namespace = f"{self._run}-{note.id}"
+        # Per arm too: arms run in one invocation must not read each other's triples.
+        namespace = f"{self._run}-{self.name}-{note.id}"
         try:
             stated = self._write(note, namespace)
             listed = self._post(
@@ -856,6 +875,8 @@ class LoomExtractArm:
 class LoomStatedArm(LoomExtractArm):
     """The span model's candidates written through `memory.set` as `entities` and
     `relations`, read back from the graph. Reports each relation that did not come back."""
+
+    name = "loom-stated"
 
     def __init__(self, notes: list[Note], base_url: str, run: str, spans: SpansArm) -> None:
         super().__init__(notes, base_url, run)
@@ -894,8 +915,9 @@ class LoomStatedArm(LoomExtractArm):
 
 
 # A revision's close is a mutation the next read may not see yet: the graph is read at
-# once and again after `--settle-s`.
-RETIRE_STEPS = ("set", "revise_at_once", "revise", "delete", "erase")
+# once and again after `--settle-s`. `revise_walk` judges the settled traversal apart:
+# it walks co-occurrence edges, not the relations `facts.list` reads.
+RETIRE_STEPS = ("set", "revise_at_once", "revise", "revise_walk", "delete", "erase")
 
 
 def judge_retire(
@@ -907,7 +929,8 @@ def judge_retire(
     """Whether the graph holds what the source states after each step. `reads` maps a step
     to the `facts.list` rows and the `facts.traverse` entities read after it: after the write
     every relation is there; after the revision the kept ones are and the dropped ones are
-    not; after the delete and the erasure nothing is."""
+    not, and the settled traversal from the seed no longer reaches a dropped relation's
+    tail (`revise_walk`); after the delete and the erasure nothing is."""
     stated = [e for r in written for e in (r.head, r.tail)]
     kept = [r for r in written if r not in dropped]
 
@@ -921,7 +944,11 @@ def judge_retire(
             return not lost_in_graph(text, kept, back) and len(gone) == len(dropped)
         return not rows and not nodes
 
-    return {step: holds(step) for step in reads}
+    verdict = {step: holds(step) for step in reads}
+    if "revise" in reads:
+        walked = {e for node in reads["revise"][1] for e in _named(text, stated, node)[:1]}
+        verdict["revise_walk"] = not any(r.tail in walked for r in dropped)
+    return verdict
 
 
 def _read_graph(loom: Any, namespace: str, seed: str) -> tuple[list[dict[str, Any]], list[str]]:
@@ -940,7 +967,7 @@ def check_retire(notes: list[Note], args: argparse.Namespace) -> list[dict[str, 
     loom.load()
     results = []
     for note in (n for n in notes if len(n.relations) >= 2):
-        namespace, key = f"{args.loom_run}-{note.id}", f"note-{note.id}"
+        namespace, key = f"{args.loom_run}-retire-{note.id}", f"note-{note.id}"
         written, dropped = list(note.relations), [note.relations[0]]
         seed = note.text[note.relations[0].head.start : note.relations[0].head.end]
         reads: dict[str, tuple[list[dict[str, Any]], list[str]]] = {}
@@ -1016,7 +1043,9 @@ def build_arm(name: str, notes: list[Note], args: argparse.Namespace) -> Any:
     if name == "spans":
         return SpansArm(args.span_model, args.threshold)
     if name == "chat":
-        return ChatArm(args.chat_base_url, args.chat_model, args.chat_timeout_s)
+        return ChatArm(
+            args.chat_base_url, args.chat_model, args.chat_timeout_s, args.chat_token_env
+        )
     if name == "loom-extract":
         return LoomExtractArm(notes, args.loom_url, args.loom_run)
     if name == "loom-stated":
@@ -1098,6 +1127,8 @@ def _child_argv(name: str, result_path: str, args: argparse.Namespace) -> list[s
         args.chat_model,
         "--chat-timeout-s",
         str(args.chat_timeout_s),
+        "--chat-token-env",
+        args.chat_token_env,
         "--loom-url",
         args.loom_url,
         "--loom-run",
@@ -1194,6 +1225,11 @@ def main() -> int:
     parser.add_argument("--chat-base-url", default="http://localhost:11434/v1")
     parser.add_argument("--chat-model", default="")
     parser.add_argument("--chat-timeout-s", type=float, default=120.0)
+    parser.add_argument(
+        "--chat-token-env",
+        default="",
+        help="variable holding a bearer token for --chat-base-url; none is sent by default",
+    )
     parser.add_argument("--loom-url", default="http://localhost:7777")
     parser.add_argument(
         "--loom-run",
@@ -1217,7 +1253,8 @@ def main() -> int:
         print(render_retire(results))
         if args.out:
             args.out.parent.mkdir(parents=True, exist_ok=True)
-            args.out.write_text(json.dumps({"check_retire": results}, indent=2) + "\n")
+            report = {"settle_s": args.settle_s, "check_retire": results}
+            args.out.write_text(json.dumps(report, indent=2) + "\n")
         return 0
     if args.write_fixture:
         print(f"wrote {write_fixture(args.dataset)} notes -> {args.dataset}")

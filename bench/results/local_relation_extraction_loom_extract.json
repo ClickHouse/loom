@@ -1,5 +1,5 @@
 {
-  "dataset": "bench/out/_t07_sample60.jsonl",
+  "dataset": "bench/out/sample60.jsonl",
   "hardware": {
     "machine": "x86_64",
     "system": "Linux-6.18.33.2-microsoft-standard-WSL2-x86_64-with-glibc2.36",
@@ -14,13 +14,13 @@
       "notes": 60,
       "coverage": 1.0,
       "entity_precision": 1.0,
-      "entity_recall": 0.0896,
+      "entity_recall": 0.1045,
       "span_accuracy": 1.0,
       "relation_precision": 1.0,
-      "relation_recall": 0.1207,
+      "relation_recall": 0.1379,
       "relation_false_positives": 0,
       "wrong_direction": 0,
-      "corrections_per_note": 2.8833,
+      "corrections_per_note": 2.8333,
       "by_category": {
         "plain": {
           "notes": 10,
@@ -38,13 +38,13 @@
           "notes": 10,
           "coverage": 1.0,
           "entity_precision": 1.0,
-          "entity_recall": 0.2,
+          "entity_recall": 0.3,
           "span_accuracy": 1.0,
           "relation_precision": 1.0,
-          "relation_recall": 0.2,
+          "relation_recall": 0.3,
           "relation_false_positives": 0,
           "wrong_direction": 0,
-          "corrections_per_note": 2.4
+          "corrections_per_note": 2.1
         },
         "multi": {
           "notes": 10,

@@ -1,5 +1,5 @@
 {
-  "dataset": "/src/bench/fixtures/service_notes.jsonl",
+  "dataset": "bench/fixtures/service_notes.jsonl",
   "hardware": {
     "machine": "x86_64",
     "system": "Linux-6.18.33.2-microsoft-standard-WSL2-x86_64-with-glibc2.36",

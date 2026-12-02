@@ -6,6 +6,10 @@ import argparse
 import json
 import pathlib
 import sys
+import types
+
+import httpx
+import pytest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import local_relation_extraction as lre
@@ -133,7 +137,9 @@ def test_a_span_model_answer_becomes_spans_and_drops_untyped_or_undeclared_relat
 
 
 def test_an_arm_whose_model_cannot_be_loaded_is_reported_unavailable() -> None:
-    args = argparse.Namespace(chat_base_url="http://127.0.0.1:9", chat_model="", chat_timeout_s=1)
+    args = argparse.Namespace(
+        chat_base_url="http://127.0.0.1:9", chat_model="", chat_timeout_s=1, chat_token_env=""
+    )
     result = lre.run_arm("chat", [GOLD], args)
     assert result == {
         "arm": "chat",
@@ -192,6 +198,24 @@ def test_a_chat_reply_that_opens_with_an_empty_object_is_read_from_the_answer_af
     assert lre.parse_chat_reply(TEXT, reply).entities == [API]
 
 
+def test_a_short_name_listed_first_leaves_the_longer_name_its_span() -> None:
+    text = "cart depends on cart-service."
+    reply = json.dumps(
+        {
+            "entities": [
+                {"text": "cart", "type": "service"},
+                {"text": "cart-service", "type": "service"},
+            ]
+        }
+    )
+    assert lre.parse_chat_reply(text, reply).entities == [E(0, 4, "service"), E(16, 28, "service")]
+
+
+def test_a_brace_in_the_prose_around_a_chat_answer_does_not_skip_the_note() -> None:
+    answer = '{"entities": [{"text": "checkout-api", "type": "service"}]}'
+    assert lre.parse_chat_reply(TEXT, "Types: {service}. " + answer).entities == [API]
+
+
 def _fact(subject: str, relation: str, obj: str) -> dict[str, object]:
     return {"subject": subject, "relation": relation, "object": obj}
 
@@ -218,6 +242,14 @@ def test_a_loom_triple_becomes_a_declared_relation_between_the_stated_entities()
         lre.Relation(CART, "depends_on", LEDGER),
     ]
     assert got.entities == [TEAM, CART, LEDGER]
+    backs = lre.parse_loom_facts(
+        OWNED.text, OWNED.entities, [_fact("ledger-db", "back", "cart-service")]
+    )
+    assert backs.relations == [lre.Relation(CART, "depends_on", LEDGER)]
+    spaced = lre.parse_loom_facts(
+        OWNED.text, OWNED.entities, [_fact("cart service", "depend_on", "ledger db")]
+    )
+    assert spaced.relations == [lre.Relation(CART, "depends_on", LEDGER)]
 
 
 def test_a_loom_triple_of_another_relation_or_naming_no_stated_entity_is_dropped() -> None:
@@ -281,6 +313,54 @@ def test_each_step_of_a_source_s_life_passes_only_when_the_graph_holds_what_it_s
         "set": True,
         "revise_at_once": False,
         "revise": True,
+        "revise_walk": True,
         "delete": False,
         "erase": True,
     }
+    reads["revise"] = (both[1:], ["ledger-db", "payments team"])
+    assert not lre.judge_retire(OWNED.text, [owned, depends], [owned], reads)["revise_walk"]
+
+
+def test_the_chat_arm_sends_a_credential_only_when_one_is_named_for_its_endpoint(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sent: list[str | None] = []
+
+    def model_server(request: httpx.Request) -> httpx.Response:
+        sent.append(request.headers.get("authorization"))
+        return httpx.Response(200, json={"choices": [{"message": {"content": "{}"}}]})
+
+    monkeypatch.setenv("OPENAI_API_KEY", "provider-key")
+    monkeypatch.setenv("CHAT_TOKEN", "endpoint-key")
+    for token_env, header in (("", None), ("CHAT_TOKEN", "Bearer endpoint-key")):
+        arm = lre.ChatArm("http://model.test/v1", "m", 5, token_env)
+        arm._client = httpx.Client(transport=httpx.MockTransport(model_server))
+        arm.load()  # the warm-up request
+        arm.extract(TEXT)
+        assert sent == [header, header]
+        sent.clear()
+
+
+def test_loom_arms_in_one_invocation_write_and_read_namespaces_of_their_own() -> None:
+    graph: dict[str, list[dict[str, object]]] = {}
+
+    def server(op: str, body: dict[str, object]) -> dict[str, object]:
+        rows = graph.setdefault(str(body["namespace"]), [])
+        if op == "facts.list":
+            return {"rows": list(rows)}
+        rows.append(_fact("cart-service", "depend_on", "ledger-db"))
+        return {"llm_provider": "fake", "llm_model": "fake"}
+
+    depends = lre.Relation(CART, "depends_on", LEDGER)
+    spans = types.SimpleNamespace(
+        extract=lambda text: lre.Extraction(list(OWNED.entities), [depends])
+    )
+    arms = [
+        lre.LoomExtractArm([OWNED], "http://loom.test", "run"),
+        lre.LoomStatedArm([OWNED], "http://loom.test", "run", spans),
+    ]
+    for arm in arms:
+        arm._post = server
+        assert arm.extract(OWNED.text).relations == [depends]
+    assert sorted(graph) == ["run-loom-extract-n", "run-loom-stated-n"]
+    assert [len(rows) for rows in graph.values()] == [1, 1]
