@@ -869,14 +869,17 @@ async def diff_name_only(
     return nul_fields(out)[:limit]
 
 
-async def missing_commits(git_dir: str, shas: list[str]) -> list[str]:
+async def missing_commits(
+    git_dir: str, shas: list[str], *, timeout_s: float | None = None
+) -> list[str]:
     """The shas among `shas` the clone does not hold — one `cat-file
-    --batch-check`, read-only, in input order."""
+    --batch-check`, read-only, in input order, bounded by `timeout_s` (default
+    `code_git_timeout_s`)."""
     wanted = [x for x in dict.fromkeys(s.strip().lower() for s in shas) if _SHA40.fullmatch(x)]
     if not wanted:
         return []
     payload = ("\n".join(wanted) + "\n").encode()
-    out = await _git(git_dir, "cat-file", "--batch-check", stdin=payload)
+    out = await _git(git_dir, "cat-file", "--batch-check", stdin=payload, timeout_s=timeout_s)
     lines = out.splitlines()
     return [x for i, x in enumerate(wanted) if i >= len(lines) or " missing" in lines[i]]
 

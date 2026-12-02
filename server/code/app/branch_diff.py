@@ -232,6 +232,7 @@ async def _divergence(
     if not git_dir:
         return _unknown("no_git_mirror: this process holds no mirror of the repository")
     timeout_s = settings.code_branch_diff_divergence_timeout_s
+    deadline = asyncio.get_running_loop().time() + timeout_s
     try:
         merge_base, (ahead, behind) = await asyncio.gather(
             gitrepo.merge_base(git_dir, head, base, timeout_s=timeout_s),
@@ -239,23 +240,27 @@ async def _divergence(
         )
     except gitrepo.GitError as e:
         logger.debug("code.branch.diff: divergence of %s and %s: %s", ns, against, e)
-        return _unknown(await _why_unknown(git_dir, [head, base], e))
+        left = deadline - asyncio.get_running_loop().time()
+        return _unknown(await _why_unknown(git_dir, [head, base], e, left))
     if not merge_base:
         return _unknown("git_failed: no merge-base or count")
     return BranchDiffDivergence(state="known", merge_base=merge_base, ahead=ahead, behind=behind)
 
 
-async def _why_unknown(git_dir: str, heads: list[str], error: Exception) -> str:
+async def _why_unknown(git_dir: str, heads: list[str], error: Exception, left_s: float) -> str:
     """The reason a divergence read failed: a timeout, a head the mirror lacks (one
-    `cat-file --batch-check`, read only on this path), or git failing otherwise. The
-    reason names no path on the host."""
+    `cat-file --batch-check`, read only on this path, within the `left_s` seconds left of
+    the divergence budget), or git failing otherwise. The reason names no path on the
+    host."""
     from server.code.app.index import gitrepo
 
-    if "timed out" in str(error):
+    if "timed out" in str(error) or left_s <= 0:
         return "git_timeout"
     try:
-        missing = await gitrepo.missing_commits(git_dir, heads)
-    except gitrepo.GitError:
+        missing = await gitrepo.missing_commits(git_dir, heads, timeout_s=left_s)
+    except gitrepo.GitError as e:
+        if "timed out" in str(e):
+            return "git_timeout"
         missing = []
     if missing:
         return f"head_not_in_mirror: {', '.join(missing)}"

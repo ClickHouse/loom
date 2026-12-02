@@ -905,3 +905,33 @@ async def test_provenance_names_only_the_pinned_head(world) -> None:
         common._AS_OF_CACHE.pop((ORG, TRUNK))
     assert out.head.git_head == H[FEATURE] and out.as_of == {}
     assert out.against_as_of["commit"] == H[TRUNK]
+
+
+@pytest.mark.asyncio
+async def test_a_stalled_mirror_lookup_stays_inside_the_divergence_budget(
+    mirror, monkeypatch
+) -> None:
+    """The divergence reads fail at once, and the `cat-file` that looks for a missing head
+    then stalls. It gets what is left of the divergence budget, not the general Git
+    timeout, and the call answers."""
+    import asyncio
+
+    from server.code.app.index import gitrepo
+
+    monkeypatch.setattr(settings, "code_branch_diff_divergence_timeout_s", 0.5)
+    monkeypatch.setattr(settings, "code_git_timeout_s", 30.0)
+
+    async def stalled(git_dir: str, *args: str, timeout_s=None, **_kw: object) -> str:
+        if args[0] != "cat-file":
+            raise gitrepo.GitError("fatal: bad object")
+        limit = settings.code_git_timeout_s if timeout_s is None else timeout_s
+        try:
+            await asyncio.wait_for(asyncio.sleep(60), limit)
+        except TimeoutError:
+            raise gitrepo.GitError(f"git cat-file timed out after {limit}s") from None
+        return ""
+
+    monkeypatch.setattr(gitrepo, "_git", stalled)
+    out = await asyncio.wait_for(branch_diff.handle_code_branch_diff(call()), 5)
+    assert (out.divergence.state, out.divergence.reason) == ("unknown", "git_timeout")
+    assert out.files_changed == ["lib.py"]
