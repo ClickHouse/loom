@@ -468,14 +468,15 @@ async def _branch_namespace(
     """For a code tool's `namespace` spelled `<repository>@<branch>` (as
     `gates.with_branch_name` reads it on every transport): the namespace of that
     branch, written into `args`; the UNKNOWN_BRANCH result, ledgered, for a branch the
-    caller cannot read; None for any other name."""
+    caller cannot read; the refusal of the name given, ledgered as the server's, when
+    a read check could not run; None for any other name."""
     from server.transport import namespace_resolve as nr
 
     if "@" not in req_ns or not str(tool_name or "").startswith("loom_code_"):
         return None
 
-    async def readable(ns: str) -> bool:
-        return (await _may_read(auth, target_org, ns))[0]
+    async def readable(ns: str) -> tuple[bool, bool]:
+        return await _may_read(auth, target_org, ns)
 
     try:
         to = await nr.resolve_branch(target_org, req_ns.strip(), readable)
@@ -484,6 +485,13 @@ async def _branch_namespace(
 
         _ledger_refusal(tool_name, auth, error_code=e.code, org=target_org, consumer=consumer)
         return _ok(req.get("id"), refusal_result(e))
+    except PermissionError:
+        refusal = _not_accessible_result(tool_name, auth, req_ns, unverified=True)
+        code = str(refusal["structuredContent"]["code"])
+        _ledger_refusal(
+            tool_name, auth, error_code=code, org=target_org, server_fault=True, consumer=consumer
+        )
+        return _ok(req.get("id"), refusal)
     if to:
         args["namespace"] = to
     return to

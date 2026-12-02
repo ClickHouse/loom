@@ -96,7 +96,7 @@ _REVISION = re.compile(r"^(code-.+)-([0-9a-f]{7,40})$")
 
 
 async def resolve_branch(
-    org: str, name: str, may_read: Callable[[str], Awaitable[bool]]
+    org: str, name: str, may_read: Callable[[str], Awaitable[tuple[bool, bool]]]
 ) -> str | None:
     """The namespace `<repository or namespace>@<branch>` names, for a code call on
     any transport. None when `name` is not that form, names no configured repository,
@@ -106,10 +106,14 @@ async def resolve_branch(
     namespace that does hold one (an operator entry is not checked against the rule)
     is the name it spells, never a branch.
 
-    A branch the repository does not index, or that the caller may not read, raises
+    `may_read(namespace)` is the gate's read check, `(allowed, unverified)`. A branch
+    the repository does not index, or that the caller may not read, raises
     UnknownBranchError naming the branches the caller reads: one answer for both, so
-    it confirms no branch the caller cannot read. The gate still authorizes the
-    namespace this returns."""
+    it confirms no branch the caller cannot read. A check that could not run leaves
+    the branch unknown, so it is never answered as one that is not there: the gate's
+    PermissionError, marked `unverified`, and the request is the server's failure
+    (`server.auth.fail_closed`). The gate still authorizes the namespace this
+    returns."""
     from server.code.domain.index.repos import (
         RegistryUnread,
         entry_repo_key,
@@ -133,10 +137,18 @@ async def resolve_branch(
         members = repo_members(org, entry_repo_key(cfg.repo, cfg.git_remote))
     except RegistryUnread:
         return None
-    readable = [m for m in members if m.git_branch and await may_read(m.namespace)]
+    checks = [(m, await may_read(m.namespace)) for m in members if m.git_branch]
+    readable = [m for m, (allowed, _) in checks if allowed]
+    hit = next((m for m in readable if m.git_branch == branch), None)
+    if hit is None and any(unverified for _, (_, unverified) in checks):
+        from server.auth.fail_closed import note_answered_unverified
+
+        note_answered_unverified()
+        refused = PermissionError(f"the branches {name!r} names could not be checked")
+        setattr(refused, "unverified", True)  # noqa: B010 — PermissionError declares no field
+        raise refused
     if not readable:
         return None
-    hit = next((m for m in readable if m.git_branch == branch), None)
     if hit is None:
         names = [m.git_branch for m in readable]
         raise UnknownBranchError(

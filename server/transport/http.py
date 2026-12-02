@@ -377,11 +377,16 @@ async def _resolve_branch_name(
     (`gates.with_branch_name`), as `_resolve_personal` resolves `@me`: the request
     identity, the ledger rows and the gates after validation read the namespace the
     call runs on. A branch the caller cannot read is a 404 UNKNOWN_BRANCH naming those
-    it can."""
+    it can; a read check that could not run is the gate's 403 for a failed check."""
     try:
         return await gates.with_branch_name(op, args, call.auth)
     except UnknownBranchError as e:
         raise _refuse(op, call, e.status_code, error_code=e.code, e=e, detail=e.extra) from e
+    except PermissionError as e:
+        # Refused as `_authorize` refuses a code index whose check could not run: the
+        # server's failure, worth a retry, never a branch that is not there.
+        why = ar.reason_fields(str(args.get("namespace") or ""), unverified=True)
+        raise _refuse(op, call, 403, error_code=gates.ROLE_REFUSAL_CODE, e=e, detail=why) from e
     except LoomServerError as e:
         # A read the check could not make past its cache (a 503): counted against the
         # server, then answered as raised.

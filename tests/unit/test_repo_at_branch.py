@@ -54,9 +54,14 @@ def _registry(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("server.tracker.domain.namespaces.configured_namespaces", lambda: {})
 
 
-def _readable(unreadable: set[str] = frozenset()):  # type: ignore[assignment]
-    async def may_read(ns: str) -> bool:
-        return ns not in unreadable
+def _readable(unreadable: set[str] = frozenset(), unchecked: set[str] = frozenset()):  # type: ignore[assignment]
+    """The read check: refused on `unreadable`, and on `unchecked` refused because a read
+    it needed failed."""
+
+    async def may_read(ns: str) -> tuple[bool, bool]:
+        if ns in unchecked:
+            return False, True
+        return ns not in unreadable, False
 
     return may_read
 
@@ -152,6 +157,21 @@ def test_a_repository_the_caller_reads_no_branch_of_is_left_for_the_gate_to_refu
     assert _resolve("kj@26.7", everything) is None
 
 
+def test_a_check_that_could_not_run_is_the_servers_failure_never_an_unknown_branch() -> None:
+    """A branch whose read check failed may be readable: the refusal is the gate's, marked
+    unverified, and no list of branches is given from a partial check."""
+    for asked in ("kj@26.7", "kj@26.9"):
+        with pytest.raises(PermissionError) as e:
+            asyncio.run(nr.resolve_branch(ORG, asked, _readable(unchecked={"code-kj-26-7"})))
+        assert getattr(e.value, "unverified", False) is True, asked
+    with pytest.raises(PermissionError):  # no branch could be checked
+        everything = {"code-kj", "code-kj-26-7", "code-kj-26-10"}
+        asyncio.run(nr.resolve_branch(ORG, "kj@26.7", _readable(unchecked=everything)))
+    # The branch asked for was checked and is readable: it resolves.
+    got = asyncio.run(nr.resolve_branch(ORG, "kj@26.10", _readable(unchecked={"code-kj-26-7"})))
+    assert got == "code-kj-26-10"
+
+
 def test_a_registry_not_yet_read_resolves_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     def unread() -> list[Any]:
         raise repos.RegistryUnread("not read")
@@ -195,7 +215,13 @@ def probe(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     import server.code.app.member_writes as member_writes
     from server.transport import http as http_mod
 
-    seen: dict[str, Any] = {"authz": [], "ran": [], "ledger": [], "unreadable": set()}
+    seen: dict[str, Any] = {
+        "authz": [],
+        "ran": [],
+        "ledger": [],
+        "unreadable": set(),
+        "unchecked": set(),
+    }
 
     async def _handler(inp: Any) -> _Out:
         seen["ran"].append(inp.namespace)
@@ -216,6 +242,8 @@ def probe(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
             raise PermissionError("not a member")
 
     async def _may_read(auth: Any, org: str, ns: str) -> tuple[bool, bool]:
+        if ns in seen["unchecked"]:
+            return False, True
         return ns not in seen["unreadable"], False
 
     async def _noop(*_a: Any, **_k: Any) -> None:
@@ -302,9 +330,9 @@ def test_both_transports_authorize_and_run_on_the_namespace_a_branch_name_resolv
     assert probe["ran"] == ["code-kj-26-7", "code-kj-26-7"]
 
 
-def ledgered_rows(probe: dict[str, Any], monkeypatch: pytest.MonkeyPatch, name: str) -> list[Any]:
-    """The ledger rows of one served call on each transport that names `name`, as the
-    transports hand them to the event writer."""
+def _ledger_rows(probe: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    """The list the probe op's ledger rows land in from here on, as the transports hand
+    them to the event writer."""
     from server.observability import ledger
     from server.transport import http as http_mod
     from server.transport import mcp_tools
@@ -314,6 +342,12 @@ def ledgered_rows(probe: dict[str, Any], monkeypatch: pytest.MonkeyPatch, name: 
     for mod in (mcp_call, mcp_outcome):
         monkeypatch.setattr(mod, "_emit_mcp_event", mcp_tools._emit_mcp_event)
     monkeypatch.setattr(ledger, "_dispatch_event", lambda e: rows.append(e) or True)
+    return rows
+
+
+def ledgered_rows(probe: dict[str, Any], monkeypatch: pytest.MonkeyPatch, name: str) -> list[Any]:
+    """The ledger rows of one served call on each transport that names `name`."""
+    rows = _ledger_rows(probe, monkeypatch)
     assert _http(probe, "alice", name).status_code == 200
     assert _mcp(probe, "alice", name)["isError"] is False
     return [e for e in rows if e.operation == "code.test_branch_probe"]
@@ -360,6 +394,26 @@ def test_an_unreadable_or_unindexed_branch_is_refused_before_the_gate_on_both(
     assert probe["ledger"] == [("http", "UNKNOWN_BRANCH"), ("mcp", "UNKNOWN_BRANCH")] * 2
 
 
+def test_a_check_that_could_not_run_is_refused_as_the_servers_failure_on_both(
+    probe: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Not UNKNOWN_BRANCH, the caller's error: the gate's refusal, marked as the check's
+    failure, as the gate answers its own failed check on each transport."""
+    probe["unchecked"] = {"code-kj-26-7"}
+    rows = _ledger_rows(probe, monkeypatch)
+    r = _http(probe, "alice", "kj@26.7")
+    detail = r.json()["detail"]
+    assert r.status_code == 403 and detail["code"] == "AUTH_INSUFFICIENT", r.text
+    assert detail["retry"] is True and detail["category"] == "dependency"
+    out = _mcp(probe, "alice", "kj@26.7")
+    assert out["isError"] and out["structuredContent"]["code"] == "AUTH_INSUFFICIENT"
+    assert probe["authz"] == [] and probe["ran"] == []
+    assert [(e.transport, e.error_code, e.status_class) for e in rows] == [
+        ("http", "AUTH_INSUFFICIENT", "server"),
+        ("mcp", "AUTH_INSUFFICIENT", "server"),
+    ]
+
+
 def test_a_name_that_is_no_branch_form_reaches_the_gate_as_given(probe: dict[str, Any]) -> None:
     for name in ("code-kj", "nosuch@master"):
         _http(probe, "alice", name)
@@ -395,10 +449,18 @@ class _Auth:
         return True
 
 
-def _screen(monkeypatch: pytest.MonkeyPatch, tool: str, namespace: str, unreadable: set[str]):  # type: ignore[no-untyped-def]
+def _screen(  # type: ignore[no-untyped-def]
+    monkeypatch: pytest.MonkeyPatch,
+    tool: str,
+    namespace: str,
+    unreadable: set[str],
+    unchecked: set[str] = frozenset(),  # type: ignore[assignment]
+):
     from server.transport import mcp_auth
 
     async def may_read(auth: Any, org: str, ns: str) -> tuple[bool, bool]:
+        if ns in unchecked:
+            return False, True
         return ns not in unreadable, False
 
     monkeypatch.setattr(gates, "may_read", may_read, raising=False)
@@ -435,6 +497,21 @@ def test_the_mcp_screen_answers_unknown_branch_for_an_unreadable_or_unindexed_on
         body = refused["result"]["structuredContent"]
         assert body["code"] == "UNKNOWN_BRANCH" and body["branches"] == ["master", "26.10"]
         assert args["namespace"] == name  # nothing was rewritten
+
+
+def test_the_mcp_screen_refuses_a_check_that_could_not_run_as_the_servers_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.transport import mcp_auth
+
+    faults: list[bool] = []
+    monkeypatch.setattr(
+        mcp_auth, "_ledger_refusal", lambda *a, **k: faults.append(k.get("server_fault", False))
+    )
+    refused, args, _ = _screen(monkeypatch, "loom_code_search", "kj@26.7", set(), {"code-kj-26-7"})
+    assert refused is not None
+    assert refused["result"]["structuredContent"]["code"] == "AUTH_INSUFFICIENT"
+    assert args["namespace"] == "kj@26.7" and faults == [True]
 
 
 def test_the_mcp_screen_leaves_a_tracker_tool_alone(monkeypatch: pytest.MonkeyPatch) -> None:

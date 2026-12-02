@@ -210,7 +210,8 @@ async def with_branch_name(
     (`namespace_resolve.resolve_branch`), so HTTP and MCP resolve it alike before
     the gate authorizes the namespace it names, as it authorizes any other. A name
     that is not that form, or names no repository, is left for the gate to refuse.
-    Raises UnknownBranchError for a branch the caller cannot read. A copy."""
+    Raises UnknownBranchError for a branch the caller cannot read, and the gate's
+    PermissionError, marked `unverified`, when a read check could not run. A copy."""
     name = args.get("namespace")
     if not (isinstance(name, str) and "@" in name and op.name.startswith("code.")):
         return args
@@ -219,8 +220,8 @@ async def with_branch_name(
         return args
     from server.transport import namespace_resolve as nr
 
-    async def readable(ns: str) -> bool:
-        return auth is None or (await may_read(auth, org, ns))[0]
+    async def readable(ns: str) -> tuple[bool, bool]:
+        return (True, False) if auth is None else await may_read(auth, org, ns)
 
     resolved = await nr.resolve_branch(org, name.strip(), readable)
     return {**args, "namespace": resolved} if resolved else args
