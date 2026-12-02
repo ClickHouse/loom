@@ -429,12 +429,13 @@ test("LOOM_AUTO_SIGNUP=off keeps the helper from signing up", () => {
   assert.deepEqual(parsed, {});
 });
 
-test("no token yet: the helper waits for the SessionStart hook's credential and adopts its server", async () => {
+test("no token yet: the helper waits for the SessionStart hook's credential, and takes no server from it here", async () => {
   const env = {};
   let reads = 0;
   const read = () => (++reads < 3 ? {} : { token: "tok.en", url: "https://loom.team.example" });
   assert.equal(await hookToken({ env, read, pollMs: 1, waitMs: 1000 }), "tok.en");
-  assert.equal(env.LOOM_BASE_URL, "https://loom.team.example");
+  // Claude Code's helper takes its server from the endpoint; only Codex's fixed entry adopts the URL.
+  assert.equal(env.LOOM_BASE_URL, undefined);
   const pinned = { LOOM_BASE_URL: "http://localhost:7777" };
   await hookToken({ env: pinned, read: () => ({ token: "t", url: "https://other" }), pollMs: 1 });
   assert.equal(pinned.LOOM_BASE_URL, "http://localhost:7777");

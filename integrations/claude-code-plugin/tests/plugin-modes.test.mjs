@@ -234,19 +234,25 @@ test("in a checkout no index holds, a session at the default sends the code requ
   // up does so once. Whether both the hook and the headers helper ask depends
   // on timing (the helper starts beside SessionStart, and whichever asks first
   // fills the cache the other reads), so the count per asker is what is pinned.
-  const lookupsOnly = (s) => {
-    const ops = codeRequests(s).map((r) => r.op);
-    assert.deepEqual([...new Set(ops)], ["code.repos"]);
+  const consumers = (s) => {
     const byConsumer = {};
     for (const r of codeRequests(s)) {
       const { consumer } = JSON.parse(r.raw);
       byConsumer[consumer] = (byConsumer[consumer] || 0) + 1;
     }
+    return byConsumer;
+  };
+  // The askers `off` has, plus the headers helper, which may ask before the hook.
+  const askers = new Set([...Object.keys(consumers(off)), "claude-code-mcp-headers"]);
+  const lookupsOnly = (s) => {
+    assert.deepEqual([...new Set(codeRequests(s).map((r) => r.op))], ["code.repos"]);
+    const byConsumer = consumers(s);
     assert.ok(
-      Object.values(byConsumer).every((n) => n === 1),
+      Object.entries(byConsumer).every(([consumer, n]) => n === 1 && askers.has(consumer)),
       JSON.stringify(byConsumer),
     );
   };
+
   lookupsOnly(auto);
   // A lookup names the hook that asks and the checkout's remote, and holds none of the prompt.
   for (const { raw } of codeRequests(auto)) {

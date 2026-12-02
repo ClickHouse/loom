@@ -111,8 +111,9 @@ export const HOOK_TOKEN_WAIT_MS = 5000;
 /** The token the SessionStart hook saves to ~/.loom/config.json. The helper
  *  may be given neither the install options nor LOOM_API_KEY, so with no
  *  token it waits for the hook instead of signing up beside a token it was
- *  not shown or against a guessed server, and adopts the URL the hook saved
- *  with the token. */
+ *  not shown or against a guessed server. Under Codex's fixed entry it also
+ *  adopts the URL the hook saved with the token; Claude Code's helper takes
+ *  its server from the endpoint alone. */
 export async function hookToken({
   env = process.env,
   waitMs = envNumber("LOOM_MCP_HOOK_WAIT_MS", HOOK_TOKEN_WAIT_MS, { min: 0 }),
@@ -125,7 +126,7 @@ export async function hookToken({
     const cfg = read();
     const token = String(cfg.token || "").trim();
     if (token) {
-      if (cfg.url && !env.LOOM_BASE_URL) env.LOOM_BASE_URL = String(cfg.url);
+      if (entryIsFixed() && cfg.url && !env.LOOM_BASE_URL) env.LOOM_BASE_URL = String(cfg.url);
       return token;
     }
     if (Date.now() >= deadline) return "";
