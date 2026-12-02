@@ -91,8 +91,8 @@ from server.transport.mcp_identity import (
 from server.transport.mcp_op import (
     LOOM_OP_TOOL_NAME,
     PRIVATE_REQUEST_ID_ERROR,
-    calls_private_op,
     invalid_private_request_id,
+    private_op_name,
 )
 from server.transport.mcp_op import route as route_loom_op
 from server.transport.mcp_primer import (
@@ -197,6 +197,9 @@ async def _gate_and_observe(
     `tools/call` runs in its own call span."""
     if not isinstance(payload, dict):
         return await dispatch(payload)
+    # A notification gets no answer, and a read nobody receives is not run.
+    if "id" not in payload and private_op_name(payload) is not None:
+        return None
     # Before any refusal that echoes the id: a private op's id is bounded first.
     if invalid_private_request_id(payload):
         return _err(_TRANSPORT_ERROR_ID, INVALID_REQUEST, PRIVATE_REQUEST_ID_ERROR)
@@ -442,14 +445,19 @@ async def _dispatch_batch(
     A live read is refused before it runs when other entries share the batch: its
     publication would have to outlast the entries after it, and two of them would
     each hold the source lock while waiting on the other."""
-    from server.transport.mcp_ledger import one_refusal_row_each
+    from server.auth.context import current_auth
+    from server.transport.mcp_ledger import emit_token_refusal, one_refusal_row_each
 
     responses: list[dict[str, Any]] = []
     with one_refusal_row_each():
         for i, req in enumerate(payload):
-            if len(payload) > 1 and isinstance(req, dict) and calls_private_op(req):
-                req_id = _TRANSPORT_ERROR_ID if invalid_private_request_id(req) else req.get("id")
-                responses.append(_err(req_id, INVALID_REQUEST, _SEND_ALONE))
+            private = private_op_name(req) if len(payload) > 1 and isinstance(req, dict) else None
+            if private is not None:
+                # Ledgered like the batch's other refusals, with no arguments.
+                emit_token_refusal(private, current_auth(), error_code="BATCH_REFUSED")
+                if "id" in req:
+                    req_id = _TRANSPORT_ERROR_ID if invalid_private_request_id(req) else req["id"]
+                    responses.append(_err(req_id, INVALID_REQUEST, _SEND_ALONE))
                 continue
             request_work.begin()
             method = str(req.get("method", "") or "") if isinstance(req, dict) else ""

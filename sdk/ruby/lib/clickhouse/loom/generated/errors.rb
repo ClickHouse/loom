@@ -180,6 +180,11 @@ module ClickHouse
       CODE = "BAD_TIME"
     end
 
+    # `BATCH_REFUSED`: Server code
+    class BatchRefused < Error
+      CODE = "BATCH_REFUSED"
+    end
+
     # `BLACKLISTED`: Server code
     class Blacklisted < Error
       CODE = "BLACKLISTED"
@@ -980,7 +985,7 @@ module ClickHouse
       CODE = "WRONG_CELL"
     end
 
-    # The Error subclass for each server code (195 codes); a code not
+    # The Error subclass for each server code (196 codes); a code not
     # listed raises Error itself.
     ERROR_CLASSES = {
       "ACTIVITY_UNAVAILABLE" => ActivityUnavailable,
@@ -1018,6 +1023,7 @@ module ClickHouse
       "BAD_REQUEST" => BadRequest,
       "BAD_SHA" => BadSha,
       "BAD_TIME" => BadTime,
+      "BATCH_REFUSED" => BatchRefused,
       "BLACKLISTED" => Blacklisted,
       "BLACKLIST_PATTERN_INVALID" => BlacklistPatternInvalid,
       "BLOB_GONE" => BlobGone,

@@ -352,34 +352,42 @@ PRIVATE_REQUEST_ID_ERROR = "Request ID is invalid or too large for this operatio
 
 
 # The direct MCP tool names of ops that retain no payload.
-_PRIVATE_TOOLS = frozenset(
-    op.mcp_tool_name for op in OPERATIONS_BY_NAME.values() if op.retains_no_payload
-)
+_PRIVATE_TOOLS = {
+    op.mcp_tool_name: op.name for op in OPERATIONS_BY_NAME.values() if op.retains_no_payload
+}
 
 
-def calls_private_op(req: dict[str, Any]) -> bool:
-    """Whether a `tools/call` reaches an op that retains no payload, directly or through
-    `loom_op`."""
+def private_op_name(req: dict[str, Any]) -> str | None:
+    """The op that retains no payload a `tools/call` reaches, directly or through
+    `loom_op`, or None."""
     params = req.get("params")
     if req.get("method") != "tools/call" or not isinstance(params, dict):
-        return False
+        return None
     name = params.get("name")
     if not isinstance(name, str):
-        return False
+        return None
     if name != LOOM_OP_TOOL_NAME:
-        return name in _PRIVATE_TOOLS
+        return _PRIVATE_TOOLS.get(name)
     args = params.get("arguments")
     op = args.get("op") if isinstance(args, dict) else None
     if not isinstance(op, str):
-        return False
+        return None
     # The two spellings route() resolves: the exact name, then the first `_` as `.`.
     named = op.strip()
-    return retains_no_payload(named) or retains_no_payload(named.replace("_", ".", 1))
+    for spelling in (named, named.replace("_", ".", 1)):
+        if retains_no_payload(spelling):
+            return spelling
+    return None
+
+
+def calls_private_op(req: dict[str, Any]) -> bool:
+    return private_op_name(req) is not None
 
 
 def invalid_private_request_id(req: dict[str, Any]) -> bool:
     """Check calls that need a bounded ID before routing or refusal."""
-    if not calls_private_op(req):
+    if not calls_private_op(req) or "id" not in req:
+        # A notification has no ID to bound and gets no response.
         return False
 
     request_id = req.get("id")

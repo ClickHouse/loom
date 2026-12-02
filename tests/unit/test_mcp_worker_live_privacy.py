@@ -279,6 +279,11 @@ async def test_live_mcp_refuses_invalid_id_at_the_endpoint(monkeypatch, tool, en
             headers=headers,
         )
 
+    if entry == "missing":
+        # A notification is not run and gets no answer.
+        assert response.status_code == 202 and not response.content
+        screen.assert_not_awaited()
+        return
     body = response.json()
     if entry == "batch":
         body, sibling = body
@@ -444,6 +449,35 @@ async def test_two_live_reads_in_a_batch_are_both_refused() -> None:
     assert dispatched == []
     assert [entry["id"] for entry in output] == [1, 2]
     assert all(entry["error"]["code"] == INVALID_REQUEST for entry in output)
+
+
+@pytest.mark.asyncio
+async def test_a_batched_live_read_is_ledgered_and_a_notification_gets_no_answer(
+    monkeypatch,
+) -> None:
+    from server.transport import mcp_ledger
+
+    rows: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        mcp_ledger,
+        "emit_token_refusal",
+        lambda op, auth, *, error_code, **_kw: rows.append((op, error_code)),
+    )
+    notification = {k: v for k, v in _live_entry(0, "direct").items() if k != "id"}
+    output, dispatched = await _batch(
+        [notification, _live_entry(1, "loom_op"), {"jsonrpc": "2.0", "id": 7, "method": "ping"}]
+    )
+
+    assert dispatched == [7]
+    assert [entry["id"] for entry in output] == [1, 7]
+    assert rows == [("knowledge.source.live", "BATCH_REFUSED")] * 2
+
+
+def test_a_live_notification_has_no_request_id_to_refuse() -> None:
+    from server.transport.mcp_op import invalid_private_request_id
+
+    notification = {k: v for k, v in _live_entry(0, "direct").items() if k != "id"}
+    assert not invalid_private_request_id(notification)
 
 
 @pytest.mark.asyncio

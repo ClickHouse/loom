@@ -356,6 +356,10 @@ Raised in `server/code/app/bisect.py`.
 
 Raised in `server/code/app/bisect.py`, `server/code/domain/time_window.py`.
 
+#### `BATCH_REFUSED`
+
+Raised in `server/transport/mcp.py`.
+
 #### `BLACKLISTED`
 
 Raised in `server/memory/app/blacklist_guard.py`. What to do: [common errors](#common-errors-and-what-to-do).
