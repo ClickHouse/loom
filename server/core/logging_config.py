@@ -24,8 +24,12 @@ from datetime import UTC, datetime
 request_id_var: ContextVar[str | None] = ContextVar("request_id", default=None)
 
 
-# Keep Unicode line separators and console escapes inside the record.
-_LOG_CONTROLS = {ord(char): ascii(char)[1:-1] for char in "\v\f\x1b\x1c\x1d\x1e\x85\u2028\u2029"}
+# Escape control characters and Unicode line separators in plain-text logs.
+_LOG_CONTROLS = {
+    code: ascii(chr(code))[1:-1]
+    for code in (*range(0x20), *range(0x7F, 0xA0), 0x2028, 0x2029)
+    if code not in (ord("\r"), ord("\n"))
+}
 
 
 def log_value(value: object) -> str:
