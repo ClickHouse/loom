@@ -147,7 +147,12 @@ def test_mapped_read_profile_is_validated_at_startup(config):
     assert settings.profiles[0].config.bearer_audience == "https://mcp.example/rpc"
     assert settings.profiles[0].config.read.id_path == ("id",)
     assert len(settings.profiles[0].digest) == 64
-    source["read"]["argument_nam"] = "id"
+    for name, value in (("argument_nam", "id"), ("cursor_argument", "cursor")):
+        source["read"][name] = value
+        with pytest.raises(StartupError, match="^invalid worker configuration$"):
+            _parse_settings(json.dumps(config).encode())
+        del source["read"][name]
+    source["search"] = None
     with pytest.raises(StartupError, match="^invalid worker configuration$"):
         _parse_settings(json.dumps(config).encode())
 

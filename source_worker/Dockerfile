@@ -1,4 +1,4 @@
-# Loom's MCP source worker: the only process that holds upstream source
+# Loom's MCP source worker: the process that holds upstream MCP source
 # credentials. Built from the repository root
 # (`docker build -f source_worker/Dockerfile .`).
 

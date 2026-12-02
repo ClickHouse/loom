@@ -100,8 +100,6 @@ class _Source(httpx.MockTransport):
         self.content_encoding = "identity"
         self.resource_text = "synthetic text"
         self.resource_uri = _DOCUMENT
-        self.listed_uri = _DOCUMENT
-        self.listed_metadata: dict[str, Any] = {"name": "Synthetic document"}
         self.resource_parts = 1
         self.initialize_error: int | None = None
         self.resource_error: int | None = None
@@ -147,16 +145,7 @@ class _Source(httpx.MockTransport):
             return _json_response(body["id"], result, **{"mcp-session-id": "synthetic-session"})
         if method == "notifications/initialized":
             return httpx.Response(202)
-        if method == "resources/list":
-            result = (
-                {"resources": []}
-                if body.get("params", {}).get("cursor") == "next"
-                else {
-                    "resources": [{"uri": self.listed_uri, **self.listed_metadata}],
-                    "nextCursor": "next",
-                }
-            )
-        elif method == "resources/read":
+        if method == "resources/read":
             self.read_started.set()
             if self.resource_error is not None:
                 return httpx.Response(self.resource_error)
@@ -289,12 +278,7 @@ async def test_resource_read_pins_origin_and_sends_only_exact_audience_bearer(
         config, MCPBearer("synthetic", _AUDIENCE), validate_access=_authorized, _transport=source
     )
     async with client:
-        assert (await client.discover()).resources
-        first = await client.list_resources()
-        assert not first.complete and first.next_cursor == "next"
-        assert (await client.list_resources(first.next_cursor)).complete
         item = await client.read(_DOCUMENT)
-        assert item.title == "Synthetic document"
         assert item.receipt is not None
         assert item.receipt.requested_id == _DOCUMENT
         assert item.receipt.content_sha256 == hashlib.sha256(b"synthetic text").hexdigest()
@@ -328,12 +312,11 @@ async def test_redirect_is_not_followed(pin: list[str]) -> None:
 @pytest.mark.asyncio
 async def test_unapproved_resource_id_poison_session(pin: list[str]) -> None:
     source = _Source()
-    async with _client(source) as client:
-        first = await client.list_resources()
+    async with _client(source, approved_resource_ids=(_DOCUMENT,)) as client:
         with pytest.raises(MCPSourceError, match="^MCP source denied$"):
-            await client.read(first.items[0].resource_id)
+            await client.read("mcp://fixture/unapproved")
         with pytest.raises(MCPSourceError, match="^MCP source denied$"):
-            await client.list_resources()
+            await client.read(_DOCUMENT)
     assert "resources/read" not in [method for _, method in source.calls]
 
 
@@ -383,7 +366,6 @@ async def test_mapping_snapshots_approved_schemas_and_refuses_drift(pin: list[st
     async with _client(
         source, approved_tools=("read",), read=mapping, approved_resource_ids=(_DOCUMENT,)
     ) as client:
-        assert (await client.discover()).tools == ("read",)
         item = await client.read(_DOCUMENT)
         assert item.receipt is not None and item.receipt.operation == "tools/call"
         assert source.tool is not None
@@ -397,9 +379,11 @@ async def test_mapping_snapshots_approved_schemas_and_refuses_drift(pin: list[st
 async def test_tool_list_notification_invalidates_an_inflight_discovery(pin: list[str]) -> None:
     source, mapping = _mapped_source()
     source.change_tools_during_discovery = True
-    async with _client(source, approved_tools=("read",), read=mapping) as client:
+    async with _client(
+        source, approved_tools=("read",), read=mapping, approved_resource_ids=(_DOCUMENT,)
+    ) as client:
         with pytest.raises(MCPSourceError, match="^MCP source schema$"):
-            await client.discover()
+            await client.read(_DOCUMENT)
     assert sum(method == "tools/list" for _, method in source.calls) == 2
     assert not any(method == "tools/call" for _, method in source.calls)
 
@@ -412,10 +396,13 @@ async def test_advertised_schema_cannot_replace_a_boolean_with_a_number(pin: lis
     assert source.tool is not None
     source.tool["inputSchema"] = changed
     async with _client(
-        source, approved_tools=("read",), read=replace(mapping, input_schema=approved)
+        source,
+        approved_tools=("read",),
+        read=replace(mapping, input_schema=approved),
+        approved_resource_ids=(_DOCUMENT,),
     ) as client:
         with pytest.raises(MCPSourceError, match="^MCP source schema$"):
-            await client.discover()
+            await client.read(_DOCUMENT)
     assert not any(method == "tools/call" for _, method in source.calls)
 
 
@@ -497,11 +484,11 @@ async def test_revalidation_refusal_prevents_more_requests(pin: list[str]) -> No
     async with MCPSourceClient(
         config, None, validate_access=validate_access, _transport=source
     ) as client:
-        await client.list_resources()
+        await client.read(_DOCUMENT)
         revoked.set()
         with pytest.raises(MCPSourceError, match="^MCP source denied$"):
             await client.read(_DOCUMENT)
-    assert "resources/read" not in [method for _, method in source.calls]
+    assert [method for _, method in source.calls].count("resources/read") == 1
     assert source.closed
 
 
@@ -579,27 +566,6 @@ async def test_resource_parser_bounds_cover_metadata_and_extensions(
     async with _client(source, approved_resource_ids=(_DOCUMENT,), data_policy=policy) as client:
         with pytest.raises(MCPSourceError, match="^MCP source limit$"):
             await client.read(_DOCUMENT)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "identity", ["https://UPSTREAM.example/path", "https://user:password@source.example/item"]
-)
-async def test_list_refuses_unsafe_resource_identity(pin: list[str], identity: str) -> None:
-    source = _Source()
-    source.listed_uri = identity
-    async with _client(source) as client:
-        with pytest.raises(MCPSourceError, match="^MCP source unsupported$"):
-            await client.list_resources()
-
-
-@pytest.mark.asyncio
-async def test_catalog_rejects_a_resource_without_its_required_name(pin: list[str]) -> None:
-    source = _Source()
-    source.listed_metadata = {"title": "Synthetic title"}
-    async with _client(source) as client:
-        with pytest.raises(MCPSourceError, match="^MCP source schema$"):
-            await client.list_resources()
 
 
 @pytest.mark.asyncio
@@ -895,18 +861,18 @@ async def test_native_resources_preserve_exact_hostless_identity(
     pin: list[str], identity: str
 ) -> None:
     source = _Source()
-    source.listed_uri = source.resource_uri = identity
+    source.resource_uri = identity
     async with _client(source, approved_resource_ids=(identity,)) as client:
-        assert (await client.list_resources()).items[0].resource_id == identity
         item = await client.read(identity)
+    assert item.resource_id == identity
     assert item.receipt is not None and item.receipt.requested_id == identity
     for request, method in source.calls:
         if method == "resources/read":
             assert json.loads(request.content)["params"]["uri"] == identity
 
 
-def test_mapped_search_requires_an_items_selector() -> None:
-    source, mapping = _mapped_source()
-    with pytest.raises(MCPSourceError, match="^MCP source config$"):
-        _client(source, approved_tools=(mapping.name,), search=mapping)
-    assert not source.calls
+@pytest.mark.asyncio
+async def test_resource_read_titles_the_document_with_its_uri(pin: list[str]) -> None:
+    async with _client(_Source(), approved_resource_ids=(_DOCUMENT,)) as client:
+        item = await client.read(_DOCUMENT)
+    assert item.title == item.uri == _DOCUMENT

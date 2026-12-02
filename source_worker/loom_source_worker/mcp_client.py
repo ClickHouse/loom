@@ -197,8 +197,6 @@ class MCPToolMapping:
     text_path: tuple[str, ...] | None = ("text",)
     uri_path: tuple[str, ...] | None = ("uri",)
     revision_path: tuple[str, ...] | None = None
-    cursor_argument: str | None = None
-    next_cursor_path: tuple[str, ...] | None = None
     result_format: Literal["structured", "json_text", "text"] = "structured"
     require_output_schema: bool = True
 
@@ -208,7 +206,6 @@ class MCPSourceConfig:
     endpoint: str
     bearer_audience: str | None = None
     approved_tools: tuple[str, ...] = ()
-    search: MCPToolMapping | None = None
     read: MCPToolMapping | None = None
     limits: MCPLimits = field(default_factory=MCPLimits)
     approved_resource_ids: tuple[str, ...] = ()
@@ -233,13 +230,6 @@ class MCPReadReceipt:
     content_sha256: str
     config_sha256: str
     identity_verified: bool = True
-
-
-@dataclass(frozen=True, repr=False)
-class MCPPage:
-    items: tuple[MCPEvidence, ...]
-    next_cursor: str | None
-    complete: bool
 
 
 @dataclass(frozen=True)
@@ -457,7 +447,7 @@ _DEFAULT_DATA_POLICY = MCPDataPolicy()
 
 
 def validate_mcp_tool_mapping(
-    mapping: MCPToolMapping, *, search: bool = False, policy: MCPDataPolicy = _DEFAULT_DATA_POLICY
+    mapping: MCPToolMapping, *, policy: MCPDataPolicy = _DEFAULT_DATA_POLICY
 ) -> None:
     """Validate an operator contract without opening a session or granting authority."""
     if type(policy) is not MCPDataPolicy:
@@ -472,7 +462,6 @@ def validate_mcp_tool_mapping(
         or mapping.input_schema.get("type") != "object"
         or mapping.output_schema.get("type")
         != ("string" if mapping.result_format == "text" else "object")
-        or (search and (mapping.result_format == "text" or not mapping.items_path))
         or (mapping.result_format == "text" and mapping.items_path)
     ):
         raise MCPSourceError("config")
@@ -480,22 +469,12 @@ def validate_mcp_tool_mapping(
         (mapping.id_path, mapping.title_path, mapping.text_path, mapping.uri_path)
         != (("id",), ("title",), ("text",), ("uri",))
         or mapping.revision_path is not None
-        or mapping.next_cursor_path is not None
-        or mapping.cursor_argument is not None
     ):
         raise MCPSourceError("config")
     if not isinstance(mapping.fixed_arguments, dict):
         raise MCPSourceError("config")
-    if mapping.cursor_argument is not None:
-        _string(mapping.cursor_argument, 128)
     _bounded_data(mapping.fixed_arguments, 16_384, policy, config_strings=True)
-    if mapping.argument_name in mapping.fixed_arguments or (
-        mapping.cursor_argument is not None
-        and (
-            mapping.cursor_argument == mapping.argument_name
-            or mapping.cursor_argument in mapping.fixed_arguments
-        )
-    ):
+    if mapping.argument_name in mapping.fixed_arguments:
         raise MCPSourceError("config")
     for path in (
         mapping.items_path,
@@ -504,7 +483,6 @@ def validate_mcp_tool_mapping(
         mapping.text_path,
         mapping.uri_path,
         mapping.revision_path,
-        mapping.next_cursor_path,
     ):
         if path is not None:
             if not isinstance(path, tuple) or len(path) > 8:
@@ -603,20 +581,13 @@ def _check_tool_schema(tool: types.Tool, mapping: MCPToolMapping, policy: MCPDat
         raise MCPSourceError("schema")
 
 
-_MISSING_CURSOR = object()
-
-
-def _path(
-    value: Any, path: tuple[str, ...] | None, default: Any = "", *, optional: bool = False
-) -> Any:
+def _path(value: Any, path: tuple[str, ...] | None, default: Any = "") -> Any:
     if path is None:
         return default
     for key in path:
         if not isinstance(value, dict):
             raise MCPSourceError("schema")
         if key not in value:
-            if optional:
-                return default
             raise MCPSourceError("schema")
         value = value[key]
     return value
@@ -852,17 +823,13 @@ class MCPSourceClient:
             or any(not 33 <= ord(c) <= 126 for c in credential.token)
         ):
             raise MCPSourceError("config")
-        if len(config.approved_tools) > 2 or len(set(config.approved_tools)) != len(
-            config.approved_tools
+        read = self._config.read
+        if len(config.approved_tools) > 1 or set(config.approved_tools) != (
+            {read.name} if read is not None else set()
         ):
             raise MCPSourceError("config")
-        mappings = [m for m in (self._config.search, self._config.read) if m is not None]
-        if set(config.approved_tools) != {m.name for m in mappings}:
-            raise MCPSourceError("config")
-        for mapping in mappings:
-            validate_mcp_tool_mapping(
-                mapping, search=mapping is self._config.search, policy=self._config.data_policy
-            )
+        if read is not None:
+            validate_mcp_tool_mapping(read, policy=self._config.data_policy)
         self._privacy: ExitStack | None = None
         self._owner_task: asyncio.Task[None] | None = None
         self._ready: asyncio.Future[None] | None = None
@@ -878,9 +845,6 @@ class MCPSourceClient:
         self._discovered_epoch = -1
         self._tool_dispatch_epoch: int | None = None
         self._tool_dispatch_lock = asyncio.Lock()
-        self._pages, self._results = 0, 0
-        self._issued_cursors: set[tuple[tuple[str, str], str]] = set()
-        self._used_cursors: set[tuple[tuple[str, str], str]] = set()
         if len(config.approved_resource_ids) > config.limits.max_results:
             raise MCPSourceError("config")
         self._selected_ids = frozenset(
@@ -889,7 +853,6 @@ class MCPSourceClient:
         if config.read is None:
             for identity in self._selected_ids:
                 _resource_url(identity)
-        self._resource_titles: dict[str, str] = {}
 
     def __repr__(self) -> str:
         return "MCPSourceClient(<redacted>)"
@@ -1165,16 +1128,14 @@ class MCPSourceClient:
             self._operation_failure = code
             raise MCPSourceError(code) from None
 
-    async def discover(self) -> MCPDiscovery:
-        return await self._run(self._discover, pins_tools=bool(self._config.approved_tools))
-
     async def _discover(self, session: ClientSession) -> MCPDiscovery:
         approved = set(self._config.approved_tools)
         epoch = self._tool_epoch
         found: set[str] = set()
         cursor: str | None = None
         seen: set[str] = set()
-        if approved:
+        read = self._config.read
+        if read is not None:
             limits, policy = self._config.limits, self._config.data_policy
             for _ in range(limits.max_pages):
                 params = types.PaginatedRequestParams(cursor=cursor)
@@ -1193,9 +1154,7 @@ class MCPSourceClient:
                     seen.add(tool.name)
                     if tool.name not in approved:
                         continue
-                    for mapping in (self._config.search, self._config.read):
-                        if mapping is not None and mapping.name == tool.name:
-                            _check_tool_schema(tool, mapping, policy)
+                    _check_tool_schema(tool, read, policy)
                     found.add(tool.name)
                 if len(seen) > limits.max_results:
                     raise MCPSourceError("limit")
@@ -1214,77 +1173,11 @@ class MCPSourceClient:
         self._discovered_epoch = epoch
         return self._discovery
 
-    def _page_start(self, cursor: str | None, scope: tuple[str, str]) -> None:
-        if cursor is not None:
-            _string(cursor)
-            key = scope, cursor
-            if key not in self._issued_cursors or key in self._used_cursors:
-                raise MCPSourceError("denied")
-            self._used_cursors.add(key)
-        self._pages += 1
-        if self._pages > self._config.limits.max_pages:
-            raise MCPSourceError("limit")
-
-    def _page(
-        self, items: list[MCPEvidence], cursor: str | None, scope: tuple[str, str]
-    ) -> MCPPage:
-        self._results += len(items)
-        if self._results > self._config.limits.max_results:
-            raise MCPSourceError("limit")
-        if cursor is not None:
-            _string(cursor)
-            key = scope, cursor
-            if key in self._issued_cursors:
-                raise MCPSourceError("protocol")
-            self._issued_cursors.add(key)
-        return MCPPage(tuple(items), cursor, cursor is None)
-
-    async def list_resources(self, cursor: str | None = None) -> MCPPage:
-        async def action(session: ClientSession) -> MCPPage:
-            if self._discovery is None or not self._discovery.resources:
-                raise MCPSourceError("unsupported")
-            scope = ("resources", "")
-            self._page_start(cursor, scope)
-            result = await session.send_request(
-                types.ClientRequest(
-                    types.ListResourcesRequest(params=types.PaginatedRequestParams(cursor=cursor))
-                ),
-                types.Result,
-            )
-            data = result.model_dump(by_alias=True, exclude_unset=True)
-            limits, policy = self._config.limits, self._config.data_policy
-            _bounded_data(data, limits.max_wire_bytes, policy)
-            resources = data.get("resources")
-            if not isinstance(resources, list) or len(resources) > limits.max_results:
-                raise MCPSourceError("limit")
-            items = []
-            for resource in resources:
-                if not isinstance(resource, dict):
-                    raise MCPSourceError("schema")
-                try:
-                    provider_resource = types.Resource.model_validate(resource)
-                except ValidationError:
-                    raise MCPSourceError("schema") from None
-                identity = _string(resource.get("uri"))
-                # Keep the selected identity tied to the exact URI the server exposed.
-                _resource_url(identity)
-                title = _string(provider_resource.title or provider_resource.name)
-                items.append(MCPEvidence(identity, identity, title))
-                self._resource_titles[identity] = title
-            next_cursor = data.get("nextCursor")
-            if next_cursor is not None:
-                next_cursor = _string(next_cursor)
-            return self._page(items, next_cursor, scope)
-
-        return await self._run(action)
-
     def _check_tool_dispatch(self) -> None:
         if self._tool_dispatch_epoch != self._tool_epoch:
             raise MCPSourceError("schema")
 
-    async def _tool(
-        self, session: ClientSession, mapping: MCPToolMapping, value: str, cursor: str | None = None
-    ) -> Any:
+    async def _tool(self, session: ClientSession, mapping: MCPToolMapping, value: str) -> Any:
         # Discovery and the mapped call share one terminal transport result.
         await self._discover(session)
         if (
@@ -1295,10 +1188,6 @@ class MCPSourceClient:
             raise MCPSourceError("schema")
         arguments = dict(mapping.fixed_arguments)
         arguments[mapping.argument_name] = _string(value, 4096)
-        if cursor is not None:
-            if mapping.cursor_argument is None:
-                raise MCPSourceError("unsupported")
-            arguments[mapping.cursor_argument] = cursor
         _validate(mapping.input_schema, arguments, 32_768, self._config.data_policy)
         epoch = self._discovered_epoch
         async with self._tool_dispatch_lock:
@@ -1341,26 +1230,6 @@ class MCPSourceClient:
             revision = _string(revision)
         return MCPEvidence(identity, uri, title, text, revision=revision)
 
-    async def search(self, query: str, cursor: str | None = None) -> MCPPage:
-        async def action(session: ClientSession) -> MCPPage:
-            mapping = self._config.search
-            if mapping is None:
-                raise MCPSourceError("unsupported")
-            self._page_start(cursor, ("search", query))
-            result = await self._tool(session, mapping, query, cursor)
-            rows = _path(result, mapping.items_path)
-            if not isinstance(rows, list):
-                raise MCPSourceError("schema")
-            items = [self._evidence(row, mapping) for row in rows]
-            next_cursor = _path(result, mapping.next_cursor_path, _MISSING_CURSOR, optional=True)
-            return self._page(
-                items,
-                None if next_cursor is _MISSING_CURSOR else _string(next_cursor),
-                ("search", query),
-            )
-
-        return await self._run(action, pins_tools=True)
-
     async def _read_tool(self, session: ClientSession, identity: str) -> MCPEvidence:
         mapping = self._config.read
         assert mapping is not None
@@ -1395,13 +1264,7 @@ class MCPSourceClient:
                 result, identity, self._config.limits, self._config.data_policy
             )
             return self._with_receipt(
-                MCPEvidence(
-                    identity,
-                    identity,
-                    self._resource_titles.get(identity, identity),
-                    text,
-                    mime_type,
-                ),
+                MCPEvidence(identity, identity, identity, text, mime_type),
                 "resources/read",
             )
 

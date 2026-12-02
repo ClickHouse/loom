@@ -34,6 +34,7 @@ from starlette.types import Message, Receive, Scope, Send
 
 _ENDPOINT = "https://source.example.test/mcp"
 _DOC = "urn:fixture:doc"
+_PEER_DOC = "urn:fixture:peer"
 _INPUT = {
     "type": "object",
     "properties": {"id": {"type": "string"}},
@@ -114,8 +115,9 @@ def _resource_server(
 
     @server.read_resource()
     async def read_resource(uri: AnyUrl) -> str:
-        assert str(uri) == _DOC
-        on_read()
+        assert str(uri) in (_DOC, _PEER_DOC)
+        if str(uri) == _DOC:
+            on_read()
         return "resource fixture body"
 
     return StreamableHTTPSessionManager(
@@ -133,9 +135,11 @@ def _tool_server(on_read: Callable[[], None]) -> StreamableHTTPSessionManager:
     @server.call_tool()
     async def read_tool(name: str, arguments: dict[str, Any]) -> dict[str, str]:
         assert name == "read"
-        assert arguments == {"id": _DOC}
-        on_read()
-        return {"id": _DOC, "title": "Mapped", "uri": _DOC, "text": "tool fixture body"}
+        identity = arguments["id"]
+        assert arguments == {"id": identity} and identity in (_DOC, _PEER_DOC)
+        if identity == _DOC:
+            on_read()
+        return {"id": identity, "title": "Mapped", "uri": identity, "text": "tool fixture body"}
 
     return StreamableHTTPSessionManager(app=server, json_response=True, stateless=True)
 
@@ -352,7 +356,7 @@ async def test_upstream_http_refusal_at_sdk_boundary(
             assert posts == [(alice_header, "initialize")]
             assert reads == 0
         else:
-            async with client_for("synthetic-bob", "urn:fixture:peer") as peer:
+            async with client_for("synthetic-bob", _PEER_DOC) as peer:
                 async with alice:
                     evidence = await alice.read(_DOC)
                     assert evidence.resource_id == _DOC
@@ -370,16 +374,13 @@ async def test_upstream_http_refusal_at_sdk_boundary(
                             await alice.read(_DOC)
                     assert refusal.value.code == code
 
-                if mapped:
-                    assert (await peer.discover()).tools == ("read",)
-                else:
-                    [listed] = (await peer.list_resources()).items
-                    assert listed.resource_id == _DOC
+                assert (await peer.read(_PEER_DOC)).resource_id == _PEER_DOC
                 with pytest.raises(mcp_client.MCPSourceError, match="^MCP source denied$"):
                     await peer.read(_DOC)
 
             read_bearers = [bearer for bearer, method in posts if method == read_method]
-            assert read_bearers == [alice_header] * (1 if phase == "discover" else 2)
+            alice_reads = [alice_header] * (1 if phase == "discover" else 2)
+            assert read_bearers == [*alice_reads, b"Bearer synthetic-bob"]
             if phase == "discover":
                 assert [method for bearer, method in posts if bearer == alice_header][-1] == (
                     "tools/list"

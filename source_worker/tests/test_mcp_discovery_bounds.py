@@ -70,6 +70,9 @@ class _Source(httpx.MockTransport):
                 cursor = message.get("params", {}).get("cursor")
                 self.cursors.append(cursor)
                 result = self.pages[cursor]
+            elif method == "tools/call":
+                document = {"id": _DOCUMENT, "title": "Document", "text": "", "uri": _DOCUMENT}
+                result = {"content": [], "structuredContent": document}
             else:
                 pytest.fail(f"unexpected fixture method: {method}")
             reply = {"jsonrpc": "2.0", "id": message["id"], "result": result}
@@ -96,6 +99,7 @@ def _mapped_client(source: _Source, policy: MCPDataPolicy) -> MCPSourceClient:
         approved_tools=("read",),
         read=MCPToolMapping("read", _INPUT_SCHEMA, _OUTPUT_SCHEMA, "id"),
         data_policy=policy,
+        approved_resource_ids=(_DOCUMENT,),
     )
     return MCPSourceClient(config, None, validate_access=_authorized, _transport=source)
 
@@ -131,7 +135,7 @@ async def test_discovery_bounds_complete_page_before_filtering(
 
     async with _mapped_client(source, policy) as client:
         with pytest.raises(MCPSourceError, match="^MCP source limit$"):
-            await client.discover()
+            await client.read(_DOCUMENT)
 
     assert source.cursors == [None]
     assert source.closed
@@ -155,9 +159,10 @@ async def test_bounded_discovery_pages_without_the_sdk_caching_helper(
         "next": {"tools": [{**_APPROVED_TOOL, "description": "bounded"}]},
     }
     async with _mapped_client(source, MCPDataPolicy(max_depth=7)) as client:
-        assert (await client.discover()).tools == ("read",)
+        assert (await client.read(_DOCUMENT)).resource_id == _DOCUMENT
 
     assert source.cursors == [None, "next"]
+    assert "tools/call" in source.methods
     assert source.closed
 
 

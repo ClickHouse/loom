@@ -138,9 +138,8 @@ def _parse_settings(raw: bytes) -> _Settings:
             for name, model in (("limits", MCPLimits), ("data_policy", MCPDataPolicy)):
                 if name in source:
                     _known_fields(source[name], model)
-            for name in ("read", "search"):
-                if source.get(name) is not None:
-                    _known_fields(source[name], MCPToolMapping)
+            if source.get("read") is not None:
+                _known_fields(source["read"], MCPToolMapping)
         settings = _Settings.model_validate_json(json.dumps(document, allow_nan=False))
         if (
             settings.worker_id.int == 0
