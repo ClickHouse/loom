@@ -4,26 +4,27 @@ Loom reads one selected document live through an operator-provisioned source wor
 that holds the upstream credential; this page states that boundary and what stored
 copies and refresh still require.
 
-Loom serves stored document search and explicit live document reads through its
-existing MCP endpoint. Stored search reads indexed copies. A live read asks an
-approved source worker to read one selected resource under the current caller's
-connection. It returns the source link and fetch time. It does not index the
-result, save it as a memory or record its body as a diagnostic. The client that
+Loom serves stored document search and explicit live document reads over MCP and at
+`POST /v1/knowledge.source.live`. Stored search reads indexed copies. A live read
+asks an approved source worker to read one selected resource under the current
+caller's connection. It returns the source link and fetch time. It does not index
+the result, save it as a memory or record its body as a diagnostic. The client that
 receives the result controls what it retains.
 
 The source worker owns upstream credentials, outbound MCP requests and account
-consent. Loom owns source configuration, schedules, access policy, selected
-copies and their normal erasure lifecycle. Loom stores opaque worker and
-connection identifiers, their generations and the approved profile digest. The
-worker resolves the connection within its own credential authority. Neither side
-uses the other side's credential at the upstream endpoint.
+consent. Loom owns source configuration, access policy and the erasure of what it
+stores; this build keeps no worker copies and schedules no worker refresh. Loom
+stores opaque worker and connection identifiers, their generations and the approved
+profile digest. The worker resolves the connection within its own credential
+authority. Neither side uses the other side's credential at the upstream endpoint.
 
-Enrollment matches a short worker-signed statement to a challenge issued for
-the authenticated owner and current approved profile. The statement contains
-opaque connection metadata only. Loom verifies the worker's separate enrollment
-key, consumes the challenge with the link write, and never uses an enrollment
-statement to authorize a read. A newer connection generation replaces older
-authority without erasing a copy or moving it to another account.
+No operation runs enrollment in this build; the store and verification it will use
+ship here. Enrollment matches a short worker-signed statement to a challenge issued
+for the authenticated owner and current approved profile. The statement contains
+opaque connection metadata only. Loom verifies the worker's separate enrollment key,
+consumes the challenge with the link write, and never uses an enrollment statement
+to authorize a read. A newer connection generation replaces older authority without
+erasing a copy or moving it to another account.
 
 ## Worker provisioning
 
@@ -93,11 +94,11 @@ rolling upgrade a retirement from such a replica can let the one frame already p
 its reread through; the next frame's reread stops the response.
 
 `knowledge.source.live` is experimental. It requires a protected session with a
-namespace-scoped token, an approved route, and a current source selection. It refuses
-tokens restricted to one user or session. Registration remains disabled, so this
-prerequisite does not enable user setup on its own. A live request lives with its API
-request. It has a separate read deadline and admission limit from refresh work, a
-bounded delivery budget after the read, and no durable payload queue. Loom checks the
+namespace-scoped token, an approved route, and a current source selection. It
+refuses tokens restricted to one user or session. Registration remains disabled, so
+this prerequisite does not enable user setup on its own. A live request lives with
+its API request. It has its own read deadline and admission limit, a bounded
+delivery budget after the read, and no durable payload queue. Loom checks the
 size of the document before publication. Document text is limited to 4,000,000 UTF-8
 bytes, and the encoded document with its escaped MCP text copy to 16 MiB. A document
 beyond either limit returns `unsupported` with no document. Delivery rechecks
@@ -122,14 +123,15 @@ credential export. An agent's own integration does not establish that authority.
 
 ## Account enrollment
 
-An authenticated owner selects an externally provisioned connection. Loom
-issues a short challenge for its exact organization, owner, worker, profile,
-nonce, opaque connection ID and generation. The worker has a separate key for
-signing its statement about the current account. Neither the challenge nor the
-statement includes the token or endpoint. Loom verifies the statement and
-checks approval again under the same store locks as it consumes the challenge.
-A retired generation cannot be restored by replaying a proof. Team readers
-still enroll their own accounts separately for the selected source.
+No operation runs this flow in this build; it describes what the shipped enrollment
+store and verifier require. An authenticated owner selects an externally provisioned
+connection. Loom issues a short challenge for its exact organization, owner, worker,
+profile, nonce, opaque connection ID and generation. The worker has a separate key
+for signing its statement about the current account. Neither the challenge nor the
+statement includes the token or endpoint. Loom verifies the statement and checks
+approval again under the same store locks as it consumes the challenge. A retired
+generation cannot be restored by replaying a proof. Team readers still enroll their
+own accounts separately for the selected source.
 
 The Postgres enrollment records contain only scoped identity, provenance,
 bindings, generation and expiry. Expired challenges can be removed in bounded

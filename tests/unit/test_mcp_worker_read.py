@@ -204,7 +204,7 @@ class TestWorkerReadChannel(unittest.IsolatedAsyncioTestCase):
         from starlette.responses import JSONResponse
 
         from server.knowledge.api.models_source_live import KnowledgeSourceLiveInput
-        from server.knowledge.api.ops_worker_source import knowledge_source_live
+        from server.knowledge.api.ops_source_live import knowledge_source_live
         from server.knowledge.app.mcp_worker_live_op import read_source_live
         from server.transport.arg_check import response_body
         from server.transport.mcp_outcome import _success_response

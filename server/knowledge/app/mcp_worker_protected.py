@@ -10,7 +10,7 @@ from server.auth.context import current_auth
 from server.auth.jwt import AuthInfo
 from server.auth.session_protection import protected_for
 from server.core import request_tail, request_work
-from server.core.ch import sequential_reads
+from server.core.ch import query_tag, sequential_reads
 from server.core.diagnostics import private_work
 from server.identity.domain.read_scope import effective_read_scope
 from server.knowledge.app import connected_accounts, session_admission
@@ -147,13 +147,15 @@ async def protected_live_read(
                     )
                     if start >= end:
                         raise WorkerReadRefused("timeout")
+                    # Tagged as this op's fence, not the mirror publication around it.
                     async with asyncio.timeout_at(end):
-                        with sequential_reads():
+                        with query_tag("knowledge.source.live.fence"), sequential_reads():
                             await check()
                         # The fence rereads the source under the source lock that
                         # source writes hold exclusively, so a change committed after
                         # this check still stops the frame.
-                        await fence_delivery(scope, deliver, end, recheck_source)
+                        with query_tag("knowledge.source.live.fence"):
+                            await fence_delivery(scope, deliver, end, recheck_source)
 
             await _retain(auth, fence, retain_until)
 

@@ -195,7 +195,7 @@ async def test_live_refuses_unbounded_ignored_argument_names_in_both_transports(
 ) -> None:
     from fastapi import HTTPException
 
-    from server.knowledge.api.ops_worker_source import knowledge_source_live
+    from server.knowledge.api.ops_source_live import knowledge_source_live
     from server.transport import http, mcp_call
 
     arguments = {"extra-" + "x" * 8192: True}
@@ -285,7 +285,7 @@ async def test_live_refuses_an_escaped_lone_surrogate_argument_name(monkeypatch)
     from fastapi import HTTPException
     from fastapi.responses import JSONResponse
 
-    from server.knowledge.api.ops_worker_source import knowledge_source_live
+    from server.knowledge.api.ops_source_live import knowledge_source_live
     from server.transport import http, mcp_call
 
     monkeypatch.setattr(http, "_emit_event", Mock())
