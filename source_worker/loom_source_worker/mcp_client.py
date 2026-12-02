@@ -1168,7 +1168,7 @@ class MCPSourceClient:
 
     def _evidence(self, value: Any, mapping: MCPToolMapping) -> MCPEvidence:
         identity = _string(_path(value, mapping.id_path))
-        # An untitled document reads under its id, and an empty revision is none.
+        # An untitled document reads under its id.
         title = _string(_path(value, mapping.title_path, identity), empty=True) or identity
         text = _path(value, mapping.text_path)
         if not isinstance(text, str):
@@ -1182,6 +1182,7 @@ class MCPSourceClient:
                 raise MCPSourceError("schema")
         except ValueError:
             raise MCPSourceError("schema") from None
+        # An empty revision is none.
         revision = _path(value, mapping.revision_path, None)
         if revision is not None:
             revision = _string(revision, empty=True) or None
