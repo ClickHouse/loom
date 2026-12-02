@@ -370,8 +370,8 @@ in.
   script reads these from `loom-install-<hash>.json` because its shell does not
   receive the install options. For an invalid endpoint it saves only that mark
   (`invalid`) and the plugin flag: the status script then reports `server` FAIL,
-  setup writes nothing, and `loom-brief` and job replays stop with the endpoint's
-  message.
+  setup writes nothing, `loom-brief` stops with the endpoint's message, and a job
+  replay stops silently and keeps its job file until the endpoint is fixed.
 - **loom-session-start, primer.** One `context.pack` (mode startup, the
   project's working-memory block first, the recent-runs shortlist only with
   `LOOM_CONTEXT_RUNS=true`). When a new or cleared conversation (`source`
