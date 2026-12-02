@@ -1017,6 +1017,24 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     already refuses the form, and the one gap is a name an N-1 process registers or
     writes after the migration ran. `tests/unit/test_store_names_refused.py` checks N's
     side, and the mixed-version gate does not check this rule.
+69. **Workspace crawl sources** (migration `119_workspace_crawl.sql`): N adds a source's
+    approval, registrant, selection and credential hash columns and a listing's source
+    generation. A crawl source is stored with `credential_mode` `crawl`, mirrored access
+    and the legacy kind and credential columns empty. N's `add`, `update` and `rotate`
+    of a crawl answer 503 `OVERLOADED` while any live process reports a schema version
+    below 119, so N-1 never serves beside a crawl row N wrote during a rollout. N-1 that
+    meets one anyway refuses it: its `credential_for` admits only `shared` and
+    `connected` rows, so its sync turn fails as `credential_invalid` before any provider
+    request, writing only its sync state, and its `check` and `rotate` answer
+    `SOURCE_NOT_SERVED` for a mirrored row. An N-1 `remove` or namespace retirement
+    retires the row and queues its copies' retirement; `loom.knowledge_sources` is not a
+    carried table, so the row it writes holds the new columns' defaults, which clears
+    the selection, approval and registrant. N-1's mirror leg admits only `shared` and
+    `connected` rows, so it answers none of a crawl's copies. A rollback stops every
+    mirrored source and erases every mirror before an N-1 replica starts, as the
+    mirrored sources' [procedure](document-sources.md#rolling-upgrades) says.
+    `tests/unit/test_crawl_fleet_migration.py` checks N's side, and the mixed-version
+    gate does not check this rule.
 
 69. **A TypeScript delta's held edges** (`ScipFile.held_edges`, written by
     `scripts/scip_harness/scip_to_delta.py`): a delta that indexed one member lists a

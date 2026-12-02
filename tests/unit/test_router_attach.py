@@ -23,6 +23,7 @@ from starlette.testclient import TestClient
 from server.cli import cell as cell_cli
 from server.cli import cell_control
 from server.core import cell
+from server.core.cell_identity import IDENTITY_BYTES
 from server.router import app as router_app
 from server.router import directory
 from server.router.limits import ATTACH_BATCH, ATTACH_BEGIN_MAX_BYTES, MAX_BODY_BYTES
@@ -567,6 +568,16 @@ def test_a_malformed_begin_answers_400_and_reads_nothing(
 ) -> None:
     r = _call(client, "POST", "attach/begin", _begin(**over))
     assert r.status_code == 400 and store.statements == 0
+
+
+def test_begin_bounds_the_deployment_id_as_registration_does(
+    client: TestClient, store: _Store
+) -> None:
+    r = _call(client, "POST", "attach/begin", _begin(deployment_id="d" * (IDENTITY_BYTES + 1)))
+    assert r.status_code == 400 and store.statements == 0
+    assert r.json()["error"] == (
+        f"deployment_id is text of 1 to {IDENTITY_BYTES} UTF-8 bytes, with no control character"
+    )
 
 
 def test_a_deeply_nested_fingerprint_is_judged_not_a_server_error(
