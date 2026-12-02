@@ -554,8 +554,9 @@ in.
   in the second file is printed there. A row the server marks `binding` (a
   team row, a decision, a constraint) is never taken out: the block's
   header is what says it holds for that file. In a block sent without some
-  of its rows the header's count is still the server's, of every row it
-  found, and the sentence on what was compared goes when no row left says
+  of its rows the header's count is still the server's, of the rows it
+  printed and those its closing lines count, and the sentence on what was
+  compared goes when no row left says
   a code state. Before an edit a line or a record counts as held for the
   same 30 min as a file, and PreCompact forgets them with the files. A
   block from a server that names no rows is sent whole. After a read a
@@ -695,7 +696,12 @@ in.
   the mode (**What a prompt gets**, above).
   Injects only unseen records, only when memory is not abstaining and
   retrieval_confidence ≥ `LOOM_PROMPT_RECALL_MIN_CONF` (0.5), within
-  `LOOM_PROMPT_RECALL_MAX_CHARS` (1600). Records are added whole, in the
+  `LOOM_PROMPT_RECALL_MAX_CHARS` (1600). The text is one header line,
+  `Loom recall for this prompt:`, and one recalled-data block: its two
+  tags, one line of note, and the records, each plane's under its tag;
+  memories that answer alone are under none, and memories that show the
+  reader's own write (a line with its text and no `by=`) open with
+  `A memory shown with no by= is your own write.` Records are added whole, in the
   pack's order, while the text stays within the cap: one that does not fit
   is left out, and a record the pack cut after a whole one is left out with
   it. A record is cut only when it is the one record there is to give: a

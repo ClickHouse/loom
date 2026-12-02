@@ -3,8 +3,9 @@
 //
 // One bounded context.pack(mode=task) restricted to the planes a prompt can
 // use mid-session — memories, decisions, procedures — with the prompt as the
-// query. Injects the plane-tagged blocks the session has not seen, only when
-// memory is not abstaining and its retrieval_confidence clears the bar. Whole
+// query. Injects the records the session has not seen (each plane's under its
+// tag; memories that answer alone under none), only when memory is not
+// abstaining and its retrieval_confidence clears the bar. Whole
 // records (one is cut, at a sentence and with its key, only when it is the one
 // record there is to give), and none that states code as it was before a
 // change the checkout's HEAD already holds. A record linked to a file of the
