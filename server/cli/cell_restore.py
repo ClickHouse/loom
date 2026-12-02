@@ -18,7 +18,7 @@ from server.cli import cell_attach_pg as apg
 from server.cli import cell_control
 from server.cli import cell_restore_pg as local
 from server.cli._ch import OrgNotHeld, check_org_free, connect_verified, disconnect, writes
-from server.core import cell, pg, retirement
+from server.core import cell, cell_identity, pg, retirement
 from server.router import directory
 from server.router import restore as protocol
 from server.settings import settings
@@ -115,7 +115,7 @@ def _refusal(status: int, answer: Any) -> ValueError:
 
 
 def _args_problem(args: argparse.Namespace) -> str:
-    if not cell.NAME.fullmatch(args.cell or "") or args.cell != settings.cell:
+    if not cell_identity.is_cell_name(args.cell) or args.cell != settings.cell:
         return "--cell must name this configuration's LOOM_CELL"
     if settings.storage_authority != "postgres" or not settings.pg_dsn:
         return "restore needs Postgres authority and this cell's LOOM_PG_DSN"

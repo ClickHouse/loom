@@ -1200,7 +1200,7 @@ const OWN_RUNNER = new RegExp(
 
 /** True when `command` starts a test runner (`RUNNER`, `OWN_RUNNER`), read as
  *  the shell reads it: a backslash at a line's end joins the next line to it. */
-const startsRunner = (command) => {
+export const startsRunner = (command) => {
   const text = command.replace(/\\\n/g, "");
   return RUNNER.test(text) || OWN_RUNNER.test(text);
 };

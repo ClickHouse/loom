@@ -7,6 +7,7 @@ import json
 from typing import Any
 
 from server.core import cell
+from server.core.cell_identity import is_cell_name
 from server.router.limits import ATTACH_BATCH, ATTACH_BEGIN_MAX_BYTES
 
 MAX_RESPONSE_BYTES = ATTACH_BEGIN_MAX_BYTES
@@ -80,7 +81,7 @@ def valid_fingerprint(value: Any) -> bool:
 def validate_descriptor(value: Any) -> None:
     if not isinstance(value, dict) or set(value) != DESCRIPTOR_KEYS:
         raise ValueError("restore descriptor has unexpected fields")
-    if not isinstance(value["cell"], str) or not cell.NAME.fullmatch(value["cell"]):
+    if not is_cell_name(value["cell"]):
         raise ValueError("restore descriptor names an invalid cell")
     for name in ("deployment_id", "bucket", "bucket_prefix"):
         if not isinstance(value[name], str) or "\0" in value[name]:
