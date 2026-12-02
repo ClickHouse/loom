@@ -299,7 +299,7 @@ class _Table:
                 for s in subjects
                 for o in self.reached_in.get(s, ["acme"])
             ]
-        if "FROM loom.knowledge_sources" in sql and "owner_subject IN" in sql:
+        if "SELECT DISTINCT org, owner_subject FROM loom.knowledge_sources" in sql:
             return []  # no owner here holds worker source history
         return self.listed(sql, params)[params["skip"] : params["skip"] + params["count"]]
 

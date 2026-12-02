@@ -404,13 +404,14 @@ async def _stop_locked(account: ConnectedAccount, *, strict: bool = False) -> Co
     return ended
 
 
-async def refuse_owner_worker_history(org: str, subject: str) -> None:
+_WORKER_HISTORY_HELD = "an owner has worker source history; erasure needs worker-aware cleanup"
+
+
+async def _refuse_owner_worker_history(org: str, subject: str) -> None:
     """Owner erasure deletes native rows only; this build cannot erase a worker row, so
     the owner's worker history, in any namespace, refuses erasure until it can."""
     if await source_store.worker_history_exists(owner=(org, subject)):
-        raise PreconditionFailedError(
-            "the owner has worker source history; erasure needs worker-aware cleanup"
-        )
+        raise PreconditionFailedError(_WORKER_HISTORY_HELD)
 
 
 async def _erase_locked(account: ConnectedAccount, *, keep_marker: bool) -> None:
@@ -426,7 +427,7 @@ async def _erase_locked(account: ConnectedAccount, *, keep_marker: bool) -> None
     ):
         raise unavailable()
     if not keep_marker:
-        await refuse_owner_worker_history(account.org, account.subject)
+        await _refuse_owner_worker_history(account.org, account.subject)
         for namespace in await source_store.connected_owner_namespaces(
             account.org, account.subject, account.kind
         ):
@@ -491,6 +492,22 @@ async def disconnect(org: str, subject: str, kind: str) -> None:
     )
 
 
+async def _worker_owners_covered(
+    subjects: list[str], found: list[ConnectedAccount], org: str | None
+) -> set[tuple[str, str]]:
+    """The worker-history owners this call covers: one named directly, one whose native
+    account it found, or one a verified alias in that owner's own org ties to it."""
+    wanted = set(subjects)
+    accounts = {(account.org, account.subject) for account in found}
+    covered = set()
+    for owner_org, owner in await source_store.worker_history_owners(org=org):
+        if owner in wanted or (owner_org, owner) in accounts:
+            covered.add((owner_org, owner))
+        elif wanted.intersection(await aliases.verified_spellings(owner_org, owner)):
+            covered.add((owner_org, owner))
+    return covered
+
+
 async def stop_subjects(
     subjects: list[str],
     *,
@@ -518,10 +535,9 @@ async def stop_subjects(
         # Owners whose worker history this build cannot erase: every account is still
         # stopped and revoked, only its erasure is held back, and the call refuses last.
         held: set[tuple[str, str]] = set()
-        stopped: set[tuple[str, str]] = set()
+        stopped_owners: set[tuple[str, str]] = set()
         if erase_owner:
-            owners = {account.subject for account in found} | set(subjects)
-            held = await source_store.worker_history_owners(sorted(owners), org=org)
+            held = await _worker_owners_covered(subjects, found, org)
         for account in found:
             async with account_lease(account.org, account.subject, account.kind):
                 current = await store.get(account.org, account.subject, account.kind)
@@ -538,7 +554,7 @@ async def stop_subjects(
                         else ""
                     )
                     stopped_account = await _stop_locked(current)
-                    stopped.add((current.org, current.subject))
+                    stopped_owners.add((current.org, current.subject))
                     if erase_owner and (current.org, current.subject) not in held:
                         try:
                             await _erase_locked(stopped_account, keep_marker=False)
@@ -554,10 +570,8 @@ async def stop_subjects(
     # A held owner refuses when this call erased its accounts or it has none here; one
     # whose accounts the revocation cutoff left untouched is not being erased.
     listed = {(account.org, account.subject) for account in found}
-    if any(owner in stopped or owner not in listed for owner in held):
-        raise PreconditionFailedError(
-            "an owner has worker source history; erasure needs worker-aware cleanup"
-        )
+    if any(owner in stopped_owners or owner not in listed for owner in held):
+        raise PreconditionFailedError(_WORKER_HISTORY_HELD)
 
 
 async def _source_standing(source: KnowledgeSource, account: ConnectedAccount) -> None:

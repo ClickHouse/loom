@@ -1256,15 +1256,17 @@ statements and census keys against these, and its tests pin each one:
   Native account cleanup and its census match native connected rows only, never a row
   carrying a worker marker (`source_kind`, legacy `kind` = `mcp` or `credential_mode` =
   `worker`): such a row belongs to a worker connection, not to the native account. This
-  build cannot erase a worker row. Owner erasure still stops and revokes every account it
-  covers, then holds back erasure for an owner with worker rows in any namespace of the
-  org, including an owner with no native account, and refuses with
-  `PRECONDITION_FAILED` after the revocations, as deployment restore refuses worker
-  history; an account the revocation cutoff leaves untouched is not erased and does not
-  refuse. SCIM deletion still revokes the user's service accounts when it refuses. This build
-  creates no worker rows and only writes existing ones inactive; the build that creates
-  them adds their account cleanup, and clears a worker row's credentials whenever it
-  writes the row inactive, since namespace retirement rewrites active rows only.
+  build cannot erase a worker row. Owner erasure, which SCIM user deletion runs, still
+  stops and revokes every account it covers, then holds back erasure for an owner with
+  worker rows in any namespace of any org it covers: an owner it names, one whose native
+  account it found, or one a verified alias ties to it in that owner's org, including an
+  owner with no native account. It refuses with `PRECONDITION_FAILED` after the
+  revocations, as deployment restore refuses worker history; an account the revocation
+  cutoff leaves untouched is not erased and does not refuse. SCIM deletion still revokes
+  the user's service accounts when it refuses. This build creates no worker rows and only
+  writes existing ones inactive; the build that creates them adds their account cleanup,
+  and clears a worker row's credentials whenever it writes the row inactive, since
+  namespace retirement rewrites active rows only.
 - `erasure.request` refuses an `acl-` scope for every caller but a platform admin with
   auth on, and `erasure.export` refuses one for every caller (an export would read the
   mirror's chunks with no permission check); with auth off both refuse it for everyone.
