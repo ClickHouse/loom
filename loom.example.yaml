@@ -295,7 +295,8 @@ settings:
   # local_embedding_model_dir: "var/models"
 
   # Texts per local ONNX inference batch; smaller values reduce peak memory. Every input
-  # is still embedded, in order; this does not limit input count or length. [restart]
+  # is still embedded, in order; this does not limit input count or length. `loom code
+  # backfill --embed` embeds one text per inference whatever this says. [restart]
   # local_embedding_batch_size: 16
 
   # --- memory ---
@@ -676,8 +677,9 @@ settings:
   # auth_required: true
 
   # The one namespace auth-off mode serves (SPA identity, dashboard bootstrap, MCP/SDK
-  # caller defaults). Ignored when auth is required; `personal-*` and a mirror's name
-  # (`acl-` and 24 hex digits) are reserved and rejected. [restart]
+  # caller defaults). Ignored when auth is required; `personal-*` and a mirror's or code
+  # store's name (`acl-` or `crs-` and 24 hex digits) are reserved and rejected.
+  # [restart]
   # default_namespace: "local"
 
   # MCP one-click connect: dynamic client registration and /oauth/authorize on top of
@@ -989,7 +991,7 @@ settings:
   # assistant_answer_ttl_s: 600
 
   # The share of a namespace's daily model cost cap the assistant may spend, so
-  # questions cannot spend what extraction and the conflict resolver need. [restart]
+  # questions cannot spend what the capped workers and request steps need. [restart]
   # assistant_budget_share: 0.5
 
   # Answers one web process runs at once per namespace (a replica runs its web workers'
@@ -1093,10 +1095,10 @@ settings:
 
   # --- repository access ---
 
-  # True lets every authenticated principal of the org read every configured code
-  # namespace (right for public or org-internal repos); false leaves reads to the
-  # namespace's own visibility and grants. Writes stay grant-driven. Per-entry
-  # "org_readable" in LOOM_CODE_REPOS_JSON. [restart]
+  # True lets every authenticated principal of the org read every configured standard
+  # (not restricted) code namespace (right for public or org-internal repos); false
+  # leaves reads to the namespace's own visibility and grants. Writes stay grant-driven.
+  # Per-entry "org_readable" in LOOM_CODE_REPOS_JSON. [restart]
   # code_org_readable: false
 
   # The scalar repo entry is public: its namespace registers join_policy=open and
@@ -1296,9 +1298,9 @@ settings:
   # code_git_pr_head_batch: 200
 
   # PEM bundle git verifies https remotes with, in place of its default roots (a server
-  # under a private authority); under /etc/ssl, which the job sandbox mounts.
-  # code_git_proxy_ca_file takes its place through the proxy. Empty = default roots.
-  # [restart]
+  # under a private authority); under /etc/ssl, which the job sandbox mounts. The
+  # Forgejo REST client verifies a Forgejo host against it too. code_git_proxy_ca_file
+  # takes its place through the proxy. Empty = default roots. [restart]
   # code_git_ca_file: ""
 
   # --- git through a forward proxy ---
@@ -1462,6 +1464,10 @@ settings:
   # at a time across all entries. [restart]
   # code_ingest_lanes: 1
 
+  # Worker processes of a `loom code backfill` index phase that passes no `--workers`. 0
+  # = sized from the host's CPUs and free memory and the run's files. [restart]
+  # code_backfill_workers: 0
+
   # --- vector table compaction ---
 
   # A bulk `loom code` pass that wrote at least this many chunk rows ends by compacting
@@ -1555,10 +1561,10 @@ settings:
   # Seconds between crossref passes. [restart]
   # code_crossref_interval_seconds: 1800
 
-  # Directory of the per-entry lock files every compiler-tier pass on this host takes
-  # (`scip.<org>.<namespace>.lock`): a full re-index and a delta never work on one entry
-  # at once; different entries run side by side. `loom code entry-lock` takes the same
-  # lock. [restart]
+  # Directory of the per-entry lock files the C/C++ code_scip_full and code_scip_delta
+  # passes on this host take (`scip.<org>.<namespace>.lock`): a full re-index and a
+  # delta never work on one entry at once; different entries run side by side. `loom
+  # code entry-lock` takes the same lock. [restart]
   # code_scip_lock_dir: "var/cron/locks"
 
   # TypeScript compiler-tier deltas: scip-typescript over an entry with `scip_producer`
@@ -1634,7 +1640,8 @@ settings:
 
   # --- PR history ---
 
-  # Merged-PR history sync (GitHub REST, cursor-resumable). [restart]
+  # Merged-PR history sync (GitHub REST, or the REST API of a Forgejo host;
+  # cursor-resumable). [restart]
   # code_pr_history_enabled: false
 
   # Seconds between PR-history sync passes. [restart]
@@ -2008,6 +2015,13 @@ settings:
   # nothing changes. 0 = off. [restart]
   # code_search_query_max_tokens: 48
 
+  # Search an issue body (a question past code_search_query_max_tokens) by its prose,
+  # without the code blocks, indented code and form lines it pastes, when the prose is
+  # itself past that cap and asks for tests and documentation as the question does. The
+  # definitions the body names are read from all of it either way. false = the body is
+  # searched as sent. [restart]
+  # code_search_report_prose: false
+
   # Per-file saturation: the 2nd, 3rd... unit from one path is multiplied by
   # decay^excess before the cut; a file's best unit never decays. 0 = off. Skipped under
   # path_prefix, symbol routes and test intent. [restart]
@@ -2150,6 +2164,16 @@ settings:
   # the query asks for documentation or the search is constrained to paths; 1.0 = off.
   # [restart]
   # code_search_prose_penalty: 0.25
+
+  # Fusion multiplier for generated files (the path shapes code.symbol ranks last, such
+  # as `*.pb.go`, `*_pb2.py` and `generated/`, plus code_search_generated_globs) unless
+  # the search is constrained to paths or is a symbol lookup; 1.0 = off. [restart]
+  # code_search_generated_penalty: 1.0
+
+  # CSV of rg-style globs (`clients/**`, `**/openapi.json`) naming more generated files
+  # for code_search_generated_penalty; a comma inside `{...}` stays in its glob
+  # (`clients/{web,mobile}/api.py`); empty = the built-in path shapes only. [restart]
+  # code_search_generated_globs: ""
 
   # Chunk-kind ranking prior when the request names none: structural boosts the kind
   # named by the question; flat/default apply fixed tables; functions_first applies
@@ -3042,7 +3066,7 @@ settings:
   # document-source download limit may shorten this bound further. [restart]
   # knowledge_live_search_response_max_bytes: 262144
 
-  # Registered Drive items searched per source, from one to four; no pagination.
+  # Registered Drive items or Linear projects searched per source, from one to four.
   # [restart]
   # knowledge_live_search_max_items: 4
 
@@ -5069,7 +5093,8 @@ settings:
 
   # Comma-separated path regexes the FastAPI instrumentation opens no span for (health
   # polls). "" = instrument every path but the sign-in routes (/oauth/ and
-  # /v1/connect/), which are always left out: their URLs carry codes. [restart]
+  # /v1/connect/), which are always left out: their URLs carry codes. Call spans (an
+  # HTTP op or an MCP `tools/call`) are still recorded on an excluded path. [restart]
   # otel_excluded_urls: "/v1/health"
 
   # Scales every op's p99 budget (OP_BUDGETS_P99_MS in server/settings/catalog.py, tuned
@@ -5210,9 +5235,10 @@ settings:
   # How long a namespace's registry class is kept in the process cache. [restart]
   # traffic_class_registry_ttl_seconds: 300
 
-  # Daily LLM spend cap per namespace, USD: extraction workers skip a namespace whose
-  # rolling 24 h cost reached it. Overridden per namespace by
-  # loom.namespaces.daily_cost_cap_usd; 0.0 disables on both tiers. [restart]
+  # Daily LLM spend cap per namespace, USD: the workers and request steps that check it
+  # skip or refuse their model work once the rolling 24 h cost reaches it. Overridden
+  # per namespace by loom.namespaces.daily_cost_cap_usd; 0.0 disables on both tiers.
+  # [restart]
   # default_daily_cost_cap_usd: 1.0
 
   # Separate rolling-24h cap per named user_id within a namespace, USD; 0 disables it. A

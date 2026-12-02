@@ -7,7 +7,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from server.core import cell, org_patterns
-from server.router.limits import MAX_BODY_BYTES
+from server.router.limits import MAX_BODY_BYTES, MAX_PAIR_BYTES, json_exceeds
 
 
 def readable(value: Any) -> bool:
@@ -93,6 +93,32 @@ def registration_pair_refusal(
             if reason := placement_refusal(registered["cell"], name, value):
                 return reason
     return ""
+
+
+def later_pair_refusal(reg: Mapping[str, Any]) -> str:
+    """A later registration reserves one bounded, readable, store-matching pair."""
+    current, pending = reg.get("current_fp"), reg.get("next_fp")
+    try:
+        if json_exceeds((current, pending), MAX_PAIR_BYTES):
+            return f"the registration fingerprint pair exceeds {MAX_PAIR_BYTES // 1024} KiB"
+    except (ValueError, RecursionError):
+        return "the registration fingerprint pair is unreadable"
+    if current is None or not readable(current) or (pending is not None and not readable(pending)):
+        return "the registration fingerprint pair is unreadable"
+    if org_change_refusal([current, pending]):
+        return "the registration fingerprint pair names two configured-org sets"
+    return registration_pair_refusal(reg, current, pending)
+
+
+def org_change_refusal(values: Sequence[dict[str, Any] | None]) -> str:
+    """A later cell keeps one configured-org set until it serves: every value it holds
+    or is sent, each on its own, names the same orgs."""
+    sets = {
+        frozenset(value["fields"].get("configured_orgs", []))
+        for value in values
+        if value is not None
+    }
+    return "a later cell must be serving before configured orgs change" if len(sets) > 1 else ""
 
 
 def _pair_refusal(a: dict[str, Any], b: dict[str, Any]) -> str:

@@ -143,7 +143,7 @@ def usable_upstream(url: str) -> bool:
 
 def cell_address(value: str) -> str | None:
     """A cell's probe or upstream address in the shape the forward's upstreams take
-    (`http(s)://host[:port]`, `routing.usable_upstream`), written one way however it is
+    (`http(s)://host[:port]`, `usable_upstream`), written one way however it is
     spelled (host in lower case, IDNA-encoded, an IPv6 address compressed; no default
     port and no trailing `/`; a fully qualified name keeps its final dot, as the forward
     resolves it), so replicas that spell one address differently agree on it; the router

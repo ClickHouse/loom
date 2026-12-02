@@ -2,7 +2,8 @@
 unit of the ranking. They are the functions of the innermost stack frames of a pasted
 Python traceback, read by file and name, and the definitions of the names the rest of
 the query spells out as code, read from the symbol table: each name written with its
-owner, then the first other name. The lexical leg scores a chunk that defines a name
+owner, then the first other name. A name the text only calls in a fenced Python block
+names no method of a Python file. The lexical leg scores a chunk that defines a name
 like any chunk that calls it. A caller that searches with the opening of a longer
 text hands the leg the whole text (`report`)."""
 
@@ -22,6 +23,7 @@ from server.code.app.symbol.trace import (
     python_frames,
     text_outside_python_traces,
 )
+from server.code.domain.extract.name_scope import LANGUAGE_EXTENSIONS
 from server.code.domain.idents import spelled_names
 from server.code.domain.search_scope import SearchScope
 from server.code.domain.units import CodeUnit, unit_from_chunk
@@ -56,6 +58,7 @@ def named_definitions(
     names: list[tuple[str, ...]],
     symbols: list[dict[str, Any]],
     *,
+    pasted_calls: frozenset[tuple[str, ...]] = frozenset(),
     path_prefix: str = "",
     asks_tests: bool,
 ) -> list[list[tuple[str, str]]]:
@@ -66,7 +69,10 @@ def named_definitions(
     `path_prefix`. A definition on a path the noise penalty demotes is no candidate
     unless the query `asks_tests`: the place after the first unit would undo the
     penalty. The read bound is the namespace's: a name with `_SYMBOLS_PER_NAME` live
-    keys there is dropped whatever the prefix."""
+    keys there is dropped whatever the prefix. One of `pasted_calls`, the names the
+    text only calls from pasted Python, then keeps the definitions such a call reaches
+    (`_reached_by_bare_call`): the others are counted first, so a name that says
+    nothing about where does not start to."""
     by_name: dict[str, list[dict[str, Any]]] = {}
     for row in symbols:
         by_name.setdefault(str(row["name"]), []).append(row)
@@ -82,7 +88,11 @@ def named_definitions(
             if d[0].startswith(path_prefix) and (asks_tests or not _noise_path(d[0]))
         )
         found = [d for d in found if not is_noise_path(d[0])] or found
-        if found and len(found) <= _MAX_DEFINITIONS_PER_NAME:
+        if len(found) > _MAX_DEFINITIONS_PER_NAME:
+            continue
+        if name in pasted_calls:
+            found = [d for d in found if _reached_by_bare_call(*d)]
+        if found:
             wanted.append(found)
     return wanted
 
@@ -100,6 +110,18 @@ def _matching(name: tuple[str, ...], rows: list[dict[str, Any]]) -> list[dict[st
         for row in rows
         if tuple(re.split(r"::|\.", str(row["qualified_name"]))[-len(name) :]) == name
     ]
+
+
+def _reached_by_bare_call(path: str, qualified_name: str) -> bool:
+    """Whether a call written without a receiver in pasted Python can be a call of
+    the definition `qualified_name` in `path`. A definition of a file read as Python,
+    a stub and a notebook among them, is one when it is a function or a class of its
+    module (`pkg.signing::dumps`): a method is called on its object, and a function
+    nested in another only inside it. `len(rows)` in a reproducer is the builtin, not
+    the `len` method of a class of the repository. A definition in any other language
+    stays: this reads how Python calls and how its qualified names are scoped."""
+    python = path.lower().endswith(LANGUAGE_EXTENSIONS["python"])
+    return not python or qualified_name.count("::") == 1
 
 
 def _chunked_function(function: str) -> tuple[str, ...]:
@@ -236,6 +258,7 @@ async def _name_leg(
     ns: str,
     model: str,
     names: list[tuple[str, ...]],
+    pasted_calls: frozenset[tuple[str, ...]],
     *,
     asks_tests: bool,
     path_prefix: str,
@@ -245,8 +268,9 @@ async def _name_leg(
     (`Query.clone`), which says which definition is meant, then the first other name
     that has one (a field or a constant has a symbol row and no chunk of its own). One
     bare name, because the order of mention ranks nothing among them and each
-    definition takes a place from the legs' answers. Two keyed reads; `scope` filters
-    the chunks after the names are counted."""
+    definition takes a place from the legs' answers. A name of `pasted_calls` is read
+    as `named_definitions` reads one. Two keyed reads; `scope` filters the chunks after
+    the names are counted."""
     if not names:
         return []
     symbols = await repo.symbols_named(
@@ -258,7 +282,13 @@ async def _name_leg(
     )
 
     def wanted(spelled: list[tuple[str, ...]]) -> list[list[tuple[str, str]]]:
-        return named_definitions(spelled, symbols, path_prefix=path_prefix, asks_tests=asks_tests)
+        return named_definitions(
+            spelled,
+            symbols,
+            pasted_calls=pasted_calls,
+            path_prefix=path_prefix,
+            asks_tests=asks_tests,
+        )
 
     owned = wanted([name for name in names if len(name) > 1])
     bare = wanted([name for name in names if len(name) == 1])
@@ -311,7 +341,7 @@ async def _definition_leg(
     if not run:
         return []
     traces, prose = _traces(report or query)
-    names = spelled_names(prose, _MAX_NAMES)
+    names, pasted_calls = spelled_names(prose, _MAX_NAMES)
     if not names and not traces:
         return []
     asks_tests = asks_for_tests(query)
@@ -338,6 +368,7 @@ async def _definition_leg(
                     ns,
                     model,
                     names,
+                    pasted_calls,
                     asks_tests=asks_tests,
                     path_prefix=path_prefix,
                     scope=scope,

@@ -80,8 +80,6 @@ _VIEWER_WRITES = (
     "namespace.join",
     "namespace.leave",
     "namespace.restore",
-    "tracker.source.remove",
-    "tracker.source.set_mapping",
     "knowledge.synthesize",
     "code.outcome",
     "code.coverage.watch",

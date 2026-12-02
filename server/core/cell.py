@@ -45,15 +45,13 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from server.core import pg, readiness, scim_tokens
+from server.core.cell_identity import NAME
 from server.core.errors import caller_text
 from server.settings import Settings, settings
 from server.settings.catalog import is_http_url
 
 log = logging.getLogger(__name__)
 
-# A cell's name: compared exactly, unique in the directory, and the middle field
-# of the cell's SCIM tokens, so it holds no `_`.
-NAME = re.compile(r"[a-z0-9-]{1,32}")
 # A credential's SHA-256 as the directory and the router's settings keep it.
 SHA256 = re.compile(r"[0-9a-f]{64}")
 # The largest placement quota: the directory keeps it in a bigint.
@@ -487,7 +485,7 @@ def readiness_check() -> readiness.CheckResult:
     return readiness.result(not reason, reason)
 
 
-_READ = (
+READ = (
     "SELECT (SELECT row_to_json(f) FROM (SELECT is_first, cell FROM loom.cell_first) f) AS first, "
     "(SELECT mode FROM loom.tenancy_mode) AS mode, "
     "(SELECT row_to_json(s) FROM (SELECT current_fp, next_fp FROM loom.cell_self) s) AS own, "
@@ -502,7 +500,7 @@ _READ = (
 # `LOOM_CELL` unset (whose role holds column grants only): the state verdict needs no
 # fingerprint, so a `loom.cell_self` value that does not decode fails neither a boot's
 # trigger pass nor a doctor run.
-_STATE = (
+STATE_READ = (
     "SELECT (SELECT is_first FROM loom.cell_first) AS is_first, "
     "(SELECT cell FROM loom.cell_first) AS cell, "
     "(SELECT mode FROM loom.tenancy_mode) AS mode, "
@@ -518,7 +516,7 @@ async def read_state(conn: Any) -> str:
 
 async def read_state_and_first(conn: Any) -> tuple[str, tuple[bool, str] | None]:
     """The state and full immutable first identity from the same statement."""
-    row = await conn.fetchrow(_STATE)
+    row = await conn.fetchrow(STATE_READ)
     first = None if row["is_first"] is None else (bool(row["is_first"]), str(row["cell"]))
     found = state(
         first=first,
@@ -557,7 +555,7 @@ async def refresh() -> bool:
     global _view
     try:
         read = pg.fetchrow_reset if settings.cell else pg.fetchrow
-        _view = _decoded(await read(_READ))
+        _view = _decoded(await read(READ))
     except Exception as e:  # noqa: BLE001 — a failed read keeps the last rows; the gate holds
         # The reason reaches callers in a 503: only what a caller may see.
         _view = dataclasses.replace(_view, error=caller_text(e))
@@ -571,7 +569,7 @@ class MalformedRow(ValueError):
 
 
 def _decoded(row: Any) -> _View:
-    """`_READ`'s one row (a SELECT with no FROM always returns one)."""
+    """`READ`'s one row (a SELECT with no FROM always returns one)."""
     first = json_object(row["first"])
     own = json_object(row["own"])
     return _View(

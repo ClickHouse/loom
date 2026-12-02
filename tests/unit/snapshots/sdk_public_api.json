@@ -524,6 +524,10 @@
         "collection": {
           "class": "CollectionOps",
           "methods": {
+            "budget_set": [
+              "body",
+              "options"
+            ],
             "create": [
               "body",
               "options"
@@ -2471,6 +2475,9 @@
               "body"
             ],
             "cell_blacklist_global_list": [
+              "body"
+            ],
+            "cell_bot_identity": [
               "body"
             ],
             "cell_budget_set": [

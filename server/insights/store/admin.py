@@ -6,13 +6,11 @@ dicts; the handler builds the wire Pydantic shape on top.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from server.core.ch_bounded import BoundedReadError, read_rows
 from server.core.ch_names import SCHEMA, database, logical, telemetry_database
 from server.core.event_source import ALL_EVENTS
-from server.core.naming import not_mirror_sql
+from server.core.naming import not_reserved_sql
 from server.core.repo_base import _CHClient, _default_client
 from server.observability.store.event_reads import MASKED_EVENTS
 
@@ -53,7 +51,7 @@ async def audit_summary(
     ch = ch or _default_client()
     where = [
         "ts >= toDateTime64(now() - INTERVAL {since:UInt32} SECOND, 3, 'UTC')",
-        not_mirror_sql(),
+        not_reserved_sql(),
     ]
     params: dict[str, Any] = {"since": int(since_seconds)}
     if org:
@@ -96,45 +94,6 @@ async def setting_changes(
     )
 
 
-async def setting_changes_bounded(
-    event_type: str,
-    name: str,
-    limit: int,
-    *,
-    deadline: float,
-    ch: _CHClient | None = None,
-) -> list[dict[str, Any]]:
-    """The requested newest setting changes, bounded before their subject JSON decodes."""
-    if not name or not 1 <= limit <= 50:
-        raise BoundedReadError("Unsupported setting-history selection")
-    rows = await read_rows(
-        "SELECT toUnixTimestamp64Milli(ts) AS ts_ms, actor, subject FROM loom.audit_log "
-        "WHERE org = '-' AND namespace = '-' AND event_type = {event:String} "
-        "AND JSONExtractString(subject, 'name') = {name:String} "
-        "ORDER BY ts DESC LIMIT {limit:UInt32} FORMAT JSONEachRow",
-        {"event": event_type, "name": name, "limit": limit},
-        ch=ch or _default_client(),
-        deadline=deadline,
-        row_bytes=16384,
-        total_bytes=512 * 1024,
-        max_rows=limit,
-        tag="cell.each.setting_history",
-    )
-    for row in rows:
-        if (
-            set(row) != {"ts_ms", "actor", "subject"}
-            or type(row["ts_ms"]) is not int
-            or type(row["actor"]) is not str
-            or type(row["subject"]) is not str
-        ):
-            raise BoundedReadError("Malformed setting-history row")
-        try:
-            row["ts"] = datetime(1970, 1, 1, tzinfo=UTC) + timedelta(milliseconds=row.pop("ts_ms"))
-        except OverflowError:
-            raise BoundedReadError("Invalid setting-history timestamp") from None
-    return rows
-
-
 async def events_tail(
     since_seconds: int,
     limit: int,
@@ -151,7 +110,7 @@ async def events_tail(
     ch = ch or _default_client()
     where = [
         "ts >= toDateTime64(now() - INTERVAL {since:UInt32} SECOND, 3, 'UTC')",
-        not_mirror_sql(),
+        not_reserved_sql(),
     ]
     params: dict[str, Any] = {"since": int(since_seconds), "lim": int(limit)}
     filters = filters or {}
@@ -214,7 +173,7 @@ def budget_violations_sql(extra_where: str = "") -> str:
         FROM loom.events
         WHERE kind = 'budget_violation'
           AND ts >= toDateTime64(now() - INTERVAL {{since:UInt32}} SECOND, 3, 'UTC')
-          AND {not_mirror_sql()}
+          AND {not_reserved_sql()}
           {extra_where}
         GROUP BY namespace, operation
         ORDER BY violations DESC
@@ -271,7 +230,7 @@ async def consumers(
         WHERE kind = 'request'
           {"" if operator else "AND mirror_marked = 0"}
           AND ts >= toDateTime64(now() - INTERVAL {{since:UInt32}} SECOND, 3, 'UTC')
-          AND {not_mirror_sql()}
+          AND {not_reserved_sql()}
           {extra_where}
         GROUP BY consumer_key
         ORDER BY calls DESC
@@ -322,7 +281,7 @@ async def consumer_tagging(
         WHERE kind = 'request'
           {"" if operator else "AND mirror_marked = 0"}
           AND ts >= toDateTime64(now() - INTERVAL {{since:UInt32}} SECOND, 3, 'UTC')
-          AND {not_mirror_sql()}
+          AND {not_reserved_sql()}
           {extra_where}
         GROUP BY org, agent
         ORDER BY calls DESC
@@ -358,7 +317,7 @@ async def consumer_outcomes(
                sum(tokens_saved)                                    AS tokens_saved
         FROM loom.code_search_outcome
         WHERE ts >= toDateTime(now() - INTERVAL {{since:UInt32}} SECOND, 'UTC')
-          AND {not_mirror_sql()}
+          AND {not_reserved_sql()}
           {extra_where}
         GROUP BY source
         ORDER BY outcome_rows DESC
@@ -395,7 +354,7 @@ async def fleet_cost(
             uniqExact(operation)   AS ops_distinct
             {namespaces_select}
         FROM {ALL_EVENTS if operator else MASKED_EVENTS}
-        WHERE ts >= now() - INTERVAL {{since:UInt32}} SECOND AND {not_mirror_sql()}
+        WHERE ts >= now() - INTERVAL {{since:UInt32}} SECOND AND {not_reserved_sql()}
           {"" if operator else "AND mirror_marked = 0"}
         GROUP BY {group_by}
         ORDER BY total_cost_usd DESC

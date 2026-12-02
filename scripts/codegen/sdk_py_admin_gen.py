@@ -58,6 +58,10 @@ def _routers() -> list[tuple[Any, str]]:
     ]
 
 
+# A route whose gate differs from its router's: both cell bots may report themselves.
+_ROUTE_GATES = {"/v1/admin/cell.bot_identity": "platform_admin bot"}
+
+
 def _name(endpoint: Any) -> str:
     name = endpoint.__name__.removeprefix("admin_")
     if not name.isidentifier() or keyword.iskeyword(name):
@@ -81,7 +85,8 @@ def admin_routes() -> list[AdminRoute]:
             if not doc:
                 raise SystemExit(f"{r.path}: its endpoint has no docstring to describe it")
             for method in sorted(r.methods - {"HEAD"}):
-                out.append(AdminRoute(method, r.path, _name(r.endpoint), gate, doc))
+                route_gate = _ROUTE_GATES.get(r.path, gate)
+                out.append(AdminRoute(method, r.path, _name(r.endpoint), route_gate, doc))
     names = [r.name for r in out]
     if len(names) != len(set(names)):
         raise SystemExit(

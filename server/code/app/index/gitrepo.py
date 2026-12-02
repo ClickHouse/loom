@@ -808,13 +808,15 @@ async def fetch_pull_heads(
     return len(wanted)
 
 
-async def pull_head_sha(git_dir: str, pr_number: int) -> str:
-    """The clone's `refs/pull/N/head` tip, '' when the mirror lacks it."""
+async def ref_tips(git_dir: str, *refs: str) -> dict[str, str]:
+    """Full ref name -> tip sha of the clone's `refs` (`refs/heads/<branch>`,
+    `refs/pull/N/head`), read by one git process; a ref the mirror lacks is absent."""
     try:
-        out = await _git(git_dir, "rev-parse", "--verify", "-q", pull_head_ref(pr_number))
-        return out.strip()
+        out = await _git(git_dir, "for-each-ref", "--format=%(refname) %(objectname)", *refs)
     except GitError:
-        return ""
+        return {}
+    tips = dict(ln.split() for ln in out.splitlines() if len(ln.split()) == 2)
+    return {ref: tips[ref] for ref in refs if ref in tips}
 
 
 async def merge_base(git_dir: str, a: str, b: str) -> str:

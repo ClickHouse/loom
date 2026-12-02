@@ -56,7 +56,7 @@ from server.code.app.common import (
 )
 from server.core import fail_open
 from server.core.errors import IdentityIncompleteError
-from server.core.naming import MIRROR_REFUSED, is_mirror_name, present
+from server.core.naming import RESERVED_REFUSED, is_reserved_name, present
 
 if TYPE_CHECKING:
     from server.auth.jwt import AuthInfo
@@ -302,11 +302,12 @@ async def authorize(
     # anywhere else it names nothing, and is never a namespace of its own.
     if target.named_namespace == PERSONAL_ALIAS:
         raise PermissionError(f"{PERSONAL_ALIAS!r} names an end user's personal collection")
-    # Before the auth-off return: no call names a mirror, whatever the deployment's auth.
+    # Before the auth-off return: no call names a mirror or a code store, whatever the
+    # deployment's auth.
     # The namespace the request names, or the plane default it would register
     # (`authz_target`); other namespace fields are refused where they are read.
-    if target.register_namespace and is_mirror_name(target.register_namespace):
-        raise PermissionError(MIRROR_REFUSED)
+    if target.register_namespace and is_reserved_name(target.register_namespace):
+        raise PermissionError(RESERVED_REFUSED)
     # A cell serves only the orgs it holds: checked before anything below provisions
     # or writes for the call (docs/architecture/cells.md).
     from server.auth.authz import check_acted_for

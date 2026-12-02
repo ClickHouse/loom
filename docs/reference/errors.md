@@ -220,6 +220,10 @@ Each code below is an anchor: `errors.md#<code in lowercase>` is the address an 
 
 Raised in `server/memory/app/profile.py`.
 
+#### `ADMINISTRATION_UNPROVISIONED`
+
+Raised in `server/router/app.py`. Category `configuration`, retryable: no.
+
 #### `ADMISSION_CONTENDED`
 
 HTTP 503, raised as `server.memory.store.pg_memory.AdmissionContendedError`. 503 — commits kept landing in this write's scope faster than it could re-check against them. Category `capacity`, retryable: yes for an idempotent op, no for another op once it ran.
@@ -383,6 +387,10 @@ Raised in `server/memory/app/session_brief.py`.
 #### `CATEGORY_NOT_FOUND`
 
 Raised in `server/memory/app/ops.py`.
+
+#### `CELL_NOT_READY`
+
+Raised in `server/router/app.py`. Category `configuration`, retryable: no.
 
 #### `CHAR_LIMIT_EXCEEDED`
 
@@ -748,10 +756,6 @@ HTTP 503, raised as `server.core.pg.PostgresUnavailableError`. 503 — Postgres,
 
 HTTP 409, raised as `server.core.errors.PreconditionFailedError`. 409 — `if_match_sha256` mismatch, an `approved_sha256` that no longer matches the definition's text, or an erasure that landed while a `namespace.restore` ran. Category `input`, retryable: no. What to do: [common errors](#common-errors-and-what-to-do).
 
-#### `PREFLIGHT_REFUSED`
-
-Raised in `server/cli/cell_each_http.py`.
-
 #### `PROBE_BUSY`
 
 Raised in `server/router/app.py`. Category `capacity`, retryable: yes.
@@ -779,10 +783,6 @@ HTTP 429, raised as `server.core.errors.RateLimitedError`. 429 — the caller is
 #### `READS_LLM_FREE`
 
 HTTP 409, raised as `server.core.errors.ReadsLlmFreeError`. 409 — `memory.ask` or `code.ask` asked for a model's answer while `LOOM_READS_LLM_FREE` is on. Category `input`, retryable: no. What to do: [common errors](#common-errors-and-what-to-do).
-
-#### `READ_INCOMPLETE`
-
-Raised in `server/cli/cell_each_state.py`.
 
 #### `RECALL_REQUIRES_FILTER`
 
@@ -931,10 +931,6 @@ Raised in `server/knowledge/app/writes.py`.
 #### `SOURCE_UNREACHABLE`
 
 Raised in `server/knowledge/app/sources.py`, `server/tracker/app/sources.py`.
-
-#### `SUBJECT_REVOCATION_INCOMPLETE`
-
-Raised in `server/insights/app/cell_admin_security_actions.py`.
 
 #### `SUBSTRING_NOT_FOUND`
 

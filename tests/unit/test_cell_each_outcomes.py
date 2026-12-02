@@ -24,6 +24,7 @@ def _state(module: Any) -> dict[str, Any]:
     command = parse_command(["settings", "set", "memory_ask_recency_weight", "0.25"])
     return module.new_state(
         command,
+        router="https://router.example.com",
         targets=[
             {
                 "cell": "alpha",
@@ -84,6 +85,31 @@ def test_uncertain_resume_stops_before_credentials_or_http(
     output = capsys.readouterr()
     assert "UNSETTLED" in output.out + output.err
     assert "absent" not in output.out + output.err
+
+
+def test_a_new_run_naming_an_existing_state_file_is_refused_before_any_network(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import httpx
+
+    from server.cli.cell_each_run import main
+
+    module = _module()
+    directory = tmp_path / "private"
+    directory.mkdir(mode=0o700)
+    path = directory / "state.json"
+    module.write_state(path, _state(module), exclusive=True)
+    before = path.read_bytes()
+
+    def no_network(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("an existing state file refuses before any network access")
+
+    monkeypatch.setattr(httpx, "AsyncClient", no_network)
+    arguments = ["--router", "https://router.example.com", "--credentials"]
+    arguments += [str(directory / "absent"), "--state", str(path), "--", "settings", "list"]
+    assert main(arguments) == 2
+    assert path.read_bytes() == before
+    assert "already exists" in capsys.readouterr().err
 
 
 def test_state_creation_is_exclusive_and_owner_only(tmp_path: Path) -> None:
@@ -189,3 +215,26 @@ def test_outcome_state_omits_credential_material() -> None:
     encoded = json.dumps(state)
     assert "private_key" not in encoded and "bearer" not in encoded and "credentials" not in encoded
     assert "deployment_id" in encoded and RUN_ID in encoded
+
+
+def test_the_state_file_bounds_arguments_as_the_parser_does(tmp_path: Path) -> None:
+    import hashlib
+
+    module = _module()
+    directory = tmp_path / "private"
+    directory.mkdir(mode=0o700)
+    state = _state(module)
+    command = state["command"]
+
+    def sized(size: int) -> dict[str, Any]:
+        arguments = {**command["arguments"], "value": ""}
+        arguments["value"] = "v" * (size - len(module._json(arguments)))
+        intent = {"action": command["action"], "arguments": arguments}
+        digest = hashlib.sha256(module._json(intent)).hexdigest()
+        return {**state, "command": {**command, "arguments": arguments, "digest": digest}}
+
+    module.write_state(directory / "at.json", sized(module.ARGUMENTS_BYTES), exclusive=True)
+    with pytest.raises(ValueError):
+        module.write_state(
+            directory / "over.json", sized(module.ARGUMENTS_BYTES + 1), exclusive=True
+        )

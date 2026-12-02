@@ -14,6 +14,7 @@ from server.code.app.search.priors import (
     _apply_kind_prior,
     _apply_outcome_boost,
     _catalogue_penalty,
+    _generated_penalty,
     _kind_prior_table,
     _prose_penalty,
     _user_tiebreak,
@@ -38,6 +39,7 @@ async def _rank_units(
     fused: list[tuple[dict[str, Any], float]],
     *,
     query: str,
+    rerank_query: str,
     top_k: int,
     min_fan_in: int,
     sort_by: str,
@@ -49,7 +51,9 @@ async def _rank_units(
     """Turn the fused rows into units and apply the relevance priors in
     order: provenance, fan-in, fusion signals, kind prior, outcome boost, the personal
     tie-break, rerank, and last the named definitions' place (before the rerank when it
-    is the listwise pick). Their explanation parts land on `st`."""
+    is the listwise pick). The priors read `query`, the text the legs searched with; a
+    reranker reads `rerank_query`, the query as sent, pasted code included. Their
+    explanation parts land on `st`."""
     work, constrained, shape = st.work, st.constrained, st.shape
     lexical_rows, vector_rows, history_rows = st.lexical_rows, st.vector_rows, st.history_rows
     card_rows, concept_rows, hyde_rows = st.card_rows, st.concept_rows, st.hyde_rows
@@ -99,6 +103,7 @@ async def _rank_units(
             prior_cap=prior_cap,
             catalogue_penalty=_catalogue_penalty(work, prose=prose),
             prose_penalty=_prose_penalty(eligible=prose),
+            generated_penalty=_generated_penalty(eligible=prose),
         )
         fusion_signals = True
 
@@ -143,7 +148,7 @@ async def _rank_units(
     # operator endpoint). Fail-open: any error keeps the fused order. Under a
     # request budget it is skipped or cut at what is left (rerank.py). The named
     # definitions take their place with it.
-    ranked = await _rerank_and_place(rerank_plan, query, ranked, held, st)
+    ranked = await _rerank_and_place(rerank_plan, rerank_query, ranked, held, st)
 
     st.fan_in_explain, st.fusion_signals = fan_in_explain, fusion_signals
     st.kind_explain, st.tiebreak_applied = kind_explain, tiebreak_applied

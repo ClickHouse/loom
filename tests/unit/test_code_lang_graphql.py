@@ -16,7 +16,7 @@ from server.code.domain.extract.lang_graphql import (
     reference_sites,
 )
 from server.code.domain.extract.treesitter import ParsedFile
-from tests.unit.code_fixtures import assert_linear, untraced
+from tests.unit.code_fixtures import assert_linear
 
 SCHEMA = b'''# the shop API
 
@@ -251,5 +251,4 @@ def test_a_file_of_many_units_parses_in_linear_time(unit: str) -> None:
         reference_sites(parse_graphql("a.graphql", src))
         return time.thread_time() - t0
 
-    with untraced():
-        assert_linear(cost, 2_000, 8_000)
+    assert_linear(cost, 2_000, 8_000)

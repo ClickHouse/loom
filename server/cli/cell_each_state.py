@@ -5,7 +5,6 @@ from __future__ import annotations
 import fcntl
 import hashlib
 import json
-import math
 import os
 import re
 import stat
@@ -16,12 +15,21 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
+from server.core.cell_identity import is_cell_name, is_identity, is_text, is_thumbprint
+from server.core.strict_json import decode_json
+
 if TYPE_CHECKING:
     from server.cli.cell_each import Command
 
 MAX_STATE_BYTES = 32 * 1024 * 1024  # not a setting: private state has one fixed custody bound
 MAX_TARGETS = 4096  # not a setting: persisted target lists share the directory's protocol ceiling
 _STATES = {"pending", "known-no-action", "dispatching", "completed", "UNSETTLED"}
+# Outcome codes the coordinator writes to its state file. They are named here, not
+# written as `code="..."` literals, because they are not server error codes.
+PREFLIGHT_REFUSED = "PREFLIGHT_REFUSED"
+RATE_LIMITED = "RATE_LIMITED"
+READ_INCOMPLETE = "READ_INCOMPLETE"
+COMPLETION_UNKNOWN = "COMPLETION_UNKNOWN"
 _READS = {"settings_list", "settings_history", "signing_keys_list", "blacklist_global_list"}
 _ACTIONS = _READS | {
     "settings_set",
@@ -31,9 +39,8 @@ _ACTIONS = _READS | {
     "ratelimit_namespace_set",
     "budget_set",
     "blacklist_global_add",
-    "blacklist_global_remove",
 }
-_TARGET_KEYS = {
+TARGET_KEYS = {
     "cell",
     "deployment_id",
     "origin",
@@ -57,7 +64,6 @@ _ARGUMENTS = {
     "budget_set": {"op", "consumer", "clear", "budget_ms", "budget"},
     "blacklist_global_add": {"pattern_id", "pattern", "pattern_type", "reason"},
     "blacklist_global_list": {"limit"},
-    "blacklist_global_remove": {"pattern_id"},
 }
 _ARGUMENT_TYPES = {
     "clear": (bool,),
@@ -72,6 +78,13 @@ _ARGUMENT_TYPES = {
     "activate_in": (float,),
 }
 
+# The action body is {"context": ..., **arguments} within BODY_BYTES, the cell's limit.
+# The largest `"context":{...},` member has a 32-byte cell name, 64-byte identities sent
+# as \uXXXX escapes and a seven-digit attempt (test_cell_each_command_extensions.py).
+CONTEXT_BYTES = 655  # not a setting: derived from the identity bounds
+BODY_BYTES = 65536  # not a setting: the cell's MAX_BODY_BYTES
+ARGUMENTS_BYTES = BODY_BYTES - CONTEXT_BYTES  # not a setting: derived
+
 
 def _bad() -> ValueError:
     return ValueError("Invalid private cell administration state")
@@ -82,35 +95,6 @@ def _json(value: Any) -> bytes:
         return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
     except (TypeError, ValueError, UnicodeError, RecursionError):
         raise _bad() from None
-
-
-def _pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    result: dict[str, Any] = {}
-    for key, value in pairs:
-        if key in result:
-            raise _bad()
-        result[key] = value
-    return result
-
-
-def _constant(_value: str) -> Any:
-    raise _bad()
-
-
-def _float(value: str) -> float:
-    number = float(value)
-    if not math.isfinite(number):
-        raise _bad()
-    return number
-
-
-def _text(value: Any, maximum: int, *, empty: bool = False) -> bool:
-    return (
-        type(value) is str
-        and (empty or bool(value))
-        and len(value.encode("utf-8")) <= maximum
-        and not any(ord(char) < 32 or ord(char) == 127 for char in value)
-    )
 
 
 def _uuid(value: Any) -> bool:
@@ -124,19 +108,18 @@ def _bot(value: Any) -> bool:
     return (
         type(value) is dict
         and value.keys() == {"name", "thumbprint"}
-        and _text(value["name"], 256)
-        and type(value["thumbprint"]) is str
-        and re.fullmatch(r"[A-Za-z0-9_-]{43}", value["thumbprint"]) is not None
+        and is_identity(value["name"])
+        and is_thumbprint(value["thumbprint"])
     )
 
 
-def _target(value: Any) -> None:
-    if type(value) is not dict or value.keys() != _TARGET_KEYS:
+def check_target(value: Any) -> None:
+    if type(value) is not dict or value.keys() != TARGET_KEYS:
         raise _bad()
-    if not _text(value["cell"], 128) or not _text(value["deployment_id"], 256):
+    if not is_cell_name(value["cell"]) or not is_identity(value["deployment_id"]):
         raise _bad()
     origin = value["origin"]
-    if not _text(origin, 512):
+    if not is_text(origin, 512):
         raise _bad()
     parsed = urlsplit(origin)
     if (
@@ -178,14 +161,9 @@ def _command(value: Any) -> None:
         raise _bad()
     if type(value["action"]) is not str or value["action"] not in _ACTIONS:
         raise _bad()
-    if type(value["arguments"]) is not dict or len(_json(value["arguments"])) > 65536:
+    if type(value["arguments"]) is not dict or len(_json(value["arguments"])) > ARGUMENTS_BYTES:
         raise _bad()
     if value["arguments"].keys() != _ARGUMENTS[value["action"]]:
-        raise _bad()
-    if any(
-        type(item) not in {str, bool, int, float, type(None)}
-        for item in value["arguments"].values()
-    ):
         raise _bad()
     if any(
         type(item) not in _ARGUMENT_TYPES.get(key, (str,))
@@ -267,7 +245,7 @@ def _validate(state: Any) -> None:
         raise _bad()
     if type(state["version"]) is not int or state["version"] != 1 or not _uuid(state["run_id"]):
         raise _bad()
-    if state["router"] is not None and not _text(state["router"], 512):
+    if not is_text(state["router"], 512):
         raise _bad()
     _command(state["command"])
     targets, outcomes = state["targets"], state["outcomes"]
@@ -279,7 +257,7 @@ def _validate(state: Any) -> None:
         raise _bad()
     cells: set[str] = set()
     for target in targets:
-        _target(target)
+        check_target(target)
         if target["cell"] in cells:
             raise _bad()
         cells.add(target["cell"])
@@ -293,16 +271,18 @@ def _validate(state: Any) -> None:
         raise _bad()
 
 
-def new_state(command: Command, *, targets: list[dict[str, Any]], run_id: str) -> dict[str, Any]:
+def new_state(
+    command: Command, *, router: str, targets: list[dict[str, Any]], run_id: str
+) -> dict[str, Any]:
     """Freeze accepted public targets and intent without credential references."""
     if type(targets) is not list or not 1 <= len(targets) <= MAX_TARGETS:
         raise _bad()
     for target in targets:
-        _target(target)
+        check_target(target)
     state = {
         "version": 1,
         "run_id": run_id,
-        "router": None,
+        "router": router,
         "command": {
             "action": command.action,
             "arguments": command.arguments,
@@ -334,7 +314,7 @@ def resume_read(path: Path, state: dict[str, Any]) -> None:
         return
     for outcome in state["outcomes"].values():
         if outcome["status"] == "dispatching":
-            outcome.update(status="known-no-action", code="READ_INCOMPLETE")
+            outcome.update(status="known-no-action", code=READ_INCOMPLETE)
             write_state(path, state)
 
 
@@ -427,12 +407,7 @@ def run_lock(path: Path) -> Iterator[None]:
 def _read_at(parent: int, name: str) -> tuple[dict[str, Any], os.stat_result]:
     raw, info = _read_bytes_at(parent, name, MAX_STATE_BYTES)
     try:
-        state = json.loads(
-            raw.decode("utf-8"),
-            object_pairs_hook=_pairs,
-            parse_constant=_constant,
-            parse_float=_float,
-        )
+        state = decode_json(raw.decode("utf-8"))
         _validate(state)
     except (ValueError, TypeError, UnicodeError, RecursionError):
         raise _bad() from None
