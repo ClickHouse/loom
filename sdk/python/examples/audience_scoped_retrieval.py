@@ -40,8 +40,9 @@ TOP_K = 10
 # `knowledge.search` takes `namespace` and at most 100 `namespaces`; a wider scope is
 # searched in batches of this size.
 SEARCH_COLLECTIONS = 101
-# Another server process applies a grant or a revoke within about one ACL poll (1 s);
-# 10 s also covers the grant cache's TTL, which applies it while a watermark is missing.
+# Another server process sees a new collection, a grant or a revoke within about one
+# ACL poll (1 s); 10 s also covers the caches' TTL, which applies it while a watermark
+# is missing.
 ACL_WAIT_S = 10
 SEARCH_POLL_S = 0.5
 

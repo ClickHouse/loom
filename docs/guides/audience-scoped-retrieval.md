@@ -160,8 +160,9 @@ live one.
   credential to the agent can mint one per destination for a service account granted
   that destination's collections. Loom then enforces the destination's sources, and the
   check that the requesting person may read them moves to the host.
-- **A grant or a revoke is not instant everywhere.** The server process that takes it
-  applies it at once; another process within `LOOM_ACL_WATERMARK_POLL_SECONDS`.
+- **A new collection, a grant or a revoke is not instant everywhere.** The server
+  process that takes it applies it at once; another process within
+  `LOOM_ACL_WATERMARK_POLL_SECONDS`.
 - **Membership is the host's.** Loom does not know who is in a conversation. When the
   host cannot confirm it, the request gets no context.
 
