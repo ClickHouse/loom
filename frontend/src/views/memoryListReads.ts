@@ -300,42 +300,55 @@ export function useMemorySearch(
           return;
         }
         const results = r.results || [];
-        // Hits outside the loaded rows are read on their own; one that named less than its
-        // writer is ranked as the row it resolved to. Ranking commits once, after this read,
-        // so no id that matches no row is ever shown.
+        // A hit held by a loaded row is settled and shows now; one outside the loaded rows
+        // is read on its own, and one that named less than its writer is ranked as the row
+        // it resolved to. Ranking stays in progress only while those reads run, so no id
+        // that matches no row is ever shown.
         const unseen = results.filter((h) => !held.has(hitId(h)));
-        const fetched = unseen.length > 0 ? await readSearchPreviews(identity, unseen, ac.signal) : [];
+        const commit = (resolved: Map<string, string>, fetched: (MemoryListEntry | null)[]) => {
+          const at = (id: string) => resolved.get(id) ?? id;
+          const done = unseen.length === 0 || fetched.length > 0;
+          const shown = results.filter((h) => done || held.has(hitId(h)));
+          const ids = shown.map((h) => at(hitId(h)));
+          if (done) rankedShownRef.current = { key: shownKey, keys: ids };
+          setRanking(!done);
+          setSearchHits(keywordThenRanked(kwOwn, ids));
+          // A hit that names its writer in full, or one resolved to its row, carries its
+          // scores and guidance on that row; one left unresolved is not told from another
+          // session's row of its key.
+          setSearchWhy(
+            new Map(
+              shown.flatMap((h) => (namesWriter(h) || resolved.has(hitId(h)) ? [[at(hitId(h)), h] as const] : [])),
+            ),
+          );
+          // The server hedges (abstain) when the top hit is below threshold;
+          // surface it so weak matches aren't read as confident answers.
+          setSearchAbstain(
+            r.abstain && kwKeys.size === 0
+              ? r.abstain_reason || "No strong match — showing best-effort results."
+              : null,
+          );
+          // Keep ranked hits that fell outside the loaded list window.
+          setSearchExtra(
+            new Map([
+              ...kwExtra,
+              ...fetched.filter((e): e is NonNullable<typeof e> => e !== null).map((e) => [idOf(e), e] as const),
+            ]),
+          );
+        };
+        commit(new Map(), []);
+        setSearching(false);
+        if (unseen.length === 0) return;
+        const fetched = await readSearchPreviews(identity, unseen, ac.signal);
         if (cancelled) return;
-        const resolved = new Map(
-          unseen.flatMap((h, i) => {
-            const e = fetched[i];
-            return e ? [[hitId(h), idOf(e)] as const] : [];
-          }),
-        );
-        const at = (id: string) => resolved.get(id) ?? id;
-        const ids = results.map((h) => at(hitId(h)));
-        rankedShownRef.current = { key: shownKey, keys: ids };
-        setRanking(false);
-        setSearchHits(keywordThenRanked(kwOwn, ids));
-        // A hit that names its writer in full, or one resolved to its row, carries its scores
-        // and guidance on that row; one left unresolved is not told from another session's row
-        // of its key.
-        setSearchWhy(
+        commit(
           new Map(
-            results.flatMap((h) => (namesWriter(h) || resolved.has(hitId(h)) ? [[at(hitId(h)), h] as const] : [])),
+            unseen.flatMap((h, i) => {
+              const e = fetched[i];
+              return e ? [[hitId(h), idOf(e)] as const] : [];
+            }),
           ),
-        );
-        // The server hedges (abstain) when the top hit is below threshold;
-        // surface it so weak matches aren't read as confident answers.
-        setSearchAbstain(
-          r.abstain && kwKeys.size === 0 ? r.abstain_reason || "No strong match — showing best-effort results." : null,
-        );
-        // Keep ranked hits that fell outside the loaded list window.
-        setSearchExtra(
-          new Map([
-            ...kwExtra,
-            ...fetched.filter((e): e is NonNullable<typeof e> => e !== null).map((e) => [idOf(e), e] as const),
-          ]),
+          fetched,
         );
       } catch {
         if (!cancelled) {

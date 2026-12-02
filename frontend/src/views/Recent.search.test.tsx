@@ -397,6 +397,51 @@ describe("Recent search with one key written by two sessions", () => {
     await waitFor(() => expect(screen.queryByText(/finding related/)).toBeNull());
   });
 
+  const gatedPrefix = (loaded: MemoryListEntry[], resolved: MemoryListEntry) => {
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    vi.mocked(listMemories).mockImplementation(async (_id, _limit, opts) => {
+      if (opts?.prefix) {
+        await gate;
+        return { entries: [resolved], total: 1, today: 0, truncated: false, namespace_version: "1" };
+      }
+      return { entries: opts?.contains ? [] : loaded, total: loaded.length, today: 0, truncated: false };
+    });
+    return release;
+  };
+
+  it("shows an already-held ranked row at once while another hit's preview is still read", async () => {
+    const release = gatedPrefix([written("one"), written("two")], written("three"));
+    vi.mocked(searchMemory).mockResolvedValue({
+      results: [ranked("one"), ranked("three", { user_id: undefined, session_id: undefined })],
+      embedding_model: "fake",
+    } as never);
+    await search();
+
+    await waitFor(() => expect(screen.queryByText("note of session two")).toBeNull());
+    expect(screen.getByText("note of session one")).toBeInTheDocument();
+    expect(screen.getByText(/finding related/)).toBeInTheDocument();
+    release();
+    await screen.findByText("note of session three");
+    await waitFor(() => expect(screen.queryByText(/finding related/)).toBeNull());
+  });
+
+  it("does not keep the unfiltered list while the only hit's preview is read", async () => {
+    const release = gatedPrefix([written("two")], written("one"));
+    vi.mocked(searchMemory).mockResolvedValue({
+      results: [ranked("one", { user_id: undefined, session_id: undefined })],
+      embedding_model: "fake",
+    } as never);
+    await search();
+
+    await waitFor(() => expect(screen.queryByText("note of session two")).toBeNull());
+    expect(screen.getByText(/finding related/)).toBeInTheDocument();
+    release();
+    await screen.findByText("note of session one");
+  });
+
   it("finds a ranked row's preview past pages the server caps below the page size", async () => {
     const all = [
       ...Array.from({ length: 10 }, (_, i) => written(`other${i}`)),
