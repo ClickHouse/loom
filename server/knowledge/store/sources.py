@@ -551,11 +551,19 @@ __all__ = [
 ]
 
 
-async def worker_history_exists(*, ch: _CHClient | None = None) -> bool:
-    """Whether any raw registry row, in any version, carries a worker marker."""
+async def worker_history_exists(
+    *, owner: tuple[str, str] | None = None, ch: _CHClient | None = None
+) -> bool:
+    """Whether any raw registry row, in any version, carries a worker marker; with
+    `owner`, only that (org, owner_subject)'s rows in any namespace."""
+    where = WORKER_HISTORY
+    params: dict[str, Any] = {}
+    if owner is not None:
+        where += " AND (org, owner_subject) = {owner:Tuple(String, String)}"
+        params["owner"] = owner
     with sequential_reads():
         row = await (ch or _default_client()).query_one(
-            f"SELECT 1 AS present FROM {TABLE} WHERE {WORKER_HISTORY} LIMIT 1"
+            f"SELECT 1 AS present FROM {TABLE} WHERE {where} LIMIT 1", params=params
         )
     return row is not None
 

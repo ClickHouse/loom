@@ -148,15 +148,17 @@ async def test_native_owner_erasure_never_matches_a_worker_row():
     assert delete.params["kind"] == "notion" and delete.params["owner"] == "reader"
 
 
-async def test_owner_erasure_census_counts_the_owners_worker_rows():
-    from server.erasure.store.census import connected_source_residue
+async def test_owner_worker_history_is_checked_in_every_namespace_of_the_org():
+    def worker_history(_sql, _params):
+        # Every replica's writes count, as for deployment restore.
+        return [{"present": 1}] if query_settings().get("select_sequential_consistency") else []
 
-    ch = RecordingCH().on("SELECT count() AS n FROM loom.knowledge_sources", [{"n": 1}])
-    assert await connected_source_residue("tenant", "docs", "reader", "notion", ch=ch) == 1
+    ch = RecordingCH().on("SELECT 1 AS present", worker_history)
+    assert await sources.worker_history_exists(owner=("tenant", "reader"), ch=ch)
     [query] = ch.calls
-    assert "owner_subject = {owner:String}" in query.sql
-    assert "OR (source_kind = 'mcp' OR kind = 'mcp' OR credential_mode = 'worker')" in query.sql
-    assert query.params["owner"] == "reader"
+    assert "source_kind = 'mcp' OR kind = 'mcp' OR credential_mode = 'worker'" in query.sql
+    assert "(org, owner_subject) = {owner:Tuple(String, String)}" in query.sql
+    assert "namespace" not in query.sql and query.params["owner"] == ("tenant", "reader")
 
 
 async def test_deployment_restore_refuses_worker_history_before_native_inventory():

@@ -26,7 +26,7 @@ from server.clients._checked_access import CheckedAccess
 from server.clients.connected_oauth import Kind, OAuthClient, OAuthError, Tokens
 from server.core import leases, shielded
 from server.core.ch import get_client, own_write_reads, set_query_tag
-from server.core.errors import AuthInsufficientError, ValidationError
+from server.core.errors import AuthInsufficientError, PreconditionFailedError, ValidationError
 from server.core.secrets_at_rest import seal, unseal
 from server.knowledge.domain.connected_accounts import (
     CREDENTIAL_PURPOSE,
@@ -404,6 +404,15 @@ async def _stop_locked(account: ConnectedAccount, *, strict: bool = False) -> Co
     return ended
 
 
+async def refuse_owner_worker_history(org: str, subject: str) -> None:
+    """Owner erasure deletes native rows only; this build cannot erase a worker row, so
+    the owner's worker history, in any namespace, refuses erasure until it can."""
+    if await source_store.worker_history_exists(owner=(org, subject)):
+        raise PreconditionFailedError(
+            "the owner has worker source history; erasure needs worker-aware cleanup"
+        )
+
+
 async def _erase_locked(account: ConnectedAccount, *, keep_marker: bool) -> None:
     from server.erasure.app.connected_accounts import require_erased, require_sources_erased
     from server.knowledge.app import sources as source_ops
@@ -417,6 +426,7 @@ async def _erase_locked(account: ConnectedAccount, *, keep_marker: bool) -> None
     ):
         raise unavailable()
     if not keep_marker:
+        await refuse_owner_worker_history(account.org, account.subject)
         for namespace in await source_store.connected_owner_namespaces(
             account.org, account.subject, account.kind
         ):
@@ -505,6 +515,10 @@ async def stop_subjects(
                     # Verified ties are org-specific. Never canonicalize in one org
                     # and then use that identity to stop rows in another org.
                     found.extend(await store.owned([owner], org=owner_org))
+        if erase_owner:
+            # Before any account is stopped, so a refusal loses no provider revocation.
+            for owner_org, owner in {(account.org, account.subject) for account in found}:
+                await refuse_owner_worker_history(owner_org, owner)
         for account in found:
             async with account_lease(account.org, account.subject, account.kind):
                 current = await store.get(account.org, account.subject, account.kind)

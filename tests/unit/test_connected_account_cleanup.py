@@ -8,6 +8,7 @@ from uuid import UUID
 
 import pytest
 
+from server.core.errors import PreconditionFailedError
 from server.erasure.store import census
 from server.knowledge.app import connected_accounts as connections
 from server.knowledge.app import source_push, sources
@@ -197,6 +198,41 @@ async def test_native_stop_rechecks_worker_marker_under_source_lease(monkeypatch
     assert not world.sources[native.name].active
     assert ("retire", native.source_id) in world.events
     assert not any(event[1] == worker.source_id for event in world.events)
+
+
+@pytest.mark.asyncio
+async def test_owner_erasure_refuses_worker_history_before_stopping_anything(monkeypatch):
+    world = _World(monkeypatch)
+    asked: list[tuple[str, str] | None] = []
+
+    async def worker_history(*, owner=None, ch=None):
+        asked.append(owner)
+        return True
+
+    monkeypatch.setattr(connections.source_store, "worker_history_exists", worker_history)
+    before = dict(world.accounts)
+    with pytest.raises(PreconditionFailedError, match="worker source history"):
+        await connections.stop_subjects(["person"], org="team", erase_owner=True)
+    assert asked == [("team", "person")]
+    assert world.accounts == before
+    assert not any(event[0] == "provider" for event in world.events)
+
+
+@pytest.mark.asyncio
+async def test_erase_refuses_worker_history_in_any_namespace(monkeypatch):
+    world = _World(monkeypatch)
+    account = replace(world.accounts["team", "person", "gdrive"], active=False, credential_enc="")
+
+    async def fence(_client, _key):
+        return account.connection_id
+
+    async def worker_history(*, owner=None, ch=None):
+        return owner == ("team", "person")
+
+    monkeypatch.setattr(connections.claims, "get", fence)
+    monkeypatch.setattr(connections.source_store, "worker_history_exists", worker_history)
+    with pytest.raises(PreconditionFailedError, match="worker source history"):
+        await connections._erase_locked(account, keep_marker=False)
 
 
 @pytest.mark.asyncio

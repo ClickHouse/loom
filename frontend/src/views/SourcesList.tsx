@@ -74,8 +74,9 @@ type Verb = "check" | "sync" | "rotate" | "retire" | "push" | "edit";
 
 function SourceRow({ s, items, onOpen }: { s: KnowledgeSource; items: RowMenuItem[]; onOpen: () => void }) {
   const badge = syncBadge(s.sync, s.credential_mode);
-  // The server shows a connected source's sync state only to its verified owner.
-  const privateSync = detailsHidden(s);
+  // The server shows a connected source's sync state only to its verified owner, and a
+  // worker source's to nobody.
+  const privateSync = detailsHidden(s) || isWorkerSource(s);
   const counts = syncCounts(s.sync);
   const reasons = unconvertedDetail(s.sync.unconverted_reasons);
   return (
@@ -257,7 +258,8 @@ function ScopedSourcesList({
   );
 
   const menu = (s: KnowledgeSource): RowMenuItem[] => {
-    // The server refuses every action on a worker source, Retire included.
+    // The server refuses every action on a worker source, Retire included (see
+    // isWorkerSource for the one marker spelling the client cannot see).
     if (isWorkerSource(s)) return [];
     const connected = s.credential_mode === "connected";
     const owned = !!subject && connected && s.owned_by_caller === true;

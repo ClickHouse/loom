@@ -276,6 +276,7 @@ describe("SourcesList", () => {
     render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
     expect(await screen.findByRole("button", { name: "design-docs" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Actions for design-docs" })).not.toBeInTheDocument();
+    expect(screen.getByText("Sync state is not available to you")).toBeInTheDocument();
   });
 
   it("offers a writer no Add where the deployment turned self-service off", async () => {

@@ -618,13 +618,16 @@ export function actorScope(s: Pick<AppState, "identity" | "whoami">): string {
   ]);
 }
 
-/** Whether the server withheld a connected source's private details from this caller: it
- *  then answers no items, and a connected source always holds at least one. */
-/** A row a source worker owns: the server serves no action on it. */
+/** A row a source worker owns: the server serves no action on it and shows none of its
+ *  details. The wire carries no worker flag, so a row whose only marker is a legacy
+ *  `mcp` kind beside a native `source_kind` answers as native here; the server still
+ *  refuses each of its actions. */
 export function isWorkerSource(s: Pick<KnowledgeSource, "kind" | "credential_mode">): boolean {
   return s.kind === "mcp" || s.credential_mode === "worker";
 }
 
+/** Whether the server withheld a connected source's private details from this caller: it
+ *  then answers no items, and a connected source always holds at least one. */
 export function detailsHidden(s: Pick<KnowledgeSource, "credential_mode" | "items">): boolean {
   return s.credential_mode === "connected" && !s.items?.length;
 }
