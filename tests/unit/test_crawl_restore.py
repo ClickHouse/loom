@@ -105,6 +105,12 @@ class _HistoryWorld:
     async def query_one(self, sql: str, *, params: dict[str, Any] | None = None):
         self.queries += 1
         compact = _sql(sql)
+        if compact.startswith("SELECT 1 AS present FROM loom.knowledge_sources "):
+            marked = any(
+                "mcp" in (r["source_kind"], r["kind"]) or r["credential_mode"] == "worker"
+                for r in self.sources
+            )
+            return {"present": 1} if marked else None
         if compact.startswith("SELECT count() AS n FROM loom.worker_status "):
             assert params == {"s": 2 * settings.supervisor_lease_ttl_s}
             return {"n": 0}

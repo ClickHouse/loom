@@ -115,11 +115,13 @@ def test_a_republished_head_owes_its_document_or_the_retirement_below_it() -> No
 
 
 class _CH:
-    def __init__(self, live: int = 0) -> None:
-        self.live = live
+    def __init__(self, live: int = 0, worker_history: bool = False) -> None:
+        self.live, self.worker_history = live, worker_history
         self.params: Any = None
 
-    async def query_one(self, sql: str, params: Any = None) -> dict[str, int]:
+    async def query_one(self, sql: str, params: Any = None) -> dict[str, int] | None:
+        if sql.startswith("SELECT 1 AS present FROM loom.knowledge_sources"):
+            return {"present": 1} if self.worker_history else None
         assert "worker_status" in sql
         self.params = params
         return {"n": self.live}
@@ -271,7 +273,25 @@ def test_a_dry_run_writes_nothing(
     assert "to ingest again (its datasets may miss rows): org o" in capsys.readouterr().out
 
 
-def test_a_dry_run_reports_a_private_source_refusal_without_a_traceback(
+@pytest.mark.parametrize("apply", [False, True])
+def test_worker_source_history_refuses_before_anything_is_held(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], apply: bool
+) -> None:
+    from server.memory.app import restore_reconcile
+
+    async def forbidden(*a: Any, **k: Any) -> Any:
+        raise AssertionError("the reconcile went on past its refusal")
+
+    monkeypatch.setattr(replay, "completed_since", forbidden)
+    monkeypatch.setattr(restore_reconcile, "hold", forbidden)
+    monkeypatch.setattr(cli_restore, "_restore_private_sources", forbidden)
+    ch = _CH(worker_history=True)
+    rc = asyncio.run(cli_restore.reconcile("clickhouse", _now(), apply=apply, live=True, ch=ch))
+    assert rc == 2
+    assert "source worker history" in capsys.readouterr().err
+
+
+def test_a_dry_run_reports_a_private_source_failure_without_a_traceback(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     from server.memory.app import restore_reconcile
@@ -281,7 +301,7 @@ def test_a_dry_run_reports_a_private_source_refusal_without_a_traceback(
 
     async def refused(ch: Any, *, apply: bool) -> None:
         assert not apply
-        raise RuntimeError("worker source history requires worker-aware restore")
+        raise RuntimeError("connected-account cleanup could not read its inventory")
 
     monkeypatch.setattr(replay, "completed_since", none)
     monkeypatch.setattr(replay, "still_open", none)
@@ -290,7 +310,7 @@ def test_a_dry_run_reports_a_private_source_refusal_without_a_traceback(
     monkeypatch.setattr(cli_restore, "_restore_private_sources", refused)
     rc = asyncio.run(cli_restore.reconcile("clickhouse", _now(), apply=False, live=True, ch=_CH()))
     assert rc == 1
-    assert "worker source history requires worker-aware restore" in capsys.readouterr().err
+    assert "check failed: RuntimeError" in capsys.readouterr().err
 
 
 def test_the_ledger_row_is_written_before_the_clickhouse_checkpoint(

@@ -106,7 +106,16 @@ async def _refusal(restored: str, point: datetime, *, live: bool, ch: Any) -> st
     if not live:
         from server.knowledge.app.connected_restore import offline_refusal
 
-        return await offline_refusal(ch)
+        if why := await offline_refusal(ch):
+            return why
+    from server.knowledge.store import sources as source_store
+
+    # Checked before anything is held: no rerun of this build clears it.
+    if await source_store.worker_history_exists(ch=ch):
+        return (
+            "the deployment holds source worker history, which this build cannot restore; "
+            "reconcile it with a build that recognizes worker sources"
+        )
     return ""
 
 
@@ -157,8 +166,13 @@ async def reconcile(
     if not apply:
         try:
             await _restore_private_sources(ch, apply=False)
-        except Exception as e:  # noqa: BLE001 — a dry run reports its refusal, not a traceback
-            print(f"loom reconcile: connected-account or crawl check refused: {e}", file=sys.stderr)
+        except Exception as e:  # noqa: BLE001 — a dry run reports its failure, not a traceback
+            from server.core.error_summary import error_summary
+
+            print(
+                f"loom reconcile: connected-account or crawl check failed: {error_summary(e)}",
+                file=sys.stderr,
+            )
             return 1
         return 0
     from server.code.app.index import repo_registry
