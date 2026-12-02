@@ -114,7 +114,8 @@ class KnowledgeSource:
     # One registration's id: written once by add, carried by every later write.
     source_id: str
     # The options the source reads (`options_in`): a gdrive source's `include`, a
-    # recording source's provider and ids. The store writes `stored_config(src)`.
+    # recording source's provider and ids, an `mcp` worker source's
+    # `worker_registration`. The store writes `stored_config(src)`.
     config: dict[str, Any] = field(default_factory=dict)
     # The things the source reads (`parse_items`); a row an older build wrote has them
     # filled from `config_json` by the store.
