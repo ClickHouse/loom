@@ -79,6 +79,7 @@ async def observe(
         if not result.complete:
             raise VendorError("crawl selected items unavailable")
         observations[person.id] = listing
+        union.admit(listing.files)
         await _read_permissions(token, listing.files, permissions_of, run, result)
         union.add(person, listing.files)
     await authority.validate()

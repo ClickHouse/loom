@@ -19,7 +19,7 @@ from server.clients import gdrive
 from server.knowledge.app import crawl_authority, private_sync, source_sync_crawl
 from server.knowledge.app import source_sync as sync
 from server.knowledge.domain import access_list
-from server.knowledge.domain.source_crawl import Expansion, File, Person, UnionTooLarge
+from server.knowledge.domain.source_crawl import Expansion, File, Person
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, mirror_uri
 from server.knowledge.store import documents
 from server.memory.domain.provenance import pipeline_actor
@@ -237,10 +237,7 @@ async def test_whole_enumeration_does_not_regrant_a_settled_revision_before_full
         assert result.waits == detail["file_waits"] and result.changed == 0
 
 
-async def test_one_presenters_absence_cannot_retire_another_presenters_reached_file(
-    world: _World, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    await _register(world)
+async def _with_a_second_person(world: _World) -> None:
     assert world.source is not None
     world.source = dataclasses.replace(
         world.source,
@@ -253,44 +250,59 @@ async def test_one_presenters_absence_cannot_retire_another_presenters_reached_f
         },
     )
     await world.setup()
+
+
+def _second_person(world: _World, request: httpx.Request) -> httpx.Response | None:
+    """The Directory's and the token endpoint's answers for the second selected person,
+    whose Drive requests carry `Bearer second-person-access`."""
+    if request.url.host == "admin.googleapis.com" and request.url.path.rsplit("/", 1)[1] in {
+        "two@example.com",
+        "provider-two",
+    }:
+        return httpx.Response(
+            200,
+            json={
+                "id": "provider-two",
+                "primaryEmail": "two@example.com",
+                "aliases": [],
+                "customerId": "workspace",
+                "suspended": False,
+                "archived": False,
+            },
+        )
+    if request.url.host == "oauth2.googleapis.com":
+        form = parse_qs(request.content.decode())
+        claims = jwt.decode(
+            form["assertion"][0],
+            world.account[1],
+            algorithms=["RS256"],
+            audience="https://oauth2.googleapis.com/token",
+        )
+        if claims["sub"] == "two@example.com":
+            assert claims["scope"] == gdrive.ReadScope.DRIVE.value
+            return httpx.Response(
+                200,
+                json={
+                    "access_token": "second-person-access",
+                    "token_type": "Bearer",
+                    "expires_in": 60,
+                },
+            )
+    return None
+
+
+async def test_one_presenters_absence_cannot_retire_another_presenters_reached_file(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _register(world)
+    await _with_a_second_person(world)
     checked = _copies(world, monkeypatch, 1)
     original = world.handle
     lookups: list[str] = []
 
     async def provider(request: httpx.Request) -> httpx.Response:
-        if request.url.host == "admin.googleapis.com" and request.url.path.rsplit("/", 1)[1] in {
-            "two@example.com",
-            "provider-two",
-        }:
-            return httpx.Response(
-                200,
-                json={
-                    "id": "provider-two",
-                    "primaryEmail": "two@example.com",
-                    "aliases": [],
-                    "customerId": "workspace",
-                    "suspended": False,
-                    "archived": False,
-                },
-            )
-        if request.url.host == "oauth2.googleapis.com":
-            form = parse_qs(request.content.decode())
-            claims = jwt.decode(
-                form["assertion"][0],
-                world.account[1],
-                algorithms=["RS256"],
-                audience="https://oauth2.googleapis.com/token",
-            )
-            if claims["sub"] == "two@example.com":
-                assert claims["scope"] == gdrive.ReadScope.DRIVE.value
-                return httpx.Response(
-                    200,
-                    json={
-                        "access_token": "second-person-access",
-                        "token_type": "Bearer",
-                        "expires_in": 60,
-                    },
-                )
+        if (answer := _second_person(world, request)) is not None:
+            return answer
         if request.url.host == "www.googleapis.com":
             if request.url.path == "/drive/v3/files":
                 return httpx.Response(200, json={"files": []})
@@ -650,15 +662,30 @@ async def test_an_incomplete_listing_fails_the_turn_as_incomplete(
     assert not world.listings and not world.document_writes
 
 
-async def test_a_union_over_its_file_bound_says_so(
+async def test_a_union_over_its_file_bound_says_so_before_reading_permissions(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     await _register(world)
+    await _with_a_second_person(world)
+    monkeypatch.setattr(settings, "knowledge_crawl_max_files", 1)
+    original = world.handle
+    permission_reads: list[str] = []
 
-    async def too_many(*_a: Any, **_k: Any) -> Any:
-        raise UnionTooLarge("crawl union exceeds its file bound")
+    async def provider(request: httpx.Request) -> httpx.Response:
+        if (answer := _second_person(world, request)) is not None:
+            return answer
+        if request.url.host == "www.googleapis.com" and request.url.path == "/drive/v3/files":
+            second = request.headers["authorization"] == "Bearer second-person-access"
+            listed = _file("second" if second else "first")
+            if second:
+                del listed["permissions"]  # a viewer's file, which needs its own read
+            return httpx.Response(200, json={"files": [listed]})
+        if request.url.path.endswith("/permissions"):
+            permission_reads.append(request.url.path)
+        return await original(request)
 
-    monkeypatch.setattr(source_sync_crawl, "observe", too_many)
+    world.handle = provider
     result, _ = await _work(world)
     assert (result.status, result.error) == ("failed", "crawl union exceeds its file bound")
+    assert not permission_reads
     assert not world.listings and not world.document_writes

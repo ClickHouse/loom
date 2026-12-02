@@ -177,6 +177,12 @@ class Union:
         if type(self.maximum_files) is not int or self.maximum_files <= 0:
             raise ValueError("crawl file bound refused")
 
+    def admit(self, files: list[dict[str, Any]]) -> None:
+        """Refuse a listing that would take the union past its bound, before any work on
+        its files."""
+        if len(set(self._files) | {str(file.get("id")) for file in files}) > self.maximum_files:
+            raise UnionTooLarge("crawl union exceeds its file bound")
+
     def add(self, person: Person, files: list[dict[str, Any]]) -> None:
         """Add one person's whole listing."""
         if person not in self.expansion.people or person.id in self._done:
