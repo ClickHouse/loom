@@ -22,6 +22,7 @@ import {
   withBlock,
   withoutBlock,
 } from "../lib/agent-instructions.mjs";
+import { agentTokenPath, proofHash } from "../lib/loom-client.mjs";
 import { installMode, saveInstall } from "../lib/plugin-options.mjs";
 import { cachePathFor, writeCache } from "../lib/repo-scope.mjs";
 import { hostEnv } from "./host-env.mjs";
@@ -959,6 +960,35 @@ test("loom-setup writes nothing where no code index answers, and still removes t
   assert.deepEqual(fs.readdirSync(bare.root), [".git"]);
   const held = lookedUp(true);
   assert.match(setup(held.root, [], {}, held.tmp).stdout, /wrote the Loom block to/);
+});
+
+test("loom-setup in agent mode reads the hooks' lookup with the agent token saved for their server", () => {
+  const root = fs.realpathSync(scratch());
+  execFileSync("git", ["init", "-q"], { cwd: root });
+  const home = scratch();
+  const hooks = "http://hooks.example";
+  saveInstall(
+    { CLAUDE_PLUGIN_ROOT: "/plugin", CLAUDE_PLUGIN_OPTION_SERVER_URL: `${hooks}/mcp?toolset=coding` },
+    { tmp: home },
+  );
+  const agent = { LOOM_CLIENT_ID: "ci", LOOM_WORKLOAD_TOKEN: "proof" };
+  const tokenFile = agentTokenPath({ ...agent, HOME: home });
+  fs.mkdirSync(path.dirname(tokenFile), { recursive: true });
+  const exp = Math.floor(Date.now() / 1000) + 3600;
+  const saved = JSON.stringify({
+    client_id: "ci",
+    server: hooks,
+    proof: proofHash(agent),
+    exp,
+    ttl: 7200,
+    token: "agent-token",
+  });
+  fs.writeFileSync(tokenFile, saved);
+  writeCache(root, { ts: Date.now(), indexed: false }, home, { serverUrl: hooks, token: "agent-token" });
+  // The shell's own base names another server, where no exchange may go.
+  const run = setup(root, [], { ...agent, LOOM_BASE_URL: "http://127.0.0.1:9" }, home);
+  assert.equal(run.stdout, "loom: no Loom code index holds this checkout: nothing written\n", run.stderr);
+  assert.equal(fs.readFileSync(tokenFile, "utf8"), saved);
 });
 
 test("loom-setup under auto writes the pointers block where the last lookup found the checkout's own repository indexed", () => {

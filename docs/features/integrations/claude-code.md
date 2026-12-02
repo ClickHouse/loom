@@ -419,7 +419,7 @@ hand-wired client have no option: there setup reads `LOOM_PROMPT_PACK`. Under `o
 writes the pointers text. Under `auto`, the default, it writes the pointers text where
 the hooks' last repository lookup found the checkout's own repository in an index of the
 Loom they talk to, which is where its prompts get pointers, and the search text
-anywhere else; it calls no server itself. Under `off` it writes the
+anywhere else; it makes no lookup of its own. Under `off` it writes the
 search text. Under `on` and `off` a block with the other text counts as outdated: the
 SessionStart line and `/loom:loom-status` say so, and `/loom:loom-setup` replaces it in
 place. Under `auto` a current block of either text is left alone by both: the text

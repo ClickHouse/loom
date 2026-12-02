@@ -22,10 +22,12 @@
 // text under `on`, and under `auto` where the hooks' last lookup found the
 // checkout's own repository in an index of their server; the search text
 // otherwise. A run after either changed replaces the block. The
-// `prompt_context` option does not change the text. No server is called.
+// `prompt_context` option does not change the text. The only request is an
+// agent token's exchange, at the hooks' server, where the saved one expired.
 import { applyInstructions, blockPointers, noBlockReason, setupPointers } from "../lib/agent-instructions.mjs";
 import { gitToplevel } from "../lib/loom-client.mjs";
-import { entryIsFixed, hooksServerUrl, installMode, installPointers } from "../lib/plugin-options.mjs";
+import { EndpointError } from "../lib/mcp-endpoint.mjs";
+import { entryIsFixed, hooksServerUrl, installMode, installPointers, useHooksServer } from "../lib/plugin-options.mjs";
 import { lastLookup, ownIndexed } from "../lib/repo-scope.mjs";
 
 const SAID = {
@@ -49,6 +51,13 @@ const imported = ({ file, importer, line, deleted }) =>
 const args = process.argv.slice(2);
 const remove = args.includes("--remove");
 const root = gitToplevel(process.cwd()) || process.cwd();
+// The token, its exchange and the lookup's cache key are the hooks' own, on
+// their server. A saved invalid endpoint reads as mode null below.
+try {
+  useHooksServer();
+} catch (error) {
+  if (!(error instanceof EndpointError)) throw error;
+}
 const mode = installMode();
 // The lookup the hooks cached: the one their server answered. An invalid
 // endpoint (mode null) names no server.
