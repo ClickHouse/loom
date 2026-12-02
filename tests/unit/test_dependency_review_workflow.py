@@ -253,7 +253,9 @@ class DependencyReviewTests(unittest.TestCase):
         readme = {"filename": "sdk/rust/README.md", "status": "modified"}
         data = {"merge_base_commit": {"sha": BASE}, "files": [file, readme]}
         self.assertEqual(review(missing_head([]), Response(data))["snapshot_inputs"], "unchanged")
-        dependency = '@@ -20,2 +20,2 @@\n [dependencies.base64]\n-version = "0.22"\n+version = "0.23"'
+        dependency = (
+            '@@ -20,2 +20,2 @@\n [dependencies.base64]\n-version = "0.22"\n+version = "0.23"'
+        )
         # The removal under [package] and an added `version` dependency in a later hunk.
         two_hunks = (
             '@@ -1,5 +1,4 @@\n [package]\n name = "clickhouse-loom"\n-version = "0.1.1"\n'
