@@ -591,7 +591,7 @@ async def _erase_stopped_owners(
                     # Worker history written since the listing: hold it too.
                     held.add(owner)
                 except ValidationError as e:
-                    # Active again since its stop: refuse, after erasing the other owners.
+                    # The account changed since its stop: refuse, after erasing the other owners.
                     refused = refused or e
     # A held owner refuses when this call stopped one of its accounts or it has none listed
     # here; one whose accounts the revocation cutoff left untouched is not being erased.
