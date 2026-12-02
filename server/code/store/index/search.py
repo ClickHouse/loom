@@ -302,16 +302,26 @@ class SearchMixin(CodeRepoBase):
         if doc_of:
             rows = await self._ch.query_all(
                 f"""
-                SELECT path, context_text, symbol_ids {chunk_filter}
-                  AND hasAny(symbol_ids, {{ids:Array(String)}})
+                SELECT path, context_text, symbol_id FROM (
+                    SELECT path, context_text, chunk_id, symbol_ids[1] AS symbol_id, start_line
+                    {chunk_filter}
+                      AND symbol_ids[1] IN {{ids:Array(String)}}
+                    ORDER BY symbol_id, start_line
+                    LIMIT 1 BY symbol_id
+                )
                 ORDER BY cityHash64(chunk_id)
                 LIMIT {{limit:UInt32}}
                 """,
                 {"org": org, "ns": ns, "model": model, "ids": list(doc_of), "limit": documented},
             )
-            for r in rows:
-                doc = next((doc_of[s] for s in r["symbol_ids"] if s in doc_of), "")
-                units.append({"path": r["path"], "context_text": r["context_text"], "doc": doc})
+            units = [
+                {
+                    "path": r["path"],
+                    "context_text": r["context_text"],
+                    "doc": doc_of[str(r["symbol_id"])],
+                }
+                for r in rows
+            ]
         others = await self._ch.query_all(
             f"""
             SELECT path, context_text {chunk_filter}

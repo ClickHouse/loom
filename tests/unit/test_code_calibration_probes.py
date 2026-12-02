@@ -274,9 +274,7 @@ async def test_calibration_units_pair_each_documented_chunk_with_its_doc_comment
     text = "a/x.py · a\nf()\n---\ndef f():\n    pass\n"
     ch = RecordingCH()
     ch.on("FROM loom.code_symbols", [{"symbol_id": "s1", "doc_comment": "Sum each row."}])
-    ch.on(
-        "hasAny(symbol_ids", [{"path": "a/x.py", "context_text": text, "symbol_ids": ["s0", "s1"]}]
-    )
+    ch.on("symbol_ids[1] IN", [{"path": "a/x.py", "context_text": text, "symbol_id": "s1"}])
     ch.on("SELECT path, context_text", [{"path": "b/y.py", "context_text": "b"}])
     units, pool = await CodeRepo(ch).calibration_units("org", "ns", "m", documented=10, pool=7)
     assert units == [{"path": "a/x.py", "context_text": text, "doc": "Sum each row."}]
@@ -292,6 +290,12 @@ async def test_calibration_units_pair_each_documented_chunk_with_its_doc_comment
         10,
     )
     assert (others.params["model"], others.params["limit"]) == ("m", 7)
+    # An oversized function is stored as several `function` chunks sharing one symbol id; only
+    # the piece that starts the symbol answers its doc comment, so the read keeps one chunk
+    # per documented symbol, the first.
+    assert "symbol_ids[1] IN" in chunks.sql
+    assert "ORDER BY symbol_id, start_line" in chunks.sql
+    assert "LIMIT 1 BY symbol_id" in chunks.sql
     for read in (chunks, others):
         assert "kind = 'function'" in read.sql
         assert "tombstoned_at IS NULL" in read.sql
