@@ -476,6 +476,37 @@ async def test_rows_of_a_commit_the_head_does_not_name_make_the_pair_unstable(
     assert (await handle_code_branch_diff(ask)).heads_stable
 
 
+async def test_a_commit_that_only_deletes_files_written_at_the_head_is_not_stable(
+    ch_client, tmp_path, monkeypatch
+) -> None:
+    """A previous-build commit whose only change deletes `src/lib.py`, last written at
+    the head: `tombstone_file` copies the live rows, so its tombstones name the head's
+    commit. Both state reads still see the old head and no cursor, and the files
+    differ; the pair is not stable until `git_head` names the deleting commit."""
+    from server.code.api.models_branch import CodeBranchDiffInput
+    from server.code.app.branch_diff import handle_code_branch_diff
+    from server.code.app.index.ingest import tombstone_file
+    from server.code.store.index import CodeRepo
+    from server.core.ch import get_client
+    from server.embedding.embedder import get_embedder
+
+    await get_client().connect()
+    root, commits = await _two_branches(tmp_path, "deleting", "\n\ndef later():\n    return 8\n")
+    ns = await _index_branches(monkeypatch, root, "deleting", commits)
+    _all_readable(monkeypatch)
+    ask = CodeBranchDiffInput(org=ORG, namespace=ns["feature"], against=ns["main"])
+    assert (await handle_code_branch_diff(ask)).heads_stable
+    repo = CodeRepo()
+    await tombstone_file(
+        repo, ORG, ns["main"], path="src/lib.py", embedding_model=get_embedder().model_name
+    )
+    out = await handle_code_branch_diff(ask)
+    assert out.base.git_head == commits["main"] and "src/lib.py" in out.files_added
+    assert not out.heads_stable
+    await repo.set_state(ORG, ns["main"], "git_head", "e" * 40)
+    assert (await handle_code_branch_diff(ask)).heads_stable
+
+
 async def test_chunks_of_another_embedding_model_do_not_change_a_fingerprint(
     ch_client, tmp_path, monkeypatch
 ) -> None:

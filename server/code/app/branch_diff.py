@@ -185,7 +185,11 @@ async def _settled(repo: CodeRepo, org: str, heads: dict[str, str], prefix: str)
     partway through publishing, and none holding a row under `prefix` written after
     its `git_head` for another commit. Every writer moves `git_head` only after a
     commit's rows, whichever build it runs, so such a row belongs to a commit the head
-    does not name yet; rows a heal rewrites at the head itself are not counted."""
+    does not name yet. A live row rewritten at the head itself (a heal) is not counted,
+    but a tombstone is: it keeps the commit of the row it retires, so it cannot be told
+    from a previous-build commit's deletion. A reconcile that tombstones rows after the
+    head therefore reads as unstable until the branch's next commit; unstable is a lower
+    bound, never a false stable."""
     after, publishing = await _published_heads(repo, org, list(heads))
     if publishing or after != tuple(heads.values()):
         return False

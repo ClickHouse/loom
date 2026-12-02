@@ -58,20 +58,29 @@ class FakeRepo:
         # (path, indexed commit, version), per namespace
         self.clock = 0
         self.head_set_at: dict[str, int] = {}
-        self.row_writes: dict[str, list[tuple[str, str, int]]] = {}
+        self.row_writes: dict[str, list[tuple[str, str, int, bool]]] = {}
+        # the commit each path's newest row names; the files of a fixture sit at the head
+        self.row_commit: dict[str, dict[str, str]] = {
+            ns: {path: H[ns] for path in rows} for ns, rows in files.items() if ns in H
+        }
 
     def tick(self) -> int:
         self.clock += 1
         return self.clock
 
     def write_files(self, ns: str, files: dict[str, tuple[str, str] | None], commit: str):
-        """An ingest's rows: a file row per path (None tombstones it) at `commit`."""
+        """An ingest's rows: a file row per path at `commit`. A path given as None is
+        tombstoned, and its tombstone keeps the commit of the row it retires, as the
+        store's `tombstone_of` copies it."""
+        commits = self.row_commit.setdefault(ns, {})
         for path, value in files.items():
             if value is None:
                 self.files[ns].pop(path, None)
+                named = commits.get(path, "")
             else:
                 self.files[ns][path] = value
-            self.row_writes.setdefault(ns, []).append((path, commit, self.tick()))
+                named = commits[path] = commit
+            self.row_writes.setdefault(ns, []).append((path, named, self.tick(), value is None))
 
     def set_state(self, ns: str, key: str, value: str) -> None:
         if key == "git_head":
@@ -83,8 +92,10 @@ class FakeRepo:
     async def rows_after_head(self, org, ns, head, prefix=""):
         self.reads.append(f"rows:{ns}")
         return any(
-            path.startswith(prefix) and commit != head and at > self.head_set_at.get(ns, 0)
-            for path, commit, at in self.row_writes.get(ns, [])
+            path.startswith(prefix)
+            and (commit != head or tombstone)
+            and at > self.head_set_at.get(ns, 0)
+            for path, commit, at, tombstone in self.row_writes.get(ns, [])
         )
 
     async def get_state(self, org: str, ns: str, key: str) -> str:
@@ -499,6 +510,22 @@ async def test_a_previous_build_cursor_cleared_before_git_head_is_not_a_stable_d
 
 
 @pytest.mark.asyncio
+async def test_a_previous_build_commit_that_only_deletes_is_not_a_stable_diff(world) -> None:
+    """The commit before the head wrote `lib.py`, so its tombstone names the head's
+    commit, not the commit being ingested. A deletion-only round still reads as unpublished
+    until `git_head` moves."""
+    fake, _ = world
+    old = PreviousBuild(fake, TRUNK, "e" * 40, [{"lib.py": None}])
+    old.round(0)
+    out = await branch_diff.handle_code_branch_diff(call())
+    assert out.base.git_head == H[TRUNK] and "lib.py" in out.files_added
+    assert not out.heads_stable
+    old.move_head()
+    out = await branch_diff.handle_code_branch_diff(call())
+    assert out.base.git_head == "e" * 40 and out.heads_stable
+
+
+@pytest.mark.asyncio
 async def test_a_read_paused_across_a_previous_build_write_is_flagged(world) -> None:
     """The read pauses between its manifests and its definitions while a previous-build
     worker writes the first round of TRUNK's next commit. Both state reads see the same
@@ -529,6 +556,23 @@ async def test_rows_written_at_the_head_itself_leave_the_pair_stable(world) -> N
     fake.write_files(FEATURE, {"new.py": blob("new1")}, "e" * 40)
     out = await branch_diff.handle_code_branch_diff(call())
     assert out.head.git_head == "e" * 40 and out.heads_stable
+
+
+@pytest.mark.asyncio
+async def test_a_tombstone_written_after_the_head_reads_unstable_until_the_next_commit(
+    world,
+) -> None:
+    """A reconcile that retires a file after `git_head` moved writes a tombstone no
+    different from a previous-build deletion, so it counts: unstable is a lower bound.
+    The next commit's `git_head` clears it."""
+    fake, _ = world
+    fake.set_state(TRUNK, "git_head", "e" * 40)
+    fake.write_files(TRUNK, {"old.py": None}, "e" * 40)
+    out = await branch_diff.handle_code_branch_diff(call())
+    assert not out.heads_stable
+    fake.set_state(TRUNK, "git_head", "f" * 40)
+    out = await branch_diff.handle_code_branch_diff(call())
+    assert out.heads_stable
 
 
 @pytest.mark.asyncio

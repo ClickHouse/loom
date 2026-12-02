@@ -441,14 +441,20 @@ class FilesMixin(CodeRepoBase):
         return out
 
     async def rows_after_head(self, org: str, ns: str, head: str, prefix: str = "") -> bool:
-        """Whether a `code_files` or tree-sitter `code_symbols` row under `prefix`, live or
-        tombstone, was written after `git_head` was set to `head` and for a commit other
-        than `head`: a row of a commit that head does not name yet. Every writer moves
-        `git_head` after a commit's rows, so a published head has none, whichever build
-        wrote them; a heal that rewrites rows at `head` itself is not counted. Versions
-        are the writers' clocks, as every ReplacingMergeTree row of the index is. Two
-        reads: the head's version, then one count over the two (org, namespace, ...) key
-        ranges."""
+        """Whether a `code_files` or tree-sitter `code_symbols` row under `prefix` was
+        written after `git_head` was set to `head`, and either names a commit other than
+        `head` or is a tombstone: a row of a commit that head does not name yet. Every
+        writer moves `git_head` after a commit's rows, so a published head has none,
+        whichever build wrote them. A live row rewritten at `head` itself (a heal) is not
+        counted. A tombstone keeps the `indexed_commit` of the row it retires, which can be
+        `head`, so every tombstone after the head counts; that includes the ones a reconcile
+        writes at the head, which read as unstable until the next commit (a lower bound).
+        Versions are the writers' clocks, as every ReplacingMergeTree row of the index is.
+        Two reads: the head's version, then one count over the two tables. `code_files` is
+        a range of the (org, namespace, path) key. `code_symbols` is ordered (org,
+        namespace, tier, qualified_name, symbol_id), so the prefix does not narrow it: the
+        count scans the namespace's tree-sitter rows (three columns), once per call and
+        side, and not measured at scale."""
         published = await self._ch.query_one(
             """
             SELECT max(version) AS v FROM loom.code_index_state
@@ -462,12 +468,12 @@ class FilesMixin(CodeRepoBase):
             SELECT
               (SELECT count() FROM loom.code_files
                WHERE org = {org:String} AND namespace = {ns:String}
-                 AND startsWith(path, {prefix:String})
-                 AND version > {v:UInt64} AND indexed_commit != {head:String})
+                 AND startsWith(path, {prefix:String}) AND version > {v:UInt64}
+                 AND (indexed_commit != {head:String} OR tombstoned_at IS NOT NULL))
               + (SELECT count() FROM loom.code_symbols
                  WHERE org = {org:String} AND namespace = {ns:String} AND tier = 'treesitter'
-                   AND startsWith(path, {prefix:String})
-                   AND version > {v:UInt64} AND indexed_commit != {head:String}) AS n
+                   AND startsWith(path, {prefix:String}) AND version > {v:UInt64}
+                   AND (indexed_commit != {head:String} OR tombstoned_at IS NOT NULL)) AS n
             """,
             {
                 "org": org,
