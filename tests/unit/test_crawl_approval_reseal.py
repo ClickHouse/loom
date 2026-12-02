@@ -123,6 +123,11 @@ async def test_an_unreadable_approval_does_not_hide_a_readable_one_under_its_nam
     await world.seed(approval_enc=readable)
     _rotate(monkeypatch)
     assert await crawl_reseal.approvals(dry_run=True, ch=world) == (1, ["org/namespace/documents"])
+    assert await crawl_reseal.approvals(dry_run=False, ch=world) == (1, ["org/namespace/documents"])
+    monkeypatch.setattr(settings, "jwt_secret_previous", "")
+    stored = sorted(row["approval_enc"] for row in world.sources)
+    assert stored[0] == "!unreadable-ciphertext"
+    assert stored[1] != readable and unseal(registration.PURPOSE, stored[1], warn=False)
 
 
 async def test_approval_copied_from_another_scope_cannot_be_resealed_as_local_authority(

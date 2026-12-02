@@ -1030,10 +1030,9 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     retires the row and queues its copies' retirement; `loom.knowledge_sources` is not a
     carried table, so the row it writes holds the new columns' defaults, which clears
     the selection, approval and registrant. N-1's mirror leg admits only `shared` and
-    `connected` rows, so it answers none of a crawl's copies. A rollback follows the
-    mirrored-source procedure ([document
-    sources](document-sources.md#rolling-upgrades)): stop every mirrored source and
-    erase every mirror before an N-1 replica starts.
+    `connected` rows, so it answers none of a crawl's copies. A rollback stops every
+    mirrored source and erases every mirror before an N-1 replica starts, as the
+    mirrored sources' [procedure](document-sources.md#rolling-upgrades) says.
     `tests/unit/test_crawl_fleet_migration.py` checks N's side, and the mixed-version
     gate does not check this rule.
 
