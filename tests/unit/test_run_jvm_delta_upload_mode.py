@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -18,6 +19,7 @@ import pytest
 _SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "scip_harness" / "run_jvm_delta.sh"
 
 _FAKE_PYTHON = """#!/usr/bin/env bash
+if [[ "$1" == *jvm_settings.py ]]; then exec "__REAL_PYTHON__" "$@"; fi
 if [[ "$1" == *jvm_build.py ]]; then
   # Model the repository job without bwrap: the harness's own allowlisted
   # environment is already in place. A required-but-unavailable sandbox is
@@ -49,6 +51,7 @@ while [[ $# -gt 0 ]]; do
   shift
 done
 """
+_FAKE_PYTHON = _FAKE_PYTHON.replace("__REAL_PYTHON__", sys.executable)
 
 _FAKE_SCIP_JAVA = """#!/usr/bin/env bash
 echo "scip-java $*" >>"$(dirname "$0")/../calls"
@@ -1264,12 +1267,18 @@ def test_the_sandbox_requirement_reaches_the_build_job(tmp_path: Path) -> None:
     assert "sandbox" in done.stderr.lower()
 
 
-def test_every_sandbox_setting_reaches_the_build_environment(tmp_path: Path) -> None:
-    """The allowlist forwards trusted sandbox configuration as a group — a
-    custom file-size rlimit must reach the repository job just like CPU,
-    memory, pids and the required flag."""
-    script = Path(__file__).resolve().parents[2] / "scripts" / "scip_harness" / "run_jvm_delta.sh"
-    text = script.read_text()
+def test_every_sandbox_setting_is_resolved_before_the_environment_is_cleared() -> None:
+    """The helper resolves the effective sandbox settings in the full
+    environment; all five values must be emitted so a settings-file
+    configuration reaches the repository job."""
+    script = Path(__file__).resolve().parents[2] / "scripts" / "scip_harness" / "jvm_settings.py"
+    done = subprocess.run(
+        [sys.executable, str(script)],
+        env={**os.environ, "LOOM_ENV_FILE": "", "LOOM_SETTINGS_FILE": ""},
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 0, done.stderr
     for name in (
         "LOOM_CODE_SANDBOX_REQUIRED",
         "LOOM_CODE_SANDBOX_CPU_SECONDS",
@@ -1277,7 +1286,7 @@ def test_every_sandbox_setting_reaches_the_build_environment(tmp_path: Path) -> 
         "LOOM_CODE_SANDBOX_MAX_PIDS",
         "LOOM_CODE_SANDBOX_MAX_FILE_MB",
     ):
-        assert name in text, name
+        assert any(line.startswith(name + "=") for line in done.stdout.splitlines()), name
 
 
 def _delta_out_build(tmp_path: Path, server_job: bool):
@@ -1332,3 +1341,98 @@ def test_a_server_owned_run_does_not_nest_a_sandbox(tmp_path: Path) -> None:
     """run_harness marks the server-owned invocation; the whole pass is
     already inside the repository-job sandbox, so builds run directly."""
     assert "JVM BUILD JOB" not in _delta_out_build(tmp_path, server_job=True)
+
+
+def test_a_sandbox_requirement_from_a_settings_file_reaches_the_build_job(tmp_path: Path) -> None:
+    """An operator can require the sandbox through LOOM_SETTINGS_FILE rather
+    than an exported variable. Clearing the environment must not silently
+    drop that requirement and start a plain child."""
+    settings_file = tmp_path / "loom.yaml"
+    settings_file.write_text("version: 1\nsettings:\n  code_sandbox_required: true\n")
+    work = tmp_path / "file-config-work"
+    work.mkdir()
+    _git(work, "init", "-q", "-b", "main")
+    (work / "pom.xml").write_text(_POM.replace("__ARTIFACT__", "root"))
+    (work / "A.java").write_text("class A {}\n")
+    _git(work, "add", "-A")
+    _git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+    head = _git(work, "rev-parse", "HEAD")
+    bins = tmp_path / "bin"
+    bins.mkdir()
+    for name, body in (
+        ("python", _FAKE_PYTHON),
+        ("scip-java", _FAKE_SCIP_JAVA),
+        ("mvn", _FAKE_MVN),
+    ):
+        (bins / name).write_text(body)
+        (bins / name).chmod(0o755)
+    env = {
+        **os.environ,
+        "LOOM_SETTINGS_FILE": str(settings_file),
+        "LOOM_ENV_FILE": "",
+        "FAKE_IDENT": f"org code-x - {head} - manual",
+        "CALLS": str(tmp_path / "calls"),
+        "PYTHON": str(bins / "python"),
+        "SCIP_JAVA": str(bins / "scip-java"),
+        "MAVEN": str(bins / "mvn"),
+        "LOOM_API_KEY": "k",
+    }
+    env.pop("LOOM_CODE_SANDBOX_REQUIRED", None)
+    done = subprocess.run(
+        ["bash", str(_SCRIPT), str(work), "http://loom", "org", "code-x"],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode != 0
+    assert "sandbox" in done.stderr.lower()
+
+
+def test_a_successful_build_does_not_publish_a_stale_payload(tmp_path: Path) -> None:
+    """On a reused checkout, removing the semanticdb plugin leaves its old
+    output on disk. A successful build that emits no fresh payload must not
+    convert those stale documents; the sources' old rows are retired."""
+    work = tmp_path / "stale-work"
+    work.mkdir()
+    _git(work, "init", "-q", "-b", "main")
+    (work / "pom.xml").write_text(_POM.replace("__ARTIFACT__", "root"))
+    (work / "A.scala").write_text("object A {}\n")
+    _git(work, "add", "-A")
+    _git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+    head = _git(work, "rev-parse", "HEAD")
+    stale = work / "target" / "classes" / "META-INF" / "semanticdb"
+    stale.mkdir(parents=True)
+    (stale / "A.scala.semanticdb").write_bytes(b"stale payload from the previous pass")
+    bins = tmp_path / "bin"
+    bins.mkdir()
+    # a successful root build that emits NO payload of its own
+    # a successful root build that emits NO payload of its own
+    quiet_mvn = """#!/usr/bin/env bash
+echo "mvn $*" >>"$(dirname "$0")/../calls"
+"""
+    for name, body in (
+        ("python", _FAKE_PYTHON),
+        ("scip-java", _FAKE_SCIP_JAVA),
+        ("mvn", quiet_mvn),
+    ):
+        (bins / name).write_text(body)
+        (bins / name).chmod(0o755)
+    calls = tmp_path / "calls"
+    done = subprocess.run(
+        ["bash", str(_SCRIPT), str(work), "--full", head],
+        env={
+            **os.environ,
+            "LOOM_REPO_JOB_HARNESS": "1",
+            "CALLS": str(calls),
+            "PYTHON": str(bins / "python"),
+            "SCIP_JAVA": str(bins / "scip-java"),
+            "MAVEN": str(bins / "mvn"),
+            "DELTA_OUT": str(tmp_path / "delta.json"),
+        },
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 0, done.stderr
+    text = calls.read_text()
+    assert "semanticdb_to_scip.py" not in text  # the stale payload was purged
+    assert "deleted A.scala" in text  # its old compiler rows are retired

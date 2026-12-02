@@ -182,14 +182,16 @@ for proxy_var in HTTP_PROXY HTTPS_PROXY NO_PROXY ALL_PROXY http_proxy https_prox
     BUILD_ENV+=("$proxy_var=${!proxy_var}")
   fi
 done
-# Trusted configuration, not a credential: an operator's sandbox requirement
-# must reach the repository job. An unset boolean setting cannot be passed as
-# an empty string (pydantic refuses it), so only set values are forwarded.
-for opt_var in LOOM_CODE_SANDBOX_REQUIRED LOOM_CODE_SANDBOX_CPU_SECONDS LOOM_CODE_SANDBOX_MEMORY_MB LOOM_CODE_SANDBOX_MAX_PIDS LOOM_CODE_SANDBOX_MAX_FILE_MB; do
-  if [[ -n "${!opt_var:-}" ]]; then
-    BUILD_ENV+=("$opt_var=${!opt_var}")
+# Trusted configuration, not a credential: resolve the EFFECTIVE sandbox
+# settings in the full environment (LOOM_SETTINGS_FILE / LOOM_ENV_FILE / env
+# vars all rank here) before clearing it. Forwarding only exported variables
+# would lose a requirement an operator put in a settings file, and an
+# unset boolean cannot be passed as an empty string (pydantic refuses it).
+while IFS='=' read -r key value; do
+  if [[ -n "$key" && "$key" == LOOM_CODE_SANDBOX_* ]]; then
+    BUILD_ENV+=("$key=$value")
   fi
-done
+done < <("$PYTHON" "$HARNESS_DIR/jvm_settings.py" 2>/dev/null || true)
 
 # A partial module selection cannot advance the repository-wide watermark:
 # modules outside MODULES keep their changed sources unindexed at head. It is
@@ -295,7 +297,9 @@ else
   # and those rows would land and never be re-emitted or tombstoned
   git_paths -C "$CHECKOUT" ls-files -- '*.java' '*.scala' >"$WORK/tracked.txt"
   : >"$WORK/deleted.txt" # the stray check reads the same two paths in both modes
-  CHANGED_ARGS=(--changed-files "$WORK/tracked.txt")
+  # A full run still retires rows: a Scala module whose plugin was removed
+  # emits no payload, and its old compiler rows must not survive the pass.
+  CHANGED_ARGS=(--changed-files "$WORK/tracked.txt" --deleted-files "$WORK/deleted.txt")
 fi
 
 # The root build: sibling artifacts into the local repository (a module's
@@ -307,6 +311,12 @@ fi
 jvm_files=$(git_paths -C "$CHECKOUT" ls-files -- '*.java' '*.scala' | wc -l)
 ROOT_BUILD_OK=1
 if ((jvm_files > 0)); then
+  # A reused checkout keeps target/ from the previous pass. If the plugin
+  # was removed, a successful build emits no payload but the stale files
+  # would still be converted and published at the new commit. Delete them
+  # before the build: everything the scan finds is then fresh output.
+  find "$CHECKOUT" -type d -path '*META-INF/semanticdb' -prune -exec rm -rf {} + \
+    >"$WORK/clean.log" 2>&1 || true
   if ! run_build "$CHECKOUT" "$WORK" "$MAVEN" -B -ntp install -DskipTests \
     >"$WORK/mvn.log" 2>&1; then
     echo "skip jvm: mvn failed: $(tail -1 "$WORK/mvn.log")" >&2
@@ -449,8 +459,16 @@ except Exception:  # a malformed pom must not kill the module: the fallback stan
       done
   )
   if ((n_scala > 0 && found == 0)); then
-    # the build ran and left no payloads: the plugin is not declared
+    # The build ran and emitted no payload: the plugin is not declared (or
+    # was removed). Sources that had compiler rows last pass must be retired,
+    # not left live behind an advanced watermark.
     echo "skip $dir: no semanticdb payloads (is the plugin declared? Java-only)"
+    if [[ "$dir" == "." ]]; then
+      git_paths -C "$CHECKOUT" ls-files -- '*.scala'
+    else
+      git_paths -C "$CHECKOUT" ls-files -- "$dir/*.scala"
+    fi >>"$WORK/deleted.txt"
+    sort -u "$WORK/deleted.txt" -o "$WORK/deleted.txt"
   fi
 }
 
