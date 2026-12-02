@@ -792,19 +792,26 @@ async def _named_input(
     toolset: str | None = None,
     include_example: bool = True,
 ) -> BaseModel | dict[str, Any]:
-    """Phase 4 of `_call_tool` on the arguments as the gate reads them
-    (`gates.with_resolved_org`) with a `<repository>@<branch>` namespace resolved to
-    its branch's (`gates.with_branch_name`, as HTTP does). Returns the input model, or
-    the refusal response: UNKNOWN_BRANCH for a branch the caller cannot read, else
-    `_validated_input`'s."""
+    """Phase 4 of `_call_tool` with a `<repository>@<branch>` namespace resolved to
+    its branch's (`gates.with_branch_name`, as HTTP does), on the arguments as the gate
+    reads them (`gates.with_resolved_org`). The resolved name is written into
+    `arguments`, as the screen writes it, so the ledger and admission rows name the
+    namespace the call runs on. Returns the input model, or the refusal response:
+    UNKNOWN_BRANCH for a branch the caller cannot read, else `_validated_input`'s."""
     try:
-        resolved = gates.with_resolved_org(op, arguments, auth)
-        named = await gates.with_branch_name(op, resolved, auth)
+        named = await gates.with_branch_name(op, arguments, auth)
     except UnknownBranchError as e:
         _emit_refused(op.name, arguments, error_code=e.code, request_id=request_id, error=e)
         return _ok(req_id, refusal_result(e))
+    if named is not arguments:
+        arguments["namespace"] = named["namespace"]
     return _validated_input(
-        req_id, op, named, request_id, toolset=toolset, include_example=include_example
+        req_id,
+        op,
+        gates.with_resolved_org(op, arguments, auth),
+        request_id,
+        toolset=toolset,
+        include_example=include_example,
     )
 
 

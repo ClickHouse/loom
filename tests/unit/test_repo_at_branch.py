@@ -254,6 +254,7 @@ def probe(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(http_mod, "ALL_OPERATIONS", [op])
     monkeypatch.setitem(OP_BUDGETS_P99_MS, op.name, 10_000)
     monkeypatch.setattr(bearer_mod, "authenticate_token", AsyncMock(side_effect=_verify))
+    seen["http_emit"] = http_mod._emit_event  # the ledger writer, for a test that reads its rows
     monkeypatch.setattr(
         http_mod, "_emit_event", lambda *a, **k: seen["ledger"].append(("http", k["error_code"]))
     )
@@ -299,6 +300,37 @@ def test_both_transports_authorize_and_run_on_the_namespace_a_branch_name_resolv
     want = (ORG, "code-kj-26-7")
     assert probe["authz"] == [want, want]
     assert probe["ran"] == ["code-kj-26-7", "code-kj-26-7"]
+
+
+def ledgered_rows(probe: dict[str, Any], monkeypatch: pytest.MonkeyPatch, name: str) -> list[Any]:
+    """The ledger rows of one served call on each transport that names `name`, as the
+    transports hand them to the event writer."""
+    from server.observability import ledger
+    from server.transport import http as http_mod
+    from server.transport import mcp_tools
+
+    rows: list[Any] = []
+    monkeypatch.setattr(http_mod, "_emit_event", probe["http_emit"])
+    for mod in (mcp_call, mcp_outcome):
+        monkeypatch.setattr(mod, "_emit_mcp_event", mcp_tools._emit_mcp_event)
+    monkeypatch.setattr(ledger, "_dispatch_event", lambda e: rows.append(e) or True)
+    assert _http(probe, "alice", name).status_code == 200
+    assert _mcp(probe, "alice", name)["isError"] is False
+    return [e for e in rows if e.operation == "code.test_branch_probe"]
+
+
+def test_a_served_call_is_ledgered_under_the_namespace_it_ran_on(
+    probe: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The identity tuple of the row is the namespace the call ran on, so the namespace's
+    activity, usage and erasure reach it; the branch name the caller wrote is nowhere in
+    it."""
+    rows = ledgered_rows(probe, monkeypatch, "Acme/kj@26.7")
+    assert [(e.transport, e.org, e.namespace, e.success) for e in rows] == [
+        ("http", ORG, "code-kj-26-7", True),
+        ("mcp", ORG, "code-kj-26-7", True),
+    ]
+    assert all("Acme/kj@26.7" not in e.args.values() for e in rows)
 
 
 def test_the_gate_still_refuses_the_resolved_namespace_to_a_caller_it_does_not_admit(
