@@ -9,10 +9,15 @@ lifecycle hooks instead of Claude Code's.
 What you get once it is installed:
 
 - **A memory primer at session start** — `context.pack`, budgeted (~1,200
-  tokens): pinned facts, your profile, the decisions and conventions that
-  match this repository, the working-memory note of the last session (left
-  out of a new session on another branch than the note names), and the code
-  map when the repository is loom-indexed. Off with
+  tokens): your profile, the namespace's pinned and newest memories, the
+  working-memory note of the last session (left out of a new session on
+  another branch than the note names), and the code map when the repository
+  is loom-indexed. A new session runs no memory search here: the prompt
+  recall searches with its first qualifying prompt, and a row that is neither
+  pinned nor among the newest reaches the session only when that recall finds
+  it. A resumed or compacted session, and any session with
+  `LOOM_PROMPT_RECALL=off` or `LOOM_PROMPT_CONTEXT=off`, gets the decisions
+  and conventions a search for the repository finds instead. Off with
   `LOOM_INJECT_CONTEXT=false`.
 - **Ambient capture** — every tool call, every edit, every failed command
   becomes an episodic observation; the session's turns go to the
@@ -81,7 +86,8 @@ not cover. Anywhere else no prompt text is sent to the code index.
 `LOOM_PROMPT_PACK=off` stops the pointers, and the block then says
 `loom_code_search` is for code the agent's own search misses and for a task
 that names no file or symbol: run the skill again after setting or unsetting
-it. Codex has no install option, so the variable is the setting: unset or
+it. Either text names `loom_code_edit_context` for reading two or more
+definitions the agent can name in one call. Codex has no install option, so the variable is the setting: unset or
 `auto`, `on` (search whatever index Loom matched to the checkout, a fork's
 parent's or the configured repository's too), or `off`. The `loom-status`
 skill's `pointers` line says why a prompt does or does not get them. `LOOM_PROMPT_CONTEXT=off` stops everything the hooks
@@ -104,6 +110,15 @@ prompt already carries Loom's answer; it does not change the block.
 Everything else — the environment knobs, the safety model (fire-and-forget,
 hard-bounded, fail-open), the project scoping, the skills — is documented
 once, in the [Claude Code plugin README](https://github.com/ClickHouse/loom/tree/main/integrations/claude-code-plugin).
+
+## Invocation attribution
+
+As in the Claude Code build, MCP calls and hook requests say where they came
+from: the MCP entry declares `tool` origin for the agent's calls, and hook
+requests declare `hook` origin, the hook script and, when Codex supplies
+them, the conversation, `turn_id` and hook event. The headers carry no prompt
+text. See [Loom call
+observations](../../docs/operations/monitoring.md#loom-call-observations).
 
 ## Skills
 

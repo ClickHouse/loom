@@ -238,5 +238,5 @@ async def test_borrowed_failure_keeps_the_session_for_its_owner(database, tmp_pa
     with pytest.raises(asyncpg.UndefinedTableError):
         await pg_migrate.migrate_borrowed(conn, tmp_path, schema="test")
     assert not conn.is_closed()
-    assert await conn.fetchval("SELECT pg_advisory_unlock($1)", pg_migrate._LOCK_KEY)
+    assert await conn.fetchval("SELECT pg_advisory_unlock($1)", pg_migrate.LOCK_KEY)
     assert await conn.fetchval("SELECT count(*) FROM test.pg_migrations") == 0

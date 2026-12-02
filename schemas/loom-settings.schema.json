@@ -80,7 +80,7 @@
           "exclusiveMinimum": 0,
           "maximum": 1,
           "type": "number",
-          "description": "The share of a namespace's daily model cost cap the assistant may spend, so questions cannot spend what extraction and the conflict resolver need."
+          "description": "The share of a namespace's daily model cost cap the assistant may spend, so questions cannot spend what the capped workers and request steps need."
         },
         "assistant_concurrent_answers": {
           "default": 2,
@@ -620,6 +620,12 @@
           "minimum": 0,
           "type": "integer",
           "description": "Retrieval context (tokens) code.ask hands to synthesis when the caller passes no token_budget; 0 means unlimited."
+        },
+        "code_backfill_workers": {
+          "default": 0,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Worker processes of a `loom code backfill` index phase that passes no `--workers`. 0 = sized from the host's CPUs and free memory and the run's files."
         },
         "code_backport_gaps_budget_s": {
           "default": 1800.0,
@@ -1197,7 +1203,7 @@
         "code_git_ca_file": {
           "default": "",
           "type": "string",
-          "description": "PEM bundle git verifies https remotes with, in place of its default roots (a server under a private authority); under /etc/ssl, which the job sandbox mounts. code_git_proxy_ca_file takes its place through the proxy. Empty = default roots."
+          "description": "PEM bundle git verifies https remotes with, in place of its default roots (a server under a private authority); under /etc/ssl, which the job sandbox mounts. The Forgejo REST client verifies a Forgejo host against it too. code_git_proxy_ca_file takes its place through the proxy. Empty = default roots."
         },
         "code_git_dir": {
           "default": "",
@@ -1542,7 +1548,7 @@
         "code_org_readable": {
           "default": false,
           "type": "boolean",
-          "description": "True lets every authenticated principal of the org read every configured code namespace (right for public or org-internal repos); false leaves reads to the namespace's own visibility and grants. Writes stay grant-driven. Per-entry \"org_readable\" in LOOM_CODE_REPOS_JSON."
+          "description": "True lets every authenticated principal of the org read every configured standard (not restricted) code namespace (right for public or org-internal repos); false leaves reads to the namespace's own visibility and grants. Writes stay grant-driven. Per-entry \"org_readable\" in LOOM_CODE_REPOS_JSON."
         },
         "code_parse_memory_mb": {
           "default": 256,
@@ -1596,7 +1602,7 @@
         "code_pr_history_enabled": {
           "default": false,
           "type": "boolean",
-          "description": "Merged-PR history sync (GitHub REST, cursor-resumable)."
+          "description": "Merged-PR history sync (GitHub REST, or the REST API of a Forgejo host; cursor-resumable)."
         },
         "code_pr_history_interval_seconds": {
           "default": 900,
@@ -1902,7 +1908,7 @@
         "code_scip_lock_dir": {
           "default": "var/cron/locks",
           "type": "string",
-          "description": "Directory of the per-entry lock files every compiler-tier pass on this host takes (`scip.<org>.<namespace>.lock`): a full re-index and a delta never work on one entry at once; different entries run side by side. `loom code entry-lock` takes the same lock."
+          "description": "Directory of the per-entry lock files the C/C++ code_scip_full and code_scip_delta passes on this host take (`scip.<org>.<namespace>.lock`): a full re-index and a delta never work on one entry at once; different entries run side by side. `loom code entry-lock` takes the same lock."
         },
         "code_scip_max_part_bytes": {
           "default": 8388608,
@@ -2097,6 +2103,18 @@
           "default": 0.5,
           "type": "number",
           "description": "Per-file saturation: the 2nd, 3rd... unit from one path is multiplied by decay^excess before the cut; a file's best unit never decays. 0 = off. Skipped under path_prefix, symbol routes and test intent."
+        },
+        "code_search_generated_globs": {
+          "default": "",
+          "type": "string",
+          "description": "CSV of rg-style globs (`clients/**`, `**/openapi.json`) naming more generated files for code_search_generated_penalty; a comma inside `{...}` stays in its glob (`clients/{web,mobile}/api.py`); empty = the built-in path shapes only."
+        },
+        "code_search_generated_penalty": {
+          "default": 1.0,
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "type": "number",
+          "description": "Fusion multiplier for generated files (the path shapes code.symbol ranks last, such as `*.pb.go`, `*_pb2.py` and `generated/`, plus code_search_generated_globs) unless the search is constrained to paths or is a symbol lookup; 1.0 = off."
         },
         "code_search_history_anchor_max_files": {
           "default": 5,
@@ -2599,7 +2617,7 @@
         "default_daily_cost_cap_usd": {
           "default": 1.0,
           "type": "number",
-          "description": "Daily LLM spend cap per namespace, USD: extraction workers skip a namespace whose rolling 24 h cost reached it. Overridden per namespace by loom.namespaces.daily_cost_cap_usd; 0.0 disables on both tiers."
+          "description": "Daily LLM spend cap per namespace, USD: the workers and request steps that check it skip or refuse their model work once the rolling 24 h cost reaches it. Overridden per namespace by loom.namespaces.daily_cost_cap_usd; 0.0 disables on both tiers."
         },
         "default_daily_user_cost_cap_usd": {
           "default": 0.0,
@@ -2610,7 +2628,7 @@
         "default_namespace": {
           "default": "local",
           "type": "string",
-          "description": "The one namespace auth-off mode serves (SPA identity, dashboard bootstrap, MCP/SDK caller defaults). Ignored when auth is required; `personal-*` and a mirror's name (`acl-` and 24 hex digits) are reserved and rejected."
+          "description": "The one namespace auth-off mode serves (SPA identity, dashboard bootstrap, MCP/SDK caller defaults). Ignored when auth is required; `personal-*` and a mirror's or code store's name (`acl-` or `crs-` and 24 hex digits) are reserved and rejected."
         },
         "delete_version_check_batch_size": {
           "default": 200,
@@ -3448,7 +3466,7 @@
           "maximum": 4,
           "minimum": 1,
           "type": "integer",
-          "description": "Registered Drive items searched per source, from one to four; no pagination."
+          "description": "Registered Drive items or Linear projects searched per source, from one to four."
         },
         "knowledge_live_search_max_sources": {
           "default": 3,
@@ -3880,7 +3898,7 @@
           "default": 16,
           "minimum": 1,
           "type": "integer",
-          "description": "Texts per local ONNX inference batch; smaller values reduce peak memory. Every input is still embedded, in order; this does not limit input count or length."
+          "description": "Texts per local ONNX inference batch; smaller values reduce peak memory. Every input is still embedded, in order; this does not limit input count or length. `loom code backfill --embed` embeds one text per inference whatever this says."
         },
         "local_embedding_model_dir": {
           "default": "var/models",
@@ -6062,7 +6080,7 @@
         "otel_excluded_urls": {
           "default": "/v1/health",
           "type": "string",
-          "description": "Comma-separated path regexes the FastAPI instrumentation opens no span for (health polls). \"\" = instrument every path but the sign-in routes (/oauth/ and /v1/connect/), which are always left out: their URLs carry codes."
+          "description": "Comma-separated path regexes the FastAPI instrumentation opens no span for (health polls). \"\" = instrument every path but the sign-in routes (/oauth/ and /v1/connect/), which are always left out: their URLs carry codes. Call spans (an HTTP op or an MCP `tools/call`) are still recorded on an excluded path."
         },
         "otel_exporter": {
           "default": "",

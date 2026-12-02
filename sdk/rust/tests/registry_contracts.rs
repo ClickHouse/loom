@@ -4092,6 +4092,11 @@ fn knowledge_source_inspect() {
         "knowledge.source.inspect:credential_mode"
     );
     assert_eq!(
+        encoded["owned_by_caller"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "knowledge.source.inspect:owned_by_caller"
+    );
+    assert_eq!(
         encoded["access"],
         serde_json::from_str::<serde_json::Value>("\"namespace\"").unwrap(),
         "knowledge.source.inspect:access"
@@ -6899,6 +6904,16 @@ fn grants_unshare_agent() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "grants.unshare_agent:revoked_at"
     );
+}
+#[test]
+fn collection_budget_set() {
+    let value: clickhouse_loom::CollectionBudgetSetInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::CollectionBudgetSetOutput = serde_json::from_str("{\"namespace\":\"sample\",\"changed\":false,\"daily_cost_cap_usd\":1.0,\"daily_user_cost_cap_usd\":1.0,\"budget_alert_inbox\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
 }
 #[test]
 fn collection_create() {

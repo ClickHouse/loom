@@ -41,15 +41,18 @@ Query parameters on the URL select what `tools/list` shows for that connection:
   value is trimmed and read in any case. `both`, any other value, and a `mode`
   beside another profile change nothing.
 - The `X-Loom-Tool-Loading: on-demand` request header asks a `plugin` connection
-  to mark no tool schema for up-front loading: every tool stays listed for the
-  client's tool search, and the startup paragraph says nothing about the code
-  tools, so in `code` mode there are no instructions. The Claude Code plugin
-  sends it in `code` and `both` mode: nothing asks every session for a Loom call, since
-  its instruction block names the search only for code the agent's own search misses
-  and for a task that names no file or symbol. Any other value, and the header on
+  to mark one tool schema for up-front loading, `code.edit_context`, where the
+  request is bound to a repository (`X-Loom-Code-Scope`), and none where it is
+  not: every tool stays listed for the client's tool search, and the startup
+  paragraph says nothing about the code tools, so in `code` mode there are no
+  instructions. The Claude Code plugin sends it in `code` and `both` mode: nothing
+  asks every session for a Loom call, since its instruction block names the search
+  only for code the agent's own search misses and for a task that names no file or
+  symbol, and the pre-edit read for two or more definitions the agent can name,
+  which is the call that loads up front. Any other value, and the header on
   another profile, change nothing, and an explicit `LOOM_MCP_ALWAYS_LOAD_TOOLS`
-  list still loads its tools. A `plugin` connection's `tools/list` follows this
-  header, so its `cacheScope` is `private`.
+  list still loads its tools. A `plugin` connection's `tools/list` follows these
+  headers, so its `cacheScope` is `private`.
 
 Compact coding connections describe the common source workflows in the
 startup instructions. Find the other tools through discovery. When the `coding`
@@ -90,8 +93,9 @@ with the header or without it.
 
 With the automatic loading policy, a connection on the `coding` toolset loads
 `code.edit_context` and `code.grep` up front, and `code.symbol` outside the
-compact shapes; a `plugin` connection loads `code.search` with them, and none of
-the three when its request carries `X-Loom-Tool-Loading: on-demand`. Use `code.edit_context` with a
+compact shapes; a `plugin` connection loads `code.search` with them, and, when
+its request carries `X-Loom-Tool-Loading: on-demand`, `code.edit_context` alone
+where it is bound to a repository and none of the three where it is not. Use `code.edit_context` with a
 definition name or location to read implementation, indexed tests, and linked
 lessons together. Supply multiple literal clues from the same definition to
 resolve it when individual clues also appear in other definitions. A method
@@ -307,6 +311,10 @@ What a client gets with and without a plugin is in
   deployment that runs no background workers anywhere keeps idle runs open. The
   run stores no call count: its calls are the `agent_events` rows with its
   `run_id`. See [Runs](../features/runs.md).
+- **Call metadata.** A `tools/call` may carry optional caller metadata (origin,
+  caller type, hook, conversation, prompt, tool call, benchmark ids) in
+  `params._meta.loom`; it labels the call's trace and changes no identity or
+  access. See [Loom call observations](../operations/monitoring.md#loom-call-observations).
 
 ## Tool list
 

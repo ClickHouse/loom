@@ -102,6 +102,7 @@ OpName = Literal[
     "code.trace",
     "code.verify",
     "code.verify_citations",
+    "collection.budget_set",
     "collection.create",
     "collection.delete",
     "collection.list",
@@ -483,6 +484,7 @@ OP_NAMES: tuple[str, ...] = (
     "code.trace",
     "code.verify",
     "code.verify_citations",
+    "collection.budget_set",
     "collection.create",
     "collection.delete",
     "collection.list",
@@ -1556,6 +1558,18 @@ OPS: dict[str, OpSpec] = {
         1500,
         False,
         True,
+    ),
+    "collection.budget_set": OpSpec(
+        "collection.budget_set",
+        "CollectionBudgetSetInput",
+        "CollectionBudgetSetBody",
+        "CollectionBudgetSetOutput",
+        True,
+        "admin",
+        "experimental",
+        80,
+        True,
+        False,
     ),
     "collection.create": OpSpec(
         "collection.create",
@@ -5115,7 +5129,7 @@ OPS: dict[str, OpSpec] = {
         "TrackerSourceAddBody",
         "TrackerSourceAddOutput",
         False,
-        "viewer",
+        "writer",
         "experimental",
         30000,
         True,
@@ -5163,7 +5177,7 @@ OPS: dict[str, OpSpec] = {
         "TrackerSourceRemoveBody",
         "TrackerSourceRemoveOutput",
         True,
-        "viewer",
+        "writer",
         "experimental",
         30000,
         True,
@@ -5175,7 +5189,7 @@ OPS: dict[str, OpSpec] = {
         "TrackerSourceRotateBody",
         "TrackerSourceRotateOutput",
         False,
-        "viewer",
+        "writer",
         "experimental",
         30000,
         True,
@@ -5187,7 +5201,7 @@ OPS: dict[str, OpSpec] = {
         "TrackerSourceSetMappingBody",
         "TrackerSourceSetMappingOutput",
         True,
-        "viewer",
+        "writer",
         "experimental",
         30000,
         True,
@@ -6500,6 +6514,7 @@ class CodeEditContextTarget(TypedDict, total=False):
     hierarchy: NotRequired[dict[str, list[dict[str, Any]]]]
     documented_in: NotRequired[list[dict[str, Any]]]
     trace_run_id: NotRequired[str]
+    picked_by: NotRequired[str]
 
 
 class CodeEditReadSource(TypedDict, total=False):
@@ -7607,7 +7622,7 @@ class CodeRepoSetSourceOutput(TypedDict, total=False):
 
 
 class CodeReposInput(TypedDict, total=False):
-    "Lists the code namespaces (repo@branch entries) configured on this"
+    "List readable repositories and permitted request-only or adoption metadata."
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -7620,7 +7635,7 @@ class CodeReposInput(TypedDict, total=False):
 
 
 class CodeReposBody(TypedDict, total=False):
-    "Lists the code namespaces (repo@branch entries) configured on this"
+    "List readable repositories and permitted request-only or adoption metadata."
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -8356,6 +8371,34 @@ class CodeVerifyCitationsOutput(TypedDict, total=False):
     trace_run_id: NotRequired[str]
 
 
+class CollectionBudgetSetInput(TypedDict, total=False):
+    "Change only a collection's spend caps and warning destination."
+
+    org: Required[str]
+    namespace: Required[str]
+    daily_cost_cap_usd: NotRequired[Optional[float]]
+    daily_user_cost_cap_usd: NotRequired[Optional[float]]
+    budget_alert_inbox: NotRequired[Optional[str]]
+
+
+class CollectionBudgetSetBody(TypedDict, total=False):
+    "Change only a collection's spend caps and warning destination."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    daily_cost_cap_usd: NotRequired[Optional[float]]
+    daily_user_cost_cap_usd: NotRequired[Optional[float]]
+    budget_alert_inbox: NotRequired[Optional[str]]
+
+
+class CollectionBudgetSetOutput(TypedDict, total=False):
+    namespace: Required[str]
+    changed: Required[bool]
+    daily_cost_cap_usd: Required[float]
+    daily_user_cost_cap_usd: Required[float]
+    budget_alert_inbox: Required[str]
+
+
 class CollectionCreateInput(TypedDict, total=False):
     "Create a collection: a namespace read and written only through grants."
 
@@ -8657,6 +8700,8 @@ class ConnectionListOutput(TypedDict, total=False):
 class ConnectionEntry(TypedDict, total=False):
     kind: Required[Literal["gdrive", "notion", "linear"]]
     connected: Required[bool]
+    connect_available: NotRequired[bool]
+    stored: NotRequired[bool]
     account_email: NotRequired[Optional[str]]
     scopes: NotRequired[list[str]]
     connect_url: Required[str]
@@ -11944,7 +11989,7 @@ class SearchHit(TypedDict, total=False):
 
 
 class KnowledgeSourceAddInput(TypedDict, total=False):
-    "Register a document source on a namespace: a kind, what it reads (items"
+    "Register a document source on a namespace: a kind, what it reads (items and"
 
     org: Required[str]
     namespace: Required[str]
@@ -11960,7 +12005,7 @@ class KnowledgeSourceAddInput(TypedDict, total=False):
 
 
 class KnowledgeSourceAddBody(TypedDict, total=False):
-    "Register a document source on a namespace: a kind, what it reads (items"
+    "Register a document source on a namespace: a kind, what it reads (items and"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -11997,7 +12042,7 @@ class KnowledgeSourceProbe(TypedDict, total=False):
 
 
 class KnowledgeSourceCheckInput(TypedDict, total=False):
-    "Probe a registered document source with its stored credential now (a check of"
+    "Probe a registered document source with its stored credential or its owner's"
 
     org: Required[str]
     namespace: Required[str]
@@ -12005,7 +12050,7 @@ class KnowledgeSourceCheckInput(TypedDict, total=False):
 
 
 class KnowledgeSourceCheckBody(TypedDict, total=False):
-    "Probe a registered document source with its stored credential now (a check of"
+    "Probe a registered document source with its stored credential or its owner's"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -12044,6 +12089,7 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     name: Required[str]
     kind: Required[str]
     credential_mode: NotRequired[str]
+    owned_by_caller: NotRequired[bool]
     access: NotRequired[str]
     owner_subject: NotRequired[str]
     items: NotRequired[list[dict[str, Any]]]
@@ -12108,6 +12154,7 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     name: Required[str]
     kind: Required[str]
     credential_mode: NotRequired[str]
+    owned_by_caller: NotRequired[bool]
     access: NotRequired[str]
     owner_subject: NotRequired[str]
     items: NotRequired[list[dict[str, Any]]]

@@ -62,7 +62,7 @@ def test_entity_version_pins_the_catalog() -> None:
     assert (
         boundary.ENTITY_VERSION,
         boundary.structure_digest(MASKED_EVENT_COLUMNS),
-    ) == (6, "72009e3c6980bc1ca0216da5c433abba")
+    ) == (7, "f9e7d5f18cab118eb614d996a9cf7992")
 
 
 def test_the_pins_come_after_every_policy_and_before_every_grant() -> None:

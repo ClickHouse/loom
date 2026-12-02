@@ -82,11 +82,22 @@ lacks (`head_not_in_mirror`), on `code.review_brief` with `open: true` and on th
 post-image of `code.symbol`, `code.callers`, `code.callees` and `code.impact`.
 `code.conventions` places a `head_sha` the same way, with the `pr_number` sent beside
 it: a commit on the branch outside the indexed head, or the head of a PR recorded as
-merged after it, is read as a commit the mirror lacks. A read of the state or the
-records that fails places nothing, so the head is not read; the server logs it as a
-warning. A post-image the caller sends (`pr_files`, `pr_diff`) is the caller's own and
-is read as sent; its brief takes a title and an author from the issue and PR mirror
-only for a PR that mirror does not record as merged after `history_until`.
+merged after it, is read as a commit the mirror lacks. A post-image the caller sends
+(`pr_files`, `pr_diff`) is the caller's own and is read as sent; its brief takes a title
+and an author from the issue and PR mirror only for a PR that mirror does not record as
+merged after `history_until`.
+
+A read of the state or the records that fails places nothing, so the head is not read,
+and the server logs the failure as a warning. A read by `pr_number` then answers
+`head_not_in_mirror`. `code.conventions` answers with its diff-dependent rules `unknown`
+and the note `head_sha not placed`, and does not read the ledger's merge commit in the
+head's stead.
+
+Each such read places its head again, ahead of any cached post-image. One git process
+reads the PR head and the branch tip, and the mirror answers an ancestry question once
+per pair of commits, so a head, a branch tip and an indexed head that stand still cost
+that one process. The indexed head and the merge records are read every time, since
+either changes while the mirror stands still.
 
 `code.blame_range` and `code.first_build` also answer across the branches of one
 repository. For them a commit counts when the indexed head of the addressed namespace
@@ -107,6 +118,20 @@ that many is read in part, so the pass adds the pairs it read and retires nothin
 namespace neither a pass nor a backfill has published for reads the whole ledger, and
 one with nothing indexed has no head to stay inside. `pr_leg_before` on `code.search`
 pins the history leg to an earlier instant on top of the bound.
+
+## Forgejo hosts
+
+An entry in `LOOM_CODE_REPOS_JSON` with `"forge": "forgejo"` and an HTTPS or SSH
+`git_remote` reads its merged PRs from that host's REST API (`https://<host>[:port]/api/v1`)
+into `loom.code_pr_history`; the Repositories page does not set `forge`. The entry's
+`github_token` is then the host's access token (scope `read:repository`; a public
+repository reads without one), never `LOOM_CODE_GITHUB_TOKEN`, which is not sent to a
+Forgejo host. The entry's `repo` is `host/owner/name`; its PR links are built from
+`git_remote`, port included. `backfill-prs` sorts by close time (`sort=recentclose`), which needs
+Forgejo 12 or later. Review comments, the issue mirror and open-PR heads stay GitHub-only. The API has no target-branch filter and
+no merged-date search, so the branch is matched on each PR's `base.ref` and
+`backfill-prs` walks closed PRs newest close first back to
+`LOOM_CODE_PR_BACKFILL_MONTHS`, resuming after the close time it stopped at.
 
 ## Which op answers which question
 

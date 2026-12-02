@@ -1104,12 +1104,11 @@ requests. That design has to answer what this page found:
   dashboard, `POST /v1/connect/<kind>/start`); `list` and `inspect` show items, modes
   and, through the check, the documents each owns. A mirrored source shows its document
   counts to nobody but a platform admin (exception 4), apart from what a checked leg
-  lists to an admitted reader, and a connected source's items only to its owner (an
-  admin can still remove the source). To a viewer who is neither the owner nor an admin,
-  a mirrored source shows its kind, its owner as "a connected account" for a connected
-  one, its item count and its last sync's status, not its items, `config` or
-  `created_by`; its error text carries codes only, for every viewer. Python and
-  TypeScript SDKs are regenerated.
+  lists to an admitted reader. A connected source's items and sync state go only to its
+  verified owner; a namespace admin sees neither but can still check, sync and remove
+  it. Any other viewer sees a mirrored source's kind and, for a connected one, its owner
+  as "a connected account", not its items, `config` or `created_by`; its error text
+  carries codes only, for every viewer. Python and TypeScript SDKs are regenerated.
 - **CLI.** `loom knowledge source add|update|list --namespace <ns> --link <url>...`
   (`--credential-file`, `--connected`), `loom connect gdrive|notion|linear`,
   `loom connection list|disconnect`, `loom knowledge mirror erase --all` ([restores and
@@ -1161,9 +1160,9 @@ verified reader need not own its source. A replacement source is not added to a 
 plan. Worker publication checks owner and source standing again after extraction and
 embedding, before committing documents or a complete listing.
 
-The browser routes and account operations implement the connection backend. The dashboard
-connection page, interactive CLI flow and crawl support require their own integration;
-the backend does not implement those surfaces. Connect routes are excluded from HTTP
+The browser routes and account operations implement the connection backend, and the
+dashboard's Connected accounts page starts, lists and ends a connection over them. The
+CLI has no interactive connection flow. Connect routes are excluded from HTTP
 tracing before request attributes or headers can be captured.
 
 Account restore cleanup discovers raw account and connected-source history, including

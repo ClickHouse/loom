@@ -13,8 +13,9 @@
 // starts only the ones wired for the call's tool whose plane the install's
 // mode runs, of a prompt's two lookups and the test gate at Stop only the
 // ones the install's options turn on, and after a shell command the tests
-// line only when the command may have written a file: where none is, the
-// hook loads no script.
+// line only when the command may have written a file and the test report only
+// when it starts a test runner or shows a pytest refusing the report's
+// option: where none is, the hook loads no script.
 //
 //   node loom-record.mjs <Event> [client]
 //       what the host runs, with the payload on stdin.
@@ -76,6 +77,8 @@ import {
 } from "../lib/loom-client.mjs";
 import { keepRunBegin, runLedgerEnabled } from "../lib/run-hook.mjs";
 import { readsOnly } from "../lib/shell-command.mjs";
+import { startsRunner } from "../lib/test-gate.mjs";
+import { endReport, reportPath, showsRefusal, testReportOn, visibleOutput } from "../lib/test-report.mjs";
 import { readPrivateFile, removeFile } from "../lib/tmp-state.mjs";
 
 /** The scripts each event records with, in the order they start. At
@@ -97,6 +100,21 @@ export const RECORDERS = {
 function recordedInHook(event, env = process.env) {
   return event === "PreCompact" || (event === "SessionEnd" && envSwitch("LOOM_SESSION_END_WAIT", false, env));
 }
+
+// Why a test failed rides the test command whose output was cut. It reads the
+// session's own report and sends nothing, so it runs in every mode. A pytest
+// that refuses the report's option may be one a wrapper started (`just test`,
+// a script), which reads as no test runner: its refusal is read from the
+// output of any shell command.
+const TEST_REPORT = {
+  script: "loom-test-report",
+  tools: "Bash",
+  planes: ["ledger"],
+  on: testReportOn,
+  when: (payload) =>
+    startsRunner(commandText(payload.tool_input)) ||
+    showsRefusal(visibleOutput(payload), reportPath(payload.session_id)),
+};
 
 /** The scripts whose answer the host waits for, in the order their answers
  *  are joined: they run in the hook. `tools` is the matcher a script has as a
@@ -127,7 +145,11 @@ export const WAITED = {
       planes: ["code"],
       when: (payload) => !readsOnly(commandText(payload.tool_input)),
     },
+    TEST_REPORT,
   ],
+  // A test command that exits non-zero is a failed call: its report is read here,
+  // so that no later command's result carries its digest.
+  PostToolUseFailure: [TEST_REPORT],
   Stop: [
     // A held stop is one more model request: only where the install asks for it.
     { script: "loom-test-gate", planes: ["code"], on: gateHoldsStop },
@@ -203,6 +225,8 @@ function keepBegin(payload) {
 
 async function hook(script, event, client) {
   const raw = await readStdinText();
+  // The session's test report goes with the session, whatever else is recorded.
+  if (event === "SessionEnd") endReport(parsePayload(raw).session_id);
   if (recordedInHook(event)) {
     // Left open, a stdin its host never closes would hold this process
     // through the exit grace after the records are sent.
