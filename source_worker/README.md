@@ -47,8 +47,8 @@ registration or task. Limit egress to the approved credential, DNS and upstream
 endpoints. The worker reads the connection record from the credential backend
 when a read starts, rechecks it before each upstream HTTP request (and again
 after the first one resolves the endpoint name), around each MCP operation and
-after the read, so size the backend's rate limits by upstream requests per read
-rather than by reads.
+after a read that did not time out, so size the backend's rate limits by upstream
+requests per read rather than by reads.
 
 The required configuration fields are `transport` (`tls_proxy_unix`),
 `worker_id`, `issuer`, `vault`, `read_limits` and `profiles`. A profile names
@@ -64,8 +64,8 @@ returns a content digest and fetch time without the body.
 `concurrent`), `timeout_seconds` (at most 30) and `content_bytes` (1 to
 4,000,000). A document's text is capped by the smaller of `content_bytes` and
 the profile's `max_content_bytes`, and each text string in a reply by
-`data_policy.max_string_bytes` (at most 1,000,000); a larger one returns
-`unsupported`. Text over 1,000,000 bytes therefore arrives only as a
+`data_policy.max_string_bytes` (at most 1,000,000); a larger one, or an empty
+document, returns `unsupported`. Text over 1,000,000 bytes therefore arrives only as a
 `resources/read` reply split into several parts.
 
 Read slots stay occupied until the worker sends the response, the deadline

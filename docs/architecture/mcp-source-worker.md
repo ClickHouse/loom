@@ -45,9 +45,10 @@ endpoint itself, refuses non-global addresses and pins the connection to the add
 checked.
 
 The worker checks the connection record when a read starts, before each upstream HTTP
-request and around each MCP operation. After a failed read it checks once more, so a
-revocation that landed during the read is reported as the refusal it is, not as the
-upstream error it caused. Each limit (content and wire bytes, requests, pages, time) ends
+request and around each MCP operation. After a failed read that did not time out it
+checks once more, so a revocation that landed during the read is reported as the
+refusal it is, not as the upstream error it caused; a read past its deadline answers
+`timeout`. Each limit (content and wire bytes, requests, pages, time) ends
 the read with a fixed status and no upstream text: `unsupported`, `unavailable`,
 `timeout`, `overloaded`, `reconnect` or `denied`.
 

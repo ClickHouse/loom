@@ -335,6 +335,22 @@ class TestReadService(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(frames, ["http.response.start"])
         self.assertIsNotNone((await _admitted(service, self._token(self._live()), "live")).document)
 
+    async def test_a_revocation_during_a_read_that_times_out_answers_timeout(self) -> None:
+        # Past the deadline the read rechecks nothing: timeout wins over the revocation.
+        self.backend.release.clear()
+        read = asyncio.create_task(
+            _admitted(self._service(timeout=0.05), self._token(self._live()), "live")
+        )
+        await self.backend.started.wait()
+        self.backend.binding = self.backend.binding.model_copy(update={"generation": 2})
+        with self.assertRaisesRegex(ReadFailure, "^timeout$"):
+            await read
+
+    async def test_an_empty_document_is_unsupported(self) -> None:
+        self.backend.payload = ""
+        with self.assertRaisesRegex(ReadFailure, "^unsupported$"):
+            await _admitted(self._service(), self._token(self._live()), "live")
+
     async def test_stalled_upstream_has_a_distinct_timeout(self) -> None:
         self.backend.release.clear()
         with self.assertRaisesRegex(ReadFailure, "^timeout$"):
