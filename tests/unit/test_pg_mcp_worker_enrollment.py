@@ -272,3 +272,13 @@ async def test_locked_reader_account_read_refuses_rather_than_waits(conn: Mock) 
     # A collection reads only its own account rows.
     assert "namespace = $2" in query
     assert tuple(bound) == (_ORG, _NAMESPACE, _REQUESTER, _WORKER, _CONNECTION)
+
+
+@pytest.mark.asyncio
+async def test_issue_outside_a_transaction_refuses_before_checking_its_lifetime(
+    conn: Mock,
+) -> None:
+    conn.is_in_transaction.return_value = False
+    challenge = replace(_CHALLENGE, expires_at=_ISSUED + 121)
+    with pytest.raises(RuntimeError, match="requires an authority transaction"):
+        await enrollment.issue_challenge(conn, challenge, _ORIGIN)

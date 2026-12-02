@@ -196,6 +196,8 @@ async def lock_account(conn: Connection, account: AccountKey) -> None:
 
 async def issue_challenge(conn: Connection, challenge: Challenge, origin: WriteOrigin) -> bool:
     """Insert a fresh server-generated nonce under current owner and approval fences."""
+    # Refused outside a transaction before its arguments, like the other writers.
+    require_authority_transaction(conn)
     if not 0 < challenge.expires_at - challenge.issued_at <= 120 or challenge.issued_at < 0:
         return False
     await lock_account(conn, challenge.account)
