@@ -348,6 +348,55 @@ describe("Recent search with one key written by two sessions", () => {
     expect(screen.queryByTestId("search-score")).toBeNull();
   });
 
+  it("gives a resolved incomplete hit's row its scores and guidance", async () => {
+    vi.mocked(listMemories).mockImplementation(async (_id, _limit, opts) => ({
+      entries: opts?.prefix ? [written("one")] : [],
+      total: 1,
+      today: 0,
+      truncated: false,
+      namespace_version: "1",
+    }));
+    vi.mocked(searchMemory).mockResolvedValue({
+      results: [ranked("one", { user_id: undefined, session_id: undefined })],
+      embedding_model: "fake",
+    } as never);
+    await search();
+
+    await screen.findByText("note of session one");
+    expect(await screen.findByTestId("search-score")).toBeInTheDocument();
+    await userEvent.click(await screen.findByRole("button", { name: "Why this result" }));
+    expect(await screen.findByTestId("search-why")).toHaveTextContent("Suggested use: validate lead");
+  });
+
+  it("keeps ranking in progress until a hit's writer is resolved, then shows the resolved row", async () => {
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    vi.mocked(listMemories).mockImplementation(async (_id, _limit, opts) => {
+      if (opts?.prefix) {
+        await gate;
+        return { entries: [written("one")], total: 1, today: 0, truncated: false, namespace_version: "1" };
+      }
+      return { entries: opts?.contains ? [written("two")] : [], total: 1, today: 0, truncated: false };
+    });
+    vi.mocked(searchMemory).mockResolvedValue({
+      results: [ranked("one", { user_id: undefined, session_id: undefined })],
+      embedding_model: "fake",
+    } as never);
+    await search();
+
+    await screen.findByText("note of session two");
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    expect(screen.getByText(/finding related/)).toBeInTheDocument();
+    expect(screen.queryByText("note of session one")).toBeNull();
+    release();
+    await screen.findByText("note of session one");
+    await waitFor(() => expect(screen.queryByText(/finding related/)).toBeNull());
+  });
+
   it("finds a ranked row's preview past pages the server caps below the page size", async () => {
     const all = [
       ...Array.from({ length: 10 }, (_, i) => written(`other${i}`)),

@@ -287,8 +287,8 @@ export function useMemorySearch(
         // empties as before.
         const r = await (kwKeys.size > 0 ? ranked.catch(() => null) : ranked);
         if (cancelled) return;
-        setRanking(false);
         if (r === null) {
+          setRanking(false);
           // The new ranking failed: the hits kept from the last one are not today's, so the
           // list goes back to the keyword rows and the next run keeps none of them.
           rankedShownRef.current = null;
@@ -300,38 +300,37 @@ export function useMemorySearch(
           return;
         }
         const results = r.results || [];
-        const hits = keywordThenRanked(kwOwn, results.map(hitId));
-        rankedShownRef.current = { key: shownKey, keys: results.map(hitId) };
-        setSearchHits(hits);
-        // Only a hit that names its writer in full can be shown on a row: a hit without them
-        // is not told from another session's row of its key.
-        setSearchWhy(new Map(results.filter(namesWriter).map((h) => [idOf(h), h] as const)));
-        // The server hedges (abstain) when the top hit is below threshold;
-        // surface it so weak matches aren't read as confident answers.
-        setSearchAbstain(
-          r.abstain && kwKeys.size === 0 ? r.abstain_reason || "No strong match — showing best-effort results." : null,
-        );
-        // Keep ranked hits that fell outside the loaded list window.
+        // Hits outside the loaded rows are read on their own; one that named less than its
+        // writer is ranked as the row it resolved to. Ranking commits once, after this read,
+        // so no id that matches no row is ever shown.
         const unseen = results.filter((h) => !held.has(hitId(h)));
-        if (unseen.length === 0) {
-          setSearchExtra(new Map(kwExtra));
-          return;
-        }
-        const fetched = await readSearchPreviews(identity, unseen, ac.signal);
+        const fetched = unseen.length > 0 ? await readSearchPreviews(identity, unseen, ac.signal) : [];
         if (cancelled) return;
-        // A hit that named less than its writer now ranks as the row it resolved to.
         const resolved = new Map(
           unseen.flatMap((h, i) => {
             const e = fetched[i];
             return e ? [[hitId(h), idOf(e)] as const] : [];
           }),
         );
-        if (resolved.size > 0) {
-          const at = (id: string) => resolved.get(id) ?? id;
-          setSearchHits(hits.map(at));
-          if (rankedShownRef.current?.key === shownKey)
-            rankedShownRef.current.keys = rankedShownRef.current.keys.map(at);
-        }
+        const at = (id: string) => resolved.get(id) ?? id;
+        const ids = results.map((h) => at(hitId(h)));
+        rankedShownRef.current = { key: shownKey, keys: ids };
+        setRanking(false);
+        setSearchHits(keywordThenRanked(kwOwn, ids));
+        // A hit that names its writer in full, or one resolved to its row, carries its scores
+        // and guidance on that row; one left unresolved is not told from another session's row
+        // of its key.
+        setSearchWhy(
+          new Map(
+            results.flatMap((h) => (namesWriter(h) || resolved.has(hitId(h)) ? [[at(hitId(h)), h] as const] : [])),
+          ),
+        );
+        // The server hedges (abstain) when the top hit is below threshold;
+        // surface it so weak matches aren't read as confident answers.
+        setSearchAbstain(
+          r.abstain && kwKeys.size === 0 ? r.abstain_reason || "No strong match — showing best-effort results." : null,
+        );
+        // Keep ranked hits that fell outside the loaded list window.
         setSearchExtra(
           new Map([
             ...kwExtra,
