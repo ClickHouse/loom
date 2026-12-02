@@ -161,9 +161,7 @@ live one.
   that destination's collections. Loom then enforces the destination's sources, and the
   check that the requesting person may read them moves to the host.
 - **A grant or a revoke is not instant everywhere.** The server process that takes it
-  applies it at once; another process within `LOOM_ACL_WATERMARK_POLL_SECONDS`. The
-  example retries its first searches until a new grant's passages come back, and its
-  search after the revoke until none do, for up to 10 s each.
+  applies it at once; another process within `LOOM_ACL_WATERMARK_POLL_SECONDS`.
 - **Membership is the host's.** Loom does not know who is in a conversation. When the
   host cannot confirm it, the request gets no context.
 

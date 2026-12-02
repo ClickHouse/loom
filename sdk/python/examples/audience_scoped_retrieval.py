@@ -395,7 +395,7 @@ async def ask_after_a_revoke(host: Host, person: str, lead: str, support: str) -
     drafted = shared.generation  # a reply is drafted here, from the passages held now
     async with host.as_person(lead, support) as loom:
         await loom.call("grants.revoke", {"subject": f"user:{person}"})
-    left = await search_until(host, shared, lambda found: not found, REVOKE_WAIT_S)
+    left = await search_until(host, shared, _empty, REVOKE_WAIT_S)
     print(f"\nafter the revoke, channel:support: {len(left)} passage(s)")
     if left:
         failures.append(f"{len(left)} passage(s) still came back after the revoke")
@@ -412,6 +412,10 @@ async def ask_after_a_revoke(host: Host, person: str, lead: str, support: str) -
 
 def _holding(*texts: str) -> Callable[[list[dict[str, str]]], bool]:
     return lambda found: set(texts) <= _texts(found)
+
+
+def _empty(found: list[dict[str, str]]) -> bool:
+    return not found
 
 
 async def search_until(
