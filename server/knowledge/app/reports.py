@@ -18,7 +18,8 @@ import time
 from contextlib import AbstractAsyncContextManager
 from typing import Any, NamedTuple
 
-from server.core import lease_writes, leases
+from server.auth import machines
+from server.core import ch, lease_writes, leases
 from server.core.datetimes import naive_utc_now
 from server.core.errors import (
     AuthInsufficientError,
@@ -51,7 +52,7 @@ from server.memory.app.provenance import writer_actor
 from server.memory.domain.provenance import source_class_for
 
 # The migration that adds loom.knowledge_reports; an older replica's erasure saga has no
-# step for it, so no report is written while one serves.
+# step for it, so no report is written while one serves in any deployment kind.
 REPORTS_MIGRATION = 120  # tests/unit/test_knowledge_reports.py ties it to the file
 
 # A report's changes are read-modify-write under this claim, one writer at a time.
@@ -59,17 +60,14 @@ _CLAIM_TTL_S = 30.0  # not a setting: one change's bound, not a capacity
 _CLAIM_WAIT_S = 5.0  # not a setting: how long a second writer waits its turn
 
 
-def every_replica_stores_reports() -> bool:
-    """Whether every live replica runs a build whose erasure knows loom.knowledge_reports.
-    Unknown (no recent heartbeat read) counts as no."""
-    from server.core import instances
-
-    live = instances.live_rows()
-    return bool(live) and all(int(r["schema_version"] or 0) >= REPORTS_MIGRATION for r in live)
+async def every_replica_stores_reports() -> bool:
+    """Whether every live replica of every deployment kind runs a build whose erasure
+    knows loom.knowledge_reports. An unread fleet counts as no."""
+    return await machines.fleet_at(ch.get_client(), REPORTS_MIGRATION)
 
 
-def _require_rollout() -> None:
-    if not every_replica_stores_reports():
+async def _require_rollout() -> None:
+    if not await every_replica_stores_reports():
         raise OverloadedError(
             "not every replica serves knowledge reports yet; retry once the rollout is done",
             retry_after_s=30,
@@ -338,7 +336,7 @@ async def handle_knowledge_reports_submit(
     """File a report, or return the one the same reporter already filed about the same
     problem, in the state it is in now. The caller must be able to read the target; one
     they cannot read answers as not found."""
-    _require_rollout()
+    await _require_rollout()
     started_s = int(time.time())
     try:
         rules.check_target(input.kind, input.target_kind, input.target_key)
@@ -446,7 +444,7 @@ async def handle_knowledge_reports_update(
 ) -> KnowledgeReportsUpdateOutput:
     """A maintainer's action on a report, and links to related reports. A report about a
     target that changed can still be resolved; one that is gone can be dismissed."""
-    _require_rollout()
+    await _require_rollout()
     started_s = int(time.time())
     if input.action is None and not input.related:
         raise ValidationError("name an action or related reports to link")
@@ -515,7 +513,7 @@ async def handle_knowledge_reports_evidence(
 ) -> KnowledgeReportsEvidenceOutput:
     """The reporter adds evidence to their own report; another caller is answered not
     found. A report waiting for evidence goes back to its maintainer, or to the queue."""
-    _require_rollout()
+    await _require_rollout()
     started_s = int(time.time())
     # Resolved before the read, so a refusal never says whether the report exists.
     person = await _person(input.org)

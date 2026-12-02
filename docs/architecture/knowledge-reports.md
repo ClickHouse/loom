@@ -154,10 +154,11 @@ erasure step never runs before a version that may still land.
 ## Rolling upgrades
 
 An older build's erasure saga has no step for `loom.knowledge_reports`, so no report is
-written while such a replica serves: while any live replica's schema is below the
-migration that adds the table, or no heartbeat can be read, submit, update and evidence
-answer 503 (`every_replica_stores_reports` in `server/knowledge/app/reports.py`), as
-knowledge gaps do ([rolling upgrades](rolling-upgrades.md)). Before a rollback, the
+written while such a replica serves: while any live replica of any deployment kind
+sharing the database has a schema below the migration that adds the table, or no
+heartbeat can be read, submit, update and evidence answer 503
+(`every_replica_stores_reports` in `server/knowledge/app/reports.py`), as knowledge gaps
+do ([rolling upgrades](rolling-upgrades.md)). Before a rollback, the
 operator deletes the table's rows, and again after the first older replica serves.
 
 ## Dashboard

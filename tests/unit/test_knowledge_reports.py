@@ -9,6 +9,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from pydantic import ValidationError as PydanticValidationError
@@ -38,6 +39,8 @@ from server.knowledge.app.people import PersonUnresolved
 from server.knowledge.domain import reports as rules
 from server.knowledge.store import reports as reports_store
 from server.operations.base import Role, grant_rank
+
+_EVERY_REPLICA = reports_app.every_replica_stores_reports
 
 ORG, NS = "o", "ns"
 
@@ -81,7 +84,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> _Store:
     s = _Store()
     for name in ("latest", "latest_many", "insert_version", "list_reports"):
         monkeypatch.setattr(reports_store, name, getattr(s, name))
-    monkeypatch.setattr(reports_app, "every_replica_stores_reports", lambda: True)
+    monkeypatch.setattr(reports_app, "every_replica_stores_reports", AsyncMock(return_value=True))
 
     @asynccontextmanager
     async def holding(name: str, **_: Any) -> AsyncIterator[bool]:
@@ -178,16 +181,52 @@ def test_the_migration_constant_names_the_table_s_file() -> None:
     assert (migrations / f"{reports_app.REPORTS_MIGRATION:03d}_knowledge_reports.sql").exists()
 
 
-def test_writes_wait_until_every_replica_erases_reports(monkeypatch: pytest.MonkeyPatch) -> None:
-    from server.core import instances
+class _Fleet:
+    """Live beats as `instances.read_live` reads them: this deployment kind, or every kind."""
 
-    at = [{"schema_version": reports_app.REPORTS_MIGRATION}]
-    monkeypatch.setattr(instances, "live_rows", lambda: at)
-    assert reports_app.every_replica_stores_reports()
-    monkeypatch.setattr(instances, "live_rows", lambda: [*at, {"schema_version": 117}])
-    assert not reports_app.every_replica_stores_reports()
-    monkeypatch.setattr(instances, "live_rows", lambda: [])
-    assert not reports_app.every_replica_stores_reports()
+    def __init__(self, rows: list[dict[str, Any]]) -> None:
+        self.rows = rows
+
+    async def query_all(self, sql: str, params: dict[str, Any], **_: Any) -> list[dict[str, Any]]:
+        return [
+            r
+            for r in self.rows
+            if params.get("all_deployments") or r["deployment"] == params["dep"]
+        ]
+
+
+@pytest.mark.parametrize("deployment", [False, True])
+def test_submit_waits_for_an_older_replica_of_the_other_deployment_kind(
+    store: _Store, monkeypatch: pytest.MonkeyPatch, deployment: bool
+) -> None:
+    from server.core import ch, instances
+    from server.settings import settings
+
+    at = reports_app.REPORTS_MIGRATION
+    fleet = _Fleet(
+        [
+            {"deployment": int(deployment), "schema_version": at},
+            {"deployment": int(not deployment), "schema_version": at - 1},
+        ]
+    )
+    monkeypatch.setattr(settings, "deployment", deployment)
+    monkeypatch.setattr(ch, "get_client", lambda: fleet)
+    monkeypatch.setattr(instances, "live_rows", lambda: [{"schema_version": at}])
+    monkeypatch.setattr(reports_app, "every_replica_stores_reports", _EVERY_REPLICA)
+    _as(monkeypatch, "alice")
+    _target(monkeypatch, (3, "a" * 64))
+    with pytest.raises(OverloadedError):
+        _submit()
+    assert store.inserts == []
+    fleet.rows[1]["schema_version"] = at
+    assert _submit().state == "open"
+
+
+async def test_writes_wait_while_the_fleet_is_unread(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.core import ch
+
+    monkeypatch.setattr(ch, "get_client", lambda: _Fleet([]))
+    assert not await _EVERY_REPLICA()
 
 
 def test_submit_refuses_while_an_older_replica_serves(
@@ -195,7 +234,7 @@ def test_submit_refuses_while_an_older_replica_serves(
 ) -> None:
     _as(monkeypatch, "alice")
     _target(monkeypatch, (3, "a" * 64))
-    monkeypatch.setattr(reports_app, "every_replica_stores_reports", lambda: False)
+    monkeypatch.setattr(reports_app, "every_replica_stores_reports", AsyncMock(return_value=False))
     with pytest.raises(OverloadedError):
         _submit()
     assert store.inserts == []

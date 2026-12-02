@@ -9,6 +9,7 @@ import sys
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -138,7 +139,7 @@ async def test_handlers_file_take_and_add_evidence_under_the_claim(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     org = unique_org("reportsh")
-    monkeypatch.setattr(reports_app, "every_replica_stores_reports", lambda: True)
+    monkeypatch.setattr(reports_app, "every_replica_stores_reports", AsyncMock(return_value=True))
     body = {"org": org, "namespace": NS, "agent": "cli"}
     out = await reports_app.handle_knowledge_reports_submit(
         KnowledgeReportsSubmitInput(**body, kind="missing", problem="No refund policy.")
