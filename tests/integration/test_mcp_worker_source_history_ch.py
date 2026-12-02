@@ -144,7 +144,7 @@ def _unchanged(before: dict[str, Any], after: dict[str, Any], *changed: str) -> 
 
 
 @pytest.mark.parametrize("crawl", [False, True])
-async def test_namespace_retirement_clears_a_worker_rows_credentials_only(
+async def test_namespace_retirement_clears_only_what_a_retired_worker_row_drops(
     registry: Registry, crawl: bool
 ) -> None:
     set_query_tag("test.mcp-worker-source-history.retire")

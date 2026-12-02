@@ -1265,8 +1265,7 @@ async def deactivate_namespace_sources(org: str, namespace: str) -> list[str]:
     cleared, so nothing reads or opens it again. A worker source goes inactive with its
     config and items unchanged, its credentials cleared (and a crawl row's selected
     addresses, approval and registrant), and nothing queued, since this build has no
-    worker cleanup. The caller holds
-    `sources_lease`. The names retired."""
+    worker cleanup. The caller holds `sources_lease`. The names retired."""
     with sequential_reads():
         found = await store.list_sources(org, namespace)
     from server.knowledge.app.source_push import retire
