@@ -273,9 +273,14 @@ describe("Recent search with one key written by two sessions", () => {
     expect(getMemory).not.toHaveBeenCalled();
 
     // The same selection as a writer in bob reads the row in bob.
-    useStore.setState({ myNamespaces: [row("alice", "writer"), row("bob", "writer")] });
+    // A role change runs the search again; select once it has answered, or its rows reset the selection.
+    act(() => useStore.setState({ myNamespaces: [row("alice", "writer"), row("bob", "writer")] }));
+    await waitFor(() => expect(searchMemory).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.queryByText(/finding related/)).toBeNull());
     await userEvent.click(screen.getByLabelText("Select deploy_note"));
-    await userEvent.click(await screen.findByRole("button", { name: "Pin" }));
+    // The first bulk pin may still be settling: a click while it is busy does nothing.
+    await waitFor(() => expect(screen.getByRole("button", { name: "Pin" })).toBeEnabled());
+    await userEvent.click(screen.getByRole("button", { name: "Pin" }));
     await waitFor(() => expect(getMemory).toHaveBeenCalled());
     expect(getMemory).toHaveBeenCalledWith(expect.objectContaining({ namespace: "bob" }), "deploy_note");
   });
@@ -440,6 +445,26 @@ describe("Recent search with one key written by two sessions", () => {
     expect(screen.getByText(/finding related/)).toBeInTheDocument();
     release();
     await screen.findByText("note of session one");
+  });
+
+  it("shows neither the empty state nor the low-confidence note while a hit's preview is still read", async () => {
+    const release = gatedPrefix([], written("one"));
+    vi.mocked(searchMemory).mockResolvedValue({
+      results: [ranked("one", { user_id: undefined, session_id: undefined })],
+      abstain: true,
+      embedding_model: "fake",
+    } as never);
+    await search();
+
+    await screen.findByText(/finding related/);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    expect(screen.queryByText(/No memories match/)).toBeNull();
+    expect(screen.queryByText(/Low confidence/)).toBeNull();
+    release();
+    await screen.findByText("note of session one");
+    expect(screen.getByText(/Low confidence/)).toBeInTheDocument();
   });
 
   it("finds a ranked row's preview past pages the server caps below the page size", async () => {

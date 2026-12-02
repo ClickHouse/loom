@@ -855,7 +855,7 @@ function MemoryList() {
           )}
         </div>
       )}
-      {!searching && searchAbstain && (
+      {!searching && !ranking && searchAbstain && (
         <Alert
           role="status"
           state="warning"
@@ -951,6 +951,7 @@ function MemoryList() {
         !emptyNamespace &&
         flatList.length === 0 &&
         !searching &&
+        !ranking &&
         filterRead &&
         !filterPending &&
         (showDeleted && !narrowed ? null : (
