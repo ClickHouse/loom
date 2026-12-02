@@ -719,8 +719,9 @@ def forwarded_values(env: Mapping[str, str]) -> tuple[str, ...]:
     that are the worker's own (`passthrough_env` forwarded them; a value the tier set
     itself is not one) and not empty: what a job that carries `env` passes `run_job`
     as `forwarded`, to be masked in its output. A value of any length is one: the
-    setting may name a short password, and a named flag (`1`, `true`) costs only
-    the masking of its characters."""
+    setting may name a short password. A named flag (`true`) costs the masking of its
+    characters, and one of one or two bytes (`1`) the job's whole output, which
+    `run_job` withholds."""
     return tuple(
         sorted(
             {

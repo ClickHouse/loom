@@ -46,6 +46,9 @@ _TAIL_BYTES = 1024 * 1024
 _READ_CHUNK = 64 * 1024
 # What a value the job's `forwarded` names reads as in its output.
 FORWARDED_MASK = b"<forwarded-value>"
+# What a job's output reads as when a value its `forwarded` names is too short to mask
+# (`output_mask.maskable`).
+FORWARDED_WITHHELD = b"output withheld: a forwarded value is too short to mask reliably"
 # How long a killed job's pipes may stay open. Outside the sandbox a process that
 # left the job's session (setsid) can hold them for as long as it runs.
 _REAP_GRACE_S = 5.0
@@ -541,7 +544,8 @@ class JobOptions(TypedDict, total=False):
     or is refused. A harness job never carries it, so no build sees the proxy's password.
     `forwarded`: the values `env` carries from the worker's own environment
     (`compiler_tier.forwarded_values`); each is masked in every spelling
-    `output_mask.spellings` gives, in stdout and stderr alike."""
+    `output_mask.spellings` gives, in stdout and stderr alike. When one is too short to
+    mask (`output_mask.maskable`), both read FORWARDED_WITHHELD instead."""
 
     env: Required[Mapping[str, str]]
     timeout_s: Required[float]
@@ -774,8 +778,9 @@ async def run_job(argv: Sequence[str], **job: Unpack[JobOptions]) -> JobResult:
 
     On either path the values in `forwarded` are masked in the job's output, once and
     in a worker thread, before a tier logs it, keeps it in the entry's tier-health record
-    or puts it in an error. stdout as printed stays in the result for the tiers' failure
-    classification alone (`JobResult.printed`)."""
+    or puts it in an error; when one of them is too short to mask, the job's output
+    is withheld whole (`_withheld`). stdout as printed stays in the result for the
+    tiers' failure classification alone (`JobResult.printed`)."""
     if sandbox_available():
         done = await run_sandboxed(argv, **job)
     else:
@@ -783,7 +788,20 @@ async def run_job(argv: Sequence[str], **job: Unpack[JobOptions]) -> JobResult:
     forwarded = _forwarded_spellings(job)
     if not forwarded:
         return done
+    if not all(map(output_mask.maskable, job.get("forwarded", ()))):
+        return _withheld(done)
     return await asyncio.to_thread(_mask_forwarded, done, forwarded)
+
+
+def _withheld(done: JobResult) -> JobResult:
+    """`done` with each stream that printed anything read as FORWARDED_WITHHELD. A value
+    of one or two bytes inside longer base64 text cannot be masked, and any output can
+    hold such text, so no part of it is shown. stdout as printed is kept for the tiers'
+    failure classification, which gives out only a kind or FORWARDED_WITHHELD."""
+    stdout = FORWARDED_WITHHELD if done.stdout else b""
+    stderr = FORWARDED_WITHHELD if done.stderr else b""
+    printed = output_mask.Unmasked(done.stdout, withheld=stdout)
+    return JobResult(done.returncode, stdout, stderr, printed)
 
 
 def _mask_forwarded(done: JobResult, forwarded: Sequence[bytes]) -> JobResult:
@@ -830,6 +848,7 @@ def _masked(
 
 __all__ = [
     "FORWARDED_MASK",
+    "FORWARDED_WITHHELD",
     "RELAY_URL",
     "JobOptions",
     "JobResult",

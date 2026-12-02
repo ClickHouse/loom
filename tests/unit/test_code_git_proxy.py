@@ -381,6 +381,21 @@ async def test_the_password_is_taken_out_of_what_a_job_prints_in_every_spelling(
     )
 
 
+@pytest.mark.parametrize("token", ["Q", "k9"], ids=["one byte", "two bytes"])
+async def test_a_short_password_is_taken_out_of_the_proxy_header(proxy: Path, token: str) -> None:
+    """The proxy's identity is known, so the whole Basic pair git builds is a spelling,
+    however short the password: git's output is masked, not withheld."""
+    _holds(proxy, token)
+    basic = base64.b64encode(f"{IDENTITY}:{token}".encode())
+    done = await sandbox.run_job(
+        ["echo", f"Proxy-Authorization: Basic {basic.decode()}"],
+        env={"PATH": "/usr/bin:/bin"},
+        timeout_s=30,
+        **gitrepo.remote_access(REMOTE, IDENTITY),
+    )
+    assert done.stdout == b"Proxy-Authorization: Basic " + git_proxy.REDACTED + b"\n"
+
+
 async def test_refs_a_caller_parses_are_left_as_the_remote_sent_them(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

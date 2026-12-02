@@ -197,10 +197,90 @@ async def test_a_forwarded_value_the_installer_prints_is_in_no_log_record_or_sta
     stored = repo.state[tier_health.state_key(scip_ts_delta.PRODUCER)]
     state = {key: {"value": value} for key, value in repo.state.items()}
     status = index_status.tier_health_rows(state, {})
-    assert "401 Unauthorized, token" in caplog.text and "401 Unauthorized, token" in stored
+    shown = "401 Unauthorized, token"
+    if len(value) < 3:  # too short to mask: the output is withheld
+        shown = "output withheld: a forwarded value is too short to mask reliably"
+    assert shown in caplog.text and shown in stored
     assert [row.tier for row in status] == [scip_ts_delta.PRODUCER]
     for seen in (caplog.text, stored, status[0].error):
         assert value not in seen
+
+
+# Passwords of one and two bytes: inside a Basic pair such a password decides at most
+# two base64 characters, which any base64 text holds.
+_SHORT = {"one byte": "Q", "two bytes": "k9"}
+
+
+@pytest.mark.parametrize("kind", sorted(_SHORT))
+async def test_an_installer_that_prints_a_short_value_in_a_basic_pair_has_its_output_withheld(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    kind: str,
+) -> None:
+    """No spelling of the password covers the pair, so the job's output is withheld
+    whole; the failure's kind is still read from the output as printed."""
+    value = _SHORT[kind]
+    pair = base64.b64encode(f"ci-bot:{value}".encode()).decode()
+    monkeypatch.setenv("NPM_TOKEN", value)
+    monkeypatch.setattr(compiler_tier.settings, "code_tier_env_passthrough", "NPM_TOKEN")
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    git(checkout, "init", "-q")
+    (checkout / "package.json").write_text('{"name":"smoke","version":"1.0.0"}')
+    (checkout / "package-lock.json").write_text("{}")
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    npm = tools / "npm"
+    npm.write_text(
+        "#!/bin/sh\n"
+        f'echo "npm error Authentication failed, authorization: Basic {pair}"\n'
+        f'echo "Basic {pair}" >&2\n'
+        "exit 1\n"
+    )
+    npm.chmod(0o755)
+    env = {
+        **compiler_tier.passthrough_env(repo_config()),
+        "PATH": f"{tools}:{os.defpath}",
+        "HOME": str(tmp_path),
+    }
+    repo: Any = _StateRepo()
+    with caplog.at_level(logging.WARNING), pytest.raises(RuntimeError) as failed:
+        await typescript_dependencies.prepare_dependencies(checkout, (), env)
+    await recorder.record(repo, "o", "ns", scip_ts_delta.PRODUCER, failed.value)
+    stored = repo.state[tier_health.state_key(scip_ts_delta.PRODUCER)]
+    record = tier_health.parse("x", stored)
+    state = {key: {"value": value} for key, value in repo.state.items()}
+    status = index_status.tier_health_rows(state, {})
+    assert record is not None and record.kind == "credential"
+    withheld = "output withheld: a forwarded value is too short to mask reliably"
+    for seen in (caplog.text, stored, status[0].error, str(failed.value)):
+        assert pair[:-1] not in seen and "authorization: Basic" not in seen
+        assert withheld in seen
+
+
+@pytest.mark.parametrize("value", sorted(_SHORT.values()))
+async def test_a_job_that_carries_a_short_value_gives_out_only_the_withheld_text(
+    monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    pair = base64.b64encode(f"ci-bot:{value}".encode())
+    line = b"skip ./svc: go mod download failed: Basic " + pair + b"\n"
+    monkeypatch.setattr(sandbox, "sandbox_available", lambda: True)
+    monkeypatch.setattr(
+        sandbox,
+        "run_sandboxed",
+        AsyncMock(return_value=sandbox.JobResult(0, line, b"Basic " + pair)),
+    )
+    done = await sandbox.run_job(
+        ["go", "mod", "download"], env={"NPM_TOKEN": value}, timeout_s=1, forwarded=(value,)
+    )
+    withheld = sandbox.FORWARDED_WITHHELD
+    assert (done.stdout, done.stderr) == (withheld, withheld)
+    printed = done.printed()
+    assert printed.masked() == withheld
+    assert printed.module_failures() == ([withheld.decode()], [])
+    assert printed.kind("", chars=2000) == "module"
+    assert not output_mask.maskable(value) and output_mask.maskable("p@s")
 
 
 async def test_a_forwarded_value_a_compiler_harness_prints_is_masked(
@@ -463,7 +543,8 @@ async def test_a_forwarded_value_in_a_go_module_line_does_not_hide_its_failure(
     value: str,
 ) -> None:
     """The harness exits 0 and names the module it skipped: the tier fails its record
-    with kind `module`, and the module's line is masked wherever the pass shows it."""
+    with kind `module`, and the module's line is masked (or withheld, for a value of
+    one or two bytes) wherever the pass shows it."""
     from server.code.workers import scip_go_delta
 
     repo = _go_tier(tmp_path, monkeypatch, value, f"printf 'skip {_MODULE_LINE}\\n'\n")
@@ -471,7 +552,7 @@ async def test_a_forwarded_value_in_a_go_module_line_does_not_hide_its_failure(
         result = await scip_go_delta.run_pass()
     record = tier_health.parse("go", repo.state.get(tier_health.state_key("go"), ""))
     assert record is not None and record.failing and record.kind == "module"
-    shown = _masked(_MODULE_LINE, value)
+    shown = _shown(_MODULE_LINE, value)
     assert result.modules_skipped == [f"ns: {shown}"]
     assert record.error == f"TierDegraded: {shown}"
     assert _MODULE_LINE not in caplog.text
@@ -500,7 +581,7 @@ async def test_a_forwarded_value_does_not_change_the_kind_of_a_harness_failure(
         result = await scip_go_delta.run_pass()
     record = tier_health.parse("go", repo.state.get(tier_health.state_key("go"), ""))
     assert record is not None and record.failing and record.kind == kind
-    shown = _masked(line, value)
+    shown = _shown(line, value)
     for seen in (record.error, caplog.text, "\n".join(result.errors)):
         assert shown in seen and line not in seen
 
@@ -536,9 +617,17 @@ async def test_a_forwarded_value_does_not_change_the_kind_of_an_install_failure(
     await recorder.record(repo, "o", "ns", scip_ts_delta.PRODUCER, failed.value)
     record = tier_health.parse("x", repo.state[tier_health.state_key(scip_ts_delta.PRODUCER)])
     assert record is not None and record.kind == "credential"
-    shown = _masked(line, value)
+    shown = _shown(line, value)
     for seen in (record.error, caplog.text, str(failed.value)):
         assert shown in seen and line not in seen
+
+
+def _shown(text: str, value: str) -> str:
+    """`text` as a job that carries `value` gives it out: masked, or withheld whole when
+    `value` is too short to mask."""
+    if len(value.encode()) < 3:
+        return sandbox.FORWARDED_WITHHELD.decode()
+    return _masked(text, value)
 
 
 def _printed(text: bytes, value: str) -> Any:
@@ -597,12 +686,12 @@ def test_a_module_whose_dependency_cannot_be_fetched_is_told_apart_as_printed() 
 async def test_the_output_is_masked_once_off_the_event_loop(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """`redact` is not idempotent when a value is in the mask (`e` in `<forwarded-value>`):
-    `run_job` masks each stream once, in a worker thread, and the tiers' classification
-    reads the spans that pass found rather than masking again."""
+    """`redact` is not idempotent when a value is in the mask (`val` in
+    `<forwarded-value>`): `run_job` masks each stream once, in a worker thread, and the
+    tiers' classification reads the spans that pass found rather than masking again."""
     import threading
 
-    env = _forward(monkeypatch, "e")
+    env = _forward(monkeypatch, "val")
     calls: list[str] = []
     spans = output_mask.spans
 
@@ -612,7 +701,7 @@ async def test_the_output_is_masked_once_off_the_event_loop(
 
     monkeypatch.setattr(output_mask, "spans", counted)
     done = await sandbox.run_job(
-        ["printf", "skip ./e: go mod download failed: e\\n"],
+        ["printf", "skip ./val: go mod download failed: val\\n"],
         env=env,
         timeout_s=30,
         merge_stderr=True,
@@ -621,18 +710,19 @@ async def test_the_output_is_masked_once_off_the_event_loop(
     printed = done.printed()
     assert printed.module_failures()[0] and printed.kind("", chars=2000) == "module"
     assert len(calls) == 2 and threading.main_thread().name not in calls
-    assert done.stdout.count(sandbox.FORWARDED_MASK) == 3
+    assert done.stdout.count(sandbox.FORWARDED_MASK) == 2
 
 
 async def test_a_large_output_does_not_stall_the_event_loop(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A one-letter value in a MiB of output: the mask and the tail cut run in a worker
-    thread while the loop keeps serving."""
+    """A three-letter value, the shortest one masked rather than withheld, in a MiB of
+    output: the mask and the tail cut run in a worker thread while the loop keeps
+    serving."""
     import asyncio
     import time
 
-    env = _forward(monkeypatch, "a")
+    env = _forward(monkeypatch, "aaa")
     gaps: list[float] = []
 
     async def tick() -> None:

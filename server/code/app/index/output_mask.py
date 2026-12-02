@@ -3,8 +3,9 @@
 A job that holds a secret in its environment can print it as it is, URL- or
 form-encoded, or base64-encoded: alone, or inside a Basic pair whose user is not
 known. `spellings` covers those forms; `sandbox.run_job` replaces each with a mask
-before a caller logs or records the output. The tiers' failure classification reads
-the output as printed (`Unmasked`), so a value that spells part of a tool's words
+before a caller logs or records the output, or withholds the output whole when a
+value is too short for them to cover (`maskable`). The tiers' failure classification
+reads the output as printed (`Unmasked`), so a value that spells part of a tool's words
 cannot change what a failure is classified as.
 """
 
@@ -23,6 +24,8 @@ from server.code.domain.index import tier_health
 # or two bytes decides at most two characters, which any base64 text holds; from
 # three bytes on, every offset gives a run of three or more.
 _MIN_BASE64_CHARS = 3
+# The fewest bytes a secret needs for `spellings` to cover each of its copies.
+_MIN_MASKABLE_BYTES = 3
 
 
 def spellings(secret: str, *, user: str = "") -> tuple[bytes, ...]:
@@ -48,6 +51,14 @@ def spellings(secret: str, *, user: str = "") -> tuple[bytes, ...]:
             if len(run) >= _MIN_BASE64_CHARS:
                 forms.add(run)
     return tuple(sorted(forms, key=len, reverse=True))
+
+
+def maskable(secret: str) -> bool:
+    """Whether `spellings` covers every copy of `secret` a job can print. Not for a
+    secret of one or two bytes: inside longer base64 text, such as a Basic pair whose
+    user is not known, it decides at most two characters, which any base64 text holds,
+    so no mask finds it there."""
+    return not 0 < len(os.fsencode(secret)) < _MIN_MASKABLE_BYTES
 
 
 def spans(output: bytes, secrets: Sequence[bytes]) -> list[tuple[int, int]]:
@@ -95,19 +106,27 @@ class Unmasked:
     job carries (`forwarded`). The tiers' failure classification reads it in process,
     so a value that spells part of a tool's words (`go`, `t`) cannot hide a failed
     module or change a failure's kind. It gives out only a kind or text masked as the
-    job's output is: it has no text, bytes, copy or pickle of what it holds, so a log
-    line, a record, an exception or a reply that is handed it gets none of it."""
+    job's output is (or withheld whole, as `run_job` withholds it): it has no text,
+    bytes, copy or pickle of what it holds, so a log line, a record, an exception or a
+    reply that is handed it gets none of it."""
 
-    __slots__ = ("__mask", "__printed", "__spans", "__starts")
+    __slots__ = ("__mask", "__printed", "__spans", "__starts", "__withheld")
 
     def __init__(
-        self, printed: bytes, where: Sequence[tuple[int, int]] = (), mask: bytes = b""
+        self,
+        printed: bytes,
+        where: Sequence[tuple[int, int]] = (),
+        mask: bytes = b"",
+        *,
+        withheld: bytes = b"",
     ) -> None:
-        """`printed` with the spans `where` (from `spans`) masked as `mask`."""
+        """`printed` with the spans `where` (from `spans`) masked as `mask`; with
+        `withheld`, given out only as that text, whole and for each module line."""
         self.__printed = printed
         self.__spans = tuple(where)
         self.__starts = [at for at, _ in self.__spans]
         self.__mask = mask
+        self.__withheld = withheld
 
     @classmethod
     def masking(cls, printed: bytes, secrets: Sequence[bytes], mask: bytes) -> Unmasked:
@@ -137,6 +156,8 @@ class Unmasked:
 
     def masked(self) -> bytes:
         """The whole output, masked: what `JobResult.stdout` holds."""
+        if self.__withheld:
+            return self.__withheld
         return _apply(self.__printed, self.__spans, self.__mask)
 
     def kind(self, head: str, *, chars: int, without_module_lines: bool = False) -> str:
@@ -169,6 +190,8 @@ class Unmasked:
     def __shown(self, begin: int, end: int) -> str:
         """Bytes `begin` to `end` of the output, masked, widened to the whole of each
         span they cut."""
+        if self.__withheld:
+            return self.__withheld.decode("utf-8", "replace")
         first = max(bisect.bisect_right(self.__starts, begin) - 1, 0)
         last = bisect.bisect_left(self.__starts, end)
         cut = [(at, stop) for at, stop in self.__spans[first:last] if stop > begin]
@@ -178,4 +201,4 @@ class Unmasked:
         return _apply(self.__printed[begin:end], inside, self.__mask).decode("utf-8", "replace")
 
 
-__all__ = ["Unmasked", "redact", "spans", "spellings"]
+__all__ = ["Unmasked", "maskable", "redact", "spans", "spellings"]

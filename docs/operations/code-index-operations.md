@@ -669,20 +669,24 @@ memory the workers process has. The full index of such a tree takes about an hou
   own value of each named variable that is set. A self-registered repository gets none:
   any signed-in org member can add one. A name the tier sets itself keeps the tier's
   value, and the sandbox then replaces `HOME`, `TMPDIR` and, in a network job, the proxy
-  variables. Empty by default: nothing is forwarded. A forwarded value of any length
-  reads `<forwarded-value>` in the server log, the tier-health record and
-  `code.index_status` wherever the job prints it: as it is, URL- or form-encoded, or
-  base64-encoded, alone or inside a Basic pair. In longer base64 text, such as a Basic
-  pair, up to one base64 character at each end of the value also carries the bits
-  around it and stays as printed, and a value of one or two bytes is masked there only
-  as its own whole encoding (`MQ==` for `1`). Every copy of a short value is masked, so
-  a named variable that holds a flag or a port (`1`, `true`, `443`) masks those
-  characters wherever the job's output is shown: name only credentials. The tiers read
-  the output as printed, inside the worker, to classify a failure and to find the Go
-  modules that would not build, so a value that spells part of a tool's words (`go`,
-  `t`) changes neither; the log, the record, `code.index_status` and every error get
-  the masked text alone. A repository's `.npmrc` or `.yarnrc.yml`
-  decides which host receives a named token, and its build files can read a named
+  variables. Empty by default: nothing is forwarded. A forwarded value reads
+  `<forwarded-value>` in the server log, the tier-health record and `code.index_status`
+  wherever the job prints it: as it is, URL- or form-encoded, or base64-encoded, alone
+  or inside a Basic pair. In longer base64 text, such as a Basic pair, up to one base64
+  character at each end of the value also carries the bits around it and stays as
+  printed. A value of one or two bytes decides at most two characters there, which any
+  base64 text holds, so it cannot be masked: while a job carries one, its whole output
+  reads `output withheld: a forwarded value is too short to mask reliably` in the log,
+  the record, `code.index_status` and every error, and the failure's kind is still read
+  from the output as printed. Every copy of a short value is masked, so a named variable
+  that holds a flag or a port (`true`, `443`) masks those characters wherever the job's
+  output is shown, and one of one or two bytes (`1`) withholds it: name only
+  credentials. The tiers read the output as printed, inside the worker, to classify a
+  failure and to find the Go modules that would not build, so a value that spells part
+  of a tool's words (`mod`, `skip`) changes neither; the log, the record,
+  `code.index_status` and every error get the masked or withheld text alone. A
+  repository's `.npmrc` or `.yarnrc.yml` decides which host receives a named token,
+  and its build files can read a named
   value and send it on in any form, so a named variable is as readable as the
   repository's own files are writable: name only a credential scoped to the registries
   those repositories need. In the sandbox the registry must resolve to a public address
