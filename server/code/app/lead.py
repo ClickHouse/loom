@@ -26,13 +26,14 @@ The block is best effort, and its share of the request's resources is bounded:
   the time already spent, less a reserve for the rest of the answer. Each statement is
   bounded on the server and in the client by what is left of the wall and a margin, so a
   leg cancelled at the wall does not keep ClickHouse working; a cancelled leg reads
-  `unread: deadline`, one that raised `unread: failed`.
+  `unread: deadline`, one that raised `unread: failed`. The history leg's tracker reads
+  go through the tracker source's own client and keep its limits.
 - The policy gate runs before its leg enters the lane: its statements hold ordinary
   slots and are not counted in the lane, since an authorization step is never refused for
   best-effort work. It runs to its end when the wall cancels its leg, since it may flush
   the process's queued events, which are every request's. Work a leg does for others (a
-  shared load, a deferred write, a fill of a process-wide cache) runs outside the lane too
-  (`server.core.ch.shared_context`, `shared_work`).
+  shared load, a deferred write, the fill of a cache whose refused read every request
+  would read) runs outside the lane too (`server.core.ch.shared_context`, `shared_work`).
 - The legs run their ops' own reads, never under code.grep's caller-shaped ceilings.
 
 A leg that did not answer is noted on the request's degradations and named in the

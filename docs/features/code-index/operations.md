@@ -109,7 +109,11 @@ The three answers run at once: in `code.symbol` beside the op's own reads, in
 `code.grep` once the page's reads are done. Each passes the history policy gate
 its op has. They share what the op's `lead` latency budget leaves after the time
 already spent (under `deadline_ms`, at most the caller's deadline), and
-ClickHouse stops their statements soon after. The `lead` budget is the op's own
+ClickHouse stops their statements soon after. The tracker reads of the
+`changed_by` answer are the exception: they go through the tracker source's own
+client and keep its limits (300 ms for a point read, 900 ms for a text read,
+and `LOOM_TRACKER_LIVE_TIMEOUT_S`, 1.5 s, on the tracker's server), so one can
+run there after the budget ends. The `lead` budget is the op's own
 plus a few hundred milliseconds: 600 ms for `code.symbol` and 1000 ms for
 `code.grep`. These values are not measured. They let `code.callers` answer in
 the common case, while `code.coverage_claim` and `code.symbol_history` answer
@@ -120,10 +124,13 @@ longer raises the op's budget with `LOOM_LATENCY_BUDGET_OVERRIDES` (for example
 statements hold at most an eighth of the server's ClickHouse pool
 (`ch_pool_maxsize`) between all calls and never wait for a pool slot. One
 call's answers hold at most half of that share at once and wait for their own
-call's slots past it, so two calls fit. The history policy gate's statements
-and the reads whose answer the whole process keeps (a shared grant load, the
-schema guard's ledger read, a namespace's probe) run outside that share and are
-not counted in it. An answer that does not come back reads `{"unread": why}`,
+call's slots past it, so two calls fit. Outside that share, and not counted in
+it, run the history policy gate's statements, a grant load other requests
+join, and the fills of four caches every request reads: the schema guard's
+ledger read, the override-edge and constructor-edge probes and the tracker-link
+snapshot. The coverage positive control keeps only a read that answered, so it
+fills inside the share. The tracker reads above hold none of its slots. An
+answer that does not come back reads `{"unread": why}`,
 and the rest of the response is served:
 
 | `unread`     | Why                                                              |

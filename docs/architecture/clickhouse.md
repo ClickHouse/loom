@@ -881,11 +881,13 @@ never wait for a pool slot: a statement past the share, or one that finds no slo
 at once, raises `BusyError` before it is sent and the work reads as not done. A caller
 may also cap the slots its own statements hold at once (`width`, half the share for one
 `lead` call); a statement past that waits for one of its caller's slots. What is left of
-the lane's deadline bounds each of its statements like a `statement_timeout()`. Work
-such a block does for others runs outside the lane and its deadline: a task that
-outlives it, such as a load other requests join or a deferred write
-(`shared_context()`), and a fill of a process-wide cache or snapshot awaited inline,
-such as the schema guard's ledger read (`shared_work()`).
+the lane's deadline bounds each of its statements like a `statement_timeout()`. A
+task that outlives the block, such as a load other requests join or a deferred write,
+runs outside the lane and its deadline (`shared_context()`). So do the fills awaited
+inline of the caches whose refused read every request would then read: the schema
+guard's ledger read, the code index's override-edge and constructor-edge probes and
+the tracker-link snapshot (`shared_work()`). A cache that keeps only reads that
+answered, such as the code index's coverage positive control, fills inside the lane.
 
 Reads also carry per-traffic-class settings from `LOOM_CH_SETTINGS_BY_TRAFFIC_CLASS`
 (`production`, `interactive`, `bench`, `background`): `priority`, `max_threads`, and for
