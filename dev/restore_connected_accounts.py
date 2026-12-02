@@ -49,8 +49,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return run_connected(run, org_free=gate)
     except Exception as e:  # noqa: BLE001 — maintenance errors must not print credentials or stored metadata
-        # A restore refusal is a fixed message that quotes no stored value; say which.
-        why = f": {e}" if type(e) is RuntimeError else ""
+        from server.knowledge.app.connected_restore import RestoreRefused
+
+        why = f": {e}" if isinstance(e, RestoreRefused) else ""  # a refusal is shown
         print(
             f"connected-account or crawl restore cleanup failed{why}; keep the deployment stopped",
             file=sys.stderr,

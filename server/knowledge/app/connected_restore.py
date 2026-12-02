@@ -27,6 +27,10 @@ Owner = tuple[str, str, str]
 Registration = tuple[str, str, str, str]
 
 
+class RestoreRefused(RuntimeError):
+    """A restore refusal: a fixed message that quotes no stored value, so it may be shown."""
+
+
 async def offline_refusal(ch: Any) -> str:
     try:
         recent = await account_store.restore_workers_recent(ch=ch)
@@ -66,7 +70,7 @@ async def _metadata(
     ch: Any, owner: Owner | None = None
 ) -> tuple[list[Registration], list[KnowledgeSource]]:
     if owner is None and await source_store.worker_history_exists(ch=ch):
-        raise RuntimeError("worker source history requires worker-aware restore")
+        raise RestoreRefused("worker source history requires worker-aware restore")
     keys = await account_store.restore_keys(owner=owner, ch=ch)
     sources = await source_store.connected_history(owner=owner, ch=ch)
     for source in sources:
@@ -172,11 +176,11 @@ async def restore_all(*, apply: bool, ch: Any) -> None:
     including when an unrelated recovery command accepts a live override.
     """
     if ch is not ch_module.get_client():
-        raise RuntimeError("connected_restore_target_mismatch")
+        raise RestoreRefused("connected_restore_target_mismatch")
     set_query_tag("knowledge.connected_accounts.restore")
     why = await offline_refusal(ch)
     if why:
-        raise RuntimeError(why)
+        raise RestoreRefused(why)
     groups: dict[Owner, set[str]] = defaultdict(set)
     prefixes: dict[str, Owner] = {}
     keys, _sources = await _metadata(ch)
@@ -188,7 +192,7 @@ async def restore_all(*, apply: bool, ch: Any) -> None:
         for owner in sorted(groups):
             why = await offline_refusal(ch)
             if why:
-                raise RuntimeError(why)
+                raise RestoreRefused(why)
             if ended := await _restore_owner(owner, groups, prefixes, ch):
                 revocations.append(ended)
         await require_restore_erased(ch=ch)

@@ -305,7 +305,9 @@ def test_a_dry_run_reports_a_private_source_failure_without_a_traceback(
         assert not apply
         if raised == "refusal":
             # Connected restore's own refusal when a worker ran recently.
-            raise RuntimeError(await connected_restore.offline_refusal(_CH(live=1)))
+            raise connected_restore.RestoreRefused(
+                await connected_restore.offline_refusal(_CH(live=1))
+            )
         if raised == "unavailable":
             from server.knowledge.app.connected_accounts import unavailable
 
