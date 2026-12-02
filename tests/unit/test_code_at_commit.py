@@ -10,9 +10,11 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from pydantic import ValidationError as PydanticValidationError
 
+from server.code.api.models_testing import CodeTestGateInput, CodeTestsForInput
 from server.code.app import at_commit
-from server.code.app.index import gitrepo, mirrors
+from server.code.app.index import bootstrap, gitrepo, mirrors
 from server.code.app.symbol.test_links import Links
 from server.core.errors import BackendUnavailableError, ValidationError
 from server.settings import settings
@@ -55,14 +57,19 @@ def _no_user_git_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None
     monkeypatch.setattr(settings, "code_history_clone_on_read", True)
 
 
-def _serve(monkeypatch: pytest.MonkeyPatch, git_dir: str, gap: str = "", **entry: Any) -> None:
+def _serve(
+    monkeypatch: pytest.MonkeyPatch, git_dir: str, gap: str = "", *, head: str, **entry: Any
+) -> None:
     """`git_dir` (or the `gap`) as the mirror of the namespace's entry: an operator's with
-    a network remote unless `entry` says otherwise."""
+    a network remote unless `entry` says otherwise. The read must name the indexed
+    `head`: that is what fetches it into a mirror that lacks it."""
     cfg = repo_config(**{"git_dir": git_dir, "git_remote": "https://github.com/o/r.git", **entry})
 
     async def served(c: Any, *, op: str = "", head: str = "") -> tuple[str, str]:
-        assert c is cfg
+        assert c is cfg and head == want, head
         return git_dir, gap
+
+    want = head
 
     monkeypatch.setattr(mirrors, "history_dir", served)
     monkeypatch.setattr(at_commit, "repo_for_namespace", lambda org, ns: cfg)
@@ -111,7 +118,7 @@ def mirror(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
     side = _git(wt, "rev-parse", "HEAD")
     _git(tmp_path, "clone", "-q", "--bare", str(wt), "mirror.git")
     git_dir = str(tmp_path / "mirror.git")
-    _serve(monkeypatch, git_dir)
+    _serve(monkeypatch, git_dir, head=head)
     return {"git_dir": git_dir, "old": old, "head": head, "side": side}
 
 
@@ -163,10 +170,47 @@ async def test_a_batch_the_mirror_does_not_answer_is_a_retry(mirror, monkeypatch
     assert e.value.extra["retry_after_s"] == 30
     # at the head nothing is read, so nothing can fail
     head = at_commit.AtCommit(mirror["head"], mirror["head"], mirror["git_dir"])
-    assert await at_commit.files_at(head, [MAPPED], op="code.test_gate") == at_commit.Seen()
+    assert await at_commit.files_at(head, [MAPPED], op="code.test_gate") == at_commit.FilesAt()
 
 
 # ---- resolving the commit -----------------------------------------------------------
+
+_HISTORY_DIR = mirrors.history_dir  # before a fixture serves a mirror in its place
+
+
+@pytest.mark.parametrize(
+    ("model", "ask"),
+    [
+        (CodeTestGateInput, {"files": [SOURCE]}),
+        (CodeTestsForInput, {"facets": [{"kind": "setting", "name": "x"}]}),
+    ],
+)
+def test_at_is_empty_or_four_to_forty_hex_chars(model, ask) -> None:
+    """git reads no shorter abbreviation: three characters are refused before any
+    mirror read, not after a clone the read waits for."""
+    for ok in ("", "abcd", "ABC1234", "f" * 40):
+        assert model(org="o", namespace="n", at=ok, **ask).at == ok
+    for bad in ("a", "abc", "abcg", "f" * 41):
+        with pytest.raises(PydanticValidationError):
+            model(org="o", namespace="n", at=bad, **ask)
+
+
+async def test_a_mirror_without_the_indexed_head_starts_its_fetch(mirror, monkeypatch) -> None:
+    """Through the real mirror lookup: the read names the indexed head, so a present
+    mirror that lacks it starts fetching it, and the 503 clears once the fetch lands."""
+    started: list[tuple[str, Any]] = []
+
+    async def job(name: str, run: Any, cfg: Any, wait_s: float) -> bool:
+        started.append((name, cfg))
+        return False
+
+    cfg = repo_config(git_dir=mirror["git_dir"], git_remote="https://github.com/o/r.git")
+    monkeypatch.setattr(mirrors, "history_dir", _HISTORY_DIR)
+    monkeypatch.setattr(at_commit, "repo_for_namespace", lambda org, ns: cfg)
+    monkeypatch.setattr(bootstrap, "mirror_job", job)
+    with pytest.raises(BackendUnavailableError, match="does not hold the indexed head"):
+        await at_commit.resolve(_State("e" * 40), "o", "n", mirror["old"], op="code.test_gate")
+    assert started == [("fetch", cfg)]
 
 
 async def test_a_commit_inside_the_head_resolves_and_an_abbreviation_is_expanded(mirror) -> None:
@@ -180,9 +224,12 @@ async def test_a_commit_inside_the_head_resolves_and_an_abbreviation_is_expanded
 
 
 @pytest.mark.parametrize("which", ["side", "later", "unknown"])
-async def test_a_commit_the_mirror_places_outside_the_head_is_refused(mirror, which) -> None:
+async def test_a_commit_the_mirror_places_outside_the_head_is_refused(
+    mirror, monkeypatch, which
+) -> None:
     # off the branch; after the indexed head; not in the mirror at all
     head = mirror["old"] if which == "later" else mirror["head"]
+    _serve(monkeypatch, mirror["git_dir"], head=head)
     sha = {"side": mirror["side"], "later": mirror["head"], "unknown": "d" * 40}[which]
     with pytest.raises(ValidationError, match="not a commit the indexed head contains"):
         await at_commit.resolve(_State(head), "o", "n", sha, op="code.tests_for")
@@ -204,7 +251,7 @@ async def test_a_mirror_without_the_indexed_head_is_retried_only_where_a_read_fe
     """A mirror that has not fetched the indexed head cannot place any commit against it,
     not even an abbreviation of the head: a 503 the caller retries where the read fetches
     the head into it, else a 422 a retry would only repeat."""
-    _serve(monkeypatch, mirror["git_dir"], **entry)
+    _serve(monkeypatch, mirror["git_dir"], head="e" * 40, **entry)
     for at in (mirror["old"], "e" * 12):
         with pytest.raises(
             BackendUnavailableError if retried else ValidationError,
@@ -239,10 +286,16 @@ async def test_a_git_call_that_fails_is_a_retry_not_a_refusal(
 async def test_a_mirror_still_cloning_asks_for_a_retry_and_none_here_is_refused(
     monkeypatch,
 ) -> None:
-    _serve(monkeypatch, "", "no_git_mirror: cloning o/code-x")
+    _serve(monkeypatch, "", "no_git_mirror: cloning o/code-x", head="a" * 40)
     with pytest.raises(BackendUnavailableError, match="no_git_mirror: cloning o/code-x"):
         await at_commit.resolve(_State("a" * 40), "o", "n", "abc1234", op="code.test_gate")
-    _serve(monkeypatch, "", "no_git_mirror: o/code-x names no remote to clone", git_remote="")
+    _serve(
+        monkeypatch,
+        "",
+        "no_git_mirror: o/code-x names no remote to clone",
+        head="a" * 40,
+        git_remote="",
+    )
     with pytest.raises(ValidationError, match="names no remote to clone"):
         await at_commit.resolve(_State("a" * 40), "o", "n", "abc1234", op="code.test_gate")
 
@@ -341,7 +394,7 @@ async def test_the_gate_at_the_merge_leaves_out_the_test_a_later_fix_added(
     assert out.by_hop_counts == {1: 1} and now.by_hop_counts == {1: 1, 2: 1}
     # the trace row tells the read at the merge from the read at the head, by the commit
     # resolved, not the abbreviation sent
-    assert traced == [{"depth": 2}, {"at": mirror["old"], "depth": 2}]
+    assert traced == [{}, {"at": mirror["old"]}]
 
 
 class _MeasuredRepo(_Repo):
@@ -544,6 +597,24 @@ async def test_tests_for_at_the_merge_past_500_matches_keeps_total_an_upper_boun
     assert out.at["dropped"] == 498 and repo.calls[0][3] == 500
 
 
+async def test_tests_for_at_the_merge_that_leaves_out_every_row_read_is_no_answer(
+    monkeypatch, mirror
+) -> None:
+    """600 tests match and the commit lacks all 500 read: the empty page says nothing of
+    the 100 unread, so it is `truncated`, never `no_match`."""
+    from server.code.app import coverage as cc
+
+    later = [_row(f"tests/queries/0_stateless/9{i:04}_later.sql") for i in range(500)]
+    facets._patch(monkeypatch, _FacetRepo(later, total=600, head=mirror["head"]))
+
+    class _In(facets._Input):
+        at = mirror["old"]
+
+    out = await cc.handle_code_tests_for(_In())
+    assert out.tests == [] and out.total == 100 and out.truncated is True
+    assert out.verdict == "" and out.abstain is False and out.at["dropped"] == 500
+
+
 async def test_tests_for_at_the_head_is_tests_for_without_at(monkeypatch, mirror) -> None:
     from server.code.app import coverage as cc
 
@@ -630,11 +701,11 @@ async def test_tests_for_at_the_merge_leaves_out_a_later_glob_row(monkeypatch, m
     assert out.total == 2 and out.at["dropped"] == 1
 
 
-async def test_tests_for_counts_every_glob_row_at_the_head_and_at_an_older_commit(
+async def test_tests_for_counts_at_most_limit_glob_rows_at_the_head_and_at_an_older_commit(
     monkeypatch, mirror
 ) -> None:
-    """More glob rows than `limit`: both reads count every one in `total`, the older
-    commit less the list it does not hold."""
+    """More glob rows than `limit`: both reads count `limit` of them, the older commit's
+    after it leaves out the list it does not hold."""
     from server.code.app import coverage as cc
 
     globs = [_glob(GTEST), *(_glob(STEADY, ordinal=i) for i in range(1, 31))]
@@ -646,6 +717,6 @@ async def test_tests_for_counts_every_glob_row_at_the_head_and_at_an_older_commi
 
     now = await cc.handle_code_tests_for(_Builds())
     out = await cc.handle_code_tests_for(_In())
-    assert (len(now.tests), now.total, now.truncated) == (10, 31, True)
-    assert (len(out.tests), out.total, out.truncated) == (10, 30, True)
+    assert (len(now.tests), now.total, now.truncated) == (10, 10, False)
+    assert (len(out.tests), out.total, out.truncated) == (10, 10, False)
     assert out.at["dropped"] == 1 and GTEST not in {t["path"] for t in out.tests}

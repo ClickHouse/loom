@@ -47,13 +47,13 @@ class CodeTestGateInput(_CodeIdentity):
     depth: int = Field(default=2, ge=1, le=3)
     # At most this many rows in each of `tests`, `untested` and `unlinked` (at most 200).
     limit: int = Field(default=30, ge=1, le=200)
-    # A commit (hex, up to 40 chars) to answer as of, such as the merge commit of the
+    # A commit (4 to 40 hex chars) to answer as of, such as the merge commit of the
     # reviewed PR: the head's links less the test files it does not hold and the coverage
     # runs it does not contain; '' = the indexed head. `files` and `diff` are read as sent,
     # the hunks against the head's definitions. A commit the mirror places outside the
     # indexed head, or no mirror to read, is refused (422); an entry's mirror this host
     # is still cloning or fetching into, or a git call that fails, answers 503.
-    at: str = Field(default="", max_length=40, pattern=r"^[0-9a-fA-F]{0,40}$")
+    at: str = Field(default="", max_length=40, pattern=r"^([0-9a-fA-F]{4,40})?$")
 
 
 class CodeTestHomeInput(_CodeIdentity):
@@ -313,12 +313,12 @@ class CodeTestsForInput(_CodeIdentity):
     # ask has that it lacks — the diff a new case would add). Up to 24 facets may be
     # named.
     closest: bool = False
-    # A commit (hex, up to 40 chars) to answer as of, such as the merge commit of the
+    # A commit (4 to 40 hex chars) to answer as of, such as the merge commit of the
     # reviewed PR: the head's tests less the files it does not hold; '' = the indexed
     # head. A commit the mirror places outside the indexed head, or no mirror to read, is
     # refused (422); an entry's mirror this host is still cloning or fetching into, or a
     # git call that fails, answers 503.
-    at: str = Field(default="", max_length=40, pattern=r"^[0-9a-fA-F]{0,40}$")
+    at: str = Field(default="", max_length=40, pattern=r"^([0-9a-fA-F]{4,40})?$")
 
 
 class CodeTestsForOutput(BaseModel):
@@ -337,7 +337,8 @@ class CodeTestsForOutput(BaseModel):
     # True when `total` exceeds the rows returned.
     truncated: bool = False
     facets: list[dict[str, str]] = Field(default_factory=list)  # as resolved
-    # '' when rows were returned; `no_match` when the namespace holds facet
+    # '' when rows were returned, or when `at` left out every row read while more
+    # match (`truncated`); `no_match` when the namespace holds facet
     # rows of every asked kind but none carry these names (an answer);
     # `not_covered` when some asked kind has no row in the namespace at all
     # (its lanes never wrote that kind — a TypeScript tree asked for a

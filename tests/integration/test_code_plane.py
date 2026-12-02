@@ -1115,6 +1115,7 @@ def _two_commit_mirror(monkeypatch, tmp_path) -> tuple[str, str]:
     entry = repo_config(git_dir=str(wt / ".git"), git_remote="https://github.com/o/r.git")
 
     async def served(cfg, *, op="", head=""):
+        assert head == commits[1], head  # the indexed head: what a mirror lacking it fetches
         return cfg.git_dir, ""
 
     monkeypatch.setattr(mirrors, "history_dir", served)

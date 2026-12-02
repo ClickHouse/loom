@@ -679,7 +679,8 @@ does without it.
 `closest`, its candidates: 400, or `limit` when larger) and every CMake list whose source
 globs cover an asked `builds` path, leaves out the files the commit does not hold and flags
 the changed ones before it applies `limit`. Its `at.dropped` counts the files left out of
-what it read.
+what it read. When it leaves out every test it read while more match, the empty page is
+`truncated` with no `verdict`: it says nothing about the tests it did not read.
 
 The commit must be one the indexed head contains
 ([the bound](history-and-prs.md#history-stays-inside-the-indexed-head)), on the

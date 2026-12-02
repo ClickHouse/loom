@@ -96,7 +96,7 @@ async def handle_code_test_gate(input: CodeTestGateInput) -> CodeTestGateOutput:
     with code_span("test_gate.tests", seeds=len(src_paths)) as sp:
         test_map = await repo.test_map_for(org, ns, src_paths, limit=200) if src_paths else []
         span_attrs(sp, results=len(test_map))
-    seen = at_commit.Seen()
+    seen = at_commit.FilesAt()
     if at is not None:
         with code_span("test_gate.at_commit") as sp:
             links, test_map, seen = await at_commit.gate_inputs(
@@ -153,8 +153,7 @@ async def handle_code_test_gate(input: CodeTestGateInput) -> CodeTestGateOutput:
         consumer=input.consumer,
         agent=input.agent,
         user_id=input.user_id,
-        # `limit` is `top_k`
-        args=answer_args(input, "depth", at=at.sha if at is not None else None),
+        args=answer_args(input, at=at.sha if at is not None else None),
     )
     set_code_span_attributes(
         route="test_gate",

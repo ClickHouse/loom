@@ -987,8 +987,9 @@ async def _builds_glob_leg(
     repo: Any, org: str, ns: str, pairs: list[tuple[str, str]]
 ) -> list[dict[str, Any]]:
     """Every asked facet is `builds` with a concrete path → every CMake list whose source
-    globs cover all of them, as test rows (`via` names the glob), uncut: the caller counts
-    them in `total` before its `limit`. Nothing asked that way → []."""
+    globs cover all of them, as test rows (`via` names the glob), uncut: the caller
+    leaves out the files a commit does not hold before it cuts them to `limit`. Nothing
+    asked that way → []."""
     wanted = [n for k, n in pairs if k == _BUILDS_KIND and "*" not in n and "/" in n]
     if not wanted or len(wanted) != len(pairs):
         return []
@@ -1036,6 +1037,7 @@ def _facet_pairs(raw: list[dict[str, str]]) -> list[tuple[str, str]]:
 
 # Rows read for an answer at an older commit before the files it does not hold are left
 # out: the op's largest `limit`.
+# not a setting: the field comments and the operations page state this cap
 _AT_ROWS = 500
 
 
@@ -1048,11 +1050,11 @@ async def _facet_tests(
     limit: int,
     closest: bool,
     at: at_commit.AtCommit | None,
-) -> tuple[list[dict[str, Any]], int, at_commit.Seen]:
+) -> tuple[list[dict[str, Any]], int, at_commit.FilesAt]:
     """(the test rows, the matching tests before `limit`, what the commit `at` holds of
     their files). At an older commit up to `_AT_ROWS` facet rows are read, and those and
     the glob rows whose file the commit does not hold are left out before the cut, in one
-    mirror read."""
+    mirror read. At most `limit` glob rows count, as at the head."""
     read = _AT_ROWS if at is not None and at.past else limit
     rows: list[dict[str, Any]] = []
     tests: list[dict[str, Any]] = []
@@ -1063,16 +1065,16 @@ async def _facet_tests(
     else:
         tests, total = await repo.tests_for_facets(org, ns, pairs, limit=read)
     glob_hits = await _builds_glob_leg(repo, org, ns, pairs)
-    seen = at_commit.Seen()
+    seen = at_commit.FilesAt()
     if at is not None:
         paths = (str(r["path"]) for r in [*rows, *tests, *glob_hits])
         seen = await at_commit.files_at(at, paths, op="code.tests_for")
-        held = seen.held(tests, "path")
+        held = seen.kept(tests, "path")
         total -= len(tests) - len(held)
-        rows, tests, glob_hits = seen.held(rows, "path"), held, seen.held(glob_hits, "path")
+        rows, tests, glob_hits = seen.kept(rows, "path"), held, seen.kept(glob_hits, "path")
     if closest:
         tests, total = closest_scores(pairs, rows, limit=limit), len(rows)
-    tests = tests[:limit]
+    tests, glob_hits = tests[:limit], glob_hits[:limit]
     if glob_hits:
         known = {(str(t["path"]), tuple(t.get("ordinals") or [])) for t in tests}
         extra = [g for g in glob_hits if (g["path"], tuple(g["ordinals"])) not in known]
@@ -1105,12 +1107,13 @@ async def handle_code_tests_for(input: Any) -> Any:
         )
     verdict = ""
     uncovered_kinds: list[str] = []
-    if not tests:
-        # An empty answer names why: a kind none of the namespace's lanes ever wrote = not
-        # covered for it (abstain; grep is the fallback), every asked kind present but none
-        # carrying these names = an answer. The control is per KIND, not "any facet row": a
-        # TypeScript tree holds table_read rows and no settings, so `setting` there is
-        # unknown, not absent.
+    if not tests and not total:
+        # An empty page with matches left (`at` left out every row read) is no answer:
+        # `truncated` says so. An empty answer names why: a kind none of the namespace's
+        # lanes ever wrote = not covered for it (abstain; grep is the fallback), every
+        # asked kind present but none carrying these names = an answer. The control is
+        # per KIND, not "any facet row": a TypeScript tree holds table_read rows and no
+        # settings, so `setting` there is unknown, not absent.
         with code_span("tests_for.control"):
             present = await repo.facet_kinds_present(org, ns, [k for k, _ in pairs])
         uncovered_kinds = sorted({k for k, _ in pairs} - present)

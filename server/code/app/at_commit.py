@@ -44,9 +44,6 @@ from server.settings import settings
 
 # The key a row whose file differs between the commit and the head carries.
 CHANGED = "changed_since_at"
-# The wait a refusal for a mirror that is still catching up asks for: a clone is retried
-# each minute, and a missing head is fetched in the background of the refused read.
-_RETRY_S = 30
 
 
 @dataclass(frozen=True)
@@ -62,10 +59,10 @@ class AtCommit:
 
 
 @dataclass
-class Seen:
+class FilesAt:
     """The files checked at the commit: the ones it does not hold and the ones whose
     content differs at the head. A file never checked (the head's own, the caller's) is
-    held as it is."""
+    present as it is."""
 
     absent: set[str] = field(default_factory=set)
     changed: set[str] = field(default_factory=set)
@@ -74,12 +71,12 @@ class Seen:
     def dropped(self) -> int:
         return len(self.absent)
 
-    def holds(self, path: str) -> bool:
+    def present(self, path: str) -> bool:
         return path not in self.absent
 
-    def held(self, rows: list[dict[str, Any]], key: str) -> list[dict[str, Any]]:
-        """The rows whose `key` file the commit holds."""
-        return [r for r in rows if self.holds(str(r.get(key) or ""))]
+    def kept(self, rows: list[dict[str, Any]], key: str) -> list[dict[str, Any]]:
+        """The rows whose `key` file is present at the commit."""
+        return [r for r in rows if self.present(str(r.get(key) or ""))]
 
     def flag(self, rows: list[dict[str, Any]], key: str) -> list[dict[str, Any]]:
         """The rows, each flagged when its `key` file differs at the head."""
@@ -91,8 +88,11 @@ class Seen:
 
 
 def _catching_up(op: str, why: str) -> BackendUnavailableError:
+    # half the wait before a failed clone or fetch is tried again: one under way, such as
+    # the fetch of a missing head the refused read started, lands sooner
+    wait = max(1, round(settings.code_bootstrap_mirror_retry_s / 2))
     return BackendUnavailableError(
-        f"{op}: `at` reads the namespace's git mirror: {why}", operation=op, retry_after_s=_RETRY_S
+        f"{op}: `at` reads the namespace's git mirror: {why}", operation=op, retry_after_s=wait
     )
 
 
@@ -123,9 +123,8 @@ async def resolve(repo: Any, org: str, ns: str, at: str, *, op: str) -> AtCommit
     """The commit `at` names, None for ''. The indexed head itself needs no mirror. A 422
     when the namespace has no indexed head or no mirror, the mirror places the commit
     outside the head, or it lacks the head and this host fetches nothing into it; a 503
-    while an entry's mirror clones, retries a clone or fetches the head, and when git
-    does not answer (`commit_coverage.covered` answers the ancestry with its unknown
-    kept)."""
+    while an entry's mirror clones, retries a clone or fetches the head, and when a git
+    call fails, as an ancestry walk that fails on two commits the mirror holds does."""
     at = at.lower()
     if not at:
         return None
@@ -158,21 +157,21 @@ async def resolve(repo: Any, org: str, ns: str, at: str, *, op: str) -> AtCommit
 
 async def files_at(
     at: AtCommit, paths: Iterable[str], *, op: str, compare_only: Iterable[str] = ()
-) -> Seen:
+) -> FilesAt:
     """Which of `paths` the commit holds, and which of those and of `compare_only` differ
     between the commit and the head: one batch over both revisions, none at the head
     itself. None of `compare_only` is left out or counted as dropped."""
     wanted = {p for p in paths if p}
     compared = wanted | {p for p in compare_only if p}
     if not at.past or not compared:
-        return Seen()
+        return FilesAt()
     try:
         ids = await gitrepo.blob_ids_at(at.git_dir, (at.sha, at.head), compared)
     except gitrepo.GitError as e:
         raise _catching_up(op, f"git did not read the files at {at.sha[:12]}") from e
     then, now = ids[at.sha], ids[at.head]
     absent = {p for p in wanted if p not in then}
-    return Seen(absent, {p for p in compared - absent if then.get(p) != now.get(p)})
+    return FilesAt(absent, {p for p in compared - absent if then.get(p) != now.get(p)})
 
 
 async def _runs_at(at: AtCommit, commits: Iterable[str], *, op: str) -> set[str]:
@@ -200,14 +199,14 @@ async def gate_inputs(
     paths: list[str],
     *,
     op: str,
-) -> tuple[Links, list[dict[str, Any]], Seen]:
+) -> tuple[Links, list[dict[str, Any]], FilesAt]:
     """`code.test_gate`'s links, test map and checked files as of the commit: every test
     file the index rows name checked in one batch with the change's source files
     `paths`, and the coverage runs at commits the commit does not contain left out with
     the coverage rows they alone measured. The change's own test files stay as sent. A
     node outside a test file stays: a call chain passes it."""
     if not at.past:
-        return links, test_map, Seen()
+        return links, test_map, FilesAt()
     sent = {p for p in paths if is_test_path(p)}
     measured = links.measured
     seen, runs = await asyncio.gather(
@@ -223,7 +222,7 @@ async def gate_inputs(
     executed = {sid for sid, m in kept.items() if m.get("executed")}
     coverage = [
         {**c, "roots": roots}
-        for c in seen.held(links.coverage, "test_path")
+        for c in seen.kept(links.coverage, "test_path")
         if (roots := [r for r in c.get("roots") or () if r in executed])
     ]
     past = replace(
@@ -231,14 +230,14 @@ async def gate_inputs(
         impacted={
             sid: v
             for sid, v in links.impacted.items()
-            if not is_test_path(p := str(v.get("path") or "")) or seen.holds(p)
+            if not is_test_path(p := str(v.get("path") or "")) or seen.present(p)
         },
-        neighbors=seen.held(links.neighbors, "path"),
+        neighbors=seen.kept(links.neighbors, "path"),
         measured=kept,
         coverage=coverage,
-        named={tp: src for tp, src in links.named.items() if seen.holds(tp)},
+        named={tp: src for tp, src in links.named.items() if seen.present(tp)},
     )
-    return past, seen.held(test_map, "test_path"), seen
+    return past, seen.kept(test_map, "test_path"), seen
 
 
 def _test_paths(links: Links, test_map: list[dict[str, Any]]) -> set[str]:
