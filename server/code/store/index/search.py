@@ -15,6 +15,7 @@ from server.code.domain.index.grep_plan import GREP_FINAL_SETTINGS, any_literal_
 from server.code.domain.search_scope import SearchScope
 from server.code.store.index.base import CodeRepoBase
 from server.code.store.index.sql import _gather_batched, _scope_sql, skip_tests_sql
+from server.code.store.index.symbol_rank import SYMBOL_NOISE_PATH_RE
 from server.core.datetimes import naive_utc_now as _now
 
 
@@ -218,7 +219,6 @@ class SearchMixin(CodeRepoBase):
         literals: list[str],
         *,
         per_literal: int,
-        skip_paths: str,
         path_prefix: str = "",
         scope: SearchScope | None = None,
     ) -> list[dict[str, Any]]:
@@ -226,13 +226,16 @@ class SearchMixin(CodeRepoBase):
         (`whole_literal_pattern`), at most `per_literal` for each, in the shape
         `unit_from_chunk` reads with the `literal` a row holds: one row for each
         literal of a chunk that holds several. A literal's rows come in path order, a
-        function's chunks in line order. `skip_paths` is an RE2 pattern of the paths
-        to leave out, so they take none of a literal's rows.
+        function's chunks in line order. Test and vendored paths (`SYMBOL_NOISE_PATH_RE`)
+        are left out, so they take none of a literal's rows: a test that asserts on a
+        message id is not where it is emitted.
 
         One read through the n-gram index: the guard is the OR of the literals' plans
         and the pattern decides, as for a grep. A literal the index has no n-gram for
         (under three bytes), or more literals than one guard carries, would scan the
-        namespace, so the read answers nothing."""
+        namespace, so the read answers nothing. No key selects the chunks: the read
+        costs what the chunks that hold a literal's n-grams cost, and its caller
+        bounds its time."""
         guard, guard_params = any_literal_guard(literals, prefix="lit")
         if not guard:
             return []
@@ -251,7 +254,7 @@ class SearchMixin(CodeRepoBase):
               AND embedding_model = {{model:String}} AND tombstoned_at IS NULL
               AND kind = 'function'
               AND {guard}
-              AND NOT match(path, {{skip_paths:String}})
+              AND NOT match(path, {{noise:String}})
               {where_prefix}
               {scope_sql}
             ORDER BY held, path, scope, start_line, chunk_id
@@ -264,7 +267,7 @@ class SearchMixin(CodeRepoBase):
                 "model": model,
                 "literals": literals,
                 "patterns": [whole_literal_pattern(literal) for literal in literals],
-                "skip_paths": skip_paths,
+                "noise": SYMBOL_NOISE_PATH_RE,
                 "per_literal": per_literal,
                 **guard_params,
                 **({"prefix": path_prefix} if path_prefix else {}),

@@ -79,11 +79,7 @@ def test_a_long_identifier_run_is_matched_in_linear_time(
 def test_the_shapes_still_match_what_they_named() -> None:
     assert embedded_idents("getUser and FooBar and foo_bar") == {"getuser", "foobar", "foo_bar"}
     assert spelled_names("getUser and Foo.bar()", 32)[0] == [("getUser",), ("Foo", "bar")]
-    assert marked_literals("`line-too-long` under --dry-run", 8) == [
-        "line-too-long",
-        "dry-run",
-        "dry_run",
-    ]
+    assert marked_literals("`line-too-long` under --dry-run", 8) == ["line-too-long", "dry_run"]
     assert extract_anchors("why does MergeTreeData crash").components == ["MergeTreeData"]
     assert extract_anchors("why does S3Queue leak").components == ["S3Queue"]
     assert _BARE_CAMEL.match("StorageMergeTree") and not _BARE_CAMEL.match("Storage")

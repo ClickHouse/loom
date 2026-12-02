@@ -81,7 +81,6 @@ async def _search(ch: RecordingCH, c: dict[str, Any]) -> None:
         MODEL,
         ["line-too-long", "dry_run"],
         per_literal=16,
-        skip_paths="(?:^|/)tests?(?:/|$)",
         path_prefix=prefix,
         scope=scope,
     )

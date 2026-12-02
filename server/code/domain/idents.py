@@ -93,7 +93,9 @@ _HYPHENATED = r"[A-Za-z][A-Za-z0-9_]*(?:-[A-Za-z0-9_]+)+"
 # long option of a command line.
 _LITERAL_RE = re.compile(rf"([`'\"])({_HYPHENATED})\1|(?<![\w-])--({_HYPHENATED})(?![\w-])")
 # A shorter one is a word pair of the prose (`utf-8`, `co-op`) more often than an id.
+# A longer one is a generated key, and its bytes are bound into the statement.
 _MIN_LITERAL_CHARS = 6
+_MAX_LITERAL_CHARS = 64
 # The characters of a literal: one next to it makes a longer token.
 _LITERAL_CHARS = "A-Za-z0-9_-"
 
@@ -196,19 +198,20 @@ def marked_literals(query: str, limit: int) -> list[str]:
     """The first `limit` literals a query marks as code that are no identifier, in the
     order it mentions them: a token with a hyphen inside between backticks or quotes
     (`unnecessary-lambda`, the id of a message), and the name of a long option of a
-    command line (`--known-third-party`) as spelled and then with underscores
-    (`known_third_party`), as the code that reads the option spells it.
+    command line (`--known-third-party`) with underscores (`known_third_party`), as
+    the code that reads the option spells it. As spelled, the name is where a table
+    declares the option, or follows the hyphens of its declaration, which make it a
+    longer token; a text that also quotes the name has it read as any quoted token.
 
-    A token of fewer than `_MIN_LITERAL_CHARS` characters is none, and neither is a
-    hyphenated word the text does not mark, a long option of one word, or a token of
-    underscores, dots or digits alone: those are plain words, or names `spelled_names`
-    reads."""
+    A token of fewer than `_MIN_LITERAL_CHARS` characters or more than
+    `_MAX_LITERAL_CHARS` is none, and neither is a hyphenated word the text does not
+    mark, a long option of one word, or a token of underscores, dots or digits alone:
+    those are plain words, or names `spelled_names` reads."""
     found: dict[str, None] = {}
     for m in _LITERAL_RE.finditer(query):
-        option = m.group(3)
-        for literal in [option, option.replace("-", "_")] if option else [m.group(2)]:
-            if len(literal) >= _MIN_LITERAL_CHARS:
-                found.setdefault(literal)
+        literal = m.group(2) or m.group(3).replace("-", "_")
+        if _MIN_LITERAL_CHARS <= len(literal) <= _MAX_LITERAL_CHARS:
+            found.setdefault(literal)
     return list(found)[:limit]
 
 

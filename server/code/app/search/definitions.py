@@ -19,12 +19,7 @@ import re
 from collections.abc import Awaitable
 from typing import Any
 
-from server.code.app.search.priors import (
-    _NOISE_DIR_RE,
-    _NOISE_FILE_RE,
-    _noise_path,
-    asks_for_tests,
-)
+from server.code.app.search.priors import _noise_path, asks_for_tests
 from server.code.app.spans import code_span, span_attrs
 from server.code.app.symbol.trace import (
     names_python_frame,
@@ -37,6 +32,7 @@ from server.code.domain.idents import marked_literals, spelled_names
 from server.code.domain.search_scope import SearchScope
 from server.code.domain.units import CodeUnit, unit_from_chunk
 from server.code.store.index import CodeRepo, is_noise_path
+from server.core.ch import statement_timeout
 
 logger = logging.getLogger(__name__)
 
@@ -58,13 +54,17 @@ _MAX_FRAME_DEFINITIONS = 2  # not a setting: where the measured rate falls off
 # and the chunks one read returns for them.
 _MAX_FRAMES = 64  # not a setting: a bound on one query's reads
 _MAX_FRAME_CHUNKS = 400  # not a setting: the same bound, in chunks
-# Literals read from one query, an option counting as its two spellings, and the
-# chunks one read returns for each. A literal with that many chunks is held by more
-# definitions than say where, or by one function that is a table of them.
+# Literals read from one query, and the chunks one read returns for each. A literal
+# with that many chunks is held by more definitions than say where, or by one function
+# that is a table of them.
 _MAX_LITERALS = 8  # not a setting: a bound on one query's reads
 _LITERAL_CHUNKS = 16  # not a setting: the same bound, in chunks
-# The paths the noise penalty demotes, as one pattern for the literal read.
-_NOISE_PATHS = f"{_NOISE_DIR_RE.pattern}|{_NOISE_FILE_RE.pattern}"
+# How long the literal read may take on ClickHouse. No key selects its chunks: it reads
+# every chunk that holds a literal's n-grams, so a term the code is full of costs what
+# the namespace does. Such a term says nothing about where, and the frames and the
+# names are not held up for it. On 3.8 million chunks a literal one function holds
+# read in under 50 ms, and eight terms held by 2,000 granules in about 200 ms.
+_LITERAL_SECONDS = 0.5  # not a setting: the bound of an additive read
 # How a Python chunk after the first of a long definition starts
 # (`server/code/domain/extract/chunker.py`; a unit test chunks one against this).
 _CONTINUED = "# … continued from "
@@ -355,21 +355,23 @@ async def _literal_leg(
 ) -> list[dict[str, Any]]:
     """The chunks of the functions that hold one of `literals` as a whole token
     (`literal_definitions`), under `path_prefix`. A function, because a class body or a
-    module-level table that holds the literal declares it. Outside the paths the noise
-    penalty demotes whatever the query asks for: a test that asserts on a message id
-    is not where it is emitted. One keyed read through the n-gram index."""
+    module-level table that holds the literal declares it. Outside test and vendored
+    paths whatever the query asks for: a test that asserts on a message id is not where
+    it is emitted. One read through the n-gram index that no key bounds, so ClickHouse
+    stops it at `_LITERAL_SECONDS`: a read that runs longer fails, and its literals
+    name nothing."""
     if not literals:
         return []
-    rows = await repo.literal_function_chunks(
-        org,
-        ns,
-        model,
-        literals,
-        per_literal=_LITERAL_CHUNKS,
-        skip_paths=_NOISE_PATHS,
-        path_prefix=path_prefix,
-        scope=scope,
-    )
+    with statement_timeout(_LITERAL_SECONDS):
+        rows = await repo.literal_function_chunks(
+            org,
+            ns,
+            model,
+            literals,
+            per_literal=_LITERAL_CHUNKS,
+            path_prefix=path_prefix,
+            scope=scope,
+        )
     return literal_definitions(literals, rows)
 
 
@@ -404,8 +406,8 @@ async def _definition_leg(
     is its outermost frame. That holds whether or not a frame resolved: a traceback
     whose frames name nothing in the index adds no name of its own. Whether tests are
     asked for is read from `query`, as the ranking reads it: a place must not undo the
-    noise penalty. Keyed reads, no embedding; `scope` is the constraint's predicate,
-    None when unconstrained."""
+    noise penalty. Keyed reads and the literal read under its own bound, no embedding;
+    `scope` is the constraint's predicate, None when unconstrained."""
     if not run:
         return []
     traces, prose = _traces(report or query)

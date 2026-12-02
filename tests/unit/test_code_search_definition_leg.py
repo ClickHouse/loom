@@ -26,10 +26,10 @@ from server.code.app import search as cs
 from server.code.app.search.definitions import (
     _CONTINUED,
     _LITERAL_CHUNKS,
+    _LITERAL_SECONDS,
     _MAX_FRAMES,
     _MAX_LITERALS,
     _MAX_NAMES,
-    _NOISE_PATHS,
     _SYMBOLS_PER_NAME,
     _held_definitions,
     _place_definitions,
@@ -39,10 +39,16 @@ from server.code.app.search.definitions import (
     named_definitions,
 )
 from server.code.app.symbol.trace import _MAX_PATH_PARTS, python_frame_paths
-from server.code.domain.idents import marked_literals, spelled_names, whole_literal_pattern
+from server.code.domain.idents import (
+    _MAX_LITERAL_CHARS,
+    marked_literals,
+    spelled_names,
+    whole_literal_pattern,
+)
 from server.code.domain.search_scope import build_scope
 from server.code.domain.units import CodeUnit
 from server.code.store.index import CodeRepo
+from server.core.ch import statement_timeout_var
 from server.core.ch_params import FIELD_BYTES
 from server.core.datetimes import naive_utc_now
 from server.llm.client import LLMResult
@@ -1249,16 +1255,21 @@ def test_a_marked_hyphenated_token_or_a_long_option_is_a_literal() -> None:
         "too-many-branches",
         "line-too-long",
     ]
-    # a long option is read as spelled and as the code that reads it spells it
-    assert marked_literals("tool --jobs=4 --known-third-party=re src/", 8) == [
-        "known-third-party",
-        "known_third_party",
+    # a long option is read as the code that reads it spells it, and as spelled only
+    # where the text also quotes its name
+    assert marked_literals("tool --jobs=4 --known-third-party=re src/", 8) == ["known_third_party"]
+    assert marked_literals("`--dry-run` does nothing", 8) == ["dry_run"]
+    assert marked_literals("`output-format` is ignored: --output-format=text", 8) == [
+        "output-format",
+        "output_format",
     ]
-    assert marked_literals("`--dry-run` does nothing", 8) == ["dry-run", "dry_run"]
     # in reading order, once each, up to the limit
     text = "`line-too-long`, --dry-run, 'line-too-long' and `too-many-branches`"
-    assert marked_literals(text, 8) == ["line-too-long", "dry-run", "dry_run", "too-many-branches"]
-    assert marked_literals(text, 2) == ["line-too-long", "dry-run"]
+    assert marked_literals(text, 8) == ["line-too-long", "dry_run", "too-many-branches"]
+    assert marked_literals(text, 2) == ["line-too-long", "dry_run"]
+    # up to the longest an id is: a longer token is bound into no statement
+    longest = "a-" + "b" * (_MAX_LITERAL_CHARS - 2)
+    assert marked_literals(f"`{longest}` '{longest}b' --{longest}b", 8) == [longest]
 
 
 @pytest.mark.parametrize(
@@ -1270,6 +1281,7 @@ def test_a_marked_hyphenated_token_or_a_long_option_is_a_literal() -> None:
         "unnecessary-lambda in the title, (unnecessary-lambda) in the output",  # not marked
         "a well-known issue: don't re-run it, it's read-only",  # apostrophes are no quotes
         "`utf-8` and 'en-US'",  # short
+        f"`{'-'.join(['word'] * 20)}`",  # longer than an id: a generated key
         "tool --verbose --jobs=4",  # a long option of one word is a plain word
         "| a |\n|---|\n--- a/some-file.py\n-- not-an-option",  # a rule, a diff header, a dash
     ],
@@ -1309,10 +1321,17 @@ _INDEXED = [
     # the table that declares the id, in a class body and at module level
     _chunk("pkg/base.py", "pkg.base::Checker", 115, _EMITS, kind="class_skeleton"),
     _chunk("pkg/base.py", "", 100, _EMITS, kind="other"),
-    # a longer id, a test and a chunk of another namespace
+    # a longer id and a chunk of another namespace
     _chunk("pkg/other.py", "pkg.other::check", 10, '"unnecessary-lambda-assignment"'),
-    _chunk("tests/test_base.py", "tests.test_base::test_it", 1, _EMITS),
     _chunk("pkg/else.py", "pkg.else::visit", 1, _EMITS, namespace="other"),
+    # tests, under a test directory and beside their source, and vendored code
+    _chunk("tests/test_base.py", "tests.test_base::test_it", 1, _EMITS),
+    _chunk("pkg/base_test.go", "pkg::TestVisit", 1, _EMITS),
+    _chunk("pkg/base.test.ts", "visits", 1, _EMITS),
+    _chunk("contrib/lint/base.py", "lint.base::visit", 1, _EMITS),
+    # a function that was deleted: its last version is the tombstone
+    _chunk("pkg/gone.py", "pkg.gone::visit", 1, _EMITS, version=1),
+    _chunk("pkg/gone.py", "pkg.gone::visit", 1, _EMITS, version=2, tombstoned_at="2000-01-01"),
     _chunk("pkg/imports.py", "pkg.imports::Imports::__init__", 447, "x = config.known_third_party"),
     _chunk("pkg/imports.py", "pkg.imports::Imports::other", 500, "known_third_party_x = 1"),
     # one function that holds both literals
@@ -1330,7 +1349,7 @@ async def test_the_literal_read_returns_the_functions_that_hold_a_whole_literal(
 
     async def read(per_literal: int = 8, **kw: Any) -> list[tuple[str, str]]:
         rows = await repo.literal_function_chunks(
-            "o", "n", "m", literals, per_literal=per_literal, skip_paths=_NOISE_PATHS, **kw
+            "o", "n", "m", literals, per_literal=per_literal, **kw
         )
         assert all(row["kind"] == "function" and row["content"] for row in rows)
         return [(row["literal"], row["scope"]) for row in rows]
@@ -1341,7 +1360,7 @@ async def test_the_literal_read_returns_the_functions_that_hold_a_whole_literal(
         ("known_third_party", "pkg.imports::Imports::__init__"),
         ("known_third_party", "pkg.zz::both"),
     ]
-    # the bound is each literal's own, in path order
+    # the bound is each literal's own, in path order: a path left out takes no row of it
     assert await read(per_literal=1) == [
         ("unnecessary-lambda", "pkg.base::Checker::visit_lambda"),
         ("known_third_party", "pkg.imports::Imports::__init__"),
@@ -1393,10 +1412,9 @@ class _Literal(_Defined):
         self.held = held
         self.read: dict[str, Any] = {}
 
-    async def literal_function_chunks(
-        self, org, ns, model, literals, *, per_literal, skip_paths, path_prefix, scope
-    ):
-        self.read = {"literals": literals, "per_literal": per_literal, "skip_paths": skip_paths}
+    async def literal_function_chunks(self, org, ns, model, literals, *, per_literal, **kw):
+        self.read = {"literals": literals, "per_literal": per_literal}
+        self.read["seconds"] = statement_timeout_var.get()
         return [row for row in self.held if row["literal"] in literals]
 
 
@@ -1412,12 +1430,10 @@ def test_the_function_that_reads_a_long_option_is_served_by_its_underscore_form(
         ["pkg.imports::Imports::__init__"],
         {"literal_definitions": 1},
     )
-    assert repo.read["literals"] == ["known-third-party", "known_third_party"]
+    assert repo.read["literals"] == ["known_third_party"]
     assert repo.read["per_literal"] == _LITERAL_CHUNKS
-    # the read leaves out the paths the noise penalty demotes
-    skip = re.compile(repo.read["skip_paths"])
-    assert skip.search("tests/test_imports.py") and skip.search("pkg/examples/run.py")
-    assert not skip.search("pkg/imports.py")
+    # no key bounds the read, so ClickHouse stops it at the leg's own bound
+    assert repo.read["seconds"] == _LITERAL_SECONDS
     # a text that marks no literal adds no read
     repo = _Literal([_READS_OPTION])
     assert _framed_leg(repo, "why is known-third-party ignored") == ([], {})  # type: ignore[arg-type]
@@ -1426,6 +1442,25 @@ def test_the_function_that_reads_a_long_option_is_served_by_its_underscore_form(
     repo = _Literal([])
     _framed_leg(repo, " ".join(f"`rule-number-{i}`" for i in range(20)))  # type: ignore[arg-type]
     assert len(repo.read["literals"]) == _MAX_LITERALS
+
+
+def test_a_literal_quoted_only_inside_a_traceback_is_not_read() -> None:
+    held = [_held("quota-exceeded", "pkg/quota.py", "pkg.quota::check", 3)]
+    trace = (
+        "Traceback (most recent call last):\n"
+        '  File "/repo/pkg/api.py", line 12, in send\n'
+        '    raise QuotaError("quota-exceeded")\n'
+        "pkg.errors.QuotaError: 'quota-exceeded' for the tenant\n"
+    )
+    repo = _Literal(held)
+    assert _framed_leg(repo, trace) == ([], {})  # type: ignore[arg-type]
+    assert repo.read == {}
+    # the prose around the traceback is read
+    report = f"`quota-exceeded` is raised under the limit\n\n{trace}"
+    assert _framed_leg(_Literal(held), report) == (  # type: ignore[arg-type]
+        ["pkg.quota::check"],
+        {"literal_definitions": 1},
+    )
 
 
 def test_a_literal_takes_a_place_the_frames_and_the_names_leave() -> None:
