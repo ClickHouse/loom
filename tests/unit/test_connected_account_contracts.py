@@ -146,6 +146,7 @@ async def test_owner_deletion_erases_the_subjects_source_worker_rows(
     monkeypatch.setattr(accounts.aliases, "verified_spellings", verified_spellings)
     monkeypatch.setattr(accounts.revocation, "cutoffs", outright)
     monkeypatch.setattr(worker_accounts, "erase_subject", erase_subject)
+    monkeypatch.setattr(accounts.pg, "enabled", lambda: True)
     await accounts.stop_subjects(
         ["person", "person@example.com"], erase_owner=erase_owner, respect_cutoff=True
     )
@@ -210,6 +211,7 @@ async def test_a_failed_worker_erasure_still_stops_and_revokes_every_account(
     monkeypatch.setattr(accounts.aliases, "verified_spellings", verified_spellings)
     monkeypatch.setattr(accounts.revocation, "cutoffs", outright)
     monkeypatch.setattr(worker_accounts, "erase_subject", erase_subject)
+    monkeypatch.setattr(accounts.pg, "enabled", lambda: True)
     with pytest.raises(RuntimeError, match="postgres unavailable"):
         await accounts.stop_subjects(["person"], erase_owner=True, respect_cutoff=True)
     assert done == ["stopped", "erased", "revoked"]
@@ -258,6 +260,7 @@ async def test_owner_deletion_keeps_worker_rows_written_after_the_cutoff(
     monkeypatch.setattr(accounts.aliases, "verified_spellings", verified_spellings)
     monkeypatch.setattr(accounts.revocation, "cutoffs", read_cutoffs)
     monkeypatch.setattr(worker_accounts, "erase_subject", erase_subject)
+    monkeypatch.setattr(accounts.pg, "enabled", lambda: True)
     await accounts.stop_subjects(
         ["person", "person@example.com"], erase_owner=True, respect_cutoff=True
     )
@@ -295,6 +298,7 @@ async def test_owner_deletion_reads_an_alias_tied_owners_spellings_once(
     monkeypatch.setattr(accounts.aliases, "verified_spellings", verified_spellings)
     monkeypatch.setattr(accounts.revocation, "cutoffs", outright)
     monkeypatch.setattr(worker_accounts, "erase_subject", erase_subject)
+    monkeypatch.setattr(accounts.pg, "enabled", lambda: True)
     await accounts.stop_subjects(["person@example.com"], erase_owner=True, respect_cutoff=True)
     assert reads == [("team", "handle")]
 
@@ -455,3 +459,21 @@ async def test_http_composition_binds_real_revocation_cleanup_before_serving(
     assert account_lifecycle._stopper is accounts.stop_subjects
     await account_lifecycle.stop_connections(["person"], respect_cutoff=True)
     assert scans == [None] and not world.requests
+
+
+async def test_owner_deletion_reads_no_worker_owner_without_the_postgres_authority(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.knowledge.store import pg_mcp_worker_enrollment as worker_accounts
+
+    async def nothing(*args: object, **kwargs: object) -> list:
+        return []
+
+    async def unexpected(*args: object, **kwargs: object) -> list:
+        raise AssertionError("worker owners read without the Postgres authority")
+
+    monkeypatch.setattr(store, "owned", nothing)
+    monkeypatch.setattr(store, "owner_identities", nothing)
+    monkeypatch.setattr(worker_accounts, "owners", unexpected)
+    monkeypatch.setattr(accounts.pg, "enabled", lambda: False)
+    await accounts.stop_subjects(["person"], erase_owner=True, respect_cutoff=True)

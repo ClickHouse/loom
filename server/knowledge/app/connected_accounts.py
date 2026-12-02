@@ -24,7 +24,7 @@ from server.auth.oauth_store import PENDING_TTL, ClickHouseStore, token_id
 from server.auth.reader_identity import reader_subject, resolve_reader
 from server.clients._checked_access import CheckedAccess
 from server.clients.connected_oauth import Kind, OAuthClient, OAuthError, Tokens
-from server.core import leases, shielded
+from server.core import leases, pg, shielded
 from server.core.ch import get_client, own_write_reads, set_query_tag
 from server.core.errors import AuthInsufficientError, ValidationError
 from server.core.secrets_at_rest import seal, unseal
@@ -565,6 +565,8 @@ async def _erase_worker_owners(
     owner named by one of `subjects`, and each owner a verified alias ties to one of
     them in its own org, by the reactivation cutoff rule: a row written at or after the
     owner's revocation cutoff is kept, and an unrevoked owner's are all kept."""
+    if not pg.enabled():
+        return  # the worker tables live only under the Postgres authority
     owners = {(account.org, account.subject) for account in accounts}
     owners.update(await worker_accounts.owners(subjects, org=org))
     identities = await worker_accounts.owner_identities(org=org)
