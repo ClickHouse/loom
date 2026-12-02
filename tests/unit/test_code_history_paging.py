@@ -1,4 +1,4 @@
-"""code.history pages back through a file's merged PRs: `limit` up to 100, `offset` to
+"""code.history pages back through a file's merged PRs: `limit` up to 50, `offset` to
 skip the newest ones. The order is total (merge time, then PR number), so pages that
 follow each other neither repeat nor leave out a PR merged in the same second as
 another. The ledger read runs real SQL on clickhouse-local."""
@@ -13,7 +13,8 @@ from server.code.store.index import CodeRepo
 from tests.unit import clickhouse_local
 
 ORG, NS = "o", "n"
-# PRs 3 and 4 merged in the same second; 6 touched another file.
+# PRs 3 and 4 merged in the same second; 6 touched another file. Written newest first, as
+# the history walk writes them: without the PR-number tiebreak, 3 is read before 4.
 _MERGED = {1: "01:00:00", 2: "02:00:00", 3: "03:00:00", 4: "03:00:00", 5: "05:00:00"}
 
 
@@ -32,7 +33,7 @@ async def test_pages_cover_every_pr_of_the_file_once_newest_first() -> None:
         clickhouse_local.LocalCH(
             clickhouse_local.ddl("code_pr_history"),
             clickhouse_local.ddl("code_index_state"),
-            *(_pr(n, at, ["a.py"]) for n, at in _MERGED.items()),
+            *(_pr(n, _MERGED[n], ["a.py"]) for n in sorted(_MERGED, reverse=True)),
             _pr(6, "06:00:00", ["b.py"]),
         )
     )
@@ -46,8 +47,8 @@ async def test_pages_cover_every_pr_of_the_file_once_newest_first() -> None:
     assert pages == [[5, 4], [3, 2], [1], []]
 
 
-def test_limit_reaches_100_and_offset_is_not_negative() -> None:
-    assert CodeHistoryInput(path="a.py", limit=100, offset=40).limit == 100
-    for bad in ({"limit": 101}, {"offset": -1}):
+def test_limit_reaches_50_and_offset_is_not_negative() -> None:
+    assert CodeHistoryInput(path="a.py", limit=50, offset=40).limit == 50
+    for bad in ({"limit": 51}, {"offset": -1}, {"offset": 10_001}):
         with pytest.raises(ValidationError):
             CodeHistoryInput(path="a.py", **bad)
