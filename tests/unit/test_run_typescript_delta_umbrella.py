@@ -32,7 +32,20 @@ while [[ $# -gt 0 ]]; do [[ "$1" == "--output" ]] && : >"$2"; shift; done
 _FAKE_PYTHON = """#!/usr/bin/env bash
 # Forward discover/filter/merge to the real helpers; stub only the converter.
 case "${1-}" in
-  *scip_ts_projects.py|*scip_merge_indexes.py) exec "$REAL_PYTHON" "$@" ;;
+  *scip_to_delta.py) [[ -n "${REAL_CONVERT:-}" ]] && exec "$REAL_PYTHON" "$@" ;;
+  *scip_ts_projects.py)
+    # REAL_CONVERT runs the real converter; the window filter is not what it tests, so
+    # `filter` keeps every member and `has-config` finds no config change.
+    if [[ -n "${REAL_CONVERT:-}" && "${2-}" == filter ]]; then
+      shift
+      while [[ "$1" != -- ]]; do shift; done
+      shift
+      printf '%s\\n' "$@"
+      exit 0
+    fi
+    [[ -n "${REAL_CONVERT:-}" && "${2-}" == has-config ]] && exit 1
+    exec "$REAL_PYTHON" "$@" ;;
+  *scip_merge_indexes.py) exec "$REAL_PYTHON" "$@" ;;
 esac
 {
   printf 'convert'
@@ -195,6 +208,31 @@ def test_a_failing_member_in_a_delta_lists_every_file_it_owns(tmp_path: Path) ->
     assert proc.returncode == 0, proc.stderr
     assert _failed(log) == ["packages/lib/src/b.ts", "packages/lib/src/c.ts"]
     assert "--changed-files" in _convert_args(log)
+
+
+def test_a_failed_members_non_utf8_file_in_the_window_does_not_stop_the_delta(
+    tmp_path: Path,
+) -> None:
+    """Incremental pass, real converter: packages/lib fails, and the window holds one of
+    its files whose name is not UTF-8. git prints the name as raw bytes into the changed
+    and failed lists; the healthy member's delta still converts, and the name is dropped."""
+    repo = _repo(tmp_path)
+    base = _git(repo, "rev-parse", "HEAD")
+    bad = Path(os.fsdecode(b"packages/lib/src/caf\xe9.ts"))
+    try:
+        (repo / bad).write_text("export const c = 1;\n")
+    except OSError:
+        pytest.skip("the filesystem refuses a name that is not UTF-8")
+    (repo / "packages/lib/src/b.ts").write_text("export const b = 2;\n")
+    (repo / "packages/app/src/a.ts").write_text("export const a = 2;\n")
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "window")
+    head = _git(repo, "rev-parse", "HEAD")
+    env = {"FAIL_TARGET": "packages/lib", "REAL_CONVERT": "1"}
+    proc, _ = _run_status(tmp_path, repo, base, head, env)
+    assert proc.returncode == 0, proc.stderr
+    delta = json.loads((tmp_path / "delta.json").read_text())
+    assert delta["skipped_files"] == ["packages/lib/src/b.ts"]
 
 
 @pytest.mark.parametrize("rc", [134, 137])

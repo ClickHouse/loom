@@ -1523,14 +1523,9 @@ def _strip_prefix(path: str, prefix: str) -> str:
 
 
 def _path_list(path: str | None) -> list[str]:
-    if not path:
-        return []
-    return [ln.strip() for ln in Path(path).read_text().splitlines() if ln.strip()]
-
-
-def _failed_path_list(path: str | None) -> list[str]:
-    """`--failed-files` as the merge writes it: git's raw bytes for a name that is
-    not UTF-8. Such a name is dropped: no document or stored row carries it, and
+    """A newline list of paths as the harness writes it (`--changed-files`,
+    `--deleted-files`) or the merge does (`--failed-files`): git's raw bytes for a name
+    that is not UTF-8. Such a name is dropped: no document or stored row carries it, and
     the delta is strict JSON, so listing it would fail the whole delta."""
     if not path:
         return []
@@ -1629,7 +1624,7 @@ def main() -> int:
         exclude_generated=bool(args.exclude_generated),
         path_prefix=prefix,
         stop_on_failed_document=bool(args.stop_on_failed_document),
-        failed=_failed_path_list(args.failed_files),
+        failed=_path_list(args.failed_files),
     )
 
     if args.dry_run:

@@ -210,6 +210,32 @@ def test_a_failed_file_whose_name_is_not_utf8_does_not_stop_the_run(tmp_path: Pa
     assert delta["skipped_files"] == ["pkg/b.ts"]
 
 
+def test_a_changed_or_deleted_name_that_is_not_utf8_does_not_stop_the_run(
+    tmp_path: Path,
+) -> None:
+    """The harness writes git's raw bytes into `--changed-files` and `--deleted-files`
+    too. Such a name is dropped, as in the failed list: no document or stored row carries
+    it and the delta is strict JSON. The other names are kept."""
+    index = _index_with(tmp_path, "g")
+    changed = tmp_path / "changed.txt"
+    changed.write_bytes(b"src/a.cpp\nsrc/caf\xe9.cpp\n")
+    deleted = tmp_path / "deleted.txt"
+    deleted.write_bytes(b"src/gone.cpp\nsrc/old\xe9.cpp\n")
+    out = tmp_path / "delta.json"
+    proc = subprocess.run(
+        [sys.executable, str(_CONVERTER), "--index", str(index), "--commit", "h" * 40]
+        + ["--base", "b" * 40, "--source-root", "", "--dry-run", str(out)]
+        + ["--changed-files", str(changed), "--deleted-files", str(deleted)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    delta = json.loads(out.read_text())
+    assert [f["path"] for f in delta["files"]] == ["src/a.cpp"]
+    assert delta["deleted_files"] == ["src/gone.cpp"]
+
+
 def _ts_index(tmp_path: Path, *, with_b: bool) -> tuple[Path, Path]:
     """pkg/a/`a.ts` defines run(), which calls the arrow-function constant `helper` of
     pkg/b/`b.ts`. Without b's document the index cannot say `helper` is a function."""
