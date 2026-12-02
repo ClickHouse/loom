@@ -117,7 +117,6 @@ class WorkerDocument(BaseModel):
         repr=False
     )
     title: Annotated[str, StringConstraints(max_length=4096)] = Field(repr=False)
-    # The digest binds it; an empty or oversize text is checked after it, as unsupported.
     text: str = Field(repr=False)
     revision: Annotated[str, StringConstraints(max_length=2048)] | None = Field(repr=False)
     source_link: Annotated[str, StringConstraints(max_length=2048)] | None = Field(repr=False)
