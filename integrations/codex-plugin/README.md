@@ -9,13 +9,16 @@ lifecycle hooks instead of Claude Code's.
 What you get once it is installed:
 
 - **A memory primer at session start** — `context.pack`, budgeted (~1,200
-  tokens): your profile, the namespace's pinned and newest memories, the
+  tokens): your profile, a few of the namespace's memories, the
   working-memory note of the last session (left out of a new session on
   another branch than the note names), and the code map when the repository
-  is loom-indexed. A new session runs no memory search here: the prompt
-  recall searches with its first qualifying prompt, and a row that is neither
-  pinned nor among the newest reaches the session only when that recall finds
-  it. A resumed or compacted session, and any session with
+  is loom-indexed. A new session runs no memory search here and gets no
+  decisions or procedures: its memories are chosen from the pinned rows first
+  and then the newest, five at most, and printed by stored confidence, so a
+  pin stored with a lower confidence prints after the newer rows and is the
+  first one cut. The prompt recall searches with its first qualifying prompt,
+  and any other memory, decision or procedure reaches the session only when
+  that recall finds it. A resumed or compacted session, and any session with
   `LOOM_PROMPT_RECALL=off` or `LOOM_PROMPT_CONTEXT=off`, gets the decisions
   and conventions a search for the repository finds instead. Off with
   `LOOM_INJECT_CONTEXT=false`.

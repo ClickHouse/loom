@@ -405,11 +405,17 @@ async def _pack_startup_recall(st: _PackState) -> None:
     )
     k = input.top_k
     # Transcripts leave in the statement, before the limit: every session's tool calls
-    # would otherwise fill the window. Across sessions the recall also leaves out what an
-    # unfiltered memory.search does (session replays, profiles, reflections).
+    # would otherwise fill the window. So do the rows a search never serves (a duplicate,
+    # a superseded row, one on trial, one past its expiry): each would take a listed row's
+    # place. Across sessions the recall also leaves out what an unfiltered memory.search
+    # does (session replays, profiles, reflections).
     shape: dict[str, Any] = {
         "exclude_high_sensitivity": True,
         "exclude_transcripts": True,
+        "include_duplicates": False,
+        "include_superseded": False,
+        "include_proposed": False,
+        "include_expired": False,
         "exclude_memory_types": (
             excluded_from_unfiltered_search() if ident.session_id == "*" else []
         ),

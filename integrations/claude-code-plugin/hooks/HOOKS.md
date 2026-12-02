@@ -369,17 +369,25 @@ in.
   project's working-memory block first, the recent-runs shortlist only with
   `LOOM_CONTEXT_RUNS=true`). A new or cleared conversation whose prompts get
   the recall sends no `query`, so the server runs no memory search and no
-  procedure match before a prompt exists: its `memories` section lists the
-  namespace's pinned rows and then its newest, five at most (`top_k`), and
-  the recall searches with the prompt as its query. Any other row reaches
-  that session only when a prompt's recall finds it; a session whose recall
-  abstains gets none. The prompts get the recall where the mode runs the
-  memory plane, `prompt_recall` is `first` or `on`, `prompt_context` is on,
-  and the hooks are the Claude Code or the Codex plugin's. Any other session
-  sends a fixed query that names the project and gets the memories, decisions
-  and procedures a search for it finds: a resume, a compaction and a start
-  that names no source (under `first` its recall may be spent), the recall
-  off, and a hand-wired client, whose `hooks.generic.json` wires no recall.
+  procedure match before a prompt exists, and that primer has no `decisions`
+  or `procedures` section. For its `memories` section the server takes the
+  namespace's pinned rows first and then its newest, five at most (`top_k`),
+  leaving out a row a search would not serve (expired, duplicate, superseded
+  or proposed). It prints the chosen rows by stored confidence inside the
+  section's budget: a pin stored with a lower confidence than the newer rows
+  prints after them and is the first one cut. The recall searches with the
+  prompt as its query. Any other memory, and every decision and procedure,
+  reaches that session only when a prompt's recall finds it; a session whose
+  recall abstains gets none. The prompts get the recall where the mode runs
+  the memory plane, `prompt_recall` is `first` or `on`, `prompt_context` is
+  on, and the hooks are the Claude Code or the Codex plugin's (a client named
+  `codex` is read as that plugin's wiring). Both hosts start a cleared
+  conversation under a new session id, so under `first` its one recall is
+  unspent. Any other session sends a fixed query that names the project and
+  gets the memories, decisions and procedures a search for it finds: a
+  resume, a compaction and a start that names no source (under `first` its
+  recall may be spent), the recall off, and a hand-wired client, whose
+  `hooks.generic.json` wires no recall.
   When a new or cleared conversation (`source`
   `startup` or `clear`) is served a working-memory note that names another
   branch than `git symbolic-ref HEAD` does under `refs/heads/`, the hook asks
