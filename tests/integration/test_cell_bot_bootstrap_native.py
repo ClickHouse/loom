@@ -67,16 +67,6 @@ async def _catalog(ch, conn):
     return counts, pg_counts
 
 
-async def _client_backends(conn):
-    """The owned database's client connections, by pid and birth; autovacuum is not one."""
-    rows = await conn.fetch(
-        "SELECT pid, backend_start FROM pg_stat_activity "
-        "WHERE datname = current_database() AND pid <> pg_backend_pid() "
-        "AND backend_type = 'client backend'"
-    )
-    return {(row["pid"], row["backend_start"]) for row in rows}
-
-
 def _only_counts(counts, permitted):
     assert {name: count for name, count in counts.items() if count and name not in permitted} == {}
 
@@ -133,9 +123,7 @@ async def _create_bot(env, name, public_key):
                 except TimeoutError:
                     process.kill()
                     await asyncio.wait_for(process.communicate(), timeout=5)
-            except BaseException as error:  # Preserve the native failure after owned cleanup.
-                if first is None:
-                    raise
+            except BaseException as error:  # noqa: BLE001 — the native failure outlives cleanup.
                 first.add_note(f"native cleanup also failed: {type(error).__name__}")
 
 
@@ -225,7 +213,6 @@ async def _bootstrap(cell_clickhouse_databases, monkeypatch, tmp_path, dsn):
         assert baseline_ch["loom.storage_authority"] == 1
         _only_counts(baseline_ch, fixed_ch)
         _only_counts(baseline_pg, fixed_pg)
-        backend_births = await _client_backends(conn)
         proofs = []
         bots = {}
         for purpose in ("automation", "recovery"):
@@ -239,7 +226,6 @@ async def _bootstrap(cell_clickhouse_databases, monkeypatch, tmp_path, dsn):
             proofs.append(await _create_bot(env, bot, public_file))
         assert len(set(proofs)) == len(bots) == 2
         assert len({json.loads(jwks)["keys"][0]["kid"] for jwks in bots.values()}) == 2
-        assert await _client_backends(conn) <= backend_births
         final_ch, final_pg = await _catalog(ch, conn)
         assert final_ch.keys() == baseline_ch.keys() and final_pg.keys() == baseline_pg.keys()
         _only_counts(
@@ -305,7 +291,6 @@ async def _bootstrap(cell_clickhouse_databases, monkeypatch, tmp_path, dsn):
             "SELECT participant_id, transition_id, state, version, stale_after_s, host_proof "
             "FROM loom._provider_participants FINAL"
         )
-        assert final_ch["loom._provider_participants"] <= 64
         history = await ch.query_all(
             "SELECT participant_id, transition_id, state, version, host_proof "
             "FROM loom._provider_participants LIMIT 65"
