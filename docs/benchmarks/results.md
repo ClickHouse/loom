@@ -1301,24 +1301,26 @@ Arms, each in its own process:
   (gliner2 2.2.0), one span model for entities and relations, zero-shot on the declared
   types, at thresholds 0.8 and 0.6.
 - **Chat:** `qwen2.5:3b` in Ollama, at temperature 0, asked for the declared types as
-  JSON.
+  JSON. No credential is sent to the model server unless `--chat-token-env` names one.
 - **Loom stated:** GLiNER2 large's candidates written through `memory.set` and read back
-  with `facts.list`, one namespace per note.
+  with `facts.list`, one namespace per arm and note.
 - **Loom extract:** each note through `memory.set_from_messages`, so the server's own
   extractor writes the triples (`LOOM_LLM_PROVIDER=local`, `LOOM_LLM_MODEL=qwen2.5:3b`,
-  fake embedder), read back with `facts.list`, one namespace per note.
+  fake embedder), read back with `facts.list`, one namespace per arm and note.
 
 The graph keeps no entity types and stores names normalised, so a Loom arm reads each
-endpoint as the stated entity it names: GLiNER2's for Loom stated, the labels for Loom
+endpoint, written with hyphens, spaces or underscores, as the stated entity it names: GLiNER2's for Loom stated, the labels for Loom
 extract, whose entity scores are therefore an upper bound. Every written relation of Loom
 stated came back (`round_trip_lost` is empty).
 
 Each model arm ran on one x86_64 machine without a GPU, capped at 8 CPUs: the span
 models in a 7 GB container, the chat model's server in a 5 GB one, restarted before each
-run so its cold start includes loading the model. Each of the three model arms ran three
-times; quality was identical in every run, as the models are deterministic on CPU, so
-only the timings vary. The chat arm ran a fourth time after a fix to its reply parser;
-its row is that run, and its relation scores match the first three.
+run so its cold start includes loading the model. A run file's `hardware.cpus` is the
+host's CPU count; the cap is the container's and is not recorded there. Each of the three
+model arms ran three times; quality was identical in every run, as the models are
+deterministic on CPU, so only the timings vary. The chat row is a fourth run, with the
+current reply parser; it stores each reply in its run file, and its scores match the first
+three.
 
 | Measure (240 notes)       | Writer | Rules | GLiNER2 base | GLiNER2 large |  Chat | Loom stated |
 | ------------------------- | -----: | ----: | -----------: | ------------: | ----: | ----------: |
@@ -1352,30 +1354,32 @@ denied relations, in the 40 negated notes and 7 ambiguous ones):
 
 GLiNER2 large extracts every "stopped reading from" denial at every threshold from 0.3 to
 0.8, so a threshold does not remove them; base drops most of its denied edges at 0.8, at
-the cost of relation recall (0.395 at 0.5, 0.292 at 0.8). The chat model states none.
+the cost of relation recall (0.395 at 0.5, 0.292 at 0.8; one run per threshold,
+`..._gliner2_{base,large}_threshold_<t>.json`). The chat model states none.
 
 **Compute.** Mean over three runs, the range in brackets:
 
 | Measure (8 CPUs)   | GLiNER2 base   | GLiNER2 large    | Chat                     |
 | ------------------ | -------------- | ---------------- | ------------------------ |
-| Notes a second     | 2.53 (2.3–3.0) | 0.77 (0.7–0.9)   | 0.121 (one run)          |
+| Notes a second     | 2.53 (2.3–3.0) | 0.77 (0.7–0.9)   | 0.123 (one run)          |
 | CPU seconds a note | 3.2 (2.7–3.5)  | 10.7 (9.4–11.4)  | not measured             |
-| Cold start, s      | 7.5 (7.1–8.1)  | 16.2 (13.5–20.0) | 29.6 (27.2–31.7, 4 runs) |
+| Cold start, s      | 7.5 (7.1–8.1)  | 16.2 (13.5–20.0) | 26.6 (19.6–30.5, 4 runs) |
 | Peak memory, MB    | 2,079          | 4,200            | not measured             |
 
-On the same CPUs GLiNER2 large reads 6.4 times as many notes a second as the chat model,
-and base 21 times. The chat arm's CPU and memory are the model server's, which the harness
-does not measure; the first three chat runs recorded throughput rounded to 0.1. Loom
+On the same CPUs GLiNER2 large reads about 6 times as many notes a second as the chat
+model, and base about 20 times. The GLiNER2 run files and the first three chat runs record
+throughput rounded to 0.1, so these ratios carry that rounding. The chat arm's CPU and
+memory are the model server's, which the harness does not measure. Loom
 stated ran at 0.29 notes a second with a 71 s cold start, on a machine shared with the
 ClickHouse and server containers; its time is GLiNER2 large's plus a `memory.set` and a
 `facts.list` a note.
 
 **Loom extract** ran on the first 10 notes of each category (60 notes; the 240 take
-about 5 hours on this hardware): relation precision 1.000, recall 0.121, no denied
+about 5 hours on this hardware): relation precision 1.000, recall 0.138, no denied
 relation, 0.018 notes a second and a 188 s cold start. 46 of the 60 notes gave no triple
-at all (their memories were written, with the right entities), and 7 of the 8 `own_by`
-triples it wrote name the team as the subject; the harness drops those as they fit no
-declared signature. The server keeps the direction a writer passes on `memory.set`, so
+at all (their memories were written, with the right entities). Of the 8 `own_by` triples
+it wrote, 7 name the owner, a team or a person, as the subject, and the harness drops them
+as they fit no declared signature; the eighth misspells the service. The server keeps the direction a writer passes on `memory.set`, so
 the reversal is the model's. Loom's extraction prompt is about 2,500 tokens against the
 chat arm's 150: a note takes 13–15 s when the model server reuses the cached prompt and
 100–136 s when the relation backfill call has evicted it.
@@ -1383,19 +1387,23 @@ chat arm's 150: a note takes 13–15 s when the model server reuses the cached p
 **Retiring edges.** `--check-retire` writes each of the 30 notes with several relations
 through `memory.set` (labels as `relations`), revises it with `memory.update_by_id` to a
 value that states all but one relation, deletes it with `memory.delete` and erases its
-namespace with `erasure.request`, reading `facts.list` and `facts.traverse` after each
-step (fake LLM provider, no extraction):
+namespace with `erasure.request`, reading `facts.list` and `facts.traverse` from the
+dropped relation's head after each step, 5 s after the revision and the delete (fake LLM
+provider, no extraction):
 
-| Step                                                     | Notes passing |
-| -------------------------------------------------------- | ------------: |
-| Set: every written relation in the graph                 |         30/30 |
-| Revise, read at once: dropped relation closed, rest open |         24/30 |
-| Revise, read after 5 s                                   |         30/30 |
-| Delete: no relation from the note, traversal empty       |      **0/30** |
-| Erase: nothing left in the graph tables                  |         30/30 |
+| Step                                                        | Notes passing |
+| ----------------------------------------------------------- | ------------: |
+| Set: every written relation in the graph                    |         30/30 |
+| Revise, read at once: dropped relation closed, rest open    |         24/30 |
+| Revise, read after 5 s                                      |         30/30 |
+| Revise, traversal after 5 s: dropped endpoint not reached   |          0/30 |
+| Delete: no relation from the note, traversal empty          |      **0/30** |
+| Erase: nothing returned by `facts.list` or `facts.traverse` |         30/30 |
 
 A revision closes the relations it drops through a ClickHouse mutation, so a read right
-after it can still return them; every one was closed 2 s later. A delete closes none:
+after it can still return them; every one was closed at the 5 s read. `facts.traverse`
+without `labeled` walks co-occurrence edges, not relations, and a revision retires none of
+them: from the seed it still reaches the dropped relation's endpoint in every note. A delete closes none:
 after `memory.delete` the 50 relations of the 30 notes stay open, `facts.list` and
 `facts.traverse` return them, and `include_source_status` reports their deleted source as
 `active`. An erasure removes them.
@@ -1414,25 +1422,26 @@ after `memory.delete` the 50 relations of the 30 notes stay open, `facts.list` a
 Artifacts: `bench/results/local_relation_extraction_offline.json` (writer, rules),
 `..._gliner2_base_run{1,2,3}.json`, `..._gliner2_large_run{1,2,3}.json`,
 `..._chat.json` and `..._chat_run{1,2,3}.json`, `..._loom_stated.json`,
-`..._loom_extract.json`, `..._retire.json`. Each model arm's file names its model and
+`..._loom_extract.json`, `..._retire.json`, and the threshold sweep
+`..._gliner2_{base,large}_threshold_{0.3,0.5,0.6,0.7,0.8}.json`. Each model arm's file names its model and
 version under `version`, the machine under `hardware`.
 
 ```bash
 # offline arms
 PYTHONPATH=$PWD .venv/bin/python bench/local_relation_extraction.py --arms writer,rules
-# span arms (pip install "gliner2[local]==2.2.0")
-PYTHONPATH=$PWD python bench/local_relation_extraction.py --arms spans \
+# span arms (.venv/bin/python -m pip install "gliner2[local]==2.2.0")
+PYTHONPATH=$PWD .venv/bin/python bench/local_relation_extraction.py --arms spans \
     --span-model fastino/gliner2-large-v1 --threshold 0.6
-PYTHONPATH=$PWD python bench/local_relation_extraction.py --arms spans \
+PYTHONPATH=$PWD .venv/bin/python bench/local_relation_extraction.py --arms spans \
     --span-model fastino/gliner2-base-v1 --threshold 0.8
 # chat arm (ollama pull qwen2.5:3b)
 PYTHONPATH=$PWD .venv/bin/python bench/local_relation_extraction.py --arms chat \
     --chat-base-url http://localhost:11434/v1 --chat-model qwen2.5:3b
 # Loom arms, against a server started with LOOM_LLM_PROVIDER=local and LOOM_LLM_MODEL=qwen2.5:3b;
 # erase the namespaces under --loom-run afterwards
-PYTHONPATH=$PWD python bench/local_relation_extraction.py --arms loom-stated \
+PYTHONPATH=$PWD .venv/bin/python bench/local_relation_extraction.py --arms loom-stated \
     --span-model fastino/gliner2-large-v1 --threshold 0.6 --loom-url http://localhost:7777
-python3 - > sample60.jsonl <<'SAMPLE'
+python3 - > bench/out/sample60.jsonl <<'SAMPLE'
 import collections, json
 seen = collections.Counter()
 for line in open("bench/fixtures/service_notes.jsonl"):
@@ -1442,7 +1451,7 @@ for line in open("bench/fixtures/service_notes.jsonl"):
         print(line, end="")
 SAMPLE
 PYTHONPATH=$PWD .venv/bin/python bench/local_relation_extraction.py --arms loom-extract \
-    --dataset sample60.jsonl --loom-url http://localhost:7777
+    --dataset bench/out/sample60.jsonl --loom-url http://localhost:7777
 PYTHONPATH=$PWD .venv/bin/python bench/local_relation_extraction.py --check-retire \
     --loom-url http://localhost:7777
 ```
