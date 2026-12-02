@@ -52,12 +52,15 @@ export function EditSourceItemsDialog(props: Props) {
 function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated, onCloseAutoFocus }: Props) {
   const mounted = useMounted();
   const whoami = useStore((s) => s.whoami);
+  // An ended session keeps the dialog and its input; changes wait for sign-in.
+  const expired = useStore((s) => s.sessionExpired);
   const actor = actorScope(useStore.getState());
   const current = () => mounted.current && actor === actorScope(useStore.getState());
-  const allowed =
+  const permitted =
     canManage &&
     (source.credential_mode !== "connected" ||
       (whoami?.org === org && !!whoami?.subject && source.owned_by_caller === true && !detailsHidden(source)));
+  const allowed = permitted && !expired;
   const running = useRef(false);
   const linksField = useRef<HTMLDivElement>(null);
   const request = useRef<AbortController | null>(null);
@@ -198,7 +201,13 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
         These changes apply to the source's current items without replacing its other selections, account or access
         mode. Removing an item stops future imports from it. Documents held by another item or source remain.
       </p>
-      {!allowed && <ErrorNote>You no longer have access to edit this source. Close it and refresh sources.</ErrorNote>}
+      {expired ? (
+        <ErrorNote>Your session ended: sign in again to review or save these changes. They stay here.</ErrorNote>
+      ) : (
+        !permitted && (
+          <ErrorNote>You no longer have access to edit this source. Close it and refresh sources.</ErrorNote>
+        )
+      )}
       {needsReload && (
         <>
           <ErrorNote>

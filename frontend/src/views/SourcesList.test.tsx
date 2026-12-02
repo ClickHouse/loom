@@ -157,6 +157,24 @@ describe("SourcesList", () => {
     expect(await screen.findByRole("button", { name: "Add a source" })).toBeDisabled();
   });
 
+  it("reads the list again for a reader who signs in after the session ended", async () => {
+    sources.listKnowledgeSources
+      .mockRejectedValueOnce(new ApiError({ status: 401, code: "UNAUTHENTICATED", message: "session ended" }))
+      .mockResolvedValueOnce(LISTED);
+    const panel = document.createElement("div");
+    document.body.append(panel);
+    render(
+      <SourcesList org="acme" namespace="docs" place={place} manageable={false} section="Sources" panel={panel} />,
+    );
+    await waitFor(() => expect(sources.listKnowledgeSources).toHaveBeenCalledTimes(1));
+    act(() => useStore.setState({ sessionExpired: true }));
+    expect(screen.queryByRole("button", { name: /^Sources/ })).toBeNull();
+    act(() => useStore.setState({ sessionExpired: false }));
+    expect(await screen.findByRole("button", { name: /^Sources/ })).toBeInTheDocument();
+    expect(sources.listKnowledgeSources).toHaveBeenCalledTimes(2);
+    panel.remove();
+  });
+
   it("keeps the list it showed when a re-read answers 401", async () => {
     useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
     sources.listKnowledgeSources

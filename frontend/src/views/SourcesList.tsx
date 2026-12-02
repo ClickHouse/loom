@@ -215,8 +215,11 @@ function ScopedSourcesList({
     setNonce((n) => n + 1);
   };
 
+  // Signing in again after an ended session reads the list again, so a read the session's
+  // end refused does not leave the section hidden.
   useAbortableEffect(
     async (signal, live) => {
+      if (expired) return;
       try {
         const r = await listKnowledgeSources(id, { signal });
         if (!live()) return;
@@ -243,7 +246,7 @@ function ScopedSourcesList({
         }
       }
     },
-    [org, namespace, nonce],
+    [org, namespace, nonce, expired],
   );
 
   const menu = (s: KnowledgeSource): RowMenuItem[] => {

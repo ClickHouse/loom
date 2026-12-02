@@ -274,6 +274,17 @@ describe("EditSourceItemsDialog", () => {
     expect(updateKnowledgeSource).not.toHaveBeenCalled();
   });
 
+  it("waits for sign-in when the session ends, keeping the links typed", async () => {
+    open();
+    addLink();
+    act(() => useStore.setState({ sessionExpired: true }));
+    expect(screen.getByText(/Your session ended: sign in again/)).toBeVisible();
+    expect(screen.getByRole("button", { name: "Review changes" })).toBeDisabled();
+    expect(screen.getByLabelText(/^Content links to add/)).toHaveValue(LINK);
+    act(() => useStore.setState({ sessionExpired: false }));
+    expect(screen.getByRole("button", { name: "Review changes" })).toBeEnabled();
+  });
+
   it("offers no edit when ownership or current manage permission is missing", () => {
     open({ ...SOURCE, owned_by_caller: false }, true);
     expect(screen.getByRole("alert")).toHaveTextContent(/no longer have access/);
