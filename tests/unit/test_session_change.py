@@ -206,14 +206,14 @@ def test_a_line_carries_the_label_and_the_list_says_once_what_it_means() -> None
     packed = pack_evidence(items, char_budget=2000)
     lines = packed.rendered.splitlines()
     assert lines[0] == f"{session_change.NOTE}."
-    assert lines[1].startswith("- [memory:ns/cause source=fact changed_in=0123456789ab] ")
-    assert lines[2].startswith("- [memory:ns/other source=fact changed_in=unknown] ")
-    assert lines[3].startswith("- [memory:ns/rule source=fact] ")
+    assert lines[1].startswith("- [memory:ns/cause changed_in=0123456789ab] ")
+    assert lines[2].startswith("- [memory:ns/other changed_in=unknown] ")
+    assert lines[3].startswith("- [memory:ns/rule] ")
     assert packed.rendered.count(session_change.NOTE) == 1
     # No marked line, no sentence.
     assert session_change.NOTE not in pack_evidence(items[2:], char_budget=2000).rendered
     # The sentence is inside the budget: a marked line that fits only without it is left out.
-    alone = "- [memory:ns/cause source=fact changed_in=0123456789ab] " + _CAUSE
+    alone = "- [memory:ns/cause changed_in=0123456789ab] " + _CAUSE
     tight = pack_evidence(items[:1], char_budget=len(alone) + 10)
     assert tight.citations == [] and tight.truncated is True
 
@@ -302,4 +302,6 @@ def test_the_memories_section_lists_the_session_changes_of_the_records_it_serves
         assert context_pack._stored_text(cut) is None
         listed = context_pack._session_changes([("memory:n/fix", cut, ("fix-record", *marked))])
         fixed = listed["session_changes"]["memory:n/fix"]["fixed"]
-        assert fixed == cut.content_excerpt.replace("<", "&lt;").replace(">", "&gt;")
+        shown = context_pack._line_text(cut)
+        assert shown == cut.content_excerpt.removesuffix(" (#fix)")
+        assert fixed == shown.replace("<", "&lt;").replace(">", "&gt;")

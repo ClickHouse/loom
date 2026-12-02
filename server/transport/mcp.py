@@ -34,7 +34,8 @@ one-directional modules (none import back into this one):
 from __future__ import annotations
 
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
+from functools import partial
 from typing import Any
 
 from fastapi import APIRouter, FastAPI, Request, Response
@@ -42,6 +43,7 @@ from fastapi import APIRouter, FastAPI, Request, Response
 from server.core import request_tail, request_work
 from server.core.errors import classified
 from server.identity.app.caller_home import caller_org
+from server.observability import invocation, otel
 from server.observability.consumer import ASSISTANT_CONSUMER
 from server.observability.run_context import clean_run_id
 from server.transport import gates, mcp_skills
@@ -59,6 +61,7 @@ from server.transport.mcp_auth import (
 )
 from server.transport.mcp_call import _call_tool
 from server.transport.mcp_config import (
+    _LOOM_ACTIVATE_TOOL_NAME,
     _TRANSPORT_ERROR_ID,
     INVALID_PARAMS,
     INVALID_REQUEST,
@@ -69,6 +72,7 @@ from server.transport.mcp_config import (
     METHOD_NOT_FOUND,
     PARSE_ERROR,
     SERVER_INFO,
+    UNSUPPORTED_PROTOCOL_VERSION,
     _err,
     _ok,
     cache_hints,
@@ -84,6 +88,7 @@ from server.transport.mcp_identity import (
     _resolve_client_name,
     new_session_id,
 )
+from server.transport.mcp_op import LOOM_OP_TOOL_NAME
 from server.transport.mcp_op import route as route_loom_op
 from server.transport.mcp_primer import (
     _emit_initialize_event,
@@ -101,6 +106,7 @@ from server.transport.mcp_tools import (
     assistant_connection,
     code_only_listing,
     lists_follow_code_scope,
+    plugin_listing,
     tools_follow_loading_header,
 )
 
@@ -135,21 +141,89 @@ def _listing_params(request: Any) -> dict[str, str | None]:
     }
 
 
+def _call_label(params: dict[str, Any]) -> str:
+    """A `tools/call` span's label until the call resolves its op (`invocation.name_call`)."""
+    name = params.get("name")
+    return name if name in (_LOOM_ACTIVATE_TOOL_NAME, LOOM_OP_TOOL_NAME) else "tools/call"
+
+
+# JSON-RPC errors that refuse a malformed or unsupported request.
+_PROTOCOL_REFUSALS = (INVALID_REQUEST, INVALID_PARAMS, UNSUPPORTED_PROTOCOL_VERSION)
+
+
+def _call_outcome(response: dict[str, Any]) -> str:
+    error = response.get("error")
+    result = response.get("result")
+    if isinstance(error, dict):
+        detail = error.get("data")
+        detail = detail if isinstance(detail, dict) else {}
+        if not detail.get("code"):
+            return "refusal" if error.get("code") in _PROTOCOL_REFUSALS else "error"
+    elif isinstance(result, dict) and result.get("isError"):
+        detail = result.get("structuredContent")
+        detail = detail if isinstance(detail, dict) else {}
+    else:
+        return "success"
+    return invocation.classify(detail.get("code"), detail.get("status"), detail.get("category"))
+
+
+def _version_refusal(payload: dict[str, Any]) -> dict[str, Any] | None:
+    """A 2026-07-28 client declares its version on every request; one this
+    transport does not serve gets the error naming the versions it can retry
+    with. `server/discover` is exempt: it is answered before a version is picked."""
+    version = requested_meta_version(payload)
+    if (
+        version is None
+        or payload.get("method") == "server/discover"
+        or protocol_version_supported(version)
+    ):
+        return None
+    return unsupported_version_error(payload.get("id"), version)
+
+
+async def _gate_and_observe(
+    payload: Any,
+    *,
+    headers: Mapping[str, str],
+    dispatch: Callable[[Any], Awaitable[dict[str, Any] | None]],
+    auth: Any,
+) -> dict[str, Any] | None:
+    """Refuse an unsupported protocol version first, then dispatch; a
+    `tools/call` runs in its own call span."""
+    if not isinstance(payload, dict):
+        return await dispatch(payload)
+    refusal = _version_refusal(payload)
+    if payload.get("method") != "tools/call":
+        return refusal if refusal is not None else await dispatch(payload)
+    params = payload.get("params")
+    params = params if isinstance(params, dict) else {}
+    operation = _call_label(params)
+    with invocation.mcp_call(params, headers=headers, operation=operation) as span:
+        otel.stamp_token_identity(auth, operation)
+        result = refusal if refusal is not None else await dispatch(payload)
+        if result is not None:
+            invocation.record_outcome(span, _call_outcome(result))
+        return result
+
+
 def _capabilities(
     params: dict[str, Any], toolset: str | None, schema_profile: str | None
 ) -> dict[str, Any]:
     """The server's capabilities in an `initialize` or `server/discover` answer: the
     three primitives, and the skills extension for a client that declares it. A
-    plugin connection in code mode lists no prompt and no resource whatever the
-    request (`_list_result`), so it declares tools alone: Claude Code adds its
-    resource tools to a session when a connected server declares resources."""
-    by_url = not lists_follow_code_scope(toolset, schema_profile)
-    code_mode = by_url and code_only_listing(toolset, schema_profile)
-    lists: dict[str, Any] = {} if code_mode else {"prompts": {}, "resources": {}}
+    plugin connection lists no resource whatever the request (`_list_result`), so it
+    declares none: Claude Code adds its resource tools to a session when a connected
+    server declares resources, and the primer resource holds the rules and the
+    profile, where the connection's `initialize` instructions carry the profile and
+    one paragraph in place of the rules. In code mode it lists no prompt either, so
+    it declares tools alone."""
+    lists: dict[str, Any] = {"prompts": {}, "resources": {}}
+    if plugin_listing(toolset, schema_profile):
+        lists = {} if code_only_listing(toolset, schema_profile) else {"prompts": {}}
     return {"tools": {}, **lists, **mcp_skills.declared(params, toolset, schema_profile)}
 
 
-async def _handle_request(
+async def _dispatch_request(
     payload: dict[str, Any],
     auth: Any = None,
     client_name: str | None = None,
@@ -179,18 +253,6 @@ async def _handle_request(
         params = {}
     elif not isinstance(params, dict):
         return _err(req_id, INVALID_PARAMS, f"{method} 'params' must be an object")
-
-    # A 2026-07-28 client declares its version on every request. One this
-    # transport does not serve gets the recognised modern error naming the
-    # versions it can retry with — except `server/discover`, which exists to
-    # be answered before the client has picked a version.
-    meta_version = requested_meta_version(payload)
-    if (
-        meta_version is not None
-        and method != "server/discover"
-        and not protocol_version_supported(meta_version)
-    ):
-        return unsupported_version_error(req_id, meta_version)
 
     if method == "server/discover":
         return _ok(
@@ -288,8 +350,10 @@ async def _list_result(
     not. Bound, it lists the code tools alone, and no prompt and no resource:
     both offer memory routing, through tools that listing leaves out. So does a
     plugin connection in code mode, whose prompts and resources follow its URL
-    alone. A plugin connection's `tools/list` follows its `X-Loom-Tool-Loading`
-    header, so only the client keeps that list."""
+    alone. A plugin connection lists no resource in any mode (`_capabilities`).
+    Its `tools/list` follows its `X-Loom-Tool-Loading`
+    header and, under it, the request's repository header (`on_demand_upfront`), so
+    only the client keeps that list."""
     private = lists_follow_code_scope(toolset, schema_profile) or (
         method == "tools/list" and tools_follow_loading_header(schema_profile)
     )
@@ -298,7 +362,9 @@ async def _list_result(
         listed: dict[str, Any] = {
             "tools": await _tools_descriptor(schema_profile=schema_profile, toolset=toolset)
         }
-    elif code_only_listing(toolset, schema_profile):
+    elif code_only_listing(toolset, schema_profile) or (
+        method == "resources/list" and plugin_listing(toolset, schema_profile)
+    ):
         listed = {method.removesuffix("/list"): []}
     elif method == "prompts/list":
         listed = {"prompts": _prompts_descriptor(toolset)}
@@ -357,14 +423,10 @@ async def _dispatch_batch(
 ) -> list[dict[str, Any]]:
     """Each entry of a JSON-RPC batch in turn, its answers in order.
 
-    One span per entry: all entries share a single FastAPI server span, and
-    the per-call telemetry stamps loom.* / loom.search.* onto the *active*
-    span, so without a child span each call would overwrite the previous
-    one's attributes and only the last would survive (a batch whose first
-    search abstains would be recorded as not abstaining). A refusal the
-    entries repeat is ledgered once (`mcp_ledger.one_refusal_row_each`)."""
-    from server.observability import genai
-    from server.observability.otel import traced
+    One span per entry: a call's tenant identity is stamped on the span it
+    runs under, so without an entry span every entry's namespace would land
+    on the shared batch request span. A refusal the entries repeat is
+    ledgered once (`mcp_ledger.one_refusal_row_each`)."""
     from server.transport.mcp_ledger import one_refusal_row_each
 
     responses: list[dict[str, Any]] = []
@@ -372,12 +434,8 @@ async def _dispatch_batch(
         for i, req in enumerate(payload):
             request_work.begin()
             method = str(req.get("method", "") or "") if isinstance(req, dict) else ""
-            # The entries share one task, and the Langfuse span processor stamps
-            # the published identity on every span: drop the previous entry's
-            # before this entry's span opens. Each entry publishes its own.
-            genai.set_identity()
             with request_tail.publication_group() as publication:
-                with traced("mcp.batch.entry", rpc_method=method, batch_index=i):
+                with otel.traced("mcp.batch.entry", rpc_method=method, batch_index=i):
                     resp = await dispatch(req)
                 marked = request_work.mirror_marked()
                 if marked:
@@ -402,7 +460,7 @@ def attach(app: FastAPI) -> None:
 
         # `Mcp-Session-Id` correlates the `initialize` handshake (carrying
         # `clientInfo.name`) with later `tools/call` POSTs. Assigned at initialize
-        # when the client sent none (in _dispatch) and echoed on every answer this
+        # when the client sent none (in _dispatch_one) and echoed on every answer this
         # endpoint returns, refusals included, so clients keep sending it — that
         # round-trip drives the provenance cache.
         session_id = request.headers.get("mcp-session-id")
@@ -463,10 +521,10 @@ def attach(app: FastAPI) -> None:
                 message=f"missing bearer token ({gated} requires auth in mcp_auth_mode={mode!r})",
             )
 
-        async def _dispatch(req: Any) -> dict[str, Any] | None:
+        async def _dispatch_one(req: Any) -> dict[str, Any] | None:
             nonlocal session_id
             if not isinstance(req, dict):
-                return await _handle_request(req)  # Invalid Request, per entry
+                return await _dispatch_request(req)  # Invalid Request, per entry
             method = req.get("method", "")
             # Capture the client's self-reported name from the initialize
             # handshake and cache it against this session so later
@@ -475,14 +533,11 @@ def attach(app: FastAPI) -> None:
                 # Session ids are server-assigned at initialize; without
                 # issuing one here clients never send the header back and the
                 # session→agent cache can never be read.
+                client = _initialize_client_name(req)
                 if not session_id:
-                    session_id = new_session_id(_initialize_client_name(req))
+                    session_id = new_session_id(client)
                 response.headers["Mcp-Session-Id"] = session_id
-                params = req.get("params")
-                if isinstance(params, dict):
-                    client_info = params.get("clientInfo")
-                    if isinstance(client_info, dict):
-                        _remember_client_for_session(session_id, client_info.get("name"))
+                _remember_client_for_session(session_id, client)
             client_name = _resolve_client_name(req, session_id)
             # One read of the selectors, so routing, the screen and the call agree.
             listing = _listing_params(request)
@@ -499,7 +554,7 @@ def attach(app: FastAPI) -> None:
                 )
                 if screened is not None:
                     return classify_tool_errors(screened)
-            return await _handle_request(
+            return await _dispatch_request(
                 req,
                 auth,
                 client_name,
@@ -507,7 +562,12 @@ def attach(app: FastAPI) -> None:
                 **listing,
             )
 
+        _dispatch = partial(
+            _gate_and_observe, headers=request.headers, dispatch=_dispatch_one, auth=auth
+        )
+
         if isinstance(payload, list):
+            invocation.mark_batch_request(auth)
             responses = await _dispatch_batch(payload, _dispatch)
             return responses if responses else _accepted(response)
 

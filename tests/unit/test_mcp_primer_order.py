@@ -135,6 +135,24 @@ def test_a_plugin_connection_gets_one_paragraph_and_the_profile(
     )
 
 
+def test_the_primer_on_a_plugin_connection_names_no_tool_its_listing_leaves_out() -> None:
+    """A plugin connection's listing leaves out the tools its hooks run. The `loom`
+    prompt serves the primer there, and names each such op by its `loom_op` call."""
+    plain = asyncio.run(mcp_primer._loom_primer_text(object(), toolset="coding"))
+    assert "`loom_context_pack`" in plain and "`loom_working_memory_set`" in plain
+    for profile in ("plugin", "plugin-memory"):
+        text = asyncio.run(
+            mcp_primer._loom_primer_text(object(), toolset="coding", schema_profile=profile)
+        )
+        rules, inlined = _split(text)
+        assert inlined == _split(plain)[1]
+        assert "`context.pack` (via loom_op)" in rules
+        assert "`working_memory.set` (via loom_op)" in rules
+        assert "`loom_memory_set`" in rules and "`loom_search`" in rules
+        for unlisted in ("loom_context_pack", "loom_working_memory_set", "loom_activate"):
+            assert unlisted not in rules, (profile, unlisted)
+
+
 def test_a_plugin_connection_is_asked_for_no_first_call_and_a_plain_one_is(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -217,9 +235,11 @@ def test_a_plugin_connection_that_loads_on_demand_is_told_nothing_about_the_code
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A plugin's headers helper sends `X-Loom-Tool-Loading: on-demand`. The listing
-    then marks no schema to load upfront, and the paragraph has no sentence about the
-    code tools: the memory sentence alone, and nothing in code mode. Another profile
-    reads no such header, and a deployment's explicit list still loads its tools."""
+    then marks the pre-edit read alone to load upfront where the request is bound to a
+    repository, and no schema where it is not. Either way the paragraph has no
+    sentence about the code tools: the memory sentence alone, and nothing in code
+    mode. Another profile reads no such header, and a deployment's explicit list still
+    loads its tools."""
 
     def said(profile: str | None, toolset: str = "coding") -> tuple[str, set[str]]:
         text = asyncio.run(
@@ -235,11 +255,19 @@ def test_a_plugin_connection_that_loads_on_demand_is_told_nothing_about_the_code
     try:
         for header in ("on-demand", " On-Demand "):
             set_tool_loading(header)
-            both, upfront = said("plugin")
-            assert not upfront
-            assert both == before["plugin-memory"][0] and "loom_code" not in both
-            assert said("plugin-code") == ("", set())
-            assert said("plugin-memory") == before["plugin-memory"]
+            memory = before["plugin-memory"][0]
+            assert "loom_code" not in memory
+            for repository, loaded in (
+                ("acme/code-repo", {"loom_code_edit_context"}),
+                (None, set()),
+            ):
+                scope = set_code_scope(repository)
+                try:
+                    assert said("plugin") == (memory, loaded), repository
+                    assert said("plugin-code") == ("", loaded), repository
+                    assert said("plugin-memory") == (memory, set()), repository
+                finally:
+                    reset_code_scope(scope)
             # a profile whose instructions name its upfront tools keeps both
             assert {profile: said(profile) for profile in others} == others
         # the deployment's own list is loaded whatever the client asks

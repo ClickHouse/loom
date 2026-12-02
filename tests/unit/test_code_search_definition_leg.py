@@ -5,13 +5,18 @@ it. The innermost frames of a pasted Python traceback are read by file and name 
 served there first, each as the chunk that holds its source line, and the names are
 then read outside the traceback. A caller that searches with the opening of a report
 sends the report for the leg to read. A plain word is never looked up, an owner is
-kept as written, an ambiguous name is dropped, and the fusion, every stage that orders
-the ranking and the confidence of the other units are those of the same search without
-the leg."""
+kept as written, an ambiguous name is dropped, a name the text only calls from pasted
+Python names no method, and the fusion, every stage that orders the ranking and the
+confidence of the other units are those of the same search without the leg. The
+functions that hold a hyphenated literal or a long option the text marks as code,
+read from chunk content as whole tokens, take the places the frames and names leave."""
 
 from __future__ import annotations
 
 import asyncio
+import logging
+import re
+import uuid
 from typing import Any
 from unittest.mock import patch
 
@@ -19,22 +24,34 @@ import pytest
 from clickhouse_connect.driver.binding import format_bind_value
 
 from server.code.app import search as cs
+from server.code.app import search_legs
 from server.code.app.search.definitions import (
     _CONTINUED,
+    _LITERAL_CHUNKS,
+    _LITERAL_SECONDS,
     _MAX_FRAMES,
+    _MAX_LITERALS,
     _MAX_NAMES,
     _SYMBOLS_PER_NAME,
     _held_definitions,
+    _literal_seconds,
     _place_definitions,
     _traces,
     frame_definitions,
+    literal_definitions,
     named_definitions,
 )
 from server.code.app.symbol.trace import _MAX_PATH_PARTS, python_frame_paths
-from server.code.domain.idents import spelled_names
+from server.code.domain.idents import (
+    _MAX_LITERAL_CHARS,
+    marked_literals,
+    spelled_names,
+    whole_literal_pattern,
+)
 from server.code.domain.search_scope import build_scope
 from server.code.domain.units import CodeUnit
 from server.code.store.index import CodeRepo
+from server.core.ch import statement_timeout_var
 from server.core.ch_params import FIELD_BYTES
 from server.core.datetimes import naive_utc_now
 from server.llm.client import LLMResult
@@ -46,7 +63,11 @@ pytestmark = pytest.mark.usefixtures("scalar_code_repo")
 
 
 def _names(query: str, limit: int = 32) -> list[str]:
-    return [".".join(name) for name in spelled_names(query, limit)]
+    return [".".join(name) for name in spelled_names(query, limit)[0]]
+
+
+def _pasted_calls(query: str, limit: int = 32) -> list[str]:
+    return sorted(name[0] for name in spelled_names(query, limit)[1])
 
 
 # ---- the names a query spells out ---------------------------------------------------
@@ -137,6 +158,138 @@ def test_names_come_in_reading_order_once_each_and_stop_at_the_limit() -> None:
     query = "bulk_update() then save_base then self.bulk_update again and `bulk_update`"
     assert _names(query) == ["bulk_update", "save_base"]
     assert _names("a_b c_d e_f g_h", limit=2) == ["a_b", "c_d"]
+
+
+_PASTED = """\
+`str.len()` is off by one, see `pad_to`.
+
+```Python
+import pkg
+from pkg.signing import dumps
+
+class Report(pkg.Base):
+    def render(self, rows):
+        self.pad_to(len(rows))
+        return dumps(Query(rows).combine(rows))
+
+report = Report()
+print(render_all(report), len(report.rows))
+```
+
+It prints nothing. Calling render() by hand works.
+"""
+
+
+def test_a_name_only_called_without_a_receiver_in_pasted_python_is_told_apart() -> None:
+    assert _names(_PASTED) == [
+        "str.len",
+        "pad_to",
+        "pkg.signing",
+        "Report",
+        "pkg.Base",
+        "render",
+        "len",
+        "dumps",
+        "Query",
+        "print",
+        "render_all",
+        "report.rows",
+    ]
+    # `pad_to` is backticked and called on `self`; `render` is defined by the code and
+    # called in a sentence; `Report` is defined there; `str.len` has an owner
+    assert _pasted_calls(_PASTED) == ["Query", "dumps", "len", "print", "render_all"]
+    # a receiver in the code, a spelling in the prose or the name's own `def` line each
+    # make it a name like any other
+    assert _pasted_calls("```python\nself.len()\nlen(rows)\n```") == []
+    assert _pasted_calls("`len()` is wrong\n```python\nlen(rows)\n```") == []
+    assert _pasted_calls("```python\nlen(rows)\n```\nlen() is wrong") == []
+    assert _pasted_calls("```python\nasync def  save_all(rows):\n    save_all(rows)\n```") == []
+    assert _pasted_calls("```python\nundef save_all(rows)\n```") == ["save_all"]
+    # a name that is not called is not one, in the code or outside it
+    assert _pasted_calls("```python\nsorted(rows, key=sort_key)\n```") == ["sorted"]
+    # a mention past the last name kept is still read
+    assert _pasted_calls("```py\nlen(rows)\n```\na_b then `len()`", limit=1) == []
+    assert _names("```py\nlen(rows)\n```\na_b then `len()`", limit=1) == ["len"]
+
+
+def test_only_a_fenced_block_marked_as_python_is_pasted_python() -> None:
+    def fenced(opening: str, closing: str = "```") -> list[str]:
+        return _pasted_calls(f"It fails.\n{opening}\nlen(rows)\n{closing}\n")
+
+    assert fenced("```python") == fenced("```py") == fenced("~~~ Python3", "~~~") == ["len"]
+    # as a browser sends it, indented under a list item, or cut before its closing fence
+    assert fenced("```python\r", "```\r") == fenced("  ```python", "  ```") == ["len"]
+    assert _pasted_calls("```python\nlen(rows)") == ["len"]
+    # a fence that names no language, or another one, may hold output: `len()` in an
+    # error message is how the message spells a method
+    assert fenced("```") == fenced("```pytb") == fenced("```python-traceback") == []
+    assert fenced("```console") == fenced("```cpp") == []
+    # the block ends at its closing fence, and a line of the query is no block
+    assert _pasted_calls("```python\nx = 1\n```\nlen(rows) fails") == []
+    assert _pasted_calls("see ```python len(rows) ```") == []
+    assert _pasted_calls("len(rows) fails") == []
+
+
+def test_what_a_python_block_holds_besides_its_code_is_no_pasted_python() -> None:
+    def block(line: str, indent: str = "") -> list[str]:
+        lines = ["```python", ">>> obj.save(force=True)", line, "```"]
+        return _pasted_calls("\n".join(indent + each for each in lines))
+
+    # a session or an error pasted under the reproducer: the interpreter's line, one
+    # with the module of its class, pytest's, and each in a block under a list item
+    assert block("ValueError: save() prohibited to prevent data loss") == []
+    assert block("pkg.errors.Unsaved: save() prohibited") == []
+    assert block("E   ValueError: save() prohibited") == []
+    assert block("ValueError: save() prohibited", indent="  ") == []
+    # a traceback with no frame in a file is not taken out before the names are read
+    stdin = 'Traceback (most recent call last):\n  File "<stdin>", line 1, in <module>'
+    assert block(f"{stdin}\nValueError: save() prohibited") == []
+    # a warning leads with the path of its line
+    assert block("/app/x.py:3: DeprecationWarning: save() is deprecated") == []
+    assert block("  ./x-y/x.py:3: UserWarning: save() is deprecated") == []
+    # a comment and a string spell a method like a sentence does; the code beside them
+    # is still pasted Python, and so is a call in a line that only has a colon further in
+    assert block("obj.save()  # save() should not raise") == []
+    assert block('print("save() failed")') == ["print"]
+    assert block("log('save() failed', len(rows))") == ["len", "log"]
+    assert block('"""\nsave() must not raise.\n"""\nlen(rows)') == ["len"]
+    assert block("ValueError: save() prohibited\nlen(rows)") == ["len"]
+    assert block("for row in rows: save(row)") == ["save"]
+    assert block("rows = {'key': load(path)}") == ["load"]
+    # a quote in a comment opens no string, a `#` in a string no comment, and an
+    # escaped quote does not close its string
+    assert block("# don't\nsave(row)  # isn't") == ["save"]
+    assert block('print("# of rows", len(rows))') == ["len", "print"]
+    assert block(r'print("a \" save() b", len(rows))') == ["len", "print"]
+    # a string that never closes ends with its line, or with the block when it opens
+    # with three quotes; one continued over a line end goes on, with either line end
+    # and either quote
+    assert block("print('save() failed\nlen(rows)") == ["len", "print"]
+    assert block('"""save() failed\nlen(rows)') == []
+    continued = "print('a\\\nsave() b', len(rows))"
+    for line in (continued, continued.replace("'", '"')):
+        assert block(line) == ["len", "print"], line
+        pasted = f"```python\n{line}\n```".replace("\n", "\r\n")
+        assert _pasted_calls(pasted) == ["len", "print"], line
+    # a string the text was cut in after a backslash ends with the text
+    assert _pasted_calls("```python\nlog('save() failed \\") == ["log"]
+    assert _pasted_calls('```python\nlog("save() failed \\') == ["log"]
+    # a call inside an f-string is in a string: it is read as one outside a block
+    assert block("print(f'saved: {save(row)}')") == ["print"]
+    # code has the shape of a line of output in these, and its call is read as one
+    # outside a block too
+    for code in (
+        "rows: list = load(path)",
+        "rows: list = field(default_factory=load)",
+        "else: load(path)",
+        "try: load(path)",
+        "finally: load(path)",
+        "    key: load(path),",
+    ):
+        assert block(code) == [], code
+    assert block("file.py:12: UserWarning: load() is slow") == []
+    # output that leads with no name and colon cannot be told from code
+    assert block("save() was called twice") == ["save"]
 
 
 # ---- the definitions read for them --------------------------------------------------
@@ -285,7 +438,7 @@ def test_an_owner_the_symbol_table_does_not_record_names_nothing() -> None:
     # a module of another library: the repository's `dumps` is not `json.dumps`
     assert (
         named_definitions(
-            spelled_names("json.dumps(payload) raises", 32), _SYMBOLS, asks_tests=False
+            spelled_names("json.dumps(payload) raises", 32)[0], _SYMBOLS, asks_tests=False
         )
         == []
     )
@@ -294,11 +447,76 @@ def test_an_owner_the_symbol_table_does_not_record_names_nothing() -> None:
     assert named_definitions([_name("SubQuery.combine")], _SYMBOLS, asks_tests=False) == []
     # the same members named alone, or behind a receiver, are read
     assert named_definitions(
-        spelled_names("dumps(payload) raises", 32), _SYMBOLS, asks_tests=False
+        spelled_names("dumps(payload) raises", 32)[0], _SYMBOLS, asks_tests=False
     ) == [[("pkg/signing.py", "pkg.signing::dumps")]]
     assert named_definitions(
-        spelled_names("self.combine() fails", 32), _SYMBOLS, asks_tests=False
+        spelled_names("self.combine() fails", 32)[0], _SYMBOLS, asks_tests=False
     ) == [[("pkg/query.py", "pkg.query::Query::combine"), ("pkg/tree.py", "pkg.tree::Q::combine")]]
+
+
+def _reached(query: str, symbols: list[dict[str, Any]]) -> list[str]:
+    names, pasted_calls = spelled_names(query, 32)
+    found = named_definitions(names, symbols, pasted_calls=pasted_calls, asks_tests=False)
+    return [d[1] for name in found for d in name]
+
+
+def test_a_name_only_called_from_pasted_python_names_no_method() -> None:
+    symbols = [
+        _sym("len", "pkg.accessor::StringAccessor::len", "pkg/accessor.py"),
+        _sym("pad_to", "pkg.report::Base::pad_to", "pkg/report.py"),
+        _sym("render", "pkg.report::Base::render", "pkg/report.py"),
+        _sym("dumps", "pkg.signing::dumps", "pkg/signing.py"),
+        _sym("Query", "pkg.query::Query", "pkg/query.py"),
+        _sym("render_all", "pkg.report::render_all", "pkg/report.py"),
+        _sym("render_all", "pkg.report::Base::render_all", "pkg/report.py"),
+    ]
+    # `len(rows)` is the builtin: the one `len` of the repository is a method, which
+    # no bare call reaches. The method called on `self`, the one the prose calls, the
+    # function, the class and the function of the two `render_all` are named as before
+    assert _reached(_PASTED, symbols) == [
+        "pkg.report::Base::pad_to",
+        "pkg.report::Base::render",
+        "pkg.signing::dumps",
+        "pkg.query::Query",
+        "pkg.report::render_all",
+    ]
+    # the same call outside a Python block, or beside a spelling in the prose, names
+    # the method as it did
+    method = ["pkg.accessor::StringAccessor::len"]
+    assert _reached("len(rows) is off by one", symbols) == method
+    assert _reached("```\nlen(rows)\n```", symbols) == method
+    assert _reached("`len` is off by one\n```python\nlen(rows)\n```", symbols) == method
+    assert _reached("```python\nself.len()\n```", symbols) == method
+    # and so does the message of an exception pasted under the code, a comment and a
+    # string
+    session = "```python\n>>> rows.len()\nTypeError: len() takes no arguments\n```"
+    assert _reached(session, symbols) == method
+    assert _reached("```python\nrows.len()  # len() must not raise\n```", symbols) == method
+    assert _reached('```python\nprint("len() failed")\n```', symbols) == method
+    # a function nested in another, or a class in a class, is not reached either
+    nested = [
+        _sym("helper", "pkg.a::outer::helper", "pkg/a.py"),
+        _sym("Meta", "pkg.a::Model::Meta", "pkg/a.pyi"),
+    ]
+    assert _reached("```python\nhelper(Meta())\n```", nested) == []
+    assert _reached("helper(Meta())", nested) == ["pkg.a::outer::helper", "pkg.a::Model::Meta"]
+    # a notebook is Python too: its method is left out and its function is named
+    notebook = [
+        _sym("len", "nb.__notebook__::Rows::len", "nb.ipynb"),
+        _sym("load", "nb.__notebook__::load", "nb.ipynb"),
+    ]
+    assert _reached("```python\nlen(load(path))\n```", notebook) == ["nb.__notebook__::load"]
+    # a definition in another language stays: the rule reads Python's scopes
+    other = [_sym("len", "pkg::Buffer::len", "src/buffer.cpp")]
+    assert _reached("```python\nlen(rows)\n```", other) == ["pkg::Buffer::len"]
+    # the definitions are counted before the methods are left out: a name defined in
+    # too many places does not start to say where
+    crowd = [
+        _sym("load", "pkg.io::load", "pkg/io.py"),
+        *[_sym("load", f"pkg.m{i}::C{i}::load", f"pkg/m{i}.py") for i in range(3)],
+    ]
+    assert _reached("```python\nload(path)\n```", crowd) == []
+    assert _reached("```python\nload(path)\n```", crowd[:3]) == ["pkg.io::load"]
 
 
 def test_definitions_follow_the_query_order_within_the_prefix_and_the_bound() -> None:
@@ -978,6 +1196,26 @@ def test_a_name_spelled_with_its_owner_is_served_before_the_first_other_name() -
     assert served(astropy, report) == ["_format_float"]
 
 
+def test_a_builtin_called_in_a_pasted_reproducer_takes_no_place() -> None:
+    repo = _Defined(
+        ("pkg/accessor.py", "pkg.accessor::StringAccessor::len"),
+        ("pkg/concat.py", "pkg.concat::concat"),
+    )
+    reproducer = "rows = concat([a, b])\nprint(len(rows.data))\n"
+    # the reproducer's `len` is not the accessor's method, and the function it calls
+    # is the first name with a definition
+    report = f"Concatenating runs out of memory.\n\n```python\n{reproducer}```\n"
+    assert _framed_leg(repo, report) == (["pkg.concat::concat"], {"named_definitions": 1})  # type: ignore[arg-type]
+    # with no other name defined, the leg serves nothing in the method's place
+    only = _Defined(("pkg/accessor.py", "pkg.accessor::StringAccessor::len"))
+    assert _framed_leg(only, report) == ([], {})  # type: ignore[arg-type]
+    # the same lines outside a Python block are read as before
+    assert _framed_leg(only, f"Concatenating runs out of memory.\n{reproducer}") == (  # type: ignore[arg-type]
+        ["pkg.accessor::StringAccessor::len"],
+        {"named_definitions": 1},
+    )
+
+
 def _unit(cid: str, score: float) -> CodeUnit:
     return CodeUnit(unit_id=cid, path=f"src/{cid}.cpp", score=score, via="lexical")
 
@@ -1009,6 +1247,329 @@ def test_a_named_definition_is_served_after_the_first_unit_at_its_score() -> Non
 def test_a_unit_only_the_definition_leg_found_says_so() -> None:
     held = _held_definitions([_row("a"), _row("d")], [_unit("a", 0.03)])
     assert [(u.unit_id, u.via) for u in held] == [("d", "definition")]
+
+
+# ---- the literals a query marks as code ----------------------------------------------
+
+
+def test_a_marked_hyphenated_token_or_a_long_option_is_a_literal() -> None:
+    assert marked_literals("the `unnecessary-lambda` message is wrong", 8) == ["unnecessary-lambda"]
+    assert marked_literals("raises \"too-many-branches\" and 'line-too-long'", 8) == [
+        "too-many-branches",
+        "line-too-long",
+    ]
+    # a quote after a letter is a string of pasted code
+    assert marked_literals('headers[b"content-type"]', 8) == ["content-type"]
+    # a long option is read as the code that reads it spells it, and as spelled only
+    # where the text also quotes its name
+    assert marked_literals("tool --jobs=4 --known-third-party=re src/", 8) == ["known_third_party"]
+    assert marked_literals("`--dry-run` does nothing", 8) == ["dry_run"]
+    assert marked_literals("`output-format` is ignored: --output-format=text", 8) == [
+        "output-format",
+        "output_format",
+    ]
+    # in reading order, once each, up to the limit
+    text = "`line-too-long`, --dry-run, 'line-too-long' and `too-many-branches`"
+    assert marked_literals(text, 8) == ["line-too-long", "dry_run", "too-many-branches"]
+    assert marked_literals(text, 2) == ["line-too-long", "dry_run"]
+    # up to the longest an id is: a longer token is bound into no statement
+    longest = "a-" + "b" * (_MAX_LITERAL_CHARS - 2)
+    assert marked_literals(f"`{longest}` '{longest}b' --{longest}b", 8) == [longest]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "`data_var` and `__exact`",  # underscores alone: a name
+        '`np.dtypes.StringDType` and "4.1.0-dev0"',  # a dot
+        "`2024-01-15` and `1-2-3456`",  # digits alone, or opening with one
+        "unnecessary-lambda in the title, (unnecessary-lambda) in the output",  # not marked
+        "a well-known issue: don't re-run it, it's read-only",  # apostrophes are no quotes
+        "the 'don't-care' state and the 'o'clock-ish' one",  # nor is one inside a word
+        "`utf-8` and 'en-US'",  # short
+        f"`{'-'.join(['word'] * 20)}`",  # longer than an id: a generated key
+        "tool --verbose --jobs=4",  # a long option of one word is a plain word
+        "| a |\n|---|\n--- a/some-file.py\n-- not-an-option",  # a rule, a diff header, a dash
+    ],
+)
+def test_a_token_without_a_hyphen_or_a_mark_is_no_literal(text: str) -> None:
+    assert marked_literals(text, 8) == []
+
+
+def test_a_literal_is_matched_as_a_whole_token() -> None:
+    def holds(content: str, literal: str = "unnecessary-lambda") -> bool:
+        return bool(re.search(whole_literal_pattern(literal), content))
+
+    assert holds('self.add_message("unnecessary-lambda", node=node)')
+    assert holds("unnecessary-lambda") and holds("# emits unnecessary-lambda\n")
+    # a hyphen is a character of the token: a longer id is another id
+    assert not holds('"unnecessary-lambda-assignment"')
+    assert not holds('"no-unnecessary-lambda"') and not holds("unnecessary-lambda_x")
+    assert holds("known_third_party=config.known_third_party", "known_third_party")
+    assert not holds("known_third_party_x = 1", "known_third_party")
+
+
+def _chunk(path: str, scope: str, start: int, content: str, **columns: Any) -> str:
+    """The insert of one chunk of the namespace the literal read is asked for."""
+    row = {"org": "o", "namespace": "n", "embedding_model": "m", "kind": "function", **columns}
+    row |= {"path": path, "scope": scope, "start_line": start, "end_line": start + 9}
+    row |= {"chunk_id": str(uuid.uuid5(uuid.NAMESPACE_URL, f"{path}:{scope}:{start}"))}
+    values = ", ".join(f"'{value}'" for value in row.values())
+    return (
+        f"INSERT INTO loom.code_chunks ({', '.join(row)}, content, embedding) "
+        f"VALUES ({values}, $${content}$$, arrayResize([0.1], 3072, 0.1))"
+    )
+
+
+_EMITS = 'self.add_message("unnecessary-lambda", node=node)'
+_INDEXED = [
+    _chunk("pkg/base.py", "pkg.base::Checker::visit_lambda", 532, _EMITS),
+    # the table that declares the id, in a class body and at module level
+    _chunk("pkg/base.py", "pkg.base::Checker", 115, _EMITS, kind="class_skeleton"),
+    _chunk("pkg/base.py", "", 100, _EMITS, kind="other"),
+    # a longer id and a chunk of another namespace
+    _chunk("pkg/other.py", "pkg.other::check", 10, '"unnecessary-lambda-assignment"'),
+    _chunk("pkg/else.py", "pkg.else::visit", 1, _EMITS, namespace="other"),
+    # tests, under a test directory and beside their source, and vendored code
+    _chunk("tests/test_base.py", "tests.test_base::test_it", 1, _EMITS),
+    _chunk("pkg/base_test.go", "pkg::TestVisit", 1, _EMITS),
+    _chunk("pkg/base.test.ts", "visits", 1, _EMITS),
+    _chunk("contrib/lint/base.py", "lint.base::visit", 1, _EMITS),
+    # a function that was deleted: its last version is the tombstone
+    _chunk("pkg/gone.py", "pkg.gone::visit", 1, _EMITS, version=1),
+    _chunk("pkg/gone.py", "pkg.gone::visit", 1, _EMITS, version=2, tombstoned_at="2000-01-01"),
+    _chunk("pkg/imports.py", "pkg.imports::Imports::__init__", 447, "x = config.known_third_party"),
+    _chunk("pkg/imports.py", "pkg.imports::Imports::other", 500, "known_third_party_x = 1"),
+    # one function that holds both literals
+    _chunk("pkg/zz.py", "pkg.zz::both", 1, "known_third_party = 'unnecessary-lambda'"),
+]
+
+
+@needs_clickhouse
+@pytest.mark.asyncio
+async def test_the_literal_read_returns_the_functions_that_hold_a_whole_literal() -> None:
+    repo = CodeRepo(  # type: ignore[arg-type]
+        LocalCH("SET enable_quantized_codec = 1", ddl("code_chunks"), *_INDEXED)
+    )
+    literals = ["unnecessary-lambda", "known_third_party"]
+
+    async def read(per_literal: int = 8, **kw: Any) -> list[tuple[str, str]]:
+        rows = await repo.literal_function_chunks(
+            "o", "n", "m", literals, per_literal=per_literal, **kw
+        )
+        assert all(row["kind"] == "function" and row["content"] for row in rows)
+        return [(row["literal"], row["scope"]) for row in rows]
+
+    assert await read() == [
+        ("unnecessary-lambda", "pkg.base::Checker::visit_lambda"),
+        ("unnecessary-lambda", "pkg.zz::both"),
+        ("known_third_party", "pkg.imports::Imports::__init__"),
+        ("known_third_party", "pkg.zz::both"),
+    ]
+    # the bound is each literal's own, in path order: a path left out takes no row of it
+    assert await read(per_literal=1) == [
+        ("unnecessary-lambda", "pkg.base::Checker::visit_lambda"),
+        ("known_third_party", "pkg.imports::Imports::__init__"),
+    ]
+    assert await read(path_prefix="pkg/z") == [
+        ("unnecessary-lambda", "pkg.zz::both"),
+        ("known_third_party", "pkg.zz::both"),
+    ]
+    assert await read(scope=build_scope(path_globs=["pkg/imports.py"])) == [
+        ("known_third_party", "pkg.imports::Imports::__init__")
+    ]
+
+
+def _held(literal: str, path: str, scope: str, start: int, content: str = "") -> dict[str, Any]:
+    return {**_fn(path, scope, start, start + 9, content), "literal": literal}
+
+
+def test_a_literal_held_by_too_many_functions_is_dropped() -> None:
+    def served(literals: list[str], rows: list[dict[str, Any]]) -> list[str]:
+        return [row["chunk_id"] for row in literal_definitions(literals, rows)]
+
+    three = [_held("line-too-long", f"pkg/m{i}.py", f"pkg.m{i}::check", 1) for i in range(3)]
+    assert served(["line-too-long"], three[::-1]) == [row["chunk_id"] for row in three]
+    four = [*three, _held("line-too-long", "pkg/m3.py", "pkg.m3::check", 1)]
+    assert served(["line-too-long"], four) == []
+    # the chunks of one long function are one definition, served as the first that holds it
+    long = [
+        _held("line-too-long", "pkg/m0.py", "pkg.m0::check", 90, f"{_CONTINUED}def check"),
+        _held("line-too-long", "pkg/m0.py", "pkg.m0::check", 50, f"{_CONTINUED}def check"),
+    ]
+    assert served(["line-too-long"], long) == ["pkg/m0.py:pkg.m0::check:50"]
+    # a read that stopped at its bound does not say how many hold the literal
+    table = [_held("dry_run", "pkg/opts.py", "pkg.opts::table", n) for n in range(_LITERAL_CHUNKS)]
+    assert served(["dry_run"], table) == [] and len(served(["dry_run"], table[1:])) == 1
+    # an ambiguous literal takes nothing from another; the query's order of mention decides
+    one = _held("dry_run", "pkg/run.py", "pkg.run::main", 7)
+    assert served(["dry-run", "dry_run", "line-too-long"], [*four, one]) == [one["chunk_id"]]
+    assert served(["dry_run", "line-too-long"], [*three, one])[0] == one["chunk_id"]
+    # a function two literals name takes one place
+    both = {**one, "literal": "dry-run"}
+    assert served(["dry-run", "dry_run"], [one, both]) == [one["chunk_id"]]
+
+
+class _Literal(_Defined):
+    """The leg's reads over definitions and the functions that hold a literal."""
+
+    def __init__(self, held: list[dict[str, Any]], *definitions: tuple[str, str]) -> None:
+        super().__init__(*definitions)
+        self.held = held
+        self.read: dict[str, Any] = {}
+
+    async def literal_function_chunks(self, org, ns, model, literals, *, per_literal, **kw):
+        self.read = {"literals": literals, "per_literal": per_literal}
+        self.read["seconds"] = statement_timeout_var.get()
+        return [row for row in self.held if row["literal"] in literals]
+
+
+_READS_OPTION = _held("known_third_party", "pkg/imports.py", "pkg.imports::Imports::__init__", 447)
+
+
+def test_the_function_that_reads_a_long_option_is_served_by_its_underscore_form() -> None:
+    repo = _Literal([_READS_OPTION])
+    report = (
+        "Options are ignored\n\n```shell\ntool --enable=C0411 --known-third-party=re a.py\n```\n"
+    )
+    assert _framed_leg(repo, report) == (  # type: ignore[arg-type]
+        ["pkg.imports::Imports::__init__"],
+        {"literal_definitions": 1},
+    )
+    assert repo.read["literals"] == ["known_third_party"]
+    assert repo.read["per_literal"] == _LITERAL_CHUNKS
+    # no key bounds the read, so ClickHouse stops it at the leg's own bound
+    assert repo.read["seconds"] == _LITERAL_SECONDS
+    # a text that marks no literal adds no read
+    repo = _Literal([_READS_OPTION])
+    assert _framed_leg(repo, "why is known-third-party ignored") == ([], {})  # type: ignore[arg-type]
+    assert repo.read == {}
+    # and no more literals are read than the bound
+    repo = _Literal([])
+    _framed_leg(repo, " ".join(f"`rule-number-{i}`" for i in range(20)))  # type: ignore[arg-type]
+    assert len(repo.read["literals"]) == _MAX_LITERALS
+
+
+def test_a_literal_quoted_only_inside_a_traceback_is_not_read() -> None:
+    held = [_held("quota-exceeded", "pkg/quota.py", "pkg.quota::check", 3)]
+    trace = (
+        "Traceback (most recent call last):\n"
+        '  File "/repo/pkg/api.py", line 12, in send\n'
+        '    raise QuotaError("quota-exceeded")\n'
+        "pkg.errors.QuotaError: 'quota-exceeded' for the tenant\n"
+    )
+    repo = _Literal(held)
+    assert _framed_leg(repo, trace) == ([], {})  # type: ignore[arg-type]
+    assert repo.read == {}
+    # the prose around the traceback is read
+    report = f"`quota-exceeded` is raised under the limit\n\n{trace}"
+    assert _framed_leg(_Literal(held), report) == (  # type: ignore[arg-type]
+        ["pkg.quota::check"],
+        {"literal_definitions": 1},
+    )
+
+
+def test_a_literal_takes_a_place_the_frames_and_the_names_leave() -> None:
+    emits = [
+        _held("unnecessary-lambda", "pkg/base.py", "pkg.base::Checker::visit_lambda", 532),
+        _held("unnecessary-lambda", "pkg/lint.py", "pkg.lint::report", 20),
+    ]
+    named = [("pkg/a.py", "pkg.a::Query::combine"), ("pkg/b.py", "pkg.b::Raw::combine")]
+    report = "combine() raises `unnecessary-lambda` on a rebound name"
+    # the two definitions of the name first, then the first function that holds the literal
+    assert _framed_leg(_Literal(emits, *named), report) == (  # type: ignore[arg-type]
+        ["pkg.a::Query::combine", "pkg.b::Raw::combine", "pkg.base::Checker::visit_lambda"],
+        {"named_definitions": 2, "literal_definitions": 1},
+    )
+    # a function the name already placed is not counted twice
+    same = [{**emits[0], "chunk_id": "pkg/a.py:pkg.a::Query::combine"}, emits[1]]
+    assert _framed_leg(_Literal(same, *named), report) == (  # type: ignore[arg-type]
+        ["pkg.a::Query::combine", "pkg.b::Raw::combine", "pkg.lint::report"],
+        {"named_definitions": 2, "literal_definitions": 1},
+    )
+
+    class _NoNames(_Literal):
+        async def symbols_named(self, org, ns, names, *, qualified, per_name):
+            raise RuntimeError("read failed")
+
+    class _NoLiterals(_Literal):
+        async def literal_function_chunks(self, *a: Any, **k: Any):
+            raise RuntimeError("read failed")
+
+    # each lookup adds to the answer and neither gates the other
+    assert _framed_leg(_NoNames(emits, *named), report) == (  # type: ignore[arg-type]
+        ["pkg.base::Checker::visit_lambda", "pkg.lint::report"],
+        {"literal_definitions": 2},
+    )
+    assert _framed_leg(_NoLiterals(emits, *named), report) == (  # type: ignore[arg-type]
+        ["pkg.a::Query::combine", "pkg.b::Raw::combine"],
+        {"named_definitions": 2},
+    )
+
+
+def test_a_literal_read_slower_than_the_leg_window_leaves_the_frames_and_the_names(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from server.code.app.search.definitions import _definition_leg
+
+    class _Slow(_Framed):
+        """A literal read that never returns, under the client's own wait."""
+
+        seconds = 0.0
+        client_timeouts = 0
+
+        async def literal_function_chunks(self, *a: Any, **k: Any) -> list[dict[str, Any]]:
+            self.seconds = statement_timeout_var.get()
+            try:
+                # as the client waits: entered after the leg's bound, for as long
+                async with asyncio.timeout(self.seconds):
+                    await asyncio.sleep(60)
+            except TimeoutError:
+                self.client_timeouts += 1
+                raise
+            return []
+
+    class _Result:
+        legs_timed_out: list[str] = []
+        epistemic = ""
+
+    async def served(repo: _Slow, leg_ms: int) -> list[str]:
+        leg = _definition_leg(
+            repo,  # type: ignore[arg-type]
+            "o",
+            "n",
+            "m",
+            query=f"`quota-exceeded` is raised under the limit\n\n{_REPORT}",
+            run=True,
+            work=work,
+            path_prefix="",
+            scope=None,
+            leg_ms=leg_ms,
+        )
+        legs = {"definition": (leg, [])}
+        (rows,) = await search_legs.run_legs(legs, result=result, work=work, deadline_ms=leg_ms)
+        return [row["scope"] for row in rows]
+
+    # a window shorter than the read's own bound: the read gets its share of it
+    repo, result, work = _Slow(), _Result(), {}
+    with caplog.at_level(logging.INFO, logger="server.code.app.search.definitions"):
+        assert asyncio.run(served(repo, 400)) == [
+            "pkg.query::Query::_merge",
+            "pkg.query::Query::combine",
+            "pkg.query::RawQuery::combine",
+        ]
+    assert result.legs_timed_out == [] and "legs_timed_out" not in work
+    assert (work["frame_definitions"], work["named_definitions"]) == (2, 1)
+    assert repo.seconds == 0.2 and work["leg_phase_ms"] < 400
+    # the read reaching its bound is an answer: the client's wait did not end, and
+    # nothing is logged as a fault
+    assert repo.client_timeouts == 0
+    assert [(r.levelno, r.getMessage()) for r in caplog.records] == [
+        (logging.INFO, "code.search literal lookup stopped at its bound of 0.2 s")
+    ]
+    # without a window, and under a long one, the bound is the read's own
+    assert _literal_seconds(None) == _literal_seconds(5000) == _LITERAL_SECONDS
+    assert _literal_seconds(1) == 0.0005
 
 
 # ---- the leg inside search() --------------------------------------------------------
@@ -1403,3 +1964,37 @@ def test_a_failed_read_degrades_to_the_other_legs() -> None:
     res = _search(_Broken(), "why does parse_quota() fail")
     assert [u.unit_id for u in res.units] == ["a", "c", "b"]
     assert "named_definitions" not in res.retrieval_work
+
+
+def test_a_function_that_holds_a_marked_literal_is_served_after_the_first_unit() -> None:
+    class _Emits(_Repo):
+        async def literal_function_chunks(
+            self, org: str, ns: str, model: str, literals: list[str], **k: Any
+        ) -> list[dict[str, Any]]:
+            self.calls.append("literal_function_chunks")
+            self.kw["literals"], self.kw["scope"] = literals, k["scope"]
+            emits = {"path": "src/e.cpp", "scope": "DB::emit", "literal": literals[0], **_UNIT}
+            return [{"chunk_id": "e", **emits}]
+
+    plain = _search(_Repo(), "how does quota enforcement work")
+    repo = _Emits()
+    res = _search(repo, "why is `quota-exceeded` raised under the limit")
+    assert repo.calls == ["literal_function_chunks"] and repo.kw["literals"] == ["quota-exceeded"]
+    assert [(u.unit_id, u.via) for u in res.units] == [
+        ("a", "both"),
+        ("e", "definition"),
+        ("c", "vector"),
+        ("b", "lexical"),
+    ]
+    scores = {u.unit_id: u.score for u in res.units}
+    assert scores["e"] == scores["a"]
+    assert {u.unit_id: u.score for u in plain.units} == {k: scores[k] for k in "acb"}
+    assert res.retrieval_work["literal_definitions"] == 1
+    assert "literal_definitions=1" in res.score_explanation
+    # a vector-only run skips the read, and a constraint reaches it
+    repo = _Emits()
+    _search(repo, "why is `quota-exceeded` raised under the limit", legs="vector")
+    assert repo.calls == []
+    scope = build_scope(path_globs=["src/**"])
+    _search(repo, "why is `quota-exceeded` raised under the limit", scope=scope)
+    assert repo.kw["scope"] is scope

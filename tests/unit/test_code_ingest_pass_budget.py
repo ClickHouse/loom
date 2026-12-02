@@ -293,7 +293,7 @@ def test_heal_stops_starting_rounds_at_the_budget_and_reports_what_it_attempted(
     paths = [f"src/{i}.cpp" for i in range(6)]
     res = asyncio.run(
         reconcile.heal(
-            object(),
+            _StateRepo(),
             _cfg(),
             "h" * 40,
             paths,
@@ -311,7 +311,7 @@ def test_heal_stops_starting_rounds_at_the_budget_and_reports_what_it_attempted(
     seen.clear()
     res = asyncio.run(
         reconcile.heal(
-            object(),
+            _StateRepo(),
             _cfg(),
             "h" * 40,
             paths[4:],

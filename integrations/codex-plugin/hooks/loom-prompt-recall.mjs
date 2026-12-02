@@ -3,11 +3,14 @@
 //
 // One bounded context.pack(mode=task) restricted to the planes a prompt can
 // use mid-session — memories, decisions, procedures — with the prompt as the
-// query. Injects the plane-tagged blocks the session has not seen, only when
-// memory is not abstaining and its retrieval_confidence clears the bar. Whole
+// query. Injects the records the session has not seen (each plane's under its
+// tag; memories that answer alone under none), only when memory is not
+// abstaining and its retrieval_confidence clears the bar. Whole
 // records (one is cut, at a sentence and with its key, only when it is the one
 // record there is to give), and none that states code as it was before a
-// change the checkout's HEAD already holds (lib/prompt-recall.mjs).
+// change the checkout's HEAD already holds. A record linked to a file of the
+// checkout that the prompt does not name is one line, its key and that file:
+// loom-file-context adds the record at a read of the file (lib/prompt-recall.mjs).
 //
 //   LOOM_PROMPT_RECALL=first           (default) one attempt, on the first qualifying prompt
 //   LOOM_PROMPT_RECALL=on|off          every qualifying prompt | never
@@ -23,8 +26,12 @@
 //                                      when none fits
 
 import fs from "node:fs";
+import path from "node:path";
 import {
   envNumber,
+  envSwitch,
+  gitToplevel,
+  pathUnder,
   planeEnabled,
   postBounded,
   promptRecallMode,
@@ -36,21 +43,26 @@ import {
   runHookMain,
   scheduleExit,
 } from "../lib/loom-client.mjs";
+import { holdPromptRecords } from "../lib/file-context.mjs";
 import { codeLookup, memoryRequested, searchQuery, shouldRecall } from "../lib/prompt-pack.mjs";
 import {
   acceptPack,
   DEFAULT_MAX_CHARS,
   heldCommits,
+  leftToFileHook,
   recallBody,
   recallPayload,
   renderRecall,
 } from "../lib/prompt-recall.mjs";
+import { readCache } from "../lib/repo-scope.mjs";
 import { readJsonFile, sessionStatePath, writeCursor, writeJsonFile } from "../lib/tmp-state.mjs";
 
 // "first" recalls once, when the task is stated, and leaves later lookups to
 // the model: one bounded call per session.
 const MODE = promptRecallMode();
 const ENABLED = planeEnabled("memory") && MODE !== "off";
+// loom-file-context's own switch: off, no read of a file adds a record.
+const FILE_HOOK = envSwitch("LOOM_FILE_CONTEXT", true);
 const MIN_CONF = envNumber("LOOM_PROMPT_RECALL_MIN_CONF", 0.5, { min: 0, max: 1 });
 const TOP_K = Math.round(envNumber("LOOM_PROMPT_RECALL_TOP_K", 3, { min: 1, max: 5 }));
 const BUDGET = Math.round(envNumber("LOOM_PROMPT_RECALL_BUDGET", 600, { min: 200, max: 2000 }));
@@ -60,6 +72,38 @@ const MAX_CHARS = Math.round(envNumber("LOOM_PROMPT_RECALL_MAX_CHARS", DEFAULT_M
 const MAX_DEADLINE_MS = 60000;
 
 const firstMarkerPath = (sessionId) => sessionStatePath("prompt-recall-first", sessionId, { ext: "" });
+
+/** Whether `rel` is a file of the checkout at `root`, as the file hook reads one. */
+function checkoutFile(root, rel) {
+  const abs = path.resolve(root, rel);
+  try {
+    return fs.statSync(abs).isFile() && pathUnder(root, abs) !== null;
+  } catch {
+    return false;
+  }
+}
+
+/** `defer` for renderRecall: for each record of the pack that the file hook
+ *  adds at a read of its file, that file, so the prompt gets its key and the
+ *  file and not the whole record on likeness alone (leftToFileHook). None
+ *  where no file hook follows, for a prompt that asks memory, and outside a
+ *  checkout of a repository this Loom indexes: memory.for_file follows a
+ *  record's links only into the code namespace of the repository its request
+ *  names, the checkout's own (the shared repository entry's primary
+ *  namespace, read from the cache as the file hook reads it), so a place in
+ *  another code namespace is no file of this checkout. git and the cache are
+ *  asked only when the pack lists a place in code. */
+function fileHookDefers(res, prompt, cwd, scope, asksMemory) {
+  const places = res.section_meta?.memories?.code_places;
+  if (!FILE_HOOK || asksMemory || !scope.repo || !places || !Object.keys(places).length) return undefined;
+  const root = gitToplevel(cwd);
+  const entry = root ? readCache(root) : null;
+  const sameOrg = !entry?.org || entry.org === scope.org;
+  const codeNamespace = entry?.indexed && sameOrg ? String(entry.primaryNamespace || "") : "";
+  if (!codeNamespace) return undefined;
+  const isFile = (place) => place.code_namespace === codeNamespace && checkoutFile(root, String(place.path));
+  return (cite) => leftToFileHook(places[cite], prompt, isFile);
+}
 
 export function firstPromptDone(sessionId) {
   return fs.existsSync(firstMarkerPath(sessionId));
@@ -100,7 +144,8 @@ async function main() {
   }
   if (MODE === "first") markFirstPromptDone(payload.session_id);
 
-  const scope = resolveScope(payload.cwd || process.cwd());
+  const cwd = payload.cwd || process.cwd();
+  const scope = resolveScope(cwd);
   // One number for both ends: the hook stops waiting at `bound`, and the server
   // answers with the sections that finished by three quarters of it (`deadline_ms`).
   const bound = Math.min(MAX_DEADLINE_MS, Math.max(1, Math.round(requestTimeoutMs())));
@@ -117,10 +162,22 @@ async function main() {
   const sp = sessionStatePath("prompt-recall", payload.session_id);
   // The commits the pack lists that HEAD has, asked of git together and beside
   // the event's other scripts: the prompt waits a second for them at most.
-  const held = await heldCommits(res, payload.cwd || process.cwd());
+  const held = await heldCommits(res, cwd);
   const holds = (commit) => held.has(commit);
-  const { text, seen: nextSeen } = renderRecall(res, readJsonFile(sp, []), { cap: 3, maxChars: MAX_CHARS, holds });
+  const defer = fileHookDefers(res, prompt, cwd, scope, asksMemory);
+  const {
+    text,
+    seen: nextSeen,
+    whole,
+  } = renderRecall(res, readJsonFile(sp, []), {
+    cap: 3,
+    maxChars: MAX_CHARS,
+    holds,
+    defer,
+  });
   writeJsonFile(sp, nextSeen);
+  // A record given whole here is not printed again at a read of its file.
+  if (FILE_HOOK) holdPromptRecords(payload.session_id, whole);
   scheduleExit(0);
   return text ? recallPayload(text) : undefined;
 }

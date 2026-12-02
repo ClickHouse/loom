@@ -41,7 +41,6 @@ from server.transport.mcp_identity import (
 from server.transport.mcp_op import keep_first_marks
 from server.transport.mcp_op import reachable as loom_op_reachable
 from server.transport.mcp_schemas import (
-    PLUGIN_SCHEMA_PROFILES,
     loads_on_demand,
     plugin_plane,
     resolve_schema_profile,
@@ -53,6 +52,8 @@ from server.transport.mcp_tools import (
     listed_ops,
     mentor_text_for_toolset,
     name_ops_for_toolset,
+    on_demand_upfront,
+    plugin_listing,
     upfront_ops,
 )
 
@@ -359,7 +360,7 @@ async def _loom_primer_text(
     if code_only_listing(toolset, schema_profile):
         rules = _coding_instructions(toolset, defaults, schema_profile=schema_profile)
     else:
-        rules = _loom_rules(toolset, defaults)
+        rules = _loom_rules(toolset, defaults, schema_profile)
     return rules + await _profile_section(auth, defaults)
 
 
@@ -402,9 +403,12 @@ def _linked_history_guidance(task_pack: str | None) -> str:
     )
 
 
-def _loom_rules(toolset: str | None, defaults: dict[str, Any] | None) -> str:
+def _loom_rules(
+    toolset: str | None, defaults: dict[str, Any] | None, schema_profile: str | None = None
+) -> str:
     """The Loom-first rules with the caller's default workspace baked in, naming
-    the tools the connection's ``toolset`` listing carries."""
+    the tools the connection's listing carries (``toolset``, and ``schema_profile``,
+    the URL's own value, for a plugin connection's shorter one)."""
     tool = _tool_refs(toolset)
     collections = knowledge_search_reads_collections()
     if not _bound_coding_connection(toolset):
@@ -456,9 +460,9 @@ def _loom_rules(toolset: str | None, defaults: dict[str, Any] | None) -> str:
     )
     # the defaults clause is the caller's data, so it goes in unrendered
     return keep_first_marks(
-        name_ops_for_toolset(head, toolset)
+        name_ops_for_toolset(head, toolset, schema_profile)
         + _defaults_clause(defaults)
-        + name_ops_for_toolset(tail, toolset)
+        + name_ops_for_toolset(tail, toolset, schema_profile)
     )
 
 
@@ -573,7 +577,7 @@ async def _initialize_instructions(
         return _assistant_primer(await _caller_defaults(auth, assistant=True))
     defaults = await _caller_defaults(auth)
     coding = "coding" in toolset_parts(toolset)
-    if coding and _plugin_connection(schema_profile):
+    if plugin_listing(toolset, schema_profile):
         inlined = auth is not None and inlines_profile(toolset, schema_profile)
         profile = await _profile_section(auth, defaults) if inlined else ""
         return _plugin_instructions(toolset, defaults, schema_profile) + profile
@@ -611,12 +615,9 @@ def inlines_profile(toolset: str | None, schema_profile: str | None) -> bool:
     memory at `initialize`."""
     if assistant_connection(toolset):
         return False
-    return not (_plugin_connection(schema_profile) and code_only_listing(toolset, schema_profile))
-
-
-def _plugin_connection(schema_profile: str | None) -> bool:
-    """Whether the URL names the plugin profile: a coding-agent plugin's connection."""
-    return str(schema_profile or "").lower() in PLUGIN_SCHEMA_PROFILES
+    return not (
+        plugin_listing(toolset, schema_profile) and code_only_listing(toolset, schema_profile)
+    )
 
 
 # What a plugin connection's code tools are for. It names no tool to call first.
@@ -639,12 +640,16 @@ def _plugin_instructions(
     beside it, so a call asked for here is one more request for what the session
     holds. A connection that lists one plane (``schema_profile``, the URL's own
     value) gets that plane's sentence alone. A connection that asks for its schemas
-    on demand and is given none upfront (`loads_on_demand`) gets no sentence about
-    the code tools, so in code mode it gets no text: the plugin's skill listing and
-    the tool names already say what the index is for."""
+    on demand (`loads_on_demand`) and is given none upfront but the pre-edit read
+    its instruction block names (`on_demand_upfront`) gets no sentence about the
+    code tools, so in code mode it gets no text: the block, the plugin's skill
+    listing and the tool names already say what the index is for. A deployment's
+    own list that loads another tool keeps the sentence."""
     tool = _tool_refs(toolset)
     plane = plugin_plane(schema_profile)
-    quiet = loads_on_demand(schema_profile) and not upfront_ops(toolset, schema_profile)
+    quiet = loads_on_demand(schema_profile) and (
+        upfront_ops(toolset, schema_profile) <= on_demand_upfront()
+    )
     code = "" if quiet else _PLUGIN_CODE_SENTENCE
     if plane == "code":
         return name_ops_for_toolset(code, toolset, schema_profile)

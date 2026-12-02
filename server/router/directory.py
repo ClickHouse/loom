@@ -32,9 +32,11 @@ from uuid import UUID
 
 from server.core import cell as cell_state
 from server.core import pg
+from server.core.cell_identity import IDENTITY_BYTES
 from server.core.paths import ROUTER_MIGRATIONS_DIR
-from server.router import fingerprints
+from server.router import cell_admin, fingerprints, restore
 from server.router.limits import (
+    ATTACH_BATCH,
     MAX_BODY_BYTES,
     MAX_CELLS,
     MAX_PAIR_BYTES,
@@ -95,6 +97,8 @@ REFUSAL_READ_MAX_S = _bound_s(REFUSAL_READ_STATEMENTS)
 OPERATOR_READ_STATEMENTS, ATTACH_READ_STATEMENTS = 3, 2
 ATTACH_CHANGE_STATEMENTS, ATTACH_PLACE_STATEMENTS, REMOVE_STATEMENTS = 9, 10, 9
 OPERATOR_READ_MAX_S = _bound_s(OPERATOR_READ_STATEMENTS)  # not a setting: derived
+RESTORE_READ_STATEMENTS = 7  # begin, index, cell lock, other, placements, audit, commit
+RESTORE_READ_MAX_S = _bound_s(RESTORE_READ_STATEMENTS)  # not a setting: derived
 REMOVE_MAX_S = _bound_s(REMOVE_STATEMENTS)  # not a setting: derived
 # Every directory connection commits through the synchronous standby and reads what
 # committed before each statement, whatever the database's defaults: a placement the
@@ -128,14 +132,13 @@ class Cell:
 
     def holds(self, presented: str) -> bool:
         """Whether `presented` (a credential's SHA-256) is this cell's, current or next."""
-        hashes = (self.credential_sha256, self.credential_next_sha256)
-        return holds(presented, [h for h in hashes if h])
+        return holds(presented, (self.credential_sha256, self.credential_next_sha256))
 
 
-def holds(presented: str, hashes: Iterable[str]) -> bool:
-    """Whether `presented` (a credential's SHA-256) is one of `hashes` (each set), in
-    constant time each."""
-    return any(hmac.compare_digest(presented, h) for h in hashes)
+def holds(presented: str, hashes: Iterable[str | None]) -> bool:
+    """Whether `presented` (a credential's SHA-256) is one of `hashes`, in constant time
+    each; an unset hash (no rotation pending) matches nothing."""
+    return any(h and hmac.compare_digest(presented, h) for h in hashes)
 
 
 class Refusal(RuntimeError):
@@ -302,6 +305,124 @@ _RERUN = (*_REGISTERED, "keys_fp")
 _CELL_REGISTERED = f"SELECT {_CELL_COLUMNS}, {', '.join(_RERUN)} FROM loom_router.cells"
 _ROUTING = "SELECT cell, host, state, is_first, issuers, upstream_url FROM loom_router.cells"
 
+# Public administration identities are projected before driver materialization. The
+# generation is the update foundation's existing UUID, never a locally invented counter.
+_ADMINISTRATION = (
+    f"cell, left(deployment_id, {IDENTITY_BYTES + 1}) AS deployment_id, "
+    "left(break_glass::text, 1025) AS administration"
+)
+_ADMINISTRATION_READ_S = 2.0  # not a setting: fresh identity reads fit the fixed action envelope
+_ADMIN_TARGET = (
+    f"{_ADMINISTRATION}, left(host, 513) AS host, state, mode, mutation_generation, "
+    "CASE WHEN octet_length(current_fp::text) <= 65536 "
+    "THEN encode(sha256(convert_to(current_fp::text, 'UTF8')), 'hex') END AS current_digest, "
+    "CASE WHEN next_fp IS NOT NULL AND octet_length(next_fp::text) <= 65536 "
+    "THEN encode(sha256(convert_to(next_fp::text, 'UTF8')), 'hex') "
+    "WHEN next_fp IS NOT NULL THEN 'oversized' END AS next_digest"
+)
+
+
+def _administration_projection(selection: str) -> str:
+    # A NULL payload signals excess rather than filtering a cell out of the census.
+    return (
+        "SELECT CASE WHEN octet_length(row_to_json(selected)::text) <= 1024 "
+        "THEN row_to_json(selected)::text END AS payload FROM ("
+        f"SELECT {_ADMIN_TARGET} FROM loom_router.cells {selection}) AS selected "
+        "ORDER BY selected.cell"
+    )
+
+
+@asynccontextmanager
+async def _administration_read() -> AsyncIterator[Any]:
+    """One fresh bounded read, with no fleet credential or successful-state cache."""
+    async with _reading(), asyncio.timeout(_ADMINISTRATION_READ_S), _connection() as conn:
+        async with conn.transaction(readonly=True):
+            # SET takes no bind parameter; the value is this module's constant, in ms.
+            await conn.execute(
+                f"SET LOCAL statement_timeout = {int(_ADMINISTRATION_READ_S * 1000)}"
+            )
+            yield conn
+
+
+async def administration_identity(name: str, presented: str) -> dict[str, Any] | None:
+    """Authenticate this exact row before exposing its two public bot identities."""
+    async with _administration_read() as conn:
+        row = await conn.fetchrow(
+            f"SELECT {_ADMINISTRATION}, left(host, 513) AS host, state, mode, "
+            "credential_sha256, credential_next_sha256 "
+            "FROM loom_router.cells WHERE cell = $1 LIMIT 1",
+            name,
+            timeout=_ADMINISTRATION_READ_S,
+        )
+        if row is None or not holds(
+            presented, (row["credential_sha256"], row["credential_next_sha256"])
+        ):
+            return None
+        cell_admin.ready_host(row)
+        return cell_admin.identity(row)
+
+
+async def administration_cells(name: str | None = None) -> dict[str, Any]:
+    """Require every registered cell ready, including cells closed to new placements."""
+    async with _administration_read() as conn:
+        if name is not None:
+            row = await conn.fetchrow(
+                _administration_projection("WHERE cell = $1 LIMIT 1"),
+                name,
+                timeout=_ADMINISTRATION_READ_S,
+            )
+            if row is None:
+                raise NoSuchCell(f"cell {name!r} is not in the directory")
+            return {
+                "version": 1,
+                "cell": cell_admin.target(cell_admin.selected_record(row["payload"])),
+            }
+        cells: list[dict[str, Any]] = []
+        size = len(b'{"version":1,"cells":[]}')
+        query = _administration_projection("ORDER BY cell LIMIT 4097")
+        # Rows are at most 1 KiB, so a batch of 128 costs little past an unsupported cell.
+        async for row in conn.cursor(query, prefetch=128, timeout=_ADMINISTRATION_READ_S):
+            target = cell_admin.target(cell_admin.selected_record(row["payload"]))
+            size += len(
+                json.dumps(target, ensure_ascii=True, separators=(",", ":")).encode()
+            ) + bool(cells)
+            if len(cells) >= cell_admin.MAX_CELLS or size > cell_admin.MAX_CENSUS_BYTES:
+                raise cell_admin.InvalidAdministration("Administration census is too large")
+            cells.append(target)
+        return cell_admin.census_targets(cells)
+
+
+async def set_administration(
+    cell_name: str, bots: list[dict[str, str]], *, expected: Control
+) -> dict[str, Any]:
+    """Record only the public pair under the existing directory claim and audit."""
+    encoded = json.dumps(bots, ensure_ascii=True, separators=(",", ":"))
+    public = cell_admin.public_pair(encoded)
+
+    async def change_locked(conn: Any, found: Attaching) -> dict[str, Any]:
+        context = {
+            **vars(found.row),
+            **{name: getattr(found, name) for name in _ATTACH_EXTRA},
+            "placed_orgs": found.row.placed,
+        }
+        if reason := cell_admin.provisioning_refusal(context):
+            raise OperatorRefused(reason)
+        if found.row.state == "attaching":
+            first = await conn.fetchrow(
+                "SELECT state, mode FROM loom_router.cells WHERE is_first LIMIT 1"
+            )
+            if first is None or first["state"] != "serving" or first["mode"] != "enforced":
+                raise OperatorRefused("the first cell must be serving and enforced")
+        await conn.execute(
+            "UPDATE loom_router.cells SET break_glass = $2, updated_at = now() WHERE cell = $1",
+            cell_name,
+            bots,
+        )
+        await _audit(conn, "administration", {"cell": cell_name, "bots": bots})
+        return {"version": 1, "cell": cell_name, "deployment_id": found.row.deployment_id, **public}
+
+    return await _attach_change(cell_name, expected, change_locked)
+
 
 _WINNER = (
     "SELECT p.cell, c.deployment_id FROM loom_router.placements AS p "
@@ -342,6 +463,14 @@ class OperatorRefused(Refusal):
 
 class NoSuchCell(OperatorRefused):
     """The directory has no row for the cell named."""
+
+
+class SnapshotMoved(Exception):
+    """An audited restore read found another descriptor than the caller expected."""
+
+    def __init__(self, answer: dict[str, Any]) -> None:
+        super().__init__("the restore descriptor changed")
+        self.answer = answer
 
 
 # The directory lock, apart from the placements' per-org one. It keeps the rule the unique
@@ -602,8 +731,9 @@ def _rerun_refusal(held: Mapping[str, Any], reg: Registration) -> str:
         )
     if (held["deployment_id"], held["host"]) != (reg.deployment_id, reg.host):
         return f"cell {cell!r} is registered with another deployment id or host"
-    hashes = [h for h in (held["credential_sha256"], held["credential_next_sha256"]) if h]
-    if not holds(reg.credential_sha256, hashes):
+    if not holds(
+        reg.credential_sha256, (held["credential_sha256"], held["credential_next_sha256"])
+    ):
         return f"that credential hash is not cell {cell!r}'s: rotate it with `loom cell credential`"
     if (held["bucket"], held["bucket_prefix"]) != (reg.bucket, reg.bucket_prefix):
         return (
@@ -816,6 +946,35 @@ async def first_cell_named(cell_name: str) -> Cell | None:
     return _cell(row) if row else None
 
 
+@dataclass(frozen=True)
+class Capacity:
+    """One cell's placement limits, its credential hashes and when the statement read them."""
+
+    cell: str
+    deployment_id: str
+    placed: int
+    placements_max: int | None
+    closed: bool
+    credential_sha256: str
+    credential_next_sha256: str | None
+    observed_at: datetime
+
+    def holds(self, presented: str) -> bool:
+        return holds(presented, (self.credential_sha256, self.credential_next_sha256))
+
+
+async def capacity(cell_name: str) -> Capacity | None:
+    """One named cell's placement limits, reading no fingerprint."""
+    async with _reading(), _connection() as conn:
+        row = await conn.fetchrow(
+            "SELECT cell, deployment_id, placed, placements_max, closed, credential_sha256, "
+            "credential_next_sha256, statement_timestamp() AS observed_at "
+            "FROM loom_router.cells WHERE cell = $1",
+            cell_name,
+        )
+    return Capacity(**dict(row)) if row else None
+
+
 async def place(
     org: str,
     cell_name: str,
@@ -1017,6 +1176,67 @@ async def attach_read(cell_name: str, *, audited: bool = False) -> Attaching:
     return _attaching(found, other)
 
 
+async def _restore_page(
+    conn: Any,
+    cell_name: str,
+    deployment_id: str,
+    after: str | None,
+    expected_sha256: str | None,
+) -> dict[str, Any] | SnapshotMoved:
+    if not await conn.fetchval(
+        "SELECT indisvalid AND indisready FROM pg_index "
+        "WHERE indexrelid=to_regclass('loom_router.placements_by_cell_org')"
+    ):
+        raise OperatorRefused("restore needs the current directory schema: run loom router migrate")
+    row = await conn.fetchrow(f"{_CELL_REGISTERED} WHERE cell = $1 FOR UPDATE", cell_name)
+    if row is None:
+        raise NoSuchCell(f"cell {cell_name!r} is not in the directory")
+    if row["deployment_id"] != deployment_id:
+        raise OperatorRefused("the restored stores name another deployment")
+    descriptor = {k: row[k] for k in restore.DESCRIPTOR_KEYS if k != "sole_cell"}
+    descriptor["sole_cell"] = await conn.fetchval(_OTHER, cell_name) is None
+    restore.validate_descriptor(descriptor)
+    sha = restore.digest(descriptor)
+    answer: dict[str, Any] | SnapshotMoved
+    if expected_sha256 is not None and sha != expected_sha256:
+        answer = SnapshotMoved({"descriptor": descriptor, "sha256": sha})
+    else:
+        predicate = " AND org > $2" if after is not None else ""
+        args = [cell_name, after] if after is not None else [cell_name]
+        rows = await conn.fetch(
+            "SELECT org FROM loom_router.placements WHERE cell = $1 "
+            + predicate
+            + f" ORDER BY org LIMIT {ATTACH_BATCH + 1}",
+            *args,
+        )
+        answer = restore.page(descriptor, [r["org"] for r in rows])
+    await _audit(conn, "restore_read", {"cell": cell_name, "after": after})
+    return answer
+
+
+async def restore_read(
+    cell_name: str, deployment_id: str, after: str | None, expected_sha256: str | None
+) -> dict[str, Any]:
+    """One audited page; one supervisor closes its session before pool release. A changed
+    descriptor is raised as SnapshotMoved after its audit row commits."""
+    try:
+        answer = await _control_transaction(
+            lambda conn: _restore_page(conn, cell_name, deployment_id, after, expected_sha256),
+            seconds=RESTORE_READ_MAX_S,
+        )
+    except DirectoryUnavailable as error:
+        if isinstance(error.__cause__, TimeoutError):
+            raise DirectoryUnavailable(
+                "restore-read reached its directory deadline"
+            ) from error.__cause__
+        raise
+    except ValueError as error:
+        raise OperatorRefused("the directory restore metadata is invalid") from error
+    if isinstance(answer, SnapshotMoved):
+        raise answer
+    return answer
+
+
 # Every acceptance controller compares the full registration and exact JSON pair.
 CONTROL_IDENTITY = ("cell", "is_first", "host", "deployment_id", *_REGISTERED)
 CONTROL_FIELDS = (*CONTROL_IDENTITY, "current_fp", "next_fp")
@@ -1074,7 +1294,7 @@ class _ControlOwner:
 
     def start[T](self, work: Callable[[], Awaitable[T]]) -> asyncio.Task[T | _ControlFatal]:
         task = asyncio.create_task(_control_result(work))
-        task.add_done_callback(pg._retrieve_task)
+        task.add_done_callback(pg.retrieve_task)
         return task
 
     async def wait[T](self, task: asyncio.Task[T | _ControlFatal], end: float) -> T:
@@ -1319,14 +1539,12 @@ def _later_configuration_refusal(
     pending: dict[str, Any] | None,
 ) -> str:
     """A later cell's pair keeps registration's bound, so a prepare rerun's body can
-    carry it, and, until the cell serves, one configured-org set; checked before the
-    placements read, as `loom cell update` checks it first. A first cell has neither."""
+    carry it, and the configured-org set it registered; checked before the placements
+    read, as `loom cell update` checks it first. A first cell has neither."""
     if row.is_first:
         return ""
     if json_exceeds((current, pending), MAX_PAIR_BYTES):
         return f"a later cell's configuration pair exceeds {MAX_PAIR_BYTES // 1024} KiB"
-    if row.state == "serving":
-        return ""
     held = (expected.values["current_fp"], expected.values["next_fp"])
     return fingerprints.org_change_refusal([*held, current, pending])
 

@@ -191,6 +191,14 @@ def test_ranking_changes_invalidate_cached_answers(monkeypatch: pytest.MonkeyPat
     with monkeypatch.context() as changed:
         changed.setattr(settings, "code_search_kind_prior", "off")
         assert answers_entry.prompt_version() != original
+    with monkeypatch.context() as changed:
+        changed.setattr(settings, "code_search_generated_globs", "clients/**")
+        assert answers_entry.prompt_version() == original
+        changed.setattr(settings, "code_search_generated_penalty", 0.25)
+        demoted = answers_entry.prompt_version()
+        assert demoted != original
+        changed.setattr(settings, "code_search_generated_globs", "sdk/**")
+        assert answers_entry.prompt_version() != demoted
 
 
 @pytest.mark.asyncio

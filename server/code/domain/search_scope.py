@@ -138,6 +138,30 @@ def glob_to_re2(glob: str) -> str:
     return "(?:^|/)" + core + "$"
 
 
+def split_globs(csv: str) -> list[str]:
+    """A comma-separated glob list → its globs, trimmed. A comma inside `{...}` or
+    `[...]` belongs to that glob (`clients/{web,mobile}/api.py` is one), the way
+    `glob_to_re2` reads it. An unclosed `{` takes the rest of the list, which
+    `glob_to_re2` then refuses. An unclosed `[` is a literal there, so a `]` that
+    only follows a `/` is a later glob's and does not close it."""
+    out: list[str] = []
+    start = depth = i = 0
+    while i < len(csv):
+        c = csv[i]
+        if c == "[" and (j := csv.find("]", i + 1)) > 0 and "/" not in csv[i:j]:
+            i = j
+        elif c == "{":
+            depth += 1
+        elif c == "}" and depth:
+            depth -= 1
+        elif c == "," and not depth:
+            out.append(csv[start:i])
+            start = i + 1
+        i += 1
+    out.append(csv[start:])
+    return [g for g in (g.strip() for g in out) if g]
+
+
 def extensions_for(langs: list[str]) -> list[str]:
     """Union of the extension sets behind `langs`; unknown names refused
     with the known list so an agent can correct itself in one round."""

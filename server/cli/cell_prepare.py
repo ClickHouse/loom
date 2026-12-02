@@ -32,6 +32,7 @@ import json
 import secrets
 import sys
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -40,7 +41,7 @@ import httpx
 from server.cli import cell as cell_cli
 from server.cli import cell_control
 from server.cli._ch import writes
-from server.core import cell, deployment_config
+from server.core import cell, cell_identity, deployment_config
 from server.router import fingerprints, routing
 from server.router.limits import MAX_BODY_BYTES, json_exceeds
 from server.settings import settings
@@ -85,7 +86,7 @@ class _Beat:
 
 
 def _args_problem(args: argparse.Namespace) -> str:
-    if not cell.NAME.fullmatch(args.cell or ""):
+    if not cell_identity.is_cell_name(args.cell):
         return f"{args.cell!r} is no cell name (1 to 32 of a-z, 0-9, -)"
     if args.cell != settings.cell:
         return (
@@ -235,7 +236,7 @@ async def _prefix_objects() -> int:
     return sum(1 for o in page.objects if o.key != probe)
 
 
-def _new_nonces() -> dict[str, str | None]:
+def new_nonces() -> dict[str, str | None]:
     return {
         "postgres": secrets.token_hex(16),
         "clickhouse": secrets.token_hex(16),
@@ -243,17 +244,32 @@ def _new_nonces() -> dict[str, str | None]:
     }
 
 
-async def _write_nonces(ch: Any, nonces: dict[str, str | None]) -> None:
+Execute = Callable[..., Awaitable[Any]]
+
+
+def nonce_location() -> Any:
+    from server.core import cell_probe, object_store
+
+    return object_store.Location(
+        settings.document_s3_bucket, object_store.root_prefix() + cell_probe.OBJECT_NAME
+    )
+
+
+async def write_nonces(
+    ch: Any, nonces: dict[str, str | None], *, execute: Execute | None = None
+) -> None:
+    """Write each probe nonce; `execute` runs the Postgres write on a caller's session
+    instead of the pool."""
     from server.core import cell_probe, leases, object_store, pg
 
-    await pg.execute(
+    await (execute or pg.execute)(
         "INSERT INTO loom.cell_probe (name, nonce) VALUES ($1, $2) "
         "ON CONFLICT (name) DO UPDATE SET nonce = EXCLUDED.nonce, written_at = now()",
         cell_probe.NONCE_NAME,
         nonces["postgres"],
     )
-    # A key left by a stopped run is replaced (a KeeperMap insert replaces the key): the
-    # probe key is prepare's alone.
+    # A key left by a stopped run is replaced (a KeeperMap insert replaces the key):
+    # every caller writes it only under the cell's operator lock.
     await ch.execute(
         f"INSERT INTO {leases.LOCK_TABLE} (name, holder, acquired_at, renewed_at, ttl_s, "
         "build_commit) SETTINGS keeper_map_strict_mode = 0, async_insert = 0 "
@@ -262,14 +278,13 @@ async def _write_nonces(ch: Any, nonces: dict[str, str | None]) -> None:
     )
     if nonces["bucket"] is not None:
         data = nonces["bucket"].encode()
-        loc = object_store.Location(
-            settings.document_s3_bucket, object_store.root_prefix() + cell_probe.OBJECT_NAME
-        )
         async with object_store.transfer() as lease:
-            await object_store.put(loc, data, hashlib.sha256(data).hexdigest(), lease)
+            await object_store.put(nonce_location(), data, hashlib.sha256(data).hexdigest(), lease)
 
 
-async def _delete_nonces(ch: Any, nonces: dict[str, str | None]) -> None:
+async def delete_nonces(
+    ch: Any, nonces: dict[str, str | None], *, execute: Execute | None = None
+) -> None:
     """Delete each nonce only while it holds this run's value; one that stays is named.
     The bucket object is read, then deleted, so a run that replaced it in between loses
     its object and is rerun."""
@@ -278,7 +293,7 @@ async def _delete_nonces(ch: Any, nonces: dict[str, str | None]) -> None:
     name = cell_probe.NONCE_NAME
 
     async def _postgres() -> None:
-        await pg.execute(
+        await (execute or pg.execute)(
             "DELETE FROM loom.cell_probe WHERE name = $1 AND nonce = $2", name, nonces["postgres"]
         )
 
@@ -287,9 +302,7 @@ async def _delete_nonces(ch: Any, nonces: dict[str, str | None]) -> None:
         await ch.execute(leases.LOCK_RELEASE, {"name": name, "me": nonces["clickhouse"]})
 
     async def _bucket() -> None:
-        loc = object_store.Location(
-            settings.document_s3_bucket, object_store.root_prefix() + cell_probe.OBJECT_NAME
-        )
+        loc = nonce_location()
         data = await object_store.read(loc)
         if data is not None and data.decode("utf-8", "replace") == nonces["bucket"]:
             await object_store.delete(loc.bucket, [loc.key])
@@ -584,18 +597,18 @@ async def _prepare_locked(
         body["keys_fp"] = deployment_config.fingerprints(settings)["keys_fp"]
         _refuse_other_keys_fp(beats, body["keys_fp"], "finish the root-secret rollout first")
         _add_registration_pair(body, rows, every, args.cell)
-    body["nonces"] = _new_nonces()
+    body["nonces"] = new_nonces()
     if later and json_exceeds(body, MAX_BODY_BYTES):
         raise Refused(f"the later registration body exceeds {MAX_BODY_BYTES // 1024} KiB")
     try:
-        await _write_nonces(ch, body["nonces"])
+        await write_nonces(ch, body["nonces"])
         answer = await _register(args, router, body, transport)
     except BaseException:  # Nonce cleanup preserves the first failure or cancellation.
         with contextlib.suppress(BaseException):
-            await _delete_nonces(ch, body["nonces"])
+            await delete_nonces(ch, body["nonces"])
         raise
     else:
-        await _delete_nonces(ch, body["nonces"])
+        await delete_nonces(ch, body["nonces"])
     # The processes may have changed while the probe was retried: judge the ones live now.
     beats = await _read_beats(ch)
     every = _beat_fields(beats, rows)

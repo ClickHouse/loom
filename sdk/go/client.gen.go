@@ -1397,6 +1397,15 @@ type KnowledgeSourceCheckInput = wire.KnowledgeSourceCheckInput
 // KnowledgeSourceCheckOutput is the response from knowledge.source.check.
 type KnowledgeSourceCheckOutput = wire.KnowledgeSourceCheckOutput
 
+// KnowledgeSourceCrawlOptions is a model used by Loom operations.
+type KnowledgeSourceCrawlOptions = wire.KnowledgeSourceCrawlOptions
+
+// KnowledgeSourceCrawlProof is a model used by Loom operations.
+type KnowledgeSourceCrawlProof = wire.KnowledgeSourceCrawlProof
+
+// KnowledgeSourceCrawlSubject is a model used by Loom operations.
+type KnowledgeSourceCrawlSubject = wire.KnowledgeSourceCrawlSubject
+
 // KnowledgeSourceDocument is a model used by Loom operations.
 type KnowledgeSourceDocument = wire.KnowledgeSourceDocument
 
@@ -1732,6 +1741,9 @@ type MemoryForFileInput = wire.MemoryForFileInput
 
 // MemoryForFileOutput is the response from memory.for_file.
 type MemoryForFileOutput = wire.MemoryForFileOutput
+
+// MemoryForFilePrintedRow is a model used by Loom operations.
+type MemoryForFilePrintedRow = wire.MemoryForFilePrintedRow
 
 // MemoryGetByIDInput is the request to memory.get_by_id.
 type MemoryGetByIDInput = wire.MemoryGetByIDInput

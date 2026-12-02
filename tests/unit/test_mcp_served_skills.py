@@ -31,6 +31,7 @@ from server.settings import settings
 from server.transport import mcp_skills
 from server.transport.mcp_config import INVALID_PARAMS, METHOD_NOT_FOUND
 from server.transport.mcp_skills import SKILLS_EXTENSION
+from tests.unit._mcp_request import handle_request
 
 ROOT = Path(__file__).resolve().parents[2]
 PRIMITIVES = {"tools": {}, "prompts": {}, "resources": {}}
@@ -63,7 +64,7 @@ def _rpc(
 ) -> dict[str, Any]:
     payload = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}}
     resp = asyncio.run(
-        mcp._handle_request(payload, auth=None, toolset=toolset, schema_profile=schema_profile)
+        handle_request(payload, auth=None, toolset=toolset, schema_profile=schema_profile)
     )
     assert resp is not None
     return resp
@@ -242,8 +243,9 @@ def _unserved(declares: dict[str, Any], **connection: Any) -> None:
 
 @pytest.mark.parametrize("profile", PLUGIN_PROFILES)
 def test_a_plugin_connection_is_served_no_skill(profile: str) -> None:
-    # In code mode it lists no prompt and no resource, and declares neither.
-    _unserved({"tools": {}} if profile == "plugin-code" else PRIMITIVES, schema_profile=profile)
+    # It lists no resource, and in code mode no prompt, and declares neither.
+    prompts = {} if profile == "plugin-code" else {"prompts": {}}
+    _unserved({"tools": {}, **prompts}, schema_profile=profile)
 
 
 def test_with_the_setting_off_no_connection_is_served_a_skill(
@@ -282,8 +284,9 @@ def test_the_url_the_claude_code_plugin_ships_is_served_no_skill(
     assert parse_qs(query)["schema_profile"] == ["plugin"]
     client = _client(monkeypatch)
     declared = _post(client, query, "initialize", DECLARES).json()["result"]
-    # In code mode the entry lists no prompt and no resource, and declares neither.
-    assert declared["capabilities"] == ({"tools": {}} if mode == "code" else PRIMITIVES)
+    # The entry lists no resource, and in code mode no prompt, and declares neither.
+    prompts = {} if mode == "code" else {"prompts": {}}
+    assert declared["capabilities"] == {"tools": {}, **prompts}
     assert _post(client, query, "skills/list", {}).json()["error"]["code"] == METHOD_NOT_FOUND
     # The same toolset without the plugin's profile is served.
     plain = _post(client, "toolset=coding", "initialize", DECLARES).json()["result"]

@@ -25,7 +25,7 @@ import time
 import types
 import unittest.mock
 from collections import OrderedDict
-from collections.abc import Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -567,6 +567,25 @@ def _grant_claims_in_memory() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _owed_dependents_claimed_in_memory() -> Iterator[None]:
+    """The writers of the dependents record claim it in process memory: the unit fakes
+    have no lease table. No `monkeypatch`, as above."""
+    from server.code.app.index import dependents
+
+    locks: dict[tuple[str, str], asyncio.Lock] = {}
+
+    @asynccontextmanager
+    async def claim(org: str, ns: str) -> AsyncIterator[None]:
+        async with locks.setdefault((org, ns), asyncio.Lock()):
+            yield
+
+    before = dependents._owed_claim
+    dependents._owed_claim = claim  # type: ignore[assignment]
+    yield
+    dependents._owed_claim = before
+
+
+@pytest.fixture(autouse=True)
 def _no_parent_revoked_in_the_store() -> Iterator[None]:
     """A mint reads the parent's revocations from ClickHouse; unit fakes have no
     such table. test_delegation.py drives the real read. No `monkeypatch`, as above."""
@@ -881,6 +900,17 @@ def _query_tag_left_as_found() -> Iterator[None]:
     token = query_tag_var.set("")
     yield
     query_tag_var.reset(token)
+
+
+@pytest.fixture(autouse=True)
+def _genai_identity_left_as_found() -> Iterator[None]:
+    """Start every test with no request identity and restore the previous one: a
+    test that calls an MCP outcome helper outside a call would otherwise leave its
+    capture level for the next test."""
+    from server.observability import genai
+
+    with genai.cleared_identity():
+        yield
 
 
 @pytest.fixture(autouse=True)

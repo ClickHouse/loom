@@ -108,15 +108,81 @@ below; each cell adds a check that it holds the org a request addresses.
 What spans orgs becomes per cell:
 
 - a token is valid in the cell that minted it and no other;
-- deployment-wide rows are per cell: the global blacklist (`org='*'`), runtime settings
-  and overrides, policy rules, rate-limit and budget overrides, signing-key rotation, a
+- deployment-wide rows are per cell: the global blacklist (`org='*'`), runtime settings and
+  overrides, policy rules, rate-limit and budget overrides, signing-key rotation, a
   subject's revocation. `loom cell each -- <command>` runs an org-free admin command in
-  every cell with a short-lived credential per cell, records each cell's outcome,
-  resumes the cells that failed, and fails until all succeed; `loom doctor` compares the
-  cells' settings and configuration fingerprints and names what differs;
+  every cell with a short-lived credential per cell, records each cell's outcome, stops at
+  the first cell that does not complete and resumes from it, refusing to resume past an
+  uncertain mutation; `loom doctor` compares the cells' settings and configuration
+  fingerprints and names what differs;
 - the code and tracker orgs (`LOOM_CODE_ORG`, `LOOM_TRACKER_ORG`) are each cell's own:
   each cell indexes its own repositories, at the ingest cost of each;
 - an operator's platform view and the dashboard are per cell, at the cell's host.
+
+## Administration across cells
+
+`loom cell each` is a serial HTTP coordinator with a closed command list. It does not start
+a command in a cell or select a store. It supports live settings, signing keys, an exact
+subject's revocation, namespace-name rate limits, operation and consumer latency budgets,
+and global blacklist entries. Tenant policy and org-limit sweeps are outside this command.
+See [cell administration](../operations/cell-administration.md).
+
+The operator authenticates a bounded directory census once before the run, reads each target
+again before its attempt, and compares a final whole census. Every registered cell must be
+serving, enforced and supported; closing placements does not exclude a cell. Identity
+includes the deployment, public origin, control generation, complete configuration digests
+and separate automation and recovery public identities. A changed target refuses
+continuation. Fingerprint digests are SHA-256 over the complete stored Postgres JSONB text,
+rather than the shortened fingerprint printed for operators.
+
+The coordinator reads an explicitly named private key for each cell and proves that its
+public thumbprint matches the automation identity before signing an OAuth assertion. Each
+exchange requests a sixty-second access token. Credentials travel only to their exact HTTPS
+origin, with ordinary certificate verification and without redirects, proxy discovery or
+automatic retries. The recovery key is never a fallback.
+
+The cell applies its ordinary request lifecycle and authentication gates, then requires a
+current registered automation platform-admin bot. The bot has one approved public key and no
+alternate workload trust. A fresh read authenticated with that cell's own router credential
+supplies the authoritative public pair; request text cannot select an automation identity.
+Empty or malformed directory metadata refuses. This is a fresh admission check, not an
+atomic transaction with later directory changes.
+
+`loom cell automation` provisions the public pair after proving both explicit keys against
+that cell's current bot registrations. It uses the existing native cell control owner,
+registration comparison and directory generation claim. The directory stores only the two
+purposes, names and public thumbprints in `break_glass`, with an operator audit in the same
+transaction. Registration reruns preserve this pair. A later cell, which stays `attaching`,
+may provision when it is enforced, holds no placements, and its complete local accepted pair
+matches the exact registration. Its separate canonical main and probe origins must already
+be published. The fenced directory mutation repeats the directory-side checks and requires
+the first cell serving and enforced. This does not admit a later cell to `loom cell each`.
+
+Each action awaits a strict started audit, its owning business helper, and a strict
+completed audit. The business helper is the ordinary owner the admin routes, the op or the
+CLI call, not a copy of it: the route runs it inside one bounded context, the action's
+thirty-second deadline, a two-second limit on each ClickHouse statement that sets no limit
+of its own, and memory, rows-read and result ceilings on each ClickHouse read
+(`server.core.ch.statement_ceilings`); inserts, the audits included, get only the time
+limit. The result must fit 2 MiB. A ceiling fails the action; it never truncates a read.
+Display truncation of long reasons and setting values happens on the ordinary rows after
+they are read. Arguments the cell can refuse before business work (an invalid value, a key
+it does not hold, a rotation the CLI would refuse) refuse before the started audit; every
+failure after it is unsettled.
+
+Correlation fields do not provide idempotency. Before a mutating request can leave the
+coordinator, its private durable state records `dispatching`. The run stops at the first
+cell that does not complete; an ambiguous response becomes `UNSETTLED`. Resume refuses this
+uncertainty before reading credentials or opening a network connection. Completed outcomes
+remain immutable; an explicit correlated refusal before business work may be retried. There
+is no receipt lookup or automatic replay of an uncertain mutation.
+
+The census is limited to 4,096 cells and four MiB, with one KiB per public target.
+Individual action bodies are capped at 64 KiB before JSON parsing, including when the global
+request limit is disabled. A run has a one-hour deadline and each server action has thirty
+seconds. Local state is capped at 32 MiB, protected by one lifetime file lock, and replaced
+with file and directory synchronization. These bounds refuse excess work rather than
+silently truncating a fleet, result or security read.
 
 ## The router
 
@@ -234,6 +300,32 @@ accepted only when the credential's SHA-256 is one of the hashes the directory r
 for `<cell>`, within `LOOM_CELL_ROUTER_TIMEOUT_S` (default 5 s, the placement call's
 timeout); a refused, failed or late answer counts as unreadable.
 
+A cell reads its placement capacity with `GET /cells/v1/cells/<cell>/capacity` and its own
+router credential. Current and next credentials are accepted only for the named cell, and
+checked again against the freshly read directory row. The response contains only `cell`,
+`deployment_id`, `placed_orgs`, `placements_max`, `closed` and `observed_at`, the database
+statement's observation time. A null placement maximum means no placement quota; a closed
+cell still reports its limits. Every response carries `Cache-Control: no-store`. These reads
+share the administration read's per-cell budget, counted after authentication, and its
+`Retry-After` refusal. Each router process admits one capacity read per cell at a time,
+refusing a concurrent read of the same cell at once, before it spends any budget, instead of
+queuing it. Reads use the directory's existing connection and statement bounds. A missing or
+revoked cell credential refuses; an unreadable directory answers 503 without reporting a
+count. The read neither places an org nor changes a limit.
+
+An unscoped, verified platform admin requests this cell's placement evidence with `GET
+/v1/health?include=capacity`. Its `capacity.placement` block reports `status: known`,
+`source: router` and the six fields above only after both cell and deployment identity match
+this process's recorded identity. Missing configuration, a failed router read, an older
+router without the capacity route, an invalid answer or a concurrent observation reports
+`status: unknown` with a fixed reason and no count or quota fields. Reads use this cell's
+router credential, the configured router timeout, an 8 KiB response-body bound (a compressed
+reply reports `unknown`) and one observation per process without a waiter queue. Responses
+carry `Cache-Control: no-store`. Anonymous, invalid, revoked and namespace-scoped tokens
+receive no capacity block and trigger no capacity read. Default health and readiness probes
+are unchanged. This block reports placement limits; it contains no write rates, namespace
+row counts, footprint estimates or vector admission metrics.
+
 With the directory unreachable, rules 1 to 4 route from the router's cached cells; a
 lookup of an org it has not cached and a placement answer 503.
 
@@ -241,21 +333,21 @@ The operator's routes, each with the router's operator credential, are under
 `/cells/v1/operator/cells/<cell>`: `limit`, `credential` and `register` (prepare's), the row
 itself (`GET`, with the name of any other row, which attach reads for its refusals, its done
 check and its resume), the first cell's attach (`attach/begin`, `attach/place`,
-`attach/enforced` and `attach/serving`, in that order), and `DELETE`. Each but `register`
-answers a cell the directory does not hold 404 with the code `NO_SUCH_CELL`, so a 404
-without it is a router replica of an earlier build. Every call that succeeds, the read
-included, is written to the audit log (a registration rerun, which changes nothing, writes
-none), and every call runs a fixed number of statements, each bounded by the directory's
-statement timeout (enforced on the directory's server too); the read and the removal carry
-the derived bounds `loom cell` waits for. Every change takes the directory lock and then the
-cell's row lock (the order registration, the operator changes and the removal take). Every
-router replica runs a build with these routes before a first cell's attach starts: an
-earlier build's placement collides with an attach batch's as a transient 503, and its
-registration can add a later cell mid-attach, which every attach call then refuses until it
-is removed. Each attach call refuses unless the row is the first cell's, `attaching`, and
-records the deployment id the call names, and while any other row exists (registration
-refuses a later cell until the first is `serving`, and a router replica of an earlier build
-could still register one):
+`attach/enforced` and `attach/serving`, in that order), `restore-read`
+([restoring a cell](#restoring-a-cell)), and `DELETE`. Each but `register` answers a cell
+the directory does not hold 404 with the code `NO_SUCH_CELL`, so a 404 without it is a
+router replica of an earlier build. Every call that succeeds, the read included, is written
+to the audit log (a registration rerun, which changes nothing, writes none), and every call
+runs a fixed number of statements, each bounded by the directory's statement timeout
+(enforced on the directory's server too); the read and the removal carry the derived bounds
+`loom cell` waits for. Every change takes the directory lock and then the cell's row lock
+(the order registration, the operator changes and the removal take). Every router replica
+runs a build with these routes before a first cell's attach starts: an earlier build's
+placement collides with an attach batch's as a transient 503, and its registration can add a
+later cell mid-attach, which every attach call then refuses until it is removed. Each attach
+call refuses unless the row is the first cell's, `attaching`, and records the deployment id
+the call names, and while any other row exists (registration refuses a later cell until the
+first is `serving`, and a router replica of an earlier build could still register one):
 
 - `attach/begin` carries the cell's fingerprints exactly as `loom.cell_self` stores them,
   its root-secret fingerprint, the allow lists attach judged the stores by, and fresh
@@ -591,11 +683,18 @@ without one included, and moving a cell's data to other stores, or adding one, i
 design of its own (Operations). Bots are not in it: `loom bot create` adds them at run
 time, each with one org, and placement already bounds them. The cell's own row in
 `loom.cell_self` holds an accepted fingerprint, `current`, and during a change a second,
-`next`. Its rows, and the cell heartbeat (`loom.cell_heartbeats`, keyed by the process's
-`loom.instances` row and written with it, since a KeeperMap table takes no new column:
-the `LOOM_CELL` it runs with, the state its last read makes, its fingerprint and
-[the keys beside it](#the-heartbeats-keys)), hold no memory
-content and are classified so for erasure. A process matches a value when every field
+`next`. These rows and the cell heartbeat (`loom.cell_heartbeats`) hold no memory content
+and are classified so for erasure. The heartbeat is keyed by the process's `instance_id`.
+A server writes it alongside its `loom.instances` row; a workers child writes only the cell
+heartbeat. With `LOOM_CELL` set, the child writes its first cell heartbeat after reading its
+cell state and before starting supervised work, then refreshes it every
+`LOOM_INSTANCE_HEARTBEAT_SECONDS`: a failed first write refuses boot, a missed later write
+is logged and retried on the next interval, and the loop stops before guarded retirement.
+The `loom cell` commands read only the heartbeats of processes with a `loom.instances` row,
+so no current command sees a workers child's row yet. Since a KeeperMap table takes no new
+column, the heartbeat records the `LOOM_CELL` it runs with, the state its last read makes,
+its fingerprint and [the keys beside it](#the-heartbeats-keys). A process matches a value
+when every field
 both know is equal, a field the value lacks counting as equal only at its default, so
 builds N and N+1 with the same configuration match one row. With `LOOM_CELL` set, while
 its cell's own row, `first` row or mode row is unread, the state rows are in a `partial`
@@ -712,9 +811,17 @@ version and fields, and beside them keys that no fingerprint compares: they are 
 needs no column for them (`server.core.instances.cell_row`). Their presence proves the build
 that reports them; there is no generation key.
 
-- `participant_id`: this server's provider participant UUID, for joining its actual
-  process lifecycle to the serving instance row. A workers child publishes no instance row.
-- `serves`: `LOOM_SERVES_TRAFFIC`.
+- `participant_id`: this process's provider participant UUID, for joining its actual
+  process lifecycle. A workers child publishes a cell heartbeat but no instance row.
+- `serves`: `LOOM_SERVES_TRAFFIC` on a server, false on a workers child.
+- `attach_observation`: protocol `1`, the permanent lifecycle role (`server` or `worker`),
+  the same canonical participant UUID, its certified host/birth proof, the actual
+  deployment root-key fingerprint, whether the cell gate currently accepts this process,
+  and the configured heartbeat period in integer milliseconds. The period must be finite,
+  positive and exactly representable in milliseconds; an unsupported cadence, role or
+  uncertified birth reports `null`. This object carries no private key material and sits
+  outside the comparable fingerprint's unchanged `v` and `fields`. These observations
+  alone do not activate later-cell attach or prove freshness, peer separation or retirement.
 - `marked`: whether this process's pooled Postgres sessions keep the tenancy marker
   (`loom.tenancy_checked`). The cell refresh reads it with the state rows, after `RESET ALL`
   in the same transaction: a startup value survives the reset, a `SET` does not, so a
@@ -755,22 +862,22 @@ so a thousand pods of eight workers ask up to 1,600 times a second. Each router 
 answers the route from its own read of the cell's row, made at most once per
 `LOOM_ROUTER_DIRECTORY_CACHE_S`, so the directory sees one read per replica per window; a
 failed read answers 503 for its window, so a down directory is asked no more often and still
-answers 503. A process with no heartbeat (a CLI, the workers child) asks on demand instead,
-at most once every `LOOM_TENANCY_MODE_CACHE_S`.
+answers 503. A process without the background router reader (a CLI, the workers child) asks
+on demand instead, at most once every `LOOM_TENANCY_MODE_CACHE_S`.
 
 The reader keeps the directory's last answer for the tenancy check too, as one of four:
 `attaching`, `serving`, another state, or unknown while no read has landed, the last one
 failed, answered for no state of this cell (a 401, a 404, or an answer for another cell), or
 is late (older than the period this process reads at, the background reader's or the
 on-demand window, plus `LOOM_CELL_ROUTER_TIMEOUT_S`). Once a process has read `serving` it
-keeps that for its life and asks no more: only `loom cell restore` lowers it, and that
-restarts the processes. A first cell in `recording` records a new org only on `attaching`. A
-platform or `*`-org principal, or a call with no principal, places no org: on a first cell
-whose directory answers `attaching`, or cannot be read before it has read `serving`, such a
-call for an org the cell does not hold answers 503 ("attach in progress" or the directory
-unreadable), since the org's data may be in this cell until attach places it; once
-`serving`, and on a later cell, it answers 409 `WRONG_CELL`. A process booting after
-`serving` while the router is down answers those calls 503 until its first read lands.
+keeps that for its life and asks no more; a restarted process reads it again. A first cell
+in `recording` records a new org only on `attaching`. A platform or `*`-org principal, or a
+call with no principal, places no org: on a first cell whose directory answers `attaching`,
+or cannot be read before it has read `serving`, such a call for an org the cell does not
+hold answers 503 ("attach in progress" or the directory unreadable), since the org's data
+may be in this cell until attach places it; once `serving`, and on a later cell, it answers
+409 `WRONG_CELL`. A process booting after `serving` while the router is down answers those
+calls 503 until its first read lands.
 
 With `LOOM_CELL` set, a non-empty `LOOM_CELL_ROUTER_URL` that is not an http(s) URL with a
 host, a port at most 65535 and no `?` or `#` refuses the boot (`cell.settings_problem`); an
@@ -1096,13 +1203,13 @@ read-only scope, lists any tenancy row the directory does not place.
   replicas never pass it; past the rate, every placement call of the cell answers 503 with
   `Retry-After`; past the quota, a call for an org the directory does not place yet answers
   503 as for a closed cell (an operator's `loom cell place` is exempt from the rate, as
-  above); and each cell's placements are reported in `/v1/health?include=capacity` and by
-  `loom doctor`, which names a cell with no quota. Every org the first cell's attach places
-  (step 2's snapshot, its configured orgs included, and step 4's) is counted but never
-  refused by quota or a closed cell, since the cell already serves it and refusing it would
-  strand its data (one past `ORG_MAX_BYTES` the directory refuses, below); every other
-  placement of an org the directory does not place yet, a configured org `loom cell update`
-  changes included, passes the gate, a closed cell and `placements_max` included.
+  above); and each cell's placements are reported in `/v1/health?include=capacity` to an
+  unscoped, verified platform admin. Every org the first cell's attach places (step 2's
+  snapshot, its configured orgs included, and step 4's) is counted but never refused by
+  quota or a closed cell, since the cell already serves it and refusing it would strand its
+  data (one past `ORG_MAX_BYTES` the directory refuses, below); every other placement of an
+  org the directory does not place yet, a configured org `loom cell update` changes
+  included, passes the gate, a closed cell and `placements_max` included.
 - **The first cell records until `enforced` as a single deployment does.** In `recording`,
   which lasts until step 3 writes `enforced` to the cell's mode (the mode only rises after
   it), a verified request for a new org writes a tenancy row with no placement call, so the
@@ -1110,27 +1217,26 @@ read-only scope, lists any tenancy row the directory does not place.
   arrive as they do on a single deployment, bounded by its own signup, issuer and JIT
   settings, and step 2 or step 4 places them unrefused. `loom doctor` lists the recorded
   orgs that hold no data, so the operator sees what attach will place.
-- **Configured orgs are placed at attach.** The cell's `oidc_jit_org`, the
-  `self_signup_org` of a cell with signup on, and its code orgs (`LOOM_CODE_ORG` and the
-  org of each `LOOM_CODE_REPOS_JSON` entry the code config keeps) and tracker org are
-  placed as its own when it is attached: the first cell's in step 2's snapshot, a later
-  cell's before it is marked `serving`. JIT and self-signup pass the tenancy check as
-  any request does, and nothing refuses at boot: in the first cell's `recording` they
-  record their org while the directory answers `attaching`, and elsewhere a configured
-  org the cell does not hold answers 503 until it is placed (422 for one past
-  `ORG_MAX_BYTES`, which the directory refuses), which `loom doctor` names; every attach,
-  first or later, new or resumed, runs the overlap refusals on and places the configured
-  orgs of both values of `loom.cell_self`, so one an update put in `next` before attach is
-  placed with the rest; once attach has written the cell's directory row, `loom cell update`
-  places a changed one in the directory transaction that writes `next`, through the
-  placement API's gate for an org the directory does not place yet (closed cells and
-  `placements_max` included), refusing, naming it, when another cell holds it, and then
-  writes its tenancy row in the cell; for a later cell still `attaching` after its directory
-  transaction, `loom cell update` refuses a configured-org change until the cell is
-  `serving`. In `enforced`, a worker writes for an org only once the cell holds it (the
-  tenancy check with no principal), so a later cell indexes, imports and sweeps nothing
-  under its configured orgs while they stay unplaced; in `recording`, workers run as
-  before, and step 2's snapshot and step 4's second read find every org they write under.
+- **Configured orgs are placed at attach.** The cell's `oidc_jit_org`, the `self_signup_org`
+  of a cell with signup on, and its code orgs (`LOOM_CODE_ORG` and the org of each
+  `LOOM_CODE_REPOS_JSON` entry the code config keeps) and tracker org are placed as its own
+  when it is attached, in step 2's snapshot; a later cell is not attached ([attaching a
+  cell](#attaching-a-cell)). JIT and self-signup pass the tenancy check as any request does,
+  and nothing refuses at boot: in the first cell's `recording` they record their org while
+  the directory answers `attaching`, and elsewhere a configured org the cell does not hold
+  answers 503 (on the first cell until it is placed, on a later cell always; 422 for one
+  past `ORG_MAX_BYTES`, which the directory refuses), which `loom doctor` names; every
+  attach, new or resumed, runs the overlap refusals on and places the configured orgs of
+  both values of `loom.cell_self`, so one an update put in `next` before attach is placed
+  with the rest; once attach has written the cell's directory row, `loom cell update` places
+  a changed one in the directory transaction that writes `next`, through the placement API's
+  gate for an org the directory does not place yet (closed cells and `placements_max`
+  included), refusing, naming it, when another cell holds it, and then writes its tenancy
+  row in the cell; on a later cell, `loom cell update` refuses a configured-org change. In
+  `enforced`, a worker writes for an org only once the cell holds it (the tenancy check with
+  no principal), so a later cell indexes, imports and sweeps nothing under its configured
+  orgs; in `recording`, workers run as before, and step 2's snapshot and step 4's second
+  read find every org they write under.
 - **Rows are never deleted.** A tenancy row and a placement name an org, not its memory:
   both are classified for erasure as holding no memory content, as a namespace's claim
   is, and stay after any erasure, so an org name never comes free for another cell. A
@@ -1148,16 +1254,16 @@ read-only scope, lists any tenancy row the directory does not place.
 
 ## Attaching a cell
 
-`loom cell attach`, run against the router, registers a cell, one attach at a time, and
-refuses on any failure, naming it:
+`loom cell attach`, run against the router, attaches the first cell only (a later cell stays
+prepared) and refuses on any failure, naming it:
 
 - the cell answers on its own host with the deployment id its `probe_url` reports, every
   live process has `LOOM_CELL` set to its name, it runs the Postgres authority with a
   synchronous standby (`LOOM_PG_DURABILITY=synchronous`) and enforced authentication,
   and records a deployment id no other cell records;
-- on the first cell, attach's Postgres role can read every backend's transaction state
-  (`pg_read_all_stats`) and the cell's Postgres allows no prepared transactions
-  (`max_prepared_transactions = 0`), so step 4 sees every open transaction;
+- attach's Postgres role can read every backend's transaction state (`pg_read_all_stats`)
+  and the cell's Postgres allows no prepared transactions (`max_prepared_transactions = 0`),
+  so step 4 sees every open transaction;
 - its keys are its own: no issuer it accepts for bearer tokens is accepted by another
   cell, and its root-secret fingerprint (`keys_fp`) matches no other cell's. Upstream
   identity providers and workload issuers may be shared, since a cell mints its own
@@ -1168,10 +1274,7 @@ refuses on any failure, naming it:
   `loom.cell_self` `current` or `next` (attach names any that does not);
 - no other cell records the same (OIDC issuer, client id) pair (the directory row
   records them, and `loom cell update` counts them in its overlap refusals);
-- with SCIM on, every SCIM token it holds names it (`lsc_<cell>_…`), or, on the first
-  cell only, names no cell; a later cell holds no SCIM user row or tombstone (its people
-  are provisioned after attach, in the order `LOOM_CELL`, a named token, then the
-  application's assignment);
+- with SCIM on, every SCIM token it holds names it (`lsc_<cell>_…`) or names no cell;
 - its `LOOM_PUBLIC_BASE_URL` is set (a process with `LOOM_CELL` set refuses to boot
   without it, so no URL it hands out comes from a request's Host), and the hosts of it
   and of `LOOM_OAUTH_ISSUER` (an empty one resolves to the public base URL) equal its
@@ -1500,7 +1603,7 @@ that the same backend still holds ATTACH. A COMMIT, rollback or ownership-check 
 never becomes a busy retry. After attempting the mode update, the diagnostic stays
 unknown until rollback plus ownership or COMMIT is acknowledged.
 
-Placement and cell control bind their cleanup owner synchronously inside the shared
+Placement, cell control and restore bind their cleanup owner synchronously inside the shared
 Postgres connector, before deployment or codec initialization can wait. A closed owner
 refuses initialization and closes a late session within its original deadline. Process
 admission, participant attribution and retirement seals still apply. Callers without an
@@ -1536,7 +1639,9 @@ entry points and the named exceptions:
 | --------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `cell_prepare._write_rows`                                                              | Fresh claim, observed local rows, exact lock backend                                                                                                                                                           |
 | `cell_attach_pg._mode_transaction`                                                      | Attach's claim, supervised mode try, recording/first/fingerprint comparison, exact lock backend                                                                                                                |
+| `cell_restore` schema, tenancy, state and trigger repair                                | Fresh claim before repair, same lock backend, retained generation at restart and final acknowledgement                                                                                                         |
 | `cell_control.backout`                                                                  | Fresh claim, fenced close and zero-placement read, observed local rows, exact lock backend                                                                                                                     |
+| `cell_automation.provision`, `directory.set_administration`                             | Fresh claim, paired authority, two live bot proofs, fenced public metadata and operator audit                                                                                                                  |
 | `cell_update_pg.write.change`                                                           | Fresh directory claim; owner's bounded transaction on the exact ATTACH backend, paired registration and exact observed local identity/pair before tenancy repair and acceptance write                          |
 | `directory.attach_begin`, `attach_place`, `attach_enforced`, `attach_serving`, `remove` | Claimed generation, full registration and exact pair, including retries/no-ops                                                                                                                                 |
 | `directory.update_addresses`                                                            | Claimed generation, full registration and exact pair under directory/row locks; commit-time address check, audit and synchronous WAL acknowledgement in one bounded transaction                                |
@@ -1557,10 +1662,100 @@ required fleet turnover and offline restore of generations. N-1 data-plane build
 read and insert on the additive schema; old control clients and router handlers cannot
 participate in this protocol.
 
+## Restoring a cell
+
+Stop every server, worker and CLI writer before restoring a cell's stores. Keep old
+endpoints and restored copies stopped too. Run `loom router migrate` with the router's
+configuration, and apply pending ClickHouse schema with `loom migrate` while the cell is
+stopped. Then, with the restored cell's own configuration and the router operator
+credential, run:
+
+```bash
+loom cell restore --cell <cell> --wait 300
+```
+
+The command verifies the recorded Postgres and ClickHouse deployment identities and epochs
+against each other and the directory, checks the bucket name and prefix, and probes the
+configured stores directly. A different address is allowed when the store identity matches.
+It applies pending cell Postgres migrations on its marked operator session, then copies
+every permanent directory placement back into `loom.tenancy`, repairs first/mode/own rows
+and verifies the complete trigger set. A closed cell or a placement quota does not exclude
+its existing orgs. The directory's placement count and limits stay unchanged. The command
+holds the same operator lock as prepare, attach and place; another operation on that cell
+must finish first.
+
+Before Postgres migration, probes or metadata repair, restore reads the full operator
+registration and claims a fresh control generation on that exact lock backend. It compares
+the registration and exact fingerprint pair with the bounded restore descriptor and recorded
+stores. A count-only traversal restart retains that claim; a fresh full operator read at
+restart and final acknowledgement must match its registration, fingerprints and generation.
+A delayed claim from an earlier controller can invalidate the attempt even while restore
+holds its local lock. Restore refuses that change and requires a new attempt; it never
+adopts another generation mid-run. A lost claim acknowledgement or local session also ends
+the attempt.
+
+The single `--wait` deadline includes connection setup, every repair phase and cleanup.
+Restore's session owner follows the [control session rules](#control-mutation-fencing), and
+a second signal does not extend the deadline. A failure before the claim request reports the
+cell as not restored, because nothing before it changes cell metadata, and so does the
+router's refusal of the claim itself. After the claim answers, a refusal the router answers,
+a change restore finds between the router's answers, or a repair refusal a rerun meets again
+reports that metadata may be partly restored. Any other failure after the claim request has
+an unknown outcome: a lost connection, an expired deadline, a directory 503 from cell
+control, or a claim whose own answer restore cannot verify. An interrupt at any point has an
+unknown outcome too, as does a native exit. Restore prints the cause exactly as raised on
+one line, then the outcome and its next step on a second line. After verifying the
+ClickHouse authority, restore checks the first-cell write policy before probes or repair,
+within the same deadline.
+
+Each directory page uses the shared callback session owner with its own seven-statement
+budget. The owner begins and commits one audited transaction, closes that proxy before pool
+release and reserves cleanup inside the same deadline. A page locks its named cell row; it
+does not take the directory-wide control lock.
+
+Pages have fixed row and byte bounds and use the directory's `(cell, org)` index. A
+placement added during the scan restarts it; a configuration change refuses the run. Close
+an open cell for the restore with `loom cell limit --cell <cell> --closed`, so new
+placements cannot restart the scan, and reopen it with `--open` after reconciliation; when
+restore reported `resume_attach`, reopen it once attach reaches `serving`. An attaching
+first cell that is not the directory's sole cell reports no `resume_attach`: attach refuses
+while another row exists, so remove that row and resume attach before reopening. There is no
+maximum number of orgs. Select a longer `--wait` for a larger cell, and for pending Postgres
+migrations: they run within it. Every completed batch, including a no-op retry, acknowledges
+new WAL before success. A failure or interrupted commit can leave completed batches in
+place: repeat the same command while the cell stays stopped.
+
+Mode rises from `recording` to `enforced` when either store record requires it. The
+immutable first row must match the directory. After attach records fingerprints, the
+directory's current and next values replace the restored own row exactly. Before that, the
+own row stays as restored, including its absence. The command creates all org and tenancy
+guards even with that approval absent; the cell remains gated. Its result names whether
+prepare is still required. Complete reconciliation first, then start gated processes and
+rerun prepare before serving if the own row is absent. A retained own fingerprint that
+differs from the configured values is reported separately as
+`configuration_recovery_required`; the own row stays unchanged. Restore a matching
+configuration or follow the normal configuration update procedure before starting processes.
+`prepare_required` describes an absent own row and is not a readiness claim.
+
+The first cell can still hold orgs that attach has not placed yet, even after it records
+`enforced`: attach records directory enforcement before completing the placement batches.
+While it is `attaching` and the sole directory cell, restore preserves and reports those
+tenancy rows and directs the operator to resume attach. A serving cell, a later cell, or a
+cell with another registered cell refuses an unexpected local tenancy row. It neither
+creates a placement from restored content nor deletes an extra row.
+
+Run the ordinary
+[restore reconciliation](../operations/backup-and-recovery.md#restoring-one-store) after
+this command, before serving resumes. Cell metadata repair also works after both stores are
+restored; reconciliation still refuses when both lost the evidence it needs. Restored
+signing keys, revocations, sessions, bots and SCIM rows retain the existing backup
+limitations. Activity checks can detect a running process or a recent worker pass; heartbeat
+expiry cannot prove that every process is stopped.
+
 ## Operations
 
 - `loom cell restore`, after any store restore and before `loom reconcile`, writes the
-  cell's rows back from the directory ([What each cell runs](#what-each-cell-runs)).
+  cell's rows back from the directory ([restoring a cell](#restoring-a-cell)).
 - `loom cell which --org <org>` names an org's cell (erasure, restore and support start
   there); for an org with no placement it names the first cell, which the lookup does
   not tell apart.
@@ -1623,9 +1818,6 @@ participate in this protocol.
   orgs, its identity provider OIDC client and SCIM token, and its router credential
   (`LOOM_CELL_ROUTER_URL`, `LOOM_CELL_ROUTER_TOKEN`, which its pods hold, and
   `LOOM_CELL_ROUTER_TIMEOUT_S`).
-- Each cell reports writes per second, rows per namespace and bytes per key in
-  `/v1/health?include=capacity`, against about 13.6 KB a key in ClickHouse and 6.8 KB in
-  Postgres ([Memory at scale](../benchmarks/results.md#memory-at-scale)).
 - **An org stays in its cell.** Moving an org between cells is a design of its own: it
   needs the org's writes fenced in every process of the cell, a copy of every store that
   counts nothing twice, and a verified removal.
@@ -1841,99 +2033,97 @@ An integration test with two cells and a router in CI's Postgres job:
   catalogued then; a process past `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS` of failed reads of
   its own rows or mode is gated and serves again once a read lands; a pod with `LOOM_CELL`
   unset is unready, naming the setting, answers 503 to a bearer request, passes its health
-  probe, answers the probe route and runs no worker on an attached cell and on a later cell
-  between prepare and attach, keeps serving on a first cell in `recording`, and keeps the
-  last mode it read through a failed read, `recording` included; a CLI command declaring an
-  org with it unset is refused on an `enforced` or `partial` cell, an org-free one (a token
-  revocation) runs, also with Postgres down on a deployment never prepared, and a
-  `loom cell` store command refuses; `loom cell limit --closed` succeeds with the cell's
-  Postgres down; after `loom cell credential --cell <cell> --next` both credentials place
-  and read state, `--finish` refuses the old credential, for a cell finished before its pods
-  hold the new one the router refuses its calls with 401, its request answers 503 writing
-  nothing, and it recovers by recording the old hash again, `--revert` drops a pending
-  `next`, which is then refused, and the old credential keeps placing, and a second `--next`
-  while one is pending and a hash another cell records as current or next are refused;
-  `loom cell limit` and `loom cell credential --next`, `--finish` and `--revert` refuse
-  while the directory is unavailable; concurrent placements at one under `placements_max`
-  across two router replicas write one; a CLI command declaring an org with
-  `LOOM_CELL_ROUTER_TOKEN` set refuses, naming it, on a first cell once it is `enforced`
-  (`attaching` included) and on a later cell, and on a first cell in `recording` runs and
-  records the org; attach with `placements_max` below the orgs the first cell holds places
-  them all, and a later cell's attach past its quota or closed refuses, naming the org; a
-  first cell with `--closed` and `placements_max` set before step 2 attaches, and an org a
-  request records between step 2 and `enforced` is placed by step 4 with no 503; after step
-  3's write of the cell's mode, a process whose cache still reads `recording` sends a new
-  org's request to the placement call, which a closed cell answers 503; a CLI command whose
-  insert finds `enforced` refuses, naming the org, and makes no placement call; a refusal
-  after step 3's write leaves the cell `enforced` and `attaching`, where a new org is placed
-  through the gate; each ordering of attach's write of the mode with a recording insert
-  holds as stated above (running, starting during the write, a stream of overlapping inserts
-  each shorter than a try, with attach setting `enforced` within a try or two, held across
-  several tries, held past `--wait` (attach refuses, the cell still `recording`), a stalled
-  attach, a commit cut off by its timeout, and a commit whose connection is lost while it
-  waits for the standby, which the durable read decides); a `REPEATABLE READ` transaction
-  whose first statement ran before `enforced` committed, on attach's role or a second role,
-  holds step 4 until it ends and its write of an unheld org is then placed, one whose first
-  statement ran after is refused by the trigger, a transaction that starts after attach
-  takes the lock but before its commit is visible holds step 4, a transaction opened in
-  `recording` that outlives one run's `--wait` holds the rerun's step 4 after a refusal, an
-  autovacuum worker on a loom table does not hold step 4 and a background worker with a
-  transaction open since `recording` does, a prepared transaction (after a restart with
-  `max_prepared_transactions` raised during the wait) makes step 4 refuse at once, naming
-  it, with the mode still `enforced` and a rerun refused until it is resolved and the
-  setting is back to 0, a write transaction open in a second database on the same server
-  holds step 4 and is named, a long read on the synchronous standby, or on a second standby,
-  with `hot_standby_feedback` on does not hold it, nor does a base backup running across it,
-  a write held open on a `replication=database` connection holds step 4, and so does a
-  `REPEATABLE READ` transaction on one, opened in `recording` and writing nothing before
-  `enforced`, a long logical dump (a `REPEATABLE READ` read-only transaction) on the cell's
-  database past `--wait` makes step 4 refuse, naming it, with the cell left `enforced`, and
-  the first cell's attach without `pg_read_all_stats` or with `max_prepared_transactions`
-  above 0 refuses before step 1 with the mode still `recording`, while a later cell's attach
-  does not require either; a missing or disabled org trigger is refused by attach and named
-  by `loom doctor`, a write for an unheld org on an `enforced` cell whose mode row was
-  deleted is refused and the state named by `loom doctor`; on that cell a pod with
-  `LOOM_CELL` unset is unready and runs no worker, and a CLI command declaring an org with
-  it unset is refused, as a pod is; updating, deleting or truncating the `first` row on an
-  `enforced` cell is refused, also under `session_replication_role = replica`, and a missing
-  or disabled `first`-row trigger is refused by attach and named by `loom doctor`; a running
-  process with `LOOM_CELL` set on a cell whose mode row is removed answers 503 to a bearer
-  request and runs no worker pass, and serves again after a rerun of `loom cell prepare`
-  writes the row back while it runs; a cell the directory registers with no state, tenancy
-  or own row is named by `loom doctor`, its processes with `LOOM_CELL` set stay unready, a
-  process with it unset serves as a single deployment, and `loom cell restore` writes both
-  rows back, an attached cell then serving again and an unattached one after a prepare
-  rerun; a cell with both rows absent beside a tenancy row, and one beside only its own row,
-  has the function refuse an unheld org (a boot creates no trigger there), every process
-  gated and `loom doctor` naming it, and a prepare rerun writes the rows back; a
-  Postgres-only restore of an attached first cell to before its prepare is named by
-  `loom doctor` and closed by `loom cell restore`; a prepare rerun during a pending
-  `loom cell update` on an attached cell, with processes on both values and `loom.cell_self`
-  lost, writes both values back and keeps both sets of processes serving, and one before
-  attach refuses the two configurations; a prepare rerun on an attached cell whose `current`
-  is missing and whose pods' configuration differs from the directory row refuses, and one
-  before attach whose heartbeats report another bucket prefix refuses; a prepare rerun given
-  a credential hash that is neither the row's `current` nor its `next` is refused; a prepare
-  rerun on a `serving` later cell whose prefix holds data writes a removed mode row back; a
-  cell with a mode row and no `first` row has the function refuse an unheld org (a boot
-  creates no trigger there), every process gated and `loom doctor` naming it, and a prepare
-  rerun writes the row back; a later cell whose mode row is set to `recording` records
-  nothing, its trigger refuses an unheld org, a process with `LOOM_CELL` set there serves as
-  in `enforced`, a pod with `LOOM_CELL` unset there is unready and runs no worker,
-  `loom cell prepare` names the row, a CLI command declaring an org with
-  `LOOM_CELL_ROUTER_TOKEN` set refuses, naming it, and the router refuses its state read; a
-  build N-1 process's `memory.set` and delivery pass on a never-prepared deployment after
-  N's migration succeed and write no tenancy row, and on the first cell in `recording` a
-  boot creates no org trigger, and one created by hand reads the state and looks nothing up,
-  a write under `session_replication_role = replica` for an unheld org is skipped (origin
-  triggers), an `INSERT ... ON CONFLICT DO UPDATE` that inserts a row for an unheld org is
-  refused and one that hits an existing row of it is not, a marked session's every write
-  passes, and the triggers on an `enforced` cell cover every table erasure classifies with
-  an `org` column but the three exclusions; and an org-keyed write while attach holds the
-  mode table's lock returns at once, with new-org requests answering within their deadline
-  and mode-cache reads returning at once throughout; a refusal at step 3's lock leaves the
-  cell `recording` with its directory row `enforced`, and the rerun runs step 2 again; a
-  `LOOM_CELL_ROUTER_TOKEN` not of the `lcr_` form is refused at boot and named by
+  probe, answers the probe route and runs no worker on an attached cell and on a prepared
+  later cell, keeps serving on a first cell in `recording`, and keeps the last mode it read
+  through a failed read, `recording` included; a CLI command declaring an org with it unset
+  is refused on an `enforced` or `partial` cell, an org-free one (a token revocation) runs,
+  also with Postgres down on a deployment never prepared, and a `loom cell` store command
+  refuses; `loom cell limit --closed` succeeds with the cell's Postgres down; after
+  `loom cell credential --cell <cell> --next` both credentials place and read state,
+  `--finish` refuses the old credential, for a cell finished before its pods hold the new
+  one the router refuses its calls with 401, its request answers 503 writing nothing, and it
+  recovers by recording the old hash again, `--revert` drops a pending `next`, which is then
+  refused, and the old credential keeps placing, and a second `--next` while one is pending
+  and a hash another cell records as current or next are refused; `loom cell limit` and
+  `loom cell credential --next`, `--finish` and `--revert` refuse while the directory is
+  unavailable; concurrent placements at one under `placements_max` across two router
+  replicas write one; a CLI command declaring an org with `LOOM_CELL_ROUTER_TOKEN` set
+  refuses, naming it, on a first cell once it is `enforced` (`attaching` included) and on a
+  later cell, and on a first cell in `recording` runs and records the org; attach with
+  `placements_max` below the orgs the first cell holds places them all; a first cell with
+  `--closed` and `placements_max` set before step 2 attaches, and an org a request records
+  between step 2 and `enforced` is placed by step 4 with no 503; after step 3's write of the
+  cell's mode, a process whose cache still reads `recording` sends a new org's request to
+  the placement call, which a closed cell answers 503; a CLI command whose insert finds
+  `enforced` refuses, naming the org, and makes no placement call; a refusal after step 3's
+  write leaves the cell `enforced` and `attaching`, where a new org is placed through the
+  gate; each ordering of attach's write of the mode with a recording insert holds as stated
+  above (running, starting during the write, a stream of overlapping inserts each shorter
+  than a try, with attach setting `enforced` within a try or two, held across several tries,
+  held past `--wait` (attach refuses, the cell still `recording`), a stalled attach, a
+  commit cut off by its timeout, and a commit whose connection is lost while it waits for
+  the standby, which the durable read decides); a `REPEATABLE READ` transaction whose first
+  statement ran before `enforced` committed, on attach's role or a second role, holds step 4
+  until it ends and its write of an unheld org is then placed, one whose first statement ran
+  after is refused by the trigger, a transaction that starts after attach takes the lock but
+  before its commit is visible holds step 4, a transaction opened in `recording` that
+  outlives one run's `--wait` holds the rerun's step 4 after a refusal, an autovacuum worker
+  on a loom table does not hold step 4 and a background worker with a transaction open since
+  `recording` does, a prepared transaction (after a restart with `max_prepared_transactions`
+  raised during the wait) makes step 4 refuse at once, naming it, with the mode still
+  `enforced` and a rerun refused until it is resolved and the setting is back to 0, a write
+  transaction open in a second database on the same server holds step 4 and is named, a long
+  read on the synchronous standby, or on a second standby, with `hot_standby_feedback` on
+  does not hold it, nor does a base backup running across it, a write held open on a
+  `replication=database` connection holds step 4, and so does a `REPEATABLE READ`
+  transaction on one, opened in `recording` and writing nothing before `enforced`, a long
+  logical dump (a `REPEATABLE READ` read-only transaction) on the cell's database past
+  `--wait` makes step 4 refuse, naming it, with the cell left `enforced`, and the first
+  cell's attach without `pg_read_all_stats` or with `max_prepared_transactions` above 0
+  refuses before step 1 with the mode still `recording`; a missing or disabled org trigger
+  is refused by attach and named by `loom doctor`, a write for an unheld org on an
+  `enforced` cell whose mode row was deleted is refused and the state named by
+  `loom doctor`; on that cell a pod with `LOOM_CELL` unset is unready and runs no worker,
+  and a CLI command declaring an org with it unset is refused, as a pod is; updating,
+  deleting or truncating the `first` row on an `enforced` cell is refused, also under
+  `session_replication_role = replica`, and a missing or disabled `first`-row trigger is
+  refused by attach and named by `loom doctor`; a running process with `LOOM_CELL` set on a
+  cell whose mode row is removed answers 503 to a bearer request and runs no worker pass,
+  and serves again after a rerun of `loom cell prepare` writes the row back while it runs; a
+  cell the directory registers with no state, tenancy or own row is named by `loom doctor`,
+  its processes with `LOOM_CELL` set stay unready, a process with it unset serves as a
+  single deployment, and `loom cell restore` writes both rows back, an attached cell then
+  serving again and an unattached one after a prepare rerun; a cell with both rows absent
+  beside a tenancy row, and one beside only its own row, has the function refuse an unheld
+  org (a boot creates no trigger there), every process gated and `loom doctor` naming it,
+  and a prepare rerun writes the rows back; a Postgres-only restore of an attached first
+  cell to before its prepare is named by `loom doctor` and closed by `loom cell restore`; a
+  prepare rerun during a pending `loom cell update` on an attached cell, with processes on
+  both values and `loom.cell_self` lost, writes both values back and keeps both sets of
+  processes serving, and one before attach refuses the two configurations; a prepare rerun
+  on an attached cell whose `current` is missing and whose pods' configuration differs from
+  the directory row refuses, and one before attach whose heartbeats report another bucket
+  prefix refuses; a prepare rerun given a credential hash that is neither the row's
+  `current` nor its `next` is refused; a prepare rerun on a later cell whose prefix holds
+  data writes a removed mode row back; a cell with a mode row and no `first` row has the
+  function refuse an unheld org (a boot creates no trigger there), every process gated and
+  `loom doctor` naming it, and a prepare rerun writes the row back; a later cell whose mode
+  row is set to `recording` records nothing, its trigger refuses an unheld org, a process
+  with `LOOM_CELL` set there serves as in `enforced`, a pod with `LOOM_CELL` unset there is
+  unready and runs no worker, `loom cell prepare` names the row, a CLI command declaring an
+  org with `LOOM_CELL_ROUTER_TOKEN` set refuses, naming it, and the router refuses its state
+  read; a build N-1 process's `memory.set` and delivery pass on a never-prepared deployment
+  after N's migration succeed and write no tenancy row, and on the first cell in `recording`
+  a boot creates no org trigger, and one created by hand reads the state and looks nothing
+  up, a write under `session_replication_role = replica` for an unheld org is skipped
+  (origin triggers), an `INSERT ... ON CONFLICT DO UPDATE` that inserts a row for an unheld
+  org is refused and one that hits an existing row of it is not, a marked session's every
+  write passes, and the triggers on an `enforced` cell cover every table erasure classifies
+  with an `org` column but the three exclusions; and an org-keyed write while attach holds
+  the mode table's lock returns at once, with new-org requests answering within their
+  deadline and mode-cache reads returning at once throughout; a refusal at step 3's lock
+  leaves the cell `recording` with its directory row `enforced`, and the rerun runs step 2
+  again; a `LOOM_CELL_ROUTER_TOKEN` not of the `lcr_` form is refused at boot and named by
   `loom doctor`; `loom cell credential new` prints a credential of that form and its
   SHA-256, with the directory and the stores unreachable; prepare and `--next` refuse an
   argument that is not 64 lowercase hex characters, the credential and its bare
@@ -1962,10 +2152,8 @@ An integration test with two cells and a router in CI's Postgres job:
   or sharing another's OIDC client;
 - an attach stopped after step 3's commit landed, before the durable read, says the commit's
   outcome is unknown, and its rerun resumes by the mode it reads; one refused after the
-  durable read resumes from it, the mode still `enforced`; a later attach refused before its
-  directory transaction leaves `attach_started_at` empty, so a rerun checks a new cell's
-  refusals again, and a resumed first attach finds its configured orgs placed in this cell
-  and carries on;
+  durable read resumes from it, the mode still `enforced`; a resumed first attach finds its
+  configured orgs placed in this cell and carries on;
 - a cell restored to before the first attach's `enforced` gets its mode back from
   `loom cell restore`; one whose `loom cell restore` was skipped answers 503 for an org
   it does not hold, another cell's org included, writes no tenancy row for it, and is
@@ -2039,31 +2227,22 @@ An integration test with two cells and a router in CI's Postgres job:
   shared host at processes with `LOOM_CELL` set until `loom cell prepare` is rerun, and
   then serves; SCIM on a deployment with `LOOM_CELL` unset works as before at N, through
   prepare, the `LOOM_CELL` rollout and attach;
-- the first cell's SCIM keeps answering its unnamed token through the cutover, a later
-  cell refuses an unnamed token, no cell accepts another cell's token, `lsc_b_…` and a
-  malformed `lsc_` token are refused in the first cell, and a later cell with a SCIM row
-  written before `LOOM_CELL` is refused at attach; a token of cell `a-b` is refused in
-  cell `a`, and a cell name with `_` is refused;
-- a later cell with `oidc_jit_org` set boots and restarts its pods between prepare and
-  attach, JIT for that org answering 503 until attach places it; a first cell's
-  self-signup into an org no request has recorded, between prepare and attach, records
-  it and signs up; a later cell with indexed repositories writes no code row before
-  attach and then attaches; a first cell in `recording` keeps its worker passes for an
-  org no request has touched since the rollout; a later cell's attach stopped after
-  `attach_started_at` resumes with its configured orgs placed and held; an update
-  between prepare and attach that changes the code org has that org placed by attach,
-  and after `--finish` it indexes; an update after attach refuses a changed configured
-  org another cell holds, naming it, and, for an org the directory does not place yet,
-  is refused for a closed cell and past `placements_max`; an update changing a
-  configured org of a later cell still `attaching` after its directory transaction is
-  refused until the cell is `serving`; `--revert` keeps a configured org the update
-  placed; a later cell's code and tracker orgs serve and index once it is `serving`, a
-  `code.*` op from another org's member included, and so does a configured org
-  `loom cell update` changes; a later attach racing another cell's update that widens an
-  issuer refuses one of them; a configured org another cell places between attach's
-  refusals and its placement refuses the attach, naming it, and writes nothing; prepare
-  refuses a router credential another cell records; a placement call that names another
-  cell with a valid credential of this one places nothing in the other;
+- the first cell's SCIM keeps answering its unnamed token through the cutover, a later cell
+  refuses an unnamed token, no cell accepts another cell's token, `lsc_b_…` and a malformed
+  `lsc_` token are refused in the first cell; a token of cell `a-b` is refused in cell `a`,
+  and a cell name with `_` is refused;
+- a later cell with `oidc_jit_org` set boots and restarts its pods while it is prepared, JIT
+  for that org answering 503; a first cell's self-signup into an org no request has
+  recorded, between prepare and attach, records it and signs up; a later cell with indexed
+  repositories writes no code row while it is prepared; a first cell in `recording` keeps
+  its worker passes for an org no request has touched since the rollout; an update of the
+  first cell between prepare and attach that changes the code org has that org placed by
+  attach, and after `--finish` it indexes; an update after attach refuses a changed
+  configured org another cell holds, naming it, and, for an org the directory does not place
+  yet, is refused for a closed cell and past `placements_max`; an update changing a
+  configured org of a later cell is refused; `--revert` keeps a configured org the update
+  placed; prepare refuses a router credential another cell records; a placement call that
+  names another cell with a valid credential of this one places nothing in the other;
 - a prepared, unattached cell's placement call for an org the directory does not place
   answers 503, one for an org it places answers the winner even with the old credential
   still cached after `loom cell credential --finish` or a fingerprint matching neither

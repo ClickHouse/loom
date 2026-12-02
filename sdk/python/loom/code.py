@@ -649,12 +649,16 @@ class CodeClient:
         symbol_id: str = "",
         path: str = "",
         limit: int = 5,
+        offset: int = 0,
         reviews_per_pr: int | None = None,
     ) -> dict[str, Any]:
-        """The merged PRs that last touched a symbol or path; each row carries
-        up to `reviews_per_pr` (server default 3, max 10, 0 = none) human
-        review comments on that file and `review_count`."""
+        """The merged PRs that last touched a symbol or path, newest first: `limit`
+        (at most 50) of them after skipping `offset`; each row carries up to
+        `reviews_per_pr` (server default 3, max 10, 0 = none) human review comments
+        on that file and `review_count`."""
         body: dict[str, Any] = {"name": name, "symbol_id": symbol_id, "path": path, "limit": limit}
+        if offset:
+            body["offset"] = offset
         if reviews_per_pr is not None:
             body["reviews_per_pr"] = reviews_per_pr
         return await self._agent.transport.post("/v1/code.history", body)
