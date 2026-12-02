@@ -344,8 +344,9 @@ async def _list_result(
     `?toolset=coding` selects a toolset — one deployment serves both archetypes.
     Defaults from settings; an unknown value is the default.
 
-    A listing is a property of the deployment and the URL, not of the caller: a
-    client may hold it for five minutes and a shared cache may keep it. The lists
+    A listing is a property of the deployment and the URL, not of the caller: its
+    cache hint lets a client hold it for five minutes and share it across callers,
+    while the HTTP response itself is `no-store`. The lists
     of a `coding` connection whose URL asks for the compact profile also follow
     the request's repository header, so only the client keeps those, bound or
     not. Bound, it lists the code tools alone, and no prompt and no resource:

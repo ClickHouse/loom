@@ -4,7 +4,7 @@ CREATE TABLE IF NOT EXISTS loom.mcp_worker_approvals (
     org text COLLATE "C" NOT NULL,
     namespace text COLLATE "C" NOT NULL,
     agent text COLLATE "C" NOT NULL,
-    user_id text COLLATE "C" NOT NULL,
+    user_id text COLLATE "C" NOT NULL CHECK (length(user_id) BETWEEN 1 AND 255 AND user_id <> '-'),
     session_id text COLLATE "C" NOT NULL,
     actor text NOT NULL,
     source_class text NOT NULL,

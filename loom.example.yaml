@@ -3143,7 +3143,8 @@ settings:
   # 1, the default; the remaining publication deadline can shorten it further. [restart]
   # knowledge_source_worker_frame_timeout_s: 1.0
 
-  # Concurrent worker access checks when proving a selection for setup. [restart]
+  # Concurrent worker access checks when proving a selection for setup. At most 2, the
+  # default. No op proves a selection in this build, so it has no effect yet. [restart]
   # knowledge_source_worker_selection_parallelism: 2
 
   # Mirrored reads require a complete listing and group observation within this many
