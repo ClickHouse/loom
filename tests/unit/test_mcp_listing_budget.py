@@ -634,27 +634,62 @@ def test_a_plugin_connection_lists_every_tool_in_the_compact_shapes():
     assert "namespace" in grep and "path_globs" in grep
 
 
-def test_a_plugin_connection_that_loads_on_demand_lists_the_same_tools_with_none_upfront():
-    """`X-Loom-Tool-Loading: on-demand` changes which schemas a plugin connection's
-    `tools/list` marks to load upfront and nothing else: every tool stays listed, in the
-    same shape, for the client's tool search. The list follows a request header, so no
-    shared cache may keep it."""
+def _marked(tools: list[dict]) -> list[dict]:
+    return [t for t in tools if t.get("_meta", {}).get("anthropic/alwaysLoad")]
+
+
+def _unmarked(tools: list[dict]) -> list[dict]:
+    return [{k: v for k, v in t.items() if k != "_meta"} for t in tools]
+
+
+_PLUGIN_PROFILES = ("plugin", "plugin-code", "plugin-memory")
+
+
+def test_a_plugin_connection_that_loads_on_demand_in_an_indexed_checkout_marks_the_pre_edit_read():
+    """`X-Loom-Tool-Loading: on-demand` on a request bound to a repository
+    (`X-Loom-Code-Scope`) marks one schema to load upfront, the pre-edit read the
+    plugin's instruction block names, and changes nothing else: every tool stays
+    listed, in the same shape, for the client's tool search. Memory mode lists no
+    code tool, so it marks none."""
     from server.transport.mcp_schemas import loads_on_demand, set_tool_loading
 
-    def unmarked(tools: list[dict]) -> list[dict]:
-        return [{k: v for k, v in t.items() if k != "_meta"} for t in tools]
+    eager = {profile: _listing("coding", False, profile) for profile in _PLUGIN_PROFILES}
+    scope = set_code_scope("acme/code-app")
+    try:
+        set_tool_loading("on-demand")
+        for profile in _PLUGIN_PROFILES:
+            assert loads_on_demand(profile)
+            listed = _listing("coding", False, profile)
+            names = [] if profile == "plugin-memory" else ["loom_code_edit_context"]
+            assert [t["name"] for t in _marked(listed)] == names, profile
+            assert _unmarked(listed) == _unmarked(eager[profile]), profile
+            assert mt.tools_follow_loading_header(profile)
+        marked = _marked(_listing("coding", False, "plugin-code"))
+    finally:
+        set_tool_loading(None)
+        reset_code_scope(scope)
+    # what the header leaves in the first request of a session in an indexed checkout
+    assert 190 <= _tok(marked) <= 215
+    # and what it takes out of one: the literal search and the code search
+    assert len(_marked(eager["plugin-code"])) == 3
+    assert 900 <= _tok(_marked(eager["plugin-code"])) <= 1100
 
-    profiles = ("plugin", "plugin-code", "plugin-memory")
-    eager = {profile: _listing("coding", False, profile) for profile in profiles}
+
+def test_a_plugin_connection_that_loads_on_demand_outside_an_indexed_checkout_marks_none():
+    """With the header and no bound repository the listing marks no schema: the block
+    is not written in a checkout the index does not hold. The list follows request
+    headers, so no shared cache may keep it."""
+    from server.transport.mcp_schemas import loads_on_demand, set_tool_loading
+
+    eager = {profile: _listing("coding", False, profile) for profile in _PLUGIN_PROFILES}
     standard = _listing("coding", False)
     try:
         set_tool_loading("on-demand")
-        for profile in profiles:
+        for profile in _PLUGIN_PROFILES:
             assert loads_on_demand(profile)
             listed = _listing("coding", False, profile)
-            assert not [t for t in listed if t.get("_meta", {}).get("anthropic/alwaysLoad")]
-            assert unmarked(listed) == unmarked(eager[profile]), profile
-            assert mt.tools_follow_loading_header(profile)
+            assert not _marked(listed), profile
+            assert _unmarked(listed) == _unmarked(eager[profile]), profile
         for profile in (None, "standard", "compact", "full"):
             assert not loads_on_demand(profile)
             assert not mt.tools_follow_loading_header(profile)
@@ -662,10 +697,6 @@ def test_a_plugin_connection_that_loads_on_demand_lists_the_same_tools_with_none
     finally:
         set_tool_loading(None)
     assert not loads_on_demand("plugin")
-    marked = [t for t in eager["plugin-code"] if t.get("_meta", {}).get("anthropic/alwaysLoad")]
-    assert len(marked) == 3
-    # what the header takes out of a code-mode session's first request
-    assert 900 <= _tok(marked) <= 1100
 
 
 def test_a_plugin_connection_in_one_mode_lists_that_plane_alone():

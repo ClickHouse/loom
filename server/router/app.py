@@ -21,6 +21,8 @@
   cell's at its `probe_url`) answers its deployment id, prepare's nonces and the bucket and
   prefix it stores under;
 - `GET /cells/v1/operator/cells/<cell>`: the cell's row as attach reads it;
+- `POST /cells/v1/operator/cells/<cell>/restore-read`: `loom cell restore` reads bounded,
+  audited pages of the cell's permanent placements;
 - `POST /cells/v1/operator/cells/<cell>/attach/begin`, `.../attach/place`,
   `.../attach/enforced` and `.../attach/serving`: the first cell's attach, in that order;
 - `POST /cells/v1/operator/cells/<cell>/configuration`: reserve or narrow the cell's
@@ -727,6 +729,35 @@ class Router:
         return await _answered(
             lambda: directory.attach_read(request.path_params["cell"], audited=True),
             lambda found: {**_attach_answer(found), "other": found.other},
+        )
+
+    async def restore_read(self, request: Request) -> JSONResponse:
+        """Read permanent placements for a stopped cell's metadata repair."""
+        body = await self._operator_body(request, MAX_BODY_BYTES)
+        if isinstance(body, JSONResponse):
+            return body
+        after, expected = body.get("after"), body.get("expected_sha256")
+        deployment = _text(body, "deployment_id", needed=True)
+        if (
+            set(body) != {"deployment_id", "after", "expected_sha256"}
+            or deployment is None
+            or (
+                after is not None
+                and (cell_state.named_org(after) is None or cell_state.org_name_refusal(after))
+            )
+            or (
+                expected is not None
+                and (
+                    not isinstance(expected, str) or re.fullmatch("[0-9a-f]{64}", expected) is None
+                )
+            )
+        ):
+            return _refused(400, "restore-read names deployment_id, after and expected_sha256")
+        return await _answered(
+            lambda: directory.restore_read(
+                request.path_params["cell"], deployment, after, expected
+            ),
+            lambda value: value,
         )
 
     async def claim(self, request: Request) -> JSONResponse:
@@ -1571,6 +1602,8 @@ async def _answered[T](
         result = await call()
     except directory.NoSuchCell as e:
         return _refused(404, e.reason, code="NO_SUCH_CELL")
+    except directory.SnapshotMoved as e:
+        return JSONResponse(e.answer, status_code=409)
     except directory.OperatorRefused as e:
         return _refused(409, e.reason)
     except directory.OrgTooLong as e:
@@ -1670,6 +1703,11 @@ def build_app(router: Router | None = None) -> Starlette:
         routes=[
             Route("/cells/v1/placements", router.place, methods=["POST"]),
             Route("/cells/v1/operator/cells/{cell}/place", router.operator_place, methods=["POST"]),
+            Route(
+                "/cells/v1/operator/cells/{cell}/restore-read",
+                router.restore_read,
+                methods=["POST"],
+            ),
             Route("/cells/v1/cells/{cell}", router.cell_state, methods=["GET"]),
             Route("/cells/v1/operator/cells/{cell}/limit", router.set_limit, methods=["POST"]),
             Route("/cells/v1/operator/cells/{cell}/register", router.register, methods=["POST"]),
