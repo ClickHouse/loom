@@ -62,6 +62,7 @@ _FIRST = "the first cell must be serving and enforced"
         ("begun", _LATER),
         ("placed", _LATER),
         ("upstream", "prepared cell addresses are incomplete"),
+        ("long-upstream", "prepared cell addresses are incomplete"),
         ("probe", "prepared cell addresses are incomplete"),
         ("fingerprint", "current_fp's deployment_id differ"),
         ("next-fp", "next_fp's deployment_id differ"),
@@ -79,6 +80,8 @@ def test_prepared_wrong_target_never_writes(prepared_store, fault, refusal):
         row["attach_started_at"] = "begun"
     elif fault == "upstream":
         row["upstream_url"] = ""
+    elif fault == "long-upstream":
+        row["upstream_url"] = "https://" + "a" * 2050
     elif fault == "probe":
         row["probe_url"] = row["upstream_url"]
     elif fault == "fingerprint":
@@ -115,7 +118,8 @@ def test_prepared_wrong_target_never_writes(prepared_store, fault, refusal):
         "serving",
         "wrong-local",
         "wrong-next",
-        "wrong-mode",
+        "recording-mode",
+        "no-mode",
         "no-local-first",
         "proof-fails",
     ],
@@ -139,7 +143,7 @@ async def test_native_prepared_pair_preserves_local_claim_and_both_key_proofs(mo
 
         async def fetchval(self, sql):
             assert "tenancy_mode" in sql
-            return "recording" if kind == "wrong-mode" else "enforced"
+            return {"recording-mode": "recording", "no-mode": None}.get(kind, "enforced")
 
     class Owner:
         conn = Conn()
@@ -196,7 +200,7 @@ async def test_native_prepared_pair_preserves_local_claim_and_both_key_proofs(mo
         ca_file=None,
     )
     work = cell_automation.provision(Owner(), httpx.URL("https://router.example"), args)
-    if kind in {"wrong-local", "wrong-next", "wrong-mode", "no-local-first"}:
+    if kind in {"wrong-local", "wrong-next", "no-mode", "no-local-first"}:
         with pytest.raises(cell_control.Refused):
             await work
         assert events == ["read"]

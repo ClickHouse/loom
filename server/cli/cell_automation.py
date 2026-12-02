@@ -12,6 +12,7 @@ from typing import Any
 import httpx
 
 from server.cli import cell_bot_proof, cell_control
+from server.core import cell as cell_state
 from server.router import cell_admin
 
 
@@ -32,10 +33,13 @@ async def provision(
         local = await owner.transaction(lambda: cell_control.acceptance(owner.conn))
         expected_local = {
             "first": {"is_first": False, "cell": row["cell"]},
-            "mode": "enforced",
             "own": {"current_fp": row["current_fp"], "next_fp": row["next_fp"]},
         }
-        if json.dumps(local, sort_keys=True) != json.dumps(expected_local, sort_keys=True):
+        mode = local.pop("mode")
+        # A later cell reads as enforced whichever valid mode its row holds (`cell_state.state`).
+        if mode not in cell_state.MODES or json.dumps(local, sort_keys=True) != json.dumps(
+            expected_local, sort_keys=True
+        ):
             raise cell_control.refused("local prepared state differs from the directory")
     automation = cell_bot_proof.BotKey(
         args.automation_bot, args.automation_thumbprint, args.automation_key
