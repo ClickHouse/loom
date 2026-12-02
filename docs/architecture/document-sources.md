@@ -46,8 +46,9 @@ find them. A namespace erasure still purges every mirror the namespace has had,
 worker copies included; after `namespace.delete`, `collection.delete` or
 `code.repo.remove`, which retire sources without erasing, copies a later build wrote for
 a worker source stay until a build with worker cleanup removes them.
-`knowledge.source.check`, `remove`, `update`, `rotate`, `sync_now` and the push setup
-ops refuse a worker source with `SOURCE_WORKER_OWNED`, which does not clear on retry.
+`knowledge.source.check`, `remove`, `update`, `rotate`, `sync_now`, `push_configure`,
+`push_status` and `push_confirm` refuse a worker source with `SOURCE_WORKER_OWNED`,
+which does not clear on retry.
 
 A source's sync state is keyed by its namespace and name, as today, and a mirrored
 source's by its mirror and source id, so the namespace's erasure covers it and a later

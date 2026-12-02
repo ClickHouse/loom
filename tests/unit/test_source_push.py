@@ -22,6 +22,8 @@ from server.knowledge.app import source_push as app
 from server.knowledge.domain.source_push import DeliveryRefused, PushRegistration
 from server.knowledge.domain.sources import KnowledgeSource
 
+_REQUIRE_SERVED = app.sources._require_served
+
 
 @pytest.fixture
 def env(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
@@ -611,22 +613,27 @@ async def test_registry_maintenance_cursor_follows_the_namespace_key(scan: str) 
 
 
 @pytest.mark.asyncio
-async def test_push_setup_refuses_a_worker_source_for_good(env: SimpleNamespace) -> None:
-    from server.core.errors import ValidationError
-
+async def test_push_setup_refuses_a_worker_source_for_good(
+    env: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
     await setup_notion(env)
     await capture(env)
     env.src = dataclasses.replace(env.src, credential_mode="worker")
-    calls = (
-        app.handle_configure(PushConfigureInput(org="org", namespace="docs", name="source")),
-        app.handle_status(PushStatusInput(org="org", namespace="docs", name="source")),
-    )
-    for call in calls:
-        with pytest.raises(ValidationError) as refused:
-            await call
+    # The real served check, which also refuses a worker row but as a retryable code.
+    monkeypatch.setattr(app.sources, "_require_served", _REQUIRE_SERVED)
+    for call in (
+        lambda: app.handle_configure(
+            PushConfigureInput(org="org", namespace="docs", name="source")
+        ),
+        lambda: app.handle_status(PushStatusInput(org="org", namespace="docs", name="source")),
+        lambda: app.handle_confirm(
+            PushConfirmInput(
+                org="org", namespace="docs", name="source", generation=env.reg.generation
+            )
+        ),
+        # Webhook delivery and Drive renewal read the source through `_fresh`.
+        lambda: app._fresh(env.reg),
+    ):
+        with pytest.raises(app.ValidationError) as refused:
+            await call()
         assert refused.value.code == "SOURCE_WORKER_OWNED"
-    # Confirmation reads the source again under the lease.
-    reg = env.reg
-    with pytest.raises(ValidationError) as refused:
-        await app._fresh(reg)
-    assert refused.value.code == "SOURCE_WORKER_OWNED"
