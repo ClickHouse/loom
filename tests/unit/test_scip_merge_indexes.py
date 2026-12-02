@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from google.protobuf.message import DecodeError
 
 _SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "scip_harness" / "scip_merge_indexes.py"
 _SPEC = importlib.util.spec_from_file_location("scip_merge_indexes", _SCRIPT)
@@ -433,3 +434,65 @@ def test_the_reader_names_the_offset_of_a_record_that_runs_past_the_end() -> Non
     grown = _damaged(raw, "length one byte too long")
     with pytest.raises(ValueError, match=rf"record at {at + 1} runs 1 bytes past the end"):
         list(_MOD._top_level_records(grown))
+
+
+# Bytes after a valid index that the protobuf parser refuses. Each is a field 9
+# (tag byte 0x48 | wire type) unless the case is about the tag itself.
+_REFUSED_TAILS = {
+    "fixed32 with one payload byte": bytes([0x4D, 0x01]),
+    "fixed32 with no payload": bytes([0x4D]),
+    "fixed64 with seven payload bytes": bytes([0x49]) + bytes(7),
+    "fixed64 with no payload": bytes([0x49]),
+    "varint that runs off the end": bytes([0x48, 0x80]),
+    "varint with no byte": bytes([0x48]),
+    "varint longer than ten bytes": bytes([0x48]) + bytes([0x80] * 10) + bytes([0x00]),
+    "tag that runs off the end": bytes([0x80]),
+    "field number 0": bytes([0x00, 0x01]),
+    "group that is never closed": bytes([0x4B, 0x08, 0x01]),
+    "group closed by another field": bytes([0x4B, 0x54]),
+    "end group with no start": bytes([0x4C]),
+    "wire type 6": bytes([0x4E]),
+    "wire type 7": bytes([0x4F]),
+    "unknown record with a long length": bytes([0x4A, 0x05, 0x01]),
+}
+_REFUSED = pytest.mark.parametrize("how", list(_REFUSED_TAILS))
+
+
+def _refused_part(how: str) -> bytes:
+    raw = _index_with_docs(["packages/app/src/a.ts"], ["a"]) + _REFUSED_TAILS[how]
+    with pytest.raises(DecodeError):
+        _scip_pb2().Index.FromString(raw)  # the case is one the parser refuses
+    return raw
+
+
+@_REFUSED
+def test_the_reader_refuses_what_the_protobuf_parser_refuses(how: str) -> None:
+    with pytest.raises(ValueError):
+        list(_MOD._top_level_records(_refused_part(how)))
+
+
+@_REFUSED
+def test_merge_rejects_a_part_the_protobuf_parser_rejects(tmp_path: Path, how: str) -> None:
+    """A fixed-width value, varint or group cut short is as corrupt as a cut record."""
+    good = tmp_path / "good.scip"
+    broken = tmp_path / "broken.scip"
+    good.write_bytes(_index_with_docs(["packages/lib/src/b.ts"], ["from-lib"]))
+    broken.write_bytes(_refused_part(how))
+    out = tmp_path / "merged.scip"
+    with pytest.raises(SystemExit, match=r"broken\.scip: corrupt part"):
+        _MOD.merge_indexes([good, broken], out)
+    assert not out.exists()
+    assert not (tmp_path / "merged.scip.tmp").exists()
+
+
+def test_merge_accepts_a_part_with_a_balanced_unknown_group(tmp_path: Path) -> None:
+    """The parser skips a closed group in a field it does not know, nested or not."""
+    part = tmp_path / "grouped.scip"
+    part.write_bytes(
+        _index_with_docs(["packages/app/src/a.ts"], ["a"]) + bytes([0x4B, 0x53, 0x54, 0x4C])
+    )
+    _scip_pb2().Index.FromString(part.read_bytes())
+    out = tmp_path / "merged.scip"
+    _MOD.merge_indexes([part], out)
+    merged = _scip_pb2().Index.FromString(out.read_bytes())
+    assert [d.relative_path for d in merged.documents] == ["packages/app/src/a.ts"]

@@ -12,6 +12,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from google.protobuf.message import DecodeError
 
 _HARNESS = Path(__file__).resolve().parents[2] / "scripts" / "scip_harness"
 _CONVERTER = _HARNESS / "scip_to_delta.py"
@@ -365,3 +366,56 @@ def test_a_record_that_runs_past_the_end_of_the_index_fails_the_run(tmp_path: Pa
     assert proc.returncode != 0
     assert "past the end" in proc.stderr
     assert not (tmp_path / "delta.json").exists()
+
+
+# Bytes after a valid index that the protobuf parser refuses (field 9 unless the case
+# is about the tag itself).
+_REFUSED_TAILS = {
+    "fixed32 with one payload byte": bytes([0x4D, 0x01]),
+    "fixed32 with no payload": bytes([0x4D]),
+    "fixed64 with seven payload bytes": bytes([0x49]) + bytes(7),
+    "fixed64 with no payload": bytes([0x49]),
+    "varint that runs off the end": bytes([0x48, 0x80]),
+    "varint with no byte": bytes([0x48]),
+    "varint longer than ten bytes": bytes([0x48]) + bytes([0x80] * 10) + bytes([0x00]),
+    "tag that runs off the end": bytes([0x80]),
+    "field number 0": bytes([0x00, 0x01]),
+    "group that is never closed": bytes([0x4B, 0x08, 0x01]),
+    "group closed by another field": bytes([0x4B, 0x54]),
+    "end group with no start": bytes([0x4C]),
+    "wire type 6": bytes([0x4E]),
+    "wire type 7": bytes([0x4F]),
+    "unknown record with a long length": bytes([0x4A, 0x05, 0x01]),
+}
+
+
+def _convert_raw(tmp_path: Path, raw: bytes) -> subprocess.CompletedProcess[str]:
+    index = tmp_path / "damaged.scip"
+    index.write_bytes(raw)
+    return subprocess.run(
+        [sys.executable, str(_CONVERTER), "--index", str(index), "--commit", "h" * 40]
+        + ["--source-root", "", "--dry-run", str(tmp_path / "delta.json")],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+@pytest.mark.parametrize("how", list(_REFUSED_TAILS))
+def test_the_converter_refuses_what_the_protobuf_parser_refuses(tmp_path: Path, how: str) -> None:
+    """A fixed-width value, varint, tag or group cut short used to be skipped, so
+    the run converted the records before it and exited 0."""
+    raw = _index(tmp_path).read_bytes() + _REFUSED_TAILS[how]
+    with pytest.raises(DecodeError):
+        _pb().Index.FromString(raw)  # the case is one the parser refuses
+    proc = _convert_raw(tmp_path, raw)
+    assert proc.returncode != 0
+    assert "ValueError" in proc.stderr
+    assert not (tmp_path / "delta.json").exists()
+
+
+def test_the_converter_skips_a_balanced_unknown_group(tmp_path: Path) -> None:
+    raw = _index(tmp_path).read_bytes() + bytes([0x4B, 0x53, 0x54, 0x4C])
+    _pb().Index.FromString(raw)
+    proc = _convert_raw(tmp_path, raw)
+    assert proc.returncode == 0, proc.stderr

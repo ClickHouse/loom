@@ -17,8 +17,9 @@ The merge reads only the top-level records and each document's
 relative_path, and copies the records it keeps byte for byte. Nothing is
 decoded, so a document python-protobuf would refuse (a string field that
 is not UTF-8) reaches the converter, which decides what to do with it. A
-record that runs past the end of its part is corrupt: the merge stops and names
-the part, as the whole-index parse used to.
+record, fixed-width value, varint, tag or group that the protobuf parser would
+refuse is corrupt: the merge stops and names the part, as the whole-index parse
+used to.
 """
 
 from __future__ import annotations
@@ -136,8 +137,6 @@ def merge_indexes(
                     external_symbols.append(payload)
         except ValueError as e:
             raise SystemExit(f"{path}: corrupt part: {e}") from e
-        except IndexError as e:
-            raise SystemExit(f"{path}: corrupt part: it ends inside a record header") from e
         has_payload = True
     # The parts stay mapped while the output is written, so write beside the
     # output and swap it in; truncating an input that is also the output would

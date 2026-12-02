@@ -804,37 +804,77 @@ def _factory_type_ref_span(
 
 def _top_level_records(data: bytes):
     """Yield (field, payload) for every length-delimited top-level record of
-    an Index message (1 = metadata, 2 = documents, 3 = external_symbols)."""
-    pos, end = 0, len(data)
+    an Index message (1 = metadata, 2 = documents, 3 = external_symbols).
+
+    Every other field is skipped the way the protobuf parser skips it, and
+    anything the parser refuses is refused here with a ValueError: a record,
+    fixed-width value, varint or tag that runs past the end, a varint longer
+    than ten bytes, field number 0, an unbalanced group, and wire types 6 and 7.
+    """
+    end, max_depth = len(data), 100  # the parser's own group nesting limit
 
     def varint(p: int) -> tuple[int, int]:
         shift = result = 0
+        start = p
         while True:
+            if p >= end:
+                raise ValueError(f"record at {start} runs past the end inside a varint")
             b = data[p]
             result |= (b & 0x7F) << shift
             p += 1
             if not b & 0x80:
                 return result, p
             shift += 7
+            if shift >= 70:
+                raise ValueError(f"varint at {start} is longer than 10 bytes")
 
+    def span(p: int, size: int) -> int:
+        if p + size > end:
+            raise ValueError(f"record at {p} runs {p + size - end} bytes past the end")
+        return p + size
+
+    def skip(p: int, wire: int, field: int, depth: int) -> int:
+        """The position after one value of an unknown field."""
+        if wire == 0:
+            return varint(p)[1]
+        if wire == 1:
+            return span(p, 8)
+        if wire == 5:
+            return span(p, 4)
+        if wire == 2:
+            length, p = varint(p)
+            return span(p, length)
+        if wire == 3:
+            if depth >= max_depth:
+                raise ValueError(f"group at {p} nests deeper than {max_depth}")
+            while True:
+                if p >= end:
+                    raise ValueError(f"group {field} at {p} is not closed before the end")
+                tag, p = varint(p)
+                inner, inner_wire = tag >> 3, tag & 7
+                if inner == 0:
+                    raise ValueError(f"field number 0 at {p}")
+                if inner_wire == 4:
+                    if inner != field:
+                        raise ValueError(f"group {field} is closed by group {inner} at {p}")
+                    return p
+                p = skip(p, inner_wire, inner, depth + 1)
+        raise ValueError(f"unexpected wire type {wire} at {p}")
+
+    pos = 0
     while pos < end:
         tag, pos = varint(pos)
         field, wire = tag >> 3, tag & 7
+        if field == 0:
+            raise ValueError(f"field number 0 at {pos}")
         if wire == 2:  # length-delimited
             length, pos = varint(pos)
-            if pos + length > end:
-                raise ValueError(f"record at {pos} runs {pos + length - end} bytes past the end")
-            payload = data[pos : pos + length]
-            pos += length
+            stop = span(pos, length)
+            payload = data[pos:stop]
+            pos = stop
             yield field, payload
-        elif wire == 0:
-            _, pos = varint(pos)
-        elif wire == 5:
-            pos += 4
-        elif wire == 1:
-            pos += 8
         else:
-            raise ValueError(f"unexpected wire type {wire} at {pos}")
+            pos = skip(pos, wire, field, 0)
 
 
 def _document_path(payload) -> str:
