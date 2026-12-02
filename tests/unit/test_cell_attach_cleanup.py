@@ -37,7 +37,8 @@ async def test_failed_work_keeps_its_error_when_public_close_also_fails():
     assert events[1:] and set(events[1:]) == {"abort"}
 
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.usefixtures("_cleanup_clock")
 @pytest.mark.parametrize("failed", [False, True])
 async def test_second_cancellation_preserves_original_failure_and_closes_before_cancel(failed):
     entered, closing = asyncio.Event(), asyncio.Event()
