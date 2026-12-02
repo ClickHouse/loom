@@ -71,7 +71,7 @@ def test_status_class_comes_from_the_raised_status_then_the_code() -> None:
 
 def test_every_op_that_changes_state_is_in_the_write_slo() -> None:
     """Not only the writer-role ops: one a viewer may call that still writes
-    (`namespace.restore`, `tracker.source.add`) must not burn the read SLO."""
+    (`namespace.restore`, `namespace.join`) must not burn the read SLO."""
     from server.operations.registry import ALL_OPERATIONS
 
     for op in ALL_OPERATIONS:

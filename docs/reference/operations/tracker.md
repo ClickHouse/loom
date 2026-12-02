@@ -258,7 +258,7 @@ The reports that already say it: duplicate and related issues / PRs for a pasted
 
 Register a tracker source: a ClickHouse endpoint and database holding the record contract (docs/features/tracker/record-contract.md), a read-only credential, and the tracker namespaces that read it.
 
-`POST /v1/tracker.source.add` · MCP `loom_tracker_source_add` · role `viewer` · write · audited · not listed under the MCP `all` toolset
+`POST /v1/tracker.source.add` · MCP `loom_tracker_source_add` · role `writer` · write · audited · not listed under the MCP `all` toolset
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -352,7 +352,7 @@ The tracker sources of an org: every configured source with its contract verdict
 
 Retire a registered tracker source and its namespaces.
 
-`POST /v1/tracker.source.remove` · MCP `loom_tracker_source_remove` · role `viewer` · idempotent · audited · not listed under the MCP `all` toolset
+`POST /v1/tracker.source.remove` · MCP `loom_tracker_source_remove` · role `writer` · idempotent · audited · not listed under the MCP `all` toolset
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -370,7 +370,7 @@ Retire a registered tracker source and its namespaces.
 
 Replace a registered source's credential.
 
-`POST /v1/tracker.source.rotate` · MCP `loom_tracker_source_rotate` · role `viewer` · write · audited · not listed under the MCP `all` toolset
+`POST /v1/tracker.source.rotate` · MCP `loom_tracker_source_rotate` · role `writer` · write · audited · not listed under the MCP `all` toolset
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -389,7 +389,7 @@ Replace a registered source's credential.
 
 Change a registered tracker's mapping, with the same checks as add; `mapping: null` returns it to the views case.
 
-`POST /v1/tracker.source.set_mapping` · MCP `loom_tracker_source_set_mapping` · role `viewer` · idempotent · audited · not listed under the MCP `all` toolset
+`POST /v1/tracker.source.set_mapping` · MCP `loom_tracker_source_set_mapping` · role `writer` · idempotent · audited · not listed under the MCP `all` toolset
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |

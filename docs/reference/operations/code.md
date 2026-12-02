@@ -459,7 +459,7 @@ The repository's recurring maintainer checks as facts over one PR's diff: a sett
 | `rules` | `list[dict[str, Any]]` | [{rule, verdict: violated\|satisfied\|not_applicable\|unknown\|unusual, evidence: [{path, line, text, ...}], epistemic: exact\|lower_bound, note}] |
 | `summary` | `dict[str, int]` | verdict -> count over `rules` |
 | `control` | `dict[str, Any]` | {coverage_symbol, ok, ran}: the coverage control rule 7 depends on |
-| `notes` | `list[str]` | Why part of the answer is weaker: PR not in the ledger, merged into another branch, commit not in the mirror, diff cut, supplied-diff pre-image; empty when none applies. |
+| `notes` | `list[str]` | Why part of the answer is weaker: PR not in the ledger, merged into another branch, commit not in the mirror, `head_sha` not placed against the indexed head (a state or record read failed), diff cut, supplied-diff pre-image; empty when… |
 | `trace_run_id` | `str` | Id of this call's trace row; pass it to `code.outcome`. |
 
 ## `code.coverage`

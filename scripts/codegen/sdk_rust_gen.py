@@ -681,6 +681,7 @@ def operation_identity_fields(op: Any) -> tuple[set[str], set[str]]:
             not in {
                 "namespace.delete",
                 "namespace.rollback",
+                "collection.budget_set",
                 "collection.create",
                 "collection.move",
                 "collection.delete",
