@@ -1464,14 +1464,14 @@ module ClickHouse
         end
 
         # `knowledge.source.add` (writer, writes, experimental).
-        # Register a document source on a namespace: a kind, what it reads (items
+        # Register a document source on a namespace: a kind, what it reads (items and
         # Required: org, namespace, name, kind.
         def source_add(body = nil, request_options: nil, **fields)
           call_op("knowledge.source.add", body, fields, request_options)
         end
 
         # `knowledge.source.check` (writer, writes, Idempotency-Key, experimental).
-        # Probe a registered document source with its stored credential now (a check of
+        # Probe a registered document source with its stored credential or its owner's
         # Required: org, namespace, name.
         def source_check(body = nil, request_options: nil, **fields)
           call_op("knowledge.source.check", body, fields, request_options)
