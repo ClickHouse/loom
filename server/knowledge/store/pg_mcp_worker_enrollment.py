@@ -48,7 +48,7 @@ class AccountState:
 
 
 _ACCOUNT_SCOPE = (
-    "org = $1 AND namespace = $2 AND user_id = $3 AND worker_id = $4 "
+    "org = $1 AND namespace = $2 AND subject = $3 AND worker_id = $4 "
     "AND profile_digest = $5 AND connection_id = $6"
 )
 
@@ -62,7 +62,7 @@ WHERE org = $1 AND connection_id = $2
 
 _ISSUE = """
 INSERT INTO loom.mcp_worker_enrollment_challenges
-    (org, namespace, user_id, worker_id, profile_digest, connection_id,
+    (org, namespace, subject, worker_id, profile_digest, connection_id,
      generation, nonce, issued_at, expires_at, agent, session_id, actor, source_class)
 SELECT $1::text, $2::text, $3::text, $4::uuid, $5::text, $6::uuid, $7::bigint, $8::uuid,
        $9::bigint, $10::bigint, $11::text, $12::text, $13::text, $14::text
@@ -90,20 +90,20 @@ WITH claimed AS (
       AND issued_at = $9 AND expires_at = $10 AND NOT consumed
       AND issued_at <= extract(epoch FROM statement_timestamp())
       AND expires_at > extract(epoch FROM statement_timestamp())
-    RETURNING org, namespace, user_id, worker_id, profile_digest, connection_id,
+    RETURNING org, namespace, subject, worker_id, profile_digest, connection_id,
               generation, agent, session_id, actor, source_class
 ), written AS (
     INSERT INTO loom.mcp_worker_accounts AS account
-        (org, namespace, user_id, worker_id, profile_digest, connection_id,
+        (org, namespace, subject, worker_id, profile_digest, connection_id,
          generation, agent, session_id, actor, source_class, resource_space, active)
-    SELECT org, namespace, user_id, worker_id, profile_digest, connection_id,
+    SELECT org, namespace, subject, worker_id, profile_digest, connection_id,
            generation, agent, session_id, actor, source_class, $11::text, true
     FROM claimed
     ON CONFLICT (org, connection_id) DO UPDATE SET
         generation = EXCLUDED.generation, active = true, updated_at = clock_timestamp(),
         agent = EXCLUDED.agent, session_id = EXCLUDED.session_id,
         actor = EXCLUDED.actor, source_class = EXCLUDED.source_class
-    WHERE account.namespace = EXCLUDED.namespace AND account.user_id = EXCLUDED.user_id
+    WHERE account.namespace = EXCLUDED.namespace AND account.subject = EXCLUDED.subject
       AND account.worker_id = EXCLUDED.worker_id
       AND account.profile_digest = EXCLUDED.profile_digest
       AND account.resource_space IS NOT DISTINCT FROM EXCLUDED.resource_space
@@ -117,10 +117,11 @@ SELECT EXISTS (SELECT FROM written) OR EXISTS (
 )
 """
 
-# A collection's account rows only: they are written and erased with that collection.
+# A collection's account rows only: they are written in that collection and erased with
+# it or with their owner (`erase_subject`).
 _CURRENT_READER = """
 SELECT profile_digest, generation, active, resource_space FROM loom.mcp_worker_accounts
-WHERE org = $1 AND namespace = $2 AND user_id = $3 AND worker_id = $4 AND connection_id = $5
+WHERE org = $1 AND namespace = $2 AND subject = $3 AND worker_id = $4 AND connection_id = $5
 """
 
 _REVOKE = f"""
@@ -130,6 +131,23 @@ SET active = false, updated_at = clock_timestamp(),
 WHERE {_ACCOUNT_SCOPE} AND generation = $7 AND active
 RETURNING true
 """
+
+
+# The tables keyed by a canonical sign-in subject: an owner's enrollment challenges and
+# accounts, and a team reader's source links. Approvals name no subject.
+SUBJECT_TABLES = (
+    "loom.mcp_worker_enrollment_challenges",
+    "loom.mcp_worker_accounts",
+    "loom.mcp_worker_source_readers",
+)
+_OWNERS = " UNION ".join(
+    f"SELECT org, subject FROM {table} WHERE subject = ANY($1::text[]) "
+    "AND ($2::text IS NULL OR org = $2)"
+    for table in SUBJECT_TABLES
+)
+_SUBJECT_NAMESPACES = " UNION ".join(
+    f"SELECT namespace FROM {table} WHERE org = $1 AND subject = $2" for table in SUBJECT_TABLES
+)
 
 
 def _account_args(account: AccountKey) -> tuple[str, str, str, UUID, str, UUID]:
@@ -234,3 +252,43 @@ async def revoke_account(
     return (
         await conn.fetchval(_REVOKE, *_account_args(account), generation, *_origin_args(origin))
     ) is True
+
+
+async def owners(subjects: list[str], *, org: str | None = None) -> list[tuple[str, str]]:
+    """The (org, subject) pairs holding a row of `SUBJECT_TABLES` under any of
+    `subjects`, in `org` alone when given."""
+    names = [subject for subject in subjects if not pg.unstorable(subject)]
+    if not pg.enabled() or not names or (org is not None and pg.unstorable(org)):
+        return []
+    rows = await pg.fetch(_OWNERS + " ORDER BY org, subject", names, org)
+    return [(row["org"], row["subject"]) for row in rows]
+
+
+async def erase_subject(org: str, subject: str) -> int:
+    """Delete every row of `SUBJECT_TABLES` one canonical sign-in owner holds, in every
+    namespace of the org. Each namespace holding one is locked first, as namespace
+    erasure locks it; a live frame holds that lock shared until it is handed off. The
+    namespaces are read again once locked until no further one holds a row."""
+    if not pg.enabled() or pg.unstorable((org, subject)):
+        return 0
+    async with pg.transaction() as conn:
+        locked: set[str] = set()
+        while True:
+            held = {r["namespace"] for r in await conn.fetch(_SUBJECT_NAMESPACES, org, subject)}
+            if held <= locked:
+                break
+            for namespace in sorted(held - locked):
+                await conn.execute(
+                    f"SELECT pg_advisory_xact_lock({pg.KNOWLEDGE_LOCK_KEY})", org, namespace
+                )
+            locked |= held
+        removed = 0
+        for table in SUBJECT_TABLES:
+            count = await conn.fetchval(
+                f"WITH gone AS (DELETE FROM {table} WHERE org = $1 AND subject = $2 RETURNING 1)"
+                " SELECT count(*) FROM gone",
+                org,
+                subject,
+            )
+            removed += int(count)
+    return removed

@@ -3,7 +3,8 @@ CREATE SEQUENCE IF NOT EXISTS loom.mcp_worker_source_reader_generations AS bigin
 CREATE TABLE IF NOT EXISTS loom.mcp_worker_source_readers (
     org text COLLATE "C" NOT NULL,
     namespace text COLLATE "C" NOT NULL,
-    user_id text COLLATE "C" NOT NULL CHECK (length(user_id) BETWEEN 1 AND 255 AND user_id <> '-'),
+    user_id text COLLATE "C" NOT NULL DEFAULT '-' CHECK (user_id = '-'),
+    subject text COLLATE "C" NOT NULL CHECK (length(subject) BETWEEN 1 AND 255 AND subject <> '-'),
     agent text COLLATE "C" NOT NULL,
     session_id text COLLATE "C" NOT NULL,
     actor text NOT NULL,
@@ -14,8 +15,8 @@ CREATE TABLE IF NOT EXISTS loom.mcp_worker_source_readers (
     connection_generation bigint NOT NULL CHECK (connection_generation > 0),
     link_generation bigint NOT NULL CHECK (link_generation > 0),
     active boolean NOT NULL,
-    PRIMARY KEY (org, namespace, source_id, user_id)
+    PRIMARY KEY (org, namespace, source_id, subject)
 );
 
-CREATE INDEX IF NOT EXISTS mcp_worker_source_readers_by_user
-    ON loom.mcp_worker_source_readers (org, user_id, namespace);
+CREATE INDEX IF NOT EXISTS mcp_worker_source_readers_by_subject
+    ON loom.mcp_worker_source_readers (org, subject, namespace);

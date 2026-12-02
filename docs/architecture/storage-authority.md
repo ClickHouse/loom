@@ -180,10 +180,10 @@ that moves it.
 | `loom.knowledge_jobs`                   | `(org, namespace, ingestion_id)`                           | each ingestion job: its complete `loom.knowledge_ingestions` row, the queue's columns, the token that fences its run's reads and saves, and when a cancel was asked for ([ingestion jobs](#ingestion-jobs))                                                                                                                                                                             |
 | `loom.erasure_ledger`                   | `(org, id)`                                                | the erasures requested of the deployment: each one's scope, purge flag, urgency, request time, completion or abandonment time, and the Postgres steps that committed (`pg_steps`, each in its step's transaction), written before its first ClickHouse checkpoint, so a restore of either store runs again what it lost (`loom reconcile`); no content, kept `LOOM_ERASURE_LEDGER_DAYS` |
 | `loom.knowledge_datasets`               | `(org, namespace, source_uri, doc_version, dataset_id)`    | each dataset's catalog row at a document version: the snapshot that serves it, its schema and approval ([datasets](#datasets))                                                                                                                                                                                                                                                          |
-| `loom.mcp_worker_enrollment_challenges` | `(org, nonce)`                                             | an account enrollment challenge: owner, worker, profile digest, connection, generation, issue and expiry times, whether it was consumed, and provenance; no credential ([source worker boundary](mcp-source-worker-boundary.md))                                                                                                                                                        |
-| `loom.mcp_worker_accounts`              | `(org, connection_id)`                                     | a source worker account: owner, worker, profile digest, generation, resource realm digest, whether it is active, and provenance; no credential ([source worker boundary](mcp-source-worker-boundary.md))                                                                                                                                                                                |
+| `loom.mcp_worker_enrollment_challenges` | `(org, nonce)`                                             | an account enrollment challenge: owner (`subject`, the canonical sign-in subject), worker, profile digest, connection, generation, issue and expiry times, whether it was consumed, and provenance; no credential ([source worker boundary](mcp-source-worker-boundary.md))                                                                                                             |
+| `loom.mcp_worker_accounts`              | `(org, connection_id)`                                     | a source worker account: owner (`subject`), worker, profile digest, generation, resource realm digest, whether it is active, and provenance; no credential ([source worker boundary](mcp-source-worker-boundary.md))                                                                                                                                                                    |
 | `loom.mcp_worker_approvals`             | `(org, namespace, worker_id, profile_digest)`              | a collection's approval of a worker profile: allowed modes, team access, generation, whether it is active, and provenance ([source worker boundary](mcp-source-worker-boundary.md))                                                                                                                                                                                                     |
-| `loom.mcp_worker_source_readers`        | `(org, namespace, source_id, user_id)`                     | a team reader's link to a worker source: selection generation, connection and its generation, link generation, whether it is active, and provenance ([source worker boundary](mcp-source-worker-boundary.md))                                                                                                                                                                           |
+| `loom.mcp_worker_source_readers`        | `(org, namespace, source_id, subject)`                     | a team reader's link to a worker source: the reader (`subject`), selection generation, connection and its generation, link generation, whether it is active, and provenance ([source worker boundary](mcp-source-worker-boundary.md))                                                                                                                                                   |
 
 A head is the row `loom.memory FINAL` would serve: a commit replaces it only when its
 version is not older, as `ReplacingMergeTree(version)` decides. Holding the row
@@ -846,8 +846,12 @@ consolidated dependents (the summaries a `src:` tag pairs with a key the user wr
 the row's namespace) are counted in ClickHouse, with their history, chunks, entity vectors
 and graph links ([erasure saga](memory-architecture.md#erasure-saga)), and not in
 Postgres. A Postgres table that holds no memory content is listed with its reason
-(`PG_NO_MEMORY_CONTENT`). Under the ClickHouse authority the saga has no Postgres step
-and the census no Postgres rows.
+(`PG_NO_MEMORY_CONTENT`). The source worker tables name a canonical sign-in subject and
+never an end user (`user_id` is `-`), so only a namespace scope counts them
+(`PG_NAMESPACE_ONLY`); an owner's deletion removes the subject's rows
+(`PG_CANONICAL_OWNER_TABLES`,
+[worker account stores](mcp-source-worker-boundary.md#worker-account-stores)). Under the
+ClickHouse authority the saga has no Postgres step and the census no Postgres rows.
 
 Under the Postgres authority `namespace.snapshot` reads the heads the authority holds,
 so a delete ClickHouse has not published, or never will (a parked delivery), is not
@@ -1247,18 +1251,19 @@ of its own in one transaction:
 
 1. It takes each namespace's document lock (`pg.KNOWLEDGE_LOCK_KEY`) alone, which every
    commit holds shared, so no commit lands in a locked namespace between its read and its
-   delete. A user's scope locks every namespace holding the user's heads, deliveries,
-   dataset catalog rows or source worker enrollment, account, approval or reader rows (an
-   approval adding a first Postgres row elsewhere is found by the residue census),
-   reading again until no namespace more holds one. The user's namespaces that hold only
-   ClickHouse rows are read for evidence without a lock: a commit there during the step
-   makes a head carrying the user's id, which the residue census finds, so the saga fails
-   and runs again. Until the transaction ends, a knowledge write in the locked
-   namespaces, any user's, waits `LOOM_PG_COMMIT_LOCK_TIMEOUT_MS` and answers 503, so a
-   scope with a long ClickHouse history holds them for its whole evidence read.
+   delete. A user's scope locks every namespace holding the user's heads, deliveries or
+   dataset catalog rows (an approval adding a first Postgres row elsewhere is found by
+   the residue census), reading again until no namespace more holds one. The user's
+   namespaces that hold only ClickHouse rows are read for evidence without a lock: a
+   commit there during the step makes a head carrying the user's id, which the residue
+   census finds, so the saga fails and runs again. Until the transaction ends, a
+   knowledge write in the locked namespaces, any user's, waits
+   `LOOM_PG_COMMIT_LOCK_TIMEOUT_MS` and answers 503, so a scope with a long ClickHouse
+   history holds them for its whole evidence read.
 2. It locks the scope's heads in a commit's key order, deletes the deliveries, the heads,
-   the source worker metadata ([source worker boundary](mcp-source-worker-boundary.md))
-   and, last, the ingestion jobs ([ingestion jobs](#ingestion-jobs)) and the dataset
+   a namespace's source worker metadata
+   ([worker account stores](mcp-source-worker-boundary.md#worker-account-stores)) and,
+   last, the ingestion jobs ([ingestion jobs](#ingestion-jobs)) and the dataset
    catalog rows ([datasets](#datasets)), and keeps the `doc_id` of every version of the
    scope's documents, those ClickHouse holds included, in `loom.erased_documents` for
    `LOOM_PG_ERASURE_EVIDENCE_HOURS`. A row built from a read of a document keeps its

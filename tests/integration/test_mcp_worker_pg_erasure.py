@@ -1,5 +1,7 @@
-"""Check that the knowledge erasure step removes the source worker's Postgres rows in its
-scope (approvals, accounts, enrollment challenges and reader links) and only those."""
+"""Check which erasure removes the source worker's Postgres rows (approvals, accounts,
+enrollment challenges and reader links): a namespace erasure every row of the namespace,
+an owner's deletion the owner's rows in every namespace, and a user erasure none, since
+the rows name a sign-in subject and never an end user."""
 
 from __future__ import annotations
 
@@ -43,9 +45,9 @@ async def stores(pg_conn: Connection) -> AsyncIterator[Connection]:
             await pg.close_pool()
 
 
-async def _seed(org: str, namespace: str, approver: str, users: tuple[str, ...]) -> None:
+async def _seed(org: str, namespace: str, subjects: tuple[str, ...]) -> None:
     """Through the store writers, as Loom's flow orders them: the collection's approval,
-    then for each user a consumed enrollment (its challenge and account), a pending
+    then for each subject a consumed enrollment (its challenge and account), a pending
     challenge on a second connection and a reader link. No document is written."""
     from server.knowledge.store import pg_mcp_worker_approvals as approvals
     from server.knowledge.store import pg_mcp_worker_enrollment as accounts
@@ -61,14 +63,14 @@ async def _seed(org: str, namespace: str, approver: str, users: tuple[str, ...])
             expected_generation=0,
             modes=approvals.LIVE,
             team_access=True,
-            owner=approvals.ApprovalOwner(approver, origin),
+            origin=origin,
         )
         assert approval == approvals.WorkerApproval(approval.generation, approvals.LIVE, True, True)
         issued_at = await conn.fetchval(
             "SELECT floor(extract(epoch FROM statement_timestamp()))::bigint"
         )
-        for user in users:
-            account = accounts.AccountKey(org, namespace, user, worker_id, _PROFILE, uuid4())
+        for subject in subjects:
+            account = accounts.AccountKey(org, namespace, subject, worker_id, _PROFILE, uuid4())
             enrolled = accounts.Challenge(account, 1, uuid4(), issued_at, issued_at + 60)
             assert await accounts.issue_challenge(conn, enrolled, origin)
             assert await accounts.consume_challenge(conn, enrolled, resource_space=_REALM)
@@ -78,7 +80,7 @@ async def _seed(org: str, namespace: str, approver: str, users: tuple[str, ...])
             assert await accounts.issue_challenge(conn, pending, origin)
             link = await readers.set_on(
                 conn,
-                readers.LinkKey(org, namespace, source_id, user),
+                readers.LinkKey(org, namespace, source_id, subject),
                 selection_generation=1,
                 connection_id=account.connection_id,
                 connection_generation=1,
@@ -88,29 +90,36 @@ async def _seed(org: str, namespace: str, approver: str, users: tuple[str, ...])
             assert link is not None
 
 
-# Rows `_seed` writes per collection: two challenges, one account and one reader link per
-# user, and the collection's one approval.
-def _per_user(table: str) -> int:
-    return 2 if table == "loom.mcp_worker_enrollment_challenges" else 1
+# Rows `_seed` writes per subject: two challenges, one account and one reader link.
+_PER_SUBJECT = {
+    "loom.mcp_worker_enrollment_challenges": 2,
+    "loom.mcp_worker_accounts": 1,
+    "loom.mcp_worker_source_readers": 1,
+}
 
 
-async def _rows(conn: Connection, org: str, namespace: str, user_id: str) -> dict[str, int]:
+async def _rows(conn: Connection, org: str, namespace: str, subject: str) -> dict[str, int]:
+    """The subject's rows in the namespace, and the namespace's approvals."""
     out: dict[str, int] = {}
-    for table in _TABLES:
+    for table in _PER_SUBJECT:
         out[table] = await conn.fetchval(
-            f"SELECT count(*) FROM {table} WHERE org = $1 AND namespace = $2 AND user_id = $3",
+            f"SELECT count(*) FROM {table} WHERE org = $1 AND namespace = $2 AND subject = $3",
             org,
             namespace,
-            user_id,
+            subject,
         )
+    out["loom.mcp_worker_approvals"] = await conn.fetchval(
+        "SELECT count(*) FROM loom.mcp_worker_approvals WHERE org = $1 AND namespace = $2",
+        org,
+        namespace,
+    )
     return out
 
 
-def _expected(users: int, approvals: int) -> dict[str, int]:
-    return {
-        table: approvals if table == "loom.mcp_worker_approvals" else users * _per_user(table)
-        for table in _TABLES
-    }
+def _expected(subjects: int, approvals: int) -> dict[str, int]:
+    out = {table: subjects * n for table, n in _PER_SUBJECT.items()}
+    out["loom.mcp_worker_approvals"] = approvals
+    return out
 
 
 async def _cleanup(conn: Connection, org: str) -> None:
@@ -124,33 +133,55 @@ def _worker_residue(residue: dict[str, Any]) -> dict[str, Any]:
 
 
 @pytest.mark.asyncio
-async def test_a_user_erasure_removes_the_user_s_worker_rows_in_every_collection(
+async def test_no_worker_row_names_an_end_user(stores: Connection) -> None:
+    org = unique_org("worker-pg-tuple")
+    try:
+        await _seed(org, "team", ("owner",))
+        for table in _TABLES:
+            users = await stores.fetch(f"SELECT DISTINCT user_id FROM {table} WHERE org = $1", org)
+            assert [r["user_id"] for r in users] == ["-"]
+    finally:
+        await _cleanup(stores, org)
+
+
+@pytest.mark.asyncio
+async def test_a_user_erasure_by_a_subject_s_string_deletes_no_worker_row(
     stores: Connection,
 ) -> None:
-    """The erased user holds no document in either collection: the step finds both
-    through the worker rows alone, the approval the user wrote in one included."""
+    """An end user's id that equals a sign-in subject is another principal: the user
+    scope neither deletes nor counts the subject's rows."""
     from server.erasure.store import steps_pg
 
     org = unique_org("worker-pg-erase-user")
     try:
-        await _seed(org, "team", "kept", ("erased", "kept"))
-        await _seed(org, "elsewhere", "erased", ("erased", "kept"))
-        assert (
-            await stores.fetchval("SELECT count(*) FROM loom.knowledge_heads WHERE org = $1", org)
-            == 0
-        )
-        assert await _rows(stores, org, "team", "erased") == _expected(1, 0)
-        assert await _rows(stores, org, "elsewhere", "erased") == _expected(1, 1)
+        await _seed(org, "team", ("alice", "bob"))
+        await _seed(org, "elsewhere", ("alice",))
+        assert await steps_pg.delete_pg_knowledge_by_user(org, "alice") == 0
+        assert await _rows(stores, org, "team", "alice") == _expected(1, 1)
+        assert await _rows(stores, org, "team", "bob") == _expected(1, 1)
+        assert await _rows(stores, org, "elsewhere", "alice") == _expected(1, 1)
+        residue = await steps_pg.pg_residue(org, "user", "alice")
+        assert not {f"pg:{table}" for table in _TABLES} & set(residue)
+    finally:
+        await _cleanup(stores, org)
 
-        # Per collection: two challenges, one account and one link; one approval in all.
-        assert await steps_pg.delete_pg_knowledge_by_user(org, "erased") == 2 * 4 + 1
 
+@pytest.mark.asyncio
+async def test_an_owner_deletion_removes_the_subject_s_rows_in_every_namespace(
+    stores: Connection,
+) -> None:
+    """Through the canonical-owner lifecycle the deprovisioning paths call; the
+    collections' approvals and another subject's rows stay."""
+    from server.knowledge.app import connected_accounts
+
+    org = unique_org("worker-pg-erase-owner")
+    try:
+        await _seed(org, "team", ("erased", "kept"))
+        await _seed(org, "elsewhere", ("erased", "kept"))
+        await connected_accounts.stop_subjects(["erased"], org=org, revoke=False, erase_owner=True)
         for namespace in ("team", "elsewhere"):
-            assert await _rows(stores, org, namespace, "erased") == dict.fromkeys(_TABLES, 0)
-        assert await _rows(stores, org, "team", "kept") == _expected(1, 1)
-        assert await _rows(stores, org, "elsewhere", "kept") == _expected(1, 0)
-        residue = await steps_pg.pg_residue(org, "user", "erased")
-        assert _worker_residue(residue) == dict.fromkeys(_TABLES, 0)
+            assert await _rows(stores, org, namespace, "erased") == _expected(0, 1)
+            assert await _rows(stores, org, namespace, "kept") == _expected(1, 1)
     finally:
         await _cleanup(stores, org)
 
@@ -163,17 +194,16 @@ async def test_a_namespace_erasure_removes_every_worker_row_in_the_namespace(
 
     org = unique_org("worker-pg-erase-ns")
     try:
-        await _seed(org, "team", "erased", ("erased", "kept"))
-        await _seed(org, "elsewhere", "erased", ("erased", "kept"))
+        await _seed(org, "team", ("erased", "kept"))
+        await _seed(org, "elsewhere", ("erased", "kept"))
         assert await steps_pg.pg_holds_namespace(org, "team")
 
-        # Two users' challenges, accounts and links, and the collection's approval.
+        # Two subjects' challenges, accounts and links, and the collection's approval.
         assert await steps_pg.delete_pg_knowledge_by_namespace(org, "team") == 2 * 4 + 1
 
-        for user in ("erased", "kept"):
-            assert await _rows(stores, org, "team", user) == dict.fromkeys(_TABLES, 0)
-        assert await _rows(stores, org, "elsewhere", "erased") == _expected(1, 1)
-        assert await _rows(stores, org, "elsewhere", "kept") == _expected(1, 0)
+        for subject in ("erased", "kept"):
+            assert await _rows(stores, org, "team", subject) == _expected(0, 0)
+            assert await _rows(stores, org, "elsewhere", subject) == _expected(1, 1)
         assert not await steps_pg.pg_holds_namespace(org, "team")
         assert await steps_pg.pg_holds_namespace(org, "elsewhere")
         residue = await steps_pg.pg_residue(org, "namespace", "team")
@@ -184,5 +214,7 @@ async def test_a_namespace_erasure_removes_every_worker_row_in_the_namespace(
 
 def test_the_seeded_tables_are_the_step_s_worker_tables() -> None:
     from server.erasure.store import steps_pg
+    from server.knowledge.store import pg_mcp_worker_enrollment as accounts
 
     assert set(_TABLES) == set(steps_pg._PG_WORKER_METADATA)
+    assert set(_PER_SUBJECT) == set(accounts.SUBJECT_TABLES)

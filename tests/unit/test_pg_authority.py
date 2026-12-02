@@ -25,7 +25,7 @@ from server.core.errors import BackendTimeoutError, BackendUnavailableError, Ove
 from server.core.paths import PG_MIGRATIONS_DIR
 from server.core.pg_profile import durability_verdict
 from server.core.schema import pg_migrate
-from server.erasure.store.steps_pg import PG_CENSUS, PG_NO_MEMORY_CONTENT
+from server.erasure.store.steps_pg import PG_CENSUS, PG_NAMESPACE_ONLY, PG_NO_MEMORY_CONTENT
 from server.memory.app import pg_admission
 from server.memory.domain.redaction_lineage import REDACTED_VALUE
 from server.memory.store import pg_memory
@@ -618,7 +618,8 @@ def test_an_erasure_of_a_scope_postgres_cannot_store_finds_nothing_there(
         assert await steps_pg.delete_pg_memory_by_namespace("o", [bad]) == 0
         assert await steps_pg.delete_pg_idempotency(bad) == 0
         zero = dict.fromkeys(steps_pg.PG_CENSUS, 0)
-        assert await steps_pg.pg_residue("o", "user_id", bad) == zero
+        user_zero = dict.fromkeys(steps_pg.pg_census("user_id"), 0)
+        assert await steps_pg.pg_residue("o", "user_id", bad) == user_zero
         assert await steps_pg.pg_residue("o", "namespace", [bad]) == zero
         assert await steps_pg.pg_residue(bad, "namespace", "n") == zero
 
@@ -1586,7 +1587,9 @@ def test_the_authoritys_erasure_step_leads_the_erasing_steps_and_runs_only_under
         "pg_memory.delete",
         "pg_knowledge.delete",
     ]
-    assert set(PG_CENSUS) <= set(census_tables("user_id"))
+    assert set(PG_CENSUS) <= set(census_tables("namespace"))
+    # Source worker rows name a sign-in owner, never an end user: namespace scope only.
+    assert set(PG_CENSUS) - set(census_tables("user_id")) == PG_NAMESPACE_ONLY
     monkeypatch.setattr(settings, "storage_authority", "clickhouse")
     for steps in (USER_STEPS, NAMESPACE_STEPS):
         assert all(not name.startswith("pg_") for name, _ in authority_steps(steps))

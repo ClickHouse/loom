@@ -121,6 +121,19 @@ class TestCurrentRead(unittest.IsolatedAsyncioTestCase):
             await self._authority().resolve()
         self.assertEqual(self.connection_reads, [])
 
+    async def test_only_a_live_registration_serves_a_live_read(self) -> None:
+        self.assertEqual((await self._authority().resolve()).approval_generation, 3)
+        assert self.row is not None
+        for mode, interval in (("snapshot", None), ("selected_refresh", 3600)):
+            with self.subTest(mode=mode):
+                config = {**self.config, "mode": mode, "interval_seconds": interval}
+                self.row = replace(self.row, config={WORKER_REGISTRATION: json.dumps(config)})
+                self.connection_reads.clear()
+                self.approval_reads.clear()
+                with self.assertRaisesRegex(WorkerReadRefused, "^denied$"):
+                    await self._authority().resolve()
+                self.assertEqual((self.connection_reads, self.approval_reads), ([], []))
+
     async def test_current_worker_approval_generation_cannot_restore_old_selection(self) -> None:
         read = self._authority()
         self.assertEqual((await read.resolve()).approval_generation, 3)

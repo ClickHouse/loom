@@ -27,7 +27,7 @@ if TYPE_CHECKING:
 class _Case:
     scope: WorkerReadScope
     approval_key: approvals.ApprovalKey
-    approver: approvals.ApprovalOwner
+    origin: accounts.WriteOrigin
     reader: accounts.AccountKey
     link_key: readers.LinkKey
     link: readers.Link
@@ -85,10 +85,9 @@ async def _seed_source(org: str) -> _Case:
     reader = accounts.AccountKey(org, namespace, "reader", worker_id, profile, uuid4())
     link_key = readers.LinkKey(org, namespace, source_id, reader.requester)
     origin = accounts.WriteOrigin("pg-fence", "-", "pg-fence", "asserted")
-    approver = approvals.ApprovalOwner(owner.requester, origin)
     async with approvals.scope_transaction(key) as conn:
         approval = await approvals.replace_on(
-            conn, key, expected_generation=0, modes=approvals.LIVE, team_access=True, owner=approver
+            conn, key, expected_generation=0, modes=approvals.LIVE, team_access=True, origin=origin
         )
         assert approval is not None
         assert approval == approvals.WorkerApproval(approval.generation, approvals.LIVE, True, True)
@@ -120,7 +119,7 @@ async def _seed_source(org: str) -> _Case:
         enrollment_generation=link_gen,
         source_owner=ReaderConnection(owner.requester, worker_id, owner.connection_id, 1, profile),
     )
-    return _Case(scope, key, approver, reader, link_key, link, realm)
+    return _Case(scope, key, origin, reader, link_key, link, realm)
 
 
 async def _apply_revocation(conn: Connection, case: _Case, revocation: str) -> None:
@@ -133,12 +132,10 @@ async def _apply_revocation(conn: Connection, case: _Case, revocation: str) -> N
             conn,
             case.link_key,
             expected_link_generation=case.link.link_generation,
-            origin=case.approver.origin,
+            origin=case.origin,
         )
     elif revocation == "account":
-        assert await accounts.revoke_account(
-            conn, case.reader, generation=1, origin=case.approver.origin
-        )
+        assert await accounts.revoke_account(conn, case.reader, generation=1, origin=case.origin)
     else:
         generation = case.scope.approval_generation
         retired = await approvals.replace_on(
@@ -147,7 +144,7 @@ async def _apply_revocation(conn: Connection, case: _Case, revocation: str) -> N
             expected_generation=generation,
             modes=0,
             team_access=False,
-            owner=case.approver,
+            origin=case.origin,
         )
         assert retired is not None and retired.generation > generation
         assert retired == approvals.WorkerApproval(retired.generation, 0, False, False)
@@ -367,14 +364,14 @@ async def _assert_accounts_stay_in_their_collection(case: _Case) -> None:
             expected_generation=0,
             modes=approvals.LIVE,
             team_access=True,
-            owner=case.approver,
+            origin=case.origin,
         )
         assert approval is not None
         issued_at = await conn.fetchval(
             "SELECT floor(extract(epoch FROM statement_timestamp()))::bigint"
         )
         challenge = accounts.Challenge(elsewhere, 1, uuid4(), issued_at, issued_at + 60)
-        assert await accounts.issue_challenge(conn, challenge, case.approver.origin)
+        assert await accounts.issue_challenge(conn, challenge, case.origin)
         assert await accounts.consume_challenge(conn, challenge, resource_space=case.realm)
         # The team reader's own connection cannot be enrolled here as well.
         rebind = accounts.AccountKey(
@@ -387,7 +384,7 @@ async def _assert_accounts_stay_in_their_collection(case: _Case) -> None:
         )
         second = accounts.Challenge(rebind, 2, uuid4(), issued_at, issued_at + 60)
         # Issuing succeeds; the (org, connection_id) key refuses the second collection.
-        assert await accounts.issue_challenge(conn, second, case.approver.origin)
+        assert await accounts.issue_challenge(conn, second, case.origin)
         assert not await accounts.consume_challenge(conn, second, resource_space=case.realm)
     args = (reader.requester, reader.worker_id)
     team = await accounts.current_reader_account(scope.org, "team", *args, reader.connection_id)

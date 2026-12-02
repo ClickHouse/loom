@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import unicodedata
 from typing import Annotated, Literal
-from uuid import UUID
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
@@ -51,9 +50,4 @@ def resource_uri(source_id: str, resource_id: str) -> str:
     A connection reconfiguration must allocate a new source ID. This address grants
     no read access and is never an outbound fetch target or an upstream citation.
     """
-    try:
-        if not isinstance(source_id, str) or str(UUID(source_id)) != source_id:
-            raise MCPIdentityError()
-        return mirror_uri("mcp-resource:" + resource_digest(resource_id), source_id)
-    except (ValueError, TypeError, AttributeError):
-        raise MCPIdentityError() from None
+    return mirror_uri("mcp-resource:" + resource_digest(resource_id), source_id)

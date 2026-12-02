@@ -2,7 +2,8 @@ CREATE TABLE IF NOT EXISTS loom.mcp_worker_enrollment_challenges (
     org text COLLATE "C" NOT NULL,
     namespace text COLLATE "C" NOT NULL,
     agent text COLLATE "C" NOT NULL,
-    user_id text COLLATE "C" NOT NULL CHECK (length(user_id) BETWEEN 1 AND 255 AND user_id <> '-'),
+    user_id text COLLATE "C" NOT NULL DEFAULT '-' CHECK (user_id = '-'),
+    subject text COLLATE "C" NOT NULL CHECK (length(subject) BETWEEN 1 AND 255 AND subject <> '-'),
     session_id text COLLATE "C" NOT NULL,
     actor text NOT NULL,
     source_class text NOT NULL,
@@ -20,8 +21,9 @@ CREATE TABLE IF NOT EXISTS loom.mcp_worker_enrollment_challenges (
 CREATE INDEX IF NOT EXISTS mcp_worker_enrollment_challenges_active_connection
     ON loom.mcp_worker_enrollment_challenges (org, connection_id, expires_at) WHERE NOT consumed;
 
-CREATE INDEX IF NOT EXISTS mcp_worker_enrollment_challenges_by_user
-    ON loom.mcp_worker_enrollment_challenges (org, user_id, namespace);
+-- Owner erasure reads a sign-in subject's rows in every namespace.
+CREATE INDEX IF NOT EXISTS mcp_worker_enrollment_challenges_by_subject
+    ON loom.mcp_worker_enrollment_challenges (org, subject, namespace);
 
 -- Namespace erasure and the in-use check read a collection's rows.
 CREATE INDEX IF NOT EXISTS mcp_worker_enrollment_challenges_by_namespace
@@ -31,7 +33,8 @@ CREATE TABLE IF NOT EXISTS loom.mcp_worker_accounts (
     org text COLLATE "C" NOT NULL,
     namespace text COLLATE "C" NOT NULL,
     agent text COLLATE "C" NOT NULL,
-    user_id text COLLATE "C" NOT NULL CHECK (length(user_id) BETWEEN 1 AND 255 AND user_id <> '-'),
+    user_id text COLLATE "C" NOT NULL DEFAULT '-' CHECK (user_id = '-'),
+    subject text COLLATE "C" NOT NULL CHECK (length(subject) BETWEEN 1 AND 255 AND subject <> '-'),
     session_id text COLLATE "C" NOT NULL,
     actor text NOT NULL,
     source_class text NOT NULL,
@@ -45,8 +48,8 @@ CREATE TABLE IF NOT EXISTS loom.mcp_worker_accounts (
     PRIMARY KEY (org, connection_id)
 );
 
-CREATE INDEX IF NOT EXISTS mcp_worker_accounts_by_user
-    ON loom.mcp_worker_accounts (org, user_id, namespace);
+CREATE INDEX IF NOT EXISTS mcp_worker_accounts_by_subject
+    ON loom.mcp_worker_accounts (org, subject, namespace);
 
 CREATE INDEX IF NOT EXISTS mcp_worker_accounts_by_namespace
     ON loom.mcp_worker_accounts (org, namespace);

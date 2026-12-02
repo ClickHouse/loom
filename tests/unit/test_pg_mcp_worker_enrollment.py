@@ -1,5 +1,7 @@
 """Verify the store's transaction and SQL contracts without a Postgres process."""
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock, call
@@ -93,13 +95,13 @@ async def test_consume_serializes_and_binds_the_entire_expected_challenge(conn: 
     assert "issued_at = $9 AND expires_at = $10 AND NOT consumed" in sql
     assert "expires_at > extract(epoch FROM statement_timestamp())" in sql
     assert "FROM claimed\n    ON CONFLICT (org, connection_id)" in sql
-    assert "org = $1 AND namespace = $2 AND user_id = $3 AND worker_id = $4 " in sql
+    assert "org = $1 AND namespace = $2 AND subject = $3 AND worker_id = $4 " in sql
     assert "AND profile_digest = $5 AND connection_id = $6" in sql
 
 
 def test_account_write_requires_same_binding_and_a_strictly_newer_generation() -> None:
     sql = enrollment._CONSUME
-    assert "account.namespace = EXCLUDED.namespace AND account.user_id = EXCLUDED.user_id" in sql
+    assert "account.namespace = EXCLUDED.namespace AND account.subject = EXCLUDED.subject" in sql
     assert "AND account.worker_id = EXCLUDED.worker_id" in sql
     assert "AND account.profile_digest = EXCLUDED.profile_digest" in sql
     assert "account.resource_space IS NOT DISTINCT FROM EXCLUDED.resource_space" in sql
@@ -138,6 +140,100 @@ def test_migration_is_additive_and_stores_metadata_only() -> None:
     assert not any(
         field in ddl for field in ("credential", "token", "endpoint", "content", "jsonb", "bytea")
     )
+
+
+def test_owner_rows_key_the_sign_in_subject_never_an_end_user() -> None:
+    """A user erasure deletes by `user_id`: these rows carry '-' there, and the owner's
+    canonical subject in a column of its own that every key and lookup uses."""
+    migrations = Path(__file__).resolve().parents[2] / "schemas/pg_migrations"
+    tuple_user = """user_id text COLLATE "C" NOT NULL DEFAULT '-' CHECK (user_id = '-'),"""
+    subject = (
+        """subject text COLLATE "C" NOT NULL """
+        """CHECK (length(subject) BETWEEN 1 AND 255 AND subject <> '-'),"""
+    )
+    for name, tables in (
+        ("015_mcp_worker_enrollment.sql", 2),
+        ("016_mcp_worker_approvals.sql", 1),
+        ("017_mcp_worker_source_readers.sql", 1),
+    ):
+        ddl = (migrations / name).read_text(encoding="utf-8")
+        assert ddl.count(tuple_user) == tables
+        assert ddl.count(subject) == (0 if name.startswith("016") else tables)
+        indexed = [line for line in ddl.splitlines() if line.lstrip().startswith("ON loom.")]
+        assert not any("user_id" in line for line in indexed)
+    readers = (migrations / "017_mcp_worker_source_readers.sql").read_text(encoding="utf-8")
+    assert "PRIMARY KEY (org, namespace, source_id, subject)" in readers
+
+
+class _Erasing:
+    """A transaction whose subject holds rows in `held`, one more namespace per read."""
+
+    def __init__(self, held: list[set[str]]) -> None:
+        self.held, self.calls = held, []
+
+    async def fetch(self, sql: str, *args: object) -> list[dict[str, str]]:
+        self.calls.append(("fetch", sql, args))
+        found = self.held.pop(0) if len(self.held) > 1 else self.held[0]
+        return [{"namespace": ns} for ns in sorted(found)]
+
+    async def execute(self, sql: str, *args: object) -> None:
+        self.calls.append(("execute", sql, args))
+
+    async def fetchval(self, sql: str, *args: object) -> int:
+        self.calls.append(("fetchval", sql, args))
+        return 2
+
+
+@pytest.mark.asyncio
+async def test_owner_erasure_locks_each_namespace_then_deletes_by_org_and_subject(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    conn = _Erasing([{"b"}, {"a", "b"}])
+
+    @asynccontextmanager
+    async def transaction() -> AsyncIterator[_Erasing]:
+        yield conn
+
+    monkeypatch.setattr(enrollment.pg, "enabled", lambda: True)
+    monkeypatch.setattr(enrollment.pg, "transaction", transaction)
+    assert await enrollment.erase_subject(_ORG, _REQUESTER) == 2 * len(enrollment.SUBJECT_TABLES)
+    locks = [args for kind, sql, args in conn.calls if kind == "execute"]
+    # A namespace that gained a row while the first was being locked is locked too.
+    assert locks == [(_ORG, "b"), (_ORG, "a")]
+    assert all(
+        sql == f"SELECT pg_advisory_xact_lock({enrollment.pg.KNOWLEDGE_LOCK_KEY})"
+        for kind, sql, _ in conn.calls
+        if kind == "execute"
+    )
+    deletes = [(sql, args) for kind, sql, args in conn.calls if kind == "fetchval"]
+    assert [sql.split()[5] for sql, _ in deletes] == list(enrollment.SUBJECT_TABLES)
+    for sql, args in deletes:
+        assert "WHERE org = $1 AND subject = $2 RETURNING 1" in sql
+        assert args == (_ORG, _REQUESTER)
+    first_delete = next(i for i, c in enumerate(conn.calls) if c[0] == "fetchval")
+    assert all(c[0] != "execute" for c in conn.calls[first_delete:])
+
+
+@pytest.mark.asyncio
+async def test_owner_discovery_reads_subjects_in_one_org_or_every_org(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fetch = AsyncMock(return_value=[{"org": _ORG, "subject": _REQUESTER}])
+    monkeypatch.setattr(enrollment.pg, "enabled", lambda: True)
+    monkeypatch.setattr(enrollment.pg, "fetch", fetch)
+    assert await enrollment.owners([_REQUESTER], org=_ORG) == [(_ORG, _REQUESTER)]
+    sql, names, org = fetch.await_args.args
+    assert names == [_REQUESTER] and org == _ORG
+    assert sql.count("subject = ANY($1::text[]) AND ($2::text IS NULL OR org = $2)") == len(
+        enrollment.SUBJECT_TABLES
+    )
+    await enrollment.owners([_REQUESTER])
+    assert fetch.await_args.args[2] is None
+    monkeypatch.setattr(enrollment.pg, "enabled", lambda: False)
+    fetch.reset_mock()
+    assert await enrollment.owners([_REQUESTER]) == []
+    assert await enrollment.erase_subject(_ORG, _REQUESTER) == 0
+    fetch.assert_not_awaited()
 
 
 @pytest.mark.asyncio

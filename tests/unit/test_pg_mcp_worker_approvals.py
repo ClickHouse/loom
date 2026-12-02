@@ -12,9 +12,7 @@ class TestWorkerApprovals(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
         self.enterContext(patch.object(approvals.pg, "enabled", return_value=True))
         self.key = approvals.ApprovalKey("org", "team", UUID(int=2), "a" * 64)
-        self.owner = approvals.ApprovalOwner(
-            "alice", WriteOrigin("agent", "-", "alice", "asserted")
-        )
+        self.origin = WriteOrigin("agent", "-", "alice", "asserted")
         self.conn = Mock(is_in_transaction=Mock(return_value=True), fetchrow=AsyncMock())
 
     async def test_approval_is_locked_and_scoped_to_one_exact_profile(self) -> None:
@@ -41,11 +39,11 @@ class TestWorkerApprovals(unittest.IsolatedAsyncioTestCase):
             expected_generation=4,
             modes=0,
             team_access=False,
-            owner=self.owner,
+            origin=self.origin,
         )
         self.assertIsNone(outcome)
         query, *args = self.conn.fetchrow.await_args.args
-        self.assertIn("AND generation = $12", query)
+        self.assertIn("AND generation = $11", query)
         self.assertIn("nextval('loom.mcp_worker_approval_generations')", query)
         self.assertEqual(args[-1], 4)
 
@@ -58,7 +56,7 @@ class TestWorkerApprovals(unittest.IsolatedAsyncioTestCase):
                 expected_generation=0,
                 modes=approvals.LIVE,
                 team_access=True,
-                owner=self.owner,
+                origin=self.origin,
             )
         )
         query, *_ = self.conn.fetchrow.await_args.args
@@ -72,7 +70,7 @@ class TestWorkerApprovals(unittest.IsolatedAsyncioTestCase):
                 expected_generation=1,
                 modes=0,
                 team_access=True,
-                owner=self.owner,
+                origin=self.origin,
             )
         )
         self.conn.is_in_transaction.return_value = False

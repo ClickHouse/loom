@@ -42,6 +42,7 @@ from server.knowledge.domain.connected_accounts import (
 )
 from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
 from server.knowledge.store import connected_accounts as store
+from server.knowledge.store import pg_mcp_worker_enrollment as worker_accounts
 from server.knowledge.store import sources as source_store
 from server.observability import audit
 from server.operations.base import Role
@@ -488,9 +489,12 @@ async def stop_subjects(
     erase_owner: bool = False,
     respect_cutoff: bool = False,
 ) -> None:
-    """Revocation callers pass every spelling they covered, including repeat/error tails."""
+    """Revocation callers pass every spelling they covered, including repeat/error tails.
+    `erase_owner` also deletes each erased owner's, and each subject's, source worker
+    accounts, enrollment challenges and reader links (`worker_accounts.erase_subject`)."""
     set_query_tag("knowledge.connected_accounts.stop_subjects")
     ended = []
+    erased: set[tuple[str, str]] = set()
     async with asyncio.timeout(settings.knowledge_connected_stop_timeout_s):
         found = await store.owned(subjects, org=org)
         if respect_cutoff:
@@ -522,7 +526,12 @@ async def stop_subjects(
                     stopped_account = await _stop_locked(current)
                     if erase_owner:
                         await _erase_locked(stopped_account, keep_marker=False)
+                        erased.add((current.org, current.subject))
                     ended.append((current, credential))
+        if erase_owner:
+            erased.update(await worker_accounts.owners(subjects, org=org))
+            for owner_org, owner in sorted(erased):
+                await worker_accounts.erase_subject(owner_org, owner)
     if not revoke:
         return
     # All local owners and sources are fenced before the first slow provider call.

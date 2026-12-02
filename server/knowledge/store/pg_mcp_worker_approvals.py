@@ -40,12 +40,6 @@ class ApprovalKey:
 
 
 @dataclass(frozen=True, repr=False)
-class ApprovalOwner:
-    user_id: str
-    origin: WriteOrigin
-
-
-@dataclass(frozen=True, repr=False)
 class WorkerApproval:
     generation: int
     modes: int
@@ -59,18 +53,18 @@ _CURRENT = f"SELECT {_FIELDS} FROM loom.mcp_worker_approvals WHERE {_SCOPE}"
 _CREATE = """
 INSERT INTO loom.mcp_worker_approvals
     (org, namespace, worker_id, profile_digest, modes, team_access,
-     user_id, agent, session_id, actor, source_class, active, generation)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, true,
+     agent, session_id, actor, source_class, active, generation)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, true,
         nextval('loom.mcp_worker_approval_generations'))
 ON CONFLICT (org, namespace, worker_id, profile_digest) DO NOTHING
 RETURNING generation, modes, team_access, active
 """
 _REPLACE = f"""
 UPDATE loom.mcp_worker_approvals
-SET modes = $5::smallint, team_access = $6, user_id = $7, agent = $8, session_id = $9,
-    actor = $10, source_class = $11, active = ($5::smallint > 0),
+SET modes = $5::smallint, team_access = $6, agent = $7, session_id = $8,
+    actor = $9, source_class = $10, active = ($5::smallint > 0),
     generation = nextval('loom.mcp_worker_approval_generations')
-WHERE {_SCOPE} AND generation = $12
+WHERE {_SCOPE} AND generation = $11
 RETURNING {_FIELDS}
 """
 
@@ -115,9 +109,10 @@ async def replace_on(
     expected_generation: int,
     modes: int,
     team_access: bool,
-    owner: ApprovalOwner,
+    origin: WriteOrigin,
 ) -> WorkerApproval | None:
-    """Change only the exact approval the authorized admin observed."""
+    """Change only the exact approval the authorized admin observed, recording the admin
+    as the row's writer (`actor`): an approval is the collection's, not the admin's."""
     if not pg.enabled() or not conn.is_in_transaction():
         raise RuntimeError("worker approval requires an authority transaction")
     if (
@@ -134,11 +129,10 @@ async def replace_on(
         *key.arguments(),
         modes,
         team_access,
-        owner.user_id,
-        owner.origin.agent,
-        owner.origin.session_id,
-        owner.origin.actor,
-        owner.origin.source_class,
+        origin.agent,
+        origin.session_id,
+        origin.actor,
+        origin.source_class,
     )
     if expected_generation == 0:
         return _result(await conn.fetchrow(_CREATE, *args))

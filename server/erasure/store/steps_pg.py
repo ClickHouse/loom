@@ -13,10 +13,11 @@ the write limit (`ch.write_limit_s`, `pg.wait_out`). The ClickHouse steps that f
 then find every copy that arrives within that bound.
 
 `pg_knowledge.delete` does the same for knowledge documents: it removes the scope's
-heads, deliveries, ingestion jobs, source worker metadata and dataset catalog rows under
-the namespaces' document lock, keeps the document ids of every version of the scope's
-documents as evidence that refuses a write built from them (`loom.erased_documents`),
-and waits out the removed deliveries' publishers.
+heads, deliveries, ingestion jobs and dataset catalog rows, and a namespace's source
+worker metadata (`PG_NAMESPACE_ONLY`), under the namespaces' document lock, keeps the
+document ids of every version of the scope's documents as evidence that refuses a
+write built from them (`loom.erased_documents`), and waits out the removed deliveries'
+publishers.
 """
 
 from __future__ import annotations
@@ -314,10 +315,10 @@ async def delete_pg_memory_by_user(org: str, user_id: str) -> int:
 async def _erase_knowledge(org: str, namespaces: list[str] | None, user_id: str | None) -> int:
     """The scope's knowledge heads, deliveries, ingestion jobs and dataset catalog rows
     (`loom.knowledge_heads`, `loom.knowledge_deliveries`, `loom.knowledge_jobs`,
-    `loom.knowledge_datasets`) and its source worker enrollment, account, approval and
-    reader rows (`_PG_WORKER_METADATA`) out of Postgres, their documents' ids kept as
-    deletion evidence, then the wait for the publishers of those deliveries, so the
-    documents step below finds every copy they could land."""
+    `loom.knowledge_datasets`) and a namespace's source worker enrollment, account,
+    approval and reader rows (`_PG_WORKER_METADATA`) out of Postgres, their documents'
+    ids kept as deletion evidence, then the wait for the publishers of those deliveries,
+    so the documents step below finds every copy they could land."""
     removed, leases = await _after_deadlocks(_erase_knowledge_once, org, namespaces, user_id)
     await pg.wait_out(leases)
     return removed
@@ -370,7 +371,7 @@ async def _erase_knowledge_once(
         await _keep_evidence(conn, org, removed, quiet_s)
         async for page in documents_in_clickhouse(org, scoped, user_id):
             await _keep_evidence(conn, org, page, quiet_s)
-        worker_metadata = await _delete_worker_metadata(conn, where, org, arg)
+        worker_metadata = 0 if scoped is None else await _delete_worker_metadata(conn, org, scoped)
         # Last, so their row locks are held only to the commit (a take skips a locked job,
         # `pg_jobs.take`); a run's next read or save of a deleted job finds no row and
         # stops (`JobGone`).
@@ -391,6 +392,10 @@ async def _erase_knowledge_once(
     return count, [*left, *earlier]
 
 
+# Source worker metadata: a collection's approvals, and the enrollment challenges,
+# accounts and reader links of canonical sign-in owners (`subject`), never an end user's
+# (`user_id` is '-'). Namespace erasure deletes every row; an owner's deprovisioning
+# deletes the owner's (`PG_CANONICAL_OWNER_TABLES`); a user erasure holds none.
 _PG_WORKER_METADATA = (
     "loom.mcp_worker_enrollment_challenges",
     "loom.mcp_worker_accounts",
@@ -399,14 +404,14 @@ _PG_WORKER_METADATA = (
 )
 
 
-async def _delete_worker_metadata(conn: Any, where: str, org: str, arg: Any) -> int:
+async def _delete_worker_metadata(conn: Any, org: str, namespaces: list[str]) -> int:
     removed = 0
     for table in _PG_WORKER_METADATA:
         count = await conn.fetchval(
-            f"WITH gone AS (DELETE FROM {table} WHERE {where} RETURNING 1)"
-            " SELECT count(*) FROM gone",
+            f"WITH gone AS (DELETE FROM {table} WHERE org = $1 AND namespace = ANY($2::text[])"
+            " RETURNING 1) SELECT count(*) FROM gone",
             org,
-            arg,
+            namespaces,
         )
         removed += int(count)
     return removed
@@ -502,11 +507,11 @@ async def _lock_knowledge(conn: Any, org: str, namespaces: list[str]) -> None:
 
 
 async def _lock_user_knowledge(conn: Any, org: str, user_id: str) -> None:
-    """Lock every namespace holding the user's documents, source worker metadata or the
-    dataset catalog rows Postgres holds of theirs (a headless source's, which an approval
-    writes under this lock), reading again once they are locked until no namespace more
-    holds one: a commit landed meanwhile is in scope. An approval adding a first Postgres
-    row elsewhere (of a dataset only ClickHouse held) is found by the residue census, and
+    """Lock every namespace holding the user's documents or the dataset catalog rows
+    Postgres holds of theirs (a headless source's, which an approval writes under this
+    lock), reading again once they are locked until no namespace more holds one: a
+    commit landed meanwhile is in scope. An approval adding a first Postgres row
+    elsewhere (of a dataset only ClickHouse held) is found by the residue census, and
     the saga runs again."""
     locked: set[str] = set()
     while True:
@@ -517,14 +522,6 @@ async def _lock_user_knowledge(conn: Any, org: str, user_id: str) -> None:
                 "UNION SELECT namespace FROM loom.knowledge_deliveries "
                 "WHERE org = $1 AND user_id = $2 "
                 "UNION SELECT namespace FROM loom.knowledge_datasets "
-                "WHERE org = $1 AND user_id = $2 "
-                "UNION SELECT namespace FROM loom.mcp_worker_enrollment_challenges "
-                "WHERE org = $1 AND user_id = $2 "
-                "UNION SELECT namespace FROM loom.mcp_worker_accounts "
-                "WHERE org = $1 AND user_id = $2 "
-                "UNION SELECT namespace FROM loom.mcp_worker_approvals "
-                "WHERE org = $1 AND user_id = $2 "
-                "UNION SELECT namespace FROM loom.mcp_worker_source_readers "
                 "WHERE org = $1 AND user_id = $2",
                 org,
                 user_id,
@@ -604,6 +601,24 @@ PG_CENSUS: dict[str, str] = {
     "pg:loom.mcp_worker_source_readers": "pg_knowledge.delete",
     "pg:loom.knowledge_datasets": "pg_knowledge.delete",
 }
+# Substrates of PG_CENSUS a user scope holds no row of, so counts only in a namespace's.
+PG_NAMESPACE_ONLY = frozenset("pg:" + t for t in _PG_WORKER_METADATA)
+# Tables of canonical sign-in owners, erased with their owner's private lifecycle
+# (`connected_accounts.stop_subjects`), with the function that deletes an owner's rows.
+PG_CANONICAL_OWNER_TABLES: dict[str, str] = {
+    "loom.mcp_worker_enrollment_challenges": "pg_mcp_worker_enrollment.erase_subject",
+    "loom.mcp_worker_accounts": "pg_mcp_worker_enrollment.erase_subject",
+    "loom.mcp_worker_source_readers": "pg_mcp_worker_enrollment.erase_subject",
+}
+
+
+def pg_census(scope_type: str) -> dict[str, str]:
+    """PG_CENSUS's substrates a scope counts: a user scope leaves out PG_NAMESPACE_ONLY."""
+    if scope_type == "namespace":
+        return PG_CENSUS
+    return {t: step for t, step in PG_CENSUS.items() if t not in PG_NAMESPACE_ONLY}
+
+
 # The Postgres tables that hold none, with the reason.
 PG_NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.memory_refusals": "durable consent fingerprints, no removed plaintext; survives erasure",
@@ -688,7 +703,7 @@ async def pg_residue(org: str, scope_type: str, scope_value: str | Sequence[str]
         pred, arg = "user_id = $2", scope_value
         held = not pg.unstorable(scope_value)
     if pg.unstorable(org) or not held:
-        return dict.fromkeys(PG_CENSUS, 0)  # no row holds what Postgres cannot store
+        return dict.fromkeys(pg_census(scope_type), 0)  # no row holds what Postgres cannot store
     out: dict[str, int] = {}
     # Its own connection, with no statement timeout: the evidence of a large erasure
     # takes as long to count back as the erasure took to write.
@@ -698,6 +713,8 @@ async def pg_residue(org: str, scope_type: str, scope_value: str | Sequence[str]
     # residue.
     async with pg.dedicated() as conn:
         for table in PG_IN_USE_TABLES:
+            if "pg:" + table not in pg_census(scope_type):
+                continue
             in_scope = await conn.fetchval(
                 f"SELECT count(*) FROM {table} WHERE org = $1 AND {pred}", org, arg
             )

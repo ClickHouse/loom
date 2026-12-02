@@ -34,18 +34,18 @@ class Link:
     active: bool
 
 
-_SCOPE = "org = $1 AND namespace = $2 AND source_id = $3 AND user_id = $4"
+_SCOPE = "org = $1 AND namespace = $2 AND source_id = $3 AND subject = $4"
 _GET = f"""
 SELECT selection_generation, connection_id, connection_generation, link_generation, active
 FROM loom.mcp_worker_source_readers WHERE {_SCOPE}
 """
 _INSERT = """
 INSERT INTO loom.mcp_worker_source_readers
-    (org, namespace, source_id, user_id, selection_generation, connection_id,
+    (org, namespace, source_id, subject, selection_generation, connection_id,
      connection_generation, agent, session_id, actor, source_class, active, link_generation)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, true,
         nextval('loom.mcp_worker_source_reader_generations'))
-ON CONFLICT (org, namespace, source_id, user_id) DO NOTHING
+ON CONFLICT (org, namespace, source_id, subject) DO NOTHING
 RETURNING link_generation
 """
 _REPLACE = f"""

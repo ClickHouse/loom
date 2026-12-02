@@ -44,7 +44,7 @@ from server.erasure.store.predicates import (
 )
 from server.erasure.store.provider_copies import copy_residue
 from server.erasure.store.steps_memory import SESSION_OUTCOME_TABLES, TERM_AGGREGATE_TABLES
-from server.erasure.store.steps_pg import PG_CENSUS, pg_residue
+from server.erasure.store.steps_pg import pg_census, pg_residue
 from server.knowledge.domain.live_chunks import LIVE_CHUNK_SQL
 from server.settings import settings
 
@@ -858,15 +858,15 @@ async def connected_source_residue(
     return int(row["n"])
 
 
-def _pg_census() -> dict[str, str]:
-    """The Postgres authority's substrates, counted only under that authority."""
-    return PG_CENSUS if pg.enabled() else {}
+def _pg_census(scope_type: str) -> dict[str, str]:
+    """The Postgres authority's substrates a scope counts, only under that authority."""
+    return pg_census(scope_type) if pg.enabled() else {}
 
 
 def census_tables(scope_type: str) -> list[str]:
     """The substrates the census covers for a scope (exposed for tests/docs): the
-    ClickHouse tables, then the Postgres authority's (`pg:`), counted in both scopes."""
-    return [*(s.table for s in _CENSUS if s.counted_in(scope_type)), *_pg_census()]
+    ClickHouse tables, then the Postgres authority's (`pg:`)."""
+    return [*(s.table for s in _CENSUS if s.counted_in(scope_type)), *_pg_census(scope_type)]
 
 
 # Census tables a namespace lookup leaves out: none is ordered by (org, namespace), so
@@ -901,7 +901,7 @@ def step_owners(scope_type: str) -> dict[str, tuple[str, ...]]:
         step = s.owner(scope_type)
         if step is not None:
             out.setdefault(step, []).append(s.table)
-    for table, step in _pg_census().items():
+    for table, step in _pg_census(scope_type).items():
         out.setdefault(step, []).append(table)
     return {k: tuple(v) for k, v in out.items()}
 

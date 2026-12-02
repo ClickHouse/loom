@@ -84,7 +84,8 @@ class CurrentRead:
             config, selected = decode_worker_source(source)
         except WorkerSourceRefused:
             raise WorkerReadRefused("denied") from None
-        if config.paused:
+        # A snapshot or selected-refresh registration serves its stored copy, never a live read.
+        if config.paused or config.mode != "live":
             raise WorkerReadRefused("denied")
         return source, config, selected, standing.subject
 

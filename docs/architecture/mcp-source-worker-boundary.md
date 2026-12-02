@@ -146,8 +146,22 @@ cannot serve it.
 The Postgres tables hold collection approvals, worker accounts, their enrollment
 challenges and team reader links. Each row holds scoped identity, provenance, opaque
 bindings, generations and, for a challenge, its expiry; none holds a credential or an
-upstream endpoint. Account revocation keeps its generation fence until erasure, and
-erasure removes every row in scope.
+upstream endpoint. Account revocation keeps its generation fence until erasure.
+
+An account, its challenges and a reader link belong to an authenticated person, like a
+connected account: their `subject` column holds the canonical sign-in subject, which
+every key and lookup uses, and the identity tuple's `user_id` is `-`. An approval is the
+collection's and names no subject; the approving administrator is its `actor`. Erasure
+follows that ownership:
+
+- A namespace erasure (`pg_knowledge.delete`) removes every row of the namespace.
+- An owner's deletion, the canonical-owner lifecycle SCIM deprovisioning runs
+  (`connected_accounts.stop_subjects` with `erase_owner`), removes the subject's
+  accounts, challenges and reader links in every namespace of the org
+  (`pg_mcp_worker_enrollment.erase_subject`). It holds each namespace's document lock,
+  which a live frame holds shared until its handoff.
+- A user erasure removes none: an end user's id that equals some subject is another
+  principal.
 
 ## Stored copies and refresh
 

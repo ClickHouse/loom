@@ -260,6 +260,10 @@ GENERIC_SQL_EXCLUSIONS = {
         ("delete_misses", "DELETE FROM", "{MISSES}"): 1,
         ("delete_builds", "DELETE FROM", "{GAPS}"): 1,
     },
+    # An owner's deletion binds (org, subject) and iterates the fixed subject-keyed tables.
+    "server/knowledge/store/pg_mcp_worker_enrollment.py": {
+        ("erase_subject", "DELETE FROM", "{table}"): 1
+    },
     "server/knowledge/store/restore.py": {("unretire", "DELETE FROM", "{SUPERSESSIONS_TABLE}"): 1},
     # The stopped owner and namespace lease scope deletion to knowledge sources.
     "server/knowledge/store/sources.py": {("erase_connected_owner", "DELETE FROM", "{TABLE}"): 1},
