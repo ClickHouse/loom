@@ -55,11 +55,13 @@ class MCPSourceError(Exception):
 
 # What each failure code means for an upstream reply. A reply of the wrong type or shape,
 # or a tool catalog that changes during the read, is `schema`; a size, count or depth past
-# its bound is `limit`; content this worker does not serve, such as a binary part or a part
-# naming another resource, is `unsupported`; an error the upstream reports, a returned
-# identity that differs, or a reply that breaks Streamable HTTP or JSON-RPC framing is
-# `protocol`. The worker answers all four as `unsupported`. A profile refused at startup
-# is one StartupError, whatever its code.
+# its bound is `limit`; content this worker does not serve, such as a binary part or a
+# resources/read part naming another resource, is `unsupported`; an error the upstream
+# reports, a mapped read's returned id that differs, or a reply that breaks Streamable
+# HTTP or JSON-RPC framing is `protocol`; a reply the HTTP layer cannot frame, such as an
+# interrupted one, is `unavailable`. The worker answers `schema`, `limit`, `unsupported`
+# and `protocol` all as `unsupported`. A profile refused at startup is one StartupError,
+# whatever its code.
 def _error_code(error: BaseException) -> ErrorCode:
     if isinstance(error, (AddressResolutionError, MCPSourceError)):
         return error.code
@@ -67,7 +69,9 @@ def _error_code(error: BaseException) -> ErrorCode:
         return "timeout"
     if isinstance(error, (httpx.NetworkError, httpx.RemoteProtocolError)):
         return "unavailable"
-    if isinstance(error, McpError) and error.error.code == httpx.codes.REQUEST_TIMEOUT:
+    # The SDK raises its own request timeout as an McpError while handling the
+    # TimeoutError; an upstream error reply, whatever its code, carries no such cause.
+    if isinstance(error, McpError) and isinstance(error.__context__, TimeoutError):
         return "timeout"
     # A reply the SDK cannot parse into its result type has the wrong shape.
     if isinstance(error, ValidationError):

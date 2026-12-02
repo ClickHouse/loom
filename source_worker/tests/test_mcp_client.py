@@ -103,6 +103,7 @@ class _Source(httpx.MockTransport):
         self.resource_error: int | None = None
         self.resource_transport_error: httpx.TransportError | None = None
         self.resource_rpc_error = False
+        self.resource_rpc_code = -32603
         self.resource_extensions: dict[str, Any] = {}
         self.notifications: _IdleBody | None = None
         self.termination: _IdleBody | None = None
@@ -158,7 +159,7 @@ class _Source(httpx.MockTransport):
                     json={
                         "jsonrpc": "2.0",
                         "id": body["id"],
-                        "error": {"code": -32603, "message": "synthetic source error"},
+                        "error": {"code": self.resource_rpc_code, "message": "synthetic error"},
                     },
                 )
             if self.stall:
@@ -1012,6 +1013,27 @@ async def test_interrupted_response_retains_transport_status(pin, failure, statu
         with pytest.raises(MCPSourceError, match=f"^MCP source {status}$"):
             await client.read(_DOCUMENT)
     assert source.closed
+
+
+@pytest.mark.asyncio
+async def test_a_request_past_its_own_bound_is_a_timeout(pin: list[str]) -> None:
+    source = _Source()
+    source.stall = True
+    limits = MCPLimits(timeout_seconds=5, request_seconds=1)
+    async with _client(source, limits=limits) as client:
+        with pytest.raises(MCPSourceError, match="^MCP source timeout$"):
+            await client.read(_DOCUMENT)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("code", [-32603, 408])
+async def test_an_error_the_upstream_reports_is_protocol(pin: list[str], code: int) -> None:
+    # A 408 the upstream sends is its own error, not this worker's request timeout.
+    source = _Source()
+    source.resource_rpc_error, source.resource_rpc_code = True, code
+    async with _client(source) as client:
+        with pytest.raises(MCPSourceError, match="^MCP source protocol$"):
+            await client.read(_DOCUMENT)
 
 
 @pytest.mark.asyncio
