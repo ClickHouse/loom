@@ -499,7 +499,7 @@ async def _worker_owners_covered(
     account it found, or one a verified alias in that owner's own org ties to it."""
     wanted = set(subjects)
     accounts = {(account.org, account.subject) for account in found}
-    covered = set()
+    covered: set[tuple[str, str]] = set()
     for owner_org, owner in await source_store.worker_history_owners(org=org):
         if owner in wanted or (owner_org, owner) in accounts:
             covered.add((owner_org, owner))
@@ -568,13 +568,9 @@ async def _erase_stopped_owners(
     """Erase the owners whose accounts this call stopped and revoked, holding back an owner
     with worker history this build cannot erase; then refuse if any owner was held. It
     runs after revocation, so neither a slow listing nor a refusal skips one."""
-    unread: Exception | None = None
     async with asyncio.timeout(settings.knowledge_connected_stop_timeout_s):
-        try:
-            held = await _worker_owners_covered(subjects, found, org)
-        except Exception as error:  # noqa: BLE001 — an unread listing erases nothing
-            held = {(account.org, account.subject) for account in found}
-            unread = error
+        # A listing that cannot be read erases nothing; the stops and revocations stand.
+        held = await _worker_owners_covered(subjects, found, org)
         for account in stopped:
             owner = (account.org, account.subject)
             if owner in held:
@@ -590,8 +586,6 @@ async def _erase_stopped_owners(
                 except PreconditionFailedError:
                     # Worker history written since the listing: hold it too.
                     held.add(owner)
-    if unread is not None:
-        raise unread
     # A held owner refuses when this call stopped one of its accounts or it has none listed
     # here; one whose accounts the revocation cutoff left untouched is not being erased.
     listed = {(account.org, account.subject) for account in found}
