@@ -286,6 +286,33 @@ def test_two_agents_that_read_one_row_file_one_report_bound_to_it(
     assert lookups[-1] == ("mcp", "s1", False)
 
 
+def test_a_wildcard_agent_binds_the_report_to_a_row_of_its_own_user(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    from server.memory.app import handlers
+
+    carol = SimpleNamespace(
+        version=6, value={"t": "c"}, agent="mcp", user_id="carol", session_id="s9"
+    )
+    bob = SimpleNamespace(version=4, value={"t": "b"}, agent="cli", user_id="bob", session_id="s1")
+    newest = [carol]
+
+    async def lookup(identity: Any, input: Any, *, wide: bool = True) -> Any:
+        # agent "*" drops every identity filter: the newest row at the key, any user's.
+        return newest[0] if identity.agent == "*" else None
+
+    monkeypatch.setattr(handlers, "_point_lookup", lookup)
+    _as(monkeypatch, "alice")
+    with pytest.raises(NotFoundError):
+        _submit(agent="*", user_id="bob")
+    assert store.inserts == []
+    newest[0] = bob
+    row = store.rows[_submit(agent="*", user_id="bob").report_id]
+    assert (row["agent"], row["user_id"], row["session_id"]) == ("cli", "bob", "s1")
+
+
 @pytest.mark.parametrize(
     ("body", "message"),
     [

@@ -53,9 +53,10 @@ under the body's identity tuple (`readable_version` in `server/memory/app/handle
 which serves nothing of the row), a document as `knowledge.get` reads it. A target the
 caller cannot read answers 404, as a missing one does. `memory.get` falls back to the same
 user's row under another agent or session, so a memory report takes the identity tuple of
-the row the key was found in, and every later read of its target reads that row alone. Any
-other report keeps the body's `agent`, `user_id` and `session_id`. Neither tuple is the
-reporter.
+the row the key was found in, and every later read of its target reads that row alone. An
+`agent` of `*` reads the key across users, so only a row of the body's `user_id` counts:
+another user's row answers 404, as the fallback never finds one. Any other report keeps
+the body's `agent`, `user_id` and `session_id`. Neither tuple is the reporter.
 
 The report id is a hash of the org, namespace, reporter, kind, target and problem text
 (whitespace folded), and for a memory target the found row's identity tuple. The same

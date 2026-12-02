@@ -153,7 +153,7 @@ async def _target_now(row: dict[str, Any], *, exact: bool = True) -> _Target | N
     target, None when the caller cannot read it or it is gone. A memory target is read
     under the report's identity tuple: `exact` reads only the row stored under it, the one
     the report is about; otherwise as `memory.get` reads it, which may find another agent's
-    or session's row of the same user."""
+    or session's row of the same user, never another user's."""
     if not row["target_kind"]:
         return _Target(0, "")
     if row["target_kind"] == "memory":
@@ -171,7 +171,8 @@ async def _target_now(row: dict[str, Any], *, exact: bool = True) -> _Target | N
             ),
             exact=exact,
         )
-        if found is None:
+        # Agent "*" reads the key across users: a report keeps its user, as `same_user` does.
+        if found is None or found.user_id != row["user_id"]:
             return None
         return _Target(
             found.version, found.content_sha256, (found.agent, found.user_id, found.session_id)
