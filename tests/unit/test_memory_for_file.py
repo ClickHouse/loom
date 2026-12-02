@@ -575,7 +575,7 @@ def test_a_more_line_from_a_constraint_left_out_by_its_sentence_fits_the_budget(
     monkeypatch.setattr(mff.settings, "memory_for_file_whole_tokens", 50)
     older = _row("notes/old", json.dumps("Keep 32."), namespace="me")
     newer = _superseding(
-        "rules/new", older, "n" * 100, "me", tags=["constraint"], code_state="fresh"
+        "rules/new", older, "n" * 100, "me", tags=["constraint"], code_state="moved"
     )
     line = len(mff._row_line(newer, _NOW, "me")) + 1
     assert line <= 200 < line + len(_INDEXED) + 1
@@ -983,8 +983,8 @@ _MOVED = {
     "was_symbol": "DB::Reader::fetchRows",
 }
 _MOVED_NOW = "`DB::Reader::fetchRows` is now `DB::Reader::loadRows` at src/a.cpp:12-40"
-# what a block says once when a row it prints holds a link
-_INDEXED = code_change.compared(["fresh"])
+# what a block says once when a row it prints shows a link's state
+_INDEXED = code_change.compared(["changed"])
 
 
 def test_a_line_whose_code_moved_names_where_it_is_now() -> None:
@@ -1007,24 +1007,85 @@ def test_a_line_whose_code_moved_names_where_it_is_now() -> None:
 
 
 def test_a_row_that_names_code_says_its_state_revision_and_write_day() -> None:
-    """A fresh row names the commit its link was anchored at; an unlinked one says so;
-    both print the text they were written with, under one sentence on what was compared.
-    A rule that names the file only in `files` prints as it did."""
+    """A row whose code changed names the commit its link was anchored at and the day it
+    was written; an unlinked one says so; both print the text they were written with,
+    under one sentence on what was compared. A row whose link is fresh, and a rule that
+    names the file only in `files`, print their key and text alone."""
     cited = "Do not edit src/gen/table.py:1-50, set at lines 940-944."
-    fresh = _row("rules/fresh", json.dumps(cited), code_state="fresh", code_rev="ba5e" * 10)
+    link = {"code_rev": "ba5e" * 10}
+    fresh = _row("rules/fresh", json.dumps(cited), code_state="fresh", **link)
+    edited = _row("rules/edited", json.dumps(cited), code_state="changed", **link)
     past = mff._as_printed(_row("notes/past", json.dumps(cited)))
     rule = mff._as_printed(_row("rules/plain", json.dumps("Keep 64.")))
     assert (past["code_state"], rule.get("code_state")) == ("unlinked", None)
-    assert _lines([fresh, past, rule])[1:] == [
-        code_change.compared(["fresh", "unlinked"]),
-        f"- rules/fresh (code_state=fresh rev=ba5eba5eba5e first_written=2026-03-02): {cited}",
+    assert _lines([fresh, edited, past, rule])[1:] == [
+        code_change.compared(["changed", "unlinked"]),
+        f"- rules/fresh: {cited}",
+        "- rules/edited (code_state=changed rev=ba5eba5eba5e first_written=2026-03-02) (its code"
+        f" changed since it was written: check before relying on it): {cited}",
         f"- notes/past (code_state=unlinked first_written=2026-03-02): {cited}",
         "- rules/plain: Keep 64.",
     ]
-    # each clause is about a row the block prints
-    assert _lines([fresh, rule])[1] == _INDEXED
+    # each clause is about a row whose line shows that state
+    assert _lines([edited, rule])[1] == _INDEXED
     assert _lines([past, rule])[1] == code_change.compared(["unlinked"])
     assert _lines([rule])[1:] == ["- rules/plain: Keep 64."]
+    # a fresh link asks nothing of the reader: no state, commit, day or sentence
+    assert _lines([fresh, rule])[1:] == [f"- rules/fresh: {cited}", "- rules/plain: Keep 64."]
+
+
+def _elsewhere(key: str, **over: Any) -> dict[str, Any]:
+    """A row the caller wrote in another namespace of their own, with a fresh link: its
+    value is longer than the line, so its text is the line's 220 characters."""
+    fields = {"namespace": "linked-records-notes", "own": True, "code_state": "fresh"}
+    return _row(key, json.dumps("h" * 400), code_rev="ba5e" * 10, **(fields | over))
+
+
+def test_a_block_of_fresh_rows_is_its_header_and_each_rows_key_and_text() -> None:
+    """What a block costs beside its rows' text: the header, and each row's key with the
+    namespace it is in. A fresh link adds no state, commit, day or sentence."""
+    path = "linter/checkers/base/basic_checker.py"
+    keys = ["wrapper_lambda_decision_steps_one", "wrapper_lambda_earlier_fixes_in_both_calls"]
+    rows = [_elsewhere(k) for k in keys]
+    header = f"Loom: 2 memories anchored to {path} — read before editing:"
+    label = '- {} (namespace "linked-records-notes"): '
+    text, _, truncated = mff.render_block(path, rows, 300, home="session", now=_NOW)
+    assert text.splitlines() == [header, *(label.format(k) + "h" * 219 + "…" for k in keys)]
+    assert not truncated
+    # the header, each row's label and its 220 characters of text, a line each
+    assert len(text) == 89 + (72 + 220) + (81 + 220) + 2
+    assert len(text.encode()) == 690
+    one, _, _ = mff.render_block(path, rows[:1], 300, home="session", now=_NOW)
+    assert len(one.encode()) == 384
+    # the same rows whose code changed carry their state in full, under its sentence
+    changed = [r | {"code_state": "changed", "code_changed_since": "ab" * 20} for r in rows]
+    said, first = mff.render_block(path, changed, 300, home="session", now=_NOW)[0].splitlines()[
+        1:3
+    ]
+    assert said == _INDEXED
+    assert first.startswith(
+        '- wrapper_lambda_decision_steps_one (namespace "linked-records-notes") (code_state=changed'
+        " rev=ba5eba5eba5e first_written=2026-03-02) (its code changed since it was written,"
+        " commit abababababab: check before relying on it): hhh"
+    )
+
+
+def test_the_header_counts_no_row_the_block_leads_to_nowhere() -> None:
+    """A row of the caller's other namespaces that is left out for room is on no "… more"
+    line, whose call would not list it, so the header does not count it either."""
+    rows = [_elsewhere(f"lesson/{i}") for i in range(5)]
+    text, _, truncated = mff.render_block("src/a.cpp", rows, 300, home="session", now=_NOW)
+    lines = text.splitlines()
+    assert lines[0] == "Loom: 4 memories anchored to src/a.cpp — read before editing:"
+    assert len(lines) == 5 and truncated and "more" not in text
+    # a row of the request's own namespace that is left out is counted on its line
+    mine = [_row(f"notes/n{i}", json.dumps("n" * 400)) for i in range(6)]
+    text, _, _ = mff.render_block("src/a.cpp", mine, 300, home="session", now=_NOW)
+    lines = text.splitlines()
+    assert lines[0] == "Loom: 6 memories anchored to src/a.cpp — read before editing:"
+    assert lines[-1] == '- … 2 more; memory.for_file(path="src/a.cpp") lists them.'
+    # rows from elsewhere of which none fits leave no header over nothing
+    assert mff.render_block("src/a.cpp", rows[:1], 50, home="session", now=_NOW) == ("", 0, True)
 
 
 def test_the_sentence_is_inside_the_budget_and_goes_with_the_row_it_is_about() -> None:
@@ -1392,7 +1453,7 @@ def _fix_body(*links: dict[str, Any], **over: Any) -> str:
     """What the block prints after the name and notes of a fix record with `links`; the
     notes of a row with a code state close with a bracket, and may hold a colon."""
     hit = _fix(*links, **over)
-    return _lines([hit])[-1].split("): " if hit["code_state"] else ": ", 1)[1]
+    return _lines([hit])[-1].split("): " if mff._shown_state(hit) else ": ", 1)[1]
 
 
 def _fixed_in(*names: str) -> str:
@@ -1406,9 +1467,13 @@ def test_a_fix_record_opens_with_where_the_fix_was_and_that_it_is_past() -> None
     lead = "fixed earlier in Reader.load_rows (lines 12-40)" + _BEFORE
     assert body.startswith(lead + "`Reader.load_rows` in src/store/reader.py returns the rows")
     assert len(body) <= mff._LINE_CHARS and body.endswith("…")
-    # the notes on the row's code state stay before it
+    # the notes on the row's code state stay before it; a fresh link has none
     assert _lines([_fix(_link("Reader.load_rows", 12, 40))])[-1].startswith(
-        "- fix/load_rows_1a2b3c4d (code_state=fresh first_written=2026-03-02): fixed earlier in "
+        "- fix/load_rows_1a2b3c4d: fixed earlier in "
+    )
+    assert _lines([_fix(_link("Reader.load_rows", 12, 40, "changed"))])[-1].startswith(
+        "- fix/load_rows_1a2b3c4d (code_state=changed first_written=2026-03-02) (its code changed"
+        " since it was written: check before relying on it): fixed earlier in "
     )
 
 
@@ -1514,29 +1579,29 @@ def test_a_fix_record_cut_at_the_read_claims_a_state_only_with_its_whole_clause(
     long = _fix(link, cause=_CAUSE + ", then the next page" * 20 + ".")
     cut = long | {"value": long["value"][: mff._VALUE_BYTES], "value_truncated": True}
     assert "Fixed in" not in cut["value"]
-    assert _lines([cut])[-1].split("): ", 1)[1].startswith(_RECORDED + "`Reader.load_rows` in")
+    assert _lines([cut])[-1].split(": ", 1)[1].startswith(_RECORDED + "`Reader.load_rows` in")
     named = cut | {"tags": _COMMIT_TAGS}
     assert (
         _lines([named])[-1]
-        .split("): ", 1)[1]
+        .split(": ", 1)[1]
         .startswith("fix recorded in commit 0123456789ab" + _BEFORE + "`Reader.load_rows` in")
     )
     # the cut falls in the clause
     inside = long["value"][: mff._VALUE_BYTES - 40] + " Fixed in `Reader.load_rows` in src/sto"
     cut = long | {"value": inside, "value_truncated": True}
-    assert _lines([cut])[-1].split("): ", 1)[1].startswith(_RECORDED + "`Reader.load_rows` in")
+    assert _lines([cut])[-1].split(": ", 1)[1].startswith(_RECORDED + "`Reader.load_rows` in")
     # a row tagged by hand that states no fix reads the same once it is cut: the part
     # read does not tell it from a record whose clause is past the cut
     plain = _fix(link, cause=_CAUSE + ", then the next page" * 20 + ".", fixed="")
     cut = plain | {"value": plain["value"][: mff._VALUE_BYTES], "value_truncated": True}
-    assert _lines([cut])[-1].split("): ", 1)[1].startswith(_RECORDED + "`Reader.load_rows` in")
+    assert _lines([cut])[-1].split(": ", 1)[1].startswith(_RECORDED + "`Reader.load_rows` in")
     # the cut falls in the test commands: the clause was read whole
     tests = _fix(link, fixed=_FIXED[:-2] + " -k page" * 40 + "`.")
     cut = tests | {"value": tests["value"][: mff._VALUE_BYTES], "value_truncated": True}
     assert "Tests passed after the change: `pytest" in cut["value"]
     assert (
         _lines([cut])[-1]
-        .split("): ", 1)[1]
+        .split(": ", 1)[1]
         .startswith("fixed earlier in Reader.load_rows (lines 12-40)" + _BEFORE)
     )
 
@@ -1578,12 +1643,11 @@ def test_rows_that_are_no_capped_fix_record_print_as_before() -> None:
     rule = _row("rules/r", json.dumps("Keep " + "q" * 500 + "."), tags=["constraint"])
     # a fix record that is a constraint prints whole, its "Fixed in" with it
     whole = _fix(link, tags=["fix-record", "constraint"])
-    assert _lines([note, decision, rule, whole])[2:] == [
-        f"- fix/load_rows_1a2b3c4d (code_state=fresh first_written=2026-03-02): {cut}",
+    assert _lines([note, decision, rule, whole])[1:] == [
+        f"- fix/load_rows_1a2b3c4d: {cut}",
         f"- design/spill [decision] (pinned): Decided X because Y. — source: {_SOURCE}",
         "- rules/r [constraint]: Keep " + "q" * 500 + ".",
-        "- fix/load_rows_1a2b3c4d [constraint] (code_state=fresh first_written=2026-03-02): "
-        + text,
+        "- fix/load_rows_1a2b3c4d [constraint]: " + text,
     ]
 
 
@@ -1598,7 +1662,7 @@ def test_a_cut_fix_record_takes_no_more_of_the_block() -> None:
     )
     assert "…" in plain and "Fixed in" not in plain
     for block in (fixed, plain):
-        body = block.splitlines()[-2].split("): ", 1)[1]
+        body = block.splitlines()[-2].split(": ", 1)[1]
         assert mff._LINE_CHARS - 1 <= len(body) <= mff._LINE_CHARS
     assert abs(len(fixed) - len(plain)) <= 1
     assert fixed.splitlines()[-1] == "- notes/n: Keep 64."
@@ -1612,7 +1676,7 @@ def test_a_listing_and_a_team_line_open_a_fix_record_the_same_way() -> None:
     listed = mff.listing_line(_fix(link, tags=["fix-record", "constraint"]))
     assert listed.split(": ", 1)[1].startswith(lead) and listed.endswith("…")
     team = _lines([_fix(link, namespace="code-repo", actor="human:alice")])[-2]
-    assert team.startswith("- Team rule (by alice, 14 days ago) (code_state=fresh ")
+    assert team.startswith("- Team rule (by alice, 14 days ago): ")
     assert team.split(": ", 1)[1].startswith(lead)
     assert team.endswith(" [id: fix/load_rows_1a2b3c4d]")
 

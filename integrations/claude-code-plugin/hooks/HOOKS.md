@@ -189,11 +189,11 @@ code index: the shunt, the prompt's code pointers, the blast radius, the test
 gate and the outcome of a code lookup. **ledger** is the session's own
 record: the run and its usage counters.
 
-| Mode     | Planes               | The plugin's MCP entry lists           | Ops a session can send                                     |
-| -------- | -------------------- | -------------------------------------- | ---------------------------------------------------------- |
-| `both`   | memory, code, ledger | every tool of the `coding` toolset     | every op in the events table                               |
-| `memory` | memory, ledger       | the listing without its code tools     | no `code.*`                                                |
-| `code`   | code, ledger         | the code tools alone, bound or unbound | `code.*`, `run.begin`, `run.complete`, `cost.record_turns` |
+| Mode     | Planes               | The plugin's MCP entry lists                                | Ops a session can send                                     |
+| -------- | -------------------- | ----------------------------------------------------------- | ---------------------------------------------------------- |
+| `both`   | memory, code, ledger | `coding`, less four of its tools                            | every op in the events table                               |
+| `memory` | memory, ledger       | the listing without its code tools, and the duplicate check | no `code.*`                                                |
+| `code`   | code, ledger         | the code tools alone, bound or unbound                      | `code.*`, `run.begin`, `run.complete`, `cost.record_turns` |
 
 - **Every script names its plane** (`planeEnabled` in
   `lib/loom-client.mjs`). One whose plane is off sends no request and prints
@@ -224,6 +224,20 @@ record: the run and its usage counters.
   namespace to ask and covers the person's own. A first prompt that names a
   definition gets the recall, which a session with the code plane leaves to
   the code index.
+- **The MCP entry leaves out the tools of the `coding` toolset whose op a
+  script runs in that mode.** In `both` and `memory`: `loom_context_pack`
+  (loom-session-start and loom-prompt-recall load the pack) and
+  `loom_working_memory_set` (loom-working-memory writes the note). In `both`
+  alone: `loom_tracker_duplicate_check` (loom-code-shunt asks the tracker
+  record for an issue search, which needs the code plane, so memory mode
+  keeps the tool). Each op still runs through `loom_op`. The listing follows
+  the entry's URL, not the session's hooks: where a script is switched off
+  by its variable, and for the redirect in a checkout that is not indexed or
+  under `claude --bare`, no script runs the op and `loom_op` is the way to
+  it. The entry also lists no `loom_activate` and declares
+  no MCP resources: the entry's startup instructions carry the profile that
+  tool and the `loom://primer` resource return, and one paragraph in place of
+  their rules.
 - **The MCP listing needs a server that reads `?mode=`.** An older one
   ignores it and lists both planes; the hooks follow the mode either way.
   The Codex plugin's entry is fixed and lists what it always did.
@@ -554,8 +568,9 @@ in.
   in the second file is printed there. A row the server marks `binding` (a
   team row, a decision, a constraint) is never taken out: the block's
   header is what says it holds for that file. In a block sent without some
-  of its rows the header's count is still the server's, of every row it
-  found, and the sentence on what was compared goes when no row left says
+  of its rows the header's count is still the server's, of the rows it
+  printed and those its closing lines count, and the sentence on what was
+  compared goes when no row left says
   a code state. Before an edit a line or a record counts as held for the
   same 30 min as a file, and PreCompact forgets them with the files. A
   block from a server that names no rows is sent whole. After a read a
@@ -695,7 +710,12 @@ in.
   the mode (**What a prompt gets**, above).
   Injects only unseen records, only when memory is not abstaining and
   retrieval_confidence ≥ `LOOM_PROMPT_RECALL_MIN_CONF` (0.5), within
-  `LOOM_PROMPT_RECALL_MAX_CHARS` (1600). Records are added whole, in the
+  `LOOM_PROMPT_RECALL_MAX_CHARS` (1600). The text is one header line,
+  `Loom recall for this prompt:`, and one recalled-data block: its two
+  tags, one line of note, and the records, each plane's under its tag;
+  memories that answer alone are under none, and memories that show the
+  reader's own write (a line with its text and no `by=`) open with
+  `A memory shown with no by= is your own write.` Records are added whole, in the
   pack's order, while the text stays within the cap: one that does not fit
   is left out, and a record the pack cut after a whole one is left out with
   it. A record is cut only when it is the one record there is to give: a

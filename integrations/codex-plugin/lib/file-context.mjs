@@ -322,8 +322,8 @@ function fileRulesGuidance(has, { rel = "", teamNamespace = "" } = {}) {
  * new is not sent. The sentence on what was compared (the line after the
  * header that is no row and no footer, which all open with `- `) goes when no
  * row left says a code state. The header's count stays: it is the server's,
- * of every row it found for the file. An answer that names no row (a server
- * that does not list them) is returned as it is.
+ * of the rows it printed and those its closing lines count. An answer that
+ * names no row (a server that does not list them) is returned as it is.
  */
 export function withoutHeld(answer, held) {
   const lines = answer.rendered.split("\n");

@@ -34,7 +34,7 @@ from server.transport.mcp_config import (
     _ok,
     cache_hints,
 )
-from server.transport.mcp_schemas import PLUGIN_SCHEMA_PROFILES
+from server.transport.mcp_schemas import names_plugin_profile
 from server.transport.mcp_tools import listed_tool_names, lists_follow_code_scope
 
 SKILLS_EXTENSION = "io.modelcontextprotocol/skills"
@@ -74,7 +74,7 @@ def served(toolset: str | None, schema_profile: str | None) -> list[dict[str, An
 
     if not settings.mcp_skills_enabled:
         return []
-    if str(schema_profile or "").lower() in PLUGIN_SCHEMA_PROFILES:
+    if names_plugin_profile(schema_profile):
         return []
     listed = listed_tool_names(toolset, schema_profile)
     return [e for e in _shipped()[0] if _ROUTES_TO[e["frontmatter"]["name"]] in listed]
