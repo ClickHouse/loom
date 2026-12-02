@@ -289,7 +289,7 @@ The script needs no `LOOM_API_KEY`: every call runs as one of its two end users,
 4. A shared request for `channel:support`: the same two ops, with the search naming the support collection alone, repeated the same way until that collection comes back.
 5. Six tool calls that try to widen the shared request, and a private reply sent to the shared conversation: the host refuses each without a request.
 6. A destination the host cannot resolve and one the person is not known to be in: no search.
-7. `knowledge.get` through a citation of the shared conversation, then `grants.revoke` as the lead: the shared request gets nothing, the citation no longer opens, and a reply drafted before the revoke is not delivered.
+7. `knowledge.get` through a citation of the shared conversation, then `grants.revoke` as the lead: the shared request, repeated for up to 10 s until nothing comes back, gets nothing, the citation no longer opens, and a reply drafted before the revoke is not delivered.
 8. `knowledge.delete` and `collection.delete` ×2 in a `finally`, also when a step fails: the note is tombstoned and both collections are erased. The person's personal collection stays, without a live document, until that user is erased. Each delete is tried on its own, and one that fails or leaves its target behind fails the run.
 
 The script exits 1 when a check fails.
