@@ -116,12 +116,15 @@ def test_a_republished_head_owes_its_document_or_the_retirement_below_it() -> No
 
 
 class _CH:
-    def __init__(self, live: int = 0, worker_history: bool = False) -> None:
+    def __init__(self, live: int = 0, worker_history: bool | None = False) -> None:
+        # worker_history None: the history read fails.
         self.live, self.worker_history = live, worker_history
         self.params: Any = None
 
     async def query_one(self, sql: str, params: Any = None) -> dict[str, int] | None:
         if sql.startswith("SELECT 1 AS present FROM loom.knowledge_sources"):
+            if self.worker_history is None:
+                raise ConnectionError("clickhouse unreachable: secret-marker")
             return {"present": 1} if self.worker_history else None
         assert "worker_status" in sql
         self.params = params
@@ -274,10 +277,15 @@ def test_a_dry_run_writes_nothing(
     assert "to ingest again (its datasets may miss rows): org o" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("history", [True, None])
 @pytest.mark.parametrize("apply", [False, True])
 def test_worker_source_history_refuses_before_anything_is_held(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], apply: bool
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    apply: bool,
+    history: bool | None,
 ) -> None:
+    """Held history refuses, and so does a history read that fails, on one line."""
     from server.memory.app import restore_reconcile
 
     async def forbidden(*a: Any, **k: Any) -> Any:
@@ -286,10 +294,11 @@ def test_worker_source_history_refuses_before_anything_is_held(
     monkeypatch.setattr(replay, "completed_since", forbidden)
     monkeypatch.setattr(restore_reconcile, "hold", forbidden)
     monkeypatch.setattr(cli_restore, "_restore_private_sources", forbidden)
-    ch = _CH(worker_history=True)
+    ch = _CH(worker_history=history)
     rc = asyncio.run(cli_restore.reconcile("clickhouse", _now(), apply=apply, live=True, ch=ch))
     assert rc == 2
-    assert "source worker history" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "source worker history" in err and "secret-marker" not in err
 
 
 @pytest.mark.parametrize("raised", ["refusal", "store", "unavailable"])

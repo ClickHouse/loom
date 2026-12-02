@@ -29,7 +29,7 @@ def test_the_script_names_a_refusal_and_only_the_type_of_another_error(
     monkeypatch.setattr(script, "run_connected", failing)
     assert script.main(["--dry-run"]) == 1
     err = capsys.readouterr().err
-    assert "restore cleanup failed" in err
+    assert "restore check failed" in err
     assert (str(error) in err) is shown
     # Any other error shows its type only: its message can quote a stored value.
     assert "secret-marker" not in err and (shown or "ValueError" in err)

@@ -111,7 +111,11 @@ async def _refusal(restored: str, point: datetime, *, live: bool, ch: Any) -> st
     from server.knowledge.store import sources as source_store
 
     # Checked before anything is held: no rerun of this build clears it.
-    if await source_store.worker_history_exists(ch=ch):
+    try:
+        held = await source_store.worker_history_exists(ch=ch)
+    except Exception:  # noqa: BLE001 — unverified worker history refuses reconcile
+        return "source worker history could not be verified; reconcile refused"
+    if held:
         return (
             "the deployment holds source worker history, which this build cannot restore; "
             "reconcile it with a build that recognizes worker sources"
@@ -119,19 +123,16 @@ async def _refusal(restored: str, point: datetime, *, live: bool, ch: Any) -> st
     return ""
 
 
-def _why(e: BaseException) -> str:
-    from server.knowledge.app.connected_restore import failure_text
-
-    return failure_text(e)
-
-
 async def _dry_run_private_sources(ch: Any) -> int:
     """The connected-account and crawl dry run: 0, or 1 with its failure on one line."""
     try:
         await _restore_private_sources(ch, apply=False)
     except Exception as e:  # noqa: BLE001 — a dry run reports its failure, not a traceback
+        from server.knowledge.app.connected_restore import failure_text
+
         print(
-            f"loom reconcile: connected-account or crawl check failed: {_why(e)}", file=sys.stderr
+            f"loom reconcile: connected-account or crawl check failed: {failure_text(e)}",
+            file=sys.stderr,
         )
         return 1
     return 0
@@ -210,8 +211,10 @@ async def reconcile(
     try:
         await _restore_private_sources(ch, apply=True)
     except Exception as e:  # noqa: BLE001 — local cleanup must finish before any publication
+        from server.knowledge.app.connected_restore import failure_text
+
         print(
-            f"loom reconcile: connected-account or crawl cleanup failed: {_why(e)}; "
+            f"loom reconcile: connected-account or crawl cleanup failed: {failure_text(e)}; "
             "publication remains held",
             file=sys.stderr,
         )
@@ -267,9 +270,9 @@ async def _step(run: Any) -> Any:
     try:
         out = await run
     except Exception as e:  # noqa: BLE001 — one step's failure must not strand the held rest
-        from server.core.error_summary import error_summary
+        from server.knowledge.app.connected_restore import failure_text
 
-        print(f"  failed: {error_summary(e)}", file=sys.stderr)
+        print(f"  failed: {failure_text(e)}", file=sys.stderr)
         return "failed"
     return out
 

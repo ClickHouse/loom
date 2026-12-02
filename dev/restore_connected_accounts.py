@@ -49,8 +49,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return run_connected(run, org_free=gate)
     except Exception as e:  # noqa: BLE001 — maintenance errors must not print credentials or stored metadata
+        step = "check" if args.dry_run else "cleanup"
         print(
-            f"connected-account or crawl restore cleanup failed: {failure_text(e)}; "
+            f"connected-account or crawl restore {step} failed: {failure_text(e)}; "
             "keep the deployment stopped",
             file=sys.stderr,
         )
