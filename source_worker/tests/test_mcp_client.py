@@ -302,16 +302,23 @@ def test_bearer_token_must_be_bounded_visible_ascii(token: str) -> None:
 
 
 # Each makes an otherwise valid same-origin URL unacceptable as endpoint or audience.
-_BAD_SPELLINGS = ("?x=1", "#f", "/%41", "\\a", "/a b", "/./a", "/../a")
-
-
-@pytest.mark.parametrize(
-    "endpoint",
-    [*(_ENDPOINT + bad for bad in _BAD_SPELLINGS), "https://source.example:0/mcp"],
+_BAD_SPELLINGS = (
+    *(_ENDPOINT + bad for bad in ("?x=1", "#f", "/%41", "\\a", "/a b", "/./a", "/../a")),
+    "https://user@source.example:8443/mcp",
 )
+
+
+@pytest.mark.parametrize("endpoint", [*_BAD_SPELLINGS, "https://source.example:0/mcp"])
 def test_an_endpoint_spelled_outside_the_rules_is_a_config_error(endpoint: str) -> None:
     with pytest.raises(MCPSourceError, match="^MCP source config$"):
         MCPSourceClient(MCPSourceConfig(endpoint), None, validate_access=_authorized)
+
+
+@pytest.mark.parametrize("audience", _BAD_SPELLINGS)
+def test_an_audience_spelled_outside_the_rules_is_a_config_error(audience: str) -> None:
+    config = MCPSourceConfig(_ENDPOINT, audience)
+    with pytest.raises(MCPSourceError, match="^MCP source config$"):
+        MCPSourceClient(config, MCPBearer("token", audience), validate_access=_authorized)
 
 
 @pytest.mark.parametrize(
@@ -324,7 +331,6 @@ def test_an_endpoint_spelled_outside_the_rules_is_a_config_error(endpoint: str) 
         ("https://source.example:8443/\x01", True),
         ("", True),
         (1, True),
-        *((_ENDPOINT + bad, True) for bad in _BAD_SPELLINGS),
     ],
 )
 def test_a_bearer_and_its_audience_come_together_and_are_visible_ascii(
