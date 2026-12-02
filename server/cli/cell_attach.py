@@ -369,11 +369,11 @@ class Run:
     # -- begin -------------------------------------------------------------------------
 
     async def begin(self) -> None:
-        from server.cli.cell_prepare import _delete_nonces, _new_nonces, _write_nonces
+        from server.cli.cell_prepare import delete_nonces, new_nonces, write_nonces
         from server.router.limits import ATTACH_BEGIN_MAX_BYTES
 
         current, nxt = self.own_fp
-        nonces = _new_nonces()
+        nonces = new_nonces()
         body = {
             "deployment_id": self.row["deployment_id"],
             "current_fp": current,
@@ -394,15 +394,15 @@ class Run:
                 "fingerprints or the allow lists are too large",
             )
         try:
-            await _write_nonces(self.ch, nonces)
+            await write_nonces(self.ch, nonces)
             self.row = {**self.row, **await self.mutate("/attach/begin", body)}
             self.begun_keys_fp = self.keys_fp
         except BaseException:  # Nonce cleanup preserves the first failure or cancellation.
             with contextlib.suppress(BaseException):
-                await _delete_nonces(self.ch, nonces)
+                await delete_nonces(self.ch, nonces)
             raise
         else:
-            await _delete_nonces(self.ch, nonces)
+            await delete_nonces(self.ch, nonces)
 
     # -- the scans ---------------------------------------------------------------------
 
@@ -565,20 +565,20 @@ class Run:
             raise _refused("postgres cell state", f"reads {state}, not enforced")
 
     async def serving(self) -> dict[str, Any]:
-        from server.cli.cell_prepare import _delete_nonces, _new_nonces, _write_nonces
+        from server.cli.cell_prepare import delete_nonces, new_nonces, write_nonces
 
-        nonces = _new_nonces()
+        nonces = new_nonces()
         try:
-            await _write_nonces(self.ch, nonces)
+            await write_nonces(self.ch, nonces)
             answer = await self.mutate(
                 "/attach/serving", {"deployment_id": self.row["deployment_id"], "nonces": nonces}
             )
         except BaseException:  # Nonce cleanup preserves the first failure or cancellation.
             with contextlib.suppress(BaseException):
-                await _delete_nonces(self.ch, nonces)
+                await delete_nonces(self.ch, nonces)
             raise
         else:
-            await _delete_nonces(self.ch, nonces)
+            await delete_nonces(self.ch, nonces)
         return answer
 
     # -- the run -----------------------------------------------------------------------

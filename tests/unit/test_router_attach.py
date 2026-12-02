@@ -1029,14 +1029,14 @@ def test_the_attach_lock_is_a_positive_bigint_the_troubleshooting_page_prints() 
     from server.core.schema import pg_migrate
 
     key = cell.ATTACH_LOCK_KEY
-    assert 0 < key < 2**63 and key not in (pg_migrate._LOCK_KEY, directory._LOCK_KEY)
+    assert 0 < key < 2**63 and key not in (pg_migrate.LOCK_KEY, directory._LOCK_KEY)
     page = (
         Path(cell.__file__).resolve().parents[2] / "docs/operations/troubleshooting.md"
     ).read_text()
     section = page[page.index("### A process with LOOM_CELL unset is gated") :]
     state_step = section.index(f"SELECT pg_advisory_xact_lock({key});")
     assert "-- the attach lock: held by a running attach, prepare or update" in section
-    assert state_step < section.index(f"SELECT pg_advisory_xact_lock({pg_migrate._LOCK_KEY})")
+    assert state_step < section.index(f"SELECT pg_advisory_xact_lock({pg_migrate.LOCK_KEY})")
     # The holder query splits the key into its two halves.
     assert f"classid = ({key} >> 32)::oid" in section
     assert f"objid = ({key} & 4294967295)::oid" in section

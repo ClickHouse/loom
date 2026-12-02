@@ -133,7 +133,7 @@ async def place(args: argparse.Namespace, router: httpx.URL) -> dict[str, str]:
                 "INSERT INTO loom.tenancy (org) VALUES ($1) ON CONFLICT DO NOTHING", args.org
             )
             # A no-op insert must also flush a primary-only predecessor to the standby.
-            await conn.execute(pg._DURABLE_MESSAGE)
+            await conn.execute(pg.DURABLE_MESSAGE)
             await tx.commit()
 
         await owner.call(local, total_s=_bound_s())

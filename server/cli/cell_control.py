@@ -26,6 +26,11 @@ REQUEST_S = CONTROL_MAX_S + 30.0  # not a setting: directory bound plus probes/c
 Call = Callable[[str, dict[str, Any]], Awaitable[dict[str, Any]]]
 
 
+class RouterRefused(Refused):
+    """The router's own refusal: definite, the request changed nothing. A 503
+    `BACKEND_UNAVAILABLE` is not one: the change may have committed before the answer was lost."""
+
+
 def refused(reason: str) -> Refused:
     return Refused([Refusal("cell control", reason)])
 
@@ -54,7 +59,7 @@ async def check_lock(conn: Any) -> None:
             f"lock session lost ({type(e).__name__}): stop and rerun with a fresh claim"
         ) from None
     if not held:
-        raise refused("attach lock lost: stop and rerun with a fresh claim")
+        raise refused("operator lock lost: stop and rerun with a fresh claim")
 
 
 async def paired(conn: Any, row: dict[str, Any]) -> None:
@@ -98,21 +103,21 @@ async def mutate(
 
 
 @dataclass(frozen=True)
-class _Fatal:
+class Fatal:
     error: SystemExit | KeyboardInterrupt
 
 
-class _ForwardFatal(BaseException):
-    def __init__(self, fatal: _Fatal) -> None:
+class ForwardFatal(BaseException):
+    def __init__(self, fatal: Fatal) -> None:
         self.fatal = fatal
 
 
-async def _captured[T](work: Callable[[], Awaitable[T]]) -> T | _Fatal:
+async def captured[T](work: Callable[[], Awaitable[T]]) -> T | Fatal:
     try:
         return await work()
     except (SystemExit, KeyboardInterrupt) as error:
-        return _Fatal(error)
-    except _ForwardFatal as error:
+        return Fatal(error)
+    except ForwardFatal as error:
         return error.fatal
 
 
@@ -128,17 +133,17 @@ class Owner:
         self._close_task: asyncio.Task[Any] | None = None
         self._tasks: set[asyncio.Task[Any]] = set()
 
-    def _start[T](self, work: Callable[[], Awaitable[T]]) -> asyncio.Task[T | _Fatal]:
+    def _start[T](self, work: Callable[[], Awaitable[T]]) -> asyncio.Task[T | Fatal]:
         gate = retirement.get_gate()
 
-        async def admitted() -> T | _Fatal:
+        async def admitted() -> T | Fatal:
             async with gate.admit():
-                return await _captured(work)
+                return await captured(work)
 
         task = asyncio.create_task(admitted())
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
-        task.add_done_callback(pg._retrieve_task)
+        task.add_done_callback(pg.retrieve_task)
         return task
 
     def _bind(self, conn: Any) -> bool:
@@ -149,7 +154,7 @@ class Owner:
         if self.conn is not None or self.closed:
             raise refused("a control attempt cannot open another session")
         try:
-            await pg._connect_dedicated(statement_timeout_ms=statement_timeout_ms, bind=self._bind)
+            await pg.connect_dedicated(statement_timeout_ms=statement_timeout_ms, bind=self._bind)
         except BaseException:
             with contextlib.suppress(BaseException):
                 await self.close()
@@ -163,17 +168,18 @@ class Owner:
             raise Refused(refusals)
         await apg.take_lock(self.conn, what)
 
-    async def close(self) -> None:
+    async def close(self, end: float | None = None) -> None:
+        """Close the session by `end`, else by the phase's end or the exit allowance."""
         if not self.closed:
             self.closed = True
-            self.close_end = self.phase_end or (time.monotonic() + self.exit_s)
+            self.close_end = end or self.phase_end or (time.monotonic() + self.exit_s)
         if self.conn is None:
             return
         if self._close_task is None:
             self._close_task = asyncio.create_task(
-                _captured(lambda: pg.close_owned(self.conn, end=cast(float, self.close_end)))
+                captured(lambda: pg.close_owned(self.conn, end=cast(float, self.close_end)))
             )
-            self._close_task.add_done_callback(pg._retrieve_task)
+            self._close_task.add_done_callback(pg.retrieve_task)
         interrupted: asyncio.CancelledError | None = None
         try:
             while not self._close_task.done():
@@ -186,8 +192,8 @@ class Owner:
                     # Signals cannot abort the public cancellation already in flight.
                     interrupted = interrupted or error
             result = self._close_task.result()
-            if isinstance(result, _Fatal):
-                raise _ForwardFatal(result)
+            if isinstance(result, Fatal):
+                raise ForwardFatal(result)
         except BaseException:
             try:
                 pg._terminate(self.conn)
@@ -231,8 +237,8 @@ class Owner:
                     "cell control phase deadline expired; outcome unknown; stop and rerun"
                 )
             result = task.result()
-            if isinstance(result, _Fatal):
-                raise _ForwardFatal(result)
+            if isinstance(result, Fatal):
+                raise ForwardFatal(result)
         except BaseException:
             try:
                 await self.close()
@@ -259,20 +265,20 @@ class Owner:
         try:
             await self.call(opening, total_s=opening_s)
             result = await asyncio.shield(self._start(work))
-            if isinstance(result, _Fatal):
-                raise _ForwardFatal(result)
+            if isinstance(result, Fatal):
+                raise ForwardFatal(result)
         except BaseException as original:
             try:
                 await self.close()
             except BaseException:  # noqa: BLE001 — preserve the command's original failure.
                 pass
             await self._stop(set(self._tasks))
-            if isinstance(original, _ForwardFatal):
+            if isinstance(original, ForwardFatal):
                 raise original.fatal.error from None
             raise
         try:
             await self.close()
-        except _ForwardFatal as interrupted:
+        except ForwardFatal as interrupted:
             raise interrupted.fatal.error from None
         finally:
             await self._stop(set(self._tasks))
@@ -336,11 +342,19 @@ async def request(
     if answer is None:
         raise refused(cli.not_the_router(response))
     if response.status_code == 404 and answer.get("code") != "NO_SUCH_CELL":
-        raise refused("a router replica is not upgraded for cell control fencing")
-    if response.status_code != 200:
+        reason = "a router replica is not upgraded for cell control fencing"
+        raise RouterRefused([Refusal("cell control", reason)])
+    if response.status_code != 200 and answer.get("code") == "BACKEND_UNAVAILABLE":
+        changed = "; the change may have committed" if path else ""
         raise refused(
-            f"router refused {path or 'the read'} ({response.status_code}): {answer['error']}"
+            f"the directory is unavailable ({path or 'the read'}, 503){changed}: stop and rerun"
         )
+    if response.status_code != 200:
+        code = f" {answer['code']}" if isinstance(answer.get("code"), str) else ""
+        reason = (
+            f"router refused {path or 'the read'} ({response.status_code}{code}): {answer['error']}"
+        )
+        raise RouterRefused([Refusal("cell control", reason)])
     return answer
 
 
@@ -385,7 +399,7 @@ async def backout(owner: Owner, call: Call, row: dict[str, Any]) -> None:
             before, sort_keys=True
         ):
             raise refused("local acceptance changed: cleanup refused; the cell remains closed")
-        await conn.execute("SELECT pg_advisory_xact_lock($1)", pg_migrate._LOCK_KEY)
+        await conn.execute("SELECT pg_advisory_xact_lock($1)", pg_migrate.LOCK_KEY)
         await conn.execute("ALTER TABLE loom.cell_first DISABLE TRIGGER cell_first_immutable")
         for table in ("cell_first", "tenancy_mode", "cell_self", "tenancy"):
             await conn.execute(f"DELETE FROM loom.{table}")
@@ -399,7 +413,7 @@ async def backout(owner: Owner, call: Call, row: dict[str, Any]) -> None:
     # Once state is open, a migrating boot cannot recreate the org triggers. The same
     # session still holds ATTACH; a retry repeats the durable state cleanup first.
     async def clear_triggers() -> None:
-        await conn.execute("SELECT pg_advisory_xact_lock($1)", pg_migrate._LOCK_KEY)
+        await conn.execute("SELECT pg_advisory_xact_lock($1)", pg_migrate.LOCK_KEY)
         triggers = await conn.fetch(
             "SELECT t.tgname, c.relname FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid "
             "JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'loom' "
