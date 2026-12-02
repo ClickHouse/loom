@@ -17,6 +17,7 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
+from server.core.hashing import served_row_value, sha256_value
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.rmt_carry import register
 from server.memory.domain.definitions import DEFINITION_KEY_PREFIX
@@ -113,7 +114,6 @@ async def shared_embedding_source(
 ) -> tuple[dict[str, Any], Any, set[str]] | None:
     """The complete approved source behind this shared cache row, if it still agrees."""
     from server.core import pg
-    from server.core.hashing import served_row_value, sha256_value
     from server.memory.domain.excerpt import build_excerpt
     from server.memory.domain.promotion_source import promotion_keys, promotion_users
     from server.memory.domain.temporal_sql import SERVED_STATUSES
@@ -205,7 +205,7 @@ async def guidance_heads(
     rows = await query_all_sliced(
         _default_client(),
         f"""
-        SELECT namespace, memory_key, version, superseded_by, tombstoned_at
+        SELECT namespace, memory_key, value, version, superseded_by, tombstoned_at
         FROM loom.shared FINAL
         PREWHERE org = {{org:String}}
           AND (namespace, memory_key) IN {{keys:Array(Tuple(String, String))}}
@@ -214,7 +214,14 @@ async def guidance_heads(
         {"org": org, "keys": sorted(set(keys))},
         "keys",
     )
-    return {(str(r["namespace"]), str(r["memory_key"])): r for r in rows}
+    # The body a shared hit serves is hashed as `shared_embedding_source` hashes it.
+    return {
+        (str(r["namespace"]), str(r["memory_key"])): {
+            **{k: v for k, v in r.items() if k != "value"},
+            "content_sha256": sha256_value(served_row_value(r)),
+        }
+        for r in rows
+    }
 
 
 async def fetch_shared(

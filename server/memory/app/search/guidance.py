@@ -34,6 +34,15 @@ def _fact_row(hit: _MemorySearchHit) -> bool:
     return hit.source in ("fact", "anchor")
 
 
+def _served_digest(hit: _MemorySearchHit, parked: bool) -> str:
+    return hit._guidance_content_sha256 if parked else hit._row_content_sha256
+
+
+def _digest_diverges(head_digest: str, served_digest: str) -> bool:
+    """Whether the head holds a different body than the one this hit served."""
+    return is_content_hash(served_digest) and head_digest != served_digest
+
+
 def _status_kept(
     status: str, hit: _MemorySearchHit, input: MemorySearchInput, *, parked: bool
 ) -> bool:
@@ -119,11 +128,11 @@ def _memory_evidence(
             denied.add(i)
             continue
         digest = hash_text(row.get("content_sha256"))
-        served_digest = hit._guidance_content_sha256 if parked else hit._row_content_sha256
+        served_digest = _served_digest(hit, parked)
         if int(row.get("version") or 0) == version or (
             not replay and is_content_hash(digest) and digest == served_digest
         ):
-            if is_content_hash(served_digest) and digest != served_digest:
+            if _digest_diverges(digest, served_digest):
                 denied.add(i)
                 continue
             evidence[i] = dict(row, namespace=key[1], user_id=key[3])
@@ -176,14 +185,25 @@ def _shared_evidence(
     hits: list[_MemorySearchHit],
     keys: dict[int, tuple[str, str]],
     rows: dict[tuple[str, str], dict[str, Any]] | None,
+    *,
+    replay: bool,
+    parked: bool,
 ) -> tuple[set[int], dict[int, dict[str, Any]]]:
     denied: set[int] = set()
     evidence: dict[int, dict[str, Any]] = {}
     if rows is None:
         return denied, evidence
+    now = naive_utc_now()
     for i, key in keys.items():
         row = rows.get(key)
-        if row is None or row.get("tombstoned_at") is not None or row.get("superseded_by"):
+        if (
+            row is None
+            or not _current(row, now, replay=replay)
+            or row.get("superseded_by")
+            or _digest_diverges(
+                hash_text(row.get("content_sha256")), _served_digest(hits[i], parked)
+            )
+        ):
             denied.add(i)
         elif int(row.get("version") or 0) == doc_version(hits[i]):
             # A promoted row has its own lifecycle. Its private contributors' review
@@ -269,7 +289,9 @@ async def attach_search_guidance(
                 _replay_evidence(replay_keys, rows, hits), timeout_s=timeout_s, parked=True
             )
             evidence.update(historical or {})
-    denied_shared, shared_evidence = _shared_evidence(hits, shared_keys, shared)
+    denied_shared, shared_evidence = _shared_evidence(
+        hits, shared_keys, shared, replay=replay, parked=parked
+    )
     denied |= denied_memory | denied_shared
     evidence.update(shared_evidence)
     authorized = evidence.keys()

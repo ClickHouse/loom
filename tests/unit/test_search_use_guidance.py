@@ -279,6 +279,39 @@ async def test_parked_hit_rejects_replacement_with_same_version(monkeypatch):
     assert await guidance.attach_search_guidance(_INPUT, [parked], parked=True) == []
 
 
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"expires_at": "2000-01-01T00:00:00"},
+        {"valid_to": "2000-01-01T00:00:00"},
+        {"content_sha256": "b" * 64},
+    ],
+    ids=["expired", "ended", "replaced-same-version"],
+)
+@pytest.mark.parametrize("parked", [False, True])
+async def test_a_shared_hit_is_dropped_when_its_head_is_no_longer_current(
+    monkeypatch, change, parked
+):
+    head = {"version": 42, "content_sha256": "a" * 64}
+
+    async def shared_heads(org, keys):
+        return {("n", _KEY[-1]): dict(head, **change)}
+
+    monkeypatch.setattr(guidance, "shared_guidance_heads", shared_heads)
+    hit = _hit()
+    hit._row_identity = ("_shared", "-", "-")
+    hit._row_content_sha256 = hit._guidance_content_sha256 = "a" * 64
+    assert await guidance.attach_search_guidance(_INPUT, [hit], parked=parked) == []
+    head_ok = dict(head)
+    shared = {("n", _KEY[-1]): head_ok}
+
+    async def current(org, keys):
+        return shared
+
+    monkeypatch.setattr(guidance, "shared_guidance_heads", current)
+    assert await guidance.attach_search_guidance(_INPUT, [hit], parked=parked) == [hit]
+
+
 async def test_unchanged_superseded_anchor_hit_survives_a_handle_only_continuation(monkeypatch):
     """An anchor hit read under `include_superseded` keeps the status its row had, so the
     continuation (whose request does not repeat the flag) serves it while the row is unchanged."""
