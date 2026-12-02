@@ -148,6 +148,17 @@ async def test_namespace_retirement_clears_a_worker_rows_credentials_only(
     assert _unchanged(before, raw, "active", "credential_enc", "secret_enc")
 
 
+async def test_the_native_connected_inventory_leaves_out_a_legacy_marked_worker_row(
+    registry: Registry,
+) -> None:
+    set_query_tag("test.mcp-worker-source-history.inventory")
+    # A connected row whose only worker marker is the legacy kind column.
+    await registry.seed("legacy-worker", worker=True, legacy_only=True)
+    await registry.seed("native-neighbor", worker=False)
+    found = await sources.connected_sources(registry.org, OWNER, ch=registry.ch)
+    assert [source.name for source in found] == ["native-neighbor"]
+
+
 async def test_worker_source_payload_survives_native_owner_erasure(registry: Registry) -> None:
     set_query_tag("test.mcp-worker-source-history")
     source_id, slot, _ = await registry.seed("target", worker=True)
