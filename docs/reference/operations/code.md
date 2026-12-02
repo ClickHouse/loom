@@ -262,7 +262,7 @@ The files, then the definitions, that `namespace` has and `against` lacks or hol
 | `head` | `BranchDiffSide \| None` | `namespace`'s side, then `against`'s: each head is the commit pinned for every row below. |
 | `base` | `BranchDiffSide \| None` |  |
 | `divergence` | `BranchDiffDivergence \| None` | The two heads' merge-base and how far each is from it, so a removal can be read as this branch removing a path or the trunk adding it after the fork. |
-| `heads_stable` | `bool` | False when either side's indexed head moved while the rows were read: the answer may mix two commits of that side. |
+| `heads_stable` | `bool` | False when either side's indexed head moved while the rows were read, or either side was partway through publishing a commit: the answer may mix two commits of that side. |
 | `files_added` | `list[str]` | Paths `namespace` has and `against` lacks, removed paths the other way round, and paths both have with a different blob; each list is sorted and cut at `limit`. |
 | `files_removed` | `list[str]` |  |
 | `files_changed` | `list[str]` |  |
