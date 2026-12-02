@@ -735,18 +735,19 @@ def _named(text: str, stated: tuple[Entity, ...] | list[Entity], name: str) -> l
     """The stated entities a graph endpoint may name, those it spells exactly first. The
     graph keeps no entity types and stores names normalised ("audit-postgres" as
     "audit-postgre"), so an endpoint is read as a stated entity its name falls in."""
-    lowered = text.lower()
-    # The extractor writes a name with hyphens, spaces or underscores, whatever the note's.
-    variants = (name, re.sub(r"[ _-]", "-", name), re.sub(r"[ _-]", " ", name))
-    forms = [f for f in dict.fromkeys(variants) if f]
-    spelled = [e for e in stated if lowered[e.start : e.end] in forms]
+    # Hyphens, spaces and underscores read alike on both sides, whatever each spells;
+    # one character for one keeps the note's offsets.
+    lowered = re.sub(r"[ _-]", "-", text.lower())
+    form = re.sub(r"[ _-]", "-", name.lower())
+    if not form:
+        return []
+    spelled = [e for e in stated if lowered[e.start : e.end] == form]
     near: list[Entity] = []
-    for form in forms:
-        at = lowered.find(form)
-        while at >= 0:
-            found = Entity(at, at + len(form), "")
-            near += [e for e in stated if e.overlaps(found) and e not in spelled + near]
-            at = lowered.find(form, at + 1)
+    at = lowered.find(form)
+    while at >= 0:
+        found = Entity(at, at + len(form), "")
+        near += [e for e in stated if e.overlaps(found) and e not in spelled + near]
+        at = lowered.find(form, at + 1)
     return spelled + near
 
 

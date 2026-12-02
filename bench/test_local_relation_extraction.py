@@ -250,6 +250,11 @@ def test_a_loom_triple_becomes_a_declared_relation_between_the_stated_entities()
         OWNED.text, OWNED.entities, [_fact("cart service", "depend_on", "ledger db")]
     )
     assert spaced.relations == [lre.Relation(CART, "depends_on", LEDGER)]
+    text = "cart_service depends on ledger_db."
+    cart, ledger = E(0, 12, "service"), E(24, 33, "datastore")
+    for subject, obj in (("cart-service", "ledger db"), ("cart service", "ledger-db")):
+        got = lre.parse_loom_facts(text, [cart, ledger], [_fact(subject, "depend_on", obj)])
+        assert got.relations == [lre.Relation(cart, "depends_on", ledger)]
 
 
 def test_a_loom_triple_of_another_relation_or_naming_no_stated_entity_is_dropped() -> None:
