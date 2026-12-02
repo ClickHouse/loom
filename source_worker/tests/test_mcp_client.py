@@ -476,6 +476,39 @@ async def test_revocation_at_the_closing_delete_replaces_a_completed_read(
 
 
 @pytest.mark.asyncio
+async def test_a_credential_check_past_its_deadline_skips_the_closing_delete(
+    pin: list[str],
+) -> None:
+    source = _Source()
+    checks = 0
+
+    async def validate_access() -> None:
+        nonlocal checks
+        checks += 1
+        if source.read_started.is_set() or checks > 3:
+            raise MCPSourceError("timeout")  # as the credential store past its bound
+
+    with pytest.raises(MCPSourceError, match="^MCP source timeout$"):
+        async with MCPSourceClient(
+            MCPSourceConfig(_ENDPOINT), None, validate_access=validate_access, _transport=source
+        ) as client:
+            await client.read(_DOCUMENT)
+    assert "DELETE" not in [method for _, method in source.calls]
+
+
+@pytest.mark.asyncio
+async def test_an_empty_title_reads_under_the_id_and_an_empty_revision_is_none(
+    pin: list[str],
+) -> None:
+    source, mapping = _mapped_source()
+    source.tool_result["structuredContent"].update(title="", revision="")
+    mapping = replace(mapping, revision_path=("revision",))
+    async with _client(source, read=mapping) as client:
+        item = await client.read(_DOCUMENT)
+    assert (item.title, item.revision) == (_DOCUMENT, None)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("failure", ["schema", "content limit", "wire limit"])
 async def test_failed_read_still_terminates_the_session(pin: list[str], failure: str) -> None:
     source, mapping = _mapped_source()
