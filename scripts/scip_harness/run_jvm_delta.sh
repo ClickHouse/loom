@@ -183,7 +183,7 @@ done
 # Trusted configuration, not a credential: an operator's sandbox requirement
 # must reach the repository job. An unset boolean setting cannot be passed as
 # an empty string (pydantic refuses it), so only set values are forwarded.
-for opt_var in LOOM_CODE_SANDBOX_REQUIRED LOOM_CODE_SANDBOX_CPU_SECONDS LOOM_CODE_SANDBOX_MEMORY_MB LOOM_CODE_SANDBOX_MAX_PIDS; do
+for opt_var in LOOM_CODE_SANDBOX_REQUIRED LOOM_CODE_SANDBOX_CPU_SECONDS LOOM_CODE_SANDBOX_MEMORY_MB LOOM_CODE_SANDBOX_MAX_PIDS LOOM_CODE_SANDBOX_MAX_FILE_MB; do
   if [[ -n "${!opt_var:-}" ]]; then
     BUILD_ENV+=("$opt_var=${!opt_var}")
   fi

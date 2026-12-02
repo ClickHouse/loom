@@ -1247,3 +1247,19 @@ def test_the_sandbox_requirement_reaches_the_build_job(tmp_path: Path) -> None:
     )
     assert done.returncode != 0
     assert "sandbox" in done.stderr.lower()
+
+
+def test_every_sandbox_setting_reaches_the_build_environment(tmp_path: Path) -> None:
+    """The allowlist forwards trusted sandbox configuration as a group — a
+    custom file-size rlimit must reach the repository job just like CPU,
+    memory, pids and the required flag."""
+    script = Path(__file__).resolve().parents[2] / "scripts" / "scip_harness" / "run_jvm_delta.sh"
+    text = script.read_text()
+    for name in (
+        "LOOM_CODE_SANDBOX_REQUIRED",
+        "LOOM_CODE_SANDBOX_CPU_SECONDS",
+        "LOOM_CODE_SANDBOX_MEMORY_MB",
+        "LOOM_CODE_SANDBOX_MAX_PIDS",
+        "LOOM_CODE_SANDBOX_MAX_FILE_MB",
+    ):
+        assert name in text, name
