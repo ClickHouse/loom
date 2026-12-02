@@ -70,6 +70,58 @@ def test_registry_pins_the_two_long_pass_workers_at_900(monkeypatch: pytest.Monk
     assert Settings.model_fields["code_ingest_max_pass_seconds"].default == 900
 
 
+def test_a_runtime_settings_update_moves_a_started_specs_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.settings import settings
+    from server.workers import registry
+
+    monkeypatch.setattr(settings, "code_scip_ts_delta_enabled", True)
+    spec = {w.name: w for w in registry.enabled_workers()}["code_scip_ts_delta"]
+    before = spec.deadline_seconds()
+    # The setting the checkout steps read on every fetch (two budgets here).
+    monkeypatch.setattr(
+        settings, "code_git_fetch_timeout_s", settings.code_git_fetch_timeout_s + 1000
+    )
+    assert spec.deadline_seconds() == before + 2000.0
+    # The harness timeout the same sum carries.
+    monkeypatch.setattr(
+        settings,
+        "code_scip_ts_delta_timeout_seconds",
+        settings.code_scip_ts_delta_timeout_seconds + 500,
+    )
+    assert spec.deadline_seconds() == before + 2500.0
+
+
+async def test_the_next_pass_runs_under_the_deadline_read_at_its_admission(
+    emitter: _Emitter,
+) -> None:
+    calls = {"n": 0}
+    live = {"seconds": 0.05}
+
+    async def _pass() -> None:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            live["seconds"] = 5.0  # a runtime update after the supervisor started
+        await asyncio.sleep(0.2)
+
+    s = _supervisor(2, calls)
+    spec = WorkerSpec(
+        "live_deadline",
+        1.0,
+        _pass,
+        max_pass_seconds=0.05,
+        live_max_pass_seconds=lambda: live["seconds"],
+    )
+    genai.set_identity()
+    await asyncio.wait_for(s._supervise(spec), timeout=5)
+    assert calls["n"] == 2
+    # The first pass ran under 0.05 s and timed out; the second, admitted
+    # after the update, finished within the raised deadline.
+    assert [e.success for e in emitter.events] == [False]
+    genai.set_identity()
+
+
 async def test_a_pass_past_its_deadline_is_a_counted_failure(emitter: _Emitter) -> None:
     calls = {"n": 0}
 

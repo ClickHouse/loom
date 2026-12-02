@@ -41,6 +41,10 @@ class WorkerSpec:
     # may wait on a provider retry loop), at most DEADLINE_CAP_SECONDS. A
     # pass past its deadline is cancelled and counted as a failure.
     max_pass_seconds: float | None = None
+    # The deadline read from the live settings, asked when a pass is admitted.
+    # Set, it wins over `max_pass_seconds` (the value the specs were built
+    # with): a runtime update of a setting the deadline sums reaches the next pass.
+    live_max_pass_seconds: Callable[[], float] | None = None
     # Asked once, when the supervisor starts this worker (the
     # lease is held). True → the first pass runs now instead of after the
     # boot stagger — a weekly worker whose output table is empty or older
@@ -63,8 +67,11 @@ class WorkerSpec:
     idle_interval_seconds: float | None = None
 
     def deadline_seconds(self) -> float:
-        if self.max_pass_seconds is not None and self.max_pass_seconds > 0:
-            return float(self.max_pass_seconds)
+        seconds = self.max_pass_seconds
+        if self.live_max_pass_seconds is not None:
+            seconds = self.live_max_pass_seconds()
+        if seconds is not None and seconds > 0:
+            return float(seconds)
         return default_max_pass_seconds(self.interval_seconds)
 
     def first_pass_hook(self) -> Callable[[], Awaitable[bool]] | None:
@@ -131,22 +138,40 @@ class _Worker:
         return cast(int | float, getattr(settings, self.interval))
 
 
+def _setting_deadline(row: _Worker) -> float:
+    """A row's pass deadline from the settings as they are now: its own
+    setting, the headroom, and the fetch budgets at `code_git_fetch_timeout_s`."""
+    assert row.max_pass_setting is not None
+    total = float(getattr(settings, row.max_pass_setting)) + row.max_pass_headroom
+    return total + row.max_pass_fetch_budgets * float(settings.code_git_fetch_timeout_s)
+
+
+def _live_deadline(row: _Worker) -> Callable[[], float]:
+    def live() -> float:
+        return _setting_deadline(row)
+
+    return live
+
+
 def _spec_for(row: _Worker) -> WorkerSpec:
     """Import an enabled worker and build its spec — the `WorkerSpec(...)`
     each row would otherwise spell out, field for field."""
     mod = importlib.import_module(row.module)
     pass_callable = getattr(mod, row.pass_attr)
     max_pass = None
+    live_max_pass = None
     if row.max_pass_setting is not None:
-        max_pass = float(getattr(settings, row.max_pass_setting)) + row.max_pass_headroom
-        max_pass += row.max_pass_fetch_budgets * float(settings.code_git_fetch_timeout_s)
+        max_pass = _setting_deadline(row)
+        live_max_pass = _live_deadline(row)
     if row.max_pass_attr is not None:
         max_pass = float(getattr(mod, row.max_pass_attr))
+        live_max_pass = None
     return WorkerSpec(
         row.name,
         row.cadence_seconds(),
         pass_callable,
         max_pass_seconds=max_pass,
+        live_max_pass_seconds=live_max_pass,
         first_pass_due=getattr(mod, row.first_pass_due) if row.first_pass_due else None,
         owned_tables=mod.OWNED_TABLES if row.owned_tables else (),
         due_scope=mod.due_scope if row.owned_tables else None,

@@ -253,7 +253,7 @@ class WorkerSupervisor:
         # scoped to the worker: every llm.*/embed.* span the pass creates
         # carries loom.operation=worker.<name> (per-repo code adds org/ns).
         set_worker_identity(spec.name)
-        deadline = spec.deadline_seconds()
+        deadline = spec.deadline_seconds()  # refreshed at each pass's admission
         stagger, state = await _begin_loop(spec)
         if stagger > 0:
             try:
@@ -288,6 +288,9 @@ class WorkerSupervisor:
                     # normally; changing models never cancels it mid-write.
                     started = time.monotonic()
                     in_pass = True
+                    # The deadline is read here, from the live settings: a
+                    # runtime update reaches the next pass.
+                    deadline = spec.deadline_seconds()
                     async with asyncio.timeout(deadline):
                         await spec.pass_callable()
                 in_pass = False
