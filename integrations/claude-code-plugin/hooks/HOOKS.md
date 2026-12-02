@@ -173,8 +173,8 @@ detached (`lib/flush-job.mjs` holds its job shapes and delivery policy).
 ## Modes
 
 With `schema_profile=plugin`, the Claude Code plugin takes its mode from the
-endpoint's `mode` query parameter: `memory`, `code` or `both` (the default).
-The same endpoint selects the MCP listing. Codex and hand-wired clients use
+endpoint's `mode` query parameter: `memory`, `code` or `both` (the default). The
+same endpoint selects the MCP listing. Codex and hand-wired clients use
 `LOOM_MODE` for their hooks without changing their MCP listings.
 
 What a hook sends belongs to one of three planes. **memory** is what the
@@ -342,36 +342,36 @@ in.
   hook calls the server's agent self-signup once, writes the token to
   ~/.loom/config.json (0600) and the claim code to ~/.loom/claim-<namespace>.txt
   (0600), and the primer points the user to the claim page (`claim_url`), where
-  the code works once with a password of their own; a single-user server
-  returns its one identity, so there is no claim code and the primer just says it connected. The MCP
-  headers helper receives neither the token install option nor `LOOM_API_KEY`
-  or `LOOM_API_KEY_FILE` from Claude Code's plugin. Outside workload agent
-  mode, with no resolved credential, the helper waits for this hook's
-  credential, under Claude Code and under Codex alike. The
-  wait is bounded by `LOOM_MCP_HOOK_WAIT_MS` (5 s, under Codex's 10 s helper
-  limit), before the helper signs up through the same lock itself.
-  `LOOM_AUTO_SIGNUP=off` disables
-  it; a server without self-signup (404) or rate-limiting it (429) leaves the
-  machine without a credential and the primer says how to get a token by
-  hand. A token given as the `token` install option is first copied into
-  ~/.loom/config.json, where the headers helper can read it. So is
-  LOOM_API_KEY, or the token in the file LOOM_API_KEY_FILE names, where
-  Claude Code runs the hook for its plugin (CLAUDE_PLUGIN_ROOT set, not an
+  the code works once with a password of their own; a single-user server returns
+  its one identity, so there is no claim code and the primer just says it
+  connected. The MCP headers helper receives neither the token install option
+  nor `LOOM_API_KEY` or `LOOM_API_KEY_FILE` from Claude Code's plugin. Outside
+  workload agent mode, with no resolved credential, the helper waits for this
+  hook's credential, under Claude Code and under Codex alike. The wait is
+  bounded by `LOOM_MCP_HOOK_WAIT_MS` (5 s, under Codex's 10 s helper limit),
+  before the helper signs up through the same lock itself.
+  `LOOM_AUTO_SIGNUP=off` disables it; a server without self-signup (404) or
+  rate-limiting it (429) leaves the machine without a credential and the primer
+  says how to get a token by hand. A token given as the `token` install option
+  is first copied into ~/.loom/config.json, where the headers helper can read
+  it. So is LOOM_API_KEY, or the token in the file LOOM_API_KEY_FILE names,
+  where Claude Code runs the hook for its plugin (CLAUDE_PLUGIN_ROOT set, not an
   agent): it keeps both variables from the plugin's helper. None replaces a
-  saved token: when the hooks use another token than the helper will send,
-  from LOOM_API_KEY or the named file, or the helper will find none, the
-  primer says to save the hooks' token in the config. There too,
-  when that helper will send the config's token and the config names another
-  server than the MCP entry's, the primer says so. The hook saves the control-plane
-  base of the endpoint in use, the `server_url` option's or the default's, excluding
-  `/mcp` and the query but keeping any proxy prefix. It also saves the mode parsed
-  from the endpoint, the prompt pointers setting, the `prompt_context` and
-  `prompt_recall` options as written, and whether it ran for the plugin. The status
-  script reads these from `loom-install-<hash>.json` because its shell does not
-  receive the install options. For an invalid endpoint it saves only that mark
-  (`invalid`) and the plugin flag: the status script then reports `server` FAIL,
-  setup writes nothing, `loom-brief` stops with the endpoint's message, and a job
-  replay stops silently and keeps its job file until the endpoint is fixed.
+  saved token: when the hooks use another token than the helper will send, from
+  LOOM_API_KEY or the named file, or the helper will find none, the primer says
+  to save the hooks' token in the config. There too, when that helper will send
+  the config's token and the config names another server than the MCP entry's,
+  the primer says so. The hook saves the control-plane base of the endpoint in
+  use, the `server_url` option's or the default's, excluding `/mcp` and the
+  query but keeping any proxy prefix. It also saves the mode parsed from the
+  endpoint, the prompt pointers setting, the `prompt_context` and
+  `prompt_recall` options as written, and whether it ran for the plugin. The
+  status script reads these from `loom-install-<hash>.json` because its shell
+  does not receive the install options. For an invalid endpoint it saves only
+  that mark (`invalid`) and the plugin flag: the status script then reports
+  `server` FAIL, setup writes nothing, `loom-brief` stops with the endpoint's
+  message, and a job replay stops silently and keeps its job file until the
+  endpoint is fixed.
 - **loom-session-start, primer.** One `context.pack` (mode startup, the
   project's working-memory block first, the recent-runs shortlist only with
   `LOOM_CONTEXT_RUNS=true`). When a new or cleared conversation (`source`
@@ -417,48 +417,46 @@ in.
   entry. Its helper binds `loom_code_*` calls to the checkout's repository when
   the checkout resolves to an indexed one. The default endpoint selects the
   `plugin` profile and the `coding` toolset. With a coding toolset in a plugin
-  profile that includes code, the startup
-  instructions say how to route a lookup, so the checkout is one line (the
-  code namespace, the fetch time of a stalled mirror, the memory tag), and
-  no line at all where the connection carries the checkout: on a bound
-  connection the server names the namespace on every loom_code_* call and
-  adds the repository's tag to a save, so a session told either is told what
-  it never uses. The helper records the scope it sent. The hook keeps explicit
-  scope guidance unless a fresh receipt matches the native client process,
-  session, complete MCP endpoint and namespace found by the hook. Only `startup`
-  and `resume` can use a receipt, and only if `LOOM_MCP_CODE_SCOPE` is on.
-  A cleared or compacted session keeps the connection it has. The hook waits
-  briefly for a matching receipt. It still reports a stalled mirror with the scope line
-  it reads with. The
-  helper also sends the header `X-Loom-Tool-Loading: on-demand`. Nothing
-  asks every session for a Loom call (the instruction block names the search
-  for code the agent's own search misses and for a task that names no file or
-  symbol, or, where loom-prompt-pack brings the index's pointers with the
-  prompt, for a task they miss), so the
-  server marks no tool schema to load up front and its startup instructions
-  say nothing about the code tools (in code mode there are none); every tool
-  stays listed for the client's tool search, and the first Loom call of a
-  session costs one tool-search request. The header needs a server that
-  reads it: an older one keeps its own loading and its own startup
-  instructions. An entry in memory mode sends neither header and binds no
-  checkout. When memory is on and scope is unverified, the primer tells the
-  model to pass the repository tag on saves: the server adds it only on a
-  bound connection. An owned entry shows the recording line only when its
-  roster is `all` or one the URL leaves to the server (whose default may be
-  `all`), and memory is on. Other wiring (Codex, whose hooks
-  name their client, or a hand-wired client) mounts an entry the hook cannot
-  read, so its primer keeps the full scope line, the arbitration rules, the
-  full repository tag line and the recording line where their planes are on.
+  profile that includes code, the startup instructions say how to route a
+  lookup, so the checkout is one line (the code namespace, the fetch time of a
+  stalled mirror, the memory tag), and no line at all where the connection
+  carries the checkout: on a bound connection the server names the namespace on
+  every loom_code_* call and adds the repository's tag to a save, so a session
+  told either is told what it never uses. The helper records the scope it sent.
+  The hook keeps explicit scope guidance unless a fresh receipt matches the
+  native client process, session, complete MCP endpoint and namespace found by
+  the hook. Only `startup` and `resume` can use a receipt, and only if
+  `LOOM_MCP_CODE_SCOPE` is on. A cleared or compacted session keeps the
+  connection it has. The hook waits briefly for a matching receipt. It still
+  reports a stalled mirror with the scope line it reads with. The helper also
+  sends the header `X-Loom-Tool-Loading: on-demand`. Nothing asks every session
+  for a Loom call (the instruction block names the search for code the agent's
+  own search misses and for a task that names no file or symbol, or, where
+  loom-prompt-pack brings the index's pointers with the prompt, for a task they
+  miss), so the server marks no tool schema to load up front and its startup
+  instructions say nothing about the code tools (in code mode there are none);
+  every tool stays listed for the client's tool search, and the first Loom call
+  of a session costs one tool-search request. The header needs a server that
+  reads it: an older one keeps its own loading and its own startup instructions.
+  An entry in memory mode sends neither header and binds no checkout. When
+  memory is on and scope is unverified, the primer tells the model to pass the
+  repository tag on saves: the server adds it only on a bound connection. An
+  owned entry shows the recording line only when its roster is `all` or one the
+  URL leaves to the server (whose default may be `all`), and memory is on. Other
+  wiring (Codex, whose hooks name their client, or a hand-wired client) mounts
+  an entry the hook cannot read, so its primer keeps the full scope line, the
+  arbitration rules, the full repository tag line and the recording line where
+  their planes are on.
 - **loom-session-start, collections line.** One `collection.list` for the
-  session's org at each start when the toolset can read collections. When the token
-  reads shared collections, a few lines list up to six (how a search covers
-  them is the server's own instructions' to say), those the caller holds most on first, one JSON line
-  each with the caller's role and description. When the caller writes one of
-  them and the endpoint's roster permits write guidance, they say how `knowledge.add`
-  writes one when asked. The names and descriptions are their creators'
-  words, so the list sits inside the recalled-data block. An owned `assistant`
-  entry or an unknown roster shows no list. With no collection or no reply,
-  the hook is silent.
+  session's org at each start when the toolset can read collections. When the
+  token reads shared collections, a few lines list up to six (how a search
+  covers them is the server's own instructions' to say), those the caller holds
+  most on first, one JSON line each with the caller's role and description. When
+  the caller writes one of them and the endpoint's roster permits write
+  guidance, they say how `knowledge.add` writes one when asked. The names and
+  descriptions are their creators' words, so the list sits inside the
+  recalled-data block. An owned `assistant` entry or an unknown roster shows no
+  list. With no collection or no reply, the hook is silent.
 - **loom-session-start, setup line.** In a checkout whose instruction file
   (CLAUDE.md, at the root or under `.claude/`; AGENTS.md under Codex,
   where CLAUDE.md imports it, or where Claude Code finds no CLAUDE.md)
@@ -599,43 +597,40 @@ in.
   the file's test: one line per edit. LOOM_BLAST_RADIUS=off disables the radius, not that line.
 - **loom-capture.** PostToolUse and PostToolUseFailure record one episodic
   `observe.record` per tool call (zero-token heuristic typing, inputs and
-  outputs truncated to 800 characters, the session's run id attached). Of
-  what a shell command printed, and of its error text, the end is kept, from
-  a line start, after `…[N chars elided]`: a test runner's verdict is in its
-  last lines. The tool's answer stays the JSON it was: its short strings stay
-  whole and its long ones share the room that leaves, so two long streams
-  both keep their end. A long command keeps both ends, since the line that
-  runs the tests comes after the script that writes a file. Every other
-  tool's text keeps its start;
-  input, output and error pass through client-side secret redaction first
+  outputs truncated to 800 characters, the session's run id attached). Of what a
+  shell command printed, and of its error text, the end is kept, from a line
+  start, after `…[N chars elided]`: a test runner's verdict is in its last
+  lines. The tool's answer stays the JSON it was: its short strings stay whole
+  and its long ones share the room that leaves, so two long streams both keep
+  their end. A long command keeps both ends, since the line that runs the tests
+  comes after the script that writes a file. Every other tool's text keeps its
+  start; input, output and error pass through client-side secret redaction first
   (private keys, AWS/GitHub/Slack tokens, JWTs, bearer headers,
-  `password=`-style assignments: best effort, not a guarantee);
-  Loom's own tools and the harness's meta tools are skipped
-  (`LOOM_OBSERVE_SKIP_TOOLS` overrides the list), and a read of the same
-  file repeated within `LOOM_OBSERVE_DEDUPE_S` (60) seconds is posted once.
-  After a `loom_code_*` result it stashes the trace id and paths, and a later
-  Read of a returned path or a grep reports `code.outcome`. After a Loom
-  memory read it stashes the keys served, for the run's `recalled_keys`.
-  PreCompact, Stop and SessionEnd post `observe.crystallize`.
-  Under Claude Code the launcher hands a tool call to the detached process
-  only where the script records something of it (`recordsToolCall` in
-  lib/after-tool.mjs, which the script's own checks read too). With the
-  memory plane that is every call but one of a tool the skip list names
-  that is no Loom memory read. With the code plane it is a loom_code_*
-  result and, while the session's stash file exists, a Read of a file, the
-  Grep tool and a shell command that runs `rg` or `grep`; in code mode
-  nothing else is handed off, so a session that asked the index nothing
-  starts no detached process after a tool call. The launcher's answer errs
-  towards the hand-off (a stash file whose traces have all lapsed still
-  counts), with one bound: the stash file is written by the detached
-  process of the loom_code_* result's hook, after that hook has returned,
-  so a read or grep whose hook starts before the file is there is not
-  handed off and its `code.outcome` is not sent. A read or grep sent in
-  one message with the session's first loom_code_* call is such a call
-  unless it ends well after the answer: no model request separates the
-  two, and the model chose it before it read the answer. A call made
-  after the model has read the answer starts a request later, and once
-  the file exists every later answer's reads are handed off.
+  `password=`-style assignments: best effort, not a guarantee); Loom's own tools
+  and the harness's meta tools are skipped (`LOOM_OBSERVE_SKIP_TOOLS` overrides
+  the list), and a read of the same file repeated within `LOOM_OBSERVE_DEDUPE_S`
+  (60) seconds is posted once. After a `loom_code_*` result it stashes the trace
+  id and paths, and a later Read of a returned path or a grep reports
+  `code.outcome`. After a Loom memory read it stashes the keys served, for the
+  run's `recalled_keys`. PreCompact, Stop and SessionEnd post
+  `observe.crystallize`. Under Claude Code the launcher hands a tool call to the
+  detached process only where the script records something of it
+  (`recordsToolCall` in lib/after-tool.mjs, which the script's own checks read
+  too). With the memory plane that is every call but one of a tool the skip list
+  names that is no Loom memory read. With the code plane it is a loom_code_*
+  result and, while the session's stash file exists, a Read of a file, the Grep
+  tool and a shell command that runs `rg` or `grep`; in code mode nothing else
+  is handed off, so a session that asked the index nothing starts no detached
+  process after a tool call. The launcher's answer errs towards the hand-off (a
+  stash file whose traces have all lapsed still counts), with one bound: the
+  stash file is written by the detached process of the loom_code_* result's
+  hook, after that hook has returned, so a read or grep whose hook starts before
+  the file is there is not handed off and its `code.outcome` is not sent. A read
+  or grep sent in one message with the session's first loom_code_* call is such
+  a call unless it ends well after the answer: no model request separates the
+  two, and the model chose it before it read the answer. A call made after the
+  model has read the answer starts a request later, and once the file exists
+  every later answer's reads are handed off.
 - **loom-prompt-recall.** The hook sends its request bound (`LOOM_HOOK_TIMEOUT_MS`,
   else five round trips, 3,000 to 8,000 ms) as the pack's `deadline_ms`: the
   server leaves out a section still running three quarters of it after the
@@ -1182,28 +1177,28 @@ its `run.complete` and exits at once.
 
 Install-time options (`claude plugin install loom@loom --config key=value`)
 reach the hooks as `CLAUDE_PLUGIN_OPTION_<KEY>`: `server_url`, `token`,
-`local_first`, `prompt_pack`, `prompt_pack_pick`, `prompt_recall`, `prompt_context`
-([what a prompt gets](#what-a-prompt-gets)), `stop_test_gate` (**loom-test-gate**,
-above), and `code_repo` (`CLAUDE_PLUGIN_OPTION_CODE_REPO`).
+`local_first`, `prompt_pack`, `prompt_pack_pick`, `prompt_recall`,
+`prompt_context` ([what a prompt gets](#what-a-prompt-gets)), `stop_test_gate`
+(**loom-test-gate**, above), and `code_repo` (`CLAUDE_PLUGIN_OPTION_CODE_REPO`).
 Choose the listing and mode in the complete `server_url` query, for example
 `?toolset=coding+tracker&schema_profile=plugin`.
 
 Claude Code's hooks and header helper derive their control-plane base from the
 installed MCP endpoint: `CLAUDE_PLUGIN_OPTION_SERVER_URL`, then
-`CLAUDE_CODE_MCP_SERVER_URL`, else `/mcp?toolset=coding&schema_profile=plugin` appended to
-`LOOM_BASE_URL` or `http://localhost:7777`. An explicit endpoint wins over the
-default base; `config.json.url` does not select this destination. The base keeps
-any proxy prefix before `/mcp` and excludes the endpoint's query.
+`CLAUDE_CODE_MCP_SERVER_URL`, else `/mcp?toolset=coding&schema_profile=plugin`
+appended to `LOOM_BASE_URL` or `http://localhost:7777`. An explicit endpoint
+wins over the default base; `config.json.url` does not select this destination.
+The base keeps any proxy prefix before `/mcp` and excludes the endpoint's query.
 
 Generic clients and Codex use the base-URL lookup: `LOOM_BASE_URL`, then
-`CLAUDE_PLUGIN_OPTION_SERVER_URL` (a complete MCP endpoint there gives its base),
-then `url` in ~/.loom/config.json
-(`LOOM_CONFIG_FILE`), then `server_url` in the plugin's `plugin-defaults.json`,
-then `http://localhost:7777`. Codex's MCP entry is fixed separately; changing a
-hook's URL does not replace that entry.
+`CLAUDE_PLUGIN_OPTION_SERVER_URL` (a complete MCP endpoint there gives its
+base), then `url` in ~/.loom/config.json (`LOOM_CONFIG_FILE`), then `server_url`
+in the plugin's `plugin-defaults.json`, then `http://localhost:7777`. Codex's
+MCP entry is fixed separately; changing a hook's URL does not replace that
+entry.
 
-Credentials resolve from `LOOM_API_KEY`, then the `token` install option
-(hooks only), then the file `LOOM_API_KEY_FILE` names, then `token` in
+Credentials resolve from `LOOM_API_KEY`, then the `token` install option (hooks
+only), then the file `LOOM_API_KEY_FILE` names, then `token` in
 `~/.loom/config.json`, then `~/.loom/token` with `LOOM_API_KEY_FILE` unset.
 Claude Code gives a plugin's header helper neither the options nor those
 environment variables, so it reads `~/.loom/config.json` and `~/.loom/token`.

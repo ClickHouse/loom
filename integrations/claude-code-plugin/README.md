@@ -18,34 +18,32 @@ under [data handling](#data-handling).
 The plugin mounts its MCP tools at the complete `server_url` option through
 `${user_config.server_url}`. The default appends
 `/mcp?toolset=coding&schema_profile=plugin` to `$LOOM_BASE_URL`, or to
-`http://localhost:7777` if unset. An explicit endpoint is used as supplied.
-The `plugin` profile lists the selected tools in compact shapes. A server that
-does not recognize the profile uses its default listing.
+`http://localhost:7777` if unset. An explicit endpoint is used as supplied. The `plugin`
+profile lists the selected tools in compact shapes. A server that does not recognize the
+profile uses its default listing.
 
-The `headersHelper` (`bin/loom-mcp-headers.mjs`) sends the
-[saved bearer token](#where-the-token-is-read) and, when the session's checkout
-resolves to an indexed repository, `X-Loom-Code-Scope: org/namespace`. The
-server applies that scope to code calls that name no namespace. Context or
-lookup misses leave the scope header absent; pass org and namespace explicitly
-then. `LOOM_MCP_CODE_SCOPE=off` disables it.
+The `headersHelper` (`bin/loom-mcp-headers.mjs`) sends the [saved bearer
+token](#where-the-token-is-read) and, when the session's checkout resolves to an indexed
+repository, `X-Loom-Code-Scope: org/namespace`. The server applies that scope to code
+calls that name no namespace. Context or lookup misses leave the scope header absent;
+pass org and namespace explicitly then. `LOOM_MCP_CODE_SCOPE=off` disables it.
 
 For the plugin profile outside memory mode, the helper sends
-`X-Loom-Tool-Loading: on-demand`. No tool schema loads up front. The agent finds
-the tools through tool search, whether or not the prompt carries code pointers
-or the project has a Loom instruction block.
-Memory mode sends no loading header. The `mode` query narrows the default
-`coding` listing to one plane ([modes](#modes)). Use
-`?toolset=coding+tracker&schema_profile=plugin` to add tracker tools. Operations
-outside the listing are still callable through `loom_op {op, arguments}`. See
-[MCP clients](https://loom.clickhouse.com/docs/features/integrations/mcp-clients/).
+`X-Loom-Tool-Loading: on-demand`. No tool schema loads up front. The agent finds the
+tools through tool search, whether or not the prompt carries code pointers or the
+project has a Loom instruction block. Memory mode sends no loading header. The `mode`
+query narrows the default `coding` listing to one plane ([modes](#modes)). Use
+`?toolset=coding+tracker&schema_profile=plugin` to add tracker tools. Operations outside
+the listing are still callable through `loom_op {op, arguments}`. See [MCP
+clients](https://loom.clickhouse.com/docs/features/integrations/mcp-clients/).
 
 > **Bare mode skips hooks.** `claude --bare` (chosen by some agent harnesses for prompt-cache and cost reasons) does not run PreToolUse hooks, so the token shunt and the outcome capture in this plugin do not fire there. A harness that wants the shunt under bare mode needs the SDK backend's hook path instead.
 
 ## Modes
 
-With `schema_profile=plugin`, add `mode=memory` or `mode=code` to the full
-`server_url` query to run hooks for one plane. The server narrows the MCP
-listing only for toolsets that include `coding`. Omit `mode` for both planes:
+With `schema_profile=plugin`, add `mode=memory` or `mode=code` to the full `server_url`
+query to run hooks for one plane. The server narrows the MCP listing only for toolsets
+that include `coding`. Omit `mode` for both planes:
 
 ```bash
 claude plugin install loom@loom \
@@ -84,8 +82,8 @@ claude plugin install loom@loom \
   one line of at most 160 bytes, 480 for the three.
 - **The listing needs a server that reads `?mode=`.** An older server ignores
   it and lists both planes; the hooks follow the mode either way.
-- **Other clients** set `LOOM_MODE` for the hooks. This does not change their
-  MCP listings. The Claude Code plugin follows its endpoint instead.
+- **Other clients** set `LOOM_MODE` for the hooks. This does not change their MCP
+  listings. The Claude Code plugin follows its endpoint instead.
 
 [HOOKS.md](hooks/HOOKS.md#modes) names each hook script's plane.
 
@@ -127,16 +125,15 @@ space on the server that your token writes to. The hooks and scripts send:
   `LOOM_WORKLOAD_TOKEN` or `LOOM_WORKLOAD_TOKEN_FILE` with `LOOM_CLIENT_ID`),
   that identity token and `LOOM_CLIENT_ID`, exchanged for a Loom token.
 
-The endpoint's mode narrows the list ([modes](#modes)). In `code` mode the hooks
-send no tool call's input or output, no chat turn, no brief, no note and no
-session for the server to extract facts from. They still send each prompt's
-text as a code-index search where the checkout is indexed
-(`--config prompt_pack=off` stops that), the record of
-the session's first prompt and last reply with token usage and the model name
-(`LOOM_RUN_LEDGER=off` and `LOOM_USAGE=off` stop those), and the code-index
-items above: a redirected grep's symbol, the read and grep records, diff
-outlines and the repository's identity. In `memory` mode they send nothing to
-the code index: no redirect, no read or grep record, no diff outline.
+The endpoint's mode narrows the list ([modes](#modes)). In `code` mode the hooks send no
+tool call's input or output, no chat turn, no brief, no note and no session for the
+server to extract facts from. They still send each prompt's text as a code-index search
+where the checkout is indexed (`--config prompt_pack=off` stops that), the record of the
+session's first prompt and last reply with token usage and the model name
+(`LOOM_RUN_LEDGER=off` and `LOOM_USAGE=off` stop those), and the code-index items above:
+a redirected grep's symbol, the read and grep records, diff outlines and the
+repository's identity. In `memory` mode they send nothing to the code index: no
+redirect, no read or grep record, no diff outline.
 
 A client-side redaction removes common credential shapes from what the hooks
 send; it is best effort, not a guarantee, and MCP tool arguments and a brief the
@@ -206,12 +203,12 @@ ps -p <pid> -o ppid= -o lstart= -o ucomm=
 On Windows it resolves `System32\cscript.exe` under the absolute, drive-qualified
 `SystemRoot` from the parent OS environment. It runs that host with
 `//nologo //E:JScript //B`, the plugin's `assets/mcp-project-win32.js` file and the
-validated PID as separate arguments. Missing or malformed `SystemRoot` supplies
-no scope; the executable is never searched for in the checkout.
-That static helper queries local WMI for `Name`, `ParentProcessId` and `CreationDate`.
-It requires exactly one result and returns the name, parent PID and an exact UTC
-FILETIME creation marker. A blocked script host or WMI query supplies no checkout
-scope; the plugin does not enable components or change scripting policy.
+validated PID as separate arguments. Missing or malformed `SystemRoot` supplies no
+scope; the executable is never searched for in the checkout. That static helper queries
+local WMI for `Name`, `ParentProcessId` and `CreationDate`. It requires exactly one
+result and returns the name, parent PID and an exact UTC FILETIME creation marker. A
+blocked script host or WMI query supplies no checkout scope; the plugin does not enable
+components or change scripting policy.
 
 Each subprocess has a one-second timeout and a 16 KiB output limit. These queries read
 the process name, parent PID and creation marker, without collecting process command
@@ -373,13 +370,13 @@ code and ran no test since, once, with the tests the index links to the change
 default: a held stop costs the session at least one more model request, and an
 edited file's own test is named on the edit either way.
 
-Without `--config`, Claude Code prompts for the endpoint and token.
-Keep the default endpoint or supply a complete URL. The
-endpoint defaults to `$LOOM_BASE_URL/mcp?toolset=coding&schema_profile=plugin`, then
+Without `--config`, Claude Code prompts for the endpoint and token. Keep the default
+endpoint or supply a complete URL. The endpoint defaults to
+`$LOOM_BASE_URL/mcp?toolset=coding&schema_profile=plugin`, then
 `http://localhost:7777/mcp?toolset=coding&schema_profile=plugin`, and the token to
-`$LOOM_API_KEY`, `~/.loom/config.json`, `~/.loom/token`. A token given here is
-stored by Claude Code (keychain where available) and reaches the hooks as an
-environment variable ([where the token is read](#where-the-token-is-read)).
+`$LOOM_API_KEY`, `~/.loom/config.json`, `~/.loom/token`. A token given here is stored by
+Claude Code (keychain where available) and reaches the hooks as an environment variable
+([where the token is read](#where-the-token-is-read)).
 
 Then set Loom up in each repository: run `/loom:loom-setup` in a session
 there. It writes a short block into the repository's `CLAUDE.md` (`AGENTS.md`
@@ -424,15 +421,15 @@ loom mint-token --subject you --org <your-org> --namespaces coding --roles write
 ```
 
 An origin-only `server_url` must be set to the complete endpoint, such as
-`https://loom.your-host.example/mcp?toolset=coding&schema_profile=plugin`. Put a union such as
-`coding+tracker` in that URL; there is no separate toolset option. The SessionStart
-hook reports an invalid endpoint. Hooks make no requests until the endpoint is valid,
-but the client may still attempt an unauthenticated MCP connection.
+`https://loom.your-host.example/mcp?toolset=coding&schema_profile=plugin`. Put a union
+such as `coding+tracker` in that URL; there is no separate toolset option. The
+SessionStart hook reports an invalid endpoint. Hooks make no requests until the endpoint
+is valid, but the client may still attempt an unauthenticated MCP connection.
 
 The header helper gets the session checkout from the private context file SessionStart
-writes ([data handling](#data-handling)), not from shell arguments. If the context or the
-repository lookup is unavailable, no implicit code scope is sent; pass org and namespace
-explicitly.
+writes ([data handling](#data-handling)), not from shell arguments. If the context or
+the repository lookup is unavailable, no implicit code scope is sent; pass org and
+namespace explicitly.
 
 ### What a prompt gets
 
@@ -525,10 +522,11 @@ hand-wired client, Codex or an agent.
 
 ### Hosted / remote Loom — one config file
 
-Pointing the plugin at a remote server? Give the MCP entry the server at install
-time (`--config "server_url=https://loom.your-host.example/mcp?toolset=coding&schema_profile=plugin"`, or `LOOM_BASE_URL` in the
-shell that starts Claude Code; the entry never reads `~/.loom/config.json`), and drop
-a single `~/.loom/config.json` for the hooks and the header helper:
+Pointing the plugin at a remote server? Give the MCP entry the server at install time
+(`--config "server_url=https://loom.your-host.example/mcp?toolset=coding&schema_profile=plugin"`,
+or `LOOM_BASE_URL` in the shell that starts Claude Code; the entry never reads
+`~/.loom/config.json`), and drop a single `~/.loom/config.json` for the hooks and the
+header helper:
 
 ```json
 {

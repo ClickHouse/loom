@@ -822,25 +822,26 @@ and what it leaves:
   code index before turning the switch off: [code-index
   operations](./code-index-operations.md#rollout-and-shutdown) covers retirement, erasure
   and what stays on disk. The dashboard's code pages show the precondition error.
-- The server's default MCP tool list (`LOOM_MCP_TOOLSET=core`, `LOOM_MCP_CODE_TOOLS` off)
-  leaves the code tools out, but any client entry whose toolset includes `coding`, `tracker`
-  (`code.bisect_candidates`, `code.pr_check`, `code.impact`) or `assistant` (`code.search`,
-  `code.symbol`) lists code tools that refuse. The plugins, `loom install` for Claude Code,
-  Codex and Cursor, the lines `loom up` and `loom init` print, and the dashboard's Claude Code,
-  Codex and Cursor snippets ask for `coding`. In the Claude Code plugin's full
-  `server_url`, use `toolset=coding&schema_profile=plugin&mode=memory` to list no code tool
+- The server's default MCP tool list (`LOOM_MCP_TOOLSET=core`, `LOOM_MCP_CODE_TOOLS`
+  off) leaves the code tools out, but any client entry whose toolset includes `coding`,
+  `tracker` (`code.bisect_candidates`, `code.pr_check`, `code.impact`) or `assistant`
+  (`code.search`, `code.symbol`) lists code tools that refuse. The plugins,
+  `loom install` for Claude Code, Codex and Cursor, the lines `loom up` and `loom init`
+  print, and the dashboard's Claude Code, Codex and Cursor snippets ask for `coding`. In
+  the Claude Code plugin's full `server_url`, use
+  `toolset=coding&schema_profile=plugin&mode=memory` to list no code tool
   ([modes](../features/integrations/claude-code.md#modes)). Point the other entries at
   `core` (with `tasks` added where agents use the task inbox):
-  `loom install --toolset core`, or for the Codex plugin a `[mcp_servers.loom]` override in
-  `~/.codex/config.toml` that keeps the plugin's `http_headers_helper` line, since the
-  override replaces the entry whole
-  ([the server](../features/integrations/codex.md#the-server)).
-- The plugin hooks find a session's repository through `code.repos`, which is refused, and
-  ask again about once a minute. The session-start primer then adds a code-index line that
-  points the agent at the `loom_code_*` tools. Memory mode (the `mode=memory` query
-  parameter under Claude Code or `LOOM_MODE=memory` for the Codex hooks) sends no code
-  request and prints no such line. In any other mode, set `LOOM_CODE_MAP=false` in the
-  hooks' environment to leave the line out.
+  `loom install --toolset core`, or for the Codex plugin a `[mcp_servers.loom]` override
+  in `~/.codex/config.toml` that keeps the plugin's `http_headers_helper` line, since
+  the override replaces the entry whole ([the
+  server](../features/integrations/codex.md#the-server)).
+- The plugin hooks find a session's repository through `code.repos`, which is refused,
+  and ask again about once a minute. The session-start primer then adds a code-index
+  line that points the agent at the `loom_code_*` tools. Memory mode (the `mode=memory`
+  query parameter under Claude Code or `LOOM_MODE=memory` for the Codex hooks) sends no
+  code request and prints no such line. In any other mode, set `LOOM_CODE_MAP=false` in
+  the hooks' environment to leave the line out.
 - The switch also stops the coverage workers (`code_coverage_notify`, which delivers
   coverage watches, and `code_coverage_import`). Every other code and tracker worker has its
   own `LOOM_*_ENABLED` setting, which this switch does not change; with no repository and no

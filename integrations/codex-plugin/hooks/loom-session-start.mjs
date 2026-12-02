@@ -167,9 +167,7 @@ async function main() {
     memory && envSwitch("LOOM_TASK_INBOX_LINE", true) ? taskInboxLine(scope, token) : "",
     memory && briefPrimerEnabled() ? savedBriefsLine(scope, token) : "",
     conversationTools ? recordingState(scope, token) : null,
-    memory && envSwitch("LOOM_COLLECTIONS_LINE", true)
-      ? collectionsLine(scope, token, endpoint ? endpoint.toolset : "coding")
-      : "",
+    memory && envSwitch("LOOM_COLLECTIONS_LINE", true) ? collectionsLine(scope, token, endpoint) : "",
   ]);
 
   // A user-scope MCP entry duplicating this plugin's mount.
@@ -267,12 +265,13 @@ async function taskInboxLine(scope, token) {
 }
 
 /** Ask the server each session so the line reflects the caller's current collection access. */
-async function collectionsLine(scope, token, toolset) {
+async function collectionsLine(scope, token, endpoint) {
   // A read-only toolset routes no write, and the assistant toolset neither tool the line names.
-  if (!scope || !scope.org || !listsCollections(toolset)) return "";
+  // Without an endpoint (a wiring whose roster the hook cannot read) the line assumes both.
+  if (!scope || !scope.org || (endpoint && !listsCollections(endpoint.toolset))) return "";
   const result = await postBounded("collection.list", listBody(scope), { token, serverUrl: resolveServerUrl() });
   try {
-    return renderCollectionsLine(result, { writes: toolset !== "readonly" });
+    return renderCollectionsLine(result, { writes: endpoint?.toolset !== "readonly" });
   } catch {
     // A Node built without Intl: the primer goes on without the lines.
     return "";

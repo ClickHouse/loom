@@ -186,24 +186,25 @@ for await (const message of query({
 > plugins and `plugin:loom:loom` is `connected`, or `pending` while it still connects;
 > with `failed` or `needs-auth` the model ran without memory.
 
-**The token and the server.** The plugin takes its MCP endpoint from `server_url`
-and derives the hooks' server from it. The default appends
+**The token and the server.** The plugin takes its MCP endpoint from `server_url` and
+derives the hooks' server from it. The default appends
 `/mcp?toolset=coding&schema_profile=plugin` to `LOOM_BASE_URL`, or to
 `http://localhost:7777` if that variable is unset. Export `LOOM_BASE_URL` in every run
-or set `server_url` (below); `loom init` saves credentials but does not set this endpoint.
-The hooks read the token from `LOOM_API_KEY`, then `~/.loom/config.json`, then
+or set `server_url` (below); `loom init` saves credentials but does not set this
+endpoint. The hooks read the token from `LOOM_API_KEY`, then `~/.loom/config.json`, then
 `~/.loom/token`; the header helper, which authenticates the tools, reads only the two
 files. So the token comes from `loom init` (section 1), run as the user the session runs
 as, which writes both files, or from `LOOM_API_KEY`: the session's first hook then saves
 the token and the URL to `~/.loom/config.json`, with mode 0600, for the header helper. A
-saved token is never replaced, so a runner that keeps
-its home directory between bots keeps sending the first bot's token from the tools
-([the MCP entry and its header helper](../features/integrations/claude-code.md#the-mcp-entry-and-its-header-helper)).
+saved token is never replaced, so a runner that keeps its home directory between bots
+keeps sending the first bot's token from the tools ([the MCP entry and its header
+helper](../features/integrations/claude-code.md#the-mcp-entry-and-its-header-helper)).
 
 **The plugin's options.** A path-loaded plugin has no install dialog. To override a
 default, pass `pluginConfigs` under the plugin's ID, `loom@inline`, in `--settings`
-(`settings` in the SDKs). For a [code-only session](../features/integrations/claude-code.md#modes),
-set `server_url` to the complete endpoint with `schema_profile=plugin` and `mode=code`:
+(`settings` in the SDKs). For a [code-only
+session](../features/integrations/claude-code.md#modes), set `server_url` to the
+complete endpoint with `schema_profile=plugin` and `mode=code`:
 
 ```json
 {
@@ -218,8 +219,8 @@ set `server_url` to the complete endpoint with `schema_profile=plugin` and `mode
 ```
 
 Both the hooks and the MCP listing follow the mode in the endpoint. Omit `mode` to use
-both planes. The Claude Code plugin does not use `LOOM_MODE`; a session whose `LOOM_MODE`
-names another mode is told so in its primer.
+both planes. The Claude Code plugin does not use `LOOM_MODE`; a session whose
+`LOOM_MODE` names another mode is told so in its primer.
 
 **Stop gates.** Two of the plugin's Stop hooks can hold the end of a session once: the
 validate gate, on findings about the memory keys the session wrote; and the

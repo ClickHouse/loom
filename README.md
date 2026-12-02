@@ -252,10 +252,10 @@ which needs no token:
 
 For a team server, pass
 `--config "server_url=https://<loom>/mcp?toolset=coding&schema_profile=plugin" --config token=…`
-to Claude Code, or point Codex at it as described in
-[connect a coding agent](./docs/getting-started/connect-a-coding-agent.md). Create
-tokens in **Settings → Tokens**. Cursor and other MCP clients, and
-[the SDK](./docs/getting-started/first-agent.md), are covered there too.
+to Claude Code, or point Codex at it as described in [connect a coding
+agent](./docs/getting-started/connect-a-coding-agent.md). Create tokens in **Settings →
+Tokens**. Cursor and other MCP clients, and [the
+SDK](./docs/getting-started/first-agent.md), are covered there too.
 
 ## Why Loom
 

@@ -28,7 +28,7 @@ globalThis.fetch = async (input) => {
 `;
 
 for (const [name, invalid] of [
-  ["origin-only endpoint", "https://loom.example/new"],
+  ["endpoint path without /mcp", "https://loom.example/new"],
   ["duplicate query key", "https://loom.example/new/mcp?toolset=coding&toolset=all"],
 ]) {
   test(`standalone status refuses stale state after ${name}`, () => {
