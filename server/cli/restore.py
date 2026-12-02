@@ -125,9 +125,12 @@ async def _dry_run_private_sources(ch: Any) -> int:
         await _restore_private_sources(ch, apply=False)
     except Exception as e:  # noqa: BLE001 — a dry run reports its failure, not a traceback
         from server.core.error_summary import error_summary
+        from server.core.errors import LoomServerError
 
-        # A restore refusal is a fixed message that quotes no stored value.
-        why = str(e) if type(e) is RuntimeError else error_summary(e)
+        # A restore refusal is a fixed message that quotes no stored value. Anything else
+        # prints its type and Loom's own error code, never its message.
+        code = e.to_detail()["code"] if isinstance(e, LoomServerError) else ""
+        why = str(e) if type(e) is RuntimeError else f"{error_summary(e)} {code}".strip()
         print(f"loom reconcile: connected-account or crawl check failed: {why}", file=sys.stderr)
         return 1
     return 0

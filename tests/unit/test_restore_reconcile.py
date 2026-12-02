@@ -291,7 +291,7 @@ def test_worker_source_history_refuses_before_anything_is_held(
     assert "source worker history" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("raised", ["refusal", "store"])
+@pytest.mark.parametrize("raised", ["refusal", "store", "unavailable"])
 def test_a_dry_run_reports_a_private_source_failure_without_a_traceback(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], raised: str
 ) -> None:
@@ -306,6 +306,10 @@ def test_a_dry_run_reports_a_private_source_failure_without_a_traceback(
         if raised == "refusal":
             # Connected restore's own refusal when a worker ran recently.
             raise RuntimeError(await connected_restore.offline_refusal(_CH(live=1)))
+        if raised == "unavailable":
+            from server.knowledge.app.connected_accounts import unavailable
+
+            raise unavailable()
         raise ValueError("a stored value: secret-marker")
 
     monkeypatch.setattr(replay, "completed_since", none)
@@ -318,6 +322,8 @@ def test_a_dry_run_reports_a_private_source_failure_without_a_traceback(
     assert rc == 1
     if raised == "refusal":
         assert "check failed: a worker reported a recent pass" in err
+    elif raised == "unavailable":
+        assert "ValidationError" in err and "CONNECTION_UNAVAILABLE" in err
     else:
         # Any other error prints its type only: its message can quote a stored value.
         assert "ValueError" in err and "secret-marker" not in err

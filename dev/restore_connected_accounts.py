@@ -48,9 +48,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     try:
         return run_connected(run, org_free=gate)
-    except Exception:  # noqa: BLE001 — maintenance errors must not print credentials or stored metadata
+    except Exception as e:  # noqa: BLE001 — maintenance errors must not print credentials or stored metadata
+        # A restore refusal is a fixed message that quotes no stored value; say which.
+        why = f": {e}" if type(e) is RuntimeError else ""
         print(
-            "connected-account or crawl restore cleanup failed; keep the deployment stopped",
+            f"connected-account or crawl restore cleanup failed{why}; keep the deployment stopped",
             file=sys.stderr,
         )
         return 1
