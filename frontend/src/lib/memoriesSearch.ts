@@ -121,11 +121,19 @@ export function rowIdentity(
   return JSON.stringify(namesWriter(r) ? [ns, r.agent, r.user_id, r.session_id, r.memory_key] : [ns, r.memory_key]);
 }
 
-/** Every id a row answers to: its own and its key's. A hit that names no writer is the key
- *  alone (the old match, which keeps every row of the key); a hit that names one matches
- *  only the row it names. */
-export function rowIds(namespace: string, r: Parameters<typeof rowIdentity>[1]): string[] {
-  return [rowIdentity(namespace, r), JSON.stringify([r.namespace || namespace, r.memory_key])];
+/** A ranked hit's id. A hit that names its writer in full is its row's id; one that leaves
+ *  a field out is any of several rows, so its id matches none (a loaded row never stands in
+ *  for it) until its writer is resolved in its own namespace. */
+export function hitIdentity(namespace: string, h: Parameters<typeof rowIdentity>[1]): string {
+  if (namesWriter(h)) return rowIdentity(namespace, h);
+  return JSON.stringify([
+    h.namespace || namespace,
+    h.memory_key,
+    "unresolved",
+    h.agent ?? "",
+    h.user_id ?? "",
+    h.session_id ?? "",
+  ]);
 }
 
 export function keywordThenRanked(keywordKeys: string[], rankedKeys: string[]): string[] {

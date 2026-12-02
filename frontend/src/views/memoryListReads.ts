@@ -17,8 +17,8 @@ import {
   listPages,
   namesWriter,
   resolveSearchWriter,
+  hitIdentity,
   rowIdentity,
-  rowIds,
 } from "../lib/memoriesSearch";
 
 // The fields the page and its cards read. Field names are a quarter of a row, so a field
@@ -94,7 +94,7 @@ export async function readSearchPreview(
     user_id: writer.user_id,
     session_id: writer.session_id,
   };
-  const key = rowIdentity(namespace, { ...hit, ...writer });
+  const key = hitIdentity(namespace, { ...hit, ...writer });
   for await (const page of listPages(scope, KEYWORD_PAGE, {
     agent: writer.agent,
     prefix: hit.memory_key,
@@ -102,7 +102,7 @@ export async function readSearchPreview(
     previewChars: CARD_VALUE_CHARS,
     signal,
   })) {
-    const entry = page.entries.find((row) => rowIds(namespace, row).includes(key));
+    const entry = page.entries.find((row) => rowIdentity(namespace, row) === key);
     if (entry) return { ...entry, namespace, value: entry.value ?? null };
   }
   return null;
@@ -214,7 +214,7 @@ export function useMemorySearch(
     let cancelled = false;
     const ac = new AbortController();
     const idOf = (r: Parameters<typeof rowIdentity>[1]) => rowIdentity(identity.namespace, r);
-    const idsOf = (r: Parameters<typeof rowIdentity>[1]) => rowIds(identity.namespace, r);
+    const hitId = (h: Parameters<typeof rowIdentity>[1]) => hitIdentity(identity.namespace, h);
     const t = setTimeout(async () => {
       setSearching(true);
       try {
@@ -260,9 +260,9 @@ export function useMemorySearch(
         const kwOwn = kwEntries.map(idOf);
         const kwKeys = new Set(kwOwn);
         const have = new Set(entriesRef.current.map(idOf));
-        // Every id a row the list holds answers to: a hit that names no writer is matched by
-        // any row of its key, and one that names it by that row alone.
-        const held = new Set([...entriesRef.current, ...kwEntries].flatMap(idsOf));
+        // A hit is held only by the row it names in full; one that names less is resolved
+        // below before it is ranked.
+        const held = new Set([...entriesRef.current, ...kwEntries].map(idOf));
         const kwExtra = kwEntries.filter((e) => !have.has(idOf(e))).map((e) => [idOf(e), e] as const);
         setKeywordKeys(kwKeys);
         setKeywordFor(rawQuery.trim());
@@ -300,8 +300,8 @@ export function useMemorySearch(
           return;
         }
         const results = r.results || [];
-        const hits = keywordThenRanked(kwOwn, results.map(idOf));
-        rankedShownRef.current = { key: shownKey, keys: results.map(idOf) };
+        const hits = keywordThenRanked(kwOwn, results.map(hitId));
+        rankedShownRef.current = { key: shownKey, keys: results.map(hitId) };
         setSearchHits(hits);
         // Only a hit that names its writer in full can be shown on a row: a hit without them
         // is not told from another session's row of its key.
@@ -312,13 +312,26 @@ export function useMemorySearch(
           r.abstain && kwKeys.size === 0 ? r.abstain_reason || "No strong match — showing best-effort results." : null,
         );
         // Keep ranked hits that fell outside the loaded list window.
-        const unseen = results.filter((h) => !held.has(idOf(h)));
+        const unseen = results.filter((h) => !held.has(hitId(h)));
         if (unseen.length === 0) {
           setSearchExtra(new Map(kwExtra));
           return;
         }
         const fetched = await readSearchPreviews(identity, unseen, ac.signal);
         if (cancelled) return;
+        // A hit that named less than its writer now ranks as the row it resolved to.
+        const resolved = new Map(
+          unseen.flatMap((h, i) => {
+            const e = fetched[i];
+            return e ? [[hitId(h), idOf(e)] as const] : [];
+          }),
+        );
+        if (resolved.size > 0) {
+          const at = (id: string) => resolved.get(id) ?? id;
+          setSearchHits(hits.map(at));
+          if (rankedShownRef.current?.key === shownKey)
+            rankedShownRef.current.keys = rankedShownRef.current.keys.map(at);
+        }
         setSearchExtra(
           new Map([
             ...kwExtra,

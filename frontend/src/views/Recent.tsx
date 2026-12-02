@@ -54,7 +54,6 @@ import {
   type SearchQuery,
   namesWriter,
   rowIdentity,
-  rowIds,
   takePendingSearch,
   toggleQueryToken,
 } from "../lib/memoriesSearch";
@@ -427,11 +426,9 @@ function MemoryList() {
     }
     if (searchHits != null) {
       // Re-order to the server's relevance ranking; drop entries outside top_k.
-      // A row answers to its own id and to its key's: a hit that names no writer ranks every
-      // row of the key (the old match), one that names it ranks that row alone.
+      // A row is ranked by its own id; a hit that names less than its writer is resolved first.
       const rank = new Map(searchHits.map((id, i) => [id, i] as const));
-      const at = (e: MemoryListEntry) =>
-        Math.min(...rowIds(identity.namespace, e).map((id) => rank.get(id) ?? Infinity));
+      const at = (e: MemoryListEntry) => rank.get(rowIdentity(identity.namespace, e)) ?? Infinity;
       all = all.filter((e) => at(e) !== Infinity).sort((a, b) => at(a) - at(b));
     }
     return all;

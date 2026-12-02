@@ -334,7 +334,7 @@ describe("Recent search with one key written by two sessions", () => {
     }
   });
 
-  it("keeps rows of the key a hit without its writer names, and gives none of them its guidance", async () => {
+  it("ranks no loaded row of the key a hit without its writer names", async () => {
     feed(written("one"), written("two"));
     vi.mocked(searchMemory).mockResolvedValue({
       results: [ranked("one", { user_id: undefined, session_id: undefined })],
@@ -342,10 +342,10 @@ describe("Recent search with one key written by two sessions", () => {
     } as never);
     await search();
 
-    await screen.findByText("note of session one");
-    expect(screen.getByText("note of session two")).toBeInTheDocument();
+    await waitFor(() => expect(searchMemory).toHaveBeenCalled(), { timeout: 3000 });
+    await waitFor(() => expect(screen.queryByText("note of session one")).toBeNull());
+    expect(screen.queryByText("note of session two")).toBeNull();
     expect(screen.queryByTestId("search-score")).toBeNull();
-    expect(screen.queryByText(/Suggested use/)).toBeNull();
   });
 
   it("finds a ranked row's preview past pages the server caps below the page size", async () => {
@@ -1052,6 +1052,7 @@ describe("Recent search finds every row that names the word", () => {
             resolve({
               results: [
                 {
+                  ...writer,
                   memory_key: "tea_pref",
                   memory_type: "semantic",
                   content_excerpt: "green tea",
@@ -1120,5 +1121,58 @@ describe("Recent search finds every row that names the word", () => {
     expect(await screen.findByTestId("search-why")).toHaveTextContent("similarity 0.70");
     // No row holds the word: the count is the ranked matches alone.
     expect(screen.getByText(/^\d+ match(es)?$/).closest("[aria-live]")).not.toBeNull();
+  });
+});
+
+describe("Recent search with a hit that names no session", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetNamespaceRoleCache();
+    useStore.setState({
+      authed: true,
+      whoami: admin,
+      myNamespaces: [row("alice", "admin")],
+      identity: { org: "dev", namespace: "alice", agent: "loom-ui" },
+      view: "memories",
+    });
+  });
+  afterEach(() => {
+    cleanup();
+    useStore.setState({ whoami: null, myNamespaces: null, identity: null });
+  });
+
+  it("does not rank or show another user's loaded row of the same key", async () => {
+    vi.mocked(listMemories).mockImplementation(async (_id, _limit, opts) =>
+      opts?.contains
+        ? { entries: [], total: 0, today: 0, truncated: false }
+        : { entries: [entry("coffee_pref"), entry("tea_pref")], total: 2, today: 2, truncated: false },
+    );
+    vi.mocked(searchMemory).mockResolvedValueOnce({
+      results: [
+        {
+          agent: "claude-desktop",
+          user_id: "other",
+          version: 1,
+          version_text: "1",
+          memory_key: "coffee_pref",
+          memory_type: "semantic",
+          content_excerpt: "prefers oat milk in coffee",
+          distance: 0.3,
+          similarity: 0.7,
+          rank_score: 0.8,
+          confidence: 0.9,
+        },
+      ],
+      embedding_model: "fake",
+    } as never);
+    render(<Recent />);
+    await screen.findByText("coffee_pref");
+
+    await userEvent.type(screen.getByLabelText("Search memories"), "milk");
+    await waitFor(() => expect(searchMemory).toHaveBeenCalled(), { timeout: 3000 });
+
+    // The loaded row is user "user"'s; the hit is user "other"'s and is not resolved.
+    await waitFor(() => expect(screen.queryByText("coffee_pref")).toBeNull());
+    expect(screen.queryByText("tea_pref")).toBeNull();
   });
 });

@@ -6,7 +6,7 @@ vi.mock("../api", () => ({
   storedToken: vi.fn(),
 }));
 import { listMemories, storedToken } from "../api";
-import { resolveSearchWriter, rowIdentity, rowIds } from "./memoriesSearch";
+import { hitIdentity, resolveSearchWriter, rowIdentity } from "./memoriesSearch";
 
 const jwt = (claims: Record<string, unknown>) => `h.${btoa(JSON.stringify(claims))}.s`;
 const identity = { org: "dev", namespace: "alice", agent: "loom-ui" };
@@ -278,11 +278,28 @@ describe("resolveSearchWriter under a narrowed token", () => {
   });
 });
 
-describe("incomplete row identity", () => {
-  it("is held by a row of the same namespace and key only", () => {
-    const home = { memory_key: "k", agent: "a", user_id: "u", session_id: "s" };
-    const foreign = { memory_key: "k", agent: "a", user_id: "u", namespace: "bob" };
-    expect(rowIds("alice", home)).not.toContain(rowIdentity("alice", foreign));
-    expect(rowIds("bob", { memory_key: "k" })).toContain(rowIdentity("alice", foreign));
+describe("hit identity", () => {
+  const full = { memory_key: "k", agent: "a", user_id: "u", session_id: "s" };
+
+  it("is a row's own identity when the hit names its writer in full", () => {
+    expect(hitIdentity("alice", full)).toBe(rowIdentity("alice", full));
+  });
+
+  it("matches no row when the hit leaves a writer field out", () => {
+    const ids = [
+      { memory_key: "k", agent: "a", user_id: "other" },
+      { memory_key: "k", agent: "a" },
+      { memory_key: "k" },
+    ].map((h) => hitIdentity("alice", h));
+    for (const id of ids) {
+      expect(id).not.toBe(rowIdentity("alice", full));
+      expect(id).not.toBe(rowIdentity("alice", { memory_key: "k" }));
+    }
+    expect(new Set(ids).size).toBe(3);
+  });
+
+  it("keeps a foreign namespace's hit apart from the home row", () => {
+    const foreign = { ...full, namespace: "bob" };
+    expect(hitIdentity("alice", foreign)).not.toBe(rowIdentity("alice", full));
   });
 });
