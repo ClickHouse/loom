@@ -162,5 +162,6 @@ def test_a_fetch_from_a_shallow_mirror_lands_on_the_ref(tmp_path: Path) -> None:
 
     second = _commits(src, 2, "next")
     _git(src, "push", "-q", str(mirror), "master")
-    _git(checkout, *checkout_fetch_args(mirror, second))
+    got = _received(checkout, checkout_fetch_args(mirror, second))
     assert _git(checkout, "rev-parse", SCIP_HEAD_REF) == second
+    assert got <= 2 * 3  # two commits: commit + tree + blob each, not the history
