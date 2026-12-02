@@ -43,9 +43,7 @@ def _check_publication_size(document: KnowledgeSourceLiveDocument) -> None:
     # bounds the larger of the HTTP and MCP document encodings.
     value = json.dumps(fields, ensure_ascii=True)
     size = len(value)
-    if size > _MAX_LIVE_DOCUMENT_WIRE_BYTES or (
-        size + len(json.dumps(value)) > _MAX_LIVE_DOCUMENT_WIRE_BYTES
-    ):
+    if size + len(json.dumps(value)) > _MAX_LIVE_DOCUMENT_WIRE_BYTES:
         raise WorkerReadRefused("unsupported")
 
 

@@ -6,6 +6,8 @@ import asyncio
 from typing import TYPE_CHECKING
 from uuid import UUID
 
+import asyncpg
+
 from server.knowledge.app.mcp_worker_authority import CurrentConnection, ReaderEnrollment
 from server.knowledge.app.mcp_worker_protected import Deliver, LiveSourceDirectory
 from server.knowledge.app.mcp_worker_read import WorkerReadRefused, WorkerReadScope
@@ -77,45 +79,55 @@ async def fence_live_delivery(
         approvals.scope_transaction(key, sources=True) as conn,
     ):
         await recheck_source()
-        approval = await approvals.current_on(conn, key, lock=True)
-        team = owner.owner != scope.requester
-        if (
-            approval is None
-            or not approval.active
-            or not approval.modes & approvals.LIVE
-            or approval.generation != scope.approval_generation
-            or (team and not approval.team_access)
-        ):
-            raise WorkerReadRefused("denied")
-        if team:
-            link_key = readers.LinkKey(scope.org, scope.namespace, scope.source_id, scope.requester)
-            link = await readers.current_on(conn, link_key, lock=True)
-            if link != readers.Link(
-                scope.selection_generation,
+        try:
+            approval = await approvals.current_on(conn, key, lock=True)
+            team = owner.owner != scope.requester
+            if (
+                approval is None
+                or not approval.active
+                or not approval.modes & approvals.LIVE
+                or approval.generation != scope.approval_generation
+                or (team and not approval.team_access)
+            ):
+                raise WorkerReadRefused("denied")
+            if team:
+                link_key = readers.LinkKey(
+                    scope.org, scope.namespace, scope.source_id, scope.requester
+                )
+                link = await readers.current_on(conn, link_key, lock=True)
+                if link != readers.Link(
+                    scope.selection_generation,
+                    scope.connection_id,
+                    scope.connection_generation,
+                    scope.enrollment_generation,
+                    True,
+                ):
+                    raise WorkerReadRefused("denied")
+            elif (
                 scope.connection_id,
                 scope.connection_generation,
                 scope.enrollment_generation,
-                True,
+            ) != (
+                owner.connection_id,
+                owner.connection_generation,
+                0,
             ):
                 raise WorkerReadRefused("denied")
-        elif (scope.connection_id, scope.connection_generation, scope.enrollment_generation) != (
-            owner.connection_id,
-            owner.connection_generation,
-            0,
-        ):
-            raise WorkerReadRefused("denied")
 
-        space = await _account_space(
-            conn, scope, owner.owner, owner.connection_id, owner.connection_generation
-        )
-        if team and (
-            not space
-            or space
-            != await _account_space(
-                conn, scope, scope.requester, scope.connection_id, scope.connection_generation
+            space = await _account_space(
+                conn, scope, owner.owner, owner.connection_id, owner.connection_generation
             )
-        ):
-            raise WorkerReadRefused("denied")
+            if team and (
+                not space
+                or space
+                != await _account_space(
+                    conn, scope, scope.requester, scope.connection_id, scope.connection_generation
+                )
+            ):
+                raise WorkerReadRefused("denied")
+        except asyncpg.LockNotAvailableError:
+            # A row a writer holds refuses NOWAIT: the frame is withheld, not an outage.
+            raise WorkerReadRefused("denied") from None
         if asyncio.get_running_loop().time() >= deadline:
             raise WorkerReadRefused("denied")
         await deliver()

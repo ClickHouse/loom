@@ -58,12 +58,11 @@ async def test_database_approval_requires_exact_provisioned_route(monkeypatch) -
 @pytest.mark.asyncio
 async def test_routes_reject_duplicate_workers_and_insecure_credentials() -> None:
     route = _route()
-    insecure = ssl._create_unverified_context()
-    for entries in (
-        (route, route),
-        (replace(route, tls=insecure),),
-        (replace(route, profiles=(WorkerProfile("*", _PROFILE, frozenset({"live"})),)),),
-    ):
-        with pytest.raises(ValueError, match="invalid source worker (route|profile)"):
-            async with open_worker_routes(entries):
-                pytest.fail("invalid route opened")
+    with pytest.raises(ValueError, match="invalid source worker route count"):
+        async with open_worker_routes((route, route)):
+            pytest.fail("duplicate workers opened")
+    # An insecure or wildcard route cannot be built at all.
+    with pytest.raises(ValueError, match="invalid source worker route"):
+        replace(route, tls=ssl._create_unverified_context())
+    with pytest.raises(ValueError, match="invalid source worker profile"):
+        WorkerProfile("*", _PROFILE, frozenset({"live"}))

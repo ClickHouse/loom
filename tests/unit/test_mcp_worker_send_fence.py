@@ -110,7 +110,7 @@ async def test_a_busy_locked_row_withholds_the_frame(authority, busy):
     {"approval": approve, "link": link, "account": account}[
         busy
     ].side_effect = asyncpg.LockNotAvailableError("synthetic lock not available")
-    with pytest.raises(asyncpg.LockNotAvailableError):
+    with pytest.raises(WorkerReadRefused, match="^denied$"):
         await directory.fence_live_delivery(
             _SCOPE, deliver, asyncio.get_running_loop().time() + 2, recheck
         )

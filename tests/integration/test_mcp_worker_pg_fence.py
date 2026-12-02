@@ -203,9 +203,8 @@ class _RollBack(Exception):
 
 
 async def _assert_busy_row_withholds_the_frame(case: _Case, revocation: str) -> None:
-    import asyncpg
-
     from server.knowledge.app.mcp_worker_pg_directory import fence_live_delivery
+    from server.knowledge.app.mcp_worker_read import WorkerReadRefused
     from server.knowledge.store import pg_mcp_worker_approvals as approvals
 
     loop = asyncio.get_running_loop()
@@ -219,7 +218,7 @@ async def _assert_busy_row_withholds_the_frame(case: _Case, revocation: str) -> 
             await _apply_revocation(conn, case, revocation)
             # The row is locked by the uncommitted revocation: NOWAIT refuses the frame,
             # where a waiting lock would end in TimeoutError at the deadline.
-            with pytest.raises(asyncpg.LockNotAvailableError):
+            with pytest.raises(WorkerReadRefused, match="^denied$"):
                 await fence_live_delivery(case.scope, deliver, loop.time() + 5, _current)
             raise _RollBack
     assert delivered == []

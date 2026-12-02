@@ -34,7 +34,7 @@ class WorkerProfile:
     modes: frozenset[WorkerMode]
     team_access: bool = False
 
-    def _validate(self) -> None:
+    def __post_init__(self) -> None:
         if not (
             0 < len(self.org) <= 255
             and self.org != "*"
@@ -56,7 +56,7 @@ class WorkerRoute:
     profiles: tuple[WorkerProfile, ...]
     max_live_requests: int
 
-    def _validate(self) -> None:
+    def __post_init__(self) -> None:
         if not (
             self.worker_id.int
             and isinstance(self.tls, ssl.SSLContext)
@@ -69,8 +69,6 @@ class WorkerRoute:
             == len(self.profiles)
         ):
             raise ValueError("invalid source worker route")
-        for profile in self.profiles:
-            profile._validate()
 
 
 @dataclass(frozen=True, repr=False)
@@ -96,8 +94,6 @@ async def open_worker_routes(routes: tuple[WorkerRoute, ...]) -> AsyncIterator[W
     """Create one bounded client pool per configured worker and close them on shutdown."""
     if len(routes) > _MAX_WORKERS or len({route.worker_id for route in routes}) != len(routes):
         raise ValueError("invalid source worker route count")
-    for route in routes:
-        route._validate()
     async with AsyncExitStack() as stack:
         channels = {}
         profiles = {}
