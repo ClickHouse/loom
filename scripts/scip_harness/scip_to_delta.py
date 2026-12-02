@@ -1528,6 +1528,17 @@ def _path_list(path: str | None) -> list[str]:
     return [ln.strip() for ln in Path(path).read_text().splitlines() if ln.strip()]
 
 
+def _failed_path_list(path: str | None) -> list[str]:
+    """`--failed-files` as the merge writes it: git's raw bytes for a name that is
+    not UTF-8. Such a name is dropped: no document or stored row carries it, and
+    the delta is strict JSON, so listing it would fail the whole delta."""
+    if not path:
+        return []
+    text = Path(path).read_text(encoding="utf-8", errors="surrogateescape")
+    names = (ln.strip() for ln in text.splitlines())
+    return [n for n in names if n and not any("\udc80" <= ch <= "\udcff" for ch in n)]
+
+
 def _summary(counts: dict) -> str:
     return (
         f"delta: {counts['files']} files, {counts['symbols']} symbols, {counts['edges']} edges "
@@ -1618,7 +1629,7 @@ def main() -> int:
         exclude_generated=bool(args.exclude_generated),
         path_prefix=prefix,
         stop_on_failed_document=bool(args.stop_on_failed_document),
-        failed=_path_list(args.failed_files),
+        failed=_failed_path_list(args.failed_files),
     )
 
     if args.dry_run:

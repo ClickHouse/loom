@@ -197,6 +197,19 @@ def test_failed_files_are_listed_as_skipped(tmp_path: Path) -> None:
     assert window["skipped_files"] == ["pkg/b.ts"]
 
 
+def test_a_failed_file_whose_name_is_not_utf8_does_not_stop_the_run(tmp_path: Path) -> None:
+    """The merge writes git's raw bytes for such a name. No document or stored row carries
+    it and the delta is strict JSON, so it is dropped; the other failed files are listed."""
+    index = _index_with(tmp_path, "g")
+    failed = tmp_path / "failed.txt"
+    failed.write_bytes(b"pkg/b.ts\npkg/caf\xe9.ts\n")
+    out = tmp_path / "delta.json"
+    proc = _run(index, out, "--failed-files", str(failed))
+    assert proc.returncode == 0, proc.stderr
+    delta = json.loads(out.read_text())
+    assert delta["skipped_files"] == ["pkg/b.ts"]
+
+
 def _ts_index(tmp_path: Path, *, with_b: bool) -> tuple[Path, Path]:
     """pkg/a/`a.ts` defines run(), which calls the arrow-function constant `helper` of
     pkg/b/`b.ts`. Without b's document the index cannot say `helper` is a function."""
