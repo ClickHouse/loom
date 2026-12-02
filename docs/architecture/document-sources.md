@@ -49,7 +49,11 @@ stay until a build with worker cleanup removes them.
 
 `knowledge.source.check`, `remove`, `update`, `rotate`, `sync_now`, `push_configure`,
 `push_status` and `push_confirm` refuse a worker source with `SOURCE_WORKER_OWNED`,
-which does not clear on retry.
+which does not clear on retry, and `add` refuses its name the same way.
+`knowledge.source.list` and `inspect` answer a worker source's `kind` as `mcp`
+whichever marker it carries, and withhold its `owner_subject`, `created_by`,
+`items`, `config`, `sync` and documents, with `owned_by_caller` false even for its
+owner.
 
 A source's sync state is keyed by its namespace and name, as today, and a mirrored
 source's by its mirror and source id, so the namespace's erasure covers it and a later

@@ -682,7 +682,7 @@ One registered document source: its items, its sync state and the documents it w
 | `name` | `str` | The source's name. |
 | `kind` | `str` | The source's kind. |
 | `credential_mode` | `str` | The registration's credential class; never the credential or account identity. |
-| `owned_by_caller` | `bool` | Whether the caller is this connected source's canonical owner; false when that cannot be verified. |
+| `owned_by_caller` | `bool` | Whether the caller is this connected source's canonical owner; false when that cannot be verified or for a worker source. |
 | `access` | `str` | Namespace-wide or checked mirrored document access. |
 | `crawl_options` | `dict[str, Any]` | Crawl selectors, only for a current org and namespace administrator. |
 | `owner_subject` | `str` | Canonical connected owner, only in the owner's permitted detail projection. |

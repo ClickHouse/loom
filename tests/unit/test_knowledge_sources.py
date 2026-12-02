@@ -551,6 +551,14 @@ def test_a_removed_mirrored_source_keeps_its_name_from_an_add(
     assert row.access == domain.MIRRORED_ACCESS and row.pending_delete is pending_delete
 
 
+def test_a_worker_source_keeps_its_name_from_an_add_for_good(fake: _Store) -> None:
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    key = (ORG, NS, "design-decks")
+    fake.rows[key] = dataclasses.replace(fake.rows[key], credential_mode="worker", active=False)
+    assert _code(app.handle_knowledge_source_add(_add())) == "SOURCE_WORKER_OWNED"
+    assert fake.rows[key].credential_mode == "worker"
+
+
 def test_remove_with_documents_marks_them_for_the_worker(fake: _Store) -> None:
     asyncio.run(app.handle_knowledge_source_add(_add()))
     fake.states["design-decks"] = {"state_value": "stamp", "detail": json.dumps({"status": "ok"})}
