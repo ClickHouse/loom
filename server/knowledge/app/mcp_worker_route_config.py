@@ -8,15 +8,16 @@ from typing import Annotated
 from uuid import UUID
 
 from cryptography.exceptions import UnsupportedAlgorithm
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
-from cryptography.hazmat.primitives.serialization import load_pem_private_key, load_pem_public_key
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.serialization import load_pem_private_key
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 
 from server.knowledge.app.mcp_worker_routes import WorkerProfile, WorkerRoute
-from server.knowledge.domain.mcp_worker_setup import WorkerMode
+from server.knowledge.domain.mcp_worker_source import WorkerMode
 
 _MAX_CONFIG_BYTES = 262_144  # not a setting: bounds input to the routes file parser
 _MAX_KEY_BYTES = 8192  # not a setting: bounds input to the signing key parser
+_MAX_ERROR_LOCATIONS = 5  # not a setting: bounds the startup error message
 _Org = Annotated[str, StringConstraints(min_length=1, max_length=255)]
 _Digest = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
 
@@ -42,7 +43,6 @@ class _WorkerFile(BaseModel):
     client_certificate_file: Path
     client_key_file: Path
     grant_key_file: Path
-    enrollment_verifier_file: Path | None = None
     profiles: Annotated[dict[_Org, _Profiles], Field(min_length=1, max_length=256)]
     max_live_requests: Annotated[int, Field(ge=1, le=64)] = 8
 
@@ -69,13 +69,6 @@ def _grant_key(path: Path) -> Ed25519PrivateKey:
     return key
 
 
-def _verifier(path: Path) -> Ed25519PublicKey:
-    key = load_pem_public_key(_read_file(path, _MAX_KEY_BYTES))
-    if not isinstance(key, Ed25519PublicKey):
-        raise ValueError("invalid source worker key type")
-    return key
-
-
 def _build(root: Path, worker: _WorkerFile) -> WorkerRoute:
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     tls.minimum_version = ssl.TLSVersion.TLSv1_2
@@ -83,18 +76,12 @@ def _build(root: Path, worker: _WorkerFile) -> WorkerRoute:
     tls.load_cert_chain(
         root / worker.client_certificate_file, root / worker.client_key_file, password=lambda: b""
     )
-    enrollment = (
-        _verifier(root / worker.enrollment_verifier_file)
-        if worker.enrollment_verifier_file is not None
-        else None
-    )
     return WorkerRoute(
         worker.worker_id,
         worker.origin,
         tls,
         worker.issuer,
         _grant_key(root / worker.grant_key_file),
-        enrollment,
         tuple(
             WorkerProfile(org, profile.digest, frozenset(profile.modes), profile.team_access)
             for org, profiles in worker.profiles.items()
@@ -108,5 +95,15 @@ def load_worker_routes(path: Path) -> tuple[WorkerRoute, ...]:
     try:
         config = _RoutesFile.model_validate_json(_read_file(path, _MAX_CONFIG_BYTES))
         return tuple(_build(path.parent, worker) for worker in config.workers)
-    except (OSError, ValidationError, ValueError, TypeError, UnsupportedAlgorithm):
-        raise ValueError("invalid source worker route configuration") from None
+    except ValidationError as error:
+        # Locations only: a value in the file may be a credential pasted by mistake.
+        locations = [
+            ".".join(str(part) for part in item["loc"]) or "(file)"
+            for item in error.errors(include_input=False, include_url=False)
+        ]
+        raise ValueError(
+            f"invalid source worker route configuration in {path} at "
+            + ", ".join(locations[:_MAX_ERROR_LOCATIONS])
+        ) from None
+    except (OSError, ValueError, TypeError, UnsupportedAlgorithm):
+        raise ValueError(f"invalid source worker route configuration in {path}") from None

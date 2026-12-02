@@ -8,9 +8,9 @@ from typing import TYPE_CHECKING, Literal
 from uuid import UUID
 
 from server.knowledge.app.mcp_worker_read import WorkerReadRefused, WorkerReadScope
-from server.knowledge.domain.mcp_worker_permissions import ReaderConnection
-from server.knowledge.domain.mcp_worker_setup import WorkerMode
 from server.knowledge.domain.mcp_worker_source import (
+    ReaderConnection,
+    WorkerMode,
     WorkerSourceRefused,
     decode_worker_source,
 )
@@ -72,7 +72,6 @@ class CurrentRead:
     connection: GetConnection
     enrollment: GetEnrollment
     worker_approval: GetWorkerApproval
-    purpose: Literal["live", "stored"]
 
     async def _registration(
         self,
@@ -163,7 +162,7 @@ class CurrentRead:
             requested.namespace,
             config.worker_id,
             config.profile_digest,
-            "live" if self.purpose == "live" else config.mode,
+            "live",
             team,
         )
         if type(approval) is not int or approval != config.approval_generation:
@@ -175,8 +174,6 @@ class CurrentRead:
         source, config, selected, requester = await self._registration()
         source_id = UUID(source.source_id)
         is_owner = requester == source.owner_subject
-        if self.purpose == "stored" and config.mode == "live":
-            raise WorkerReadRefused("denied")
         if is_owner:
             if not any(item.id == requested.resource_id for item in selected):
                 raise WorkerReadRefused("denied")

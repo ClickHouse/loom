@@ -4,7 +4,6 @@ import asyncio
 
 from server.core.diagnostics import private_work
 from server.knowledge.api.models_source_live import (
-    KnowledgeSourceLiveDocument,
     KnowledgeSourceLiveInput,
     KnowledgeSourceLiveOutput,
 )
@@ -27,19 +26,7 @@ async def read_source_live(
             document = await protected_live_read(target, directory, deadline=deadline)
         except WorkerReadRefused as error:
             return KnowledgeSourceLiveOutput(status=error.reason)
-        return KnowledgeSourceLiveOutput(
-            status="ok",
-            document=KnowledgeSourceLiveDocument(
-                source_id=document.source_id,
-                resource_id=document.resource_id,
-                uri=document.uri,
-                source_link=document.source_link,
-                fetched_at=document.fetched_at,
-                title=document.title,
-                text=document.text,
-                mime_type=document.mime_type,
-            ),
-        )
+        return KnowledgeSourceLiveOutput(status="ok", document=document)
 
 
 async def handle_knowledge_source_live(

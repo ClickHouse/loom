@@ -1,7 +1,9 @@
 import unittest
+from typing import get_args
 from unittest.mock import AsyncMock, Mock, patch
 from uuid import UUID
 
+from server.knowledge.domain.mcp_worker_source import WorkerMode
 from server.knowledge.store import pg_mcp_worker_approvals as approvals
 from server.knowledge.store.pg_mcp_worker_enrollment import WriteOrigin
 
@@ -77,3 +79,9 @@ class TestWorkerApprovals(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(RuntimeError):
             await approvals.current_on(self.conn, self.key, lock=True)
         self.conn.fetchrow.assert_not_awaited()
+
+
+def test_every_worker_mode_has_its_own_approval_bit() -> None:
+    bits = approvals._MODE_BITS
+    assert set(bits) == set(get_args(WorkerMode.__value__))
+    assert len(set(bits.values())) == len(bits)

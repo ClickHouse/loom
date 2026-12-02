@@ -18,17 +18,12 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 
 from server.core.diagnostics import private_work
-from server.knowledge.domain.mcp_worker_permissions import ReaderConnection
+from server.knowledge.domain.mcp_worker_source import ReaderConnection
 
-WorkerOperation = Literal["live", "check_access"]
 WorkerFailure = Literal[
     "denied", "reconnect", "overloaded", "timeout", "unavailable", "unsupported"
 ]
-_ENROLLMENT_PATH = "/v1/enroll"
-# not a setting: bounds the signed enrollment response and its JSON envelope
-_MAX_ENROLLMENT_BODY = 8192 + 64
-# not a setting: enrollment is a rare setup step; two in flight per worker bound its pool share
-_ENROLLMENT_CAPACITY = 2
+_LIVE_PATH = "/v1/live"
 # not a setting: worker and Loom clocks count whole seconds and may differ by one.
 _CLOCK_SKEW_S = 1
 
@@ -40,7 +35,6 @@ def live_grant_seconds(live_timeout_s: float) -> int:
     return math.ceil(live_timeout_s) + 1 + _CLOCK_SKEW_S
 
 
-_Paths: dict[WorkerOperation, str] = {"live": "/v1/live", "check_access": "/v1/check-access"}
 _Statuses: dict[int, WorkerFailure] = {
     401: "denied",
     403: "denied",
@@ -85,7 +79,6 @@ class _Issued:
 
 def _issue(
     scope: WorkerReadScope,
-    operation: WorkerOperation,
     *,
     issuer: str,
     signing_key: Ed25519PrivateKey,
@@ -109,7 +102,7 @@ def _issue(
             "exp": expires_at,
             "grant": {
                 "version": 1,
-                "operation": operation,
+                "operation": "live",
                 "request_id": str(request_id),
                 "binding": binding,
             },
@@ -143,23 +136,17 @@ class WorkerReading(BaseModel):
     request_id: UUID
     fetched_at: int
     content_sha256: Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")] = Field(repr=False)
-    document: WorkerDocument | None = Field(repr=False)
+    document: WorkerDocument = Field(repr=False)
 
 
-def _validate_reading(
-    payload: bytearray, scope: WorkerReadScope, issued: _Issued, operation: WorkerOperation
-) -> WorkerReading:
+def _validate_reading(payload: bytearray, scope: WorkerReadScope, issued: _Issued) -> WorkerReading:
     try:
         reading = WorkerReading.model_validate_json(payload)
         if reading.request_id != issued.request_id or not (
             issued.issued_at - _CLOCK_SKEW_S <= reading.fetched_at < issued.expires_at
         ):
             raise WorkerReadRefused("denied")
-        if operation == "check_access":
-            if reading.document is not None:
-                raise WorkerReadRefused("denied")
-            return reading
-        if reading.document is None or reading.document.resource_id != scope.resource_id:
+        if reading.document.resource_id != scope.resource_id:
             raise WorkerReadRefused("denied")
         content = reading.document.text.encode("utf-8")
         digest = hashlib.sha256(content).hexdigest()
@@ -215,7 +202,6 @@ class WorkerReadChannel:
         self._maximum = max_response_bytes
         self._max_inflight = max_inflight
         self._inflight = 0
-        self._enrolling = 0
         self._client = httpx.AsyncClient(
             trust_env=False,
             follow_redirects=False,
@@ -223,7 +209,7 @@ class WorkerReadChannel:
             timeout=grant_seconds,
             verify=tls or True,
             limits=httpx.Limits(
-                max_connections=max_inflight + _ENROLLMENT_CAPACITY,
+                max_connections=max_inflight,
                 max_keepalive_connections=max_inflight,
             ),
         )
@@ -231,16 +217,11 @@ class WorkerReadChannel:
     async def close(self) -> None:
         await self._client.aclose()
 
-    async def _post(
-        self, path: str, token: str, *, maximum: int, json_object: bool = False
-    ) -> bytearray:
-        url = self._origin.copy_with(path=path)
+    async def _post(self, token: str) -> bytearray:
+        url = self._origin.copy_with(path=_LIVE_PATH)
         headers = {"Authorization": f"Bearer {token}", "Accept-Encoding": "identity"}
-        body = b"{}" if json_object else None
-        if json_object:
-            headers["Content-Type"] = "application/json"
         data = bytearray()
-        async with self._client.stream("POST", url, headers=headers, content=body) as response:
+        async with self._client.stream("POST", url, headers=headers) as response:
             if response.status_code != 200:
                 raise WorkerReadRefused(_Statuses.get(response.status_code, "denied"))
             if (
@@ -249,61 +230,32 @@ class WorkerReadChannel:
             ):
                 raise WorkerReadRefused("denied")
             async for chunk in response.aiter_raw():
-                if len(data) + len(chunk) > maximum:
+                if len(data) + len(chunk) > self._maximum:
                     raise WorkerReadRefused("unsupported")
                 data.extend(chunk)
         return data
 
-    async def request_enrollment(self, worker_id: UUID, token: str) -> bytearray:
-        if worker_id != self._worker_id or not token.isascii() or not 1 <= len(token) <= 8192:
-            raise WorkerReadRefused("denied")
-        if self._enrolling >= _ENROLLMENT_CAPACITY:
-            raise WorkerReadRefused("overloaded")
-        self._enrolling += 1
-        try:
-            with private_work():
-                async with asyncio.timeout(self._seconds):
-                    return await self._post(
-                        _ENROLLMENT_PATH, token, maximum=_MAX_ENROLLMENT_BODY, json_object=True
-                    )
-        except (TimeoutError, httpx.TimeoutException):
-            raise WorkerReadRefused("timeout") from None
-        except httpx.HTTPError:
-            raise WorkerReadRefused("unavailable") from None
-        finally:
-            self._enrolling -= 1
-
     async def run(
-        self,
-        scope: WorkerReadScope,
-        operation: WorkerOperation,
-        *,
-        require_current: Callable[[], Awaitable[WorkerReadScope]],
-        resolved: bool = False,
+        self, scope: WorkerReadScope, *, require_current: Callable[[], Awaitable[WorkerReadScope]]
     ) -> WorkerReading:
-        """`resolved` says the caller resolved `scope` just before this call, so the first
-        check is skipped; the check after the worker's reply always runs."""
+        """Read `scope`'s resource live. The caller resolved `scope` just before this call;
+        `require_current` checks it again after the worker's reply."""
         if self._inflight >= self._max_inflight:
             raise WorkerReadRefused("overloaded")
         self._inflight += 1
         try:
             with private_work():
                 async with asyncio.timeout(self._seconds):
-                    if scope.worker_id != self._worker_id or (
-                        not resolved and await require_current() != scope
-                    ):
+                    if scope.worker_id != self._worker_id:
                         raise WorkerReadRefused("denied")
                     issued = _issue(
                         scope,
-                        operation,
                         issuer=self._issuer,
                         signing_key=self._key,
                         lifetime_seconds=self._seconds,
                     )
-                    payload = await self._post(
-                        _Paths[operation], issued.token, maximum=self._maximum
-                    )
-                    reading = _validate_reading(payload, scope, issued, operation)
+                    payload = await self._post(issued.token)
+                    reading = _validate_reading(payload, scope, issued)
                     if await require_current() != scope:
                         raise WorkerReadRefused("denied")
                     if time.time() >= issued.expires_at:

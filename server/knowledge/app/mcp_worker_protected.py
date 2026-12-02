@@ -13,6 +13,7 @@ from server.core import request_tail, request_work
 from server.core.ch import query_tag, sequential_reads
 from server.core.diagnostics import private_work
 from server.identity.domain.read_scope import effective_read_scope
+from server.knowledge.api.models_source_live import KnowledgeSourceLiveDocument
 from server.knowledge.app import connected_accounts, session_admission
 from server.knowledge.app.mcp_worker_authority import (
     CurrentRead,
@@ -23,7 +24,7 @@ from server.knowledge.app.mcp_worker_authority import (
     ReaderStanding,
     RequestedResource,
 )
-from server.knowledge.app.mcp_worker_live import LiveDocument, ResolveWorker, read_selected_live
+from server.knowledge.app.mcp_worker_live import ResolveWorker, read_selected_live
 from server.knowledge.app.mcp_worker_read import WorkerReadRefused, WorkerReadScope
 from server.knowledge.domain.sources import KnowledgeSource
 from server.operations.base import Role
@@ -153,7 +154,7 @@ class _ProtectedRead:
 
 async def protected_live_read(
     request: RequestedResource, directory: LiveSourceDirectory, *, deadline: float
-) -> LiveDocument:
+) -> KnowledgeSourceLiveDocument:
     with private_work():
         auth = current_auth()
         if auth is None or not request_tail.required_active():
@@ -172,7 +173,6 @@ async def protected_live_read(
             directory.connection,
             directory.enrollment,
             directory.worker_approval,
-            "live",
         )
         return await read_selected_live(
             resolve=current.resolve, worker=directory.worker, retain=read.retain, deadline=deadline

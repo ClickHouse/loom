@@ -3,11 +3,11 @@
 import asyncio
 import json
 from collections.abc import Awaitable, Callable
-from dataclasses import asdict, dataclass
 from urllib.parse import urlsplit
 from uuid import UUID
 
 from server.core.diagnostics import private_work
+from server.knowledge.api.models_source_live import KnowledgeSourceLiveDocument
 from server.knowledge.app.mcp_worker_read import (
     WorkerReadChannel,
     WorkerReadRefused,
@@ -25,18 +25,6 @@ RetainPublication = Callable[
 ]
 
 
-@dataclass(frozen=True, repr=False)
-class LiveDocument:
-    source_id: UUID
-    resource_id: str
-    uri: str
-    source_link: str | None
-    fetched_at: int
-    title: str
-    text: str
-    mime_type: str
-
-
 def _display_link(uri: str | None) -> str | None:
     if not uri or "\\" in uri or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in uri):
         return None
@@ -49,9 +37,8 @@ def _display_link(uri: str | None) -> str | None:
     return None
 
 
-def _check_publication_size(document: LiveDocument) -> None:
-    fields = asdict(document)
-    fields["source_id"] = str(document.source_id)
+def _check_publication_size(document: KnowledgeSourceLiveDocument) -> None:
+    fields = document.model_dump(mode="json")
     # MCP sends a JSON value and an escaped copy as text. ASCII escaping
     # bounds the larger of the HTTP and MCP document encodings.
     value = json.dumps(fields, ensure_ascii=True)
@@ -68,7 +55,7 @@ async def read_selected_live(
     worker: ResolveWorker,
     retain: RetainPublication,
     deadline: float,
-) -> LiveDocument:
+) -> KnowledgeSourceLiveDocument:
     """Return to the protected transport. The caller installs its publication barrier."""
     try:
         with private_work():
@@ -77,23 +64,21 @@ async def read_selected_live(
                 channel = worker(scope.worker_id)
                 if channel is None:
                     raise WorkerReadRefused("unavailable")
-                read = await channel.run(scope, "live", require_current=resolve, resolved=True)
-                if read.document is None:
-                    raise WorkerReadRefused("denied")
+                read = await channel.run(scope, require_current=resolve)
 
                 async def validate() -> None:
                     if await resolve() != scope:
                         raise WorkerReadRefused("denied")
 
-                document = LiveDocument(
-                    scope.source_id,
-                    scope.resource_id,
-                    resource_uri(str(scope.source_id), scope.resource_id),
-                    _display_link(read.document.source_link),
-                    read.fetched_at,
-                    read.document.title,
-                    read.document.text,
-                    read.document.mime_type,
+                document = KnowledgeSourceLiveDocument(
+                    source_id=scope.source_id,
+                    resource_id=scope.resource_id,
+                    uri=resource_uri(str(scope.source_id), scope.resource_id),
+                    source_link=_display_link(read.document.source_link),
+                    fetched_at=read.fetched_at,
+                    title=read.document.title,
+                    text=read.document.text,
+                    mime_type=read.document.mime_type,
                 )
             # Check the wire size after the read and before retaining the publication fence.
             _check_publication_size(document)

@@ -3,7 +3,7 @@ import hashlib
 import json
 import time
 import unittest
-from dataclasses import asdict, replace
+from dataclasses import replace
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
@@ -18,8 +18,7 @@ from server.knowledge.app.mcp_worker_authority import (
     RequestedResource,
 )
 from server.knowledge.app.mcp_worker_read import WorkerReadChannel, WorkerReadRefused
-from server.knowledge.domain.mcp_worker_permissions import ReaderConnection
-from server.knowledge.domain.mcp_worker_source import WORKER_REGISTRATION
+from server.knowledge.domain.mcp_worker_source import WORKER_REGISTRATION, ReaderConnection
 from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
 
 
@@ -107,7 +106,6 @@ class TestCurrentRead(unittest.IsolatedAsyncioTestCase):
             self._connection,
             self._enrollment,
             self._approval,
-            "live",
         )
 
     async def test_grant_and_exact_selection_precede_approval_lookup(self) -> None:
@@ -130,18 +128,6 @@ class TestCurrentRead(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaisesRegex(WorkerReadRefused, "^denied$"):
                     await read.resolve()
                 self.assertEqual(self.connection_reads, [])
-
-    async def test_stored_access_checks_the_approved_storage_mode_and_team_scope(self) -> None:
-        read = replace(self._authority(), purpose="stored")
-        with self.assertRaisesRegex(WorkerReadRefused, "^denied$"):
-            await read.resolve()
-        assert self.row is not None
-        self.row = replace(
-            self.row, config={WORKER_REGISTRATION: json.dumps({**self.config, "mode": "snapshot"})}
-        )
-        self.standing = ReaderStanding("org", "bob", "collection")
-        self.assertEqual((await read.resolve()).requester, "bob")
-        self.assertEqual(self.approval_reads, [("snapshot", True)])
 
     async def test_team_uses_only_bobs_current_connection(self) -> None:
         self.standing = ReaderStanding("org", "bob", "collection")
@@ -372,7 +358,7 @@ class TestCurrentRead(unittest.IsolatedAsyncioTestCase):
                     await send(
                         {
                             "type": "http.response.body",
-                            "body": json.dumps(asdict(result), default=str).encode(),
+                            "body": result.model_dump_json().encode(),
                         }
                     )
                 finally:

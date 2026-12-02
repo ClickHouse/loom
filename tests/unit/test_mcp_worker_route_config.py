@@ -83,12 +83,29 @@ async def test_runtime_without_configuration_leaves_directory_disabled() -> None
 
 def test_route_file_rejects_inline_upstream_credentials_without_echo(tmp_path) -> None:
     path = tmp_path / "routes.json"
-    path.write_text(
-        json.dumps({"version": 1, "workers": [{**_ROUTE, "upstream_bearer": "not-a-real-token"}]})
-    )
-    with pytest.raises(ValueError, match="^invalid source worker route configuration$") as error:
+    secret = "not-a-real-token"
+    path.write_text(json.dumps({"version": 1, "workers": [{**_ROUTE, "upstream_bearer": secret}]}))
+    with pytest.raises(ValueError, match="^invalid source worker route configuration") as error:
         load_worker_routes(path)
+    message = str(error.value)
+    assert str(path) in message
+    assert "workers.0.upstream_bearer" in message
+    assert secret not in message
     assert error.value.__suppress_context__
+
+
+def test_route_file_errors_name_the_file_without_values(tmp_path) -> None:
+    path = tmp_path / "routes.json"
+    secret = "secret-issuer-value-" + "x" * 300
+    path.write_text(json.dumps({"version": 1, "workers": [{**_ROUTE, "issuer": secret}]}))
+    with pytest.raises(ValueError) as error:
+        load_worker_routes(path)
+    message = str(error.value)
+    assert str(path) in message and "workers.0.issuer" in message
+    assert secret[:20] not in message
+    with pytest.raises(ValueError, match="^invalid source worker route configuration in ") as error:
+        load_worker_routes(tmp_path / "missing.json")
+    assert str(tmp_path / "missing.json") in str(error.value)
 
 
 @pytest.mark.parametrize(

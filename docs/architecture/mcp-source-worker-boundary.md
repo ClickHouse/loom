@@ -1,8 +1,8 @@
 # Document source worker boundary
 
 Loom reads one selected document live through an operator-provisioned source worker
-that holds the upstream credential; this page states that boundary and what stored
-copies and refresh still require.
+that holds the upstream credential; this page states that boundary, the Postgres
+stores behind it and the fence that guards each delivered frame.
 
 Loom serves stored document search and explicit live document reads over MCP and at
 `POST /v1/knowledge.source.live`. Stored search reads indexed copies. A live read
@@ -18,15 +18,11 @@ stores opaque worker and connection identifiers, their generations and the appro
 profile digest. The worker resolves the connection within its own credential
 authority. Neither side uses the other side's credential at the upstream endpoint.
 
-This build serves only the live read. No operation yet writes a collection approval,
-links a team reader, runs enrollment or the selection proof, or registers a worker
-source; the stores and checks those operations will use ship here, and this page
-describes what they require. Enrollment matches a short worker-signed statement to a
-challenge issued for the authenticated owner and current approved profile. The
-statement contains opaque connection metadata only. Loom verifies the worker's
-separate enrollment key, consumes the challenge with the link write, and never uses
-an enrollment statement to authorize a read. A newer connection generation replaces
-older authority without erasing a copy or moving it to another account.
+This build serves only the live read. No operation writes a collection approval,
+enrolls an account, links a team reader or registers a worker source. The Postgres
+tables a live read checks ship with their store writers. A write to an approval,
+account or team link row locks that row, which the frame fence locks shared, so a
+revocation that commits before a frame's handoff withholds that frame.
 
 ## Worker provisioning
 
@@ -44,8 +40,7 @@ live reads; a read over the cap answers `overloaded`.
 
 The `trust_ca_file`, `client_certificate_file` and `client_key_file` entries configure
 mutual TLS; the client key must be an unencrypted PEM. `grant_key_file` names Loom's
-Ed25519 key for signing requests. `enrollment_verifier_file`, when present, names the
-worker's separate public Ed25519 key. File paths are relative to the routes file or
+Ed25519 key for signing requests. File paths are relative to the routes file or
 absolute. These files authenticate communication between Loom and the worker. The
 operator does not put upstream credentials or upstream endpoint configuration in this
 file.
@@ -54,8 +49,7 @@ A worker source uses the existing source registry. Its versioned configuration
 contains opaque identifiers and generations. The items hold exact selected resource
 identities. No new ClickHouse table or upstream credential is needed. A worker source
 has kind `mcp`, which is not one of the native kinds, and mirrored access; a build
-that serves only shared namespace-access sources skips it. The release must qualify
-mixed builds before enabling worker registration or copy writes.
+that serves only shared namespace-access sources skips it.
 
 ## Binding a live read
 
@@ -127,24 +121,14 @@ implement this worker contract locally if it can resolve the exact requester
 and connection for the requested operation without an active agent session or
 credential export. An agent's own integration does not establish that authority.
 
-## Account enrollment
+## Worker account stores
 
-An authenticated owner selects an externally provisioned connection. Loom issues a
-short challenge for its exact organization, owner, worker, profile, nonce, opaque
-connection ID and generation, and records it under the collection whose approval it
-checks; neither the challenge the worker receives nor its signed statement names the
-collection. The worker has a separate key for signing its statement about the
-current account. Neither the challenge nor the statement includes the token or
-endpoint. Loom verifies the statement and checks approval again under the same store
-locks as it consumes the challenge. A retired generation cannot be restored by
-replaying a proof. Team readers still enroll their own accounts separately for the
-selected source.
-
-The Postgres enrollment records contain only scoped identity, provenance,
-bindings, generation and expiry. Expired challenges can be removed in bounded
-batches. Account revocation retains its generation fence until erasure. Enable
-writes only when owner erasure and worker approval take the same authority
-locks and every runnable eraser covers these tables.
+The Postgres tables hold collection approvals, worker accounts, their enrollment
+challenges and team reader links. Each row holds scoped identity, provenance, opaque
+bindings, generations and, for a challenge, its expiry; none holds a credential or an
+upstream endpoint. Expired challenges can be removed in bounded batches. Account
+revocation keeps its generation fence until erasure, and erasure removes every row in
+scope.
 
 ## Stored copies and refresh
 

@@ -55,7 +55,7 @@ async def _seed_accounts(
 
 async def _seed_source(org: str) -> _Case:
     from server.knowledge.app.mcp_worker_read import WorkerReadScope
-    from server.knowledge.domain.mcp_worker_permissions import ReaderConnection
+    from server.knowledge.domain.mcp_worker_source import ReaderConnection
     from server.knowledge.store import pg_mcp_worker_approvals as approvals
     from server.knowledge.store import pg_mcp_worker_enrollment as accounts
     from server.knowledge.store import pg_mcp_worker_readers as readers

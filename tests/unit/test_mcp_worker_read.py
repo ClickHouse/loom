@@ -65,21 +65,15 @@ class TestWorkerReadChannel(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(binding["connection_id"], str(self.scope.connection_id))
         if binding["requester"] != "alice":
             return httpx.Response(403)
-        if request.url.path == "/v1/live":
-            self.assertEqual(claims["operation"], "live")
-            document = {
-                "resource_id": binding["resource_id"],
-                "title": "Unpublished",
-                "text": text,
-                "revision": None,
-                "source_link": None,
-                "mime_type": "text/plain",
-            }
-        else:
-            self.assertEqual(
-                (request.url.path, claims["operation"]), ("/v1/check-access", "check_access")
-            )
-            document = None
+        self.assertEqual((request.url.path, claims["operation"]), ("/v1/live", "live"))
+        document = {
+            "resource_id": binding["resource_id"],
+            "title": "Unpublished",
+            "text": text,
+            "revision": None,
+            "source_link": None,
+            "mime_type": "text/plain",
+        }
 
         async def wire():
             yield json.dumps(
@@ -121,16 +115,11 @@ class TestWorkerReadChannel(unittest.IsolatedAsyncioTestCase):
     async def _authorized(self) -> WorkerReadScope:
         return self.scope
 
-    async def test_channel_accepts_checked_live_and_proof_wire(self) -> None:
-        channel = self._channel()
-        result = await channel.run(self.scope, "live", require_current=self._authorized)
-        self.assertIsNotNone(result.document)
-        assert result.document is not None
+    async def test_channel_accepts_checked_live_wire(self) -> None:
+        result = await self._channel().run(self.scope, require_current=self._authorized)
         self.assertEqual(result.document.resource_id, self.scope.resource_id)
         self.assertEqual(result.document.text, "alpha")
-        proof = await channel.run(self.scope, "check_access", require_current=self._authorized)
-        self.assertIsNone(proof.document)
-        self.assertEqual(proof.content_sha256, result.content_sha256)
+        self.assertEqual(result.content_sha256, hashlib.sha256(b"alpha").hexdigest())
 
     async def test_channel_distinguishes_utf8_budget_from_digest_mismatch(self) -> None:
         cases = (
@@ -145,19 +134,19 @@ class TestWorkerReadChannel(unittest.IsolatedAsyncioTestCase):
                 )
                 channel = self._channel(transport, max_response_bytes=13_000_000)
                 with self.assertRaisesRegex(WorkerReadRefused, f"^{reason}$"):
-                    await channel.run(self.scope, "live", require_current=self._authorized)
+                    await channel.run(self.scope, require_current=self._authorized)
 
     async def test_revoked_core_scope_blocks_a_successful_worker_reply(self) -> None:
         validations = 0
 
-        async def still_current() -> WorkerReadScope:
+        async def revoked() -> WorkerReadScope:
             nonlocal validations
             validations += 1
-            return self.scope if validations == 1 else replace(self.scope, selection_generation=4)
+            return replace(self.scope, selection_generation=4)
 
         with self.assertRaisesRegex(WorkerReadRefused, "^denied$"):
-            await self._channel().run(self.scope, "live", require_current=still_current)
-        self.assertEqual(validations, 2)
+            await self._channel().run(self.scope, require_current=revoked)
+        self.assertEqual(validations, 1)
 
     async def test_a_scope_the_caller_just_resolved_is_checked_once_after_the_reply(self) -> None:
         validations = 0
@@ -167,13 +156,13 @@ class TestWorkerReadChannel(unittest.IsolatedAsyncioTestCase):
             validations += 1
             return self.scope
 
-        await self._channel().run(self.scope, "live", require_current=current, resolved=True)
+        await self._channel().run(self.scope, require_current=current)
         self.assertEqual(validations, 1)
 
     async def test_different_requester_cannot_use_alices_connection(self) -> None:
         self.scope = replace(self.scope, requester="bob")
         with self.assertRaisesRegex(WorkerReadRefused, "^denied$"):
-            await self._channel().run(self.scope, "live", require_current=self._authorized)
+            await self._channel().run(self.scope, require_current=self._authorized)
 
     async def test_live_publication_rechecks_selection_after_fetch(self) -> None:
         channel = self._channel()
@@ -213,8 +202,7 @@ class TestWorkerReadChannel(unittest.IsolatedAsyncioTestCase):
             httpx.MockTransport(partial(self._wire_fixture, text=text)),
             max_response_bytes=25_000_000,
         )
-        result = await channel.run(self.scope, "live", require_current=self._authorized)
-        assert result.document is not None
+        result = await channel.run(self.scope, require_current=self._authorized)
         self.assertEqual(result.document.text, text)
         retain = AsyncMock()
         request = KnowledgeSourceLiveInput(
@@ -324,7 +312,7 @@ class TestWorkerReadChannel(unittest.IsolatedAsyncioTestCase):
 
         channel = self._channel(httpx.MockTransport(redirect))
         with self.assertRaisesRegex(WorkerReadRefused, "^denied$"):
-            await channel.run(self.scope, "live", require_current=self._authorized)
+            await channel.run(self.scope, require_current=self._authorized)
         self.assertEqual(seen, ["source-worker.example.test"])
 
     async def test_live_capacity_refuses_without_opening_another_request(self) -> None:
@@ -336,13 +324,11 @@ class TestWorkerReadChannel(unittest.IsolatedAsyncioTestCase):
             raise AssertionError("waiting request was not cancelled")
 
         channel = self._channel(httpx.MockTransport(wait_for_cancel), max_inflight=1)
-        blocked = asyncio.create_task(
-            channel.run(self.scope, "live", require_current=self._authorized)
-        )
+        blocked = asyncio.create_task(channel.run(self.scope, require_current=self._authorized))
         await started.wait()
         try:
             with self.assertRaisesRegex(WorkerReadRefused, "^overloaded$"):
-                await channel.run(self.scope, "live", require_current=self._authorized)
+                await channel.run(self.scope, require_current=self._authorized)
         finally:
             blocked.cancel()
         with self.assertRaises(asyncio.CancelledError):

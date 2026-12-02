@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Annotated, Literal, Self
 from uuid import UUID
 
@@ -21,6 +22,20 @@ _Items: TypeAdapter[tuple[ResourceIdentity, ...]] = TypeAdapter(
 )
 
 
+type WorkerMode = Literal["live", "snapshot", "selected_refresh"]
+
+
+@dataclass(frozen=True, repr=False)
+class ReaderConnection:
+    """The worker connection a read is bound to."""
+
+    owner: str
+    worker_id: UUID
+    connection_id: UUID
+    connection_generation: int
+    profile_digest: str
+
+
 class WorkerSourceRefused(ValueError):
     """A source is not a supported current worker registration."""
 
@@ -35,7 +50,7 @@ class WorkerSourceConfig(BaseModel):
     owner_connection_id: UUID
     owner_connection_generation: _Generation
     selection_generation: _Generation
-    mode: Literal["live", "snapshot", "selected_refresh"]
+    mode: WorkerMode
     reader_policy: Literal["owner_only", "current_team_access"]
     interval_seconds: Annotated[int, Field(ge=300, le=86_400)] | None = None
     paused: bool = False

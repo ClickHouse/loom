@@ -14,13 +14,18 @@ if TYPE_CHECKING:
 
     from asyncpg import Connection, Record
 
-    from server.knowledge.domain.mcp_worker_setup import WorkerMode
+    from server.knowledge.domain.mcp_worker_source import WorkerMode
     from server.knowledge.store.pg_mcp_worker_enrollment import WriteOrigin
 
 LIVE = 1
 SNAPSHOT = 2
 REFRESH = 4
 _ALL_MODES = LIVE | SNAPSHOT | REFRESH
+_MODE_BITS: dict[WorkerMode, int] = {
+    "live": LIVE,
+    "snapshot": SNAPSHOT,
+    "selected_refresh": REFRESH,
+}
 
 
 @dataclass(frozen=True, repr=False)
@@ -96,7 +101,7 @@ async def current_generation(
         return None
     key = ApprovalKey(org, namespace, worker_id, digest)
     approval = _result(await pg.fetchrow(_CURRENT, *key.arguments()))
-    required = {"live": LIVE, "snapshot": SNAPSHOT, "selected_refresh": REFRESH}.get(mode, 0)
+    required = _MODE_BITS.get(mode, 0)
     if (
         approval is None
         or not approval.active

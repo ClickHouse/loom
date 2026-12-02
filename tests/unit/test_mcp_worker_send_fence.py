@@ -8,7 +8,7 @@ import pytest
 
 from server.knowledge.app import mcp_worker_pg_directory as directory
 from server.knowledge.app.mcp_worker_read import WorkerReadRefused, WorkerReadScope
-from server.knowledge.domain.mcp_worker_permissions import ReaderConnection
+from server.knowledge.domain.mcp_worker_source import ReaderConnection
 
 _WORKER, _SOURCE, _ALICE, _BOB = uuid4(), uuid4(), uuid4(), uuid4()
 _PROFILE = "a" * 64
