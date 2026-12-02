@@ -26,6 +26,11 @@ from tests.integration.test_cell_attach import (
     cell_clickhouse_databases as cell_clickhouse_databases,
 )
 
+# Its refresh writes an empty watermark row every minute even on an empty store, and
+# merges drop them, so its count never holds still. It folds only request rows of
+# loom.agent_events, which the counts require to stay empty.
+_MARKED = "loom_telemetry.sli_minute"
+
 
 async def _catalog(ch, conn):
     aliases = [ch_names.database(), ch_names.telemetry_database()]
@@ -45,12 +50,13 @@ async def _catalog(ch, conn):
     for row in tables:
         name = ch_names.logical(row["database"]) + "." + row["name"]
         assert name not in counts
+        if name == _MARKED:
+            continue
         count = await ch.query_one(
             "SELECT count() AS n FROM {db:Identifier}.{table:Identifier}",
             {"db": row["database"], "table": row["name"]},
         )
-        if name != _MARKED:
-            counts[name] = int(count["n"])
+        counts[name] = int(count["n"])
     relations = await conn.fetch(
         "SELECT n.nspname, c.relname FROM pg_class c "
         "JOIN pg_namespace n ON n.oid = c.relnamespace "
@@ -65,21 +71,6 @@ async def _catalog(ch, conn):
         quoted = '"' + schema.replace('"', '""') + '"."' + relation.replace('"', '""') + '"'
         pg_counts[schema + "." + relation] = await conn.fetchval("SELECT count(*) FROM " + quoted)
     return counts, pg_counts
-
-
-# Its refresh writes an empty watermark row every minute even on an empty store, and
-# merges drop them, so its count never holds still; `_only_markers` checks it instead.
-_MARKED = "loom_telemetry.sli_minute"
-
-
-async def _only_markers(ch):
-    """The SLI table holds only its refresh's watermark rows: no request was counted."""
-    row = await ch.query_one(
-        "SELECT count() AS n FROM {db:Identifier}.sli_minute "
-        "WHERE slo_class != '' OR requests != 0",
-        {"db": ch_names.telemetry_database()},
-    )
-    assert int(row["n"]) == 0
 
 
 def _only_counts(counts, permitted):
@@ -155,7 +146,6 @@ async def test_two_public_key_bots_bootstrap_without_tenancy_and_retire(
 async def _bootstrap(cell_clickhouse_databases, monkeypatch, tmp_path, dsn):
     import asyncpg
 
-    ch = None
     conn = None
     previous_deployment = cell.deployment_id()
     fixed_ch = {"loom._migrations", "loom.storage_authority"}
@@ -260,7 +250,6 @@ async def _bootstrap(cell_clickhouse_databases, monkeypatch, tmp_path, dsn):
             )
         } <= backend_births
         final_ch, final_pg = await _catalog(ch, conn)
-        await _only_markers(ch)
         assert final_ch.keys() == baseline_ch.keys() and final_pg.keys() == baseline_pg.keys()
         _only_counts(
             final_ch,
@@ -312,8 +301,9 @@ async def _bootstrap(cell_clickhouse_databases, monkeypatch, tmp_path, dsn):
                 row["request_id"],
                 row["token_id"],
             ) == ("bootstrap-admin", "-", actor, "", "")
-            assert json.loads(row["subject"]) == {
-                "name": json.loads(row["subject"])["name"],
+            subject = json.loads(row["subject"])
+            assert subject.pop("name") in bots
+            assert subject == {
                 "key": True,
                 "issuer": "",
                 "max_access_token_s": machines.TOKEN_TTL,
@@ -358,19 +348,17 @@ async def _bootstrap(cell_clickhouse_databases, monkeypatch, tmp_path, dsn):
             await asyncio.to_thread(Path(evidence).write_text, encoded)
     finally:
         first = sys.exception()
-        for close in (
-            conn.close if conn is not None else None,
-            pg.close_pool,
-            ch.disconnect,
-        ):
-            if close is not None:
-                try:
-                    await close()
-                except BaseException as error:  # noqa: BLE001 — every owned close retains the first failure.
-                    if first is None:
-                        first = error
-                    else:
-                        first.add_note(f"bootstrap cleanup also failed: {type(error).__name__}")
+        closes = [pg.close_pool, ch.disconnect]
+        if conn is not None:
+            closes.insert(0, conn.close)
+        for close in closes:
+            try:
+                await close()
+            except BaseException as error:  # noqa: BLE001 — every owned close retains the first failure.
+                if first is None:
+                    first = error
+                else:
+                    first.add_note(f"bootstrap cleanup also failed: {type(error).__name__}")
         pg.expect_deployment(None)
         cell.set_deployment_id(previous_deployment)
         if first is not None:
