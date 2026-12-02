@@ -1028,18 +1028,26 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     would move the watermark back). A compiler-tier worker applies the delta its own
     build's harness wrote. In `tests/unit/test_code_scip_skipped_documents.py`, a
     converted upload with a skipped document fails under a worker that applies version 1
-    only and applies with its mark under N's. Only N's apply of a marked file empties its
-    mark, once every round of that apply has landed. N-1 neither reads nor empties a
-    mark. A round writes its symbols and its edges in separate inserts, so N-1's rows of
-    the file and its watermark writes cannot show that its apply of the file completed,
-    and N keeps counting the mark: after N-1 refreshes the file, and after an N-1 retry
-    whose edge insert failed followed by an N-1 watermark write over a window with no
-    change, the file reads stale and constructor coverage incomplete until N applies the
-    file again, by a delta that changes it or, for C++, by N's weekly full run. The
-    Python, TypeScript and Go tiers have no weekly full run, so for them the wait has no
-    upper bound: only a delta that changes the file ends it, and a file that never
-    changes reads stale until it does. A rollback and a roll forward do the same. A
-    marked file that N-1 deletes is never applied by N again, so N's next apply of the
+    only and applies with its mark under N's. N-1 neither reads nor empties a mark. A
+    round writes its symbols and its edges in separate inserts, so N-1's rows of the file
+    alone cannot show that its apply of the file completed, and a read keeps counting the
+    mark: after N-1 refreshes the file, and after an N-1 retry whose edge insert failed
+    followed by an N-1 watermark write over a window with no change, the file reads stale
+    and constructor coverage incomplete. N empties the mark when it applies the file,
+    once every round of that apply has landed, or in its worker's next pass of the tier,
+    which runs for every entry the tier owns, current or not, once N-1's apply is
+    published (`retire_published_marks` in `server/code/app/index/scip_delta.py`): the
+    file holds a compiler-tier row written after the mark, and the tier's watermark holds
+    another blob of the file than the mark's commit in the entry's mirror. Each build
+    moves a watermark only after a whole apply of the window from the one before, and
+    N-1 fails a run on a document it cannot read, so that watermark is a completed apply
+    of the file's current content. A file that never changes again therefore reads fresh
+    after one pass of N. A watermark written over a window with no change of the file
+    still holds the mark's blob, so the failed retry above keeps its mark until N applies
+    the file. The Go tier keeps its marks while it owes a module retry
+    (`scip_commit_go_retry`), since its watermark passed a module that did not build, and
+    a mirror that cannot answer keeps every mark. A rollback and a roll forward do the
+    same. A marked file that N-1 deletes is never applied by N again, so N's next apply of the
     tier empties its mark when the entry's mirror holds the delta's commit and the
     commit has no blob at that path; a mirror that cannot be read, or lacks the commit,
     keeps the mark.

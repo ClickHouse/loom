@@ -36,10 +36,11 @@ STALE_SAMPLE = STALE_SHOWN + 1
 
 def _marks_in_force(keys: str) -> str:
     """The paths of the non-empty `SCIP_STALE_PREFIX` rows whose `state_key` matches
-    `keys`. Only an apply that writes marks empties one (`_mark_stale`), once every round
-    of it has landed. A round writes its symbols and its edges in separate inserts, so
-    the rows and the watermark write of a build that predates the marks cannot show that
-    its apply of the file completed: they leave the mark counting."""
+    `keys`. Only a build that writes marks empties one: its apply of the file, once every
+    round of it has landed (`_mark_stale`), or its worker's pass once a later apply of
+    the file is published (`retire_published_marks`). A round writes its symbols and its
+    edges in separate inserts, so the rows of a build that predates the marks cannot
+    show alone that its apply of the file completed: a read leaves the mark counting."""
     return f"""
         -- `scip_stale:<tier>:<path>`; a path may hold ':' itself
         SELECT arrayStringConcat(arraySlice(splitByChar(':', state_key), 3), ':') AS path
@@ -565,8 +566,8 @@ class SymbolsMixin(CodeRepoBase):
         writes a file row when the file's bytes change, so a row newer than the
         watermark is content the compiler tier has not seen; a deleted or unknown file
         is a tree the compiler tier's rows no longer describe; a skipped document left
-        the rows of its earlier state, until this build applies the file again
-        (`_marks_in_force`)."""
+        the rows of its earlier state, until this build applies the file again or finds
+        a later apply of it published (`_marks_in_force`)."""
         if not paths:
             return set()
         asked = list(dict.fromkeys(paths))[:200]
@@ -597,8 +598,9 @@ class SymbolsMixin(CodeRepoBase):
 
     async def scip_stale_marks(self, org: str, ns: str, tier: str | None = None) -> set[str]:
         """The paths `tier` (every tier when None) holds marked stale
-        (`SCIP_STALE_PREFIX`): its last delta for each skipped the file's document, and no
-        apply of the file by this build has completed since (`_marks_in_force`)."""
+        (`SCIP_STALE_PREFIX`): its last delta for each skipped the file's document, and
+        this build has neither completed an apply of the file since nor found a later
+        apply of it published (`_marks_in_force`)."""
         prefix = f"{SCIP_STALE_PREFIX}{tier}:" if tier else SCIP_STALE_PREFIX
         rows = await self._ch.query_all(
             _marks_in_force("startsWith(state_key, {mark:String})"),
@@ -619,6 +621,41 @@ class SymbolsMixin(CodeRepoBase):
             {"org": org, "ns": ns, "mark": prefix, "limit": limit},
         )
         return {str(r["path"]) for r in rows}
+
+    async def scip_marks_rewritten(self, org: str, ns: str, tier: str) -> dict[str, str]:
+        """`tier`'s marks in force whose file holds a compiler-tier symbol or edge row
+        written after the mark, each path with the commit its mark holds: the marked files
+        an apply has written since, by either build (`retire_published_marks`)."""
+        rows = await self._ch.query_all(
+            """
+            WITH marks AS (
+                -- `scip_stale:<tier>:<path>`; a path may hold ':' itself
+                SELECT arrayStringConcat(arraySlice(splitByChar(':', state_key), 3), ':') AS path,
+                       state_value AS mark_commit, version AS marked
+                FROM loom.code_index_state FINAL
+                WHERE org = {org:String} AND namespace = {ns:String}
+                  AND startsWith(state_key, {mark:String}) AND state_value != ''
+            ),
+            written AS (
+                SELECT path, max(version) AS rewritten
+                FROM (
+                    SELECT path, version FROM loom.code_symbols
+                    WHERE org = {org:String} AND namespace = {ns:String} AND tier = 'scip'
+                      AND path IN (SELECT path FROM marks)
+                    UNION ALL
+                    SELECT path, version FROM loom.code_edges
+                    WHERE org = {org:String} AND namespace = {ns:String} AND tier = 'scip'
+                      AND path IN (SELECT path FROM marks)
+                )
+                GROUP BY path
+            )
+            SELECT marks.path AS path, marks.mark_commit AS mark_commit
+            FROM marks INNER JOIN written ON written.path = marks.path
+            WHERE written.rewritten > marks.marked
+            """,
+            {"org": org, "ns": ns, "mark": f"{SCIP_STALE_PREFIX}{tier}:"},
+        )
+        return {str(r["path"]): str(r["mark_commit"]) for r in rows}
 
     async def live_scip_paths(self, org: str, ns: str) -> set[str]:
         """Every path holding a live compiler-tier symbol row:

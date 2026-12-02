@@ -102,7 +102,9 @@ async def run_tier[R: TierResult](
     `health_tier` record (default: `producer`; `tier_health.record`): a failure, or a
     success unless `run_repo` returned False (it attempted nothing: the entry was not
     due) or added a skip. An entry the tier does not own drops its record
-    (`tier_health.forget`)."""
+    (`tier_health.forget`). Before `run_repo`, even for an entry already current, the
+    stale marks an earlier apply has since published are emptied
+    (`retire_published_marks`)."""
     from server.code.domain.index.repos import configured_repos
     from server.code.store.index import CodeRepo
 
@@ -114,7 +116,8 @@ async def run_tier[R: TierResult](
         # The watermark reset is one of the entry's writes: under its lock too.
         skips = len(result.skipped)
         try:
-            ran = await run_repo(repo, cfg, result) is not False  # False: leave the record
+            # False: leave the record
+            ran = await _attempt(repo, cfg, result, run_repo, producer, watermark)
         except BaseUnknown as e:
             # Not a failure to report: the next run indexes in full.
             await restart_full(repo, cfg, watermark, e, result.errors)
@@ -164,6 +167,23 @@ async def run_tier[R: TierResult](
         log_pass_errors(logger, worker, result.errors)
         rec.outcome = tier_outcome(result, **(extras(result) if extras else {}))
     return result
+
+
+async def _attempt[R: TierResult](
+    repo: CodeRepo,
+    cfg: RepoConfig,
+    result: R,
+    run_repo: Callable[[CodeRepo, RepoConfig, R], Awaitable[bool | None]],
+    producer: str,
+    watermark: str,
+) -> bool:
+    """One entry's work, once the tier's stale marks an earlier apply has since
+    published are emptied (`retire_published_marks`): False when `run_repo` attempted
+    nothing."""
+    from server.code.app.index.scip_delta import retire_published_marks
+
+    await retire_published_marks(repo, cfg.org, cfg.namespace, producer, watermark)
+    return await run_repo(repo, cfg, result) is not False
 
 
 async def _gc_checkout(cfg: RepoConfig, producer: str) -> None:
