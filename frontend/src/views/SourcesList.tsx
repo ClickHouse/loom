@@ -219,7 +219,12 @@ function ScopedSourcesList({
   // end refused does not leave the section hidden.
   useAbortableEffect(
     async (signal, live) => {
-      if (expired) return;
+      if (expired) {
+        // A read the session's end cut short clears its busy marks; sign-in reads again.
+        setReading(false);
+        setReloadingItems(false);
+        return;
+      }
       setReading(true);
       try {
         const r = await listKnowledgeSources(id, { signal });

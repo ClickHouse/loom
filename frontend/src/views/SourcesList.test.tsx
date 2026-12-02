@@ -175,6 +175,32 @@ describe("SourcesList", () => {
     panel.remove();
   });
 
+  it("shows the read after sign-in as busy, and no read while the session is ended", async () => {
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
+    let finish!: (value: typeof LISTED) => void;
+    sources.listKnowledgeSources
+      .mockResolvedValueOnce(LISTED)
+      .mockReturnValueOnce(new Promise<typeof LISTED>(() => {}))
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+      );
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    expect(await screen.findByText("design-docs")).toBeInTheDocument();
+    const refresh = screen.getByRole("button", { name: "Refresh sources" });
+    await userEvent.click(refresh);
+    await waitFor(() => expect(refresh).toHaveAttribute("aria-busy", "true"));
+    // The session ends during the read: it is cut short and nothing reads as busy.
+    act(() => useStore.setState({ sessionExpired: true }));
+    await waitFor(() => expect(refresh).not.toHaveAttribute("aria-busy", "true"));
+    act(() => useStore.setState({ sessionExpired: false }));
+    await waitFor(() => expect(refresh).toHaveAttribute("aria-busy", "true"));
+    await act(async () => finish(LISTED));
+    await waitFor(() => expect(refresh).not.toHaveAttribute("aria-busy", "true"));
+    expect(sources.listKnowledgeSources).toHaveBeenCalledTimes(3);
+  });
+
   it("keeps the list it showed when a re-read answers 401", async () => {
     useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
     sources.listKnowledgeSources
