@@ -1,7 +1,8 @@
 """The router's directory against a real Postgres (server/router/directory.py,
 schemas/router_migrations/): its migrations, one org placed once by two cells asking at
 the same moment, the quota held under concurrency, placements no statement can change,
-readiness on the columns the build reads, and the operator's changes with their audit.
+readiness on the columns the build reads, a cell's capacity read, and the operator's
+changes with their audit.
 Needs LOOM_ROUTER_PG_DSN: a database of its own, never a cell's."""
 
 from __future__ import annotations
