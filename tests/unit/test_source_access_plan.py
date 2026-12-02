@@ -14,6 +14,7 @@ from server.core import request_work
 from server.knowledge.app import source_access as app
 from server.knowledge.domain.access_list import AccessList, to_json
 from server.knowledge.domain.serving import Serving
+from server.knowledge.domain.source_bindings import WORKER_HISTORY
 from server.knowledge.store.source_access import active_sources
 from server.operations.base import Role
 
@@ -90,7 +91,7 @@ def _registry(marked: dict[str, bool]) -> AsyncMock:
 
     async def answer(statement, *, params):
         assert params == {"org": "acme", "names": ["docs"]}
-        if marked["now"] and "AND NOT (source_kind = 'mcp' OR kind = 'mcp'" in statement:
+        if marked["now"] and f"NOT {WORKER_HISTORY}" in statement:
             return []
         return [
             {"namespace": "docs", "name": "source", "credential_mode": "shared", "source_id": SID}
