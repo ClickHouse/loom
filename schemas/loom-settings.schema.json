@@ -329,9 +329,10 @@
         },
         "capacity_read_max_execution_s": {
           "default": 2.0,
+          "maximum": 3600.0,
           "minimum": 0.001,
           "type": "number",
-          "description": "Native capacity statement deadline, seconds, in ClickHouse and Postgres; at least 1 ms."
+          "description": "Native capacity statement deadline, seconds, in ClickHouse and Postgres; 1 ms..1 h."
         },
         "capacity_rollup_max_lag_s": {
           "default": 300.0,

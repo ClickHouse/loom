@@ -7,6 +7,7 @@ from __future__ import annotations
 import contextlib
 import json
 import uuid
+from datetime import UTC, datetime, timedelta
 
 import asyncpg
 import pytest
@@ -48,10 +49,47 @@ async def test_capacity_statements_run_on_migrated_stores(
             await ch.connect()
             await boot.require_storage_authority(ch)
 
+            # The window is the five whole minutes ending a minute before the watermark's
+            # minute: both edge minutes inside it count, the minutes just outside do not.
+            # The rollup's own refresh writes a watermark every minute: this one, an hour
+            # ahead, is the newest.
+            mark = datetime.now(UTC).replace(microsecond=0, tzinfo=None) + timedelta(hours=1)
+            until = mark.replace(second=0) - timedelta(minutes=1)
+            sli = [
+                {
+                    "minute": mark.replace(second=0),
+                    "slo_class": "",
+                    "operation": "",
+                    "requests": 0,
+                    "server_errors": 0,
+                    "ingested_hwm": mark,
+                },
+            ]
+            for minute, operation, requests, errors in (
+                (until - timedelta(minutes=6), "memory.set", 100, 0),  # before the window
+                (until - timedelta(minutes=5), "memory.set", 10, 0),  # its first minute
+                (until - timedelta(minutes=1), "memory.set", 10, 3),  # its last, 3 failed
+                (until - timedelta(minutes=3), "memory.bulk_set", 4, 0),
+                (until - timedelta(minutes=3), "memory.search", 50, 0),  # not a write
+                (until, "memory.set", 100, 0),  # the minute after the window
+            ):
+                sli.append(
+                    {
+                        "minute": minute,
+                        "slo_class": "standard",
+                        "operation": operation,
+                        "requests": requests,
+                        "server_errors": errors,
+                        "ingested_hwm": mark,
+                    }
+                )
+            await ch.insert("loom_telemetry.sli_minute", sli)
             rates = await capacity.write_requests(ch=ch)
             assert rates is not None
-            assert (rates["single_requests"], rates["bulk_requests"]) == (0, 0)
-            assert rates["observed_at"] is not None
+            assert rates["window_end"] == until and rates["window_start"] == until - timedelta(
+                minutes=5
+            )
+            assert (rates["single_requests"], rates["bulk_requests"]) == (17, 4)
 
             heads = await capacity.live_heads("acme", "work", scope=WHOLE_NAMESPACE, ch=ch)
             assert heads is not None and heads["n"] == 0
@@ -105,10 +143,26 @@ async def test_capacity_statements_run_on_migrated_stores(
             await ch.insert(
                 "loom.memory",
                 [
-                    {"org": "acme", "namespace": "work", "user_id": "u1", "memory_key": key}
-                    for key in ("m0", "m1", "m2")
+                    {
+                        "org": "acme",
+                        "namespace": "work",
+                        "user_id": "u1",
+                        "memory_key": key,
+                        "status": status,
+                        "tombstoned_at": tombstoned,
+                    }
+                    for key, status, tombstoned in (
+                        ("m0", "active", None),
+                        ("m1", "active", None),
+                        ("m2", "conflicted", None),
+                        # Neither is served: a tombstone and a superseded row.
+                        ("gone", "active", datetime(2026, 1, 1)),
+                        ("old", "superseded", None),
+                    )
                 ],
             )
+            heads = await capacity.live_heads("acme", "work", scope=WHOLE_NAMESPACE, ch=ch)
+            assert heads is not None and heads["n"] == 3
             monkeypatch.setattr(settings, "capacity_scope_max_rows", 1)
             heads = await capacity.live_heads("acme", "work", scope=WHOLE_NAMESPACE, ch=ch)
             assert heads is not None and heads["n"] == 2

@@ -2345,14 +2345,16 @@ defaults to one million and can be lowered; it is separate from the vector servi
 ClickHouse reads enforce `LOOM_CAPACITY_READ_MAX_BYTES` for read bytes and memory and
 `LOOM_CAPACITY_READ_MAX_EXECUTION_S` for execution, with throw semantics; their defaults are
 64 MiB and two seconds. They set no physical-row ceiling, so a count past the threshold
-reports `at_least` rather than failing. Postgres uses a read-only transaction, the same
-native deadline, reported as `scan_limit_hit` when it cancels the statement, and
-`LOOM_CAPACITY_PG_WORK_MEM_MIB`, default 4 MiB, for working memory.
-`LOOM_CAPACITY_OBSERVATION_TIMEOUT_S` bounds each read and scope authorization outside the
-store, default three seconds. A failed budget reports `unknown` rather than a false zero.
-`FINAL` can scan more physical versions than its logical output, and native limits can
-overshoot by processing blocks. Separate point-in-time observations are not a commit
-admission count or a quota decision.
+reports `at_least` rather than failing. The byte or time budget can still stop a read before
+the threshold, notably at the one-million default, which reports `unknown`
+(`scan_limit_hit`); a lower threshold reaches `at_least` on a larger scope. Postgres uses a
+read-only transaction, the same native deadline, reported as `scan_limit_hit` when it
+cancels the statement, and `LOOM_CAPACITY_PG_WORK_MEM_MIB`, default 4 MiB, for working
+memory. `LOOM_CAPACITY_OBSERVATION_TIMEOUT_S` bounds each read and scope authorization
+outside the store, default three seconds. A failed budget reports `unknown` rather than a
+false zero. `FINAL` can scan more physical versions than its logical output, and native
+limits can overshoot by processing blocks. Separate point-in-time observations are not a
+commit admission count or a quota decision.
 
 Capacity observations share the existing diagnostic rate bucket and permit one
 expensive observation per process. A concurrent request receives unavailable

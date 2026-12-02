@@ -1759,7 +1759,7 @@ Telemetry, audit, tracing and the ops surface.
 | `LOOM_CAPACITY_ROLLUP_MAX_LAG_S` | `float` | `300.0` |  | Maximum SLI watermark age for capacity rates, seconds; older evidence is unknown. |
 | `LOOM_CAPACITY_OBSERVATION_TIMEOUT_S` | `float` | `3.0` |  | Outer deadline for one capacity read or scope authorization, seconds; expiry is unknown. |
 | `LOOM_CAPACITY_SCOPE_MAX_ROWS` | `int` | `1000000` |  | Rows a capacity count reads before it reports at_least; 1..1M, not a write quota. |
-| `LOOM_CAPACITY_READ_MAX_EXECUTION_S` | `float` | `2.0` |  | Native capacity statement deadline, seconds, in ClickHouse and Postgres; at least 1 ms. |
+| `LOOM_CAPACITY_READ_MAX_EXECUTION_S` | `float` | `2.0` |  | Native capacity statement deadline, seconds, in ClickHouse and Postgres; 1 ms..1 h. |
 | `LOOM_CAPACITY_READ_MAX_BYTES` | `int` | `67108864` |  | Bytes one capacity read may scan or allocate in ClickHouse; at least 1 byte. |
 | `LOOM_CAPACITY_PG_WORK_MEM_MIB` | `int` | `4` |  | MiB of Postgres working memory for capacity statements; at least 1 MiB. |
 | `LOOM_AUDIT_VERIFY_MAX_ROWS_PER_PASS` | `int` | `500000` | live | Most audit rows one verifier pass checks; past it the newest go unchecked and the pass says so. |

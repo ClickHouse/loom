@@ -25,6 +25,7 @@ from server.settings import settings
 
 if TYPE_CHECKING:
     from server.auth.jwt import AuthInfo
+    from server.identity.domain.read_scope import ReadFilters
 
 log = logging.getLogger(__name__)
 
@@ -501,7 +502,7 @@ async def _capacity_observation(
         return await capacity.observe(scope_refused=True, org=org, namespace=namespace)
     assert org is not None and namespace is not None
 
-    async def authorized_scope() -> Any:
+    async def authorized_scope() -> ReadFilters:
         # Called inside the single-observer guard, before any scope count. It
         # never places or records an org, even while the cell is recording.
         if not await tenancy.is_held(org):

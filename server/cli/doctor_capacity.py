@@ -6,22 +6,22 @@ import argparse
 import asyncio
 import sys
 from datetime import UTC, datetime
-from typing import Any
 
 from server.cli import cell as cell_cli
 from server.cli import doctor_cell
 from server.cli._ch import connect_declared, disconnect, reads
 from server.cli.doctor import FAIL, PASS, WARN
 from server.core import cell, pg, pg_profile
+from server.core.cell_identity import is_cell_name
 from server.core.ch import get_client
-from server.identity.domain.read_scope import WHOLE_NAMESPACE
+from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.app import capacity
 from server.settings import settings
 
 
 def _placement() -> tuple[str, str, str]:
     """Use the existing operator read; no cell credential or quota mutation."""
-    if not settings.cell or not cell.NAME.fullmatch(settings.cell):
+    if not is_cell_name(settings.cell):
         return "capacity_placement", WARN, "unavailable: no configured cell"
     router = cell_cli.operator_router(argparse.Namespace(router=None))
     if isinstance(router, str):
@@ -81,7 +81,7 @@ async def _observe(org: str | None, namespace: str | None) -> dict[str, object]:
             if cell.cli_gate_reason():
                 raise ValueError("configured stores do not match the cell")
 
-        async def authorized_scope() -> Any:
+        async def authorized_scope() -> ReadFilters:
             if org and not await tenancy.is_held(org):
                 raise PermissionError("scope unavailable")
             return WHOLE_NAMESPACE

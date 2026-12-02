@@ -81,8 +81,6 @@ async def _rates(ch: _CHClient | None) -> dict[str, object]:
                 "observed_at": observed.isoformat(),
                 "lag_s": lag,
             }
-        if end > mark:
-            raise ValueError("invalid rollup window")
         single, bulk = row["single_requests"], row["bulk_requests"]
         if any(type(n) is not int or n < 0 for n in (single, bulk)):
             raise ValueError("invalid request count")
@@ -109,7 +107,7 @@ async def _rates(ch: _CHClient | None) -> dict[str, object]:
         return _unknown(source)
 
 
-async def _count(read: Any, source: str) -> dict[str, object]:
+async def _count(read: Awaitable[dict[str, Any] | None], source: str) -> dict[str, object]:
     started = time.monotonic()
     try:
         async with asyncio.timeout(settings.capacity_observation_timeout_s):
