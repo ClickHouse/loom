@@ -147,9 +147,7 @@ async def test_two_branches_of_one_repository_compared_tip_to_tip(
     _git(root, "init", "-q", "-b", "main")
     _git(root, "config", "user.email", "it@example.com")
     _git(root, "config", "user.name", "it")
-    trunk_commit = _commit(
-        root, {"src/lib.py": _LIB, "src/old.py": _OLD, "src/same.py": _SAME}
-    )
+    trunk_commit = _commit(root, {"src/lib.py": _LIB, "src/old.py": _OLD, "src/same.py": _SAME})
     _git(root, "checkout", "-q", "-b", "feature")
     feature_commit = _commit(
         root, {"src/lib.py": _LIB_FEATURE, "src/old.py": None, "src/new.py": _NEW}
@@ -159,7 +157,11 @@ async def test_two_branches_of_one_repository_compared_tip_to_tip(
     other_commit = _commit(root, {"src/lib.py": _LIB_OTHER, "src/elsewhere.py": _ELSEWHERE})
 
     tag = os.urandom(3).hex()
-    ns = {"main": f"code-bd-main-{tag}", "feature": f"code-bd-feat-{tag}", "other": f"code-bd-oth-{tag}"}
+    ns = {
+        "main": f"code-bd-main-{tag}",
+        "feature": f"code-bd-feat-{tag}",
+        "other": f"code-bd-oth-{tag}",
+    }
     commits = {"main": trunk_commit, "feature": feature_commit, "other": other_commit}
 
     def entry(branch: str) -> RepoConfig:
