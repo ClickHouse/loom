@@ -61,7 +61,8 @@ class _Directory:
             raise OSError("private directory address")
         if self.row is None:
             return None
-        # The columns the statement selects, as the driver would return them.
+        # The columns `Capacity` holds; the statement itself runs in
+        # tests/integration/test_router_directory_pg.py.
         selected = {f.name for f in dataclasses.fields(directory.Capacity)}
         row = {**dataclasses.asdict(self.row), "observed_at": OBSERVED}
         return {key: value for key, value in row.items() if key in selected}

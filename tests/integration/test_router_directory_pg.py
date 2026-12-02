@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import uuid
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import ANY
 from urllib.parse import urlsplit, urlunsplit
@@ -219,6 +220,36 @@ async def test_the_directory_places_once_and_holds_the_quota(dsn: str) -> None:
     finally:
         await conn.close()
         await directory.close()
+
+
+@pytest.mark.asyncio
+async def test_a_cells_capacity_read_returns_its_limits_and_the_statement_time(
+    dsn: str,
+) -> None:
+    import asyncpg
+
+    await directory.migrate()
+    name = f"it-{uuid.uuid4().hex[:8]}"
+    conn = await asyncpg.connect(dsn)
+    try:
+        await _cell(conn, name, limit=5)
+    finally:
+        await conn.close()
+    before = datetime.now(UTC)
+    found = await directory.capacity(name)
+    assert found is not None
+    assert (found.cell, found.deployment_id, found.placed, found.placements_max) == (
+        name,
+        f"dep-{name}",
+        0,
+        5,
+    )
+    assert found.closed is False and found.credential_next_sha256 is None
+    assert found.holds(hashlib.sha256(name.encode()).hexdigest())
+    assert found.observed_at.tzinfo is not None and found.observed_at >= before - timedelta(
+        seconds=5
+    )
+    assert await directory.capacity(f"it-{uuid.uuid4().hex[:8]}") is None
 
 
 @pytest.mark.asyncio
