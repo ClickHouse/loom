@@ -667,6 +667,19 @@ async def persist_namespace_calibration(org: str, namespace: str, c: Calibration
     clear_ns_overrides()
 
 
+def _row_names_served_space(stored: str, served: str) -> bool:
+    """Whether a namespace row's `embedder_model` is the served embedding space's.
+
+    A fingerprinted value is compared by `shared_key`. A bare label is a row the build
+    before the fingerprint wrote: it keeps serving when the label is the served one, so
+    a replica of that build and this one read the same thresholds through a rolling
+    upgrade. Such a row cannot tell an endpoint or width change under the same label;
+    the next calibration of the namespace (`code.calibrate`, or the worker when it is
+    enabled) writes the fingerprinted value and ends that blind spot.
+    """
+    return stored in (shared_key(served), served)
+
+
 async def get_namespace_calibration(org: str, namespace: str) -> CalibrationResult | None:
     """Per-namespace calibration override from
     `loom.namespace_calibration_result`, else None (caller falls through
@@ -718,10 +731,9 @@ async def get_namespace_calibration(org: str, namespace: str) -> CalibrationResu
 
     # A row written under another embedding space (another model, or the same label at
     # another endpoint or width) describes another cosine scale: it reads as missing, so
-    # the cluster calibration serves until the namespace is recalibrated. A row that
-    # holds a bare model label names no space, so it reads as missing too.
+    # the cluster calibration serves until the namespace is recalibrated.
     served = _served_model()
-    if row is None or str(row["embedder_model"]) != shared_key(served):
+    if row is None or not _row_names_served_space(str(row["embedder_model"]), served):
         _ns_overrides[key] = None
         _ns_negative_at[key] = time.monotonic()
         return None

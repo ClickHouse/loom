@@ -1,7 +1,8 @@
 """`code_calibration` calibrates a code namespace once it is embedded and has no
 calibration row under the served embedder, one namespace a pass; and a row written
 under another embedding space (another model, or the same label at another endpoint or
-width) reads as missing."""
+width) reads as missing; a row that holds a bare label, written before the fingerprint,
+keeps serving while the label is the served one."""
 
 from __future__ import annotations
 
@@ -344,11 +345,38 @@ async def test_a_rebuild_that_keeps_the_model_label_reads_the_row_as_missing(
     assert world.calibrated == ["a"]
 
 
-async def test_a_row_written_before_the_space_joined_the_key_reads_as_missing(
+async def test_a_bare_label_row_under_the_served_label_is_served(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A row that holds the bare model label does not name its space: it is recalibrated once."""
+    """A row the build before the fingerprint wrote holds the bare label: while that is the
+    served label it keeps serving, so replicas of both builds read the same thresholds."""
     _namespaces(monkeypatch, {"a": (0, 5)}, {"a": SERVED})
+    row = await ec.get_namespace_calibration(ORG, "a")
+    assert row is not None and row.embedder_model == SERVED
+    await _pass()
+    assert world.calibrated == []
+
+
+async def test_a_bare_label_row_under_another_label_reads_as_missing(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _namespaces(monkeypatch, {"a": (0, 5)}, {"a": "m-old"})
     assert await ec.get_namespace_calibration(ORG, "a") is None
     await _pass()
     assert world.calibrated == ["a"]
+
+
+async def test_a_legacy_row_keeps_its_thresholds_while_the_worker_is_off(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.code.app.common import resolve_code_thresholds
+
+    _namespaces(monkeypatch, {"a": (0, 5)}, {"a": SERVED})
+    assert "code_calibration" not in [s.name for s in registry.enabled_workers()]
+    legacy = await resolve_code_thresholds(ORG, "a")
+    ec.clear_ns_overrides()
+    monkeypatch.setattr("server.core.ch.get_client", lambda: _CH({"a": _stored(SERVED)}))
+    assert await resolve_code_thresholds(ORG, "a") == legacy
+    ec.clear_ns_overrides()
+    monkeypatch.setattr("server.core.ch.get_client", lambda: _CH({}))
+    assert await resolve_code_thresholds(ORG, "a") != legacy
