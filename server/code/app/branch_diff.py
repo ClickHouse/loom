@@ -98,12 +98,13 @@ async def handle_code_branch_diff(input: CodeBranchDiffInput) -> CodeBranchDiffO
         )
     paths = files.paths
     read_paths = paths[:MAX_DEFINITION_PATHS]
+    model = _chunk_model()
     with code_span("branch_diff.definitions", route="branch_diff") as sp:
         head_symbols, base_symbols, head_fps, base_fps = await asyncio.gather(
             repo.live_symbols_for_paths(org, ns, read_paths, _TIER),
             repo.live_symbols_for_paths(org, against, read_paths, _TIER),
-            repo.definition_fingerprints(org, ns, read_paths),
-            repo.definition_fingerprints(org, against, read_paths),
+            repo.definition_fingerprints(org, ns, read_paths, model),
+            repo.definition_fingerprints(org, against, read_paths, model),
         )
         changes, moved = diff_definitions(head_symbols, base_symbols, head_fps, base_fps)
         span_attrs(sp, paths=len(read_paths), definitions=len(changes))
@@ -234,6 +235,14 @@ def _unknown(reason: str) -> BranchDiffDivergence:
     return BranchDiffDivergence(state="unknown", reason=reason)
 
 
+def _chunk_model() -> str:
+    """The embedding model label the indexer writes chunk rows under, which leads the
+    chunk table's key after the namespace."""
+    from server.embedding.embedder import get_embedder
+
+    return str(get_embedder().model_name)
+
+
 def _side(org: str, ns: str, commit: str) -> BranchDiffSide:
     from server.code.domain.index.repos import repo_for_namespace
 
@@ -360,7 +369,7 @@ async def _overlap_with(
     ]
     symbols, fps = await asyncio.gather(
         repo.live_symbols_for_paths(org, sibling, differing, _TIER),
-        repo.definition_fingerprints(org, sibling, differing),
+        repo.definition_fingerprints(org, sibling, differing, _chunk_model()),
     )
     there, _moved = diff_definitions(
         symbols, {p: base.symbols.get(p, []) for p in differing}, fps, base.fingerprints

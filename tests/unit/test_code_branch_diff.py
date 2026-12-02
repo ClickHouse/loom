@@ -46,6 +46,7 @@ class FakeRepo:
         self.fps: dict[str, dict[tuple[str, str], str]] = {}
         # index-state rows other than `git_head`, per namespace
         self.state: dict[str, dict[str, str]] = {}
+        self.fp_models: set[str] = set()
         self.reads: list[str] = []
 
     async def get_state(self, org: str, ns: str, key: str) -> str:
@@ -77,8 +78,9 @@ class FakeRepo:
         self.reads.append(f"symbols:{ns}")
         return {p: list(self.symbols.get(ns, {}).get(p, [])) for p in paths}
 
-    async def definition_fingerprints(self, org, ns, paths):
+    async def definition_fingerprints(self, org, ns, paths, model=""):
         self.reads.append(f"fingerprints:{ns}")
+        self.fp_models.add(model)
         return {k: v for k, v in self.fps.get(ns, {}).items() if k[0] in paths}
 
 
@@ -367,6 +369,15 @@ async def test_cleared_cursors_leave_the_pair_stable(world) -> None:
     fake.state[FEATURE] = {SLICE_KEY: "", CURSOR_KEY: ""}
     out = await branch_diff.handle_code_branch_diff(call())
     assert out.heads_stable
+
+
+@pytest.mark.asyncio
+async def test_fingerprints_are_read_under_the_served_embedding_model(world) -> None:
+    from server.embedding.embedder import get_embedder
+
+    fake, _ = world
+    await branch_diff.handle_code_branch_diff(call(overlaps=True))
+    assert fake.fp_models == {get_embedder().model_name}
 
 
 @pytest.mark.asyncio

@@ -441,19 +441,18 @@ class FilesMixin(CodeRepoBase):
         return out
 
     async def definition_fingerprints(
-        self, org: str, ns: str, paths: list[str]
+        self, org: str, ns: str, paths: list[str], embedding_model: str
     ) -> dict[tuple[str, str], str]:
-        """(path, symbol_id) -> one hash over the content hashes of the live chunks that
-        carry that definition's text, in line order: a function or container chunk is the
-        definition's by its first tag, and a packed chunk (kind `other`, the SQL statement
-        records) is every tagged statement's, since its text cannot say which statement
-        changed. It differs when any line of the definition's text differs and stays equal
-        when the definition only moved, since a chunk's hash covers its text and not its
-        position. A container's skeleton chunk lists the body-less declarations inside it
-        after its own id, so a declaration is not read from it and has no fingerprint,
-        and an edit to one declaration leaves its siblings' hashes alone. A definition
-        no chunk owns is absent. One read per 500 paths, a range of the (org,
-        namespace, embedding_model, path) key."""
+        """(path, symbol_id) -> one hash over the content hashes of the live chunks under
+        `embedding_model` that carry that definition's text, in line order: a function or
+        container chunk is the definition's by its first tag, and a packed chunk (kind `other`,
+        the SQL statement records) is every tagged statement's, since its text cannot say which
+        statement changed. It differs when any line of the definition's text differs and stays
+        equal when the definition only moved, since a chunk's hash covers its text and not its
+        position. A container's skeleton chunk lists the body-less declarations inside it after
+        its own id, so a declaration is not read from it and has no fingerprint, and an edit to
+        one declaration leaves its siblings' hashes alone. A definition no chunk owns is absent.
+        One read per 500 paths, a range of the (org, namespace, embedding_model, path) key."""
         out: dict[tuple[str, str], str] = {}
         for batch in _batched(sorted(set(paths)), 500):
             rows = await self._ch.query_all(
@@ -467,12 +466,13 @@ class FilesMixin(CodeRepoBase):
                            start_line, toString(content_hash) AS h
                     FROM loom.code_chunks FINAL
                     WHERE org = {org:String} AND namespace = {ns:String}
+                      AND embedding_model = {model:String}
                       AND path IN {paths:Array(String)} AND tombstoned_at IS NULL
                       AND content_hash != '' AND notEmpty(symbol_ids)
                 )
                 GROUP BY path, sid
                 """,
-                {"org": org, "ns": ns, "paths": batch},
+                {"org": org, "ns": ns, "model": embedding_model, "paths": batch},
             )
             for r in rows:
                 out[(str(r["path"]), str(r["sid"]))] = str(r["fp"])

@@ -424,3 +424,36 @@ async def test_a_paused_slice_in_the_store_makes_the_pair_unstable(
     assert out.head.git_head == commits["feature"] and not out.heads_stable
     await repo.set_state(ORG, ns["feature"], SLICE_KEY, "")
     assert (await handle_code_branch_diff(ask)).heads_stable
+
+
+async def test_chunks_of_another_embedding_model_do_not_change_a_fingerprint(
+    ch_client, tmp_path, monkeypatch
+) -> None:
+    """A namespace can hold live chunks of a second embedding model (a re-embed in
+    flight). Its rows carry their own content hashes; the fingerprint reads the served
+    model's rows only, so they never mark an unchanged definition as edited."""
+    from server.code.api.models_branch import CodeBranchDiffInput
+    from server.code.app.branch_diff import handle_code_branch_diff
+    from server.core.ch import get_client
+
+    await get_client().connect()
+    root, commits = await _two_branches(tmp_path, "models", "\n\ndef extra():\n    return 7\n")
+    ns = await _index_branches(monkeypatch, root, "models", commits)
+    _all_readable(monkeypatch)
+    await get_client().execute(
+        """
+        INSERT INTO loom.code_chunks
+        SELECT * REPLACE (
+            concat(embedding_model, '-next') AS embedding_model,
+            reverse(content_hash) AS content_hash
+        )
+        FROM loom.code_chunks FINAL
+        WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL
+        """,
+        {"org": ORG, "ns": ns["feature"]},
+    )
+    out = await handle_code_branch_diff(
+        CodeBranchDiffInput(org=ORG, namespace=ns["feature"], against=ns["main"])
+    )
+    assert out.files_changed == ["src/lib.py"]
+    assert [(_name(d.qualified_name), d.change) for d in out.definitions] == [("extra", "added")]
