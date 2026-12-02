@@ -314,9 +314,10 @@ async def delete_pg_memory_by_user(org: str, user_id: str) -> int:
 async def _erase_knowledge(org: str, namespaces: list[str] | None, user_id: str | None) -> int:
     """The scope's knowledge heads, deliveries, ingestion jobs and dataset catalog rows
     (`loom.knowledge_heads`, `loom.knowledge_deliveries`, `loom.knowledge_jobs`,
-    `loom.knowledge_datasets`) out of Postgres, their documents' ids kept as deletion
-    evidence, then the wait for the publishers of those deliveries, so the documents step
-    below finds every copy they could land."""
+    `loom.knowledge_datasets`) and its source worker enrollment, account, approval and
+    reader rows (`_PG_WORKER_METADATA`) out of Postgres, their documents' ids kept as
+    deletion evidence, then the wait for the publishers of those deliveries, so the
+    documents step below finds every copy they could land."""
     removed, leases = await _after_deadlocks(_erase_knowledge_once, org, namespaces, user_id)
     await pg.wait_out(leases)
     return removed
