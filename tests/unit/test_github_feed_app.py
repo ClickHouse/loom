@@ -191,7 +191,11 @@ async def test_uncertain_content_write_keeps_send_claim_and_checkpoint(env, monk
 
 
 @pytest.mark.asyncio
-async def test_another_deployment_refuses_before_provider_read(env, monkeypatch):
+@pytest.mark.parametrize("configured", [True, False])
+async def test_another_deployment_refuses_before_provider_read(env, monkeypatch, configured):
+    if not configured:
+        # Its ownership is refused first, not reported as a repository to configure.
+        monkeypatch.setattr(app.store, "repository", AsyncMock(return_value=None))
     monkeypatch.setattr(
         app.store,
         "owner",
