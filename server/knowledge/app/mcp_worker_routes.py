@@ -88,9 +88,9 @@ class WorkerRoutes:
 @asynccontextmanager
 async def open_worker_routes(routes: tuple[WorkerRoute, ...]) -> AsyncIterator[WorkerRoutes]:
     """Create one bounded client pool per configured worker and close them on shutdown."""
-    # The routes file bounds the worker count; a worker appears once.
+    # A worker appears once.
     if len({route.worker_id for route in routes}) != len(routes):
-        raise ValueError("invalid source worker route count")
+        raise ValueError("duplicate source worker id")
     async with AsyncExitStack() as stack:
         channels = {}
         profiles = {}

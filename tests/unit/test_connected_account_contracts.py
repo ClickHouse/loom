@@ -262,6 +262,41 @@ async def test_owner_deletion_keeps_worker_rows_written_after_the_cutoff(
     assert erased == ([] if before == "kept" else [("handle", before), ("person", before)])
 
 
+async def test_owner_deletion_reads_an_alias_tied_owners_spellings_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.knowledge.store import pg_mcp_worker_enrollment as worker_accounts
+
+    reads: list[tuple[str, str]] = []
+
+    async def nothing(*args: object, **kwargs: object) -> list:
+        return []
+
+    async def identities(*, org: str | None = None) -> list[tuple[str, str]]:
+        return [("team", "handle")]
+
+    async def verified_spellings(org: str, subject: str) -> list[str]:
+        reads.append((org, subject))
+        return [subject, "person@example.com"]
+
+    async def outright(spellings: list[str], **kwargs: object) -> dict[str, int | None]:
+        return dict.fromkeys(spellings)
+
+    async def erase_subject(org: str, subject: str, *, before: int | None = None) -> int:
+        return 1
+
+    # The tied owner is in both registries; its connected account is gone already.
+    monkeypatch.setattr(store, "owned", nothing)
+    monkeypatch.setattr(store, "owner_identities", identities)
+    monkeypatch.setattr(worker_accounts, "owners", nothing)
+    monkeypatch.setattr(worker_accounts, "owner_identities", identities)
+    monkeypatch.setattr(accounts.aliases, "verified_spellings", verified_spellings)
+    monkeypatch.setattr(accounts.revocation, "cutoffs", outright)
+    monkeypatch.setattr(worker_accounts, "erase_subject", erase_subject)
+    await accounts.stop_subjects(["person@example.com"], erase_owner=True, respect_cutoff=True)
+    assert reads == [("team", "handle")]
+
+
 async def test_owner_scan_refuses_truncation_and_reseal_page_uses_configured_bound(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
