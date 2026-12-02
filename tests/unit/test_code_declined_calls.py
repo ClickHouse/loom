@@ -128,7 +128,7 @@ class _Repo:
     async def coverage_files_for(self, org, ns, paths):
         return {}
 
-    async def pr_history_for(self, org, ns, *, paths, limit, offset=0):
+    async def pr_history_for(self, org, ns, *, paths, limit):
         return []
 
     async def reviewers_by_pr(self, org, ns, pr_numbers):

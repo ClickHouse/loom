@@ -708,9 +708,15 @@ class CodeHistoryInput(_CodeIdentity):
     numbers: list[int] = Field(default_factory=list, max_length=3)
     # At most this many PRs (1–50).
     limit: int = Field(default=5, ge=1, le=pr_reviews.MAX_PRS)
-    # Path / symbol lookups: skip this many of the newest PRs (0–10,000), to page back
-    # `limit` at a time; a ledger change between two pages can shift a row across them.
-    offset: int = Field(default=0, ge=0, le=10_000)
+    offset: int = Field(
+        default=0,
+        ge=0,
+        le=10_000,
+        description=(
+            "path / symbol lookups: skip this many of the newest PRs, to page back `limit`"
+            " at a time; a ledger change between two pages can shift a row across them"
+        ),
+    )
     # Each PR row carries up to this many human inline review comments on the queried
     # file(s), newest first, plus `review_count` (the PR's total there); 0 omits both.
     # Path / symbol lookups only.

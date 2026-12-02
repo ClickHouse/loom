@@ -13,9 +13,11 @@ from server.code.store.index import CodeRepo
 from tests.unit import clickhouse_local
 
 ORG, NS = "o", "n"
-# PRs 3 and 4 merged in the same second; 6 touched another file. Written newest first, as
-# the history walk writes them: without the PR-number tiebreak, 3 is read before 4.
-_MERGED = {1: "01:00:00", 2: "02:00:00", 3: "03:00:00", 4: "03:00:00", 5: "05:00:00"}
+# PRs 3, 4 and 5 merged in the same second, written 4, 5, 3: their insert order, its
+# reverse and PR-number order all differ from the newest-first 5, 4, 3. 6 touched
+# another file.
+_MERGED = {1: "01:00:00", 2: "02:00:00", 3: "03:00:00", 4: "03:00:00", 5: "03:00:00"}
+_WRITTEN = (4, 5, 3, 2, 1)
 
 
 def _pr(number: int, at: str, files: list[str]) -> str:
@@ -33,7 +35,7 @@ async def test_pages_cover_every_pr_of_the_file_once_newest_first() -> None:
         clickhouse_local.LocalCH(
             clickhouse_local.ddl("code_pr_history"),
             clickhouse_local.ddl("code_index_state"),
-            *(_pr(n, _MERGED[n], ["a.py"]) for n in sorted(_MERGED, reverse=True)),
+            *(_pr(n, _MERGED[n], ["a.py"]) for n in _WRITTEN),
             _pr(6, "06:00:00", ["b.py"]),
         )
     )
