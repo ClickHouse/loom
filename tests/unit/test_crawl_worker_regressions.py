@@ -18,6 +18,8 @@ import pytest
 from server.clients import gdrive
 from server.knowledge.app import crawl_authority, private_sync, source_sync_crawl
 from server.knowledge.app import source_sync as sync
+from server.knowledge.domain import access_list
+from server.knowledge.domain.source_crawl import Expansion, File, Person
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, mirror_uri
 from server.knowledge.store import documents
 from server.memory.domain.provenance import pipeline_actor
@@ -358,8 +360,6 @@ async def test_only_the_completed_listing_guard_re_reads_grants_in_a_turn(
 async def test_an_absence_check_stops_when_the_pass_runs_out_of_time(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from server.knowledge.domain.source_crawl import Expansion, Person
-
     people = tuple(Person("workspace", f"id-{n}", f"p{n}@example.com", ()) for n in range(3))
     asked: list[str] = []
     now = time.monotonic()
@@ -388,9 +388,6 @@ async def test_an_absence_check_stops_when_the_pass_runs_out_of_time(
 
 
 async def test_only_a_changed_list_is_written_again() -> None:
-    from server.knowledge.domain import access_list
-    from server.knowledge.domain.source_crawl import File
-
     same = access_list.AccessList(emails=("a@example.com",))
     wider = access_list.AccessList(emails=("a@example.com", "b@example.com"))
     copies = [
@@ -415,8 +412,6 @@ async def test_only_a_changed_list_is_written_again() -> None:
 
 
 async def test_a_committed_head_the_store_has_not_published_is_compared() -> None:
-    from server.knowledge.domain import access_list
-
     narrow = access_list.AccessList(emails=("a@example.com",))
     wide = access_list.AccessList(emails=("a@example.com", "b@example.com"))
     copies = [
@@ -456,8 +451,11 @@ async def test_a_turn_cut_by_time_in_retirement_still_records_its_listing(
     run = sync.Pass(sync.PassBudget(now, now + 20), 10)
 
     async def out_of_time(*args: Any) -> None:
-        # The pass's budget runs out while an absence is asked, as `_gone` reports it.
+        # The pass's budget runs out while an absence is asked, as `_gone` reports it, and
+        # the authority's clock is past the budget's stop but inside its margin.
         run.budget = sync.PassBudget(now, time.monotonic())
+        stopped = now + 20
+        monkeypatch.setattr(crawl_authority, "_now", lambda: stopped + 1)
         args[4].mark(sync.TurnMark.PASS_BOUND)
         return None
 
@@ -541,3 +539,29 @@ async def test_a_permission_read_serves_its_revision_and_a_failed_one_is_tried_a
     assert first[1]["permissions"] is None and "could not be read" in result.note
     assert second[0]["permissions"] == answers["a"] and second[1]["permissions"] == answers["b"]
     assert second[2]["permissions"] == answers["a"]
+
+
+async def test_a_listing_s_own_permission_list_serves_later_readers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    reads: list[str] = []
+
+    async def file_permissions(_token: Any, file_id: str) -> Any:
+        reads.append(file_id)
+        return None
+
+    async def checked() -> None:
+        return None
+
+    monkeypatch.setattr(gdrive, "file_permissions", file_permissions)
+    now = time.monotonic()
+    run = sync.Pass(sync.PassBudget(now, now + 20), 5)
+    cache: dict[tuple[str, str], Any] = {}
+    shared = [{"emailAddress": "x@example.com"}]
+    token = SimpleNamespace(check=checked)
+    sharer = [{"id": "a", "modifiedTime": "r1", "permissions": shared}]
+    viewer = [{"id": "a", "modifiedTime": "r1"}]
+    await source_sync_crawl._read_permissions(token, sharer, cache, run, None)  # type: ignore[arg-type]
+    await source_sync_crawl._read_permissions(token, viewer, cache, run, None)  # type: ignore[arg-type]
+    # The sharer's listing carried the list, so the viewer's needs no read.
+    assert reads == [] and viewer[0]["permissions"] == shared

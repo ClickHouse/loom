@@ -102,10 +102,13 @@ async def _read_permissions(
     of a revision serves every later person who lists it; a failed read reads `unread`
     and is tried again for the next person; a rate limit or refusal fails the turn."""
     for file in files:
-        if "permissions" in file:
-            continue
         file_id = str(file["id"])
         seen = (file_id, str(file.get("modifiedTime") or ""))
+        if "permissions" in file:
+            # A list the listing carried (a sharer's) serves the readers who list it later.
+            if file["permissions"] is not None:
+                permissions_of.setdefault(seen, file["permissions"])
+            continue
         if permissions_of.get(seen) is not None:
             file["permissions"] = permissions_of[seen]
             continue
