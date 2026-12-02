@@ -207,6 +207,7 @@ async def test_a_grant_that_never_arrives_fails_the_private_request(
     assert await example.main(sign=str) == 1
     out = capsys.readouterr().out
     assert "the private request did not get the note and both collections" in out
+    assert "1 check(s) failed" in out
     assert not server.docs and not server.grants
 
 
