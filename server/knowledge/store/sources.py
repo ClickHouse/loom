@@ -289,7 +289,8 @@ async def sources_in(
 async def connected_sources(
     org: str, subject: str, *, ch: _CHClient | None = None
 ) -> list[KnowledgeSource]:
-    """Every owned source, including inactive rows whose cleanup may still be owed."""
+    """Every native connected source the subject owns, including inactive rows whose
+    cleanup may still be owed; worker-marked rows are left out."""
     rows = await (ch or _default_client()).query_all(
         f"SELECT {_COLUMNS} FROM {TABLE} FINAL WHERE org = {{org:String}} "
         "AND credential_mode = 'connected' AND owner_subject = {subject:String} "
@@ -762,7 +763,8 @@ async def worker_history_owners(
 async def connected_history(
     *, owner: tuple[str, str, str] | None = None, ch: _CHClient | None = None
 ) -> list[KnowledgeSource]:
-    """Metadata of every historical connected source id, including replaced names."""
+    """Metadata of every historical native connected source id, including replaced
+    names; worker-marked rows are left out."""
     where = f"credential_mode = 'connected' AND NOT {WORKER_HISTORY}"
     if owner:
         where += " AND (org, owner_subject, source_kind) = {owner:Tuple(String, String, String)}"
