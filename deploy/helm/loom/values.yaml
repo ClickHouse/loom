@@ -259,13 +259,20 @@ securityContext:
 # The pod's cache at /app/var: git mirrors and checkouts, the Go module cache
 # and lock files. Every pod rebuilds it (mirrors are cloned again), so it is
 # lost with the pod. emptyDir counts against node storage and evicts the pod
-# past sizeLimit; ephemeral gives each pod its own volume from a StorageClass.
+# past sizeLimit; ephemeral gives each pod its own volume from a StorageClass;
+# existingClaim mounts a PersistentVolumeClaim you created (cache.existingClaim),
+# so the mirrors and checkouts survive a pod roll. A ReadWriteOnce claim can be
+# held by one pod at a time: the Deployment then uses the Recreate strategy
+# (the old pod stops before the new one starts), and one claim serves one
+# replica. Give each role its own claim (`workers.cache`).
 # Size it for full clones of every indexed repository plus the Go module cache;
 # the workers pods (`workers.cache`) also hold one checkout per compiler tier,
 # and the pod that runs an instance transfer holds its bundle twice.
 cache:
   volume: emptyDir
   sizeLimit: 20Gi
+  # The claim's name, with volume: existingClaim. The claim is created outside the chart.
+  existingClaim: ""
   ephemeral:
     storageClassName: ""
     size: 50Gi

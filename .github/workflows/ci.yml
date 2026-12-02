@@ -618,6 +618,9 @@ jobs:
           refused "networkPolicy.egressExcept must be a list of CIDRs" --set networkPolicy.egressExcept=169.254.169.254/32
           refused "networkPolicy.egressExcept must be a list of CIDRs" --set networkPolicy.egressExcept=
           refused "networkPolicy.egressExcept must be a list of CIDRs" --set networkPolicy.egressExcept=0
+          # An existing claim needs its name.
+          refused "cache.volume existingClaim needs cache.existingClaim" --set cache.volume=existingClaim
+          refused "cache.volume existingClaim needs cache.existingClaim" --set workers.enabled=true --set workers.cache.volume=existingClaim
       - name: install PyYAML for the render gates
         run: |
           python3 -m pip install --quiet --user --require-hashes --only-binary=:all: -r scripts/gates/requirements.txt

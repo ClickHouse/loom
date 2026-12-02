@@ -13,10 +13,15 @@ spec:
   revisionHistoryLimit: 5
   progressDeadlineSeconds: {{ add (mul .Values.probes.startup.periodSeconds .Values.probes.startup.failureThreshold) 300 }}
   strategy:
+    {{- if eq (fromYaml (include "loom.cacheFor" (dict "root" . "workers" true))).volume "existingClaim" }}
+    # The cache claim is ReadWriteOnce: the old pod must release it before the new one starts.
+    type: Recreate
+    {{- else }}
     type: RollingUpdate
     rollingUpdate:
       maxUnavailable: 0
       maxSurge: {{ ternary "100%" 1 (eq (include "loom.publishing" .) "true") }}
+    {{- end }}
   selector:
     matchLabels:
       {{- include "loom.selectorLabels" . | nindent 6 }}

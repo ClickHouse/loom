@@ -504,8 +504,15 @@ for the workers pods. */}}
 - name: cache
   emptyDir:
     sizeLimit: {{ $cache.sizeLimit }}
+{{- else if eq $cache.volume "existingClaim" }}
+{{- if not $cache.existingClaim }}
+{{- fail "cache.volume existingClaim needs cache.existingClaim (the PersistentVolumeClaim's name)" }}
+{{- end }}
+- name: cache
+  persistentVolumeClaim:
+    claimName: {{ $cache.existingClaim }}
 {{- else }}
-{{- fail "cache.volume must be emptyDir or ephemeral" }}
+{{- fail "cache.volume must be emptyDir, ephemeral or existingClaim" }}
 {{- end }}
 - name: settings-file
   configMap:

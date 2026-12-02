@@ -354,6 +354,15 @@ needs both on the cache volume. The pod that runs an [instance transfer](./conso
 holds its bundle twice under `/app/var/transfer-work` (`LOOM_INSTANCE_TRANSFER_WORK_DIR`)
 while it runs.
 
+`cache.volume: existingClaim` with `cache.existingClaim: <name>` mounts a PersistentVolumeClaim
+you created, so the mirrors and checkouts survive a pod roll and a restart fetches only
+what is new instead of cloning again. Size it as for `ephemeral`; the chart does not create
+or delete the claim. A ReadWriteOnce claim is held by one pod at a time, so with it the
+Deployment's strategy is `Recreate` (the old pod stops, then the new one starts; the
+service has a gap while a pod rolls) and one claim serves one replica. The web and workers
+pods cannot share a claim: set `workers.cache.volume: existingClaim` and
+`workers.cache.existingClaim` to a second one, or keep the web pods on `emptyDir`.
+
 `cache.ephemeral.dataSourceRef` starts each new pod's volume from a snapshot instead of
 empty, e.g. a `VolumeSnapshot` of a warm workers volume (on EKS this needs the CSI
 snapshot controller and a `VolumeSnapshotClass` for the EBS driver). The mirrors and
