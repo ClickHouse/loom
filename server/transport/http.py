@@ -40,7 +40,7 @@ from server.core.errors import (
     unverified_class,
 )
 from server.core.naming import present
-from server.core.operation_privacy import KNOWLEDGE_SOURCE_LIVE, retains_no_payload
+from server.core.operation_privacy import retains_no_payload
 from server.observability import capture_consent, genai, invocation, otel
 from server.observability.consumer import (
     bind_current_consumer,
@@ -281,7 +281,7 @@ async def _read_body(
     raw_body: dict[str, Any] = parsed
 
     set_current_consumer(explicit_consumer(raw_body))
-    if op.name == KNOWLEDGE_SOURCE_LIVE and not live_argument_names_fit(op.input_model, raw_body):
+    if retains_no_payload(op.name) and not live_argument_names_fit(op.input_model, raw_body):
         _emit_event(op, request_id, {}, 0, success=False, error_code="VALIDATION_FAILED")
         raise HTTPException(
             status_code=422,

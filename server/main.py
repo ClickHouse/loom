@@ -33,7 +33,7 @@ from server.core import retirement
 from server.core.ch import get_client, probe_reader_user
 from server.core.errors import classified
 from server.core.logging_config import configure_logging
-from server.core.operation_privacy import KNOWLEDGE_SOURCE_LIVE
+from server.core.operation_privacy import retains_no_payload
 from server.insights.app.provider_barrier import participant_lifespan
 from server.knowledge.app.mcp_worker_runtime import source_worker_runtime
 from server.memory.app import embedder_calibration
@@ -486,7 +486,8 @@ async def _response_headers(request: Request, call_next: Any) -> Response:
         from server.storage.frontend_assets import cache_control_for
 
         response.headers["Cache-Control"] = cache_control_for(path)
-    if path == f"/v1/{KNOWLEDGE_SOURCE_LIVE}" or path == "/mcp" or path.startswith("/mcp/"):
+    private_op = path.startswith("/v1/") and retains_no_payload(path.removeprefix("/v1/"))
+    if private_op or path == "/mcp" or path.startswith("/mcp/"):
         response.headers["Cache-Control"] = "no-store"
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("X-Frame-Options", "DENY")

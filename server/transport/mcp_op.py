@@ -31,7 +31,7 @@ import re
 from collections.abc import Set
 from typing import Any
 
-from server.core.operation_privacy import KNOWLEDGE_SOURCE_LIVE
+from server.core.operation_privacy import retains_no_payload
 from server.observability import invocation
 from server.operations.base import Operation
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
@@ -351,6 +351,12 @@ def _result(req_id: Any, body: dict[str, Any], *, error: bool = False) -> dict[s
 _MAX_LIVE_REQUEST_ID_BYTES = 4096
 
 
+# The direct MCP tool names of ops that retain no payload.
+_PRIVATE_TOOLS = frozenset(
+    op.mcp_tool_name for op in OPERATIONS_BY_NAME.values() if retains_no_payload(op.name)
+)
+
+
 def invalid_live_request_id(req: dict[str, Any]) -> bool:
     """Check calls that need a bounded ID before routing or refusal."""
     params = req.get("params")
@@ -360,9 +366,9 @@ def invalid_live_request_id(req: dict[str, Any]) -> bool:
     if name == LOOM_OP_TOOL_NAME:
         args = params.get("arguments")
         op = args.get("op") if isinstance(args, dict) else None
-        if not isinstance(op, str) or op.strip().replace("_", ".", 1) != KNOWLEDGE_SOURCE_LIVE:
+        if not isinstance(op, str) or not retains_no_payload(op.strip().replace("_", ".", 1)):
             return False
-    elif name != OPERATIONS_BY_NAME[KNOWLEDGE_SOURCE_LIVE].mcp_tool_name:
+    elif name not in _PRIVATE_TOOLS:
         return False
 
     request_id = req.get("id")

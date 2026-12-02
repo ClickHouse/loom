@@ -31,7 +31,7 @@ from server.core.errors import (
 )
 from server.core.errors import ValidationError as LoomValidationError
 from server.core.naming import named, present
-from server.core.operation_privacy import KNOWLEDGE_SOURCE_LIVE, retains_no_payload
+from server.core.operation_privacy import retains_no_payload
 from server.identity.app.caller_home import home_namespace
 from server.observability import capture_consent, genai, invocation, otel
 from server.observability.consumer import ASSISTANT_CONSUMER
@@ -791,7 +791,7 @@ def _validated_input(
     """Phase 4 of `_call_tool`: the misspelled-argument refusal, then
     Pydantic validation. Returns the input model, or the refusal response
     (a dict) when the call ends here."""
-    if op.name == KNOWLEDGE_SOURCE_LIVE and not live_argument_names_fit(op.input_model, arguments):
+    if retains_no_payload(op.name) and not live_argument_names_fit(op.input_model, arguments):
         _emit_refused(op.name, {}, error_code="VALIDATION_FAILED", request_id=request_id)
         return _ok(
             req_id,
