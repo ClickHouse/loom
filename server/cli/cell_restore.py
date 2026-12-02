@@ -449,7 +449,7 @@ def cmd_restore(args: argparse.Namespace) -> int:
             result = asyncio.run(run())
         except cell_control.ForwardFatal as interrupted:
             raise interrupted.fatal.error from None
-    except (asyncio.CancelledError, KeyboardInterrupt):
+    except (asyncio.CancelledError, KeyboardInterrupt, SystemExit):
         print(f"loom cell restore: {_UNKNOWN}", file=sys.stderr)
         raise
     except RefusedAfterClaim as error:

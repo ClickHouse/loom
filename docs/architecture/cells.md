@@ -1593,15 +1593,16 @@ the attempt.
 The single `--wait` deadline includes connection setup, every repair phase and cleanup.
 Restore's session owner follows the [control session rules](#control-mutation-fencing), and
 a second signal does not extend the deadline. A failure before the claim request reports the
-cell as not restored, because nothing before it changes cell metadata. After the claim
-answers, a refusal the router answers, or a change restore finds between the router's
-answers, reports that metadata may be partly restored. Any other failure after the claim
-request has an unknown outcome: a lost connection, an expired deadline, a directory 503
-from cell control, or a claim whose own answer restore cannot verify. An interrupt at any
-point has an unknown outcome too. Restore prints the cause exactly as raised on one line,
-then the outcome and its next step on a second line.
-After verifying the ClickHouse authority, restore checks the first-cell write policy before
-probes or repair, within the same deadline.
+cell as not restored, because nothing before it changes cell metadata, and so does the
+router's refusal of the claim itself. After the claim answers, a refusal the router answers,
+a change restore finds between the router's answers, or a repair refusal a rerun meets again
+reports that metadata may be partly restored. Any other failure after the claim request has
+an unknown outcome: a lost connection, an expired deadline, a directory 503 from cell
+control, or a claim whose own answer restore cannot verify. An interrupt at any point has an
+unknown outcome too. Restore prints the cause exactly as raised on one line, then the
+outcome and its next step on a second line. After verifying the ClickHouse authority,
+restore checks the first-cell write policy before probes or repair, within the same
+deadline.
 
 Each directory page uses the shared callback session owner with its own seven-statement
 budget. The owner begins and commits one audited transaction, closes that proxy before pool

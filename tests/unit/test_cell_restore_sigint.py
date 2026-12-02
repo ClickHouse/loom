@@ -239,6 +239,8 @@ async def test_public_restore_transports_identical_native_fatal_after_cleanup(ph
         closed = [b"ABORT", b"ABORT"] if phase == "close" else [b"PUBLIC_CLOSE_DONE"]
         assert stdout.splitlines() == [*closed, b"DISCONNECTED", b"IDENTICAL_FATAL_AT_BOUNDARY"]
         assert b"never retrieved" not in stderr
+        # Either fatal leaves an unknown outcome the operator is told about.
+        assert b"outcome may be unknown; run the same command again" in stderr
     finally:
         if process.returncode is None:
             process.kill()
