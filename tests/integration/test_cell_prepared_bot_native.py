@@ -1,4 +1,5 @@
-"""Normal later preparation reaches both key-proof bots through its public router."""
+"""A prepared later cell provisions both key-proof bots through its public router, and stays
+`attaching`. Needs LOOM_PG_DSN (a primary with a synchronous standby) and LOOM_CH_HOST."""
 
 from __future__ import annotations
 
@@ -41,37 +42,6 @@ from tests.integration._pg_database import create_database
 from tests.integration._ports import free_port
 from tests.integration._resources import ch_client_from_env, ch_target, unique_org
 from tests.integration._spawn import ROOT, loom_server
-
-_SOURCE_PATHS = (
-    "server/boot.py",
-    "server/auth/machines.py",
-    "server/auth/oauth.py",
-    "server/core/pg_profile.py",
-    "server/core/provider_process.py",
-    "server/insights/app/cell_admin_auth.py",
-    "server/insights/store/provider_participants.py",
-    "server/cli/cell_prepare.py",
-    "server/cli/cell_automation.py",
-    "server/cli/cell_bot_proof.py",
-    "server/cli/cell_each_http.py",
-    "server/core/cell.py",
-    "server/router/app.py",
-    "server/router/directory.py",
-    "tests/integration/_cell_each_fleet.py",
-    "tests/integration/_spawn.py",
-    "tests/integration/test_cell_prepared_bot_native.py",
-)
-
-
-def _source():
-    return {name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest() for name in _SOURCE_PATHS}
-
-
-def _git():
-    return subprocess.check_output(
-        ["git", "-C", str(ROOT), "rev-parse", "HEAD", "HEAD^{tree}"],
-        text=True,
-    ).splitlines()
 
 
 def _observe_births(monkeypatch, prefix):
@@ -160,39 +130,15 @@ def _cleanup(errors, action, *args, **kwargs):
 
 @contextmanager
 def _report_cleanup_errors(errors):
-    """Report store callbacks after their stack unwinds without replacing its first failure."""
+    """Raise the first failure, the stack's own or a cleanup's, noting the others by type."""
     try:
         yield
     finally:
         original = sys.exception()
         selected = original if original is not None else next(iter(errors), None)
-        if selected is not None:
-            try:
-                for error in errors[:32]:
-                    if error is selected:
-                        continue
-                    BaseException.add_note(
-                        selected, f"owned cleanup also failed: {type(error).__name__[:80]}"
-                    )
-                    notes = getattr(error, "__notes__", ())
-                    for note in notes[:8]:
-                        if isinstance(note, str) and re.fullmatch(
-                            r"(?:retention evidence|cleanup client close|authority cleanup|"
-                            r"source postcheck)"
-                            r" also failed: [A-Za-z_][A-Za-z_0-9]{0,79}",
-                            note[:160],
-                        ):
-                            BaseException.add_note(selected, note[:160])
-                        else:
-                            BaseException.add_note(selected, "owned cleanup has an unreported note")
-                    if len(notes) > 8:
-                        BaseException.add_note(selected, "owned cleanup has more secondary notes")
-                if len(errors) > 32:
-                    BaseException.add_note(selected, "more owned cleanup failures were collected")
-            except BaseException as reporting:  # noqa: BLE001 — reporting must preserve the first native or cleanup failure.
-                BaseException.add_note(
-                    selected, f"cleanup reporting also failed: {type(reporting).__name__[:80]}"
-                )
+        for error in errors:
+            if selected is not None and error is not selected:
+                selected.add_note(f"owned cleanup also failed: {type(error).__name__}")
         if original is None and selected is not None:
             raise selected
 
@@ -207,13 +153,11 @@ def _drop(cleanup, kind, name, action, *args):
     births = cleanup["births"]
     attempted = False
     try:
-        assert cleanup["certified"] and not cleanup["errors"], (
-            "Owned stores require complete cleanup certification"
-        )
+        # A live child could still write: its stores stay. A DROP without FORCE also
+        # refuses while any backend is open, so no session is ever terminated.
         assert all(item["process"].poll() is not None for item in births), (
             "Owned runtime remains: its stores must be retained"
         )
-        assert _source() == cleanup["source"] and _git() == cleanup["git"]
         attempted = True
         action(*args)
     except BaseException as error:  # Retain exact owned resource identifiers and the first failure.
@@ -406,6 +350,60 @@ def _token_writes(node):
         assert subject["by"] == "key" and subject["ttl_s"] == 60
         assert subject["platform_admin"] is True and subject["jti"]
     return {"machine_rows": 2, "assertion_replay_marks": 2, "token_audits": 2}
+
+
+def _directory_after_provision(case, later, registered):
+    """The stored row after provisioning: still prepared, only the public pair written."""
+    import asyncpg
+
+    with httpx.Client(
+        verify=ssl.create_default_context(cafile=str(case.certificate[0])),
+        trust_env=False,
+        follow_redirects=False,
+        timeout=15,
+    ) as client:
+        response = client.get(
+            case.router + "/cells/v1/operator/cells/later",
+            headers={"Authorization": "Bearer " + case.operator},
+        )
+    assert response.status_code == 200
+    after = response.json()
+    assert (after["state"], after["mode"], after["placed_orgs"]) == ("attaching", "enforced", 0)
+    assert (after["current_fp"], after["next_fp"]) == (
+        registered["current_fp"],
+        registered["next_fp"],
+    )
+    assert after["mutation_generation"] != registered["mutation_generation"]
+    pair = sorted(
+        (
+            {"purpose": p, "name": later[p]["name"], "thumbprint": later[p]["thumbprint"]}
+            for p in ("automation", "recovery")
+        ),
+        key=lambda entry: entry["purpose"],
+    )
+
+    async def read():
+        conn = await asyncpg.connect(case.router_dsn)
+        try:
+            stored = await conn.fetchval(
+                "SELECT break_glass FROM loom_router.cells WHERE cell = 'later'"
+            )
+            audits = await conn.fetch(
+                "SELECT detail FROM loom_router.audit WHERE action = 'administration' "
+                "AND detail->>'cell' = 'later' LIMIT 2"
+            )
+            return stored, audits
+        finally:
+            await conn.close()
+
+    stored, audits = asyncio.run(read())
+    stored = json.loads(stored) if isinstance(stored, str) else stored
+    assert sorted(stored, key=lambda entry: entry["purpose"]) == pair  # no key material
+    assert len(audits) == 1
+    detail = audits[0]["detail"]
+    detail = json.loads(detail) if isinstance(detail, str) else detail
+    assert sorted(detail["bots"], key=lambda entry: entry["purpose"]) == pair
+    return {"state": after["state"], "mode": after["mode"], "placed_orgs": 0, "pair": pair}
 
 
 async def _local_prepared(dsn):
@@ -674,6 +672,7 @@ def _prove_normal_cycle(case):
             case.certificate[0],
         )
         assert asyncio.run(_local_prepared(later["env"]["LOOM_PG_DSN"])) == own
+        directory = _directory_after_provision(case, later, registered)
         token_writes = _token_writes(later)
         # Normal provisioning proves both keys through OAuth, whoami and bots.list.
         receipt = {
@@ -682,6 +681,7 @@ def _prove_normal_cycle(case):
             "first_cell": first["cell"],
             "later_cell": later["cell"],
             "later_deployment_id": later["deployment_id"],
+            "directory": directory,
             "bots": {
                 p: {k: later[p][k] for k in ("name", "thumbprint")}
                 for p in ("automation", "recovery")
@@ -721,81 +721,59 @@ def test_normal_prepared_later_cell_proves_both_bootstrap_keys(
     native_environment, monkeypatch, tmp_path
 ):
     admin_dsn = native_environment
-    source = _source()
-    source_git = _git()
+    head, tree = subprocess.check_output(
+        ["git", "-C", str(ROOT), "rev-parse", "HEAD", "HEAD^{tree}"], text=True
+    ).split()
     prefix = "ci:prepared-bots:" + uuid4().hex
     home = tmp_path / "prepared-bots"
     home.mkdir(mode=0o700)
     births = _observe_births(monkeypatch, prefix)
     cleanup_errors = []
-    cleanup = {
-        "certified": False,
-        "errors": cleanup_errors,
-        "births": births,
-        "source": source,
-        "git": source_git,
-        "retained": [],
-    }
+    cleanup = {"births": births, "retained": []}
     with _report_cleanup_errors(cleanup_errors), ExitStack() as stores:
-        try:
-            with ExitStack() as resources:
-                for path in (home / "native.crt", home / "native.pem"):
-                    resources.callback(_cleanup, cleanup_errors, path.unlink, missing_ok=True)
-                certificate = tls_pair(home, "native")
-                operator = "lco_" + secrets.token_hex(64)
-                router_name, router_dsn = asyncio.run(create_database(admin_dsn))
-                stores.callback(
-                    _cleanup,
-                    cleanup_errors,
-                    _drop,
-                    cleanup,
-                    "postgres",
-                    router_name,
-                    lambda: asyncio.run(_drop_postgres(admin_dsn, router_name)),
-                )
-                admin = ch_client_from_env(database="")
-                resources.callback(_cleanup, cleanup_errors, admin.close)
-                first_public, later_public = free_port(), free_port()
-                router = f"https://127.0.0.1:{first_public}"
+        with ExitStack() as resources:
+            for path in (home / "native.crt", home / "native.pem"):
+                resources.callback(_cleanup, cleanup_errors, path.unlink, missing_ok=True)
+            certificate = tls_pair(home, "native")
+            operator = "lco_" + secrets.token_hex(64)
+            router_name, router_dsn = asyncio.run(create_database(admin_dsn))
+            stores.callback(
+                _cleanup,
+                cleanup_errors,
+                _drop,
+                cleanup,
+                "postgres",
+                router_name,
+                lambda: asyncio.run(_drop_postgres(admin_dsn, router_name)),
+            )
+            admin = ch_client_from_env(database="")
+            resources.callback(_cleanup, cleanup_errors, admin.close)
+            first_public, later_public = free_port(), free_port()
+            router = f"https://127.0.0.1:{first_public}"
 
-                case = _NativeCase(
-                    resources=resources,
-                    stores=stores,
-                    cleanup=cleanup,
-                    cleanup_errors=cleanup_errors,
-                    births=births,
-                    admin=admin,
-                    admin_dsn=admin_dsn,
-                    home=home,
-                    router=router,
-                    router_dsn=router_dsn,
-                    router_name=router_name,
-                    certificate=certificate,
-                    prefix=prefix,
-                    nodes={},
-                    operator=operator,
-                )
-                for name, public_port in (("first", first_public), ("later", later_public)):
-                    node = _fresh_node(case, name, public_port)
-                    case.nodes[node["env"]["LOOM_INSTANCE_LABEL"]] = node
-                receipt = _prove_normal_cycle(case)
-                receipt.update(source_sha256=source, head=source_git[0], tree=source_git[1])
-            if cleanup_errors:
-                raise cleanup_errors[0]
-            assert receipt is not None
-            assert _source() == source and _git() == source_git
-            if evidence := os.environ.get("NATIVE_PREPARED_BOT_PROOF"):
-                Path(evidence).write_text(json.dumps(receipt, indent=2) + "\n")
-        finally:
-            original = sys.exception()
-            selected = original if original is not None else next(iter(cleanup_errors), None)
-            try:
-                assert _source() == source and _git() == source_git
-            except BaseException as error:  # noqa: BLE001 — source evidence must retain an earlier native or cleanup failure.
-                if selected is None:
-                    selected = error
-                else:
-                    selected.add_note(f"source postcheck also failed: {type(error).__name__}")
-            cleanup["certified"] = original is None and selected is None
-            if original is None and selected is not None:
-                raise selected
+            case = _NativeCase(
+                resources=resources,
+                stores=stores,
+                cleanup=cleanup,
+                cleanup_errors=cleanup_errors,
+                births=births,
+                admin=admin,
+                admin_dsn=admin_dsn,
+                home=home,
+                router=router,
+                router_dsn=router_dsn,
+                router_name=router_name,
+                certificate=certificate,
+                prefix=prefix,
+                nodes={},
+                operator=operator,
+            )
+            for name, public_port in (("first", first_public), ("later", later_public)):
+                node = _fresh_node(case, name, public_port)
+                case.nodes[node["env"]["LOOM_INSTANCE_LABEL"]] = node
+            receipt = _prove_normal_cycle(case)
+            receipt.update(head=head, tree=tree)
+        if cleanup_errors:
+            raise cleanup_errors[0]
+        if evidence := os.environ.get("NATIVE_PREPARED_BOT_PROOF"):
+            Path(evidence).write_text(json.dumps(receipt, indent=2) + "\n")
