@@ -75,6 +75,21 @@ class CodeRepoBase:
         )
         return str(row["state_value"] or "") if row else None
 
+    async def state_generation(self, org: str, ns: str) -> int:
+        """The newest version among the namespace's state rows, 0 when it has none. Each
+        `set_state` writes a newer one, and every pass that writes the name table records
+        its state after the write (the stream's `git_head`, `reconcile`, the extractor
+        stamp, the compiler-tier watermarks), so the value moves when the name table
+        does, also at a fixed indexed commit. A point read on the namespace's few rows."""
+        row = await self._ch.query_one(
+            """
+            SELECT max(version) AS generation FROM loom.code_index_state
+            WHERE org = {org:String} AND namespace = {ns:String}
+            """,
+            {"org": org, "ns": ns},
+        )
+        return int(row["generation"] or 0) if row else 0
+
     async def state_values_for_keys(self, keys: list[str]) -> dict[str, dict[tuple[str, str], str]]:
         """key -> (org, namespace) -> value of the `keys` state rows in every namespace
         that has one, across orgs, in one read; the org stays in the key because two orgs

@@ -369,13 +369,17 @@ def parsable_paths(
 # ---- the load ------------------------------------------------------------------
 
 # One overlay per what it depends on, so any of those moving misses at once:
-#   ("<org>/<ns>@<mirror>", PR, PR head, target branch tip, indexed commit, path scope, diff cut)
-# The tip fixes the merge-base and so the diff; the indexed commit fixes the name table
-# that classifies the functions and binds the calls; the scope and the cut fix which files
-# and how much of the diff is read. A posted post-image keys on
-#   ("posted:<org>/<ns>", PR, content digest, head, base, indexed commit, path scope, diff cut)
-# A posted overlay whose indexed commit did not read is not kept; a mirror read whose
-# indexed commit does not read is not placed (`history_bound.pull_tips`).
+#   ("<org>/<ns>@<mirror>", PR, PR head, target branch tip, indexed commit, state
+#    generation, path scope, diff cut)
+# The tip fixes the merge-base and so the diff; the indexed commit and the state generation
+# (`CodeRepo.state_generation`, which moves when a reconcile or a compiler-tier apply
+# rewrites the name table at the same commit) fix the name table that classifies the
+# functions and binds the calls; the scope and the cut fix which files and how much of the
+# diff is read. A posted post-image keys on
+#   ("posted:<org>/<ns>", PR, content digest, head, base, indexed commit, state generation,
+#    path scope, diff cut)
+# An overlay whose indexed commit or state generation did not read is not kept; a mirror
+# read whose indexed commit does not read is not placed (`history_bound.pull_tips`).
 _CACHE: TtlCache[tuple[Any, ...], PrOverlay] = TtlCache(
     lambda: settings.code_pr_overlay_cache_ttl_s, maxsize=_CACHE_MAX
 )
@@ -424,16 +428,22 @@ async def load_pr_overlay(
     if not head:
         ov.reason = HEAD_NOT_IN_MIRROR
         return ov
+    generation = await _state_generation(repo, org, ns)
     key = (
-        f"{org}/{ns}@{git_dir}",
-        int(pr_number),
-        head,
-        tip,
-        index_head,
-        path_prefixes,
-        diff_max_bytes,
+        (
+            f"{org}/{ns}@{git_dir}",
+            int(pr_number),
+            head,
+            tip,
+            index_head,
+            generation,
+            path_prefixes,
+            diff_max_bytes,
+        )
+        if generation is not None
+        else None
     )
-    hit = _CACHE.get(key)
+    hit = _CACHE.get(key) if key else None
     if hit is not None:
         return hit
     ov.head_sha = head
@@ -461,9 +471,15 @@ async def load_pr_overlay(
             return None  # not parsed either way
 
     await _parse_post_image(
-        repo, org, ns, ov, read=from_mirror, path_prefixes=path_prefixes, index_head=index_head
+        repo,
+        org,
+        ns,
+        ov,
+        read=from_mirror,
+        path_prefixes=path_prefixes,
+        table_at=_table_at(index_head, generation),
     )
-    if not ov.unreached:  # the next request finishes a partial one
+    if key and not ov.unreached:  # the next request finishes a partial one
         _CACHE.put(key, ov)
     return ov
 
@@ -484,6 +500,7 @@ async def load_posted_overlay(
     of one review parse once, unless it left changed files unreached. Never raises."""
     digest = img.digest()
     index_head = await _index_head(repo, org, ns)
+    generation = await _state_generation(repo, org, ns)
     key = (
         (
             f"{POSTED_PREFIX}{org}/{ns}",
@@ -492,10 +509,11 @@ async def load_posted_overlay(
             img.head_sha,
             img.base_sha,
             index_head,
+            generation,
             path_prefixes,
             diff_max_bytes,
         )
-        if index_head is not None
+        if index_head is not None and generation is not None
         else None
     )
     hit = _CACHE.get(key) if key else None
@@ -517,7 +535,13 @@ async def load_posted_overlay(
         return None if text is None else text.encode()
 
     await _parse_post_image(
-        repo, org, ns, ov, read=from_request, path_prefixes=path_prefixes, index_head=index_head
+        repo,
+        org,
+        ns,
+        ov,
+        read=from_request,
+        path_prefixes=path_prefixes,
+        table_at=_table_at(index_head, generation),
     )
     if key and not ov.unreached:
         _CACHE.put(key, ov)
@@ -548,9 +572,9 @@ class _Edges(NamedTuple):
 _FILE_EDGES: TtlCache[tuple[str, str, str], _Edges] = TtlCache(
     lambda: settings.code_pr_overlay_file_ttl_s, maxsize=512
 )
-# (org, ns, index head, name) -> the index's definitions of that name.
-_NAMES: TtlCache[tuple[str, str, str, str], tuple[tuple[str, str, str], ...]] = TtlCache(
-    lambda: settings.code_pr_overlay_file_ttl_s, maxsize=200_000
+# (org, ns, (index head, state generation), name) -> the index's definitions of that name.
+_NAMES: TtlCache[tuple[str, str, tuple[str, int], str], tuple[tuple[str, str, str], ...]] = (
+    TtlCache(lambda: settings.code_pr_overlay_file_ttl_s, maxsize=200_000)
 )
 # (org, ns) -> (cache key, future) of the one overlay parse in progress for it in this
 # server process (each web worker, `LOOM_WEB_WORKERS`, has its own)
@@ -702,11 +726,11 @@ async def _parse_post_image(
     *,
     read: Callable[[str], Awaitable[bytes | None]],
     path_prefixes: tuple[str, ...],
-    index_head: str | None,
+    table_at: tuple[str, int] | None,
 ) -> None:
     """Parse the post-image into `ov`, classifying and binding against the name table
-    of the indexed commit `index_head` (None: it did not read). An overlay starts no
-    parse once `code_pr_overlay_parse_window_s` have passed since it began."""
+    `table_at` names (`_table_at`; None: its answers are read, not kept). An overlay
+    starts no parse once `code_pr_overlay_parse_window_s` have passed since it began."""
     paths = parsable_paths(ov.changed_paths, path_prefixes, ov.hunks)
     if not paths:
         return
@@ -737,7 +761,7 @@ async def _parse_post_image(
     # the index already defines (classification) and what the files' call
     # sites may bind to (edges)
     master_table = await _name_table(
-        repo, org, ns, sorted(names), pr_number=ov.pr_number, index_head=index_head
+        repo, org, ns, sorted(names), pr_number=ov.pr_number, table_at=table_at
     )
     indexed = {c[1] for cands in master_table.values() for c in cands}
     for p, (_, _, _, symbols, _) in files.items():
@@ -788,18 +812,18 @@ async def _name_table(
     names: list[str],
     *,
     pr_number: int,
-    index_head: str | None,
+    table_at: tuple[str, int] | None,
 ) -> dict[str, list[tuple[str, str, str]]]:
     """`CodeRepo.name_candidates` over `names` in chunks (bare name →
     [(symbol_id, qualified_name, kind)], repo-wide, both tiers); a failed
     chunk contributes nothing — the PR's own definitions still bind. Each
-    name's answer is kept per index head, so a later review of the same PR
-    reads only the names it has not asked about at this head."""
+    name's answer is kept per `table_at`, so a later review of the same PR
+    reads only the names it has not asked about of this name table."""
     names = names[:MAX_NAMES]
     table: dict[str, list[tuple[str, str, str]]] = {}
     missing: list[str] = []
     for n in names:
-        hit = _NAMES.get((org, ns, index_head, n)) if index_head else None
+        hit = _NAMES.get((org, ns, table_at, n)) if table_at else None
         if hit is None:
             missing.append(n)
         elif hit:
@@ -815,8 +839,8 @@ async def _name_table(
             rows = list(got.get(n) or [])
             if rows:
                 table.setdefault(n, []).extend(rows)
-            if index_head:
-                _NAMES.put((org, ns, index_head, n), tuple(rows))
+            if table_at:
+                _NAMES.put((org, ns, table_at, n), tuple(rows))
     return table
 
 
@@ -828,6 +852,22 @@ async def _index_head(repo: Any, org: str, ns: str) -> str | None:
         return str(await repo.get_state(org, ns, "git_head") or "")
     except Exception:  # noqa: BLE001 — unknown head: read the names, keep nothing
         return None
+
+
+async def _state_generation(repo: Any, org: str, ns: str) -> int | None:
+    """The namespace's state generation (`CodeRepo.state_generation`), read before the
+    name table so the answers kept under it are at least that new; None when it does not
+    read (nothing is kept)."""
+    try:
+        return int(await repo.state_generation(org, ns))
+    except Exception:  # noqa: BLE001 — unknown generation: read the names, keep nothing
+        return None
+
+
+def _table_at(index_head: str | None, generation: int | None) -> tuple[str, int] | None:
+    """The name table the answers are kept under: the indexed commit and the state
+    generation. None when the namespace indexes nothing or either did not read."""
+    return (index_head, generation) if index_head and generation is not None else None
 
 
 async def overlay_for_namespace(repo: Any, org: str, ns: str, pr_number: int) -> PrOverlay:

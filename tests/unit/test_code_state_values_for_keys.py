@@ -4,10 +4,14 @@ reads, not through their own statement on `loom.code_index_state`."""
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 from typing import Any
+
+import pytest
 
 from server.code.app.reads import CodeIndexReads
 from server.code.store.index import CodeRepo
+from tests.unit import clickhouse_local
 
 
 class _CH:
@@ -141,3 +145,26 @@ def test_get_state_or_none_tells_an_absent_row_from_an_empty_one() -> None:
     assert read({"state_value": ""}) == ""
     assert read({"state_value": None}) == ""
     assert read({"state_value": "tracker-a"}) == "tracker-a"
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_the_state_generation_moves_on_each_state_write_of_its_namespace(tmp_path: Path) -> None:
+    """A pass that rewrites the name table at a fixed indexed commit records its state, so
+    the generation moves although `git_head` does not; another namespace's write does
+    not move it."""
+    ch = clickhouse_local.KeptCH(tmp_path, clickhouse_local.ddl("code_index_state"))
+    repo = CodeRepo(ch)  # type: ignore[arg-type]
+
+    async def run() -> list[int]:
+        seen = [await repo.state_generation("acme", "code-a")]
+        await repo.set_state("acme", "code-a", "git_head", "h1")
+        seen.append(await repo.state_generation("acme", "code-a"))
+        await repo.set_state("acme", "code-a", "reconcile", "0")
+        seen.append(await repo.state_generation("acme", "code-a"))
+        await repo.set_state("acme", "code-b", "reconcile", "0")
+        seen.append(await repo.state_generation("acme", "code-a"))
+        return seen
+
+    empty, headed, reconciled, other = asyncio.run(run())
+    assert empty == 0
+    assert 0 < headed < reconciled == other
