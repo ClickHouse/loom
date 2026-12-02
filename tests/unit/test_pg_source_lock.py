@@ -210,6 +210,6 @@ async def test_a_lock_connection_that_never_opens_is_a_postgres_outage(monkeypat
 
     monkeypatch.setattr(pg_source_lock.pg, "dedicated", dedicated)
     monkeypatch.setattr(pg_source_lock.settings, "pg_statement_timeout_ms", 50)
-    with pytest.raises(pg_source_lock.pg.PostgresUnavailableError):
+    with pytest.raises(pg.PostgresUnavailableError):
         async with pg_source_lock.exclusive("org", "docs", wait_s=0.05):
             pytest.fail("a lock was held without a connection")

@@ -89,9 +89,9 @@ holds one pooled Postgres connection while it waits for the shared lock and send
 burst of live reads behind a write can use up to the server process's pool for at most
 the frame deadline. A source write holds its lock on a connection of its own, outside
 the pool, for as long as its source lease, so writes, nested leases included, never wait
-on a pool their own locks fill. A
-write whose insert the server has not answered keeps its lease until that insert can no
-longer run, and keeps the lock as long, even when its request is cancelled. If a
+on a pool their own locks fill. A write whose insert the server has not answered keeps
+its lease until that insert can no longer run, and keeps the lock as long, even when
+its request is cancelled. If a
 holder's host disappears, Postgres drops its session over TCP keepalives, so for about
 a minute source writes of that collection answer `overloaded` and its live reads wait
 out their frame deadline and are refused; the keepalives apply only to TCP sessions,
