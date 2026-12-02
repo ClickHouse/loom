@@ -538,7 +538,7 @@ describe("RetireSourceDialog", () => {
     await waitFor(() => expect(onRetired).toHaveBeenCalled());
     expect(removeKnowledgeSource).toHaveBeenCalledWith(NS, "design-docs", "design-docs", requested);
     expect(String(vi.mocked(toast).mock.calls[0]?.[0])).toBe(
-      "Retired design-docs; document retirement follows the source's stored access policy",
+      "Retired design-docs; its stored access mode decides whether imported copies are retired",
     );
   });
 

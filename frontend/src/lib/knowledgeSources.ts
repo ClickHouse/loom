@@ -590,7 +590,8 @@ export function retiredMessage(
     return enabled
       ? `Retired ${name}; its mirrored copies are queued for retirement over the next sync passes`
       : `Retired ${name}; its mirrored copies are queued for retirement once sync is on for this deployment`;
-  if (access !== "namespace") return `Retired ${name}; document retirement follows the source's stored access policy`;
+  if (access !== "namespace")
+    return `Retired ${name}; its stored access mode decides whether imported copies are retired`;
   if (!deleteDocuments) return `Retired ${name}; its documents stay`;
   if (pending === 0) return `Retired ${name}; it has no documents left to retire`;
   const docs = pending === 1 ? "1 document is" : `${pending} documents are`;

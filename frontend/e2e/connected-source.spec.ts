@@ -130,6 +130,7 @@ function sourceRow(complete: boolean) {
     name: "selected-reading",
     kind: "gdrive",
     credential_mode: "connected",
+    access: "mirrored",
     owner_subject: SUBJECT,
     owned_by_caller: true,
     config: {},

@@ -458,6 +458,8 @@ export function knowledgeSourcesFixture(): Record<string, unknown>[] {
     {
       name: "design-docs",
       kind: "gdrive",
+      credential_mode: "shared",
+      access: "namespace",
       config: { folder_ids: ["1AbCdEfGhIjKlMnOp"], include: ["docs", "slides", "pdf", "pptx"] },
       created_by: "maintainer@example.com",
       created_at: "2026-10-01T00:00:00Z",

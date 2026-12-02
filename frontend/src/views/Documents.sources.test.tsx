@@ -55,6 +55,8 @@ const LISTED = {
     {
       name: "team-notes",
       kind: "gdrive",
+      credential_mode: "shared",
+      access: "namespace",
       config: { folder_ids: ["1AbCdEfGhIjKlMnOp"] },
       created_by: "alice",
       created_at: "2026-01-01T00:00:00Z",
