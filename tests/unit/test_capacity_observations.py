@@ -677,3 +677,19 @@ def test_doctor_placement_shows_the_operator_routers_refusal(
     refusal = "the operator credential goes only to an https router"
     monkeypatch.setattr(cell_cli, "operator_router", lambda _args: refusal)
     assert doctor_capacity._placement() == ("capacity_placement", "WARN", f"unavailable: {refusal}")
+
+
+def test_a_selected_scope_leaves_the_restricted_access_row(
+    app: FastAPI, observed: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.identity.app import restricted_access
+
+    note = AsyncMock(return_value=True)
+    monkeypatch.setattr(restricted_access, "note_restricted_access", note)
+    _selected(app)
+    assert note.await_args.kwargs == {
+        "op": "health.capacity",
+        "org": "org",
+        "namespace": "private",
+        "transport": "http",
+    }

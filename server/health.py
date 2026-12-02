@@ -491,6 +491,7 @@ async def _capacity_observation(
     """`auth` is the verified, unscoped platform admin `_platform_admin` returned; this
     optional diagnostic observes at most one scope."""
     from server.auth import authz, tenancy
+    from server.identity.app.restricted_access import note_restricted_access
     from server.identity.domain.read_scope import resolve_read_filters
     from server.memory.app import capacity
     from server.operations.base import Role
@@ -508,7 +509,12 @@ async def _capacity_observation(
         if not await tenancy.is_held(org):
             raise PermissionError("scope unavailable")
         await authz.check_authorized(auth, Role.VIEWER, org, namespace)
-        return resolve_read_filters(requested=None, user_id=None, session_id=None, auth=auth)
+        scope = resolve_read_filters(requested=None, user_id=None, session_id=None, auth=auth)
+        # The row the op gate writes for an admitted restricted namespace.
+        await note_restricted_access(
+            auth, op="health.capacity", org=org, namespace=namespace, transport="http"
+        )
+        return scope
 
     return await capacity.observe(org, namespace, authorize=authorized_scope)
 
