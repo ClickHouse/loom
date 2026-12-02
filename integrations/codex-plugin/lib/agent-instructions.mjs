@@ -8,9 +8,9 @@
 //
 // Every request of every session re-reads the block: each line states one
 // fact the agent acts on (when a search of the index is worth a request,
-// which tools answer for a definition's callers and tests, where the index's
-// answer to a prompt is when the prompt hook brings one, that results need
-// checking).
+// which call reads several definitions at once, which tools answer for a
+// definition's callers and tests, where the index's answer to a prompt is
+// when the prompt hook brings one, that results need checking).
 import { existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
@@ -30,25 +30,37 @@ const BLOCK_RE = /<!-- loom:start[^>\n]*-->(?:(?!<!-- loom:start)[\s\S])*?<!-- l
 const MARKER_RE = /<!-- loom:(?:start|end)/;
 
 const CHECK = "- The index holds committed code: check what it returns against the files.";
+// The read both texts name. An agent that can name the definitions it wants
+// spends a request locating them and another reading them; this call returns
+// their bodies and tests in one reply, and the server loads its schema up
+// front in an indexed checkout so the call needs no tool search. Only for two
+// or more: a single definition costs the agent one command of its own, and
+// the reply holds the whole body.
+const READ_NAMED =
+  "- To read two or more definitions you can name, call `loom_code_edit_context` once with `names` " +
+  "(`path:symbol` where you know the file): one reply holds their bodies and tests.";
 // The block has two texts, one for prompts that get the index's pointers and
 // one for prompts that do not (`blockPointers`). Without them nothing has
-// searched the index for the agent: the block says when a call to it is
+// searched the index for the agent: the block says when a search of it is
 // worth a request, and asks for none before the agent's own search. A line
 // that puts the search ahead of that search costs every task a tool lookup
 // and the call, also where the agent's own command finds the code.
 const SEARCH_LINES = [
   "- Call `loom_code_search` only when your own search misses the code or the task names no file or symbol.",
+  READ_NAMED,
   "- `loom_code_callers` and `loom_code_impact` give a symbol's callers and tests.",
   CHECK,
 ];
 // With them, the prompt hook has searched the index with the prompt before the agent
 // reads it (`lib/prompt-pack.mjs`), so the block asks for no first call: a
 // search for the same task is one more request for an answer whose pointers
-// the prompt already carries. It names the tool for a task they do not cover.
+// the prompt already carries. It names the search for a task they do not
+// cover, and the read for the named definitions they did not bring.
 const POINTER_LINES = [
   "- Loom's code index sends its pointers for a prompt with the prompt, when it has any: " +
     "paths and line ranges to read.",
   "- Call `loom_code_search` only when none came or none fits the task.",
+  READ_NAMED,
   CHECK,
 ];
 

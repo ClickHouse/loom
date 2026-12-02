@@ -267,6 +267,8 @@ test("loadingHeader defers tools for the code-enabled plugin endpoint without a 
   const at = (url) => loadingHeader({ CLAUDE_CODE_MCP_SERVER_URL: url });
   const onDemand = { "X-Loom-Tool-Loading": "on-demand" };
 
+  // Nothing asks for a first Loom call: the server then loads the pre-edit read
+  // alone, and only where the connection carries the checkout's scope.
   assert.deepEqual(at(plugin), onDemand);
   assert.deepEqual(at(`${plugin}&mode=code`), onDemand);
   for (const url of [endpoint, `${endpoint}&schema_profile=compact`, `${plugin}&mode=memory`, `${plugin}#checkout`]) {

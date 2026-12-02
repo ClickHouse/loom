@@ -17,7 +17,7 @@ from server.auth.reader_identity import ReaderIdentity, reader_subject, resolve_
 from server.core import pg, request_work
 from server.core.ch import sequential_reads, set_query_tag
 from server.core.diagnostics import private_work
-from server.core.naming import is_mirror_name
+from server.core.naming import is_mirror_name, is_reserved_name
 from server.knowledge.domain.access_list import UNREAD, AccessList, allows, from_json
 from server.knowledge.domain.document_access import fresh, source_id
 from server.knowledge.domain.serving import Serving
@@ -271,7 +271,7 @@ async def prepare(org: str, namespaces: list[str]) -> ReadPlan:
     if (
         auth is None
         or not settings.auth_actually_required()
-        or any(is_mirror_name(ns) for ns in namespaces)
+        or any(is_reserved_name(ns) for ns in namespaces)
         or (is_answer_token(auth) and not (auth.session_protection and auth.answer_mirrors))
     ):
         return plan

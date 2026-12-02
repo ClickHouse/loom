@@ -415,12 +415,13 @@ version, and only rows with a peer at cosine 0.60 or more, or a flag, are judged
 resolver may spend a quarter of the namespace's daily cost cap
 (`LOOM_MEMORY_CONFLICT_RESOLVER_CAP_SHARE`, 0.25, of `daily_cost_cap_usd`, else
 `LOOM_DEFAULT_DAILY_COST_CAP_USD`, $1), counted over its own calls, and never takes the
-rest: the requests (`memory.ask`, extraction) read the whole spend against the whole cap,
-so a backlog the resolver drains never leaves them capped; and once the requests have spent
-the whole cap, the resolver stops too. That is about 50 judged rows a
-day per namespace at the default cap: raise `LOOM_DEFAULT_DAILY_COST_CAP_USD` (or the
-namespace's `daily_cost_cap_usd`) or `LOOM_MEMORY_CONFLICT_RESOLVER_CAP_SHARE` for a busier
-one.
+rest: [guarded callers](../features/observability/cost-and-usage.md#daily-spend-caps)
+without a share of their own read the whole spend against the whole cap, so a backlog the
+resolver drains never leaves them capped; and once they have spent the whole cap, the
+resolver stops too. Document source sync and the assistant each also stop at their own
+share. That is about 50 judged rows a day per namespace at the default cap: raise
+`LOOM_DEFAULT_DAILY_COST_CAP_USD` (or the namespace's `daily_cost_cap_usd`) or
+`LOOM_MEMORY_CONFLICT_RESOLVER_CAP_SHARE` for a busier one.
 The share is read before each call, after the costs of the calls finished so far are
 flushed, so a pass goes past it by at most the calls already in flight
 (`LOOM_MEMORY_CONFLICT_RESOLVER_CONCURRENCY`). A full batch with no errors (at least one

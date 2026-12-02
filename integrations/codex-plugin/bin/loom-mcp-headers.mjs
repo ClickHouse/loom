@@ -14,13 +14,17 @@
 // Claude Code may continue connecting when a headers helper fails.
 //
 // For Claude Code's endpoint on the plugin profile (`schema_profile=plugin`) it
-// also asks the server to mark no tool schema to load up front:
+// also asks the server to load its tool schemas on demand:
 // `X-Loom-Tool-Loading: on-demand`. Nothing asks every session for a Loom call
 // (the instruction block names the search for code the agent's own search
 // misses and for a task that names no file or symbol, or for one the prompt's
 // pointers miss where they are on), and a schema loaded up front is read on
 // every request of a session that may never call it; the tools stay listed
-// for the client's tool search. An endpoint in memory mode sends none: its
+// for the client's tool search. The server then loads one schema up front,
+// the pre-edit read the block names for two or more definitions, and only
+// where this helper also names the checkout's repository: that needs the
+// session context SessionStart published, and a checkout the index does not
+// hold loads none. An endpoint in memory mode sends no such header: its
 // listing holds no code tool and loads none up front.
 //
 // No token and not an agent → the helper waits for the SessionStart hook,
@@ -67,7 +71,9 @@ export function headersFor(token, scope = null) {
 }
 
 /** `X-Loom-Tool-Loading: on-demand` for Claude Code's endpoint on the plugin
- *  profile, {} for another profile, memory mode or an invalid endpoint. */
+ *  profile, {} for another profile, memory mode or an invalid endpoint. Under
+ *  it the server loads the pre-edit read alone up front, and only on a
+ *  connection that carries the checkout's scope (`checkoutScope`). */
 export function loadingHeader(env = process.env) {
   const endpoint = claudeEntryInUse(env) ? claudeEndpointOrNull(env) : null;
   return endpoint?.schemaProfile === "plugin" && endpoint.mode !== "memory"

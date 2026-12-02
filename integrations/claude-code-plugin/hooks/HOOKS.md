@@ -433,20 +433,23 @@ in.
   for a Loom call (the instruction block names the search for code the agent's
   own search misses and for a task that names no file or symbol, or, where
   loom-prompt-pack brings the index's pointers with the prompt, for a task they
-  miss), so the server marks no tool schema to load up front and its startup
-  instructions say nothing about the code tools (in code mode there are none);
-  every tool stays listed for the client's tool search, and the first Loom call
-  of a session costs one tool-search request. The header needs a server that
-  reads it: an older one keeps its own loading and its own startup instructions.
-  An entry in memory mode sends neither header and binds no checkout. When
-  memory is on and scope is unverified, the primer tells the model to pass the
-  repository tag on saves: the server adds it only on a bound connection. An
-  owned entry shows the recording line only when its roster is `all` or one the
-  URL leaves to the server (whose default may be `all`), and memory is on. Other
-  wiring (Codex, whose hooks name their client, or a hand-wired client) mounts
-  an entry the hook cannot read, so its primer keeps the full scope line, the
-  arbitration rules, the full repository tag line and the recording line where
-  their planes are on.
+  miss, and the pre-edit read for two or more definitions the agent can name),
+  so the server marks one tool schema to load up front,
+  `loom_code_edit_context`, on a connection that carries the checkout's scope
+  and none on any other, and its startup instructions say nothing about the code
+  tools (in code mode there are none); every tool stays listed for the client's
+  tool search, and a call to any other Loom tool costs one tool-search request
+  first. The header needs a server that reads it: an older one keeps its own
+  loading and its own startup instructions. An entry in memory mode sends
+  neither header and binds no checkout. When memory is on and scope is
+  unverified, the primer tells the model to pass the repository tag on saves:
+  the server adds it only on a bound connection. An owned entry shows the
+  recording line only when its roster is `all` or one the URL leaves to the
+  server (whose default may be `all`), and memory is on. Other wiring (Codex,
+  whose hooks name their client, or a hand-wired client) mounts an entry the
+  hook cannot read, so its primer keeps the full scope line, the arbitration
+  rules, the full repository tag line and the recording line where their planes
+  are on.
 - **loom-session-start, collections line.** One `collection.list` for the
   session's org at each start when the toolset can read collections. When the
   token reads shared collections, a few lines list up to six (how a search
@@ -455,8 +458,9 @@ in.
   the caller writes one of them and the endpoint's roster permits write
   guidance, they say how `knowledge.add` writes one when asked. The names and
   descriptions are their creators' words, so the list sits inside the
-  recalled-data block. An owned `assistant` entry or an unknown roster shows no
-  list. With no collection or no reply, the hook is silent.
+  recalled-data block. An owned `assistant` entry shows no list, and a
+  `readonly` one no write sentence. With no collection or no reply, the hook is
+  silent.
 - **loom-session-start, setup line.** In a checkout whose instruction file
   (CLAUDE.md, at the root or under `.claude/`; AGENTS.md under Codex,
   where CLAUDE.md imports it, or where Claude Code finds no CLAUDE.md)
