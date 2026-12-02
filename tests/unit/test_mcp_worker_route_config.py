@@ -121,4 +121,5 @@ async def test_a_routes_file_without_postgres_is_named_once(monkeypatch, caplog)
     caplog.set_level("WARNING", logger=runtime.__name__)
     async with runtime.source_worker_runtime("/etc/loom/worker-routes.json"):
         assert runtime.current_directory() is None
-    assert "Postgres is not the knowledge authority" in caplog.text
+    named = [r for r in caplog.records if "LOOM_STORAGE_AUTHORITY" in r.getMessage()]
+    assert len(named) == 1 and named[0].name == runtime.__name__

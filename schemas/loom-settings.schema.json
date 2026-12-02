@@ -3811,7 +3811,7 @@
         "knowledge_source_worker_routes_file": {
           "default": "",
           "type": "string",
-          "description": "Path to the operator's source worker routes file. Empty disables the worker directory."
+          "description": "Path to the operator's source worker routes file. Empty disables the worker directory. Ignored, with a startup warning, unless LOOM_STORAGE_AUTHORITY is postgres."
         },
         "knowledge_source_worker_selection_parallelism": {
           "default": 2,

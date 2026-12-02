@@ -13,10 +13,10 @@ the write limit (`ch.write_limit_s`, `pg.wait_out`). The ClickHouse steps that f
 then find every copy that arrives within that bound.
 
 `pg_knowledge.delete` does the same for knowledge documents: it removes the scope's
-heads, deliveries, ingestion jobs and dataset catalog rows under the namespaces' document
-lock, keeps the document ids of every version of the scope's documents as evidence that
-refuses a write built from them (`loom.erased_documents`), and waits out the removed
-deliveries' publishers.
+heads, deliveries, ingestion jobs, source worker metadata and dataset catalog rows under
+the namespaces' document lock, keeps the document ids of every version of the scope's
+documents as evidence that refuses a write built from them (`loom.erased_documents`),
+and waits out the removed deliveries' publishers.
 """
 
 from __future__ import annotations
@@ -502,12 +502,12 @@ async def _lock_knowledge(conn: Any, org: str, namespaces: list[str]) -> None:
 
 
 async def _lock_user_knowledge(conn: Any, org: str, user_id: str) -> None:
-    """Lock every namespace holding the user's documents or the dataset catalog rows
-    Postgres holds of theirs (a headless source's, which an approval writes under this
-    lock), reading again once they are locked until no namespace more holds one: a commit
-    landed meanwhile is in scope. An approval adding a first Postgres row elsewhere (of a
-    dataset only ClickHouse held) is found by the residue census, and the saga runs
-    again."""
+    """Lock every namespace holding the user's documents, source worker metadata or the
+    dataset catalog rows Postgres holds of theirs (a headless source's, which an approval
+    writes under this lock), reading again once they are locked until no namespace more
+    holds one: a commit landed meanwhile is in scope. An approval adding a first Postgres
+    row elsewhere (of a dataset only ClickHouse held) is found by the residue census, and
+    the saga runs again."""
     locked: set[str] = set()
     while True:
         held = {

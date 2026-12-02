@@ -180,6 +180,7 @@ that moves it.
 | `loom.knowledge_jobs`       | `(org, namespace, ingestion_id)`                           | each ingestion job: its complete `loom.knowledge_ingestions` row, the queue's columns, the token that fences its run's reads and saves, and when a cancel was asked for ([ingestion jobs](#ingestion-jobs))                                                                                                                                                                             |
 | `loom.erasure_ledger`       | `(org, id)`                                                | the erasures requested of the deployment: each one's scope, purge flag, urgency, request time, completion or abandonment time, and the Postgres steps that committed (`pg_steps`, each in its step's transaction), written before its first ClickHouse checkpoint, so a restore of either store runs again what it lost (`loom reconcile`); no content, kept `LOOM_ERASURE_LEDGER_DAYS` |
 | `loom.knowledge_datasets`   | `(org, namespace, source_uri, doc_version, dataset_id)`    | each dataset's catalog row at a document version: the snapshot that serves it, its schema and approval ([datasets](#datasets))                                                                                                                                                                                                                                                          |
+| `loom.mcp_worker_*`         | `(org, ...)`                                               | source worker enrollment challenges, accounts, approvals and team reader links: opaque identifiers, generations and provenance, no credential ([source worker boundary](mcp-source-worker-boundary.md))                                                                                                                                                                                 |
 
 A head is the row `loom.memory FINAL` would serve: a commit replaces it only when its
 version is not older, as `ReplacingMergeTree(version)` decides. Holding the row
@@ -1243,8 +1244,9 @@ of its own in one transaction:
 
 1. It takes each namespace's document lock (`pg.KNOWLEDGE_LOCK_KEY`) alone, which every
    commit holds shared, so no commit lands in a locked namespace between its read and
-   its delete. A user's scope locks every namespace holding the user's heads, deliveries
-   or dataset catalog rows (an approval adding a first Postgres row elsewhere is found
+   its delete. A user's scope locks every namespace holding the user's heads, deliveries,
+   dataset catalog rows or source worker enrollment, account, approval or reader rows
+   (an approval adding a first Postgres row elsewhere is found
    by the residue census), reading again until no namespace more holds one. The user's
    namespaces that hold only ClickHouse rows are read for evidence without a lock: a
    commit there during the step makes a head carrying the user's id, which the residue
@@ -1253,8 +1255,9 @@ of its own in one transaction:
    `LOOM_PG_COMMIT_LOCK_TIMEOUT_MS` and answers 503, so a scope with a long ClickHouse
    history holds them for its whole evidence read.
 2. It locks the scope's heads in a commit's key order, deletes the deliveries, the
-   heads, the ingestion jobs ([ingestion jobs](#ingestion-jobs)) and, last, the dataset
-   catalog rows ([datasets](#datasets)), and keeps the `doc_id` of every version of the
+   heads, the ingestion jobs ([ingestion jobs](#ingestion-jobs)), the source worker
+   metadata ([source worker boundary](mcp-source-worker-boundary.md)) and, last, the
+   dataset catalog rows ([datasets](#datasets)), and keeps the `doc_id` of every version of the
    scope's documents, those ClickHouse holds included, in `loom.erased_documents` for
    `LOOM_PG_ERASURE_EVIDENCE_HOURS`. A row built from a read of a document keeps its
    `doc_id` (a delete's tombstone, a metadata edit), and a write that carries a live

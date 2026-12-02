@@ -3160,7 +3160,8 @@ settings:
   # knowledge_mirrored_sources_enabled: false
 
   # Path to the operator's source worker routes file. Empty disables the worker
-  # directory. [restart]
+  # directory. Ignored, with a startup warning, unless LOOM_STORAGE_AUTHORITY is
+  # postgres. [restart]
   # knowledge_source_worker_routes_file: ""
 
   # Seconds a live read may spend on authority checks and its worker request. At most 8,

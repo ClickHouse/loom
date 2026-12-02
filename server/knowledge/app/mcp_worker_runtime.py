@@ -23,12 +23,13 @@ _runtime: _SourceWorkerRuntime | None = None
 log = logging.getLogger(__name__)
 
 
+# The runtime starts only under the Postgres authority, which is fixed for the process.
 def current_directory() -> LiveSourceDirectory | None:
-    return _runtime.directory if pg.enabled() and _runtime is not None else None
+    return _runtime.directory if _runtime is not None else None
 
 
 def current_routes() -> WorkerRoutes | None:
-    return _runtime.routes if pg.enabled() and _runtime is not None else None
+    return _runtime.routes if _runtime is not None else None
 
 
 @asynccontextmanager
@@ -39,8 +40,8 @@ async def source_worker_runtime(path: str) -> AsyncIterator[None]:
             # Live reads need the Postgres authority; without it every one answers
             # unavailable, so say why once rather than ignore the file silently.
             log.warning(
-                "source worker routes file is set but Postgres is not the knowledge "
-                "authority; live source reads are unavailable"
+                "source worker routes file is set but LOOM_STORAGE_AUTHORITY is not "
+                "postgres; live source reads are unavailable"
             )
         yield
         return

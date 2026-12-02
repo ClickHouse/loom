@@ -2583,6 +2583,7 @@ class KnowledgeSettings(BaseModel):
     knowledge_mirrored_sources_enabled: bool = False
 
     # Path to the operator's source worker routes file. Empty disables the worker directory.
+    # Ignored, with a startup warning, unless LOOM_STORAGE_AUTHORITY is postgres.
     knowledge_source_worker_routes_file: str = ""
     # Seconds a live read may spend on authority checks and its worker request. At most 8,
     # the default: a value can only shorten it.
