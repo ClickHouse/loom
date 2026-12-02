@@ -333,41 +333,41 @@ yet) it is:
 ## Loom
 
 - Call `loom_code_search` only when your own search misses the code or the task names no file or symbol.
-- To read two or more definitions you can name, call `loom_code_edit_context` once with `names` (`path:symbol` where you know the file): one reply holds their bodies and tests.
+- `loom_code_edit_context` with `names` (`symbol` or `path:symbol`) reads two or more definitions you can name, and their tests, in one call.
 - `loom_code_callers` and `loom_code_impact` give a symbol's callers and tests.
 - The index holds committed code: check what it returns against the files.
 
 <!-- loom:end -->
 ```
 
-The block is 67 words and 537 bytes. Claude Code does not pass the two marker comments
-to the model; what it does pass is 445 bytes, read by every request of a session.
+The block is 60 words and 502 bytes. Claude Code does not pass the two marker comments
+to the model; what it does pass is 410 bytes, read by every request of a session.
 
 The block asks for no first call. The first line says when a search of the index is
 worth a request: after the agent's own search has missed the code, or for a task that
-names no file or symbol to search for. The entry does not load the search's schema up
-front, so that call costs one tool-search request first
+names no file or symbol to search for. The entry loads no tool schema up front, so a
+Loom call costs one tool-search request first
 ([below](#the-mcp-entry-and-its-header-helper)), and a session told to search the index
 ahead of its own lookup pays both requests on every task, also where its own first
-command finds the code. The second line names the one call whose schema a session in
-an indexed checkout holds from its first request: `loom_code_edit_context` with the
+command finds the code. The second line names the call that reads several definitions
+at once: `loom_code_edit_context` with the
 names of two or more definitions returns their bodies and linked tests in one reply, in
 place of one request that locates them and another that reads them. It asks for no
 call for a single definition, which costs the agent one command of its own. The third
 line names the tools that answer with a symbol's callers and the tests linked to it.
 
 **Where prompts get the code index's pointers** ([`prompt_pack`](#what-a-prompt-gets):
-at its default in an indexed checkout, or `on`) setup writes another text, 73 words and
-538 bytes (446 passed to the model):
+at its default in an indexed checkout, or `on`) setup writes another text, 55 words and
+451 bytes (359 passed to the model):
 
 ```markdown
 <!-- loom:start (managed by Loom setup: edits here are overwritten) -->
 
 ## Loom
 
-- Loom's code index sends its pointers for a prompt with the prompt, when it has any: paths and line ranges to read.
-- Call `loom_code_search` only when none came or none fits the task.
-- To read two or more definitions you can name, call `loom_code_edit_context` once with `names` (`path:symbol` where you know the file): one reply holds their bodies and tests.
+- Loom's code pointers come with a prompt: paths and line ranges to read.
+- Call `loom_code_search` only when none came or none fits.
+- `loom_code_edit_context` with `names` (`symbol` or `path:symbol`) reads two or more definitions you can name, and their tests, in one call.
 - The index holds committed code: check what it returns against the files.
 
 <!-- loom:end -->
@@ -511,21 +511,16 @@ own search misses and for a task that names no file or symbol, or, where the pro
 brings the index's pointers with the prompt, for a task they miss, and the pre-edit
 read for two or more definitions the agent can name. Every request of a session
 re-reads each schema loaded up front, called or not, so the entry's header helper asks
-the server to load its schemas on demand (`X-Loom-Tool-Loading: on-demand`). The server
-then loads one schema up front, `loom_code_edit_context`, and only on a connection that
-names an indexed checkout (`X-Loom-Code-Scope`): that call stands in for one request
-that locates the definitions and another that reads them, and a tool search before it
-would cost one of the two back. Every tool stays listed
-for tool search, a call to any other Loom tool costs one tool-search request first, and
+the server to load none up front (`X-Loom-Tool-Loading: on-demand`). Every tool stays listed
+for tool search, a Loom call costs one tool-search request first, and
 the startup instructions say nothing about the code tools (in code mode there are none).
-Measured on a scripted session in an indexed checkout whose prompt carried
-three pointers, in a project that holds the pointers block, the plugin adds
-about 2,800 bytes to the first request in code mode: the three skill
-descriptions, the tool names, the pointers, the block, the checkout's line and
-the one schema (about 730 bytes).
+In an indexed checkout whose connection carries it, in a project that holds the
+pointers block, the plugin's text in the first request in code mode is about
+1,400 bytes before a prompt's pointers: the three skill descriptions, the tool
+names and the block.
 With `prompt_pack` off, or in a checkout no index holds, no pointers are added
 to that request. The
-other two schemas would be about 3,400 bytes more. A server that does not read the
+three schemas would be about 4,000 bytes more. A server that does not read the
 header keeps its own loading and its own startup instructions.
 
 `LOOM_MCP_ALWAYS_LOAD_TOOLS=auto` selects the defaults above. Supply a comma-separated
@@ -936,10 +931,8 @@ sends:
   resolves to. The server applies it to every `code.*` call that names no namespace, so
   the model does not have to pass one. `LOOM_MCP_CODE_SCOPE=off` disables it, and an
   entry in memory mode sends none and looks no repository up.
-- `X-Loom-Tool-Loading: on-demand`. The server then marks one tool schema to load up
-  front, `loom_code_edit_context`, where the request also names the checkout's code
-  namespace, and none where it does not. An entry in memory mode, which loads none up
-  front, sends no such header.
+- `X-Loom-Tool-Loading: on-demand`. The server then marks no tool schema to load up
+  front. An entry in memory mode, which loads none up front, sends no such header.
 
 The checkout's repository is found from its remotes (`origin`, then `upstream`, then the
 rest) through `code.repos`. The plugin names a remote on github.com as
