@@ -120,7 +120,7 @@ def test_cell_attach_owns_only_its_created_clickhouse_databases(monkeypatch, fau
     from server.settings import settings
     from tests.integration import test_cell_attach as attach
 
-    for name in ("LOOM_PG_DSN", "LOOM_ROUTER_PG_DSN", "LOOM_CH_HOST"):
+    for name in ("LOOM_PG_DSN", "LOOM_CH_HOST"):
         monkeypatch.setenv(name, "owned-test-target")
     initial = settings.ch_database, settings.ch_telemetry_database
     created, dropped, connections, migrations = [], [], [], []
