@@ -482,41 +482,22 @@ function lexemes(query) {
   return [...seen];
 }
 
-// The index's reading of a path, which says whether a run holds an absolute
-// path the hook leaves out of a query before it reads what the query asks
-// for. A word character is a letter, a digit or an underscore of any script,
-// as in the index's patterns.
-const WORD_RE = /[\p{L}\p{N}_]/u;
-const EXTENSION_RE = /\.[\p{L}\p{N}_]+(?![\p{L}\p{N}_(])/u;
-// Where an absolute path starts in a path: at a slash, or at the `~/` of a
-// home directory, that opens the run or follows `=`, `:`, a quote or an
-// opening bracket. Neither slash of a URL's `://` is one, and neither is the
-// slash after a glob or a placeholder (`**/tests/**`,
-// `<repo>/tests/test_io.py`), which is in a relative path.
-const ABSOLUTE_PATH_RE = /(?<![^\s=:"'`([{])~?\/(?!\/)/;
-
-/** Whether a run of text without white space is a path: it has two slashes
- *  (`pkg/db/models`, a URL), a file extension after its slash
- *  (`models/query.py`) or nothing on one side of it (`tests/`). Any other
- *  single slash separates two alternatives (`setUp()/tearDown()`). */
-function isPath(run) {
-  const at = run.lastIndexOf("/");
-  if (at < 0) return false;
-  const head = run.slice(0, at);
-  const tail = run.slice(at + 1);
-  return head.includes("/") || !(WORD_RE.test(head) && WORD_RE.test(tail)) || EXTENSION_RE.test(tail);
-}
+// An absolute path of a query, to the end of its run of text without white
+// space, as the index reads one. It starts at a slash, at the `~/` of a home
+// directory or at a drive letter (`C:\`), where the run opens or after `=`,
+// `:`, `@`, a quote or an opening bracket. Neither slash of a URL's `://`
+// starts one, and neither does the slash after a glob or a placeholder
+// (`**/tests/**`, `<repo>/tests/test_io.py`), which is in a relative path, or
+// the slash between two quoted alternatives (`"unit"/"integration"`).
+const ABSOLUTE_PATH_RE = /(?<![^\s=:@"'`([{])(?:~?\/(?![/"'`])|[A-Za-z]:(?:\\|\/(?!\/)))\S*/g;
 
 /** `query` without its absolute paths (`/tmp/test.py`,
- *  `--rcfile=/etc/lint/rc`, `~/docs/notes`), each to the end of its run: one
- *  says where a file is on a machine, not what is asked. A relative path and
- *  a file's base name are kept, so `why does tests/test_io.py fail` and `why
- *  does test_io.py fail` ask about a test. */
+ *  `--rcfile=/etc/lint/rc`, `~/docs/notes`, `C:\tmp\test.py`): one says where
+ *  a file is on a machine, not what is asked. A relative path and a file's
+ *  base name are kept, so `why does tests/test_io.py fail` and `why does
+ *  test_io.py fail` ask about a test. */
 function askedText(query) {
-  return String(query || "").replace(/\S+/g, (run) => {
-    const at = isPath(run) ? run.search(ABSOLUTE_PATH_RE) : -1;
-    return at < 0 ? run : `${run.slice(0, at)} `;
-  });
+  return String(query || "").replace(ABSOLUTE_PATH_RE, " ");
 }
 
 /** The lexemes of `query` that can say what it asks for: those of
@@ -555,9 +536,12 @@ function namesDefinition(text, unit) {
  *  a checkout prefix cannot be told from another directory. Before a bare
  *  base name no directory stands: a path of another directory that ends in
  *  the same name names another file. A base name with no extension
- *  (`CHANGES`) is a word of too many prompts. */
+ *  (`CHANGES`) is a word of too many prompts. A backslash of `text` is read
+ *  as a slash, so a Windows path (`C:\app\docs\howto\retry.rst`) names its
+ *  file. */
 function namesFile(text, path) {
-  const has = (before, name) => new RegExp(`(?<![${before}])${name}(?![A-Za-z0-9_/-]|\\.[A-Za-z0-9_])`).test(text);
+  const slashed = text.replace(/\\/g, "/");
+  const has = (before, name) => new RegExp(`(?<![${before}])${name}(?![A-Za-z0-9_/-]|\\.[A-Za-z0-9_])`).test(slashed);
   const segments = path.split("/");
   for (let first = 0; first < segments.length - 1; first++)
     if (has("A-Za-z0-9_.-", escapeRe(segments.slice(first).join("/")))) return true;

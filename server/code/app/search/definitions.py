@@ -12,10 +12,10 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Sequence
 from typing import Any
 
-from server.code.app.search.priors import _noise_path, asks_for_tests
+from server.code.app.search.priors import _noise_path, asks_for_tests, named_paths, names_file
 from server.code.app.spans import code_span, span_attrs
 from server.code.app.symbol.trace import (
     names_python_frame,
@@ -61,18 +61,20 @@ def named_definitions(
     pasted_calls: frozenset[tuple[str, ...]] = frozenset(),
     path_prefix: str = "",
     asks_tests: bool,
+    named_files: Sequence[str] = (),
 ) -> list[list[tuple[str, str]]]:
     """The `(path, qualified name)` definitions of each of `names` that says where it is
     defined, from their symbol rows, in the order the query mentions the names. A name
     keeps its definitions outside test and vendored paths, or those ones when it has no
     other, and is dropped when more than `_MAX_DEFINITIONS_PER_NAME` remain under
     `path_prefix`. A definition on a path the noise penalty demotes is no candidate
-    unless the query `asks_tests`: the place after the first unit would undo the
-    penalty. The read bound is the namespace's: a name with `_SYMBOLS_PER_NAME` live
-    keys there is dropped whatever the prefix. One of `pasted_calls`, the names the
-    text only calls from pasted Python, then keeps the definitions such a call reaches
-    (`_reached_by_bare_call`): the others are counted first, so a name that says
-    nothing about where does not start to."""
+    unless the query `asks_tests` or one of its absolute paths, `named_files`, names the
+    file: the place after the first unit would undo the penalty. The read bound is the
+    namespace's: a name with `_SYMBOLS_PER_NAME` live keys there is dropped whatever the
+    prefix. One of `pasted_calls`, the names the text only calls from pasted Python,
+    then keeps the definitions such a call reaches (`_reached_by_bare_call`): the
+    others are counted first, so a name that says nothing about where does not start
+    to."""
     by_name: dict[str, list[dict[str, Any]]] = {}
     for row in symbols:
         by_name.setdefault(str(row["name"]), []).append(row)
@@ -85,7 +87,8 @@ def named_definitions(
         found = sorted(
             d
             for d in named
-            if d[0].startswith(path_prefix) and (asks_tests or not _noise_path(d[0]))
+            if d[0].startswith(path_prefix)
+            and (asks_tests or not _noise_path(d[0]) or names_file(named_files, d[0]))
         )
         found = [d for d in found if not is_noise_path(d[0])] or found
         if len(found) > _MAX_DEFINITIONS_PER_NAME:
@@ -152,7 +155,7 @@ def _traces(query: str) -> tuple[list[list[dict[str, Any]]], str]:
 
 
 def _definitions_by_span(
-    chunks: list[dict[str, Any]], asks_tests: bool
+    chunks: list[dict[str, Any]], asks_tests: bool, named_files: Sequence[str]
 ) -> dict[tuple[str, str, int], list[dict[str, Any]]]:
     """The chunks of each definition, keyed by path, qualified name and first line. A
     long function is several chunks, each after the first marked as a continuation;
@@ -164,7 +167,7 @@ def _definitions_by_span(
         chunks, key=lambda r: (str(r["path"]), str(r["scope"]), int(r["start_line"]))
     ):
         path, scope = str(row["path"]), str(row["scope"])
-        if not asks_tests and _noise_path(path):
+        if not asks_tests and _noise_path(path) and not names_file(named_files, path):
             continue
         if key[:2] != (path, scope) or not str(row["content"]).startswith(_CONTINUED):
             key = (path, scope, int(row["start_line"]))
@@ -186,7 +189,11 @@ def _frame_chunk(frame: dict[str, Any], chunks: list[dict[str, Any]]) -> dict[st
 
 
 def frame_definitions(
-    traces: list[list[dict[str, Any]]], chunks: list[dict[str, Any]], *, asks_tests: bool
+    traces: list[list[dict[str, Any]]],
+    chunks: list[dict[str, Any]],
+    *,
+    asks_tests: bool,
+    named_files: Sequence[str] = (),
 ) -> list[dict[str, Any]]:
     """One chunk of each of the first `_MAX_FRAME_DEFINITIONS` definitions the frames
     of one traceback name (`_frame_chunk`), innermost frame first: the first of `traces`
@@ -196,7 +203,7 @@ def frame_definitions(
     than once, the class the frame prints decides, then the source line printed
     under it, then its line number; a frame none of them settles is dropped. A nested
     function printed under its parent names the parent, and by its bare name nothing."""
-    by_def = _definitions_by_span(chunks, asks_tests)
+    by_def = _definitions_by_span(chunks, asks_tests, named_files)
     paths = {d[0] for d in by_def}
     for trace in traces:
         found: dict[tuple[str, str, int], dict[str, Any]] = {}
@@ -227,6 +234,7 @@ async def _frame_leg(
     traces: list[list[dict[str, Any]]],
     *,
     asks_tests: bool,
+    named_files: Sequence[str],
     path_prefix: str,
     scope: SearchScope | None,
 ) -> list[dict[str, Any]]:
@@ -249,7 +257,7 @@ async def _frame_leg(
         logger.warning("code.search frame lookup read its bound of %d chunks", len(chunks))
         cut = (chunks[-1]["path"], chunks[-1]["scope"])
         chunks = [c for c in chunks if (c["path"], c["scope"]) != cut]
-    return frame_definitions(traces, chunks, asks_tests=asks_tests)
+    return frame_definitions(traces, chunks, asks_tests=asks_tests, named_files=named_files)
 
 
 async def _name_leg(
@@ -261,6 +269,7 @@ async def _name_leg(
     pasted_calls: frozenset[tuple[str, ...]],
     *,
     asks_tests: bool,
+    named_files: Sequence[str],
     path_prefix: str,
     scope: SearchScope | None,
 ) -> list[dict[str, Any]]:
@@ -288,6 +297,7 @@ async def _name_leg(
             pasted_calls=pasted_calls,
             path_prefix=path_prefix,
             asks_tests=asks_tests,
+            named_files=named_files,
         )
 
     owned = wanted([name for name in names if len(name) > 1])
@@ -335,16 +345,16 @@ async def _definition_leg(
     (`_name_leg`); a name is read outside the traceback, whose first code-shaped name
     is its outermost frame. That holds whether or not a frame resolved: a traceback
     whose frames name nothing in the index adds no name of its own. Whether tests are
-    asked for is read from `query`, as the ranking reads it: a place must not undo the
-    noise penalty. Keyed reads, no embedding; `scope` is the constraint's predicate,
-    None when unconstrained."""
+    asked for, and which files an absolute path names, is read from `query`, as the
+    ranking reads it: a place must not undo the noise penalty. Keyed reads, no
+    embedding; `scope` is the constraint's predicate, None when unconstrained."""
     if not run:
         return []
     traces, prose = _traces(report or query)
     names, pasted_calls = spelled_names(prose, _MAX_NAMES)
     if not names and not traces:
         return []
-    asks_tests = asks_for_tests(query)
+    asks_tests, named_files = asks_for_tests(query), named_paths(query)
     with code_span("search.definition_leg") as sp:
         frames, named = await asyncio.gather(
             _or_nothing(
@@ -356,6 +366,7 @@ async def _definition_leg(
                     model,
                     traces,
                     asks_tests=asks_tests,
+                    named_files=named_files,
                     path_prefix=path_prefix,
                     scope=scope,
                 ),
@@ -370,6 +381,7 @@ async def _definition_leg(
                     names,
                     pasted_calls,
                     asks_tests=asks_tests,
+                    named_files=named_files,
                     path_prefix=path_prefix,
                     scope=scope,
                 ),

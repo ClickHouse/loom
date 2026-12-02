@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 import math
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from functools import lru_cache
 from typing import Any
 
@@ -18,7 +18,7 @@ from server.code.app import fan_in as code_fan_in
 from server.code.domain.extract.lang_detect import detect_by_extension
 from server.code.domain.extract.tokenize import code_tokens
 from server.code.domain.extract.treesitter import lang_for_path
-from server.code.domain.idents import embedded_idents, path_runs
+from server.code.domain.idents import embedded_idents
 from server.code.domain.search_scope import glob_to_re2, split_globs
 from server.code.domain.units import CodeUnit
 from server.code.store.index import is_generated_path
@@ -263,25 +263,50 @@ def _is_long(tokens: list[str]) -> bool:
     return 0 < cap < len(tokens)
 
 
-# Where an absolute path starts in a path run: at a slash, or at the `~/` of a home
-# directory, that opens the run or follows `=`, `:`, a quote or an opening bracket.
-# Neither slash of a URL's `://` is one, and neither is the slash after a glob or a
-# placeholder (`**/tests/**`, `<repo>/tests/test_io.py`), which is in a relative path.
-_ABSOLUTE_PATH_RE = re.compile(r"(?<![^\s=:\"'`(\[{])~?/(?!/)")
+# An absolute path of a question, to the end of its run of text without white space. It
+# starts at a slash, at the `~/` of a home directory or at a drive letter (`C:\`), where
+# the run opens or after `=`, `:`, `@`, a quote or an opening bracket. Neither slash of a
+# URL's `://` starts one, and neither does the slash after a glob or a placeholder
+# (`**/tests/**`, `<repo>/tests/test_io.py`), which is in a relative path, or the slash
+# between two quoted alternatives (`"unit"/"integration"`).
+_ABSOLUTE_PATH_RE = re.compile(
+    r"""(?<![^\s=:@"'`(\[{])(?:~?/(?![/"'`])|[A-Za-z]:(?:\\|/(?!/)))\S*"""
+)
 
 
 def _asked_text(query: str) -> str:
     """`query` without its absolute paths (`/tmp/test.py`, `--rcfile=/etc/lint/rc`,
-    `~/docs/notes`), each to the end of its run: one says where a file is on a machine,
-    not what is asked. A relative path and a file's base name are kept, so `why does
-    tests/test_io.py fail` and `why does test_io.py fail` ask about a test. An absolute
-    path into the indexed checkout is cut like any other."""
-    kept, at = [], 0
-    for start, end in path_runs(query):
-        if found := _ABSOLUTE_PATH_RE.search(query, start, end):
-            kept.append(query[at : found.start()])
-            at = end
-    return " ".join([*kept, query[at:]])
+    `~/docs/notes`, `C:\\tmp\\test.py`): one says where a file is on a machine, not what
+    is asked. A relative path and a file's base name are kept, so `why does
+    tests/test_io.py fail` and `why does test_io.py fail` ask about a test. The file an
+    absolute path names is read apart (`named_paths`)."""
+    return _ABSOLUTE_PATH_RE.sub(" ", query)
+
+
+def named_paths(query: str) -> list[str]:
+    """The absolute paths of `query` that can name a file of the index, with the slashes
+    of the index's paths: all of them, or of an issue body those that start in its
+    opening, as with the words that ask (`_INTENT_HEAD_LEXEMES`)."""
+    found = list(_ABSOLUTE_PATH_RE.finditer(query))
+    if found and _is_long(code_tokens(query)):
+        found = [
+            m
+            for m in found
+            if len(code_tokens(_asked_text(query[: m.start()]))) < _INTENT_HEAD_LEXEMES
+        ]
+    return [m[0].replace("\\", "/") for m in found]
+
+
+def names_file(named: Sequence[str], path: str) -> bool:
+    """Whether one of `named` (`named_paths`) names the file at `path`: it ends in the
+    whole path, of two segments or more. A path into a checkout
+    (`/srv/app/tests/test_io.py`) says which file is meant, so that file is ranked and
+    returned as on a question that asks for it. `/tmp/test.py` names no `test.py`, as in
+    the prompt hook: one segment cannot tell a checkout from another directory."""
+    if not named or "/" not in path:
+        return False
+    tail = re.compile(rf"/{re.escape(path)}(?![\w/-]|\.\w)")
+    return any(tail.search(spelled) for spelled in named)
 
 
 def _intent_lexemes(query: str, tokens: list[str]) -> frozenset[str]:
@@ -320,8 +345,9 @@ def _apply_fusion_signals(
     and, when `prior_cap` > 0, the fan-in prior: x(1 + cap * log1p(fan_in) / log1p(max
     fan_in in the pool)), read from CodeUnit.fan_in, skipped under test intent and on
     noise paths (the same two exemptions as the penalty), never applied to a unit
-    without callers. Calibration ran before this on the raw fusion, so abstention is
-    unaffected. Default cap 0 = the prior is not computed."""
+    without callers. A file an absolute path of the query names (`names_file`) takes
+    neither the noise nor the prose penalty. Calibration ran before this on the raw
+    fusion, so abstention is unaffected. Default cap 0 = the prior is not computed."""
     if not ranked:
         return ranked
     tokens = code_tokens(query)  # read once, for the keywords and for both intents
@@ -330,18 +356,18 @@ def _apply_fusion_signals(
     if intent & _DOC_INTENT_TOKENS:
         prose_penalty = 1.0
     keywords = frozenset(t for t in q_tokens if len(t) > 2 and t not in _QUERY_STOPWORDS)
-    embedded = embedded_idents(query)
+    embedded, named = embedded_idents(query), named_paths(query)
     max_fan_in = max((u.fan_in for u in ranked), default=0) if prior_cap > 0 else 0
     path_parts: dict[str, frozenset[str]] = {}
     scored: list[tuple[CodeUnit, float]] = []
     for u in ranked:
         s = u.score
         noisy = _noise_path(u.path)
-        if not test_intent and noisy:
+        if not test_intent and noisy and not names_file(named, u.path):
             s *= _NOISE_PENALTY
         if catalogue_penalty != 1.0 and _CATALOGUE_FILE_RE.search(u.path):
             s *= catalogue_penalty
-        if prose_penalty != 1.0 and is_prose_path(u.path):
+        if prose_penalty != 1.0 and is_prose_path(u.path) and not names_file(named, u.path):
             s *= prose_penalty
         if generated_penalty != 1.0 and not test_intent and is_generated_file(u.path):
             s *= generated_penalty

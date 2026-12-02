@@ -30,6 +30,7 @@ from server.code.app.search.definitions import (
     frame_definitions,
     named_definitions,
 )
+from server.code.app.search.priors import named_paths
 from server.code.app.symbol.trace import _MAX_PATH_PARTS, python_frame_paths
 from server.code.domain.idents import spelled_names
 from server.code.domain.search_scope import build_scope
@@ -373,6 +374,13 @@ def test_a_definition_on_a_demoted_path_is_no_candidate_unless_the_query_asks_fo
         "tests/q.py",
         "pkg/query.py",
     ]
+    # an absolute path of the query that names the test's file keeps it too
+    named = named_paths("why does test_combine() in /srv/app/tests/q.py fail")
+    found = named_definitions(names, _SYMBOLS, asks_tests=False, named_files=named)
+    assert [name[0][0] for name in found] == ["tests/q.py", "pkg/query.py"]
+    other = named_paths("why does test_combine() in /srv/app/tests/r.py fail")
+    found = named_definitions(names, _SYMBOLS, asks_tests=False, named_files=other)
+    assert [name[0][0] for name in found] == ["pkg/query.py"]
     # test doubles do not make a name ambiguous: one vendored definition and three
     # test classes of the same name leave the one
     rows = [
@@ -699,7 +707,12 @@ _CHUNKS = [
 
 
 def _framed(report: str, chunks: list[dict[str, Any]], **kw: Any) -> list[str]:
-    rows = frame_definitions(_traces(report)[0], chunks, asks_tests=kw.get("asks_tests", False))
+    rows = frame_definitions(
+        _traces(report)[0],
+        chunks,
+        asks_tests=kw.get("asks_tests", False),
+        named_files=kw.get("named_files", ()),
+    )
     return [row["chunk_id"] for row in rows]
 
 
@@ -887,6 +900,7 @@ def test_a_read_that_stops_at_its_bound_drops_the_definition_it_cut() -> None:
             "m",
             _traces(report)[0],
             asks_tests=False,
+            named_files=(),
             path_prefix="",
             scope=None,
         )
@@ -938,7 +952,17 @@ def test_a_long_traceback_reads_its_frame_files_in_statements_one_parameter_carr
     ch = _OneField(rows)
     repo = CodeRepo(ch)  # type: ignore[arg-type]
     served = asyncio.run(
-        _frame_leg(repo, "o", "n", "m", traces, asks_tests=False, path_prefix="", scope=None)
+        _frame_leg(
+            repo,
+            "o",
+            "n",
+            "m",
+            traces,
+            asks_tests=False,
+            named_files=(),
+            path_prefix="",
+            scope=None,
+        )
     )
     assert [row["path"] for row in served] == [rows[1]["path"], rows[0]["path"]]
     # every candidate is read once, each statement's list within one field
@@ -981,13 +1005,14 @@ def test_every_frame_of_a_traceback_is_read_however_deep_the_repository_frame_is
     assert _framed(report, _CHUNKS) == ["src/pkg/api.py:pkg.api::send:10"]
 
 
-def test_a_frame_on_a_test_path_is_served_only_when_the_query_asks_for_tests() -> None:
+def test_a_frame_on_a_test_path_is_served_only_when_the_query_asks_for_or_names_it() -> None:
     report = 'File "/repo/tests/test_query.py", line 4, in test_combine\n    q.combine()\n'
     chunks = [_fn("tests/test_query.py", "tests.test_query::test_combine", 1, 9)]
+    served = ["tests/test_query.py:tests.test_query::test_combine:1"]
     assert _framed(report, chunks) == []
-    assert _framed(report, chunks, asks_tests=True) == [
-        "tests/test_query.py:tests.test_query::test_combine:1"
-    ]
+    assert _framed(report, chunks, asks_tests=True) == served
+    # the frame's own path names the file when the query is read for what it names
+    assert _framed(report, chunks, named_files=named_paths(report)) == served
 
 
 class _Framed:

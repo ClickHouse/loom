@@ -86,7 +86,7 @@ _NOT_CODE_RE = re.compile(
 _DEFINES_RE = re.compile(r"\b(?:def|class)[ \t]+$")  # `def save(` defines, it does not call
 
 
-def path_runs(query: str) -> list[tuple[int, int]]:
+def _path_runs(query: str) -> list[tuple[int, int]]:
     """The span of each whitespace-free run that is a path: a run with two slashes
     (`pkg/db/models`, a URL), with a file extension after its slash (`models/query.py`)
     or with nothing on one side of it (`tests/`). Any other single slash separates two
@@ -149,7 +149,7 @@ def spelled_names(
     block spells in a comment, a string or a line of output
     (`ValueError: save() prohibited`), as `_NOT_CODE_RE` reads them."""
     found: dict[tuple[str, ...], bool] = {}
-    paths, at = path_runs(query), 0
+    paths, at = _path_runs(query), 0
     python = _pasted_python(query)
     for m in _SPELLED_RE.finditer(query):
         ahead, after = query[max(m.start() - 2, 0) : m.start()], query[m.end() : m.end() + 4]

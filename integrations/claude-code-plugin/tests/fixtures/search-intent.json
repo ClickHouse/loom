@@ -131,6 +131,36 @@
       "docs": false
     },
     {
+      "query": "the run with --rootdir=/tests ignores the retry option",
+      "tests": false,
+      "docs": false
+    },
+    {
+      "query": "the run with cwd=\"/tests\" ignores the retry option",
+      "tests": false,
+      "docs": false
+    },
+    {
+      "query": "copy the retry totals from host:/docs first",
+      "tests": false,
+      "docs": false
+    },
+    {
+      "query": "the linter ignores the option in @/tmp/test.py",
+      "tests": false,
+      "docs": false
+    },
+    {
+      "query": "The linter ignores the option. Run as: lint --order=strict C:\\tmp\\test.py",
+      "tests": false,
+      "docs": false
+    },
+    {
+      "query": "The linter ignores the option. Run as: lint --order=strict C:/tmp/test.py",
+      "tests": false,
+      "docs": false
+    },
+    {
       "query": "why does test_io.py fail",
       "tests": true,
       "docs": false
@@ -172,6 +202,11 @@
     },
     {
       "query": "why do test_put()/test_get() both time out",
+      "tests": true,
+      "docs": false
+    },
+    {
+      "query": "which of `unit`/`integration` runs first",
       "tests": true,
       "docs": false
     },

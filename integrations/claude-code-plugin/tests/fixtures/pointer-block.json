@@ -854,6 +854,48 @@
       "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- src/uploads/retry.py:6-15 uploads.retry::retry_upload"
     },
     {
+      "name": "an absolute path asks for nothing and names the file it ends in",
+      "prompt": "Why do /srv/app/tests/test_retry.py and C:\\work\\app\\tests\\test_backoff.py fail since the upload retry gives up after one timeout?",
+      "top_k": 5,
+      "query": "Why do /srv/app/tests/test_retry.py and C:\\work\\app\\tests\\test_backoff.py fail since the upload retry gives up after one timeout?",
+      "reply": {
+        "abstain": false,
+        "retrieval_risk": "low",
+        "retrieval_confidence": 0.82,
+        "results": [
+          {
+            "path": "tests/test_retry.py",
+            "start_line": 8,
+            "end_line": 11,
+            "kind": "function",
+            "symbol": "tests.test_retry::test_retry_upload_backs_off"
+          },
+          {
+            "path": "tests/test_cancel.py",
+            "start_line": 4,
+            "end_line": 9,
+            "kind": "function",
+            "symbol": "tests.test_cancel::test_cancel_stops_the_retry"
+          },
+          {
+            "path": "tests/test_backoff.py",
+            "start_line": 3,
+            "end_line": 7,
+            "kind": "function",
+            "symbol": "tests.test_backoff::test_backoff_doubles"
+          },
+          {
+            "path": "src/uploads/retry.py",
+            "start_line": 6,
+            "end_line": 15,
+            "kind": "function",
+            "symbol": "uploads.retry::retry_upload"
+          }
+        ]
+      },
+      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- tests/test_retry.py:8-11 tests.test_retry::test_retry_upload_backs_off\n- tests/test_backoff.py:3-7 tests.test_backoff::test_backoff_doubles\n- src/uploads/retry.py:6-15 uploads.retry::retry_upload"
+    },
+    {
       "name": "a directory of a relative path asks for tests",
       "prompt": "Why does tests/test_io.py fail since the upload retry gives up after one timeout?",
       "top_k": 5,

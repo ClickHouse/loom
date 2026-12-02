@@ -483,39 +483,21 @@ _LETTERS_OR_DIGITS = re.compile(r"[A-Za-z]+|[0-9]+")
 _WORD = "A-Za-z0-9_"
 
 
-# The index's reading of a path, which says whether a run holds an absolute path that
-# is left out of a query before it is read for what it asks for.
-_RUN = re.compile(r"\S+")
-_WORD_CHAR = re.compile(r"\w")
-_EXTENSION = re.compile(r"\.\w+(?![\w(])")
-# Where an absolute path starts in a path: at a slash, or at the `~/` of a home
-# directory, that opens the run or follows `=`, `:`, a quote or an opening bracket.
-# Neither slash of a URL's `://` is one, and neither is the slash after a glob or a
-# placeholder (`**/tests/**`, `<repo>/tests/test_io.py`), which is in a relative path.
-_ABSOLUTE_PATH = re.compile(r"(?<![^\s=:\"'`(\[{])~?/(?!/)")
-
-
-def _is_path(run: str) -> bool:
-    """Whether a run of text without white space is a path: it has two slashes
-    (`pkg/db/models`, a URL), a file extension after its slash (`models/query.py`) or
-    nothing on one side of it (`tests/`). Any other single slash separates two
-    alternatives (`setUp()/tearDown()`)."""
-    head, slash, tail = run.rpartition("/")
-    two_sided = _WORD_CHAR.search(head) and _WORD_CHAR.search(tail)
-    return bool(slash and ("/" in head or not two_sided or _EXTENSION.search(tail)))
+# An absolute path of a query, to the end of its run of text without white space, as the
+# index reads one. It starts at a slash, at the `~/` of a home directory or at a drive
+# letter (`C:\`), where the run opens or after `=`, `:`, `@`, a quote or an opening
+# bracket. Neither slash of a URL's `://` starts one, and neither does the slash after a
+# glob or a placeholder (`**/tests/**`, `<repo>/tests/test_io.py`), which is in a
+# relative path, or the slash between two quoted alternatives (`"unit"/"integration"`).
+_ABSOLUTE_PATH = re.compile(r"""(?<![^\s=:@"'`(\[{])(?:~?/(?![/"'`])|[A-Za-z]:(?:\\|/(?!/)))\S*""")
 
 
 def _asked_text(query: str) -> str:
     """`query` without its absolute paths (`/tmp/test.py`, `--rcfile=/etc/lint/rc`,
-    `~/docs/notes`), each to the end of its run: one says where a file is on a machine,
-    not what is asked. A relative path and a file's base name are kept, so `why does
+    `~/docs/notes`, `C:\\tmp\\test.py`): one says where a file is on a machine, not what
+    is asked. A relative path and a file's base name are kept, so `why does
     tests/test_io.py fail` and `why does test_io.py fail` ask about a test."""
-
-    def without_absolute(run: re.Match[str]) -> str:
-        found = _ABSOLUTE_PATH.search(run[0]) if _is_path(run[0]) else None
-        return run[0][: found.start()] + " " if found else run[0]
-
-    return _RUN.sub(without_absolute, query)
+    return _ABSOLUTE_PATH.sub(" ", query)
 
 
 def _lexemes(query: str) -> list[str]:
@@ -555,10 +537,12 @@ def _names_definition(text: str, unit: Mapping[str, Any]) -> bool:
 def _names_file(text: str, path: str) -> bool:
     """Whether `text` names the file at `path`, as the path spells it: by the path or a
     tail of two or more of its segments, by its base name after `./`, or by a bare base
-    name that has an extension."""
+    name that has an extension. A backslash of `text` is read as a slash, so a Windows
+    path names its file."""
+    slashed = text.replace("\\", "/")
 
     def has(before: str, name: str) -> bool:
-        return bool(re.search(rf"(?<![{before}]){name}(?![{_WORD}/-]|\.[{_WORD}])", text))
+        return bool(re.search(rf"(?<![{before}]){name}(?![{_WORD}/-]|\.[{_WORD}])", slashed))
 
     segments = path.split("/")
     for first in range(len(segments) - 1):
