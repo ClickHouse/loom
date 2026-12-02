@@ -27,7 +27,7 @@ PARTLY_RESTORED = (
     "metadata may be partly restored; "
     "fix the cause and run the same command again before starting the cell"
 )
-UNKNOWN = "outcome may be unknown; run the same command again before starting the cell"
+UNKNOWN = "the outcome is unknown; run the same command again before starting the cell"
 
 
 def said(err: str, cause: str, outcome: str) -> None:
@@ -802,3 +802,19 @@ def test_a_cause_carrying_its_own_advice_is_printed_whole(monkeypatch, capsys):
         "cell control: operator lock lost: stop and rerun with a fresh claim",
         UNKNOWN,
     )
+
+
+@pytest.mark.asyncio
+async def test_a_migration_drift_is_a_refusal_a_rerun_meets_again(monkeypatch):
+    from server.core.schema import pg_migrate
+
+    class Connection:
+        async def execute(self, sql):
+            pass
+
+    async def drifted(conn):
+        raise pg_migrate.MigrationDrift("ledger names 099_gone.sql, which this build lacks")
+
+    monkeypatch.setattr(pg_migrate, "migrate_borrowed", drifted)
+    with pytest.raises(cell_restore.NotRestored, match="099_gone.sql"):
+        await cell_restore._migrate(Connection(), 10.0)

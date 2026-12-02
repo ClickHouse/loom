@@ -1599,10 +1599,10 @@ a change restore finds between the router's answers, or a repair refusal a rerun
 reports that metadata may be partly restored. Any other failure after the claim request has
 an unknown outcome: a lost connection, an expired deadline, a directory 503 from cell
 control, or a claim whose own answer restore cannot verify. An interrupt at any point has an
-unknown outcome too. Restore prints the cause exactly as raised on one line, then the
-outcome and its next step on a second line. After verifying the ClickHouse authority,
-restore checks the first-cell write policy before probes or repair, within the same
-deadline.
+unknown outcome too, as does a native exit. Restore prints the cause exactly as raised on
+one line, then the outcome and its next step on a second line. After verifying the
+ClickHouse authority, restore checks the first-cell write policy before probes or repair,
+within the same deadline.
 
 Each directory page uses the shared callback session owner with its own seven-statement
 budget. The owner begins and commits one audited transaction, closes that proxy before pool

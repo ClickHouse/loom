@@ -185,7 +185,11 @@ async def _migrate(conn: Any, seconds: float) -> None:
     # Postgres takes at most 2**31 - 1 ms; a longer --wait is that bound.
     await conn.execute(f"SET statement_timeout = {min(max(1, int(seconds * 1000)), 2**31 - 1)}")
     await conn.execute("SET client_connection_check_interval = '1s'")
-    await pg_migrate.migrate_borrowed(conn)
+    try:
+        await pg_migrate.migrate_borrowed(conn)
+    except pg_migrate.MigrationDrift as error:
+        # The restored ledger disagrees with this build; every rerun meets it again.
+        raise NotRestored(str(error)) from None
     await conn.execute("RESET statement_timeout")
     await conn.execute("RESET client_connection_check_interval")
     if not await local.schema_current(conn):
@@ -406,7 +410,7 @@ _PARTLY_RESTORED = (
     "metadata may be partly restored; "
     "fix the cause and run the same command again before starting the cell"
 )
-_UNKNOWN = "outcome may be unknown; run the same command again before starting the cell"
+_UNKNOWN = "the outcome is unknown; run the same command again before starting the cell"
 
 
 def _failed(error: BaseException, outcome: str) -> int:
@@ -449,7 +453,10 @@ def cmd_restore(args: argparse.Namespace) -> int:
             result = asyncio.run(run())
         except cell_control.ForwardFatal as interrupted:
             raise interrupted.fatal.error from None
-    except (asyncio.CancelledError, KeyboardInterrupt, SystemExit):
+    except (asyncio.CancelledError, KeyboardInterrupt, SystemExit) as error:
+        # A native exit carries its own text; print it before the outcome, as for a failure.
+        if isinstance(error, SystemExit) and isinstance(error.code, str):
+            print(f"loom cell restore: {error.code}", file=sys.stderr)
         print(f"loom cell restore: {_UNKNOWN}", file=sys.stderr)
         raise
     except RefusedAfterClaim as error:

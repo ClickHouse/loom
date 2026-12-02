@@ -49,7 +49,7 @@ async def test_sigint_prints_retry_diagnostic_before_exiting() -> None:
         _, stderr = await asyncio.wait_for(process.communicate(), 60)
         assert process.returncode != 0
         assert (
-            b"loom cell restore: outcome may be unknown; "
+            b"loom cell restore: the outcome is unknown; "
             b"run the same command again before starting the cell\n"
         ) in stderr
     finally:
@@ -240,7 +240,7 @@ async def test_public_restore_transports_identical_native_fatal_after_cleanup(ph
         assert stdout.splitlines() == [*closed, b"DISCONNECTED", b"IDENTICAL_FATAL_AT_BOUNDARY"]
         assert b"never retrieved" not in stderr
         # Either fatal leaves an unknown outcome the operator is told about.
-        assert b"outcome may be unknown; run the same command again" in stderr
+        assert b"the outcome is unknown; run the same command again" in stderr
     finally:
         if process.returncode is None:
             process.kill()
