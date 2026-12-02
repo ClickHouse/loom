@@ -95,6 +95,39 @@ async def test_no_history_mode_reads_no_mirror(monkeypatch, tmp_path) -> None:
     assert mirrors.start_warmup() is None
 
 
+@pytest.mark.parametrize(
+    "case, clones",
+    [
+        ("remote", True),
+        ("no_remote", False),
+        ("network_refused", False),
+        ("clone_on_read_off", False),
+        ("no_history", False),
+    ],
+)
+def test_a_host_clones_an_entry_for_a_read_only_where_it_may(
+    monkeypatch, tmp_path, case, clones
+) -> None:
+    """`clones_here` says whether a read `history_dir` turns away can be retried: only
+    a host that will clone the entry's mirror for that read."""
+    from server.code.app.index import sandbox
+    from tests.unit.code_fixtures import repo_config
+
+    monkeypatch.setattr(settings, "code_history_clone_on_read", case != "clone_on_read_off")
+    monkeypatch.setattr(settings, "git_history", "none" if case == "no_history" else "local")
+    monkeypatch.setattr(settings, "code_sandbox_required", False)
+    monkeypatch.setattr(settings, "code_self_service_git_unsandboxed", False)
+    monkeypatch.setattr(sandbox, "_available", False)
+    cfg = repo_config(
+        git_dir=str(tmp_path / "r.git"),
+        git_remote="" if case == "no_remote" else "https://github.com/o/r.git",
+        # an entry added through the API reaches a network remote only in the sandbox
+        source="registry" if case == "network_refused" else "config",
+    )
+    assert mirrors.clones_here(cfg) is clones
+    assert mirrors.clones_here(None) is False
+
+
 @pytest.mark.asyncio
 async def test_a_merge_the_remote_no_longer_serves_is_recorded_and_the_rest_fetched(
     monkeypatch, tmp_path

@@ -123,6 +123,19 @@ async def test_one_batch_names_each_revisions_blobs(mirror) -> None:
     assert await gitrepo.blob_paths_at(git_dir, old, asked) == {MAPPED, STEADY}
 
 
+async def test_a_batch_the_mirror_does_not_answer_is_a_retry(mirror, monkeypatch) -> None:
+    async def short(git_dir, shas, paths):
+        raise gitrepo.GitError("cat-file answered 1 line for 2 names")
+
+    monkeypatch.setattr(gitrepo, "blob_ids_at", short)
+    at = at_commit.AtCommit(mirror["old"], mirror["head"], mirror["git_dir"])
+    with pytest.raises(BackendUnavailableError, match="did not read the files"):
+        await at_commit.files_at(at, [MAPPED], op="code.test_gate")
+    # at the head nothing is read, so nothing can fail
+    head = at_commit.AtCommit(mirror["head"], mirror["head"], mirror["git_dir"])
+    assert await at_commit.files_at(head, [MAPPED], op="code.test_gate") == at_commit.Seen()
+
+
 # ---- resolving the commit -----------------------------------------------------------
 
 
@@ -180,7 +193,7 @@ async def test_a_namespace_with_no_indexed_head_is_refused_before_any_mirror_rea
         await at_commit.resolve(_State(""), "o", "n", "abc1234", op="code.test_gate")
 
 
-async def test_a_namespace_no_entry_indexes_reads_its_orgs_default_mirror(
+async def test_a_namespace_no_entry_indexes_reads_the_scalar_mirror_in_its_org(
     mirror, monkeypatch
 ) -> None:
     _no_entry(monkeypatch, mirror["git_dir"])
@@ -193,11 +206,11 @@ async def test_a_namespace_no_entry_indexes_reads_its_orgs_default_mirror(
 
 
 @pytest.mark.parametrize("case", ["history_off", "lacks_head", "not_cloned"])
-async def test_what_the_default_mirror_lacks_is_refused_not_retried(
+async def test_what_the_scalar_mirror_lacks_is_refused_not_retried(
     mirror, monkeypatch, tmp_path, case
 ) -> None:
-    """Nothing fetches into the default mirror for a read, so a retry would get the same
-    answer: a 422, never a 503."""
+    """Nothing fetches into the scalar entry's mirror for a read, so a retry would get the
+    same answer: a 422, never a 503."""
     _no_entry(
         monkeypatch, str(tmp_path / "absent.git") if case == "not_cloned" else mirror["git_dir"]
     )
@@ -225,7 +238,11 @@ class _GateRepo(_Repo):
         return self.head if key == "git_head" else "c" * 40
 
 
-async def test_the_gate_at_the_merge_leaves_out_the_test_a_later_fix_added(intel, mirror) -> None:
+async def test_the_gate_at_the_merge_leaves_out_the_test_a_later_fix_added(
+    intel, mirror, monkeypatch
+) -> None:
+    traced: list[dict[str, Any]] = []
+    monkeypatch.setattr(intel, "schedule_code_trace", lambda **kw: traced.append(kw["args"]))
     repo = _GateRepo(mirror["head"])
     now = await _gate(intel, repo, diff=_DIFF)
     assert [t["test_path"] for t in now.tests] == [GTEST, MAPPED]
@@ -245,6 +262,8 @@ async def test_the_gate_at_the_merge_leaves_out_the_test_a_later_fix_added(intel
     assert out.epistemic == "lower_bound" and "head_links" in out.causes
     # the walk's radius counts the nodes kept, not the test the commit lacks
     assert out.by_hop_counts == {1: 1} and now.by_hop_counts == {1: 1, 2: 1}
+    # the trace row tells the read at the merge from the read at the head
+    assert traced == [{"depth": 2}, {"at": mirror["old"], "depth": 2}]
 
 
 async def test_a_source_file_the_same_at_both_carries_no_flag(intel, mirror) -> None:
@@ -339,6 +358,8 @@ async def test_tests_for_at_the_merge_reads_wide_and_leaves_out_later_files(
     rows = [_row(GTEST), _row(MAPPED), _row(STEADY)]
     repo = _FacetRepo(rows, total=3, head=mirror["head"])
     facets._patch(monkeypatch, repo)
+    traced: list[dict[str, Any]] = []
+    monkeypatch.setattr(cc, "schedule_code_trace", lambda **kw: traced.append(kw["args"]))
 
     class _In(facets._Input):
         at = mirror["old"]
@@ -354,6 +375,28 @@ async def test_tests_for_at_the_merge_reads_wide_and_leaves_out_later_files(
     out = await cc.handle_code_tests_for(facets._Input())
     assert [t["path"] for t in out.tests] == [GTEST, MAPPED] and out.at == {}
     assert repo.calls[1][3] == 2
+    # the trace row tells the read at the merge from the read at the head
+    assert traced == [{"at": mirror["old"]}, {}]
+
+
+async def test_tests_for_at_the_merge_past_500_matches_keeps_total_an_upper_bound(
+    monkeypatch, mirror
+) -> None:
+    """600 tests match and the 500 read hold 498 the commit lacks: those leave `total`,
+    the 100 unread stay in it, unchecked."""
+    from server.code.app import coverage as cc
+
+    later = [_row(f"tests/queries/0_stateless/9{i:04}_later.sql") for i in range(498)]
+    repo = _FacetRepo([_row(MAPPED), _row(STEADY), *later], total=600, head=mirror["head"])
+    facets._patch(monkeypatch, repo)
+
+    class _In(facets._Input):
+        at = mirror["old"]
+
+    out = await cc.handle_code_tests_for(_In())
+    assert [t["path"] for t in out.tests] == [MAPPED, STEADY]
+    assert out.total == 102 and out.truncated is True
+    assert out.at["dropped"] == 498 and repo.calls[0][3] == 500
 
 
 async def test_tests_for_at_the_head_is_tests_for_without_at(monkeypatch, mirror) -> None:

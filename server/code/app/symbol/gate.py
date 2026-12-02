@@ -10,6 +10,7 @@ import time
 from server.code.api.models_testing import CodeTestGateInput, CodeTestGateOutput
 from server.code.app import at_commit
 from server.code.app.common import (
+    answer_args,
     new_trace_run_id,
     require_code_intel,
     resolve_code_identity,
@@ -154,6 +155,8 @@ async def handle_code_test_gate(input: CodeTestGateInput) -> CodeTestGateOutput:
         consumer=input.consumer,
         agent=input.agent,
         user_id=input.user_id,
+        # `limit` is `top_k`
+        args=answer_args(input, "at", "depth"),
     )
     set_code_span_attributes(
         route="test_gate",

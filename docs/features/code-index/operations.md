@@ -684,10 +684,10 @@ namespace's mirror. A namespace with no indexed head, or a commit the mirror pla
 outside the indexed head, is refused with a validation error. An entry's mirror that is
 still cloning, retrying a failed clone or has not fetched the indexed head yet answers 503
 `BACKEND_UNAVAILABLE` with a retry hint: the read starts that clone or fetch. A namespace
-no entry indexes reads the deployment's default mirror when it is in the default entry's
-org (`LOOM_CODE_ORG`), and is refused otherwise. Nothing fetches into the default mirror
-for such a read, so a host that keeps no mirrors, or a default mirror that does not hold
-the indexed head, is refused too. Neither is answered at the head.
+no entry indexes reads the scalar entry's mirror when it is in the scalar entry's org
+(`LOOM_CODE_ORG`), and is refused otherwise. Nothing fetches into its mirror for such a
+read, so a host that keeps no mirrors, or a mirror that does not hold the indexed head, is
+refused too. No refusal falls back to an answer at the head.
 
 ## History, PRs and releases
 

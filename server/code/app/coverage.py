@@ -27,6 +27,7 @@ from server.code.api.models_testing import (
 )
 from server.code.app import at_commit
 from server.code.app.common import (
+    answer_args,
     new_trace_run_id,
     require_code_intel,
     resolve_code_identity,
@@ -1137,6 +1138,8 @@ async def handle_code_tests_for(input: Any) -> Any:
         agent=input.agent,
         user_id=input.user_id,
         verdict=verdict,
+        # `limit` is `top_k` and `closest` the route
+        args=answer_args(input, "at"),
     )
     set_code_span_attributes(
         route="closest" if closest else "facets",

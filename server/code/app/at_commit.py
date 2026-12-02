@@ -15,12 +15,12 @@ source files are compared in the same batch, so a touched definition in one that
 at the head carries the flag too.
 
 The commit must be one the indexed head contains, on the namespace's mirror. A namespace
-no entry indexes reads the deployment's default mirror when it is in the scalar entry's
-org. One the mirror places outside the head is refused with a validation error. An
-entry's mirror still cloning, retrying a failed clone or not yet holding the indexed head
-answers `BackendUnavailableError`, a retry: the read starts that clone or fetch. Nothing
-fetches into the default mirror for a read, so what it lacks is refused. Neither is
-answered at the head.
+no entry indexes reads the scalar entry's mirror (`LOOM_CODE_*`) when it is in the scalar
+entry's org. One the mirror places outside the head is refused with a validation error.
+An entry's mirror still cloning, retrying a failed clone or not yet holding the indexed
+head answers `BackendUnavailableError`, a retry: the read starts that clone or fetch.
+Nothing fetches into the scalar entry's mirror for such a read, so what it lacks is
+refused. No refusal falls back to an answer at the head.
 """
 
 from __future__ import annotations
@@ -106,8 +106,8 @@ async def _holds(git_dir: str, sha: str) -> bool:
 
 async def _mirror(cfg: Any, org: str, head: str, *, op: str) -> str:
     """The mirror `at` reads: the entry's, which `history_dir` clones when it is missing
-    and fetches `head` into, so its gaps are retried; else the default mirror, for a
-    namespace of the scalar entry's org only."""
+    and fetches `head` into, so its gaps are retried; else the scalar entry's mirror, for
+    a namespace of the scalar entry's org only."""
     if cfg is not None:
         git_dir, gap = await mirrors.history_dir(cfg, op=op, head=head)
         if not git_dir:
@@ -135,28 +135,39 @@ async def resolve(repo: Any, org: str, ns: str, at: str, *, op: str) -> AtCommit
             raise ValidationError(f"{op}: at {at}: the namespace has no indexed head")
         cfg = repo_for_namespace(org, ns)
         git_dir = await _mirror(cfg, org, head, op=op)
+        outside = ValidationError(f"{op}: at {at} is not a commit the indexed head contains")
         try:
             sha = await gitrepo.resolve_commit(git_dir, at)
         except ValueError:
             sha = ""
-        placed = await commit_coverage.covered(git_dir, sha, head) if sha else False
-        if placed:
-            return AtCommit(sha=sha, head=head, git_dir=git_dir)
-        # False with a sha: the ancestry walk read both commits
-        if placed is None or (not sha and not await _holds(git_dir, head)):
-            why = f"it does not hold the indexed head {head[:12]}"
-            raise _refused(op, why) if cfg is None else _catching_up(op, f"{why} yet")
-        raise ValidationError(f"{op}: at {at} is not a commit the indexed head contains")
+        if not sha:
+            if not await _holds(git_dir, head):
+                raise _lacks_head(cfg, head, op=op)
+            raise outside
+        placed = await commit_coverage.covered(git_dir, sha, head)
+        if placed is None:
+            raise _lacks_head(cfg, head, op=op)
+        if not placed:  # the ancestry walk read both commits
+            raise outside
+        return AtCommit(sha=sha, head=head, git_dir=git_dir)
+
+
+def _lacks_head(cfg: Any, head: str, *, op: str) -> Exception:
+    """The answer when the mirror cannot place a commit under `head`: a retry for an
+    entry's mirror, which fetches it; a refusal for the scalar entry's, which nothing
+    fetches into for this read."""
+    why = f"it does not hold the indexed head {head[:12]}"
+    return _refused(op, why) if cfg is None else _catching_up(op, f"{why} yet")
 
 
 async def files_at(
-    at: AtCommit, paths: Iterable[str], *, op: str, also: Iterable[str] = ()
+    at: AtCommit, paths: Iterable[str], *, op: str, compare_only: Iterable[str] = ()
 ) -> Seen:
-    """Which of `paths` the commit holds, and which of those and of `also` differ between
-    the commit and the head: one batch over both revisions, none at the head itself.
-    `also` is compared only: none of it is left out or counted as dropped."""
+    """Which of `paths` the commit holds, and which of those and of `compare_only` differ
+    between the commit and the head: one batch over both revisions, none at the head
+    itself. None of `compare_only` is left out or counted as dropped."""
     wanted = {p for p in paths if p}
-    compared = wanted | {p for p in also if p}
+    compared = wanted | {p for p in compare_only if p}
     if not at.past or not compared:
         return Seen()
     try:
@@ -200,7 +211,7 @@ async def gate_inputs(
             at,
             _test_paths(links, test_map) - sent,
             op=op,
-            also=(p for p in paths if p not in sent),
+            compare_only=(p for p in paths if p not in sent),
         ),
         _runs_at(at, (str(m.get("commit") or "") for m in measured.values())),
     )
