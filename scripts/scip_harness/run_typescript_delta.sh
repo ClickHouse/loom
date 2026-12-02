@@ -143,11 +143,6 @@ JSONEOF
   done
   local ws=()
   [[ -n "$WORKSPACES" ]] && ws=("$WORKSPACES")
-  # One indexer process per member: scip-typescript walks every target in a
-  # single process and shares its source-file cache across them, so passing
-  # the whole umbrella as arguments keeps the same heap growth the root
-  # pass already hits. Isolated runs drop that cache between members.
-  local parts=() target part i=0
   if [[ ${#targets[@]} -eq 0 ]]; then
     # No member list: a regular root tsconfig (or a pnpm/yarn workspace)
     # is indexed by invoking scip-typescript on the checkout with only the
@@ -162,19 +157,31 @@ JSONEOF
     fi
     return
   fi
-  for target in "${targets[@]}"; do
-    part="$WORK/index.part.$i.scip"
+  # One indexer process per project: scip-typescript shares its source-file
+  # cache across every target of a process, so one process over the umbrella
+  # keeps the heap growth of the root pass. It also indexes each referenced
+  # project inside the process of every member that reaches it; the plan runs
+  # each project of the closures once instead, a project with references
+  # through a generated config without them, and gives the merge each run once
+  # per member whose process would have indexed it, in that order.
+  local plan kind run arg runs=() parts=() merge_args=() t
+  plan=$("$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" plan "$CHECKOUT" -- "${targets[@]}")
+  while IFS=$'\t' read -r kind run arg; do
+    case "$kind" in
+      config) on_exit "rm -f $(printf %q "$run")" ;;
+      index) runs[run]=$arg ;;
+      merge)
+        merge_args+=(--project "$arg")
+        parts+=("$WORK/index.part.$run.scip")
+        ;;
+    esac
+  done <<<"$plan"
+  for run in "${!runs[@]}"; do
     NODE_OPTIONS="--max-old-space-size=$NODE_HEAP_MB" \
-      "$SCIP_TYPESCRIPT" index "${ws[@]}" "$target" --output "$part" >&2
-    parts+=("$part")
-    i=$((i + 1))
+      "$SCIP_TYPESCRIPT" index "${ws[@]}" "${runs[run]}" --output "$WORK/index.part.$run.scip" >&2
   done
-  # Always merge so a single member that followed project references
-  # also drops documents it does not own.
-  local merge_args=() t
-  for t in "${targets[@]}"; do
-    merge_args+=(--project "$t")
-  done
+  # Always merge so a member's run that followed project references also
+  # drops documents it does not own.
   for t in "${ALL_PROJECTS[@]}"; do
     merge_args+=(--known-project "$t")
   done

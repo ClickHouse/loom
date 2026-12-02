@@ -31,7 +31,55 @@ esac
   for a in "$@"; do printf '\\t%s' "$a"; done
   printf '\\n'
 } >>"$CALLS"
-while [[ $# -gt 0 ]]; do [[ "$1" == "--dry-run" ]] && echo '{}' >"$2"; shift; done
+while [[ $# -gt 0 ]]; do
+  [[ "$1" == "--dry-run" ]] && echo '{}' >"$2"
+  [[ "$1" == "--index" && -n "${MERGED-}" ]] && cp "$2" "$MERGED"
+  shift
+done
+"""
+
+# Indexes like scip-typescript 0.4.0: each target, after the projects it
+# references (depth first, each argument once per process), writes one
+# document per project and logs the tsconfig of every project it indexes.
+_FAKE_SCIP_INDEXING = """#!/usr/bin/env bash
+{
+  printf 'run'
+  for a in "$@"; do printf '\\t%s' "$a"; done
+  printf '\\n'
+} >>"$CALLS"
+exec "$REAL_PYTHON" "$SCIP_WRITER" "$@"
+"""
+
+_SCIP_WRITER = """
+import json, os, sys
+sys.path.insert(0, os.environ["SCIP_VENDOR"])
+import scip_pb2
+
+args = sys.argv[2:]
+out = args[args.index("--output") + 1]
+targets = [a for a in args[: args.index("--output")] if not a.startswith("-")]
+index = scip_pb2.Index()
+seen = set()
+
+def walk(root):
+    if root in seen:
+        return
+    seen.add(root)
+    path = os.path.abspath(root)
+    config = os.path.join(path, "tsconfig.json") if os.path.isdir(path) else path
+    data = json.load(open(config))
+    for ref in data.get("references", []):
+        walk(os.path.normpath(os.path.join(os.path.dirname(config), ref["path"])))
+    if data.get("files") == []:
+        return
+    with open(os.environ["INDEXED"], "a") as log:
+        log.write(os.path.relpath(config) + "\\n")
+    doc = index.documents.add()
+    doc.relative_path = os.path.relpath(os.path.dirname(config)) + "/indexed.ts"
+
+for target in targets:
+    walk(target)
+open(out, "wb").write(index.SerializeToString())
 """
 
 
@@ -62,12 +110,19 @@ def _repo(tmp_path: Path) -> Path:
     return repo
 
 
-def _run(tmp_path: Path, repo: Path, base: str, head: str) -> str:
+def _run(
+    tmp_path: Path,
+    repo: Path,
+    base: str,
+    head: str,
+    scip: str = _FAKE_SCIP,
+    extra_env: dict[str, str] | None = None,
+) -> str:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(exist_ok=True)
     calls = tmp_path / "calls"
     calls.unlink(missing_ok=True)
-    for name, body in (("scip-typescript", _FAKE_SCIP), ("python", _FAKE_PYTHON)):
+    for name, body in (("scip-typescript", scip), ("python", _FAKE_PYTHON)):
         dest = bin_dir / name
         dest.write_text(body)
         dest.chmod(0o755)
@@ -81,6 +136,7 @@ def _run(tmp_path: Path, repo: Path, base: str, head: str) -> str:
         "PYTHON": str(bin_dir / "python"),
         "REAL_PYTHON": shutil.which("python3") or "python3",
         "SCIP_TYPESCRIPT": str(bin_dir / "scip-typescript"),
+        **(extra_env or {}),
     }
     # Don't leak a parent SCIP_TS_PROJECTS into the test.
     env.pop("SCIP_TS_PROJECTS", None)
@@ -528,3 +584,108 @@ def test_delta_with_a_non_utf8_file_name_in_the_window(tmp_path: Path) -> None:
     assert b"packages/lib/caf\xe9.md" in window.split(b"\n")
     log = _run(tmp_path, repo, base, head)
     assert _targets(_runs(log)) == ["packages/app"]
+
+
+def _closure_repo(tmp_path: Path) -> Path:
+    """`app` references `lib`, a member, and `app/tools`, which no member names."""
+    repo = tmp_path / "repo"
+    files = {
+        "tsconfig.json": json.dumps(
+            {"files": [], "references": [{"path": "packages/app"}, {"path": "packages/lib"}]}
+        ),
+        "packages/app/tsconfig.json": json.dumps(
+            {"include": ["src"], "references": [{"path": "../lib"}, {"path": "./tools"}]}
+        ),
+        "packages/app/src/a.ts": "export const a = 1;\n",
+        "packages/app/tools/tsconfig.json": json.dumps({"include": ["*.ts"]}),
+        "packages/app/tools/t.ts": "export const t = 1;\n",
+        "packages/lib/tsconfig.json": json.dumps({"include": ["src"]}),
+        "packages/lib/src/b.ts": "export const b = 1;\n",
+    }
+    for rel, text in files.items():
+        path = repo / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    _git(tmp_path, "init", "-q", str(repo))
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+    return repo
+
+
+def _run_indexing(tmp_path: Path, repo: Path, base: str, head: str) -> tuple[list[str], set[str]]:
+    """Run the harness with an indexer that follows references; return the
+    tsconfig of every project indexed, in order, and the merged documents."""
+    import sys
+
+    vendor = _SCRIPT.parent / "vendor"
+    writer = tmp_path / "scip_writer.py"
+    writer.write_text(_SCIP_WRITER)
+    indexed = tmp_path / "indexed"
+    indexed.unlink(missing_ok=True)
+    merged = tmp_path / "merged.scip"
+    merged.unlink(missing_ok=True)
+    _run(
+        tmp_path,
+        repo,
+        base,
+        head,
+        scip=_FAKE_SCIP_INDEXING,
+        extra_env={
+            "INDEXED": str(indexed),
+            "MERGED": str(merged),
+            "SCIP_VENDOR": str(vendor),
+            "SCIP_WRITER": str(writer),
+        },
+    )
+    sys.path.insert(0, str(vendor))
+    import scip_pb2
+
+    index = scip_pb2.Index()
+    index.ParseFromString(merged.read_bytes())
+    return indexed.read_text().splitlines(), {doc.relative_path for doc in index.documents}
+
+
+def test_full_pass_indexes_each_project_of_a_shared_closure_once(tmp_path: Path) -> None:
+    """One process per member indexed `lib` twice, once inside `app`'s process.
+    Each project is indexed once and the merge keeps the same documents."""
+    repo = _closure_repo(tmp_path)
+    head = _git(repo, "rev-parse", "HEAD")
+    indexed, documents = _run_indexing(tmp_path, repo, "--full", head)
+    assert sorted(indexed) == [
+        "packages/app/.scip-norefs.tsconfig.json",
+        "packages/app/tools/tsconfig.json",
+        "packages/lib/tsconfig.json",
+    ]
+    assert documents == {
+        "packages/app/indexed.ts",
+        "packages/app/tools/indexed.ts",
+        "packages/lib/indexed.ts",
+    }
+    assert _git(repo, "status", "--porcelain", "--ignored") == ""
+
+
+def test_delta_indexes_the_closure_of_the_selected_member_only(tmp_path: Path) -> None:
+    """An edit in `app` runs `app` and its references; `lib`'s documents are
+    dropped from the merge, as `app`'s own process dropped them."""
+    repo = _closure_repo(tmp_path)
+    base = _git(repo, "rev-parse", "HEAD")
+    (repo / "packages/app/src/a.ts").write_text("export const a = 2;\n")
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "touch app")
+    head = _git(repo, "rev-parse", "HEAD")
+    indexed, documents = _run_indexing(tmp_path, repo, base, head)
+    assert sorted(indexed) == [
+        "packages/app/.scip-norefs.tsconfig.json",
+        "packages/app/tools/tsconfig.json",
+        "packages/lib/tsconfig.json",
+    ]
+    assert documents == {"packages/app/indexed.ts", "packages/app/tools/indexed.ts"}
+
+    base = head
+    (repo / "packages/lib/src/b.ts").write_text("export const b = 2;\n")
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "touch lib")
+    head = _git(repo, "rev-parse", "HEAD")
+    indexed, documents = _run_indexing(tmp_path, repo, base, head)
+    assert indexed == ["packages/lib/tsconfig.json"]
+    assert documents == {"packages/lib/indexed.ts"}

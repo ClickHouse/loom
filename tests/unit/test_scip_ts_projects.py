@@ -16,6 +16,8 @@ _SPEC.loader.exec_module(_MOD)
 discover_umbrella_projects = _MOD.discover_umbrella_projects
 is_umbrella_tsconfig = _MOD.is_umbrella_tsconfig
 load_tsconfig = _MOD.load_tsconfig
+plan_project_runs = _MOD.plan_project_runs
+write_plan = _MOD.write_plan
 select_projects_for_delta = _MOD.select_projects_for_delta
 
 
@@ -252,3 +254,105 @@ def test_filter_reads_and_prints_names_that_are_not_utf8(tmp_path: Path) -> None
         argv = [sys.executable, os.fsencode(_SCRIPT), cmd, b"--changed-file-list"]
         rc = subprocess.run([*argv, os.fsencode(changed)], env=env, capture_output=True)
         assert rc.returncode == 0, rc.stderr
+
+
+def _closure_tree(root: Path) -> list[str]:
+    """Two packages as typescript-eslint lays them out: build and spec configs
+    named by the umbrella, each build config referencing its dependencies'."""
+    _write(
+        root,
+        "packages/a/tsconfig.build.json",
+        json.dumps({"include": ["src"], "references": [{"path": "../b/tsconfig.build.json"}]}),
+    )
+    _write(
+        root,
+        "packages/a/tsconfig.spec.json",
+        json.dumps({"include": ["tests"], "references": [{"path": "./tsconfig.build.json"}]}),
+    )
+    _write(root, "packages/b/tsconfig.build.json", json.dumps({"include": ["src"]}))
+    return [
+        "packages/a/tsconfig.build.json",
+        "packages/a/tsconfig.spec.json",
+        "packages/b/tsconfig.build.json",
+    ]
+
+
+def test_plan_runs_each_project_of_the_closures_once(tmp_path: Path) -> None:
+    """One process per member indexed b three times and a's build config twice;
+    the plan runs each once and keeps the per-member order for the merge."""
+    targets = _closure_tree(tmp_path)
+    runs, merge = plan_project_runs(tmp_path, targets)
+    assert [run.target for run in runs] == [
+        "packages/b/tsconfig.build.json",
+        "packages/a/.scip-norefs.tsconfig.build.json",
+        "packages/a/.scip-norefs.tsconfig.spec.json",
+    ]
+    a_build, a_spec, b_build = targets
+    assert merge == [
+        (0, a_build),
+        (1, a_build),
+        (0, a_spec),
+        (1, a_spec),
+        (2, a_spec),
+        (0, b_build),
+    ]
+
+
+def test_plan_without_references_runs_the_members_as_they_are(tmp_path: Path) -> None:
+    for name in ("app", "lib"):
+        _write(tmp_path, f"packages/{name}/tsconfig.json", json.dumps({"include": ["src"]}))
+    targets = ["packages/app", "packages/lib"]
+    assert write_plan(tmp_path, targets) == [
+        "index\t0\tpackages/app",
+        "index\t1\tpackages/lib",
+        "merge\t0\tpackages/app",
+        "merge\t1\tpackages/lib",
+    ]
+    assert sorted(p.name for p in (tmp_path / "packages/app").iterdir()) == ["tsconfig.json"]
+
+
+def test_plan_writes_a_config_that_extends_the_project_without_its_references(
+    tmp_path: Path,
+) -> None:
+    targets = _closure_tree(tmp_path)
+    lines = write_plan(tmp_path, targets)
+    generated = tmp_path / "packages/a/.scip-norefs.tsconfig.build.json"
+    assert f"config\t{generated}" in lines
+    assert json.loads(generated.read_text()) == {"extends": "./tsconfig.build.json"}
+    assert not (tmp_path / "packages/b/.scip-norefs.tsconfig.build.json").exists()
+
+
+def test_plan_walks_a_solution_config_without_running_it(tmp_path: Path) -> None:
+    """A config with no files of its own is never indexed, but its references are."""
+    _write(
+        tmp_path,
+        "packages/app/tsconfig.json",
+        json.dumps({"include": ["src"], "references": [{"path": "../lib"}]}),
+    )
+    _write(
+        tmp_path,
+        "packages/lib/tsconfig.json",
+        json.dumps({"files": [], "references": [{"path": "./tsconfig.build.json"}]}),
+    )
+    _write(tmp_path, "packages/lib/tsconfig.build.json", json.dumps({"include": ["src"]}))
+    runs, merge = plan_project_runs(tmp_path, ["packages/app"])
+    assert [run.target for run in runs] == [
+        str(tmp_path / "packages/lib/tsconfig.build.json"),
+        "packages/app/.scip-norefs.tsconfig.json",
+    ]
+    assert merge == [(0, "packages/app"), (1, "packages/app")]
+
+
+def test_plan_runs_a_jsconfig_as_it_is(tmp_path: Path) -> None:
+    """scip-typescript adds compiler options by the file name jsconfig.json."""
+    _write(
+        tmp_path,
+        "web/jsconfig.json",
+        json.dumps({"include": ["src"], "references": [{"path": "../lib"}]}),
+    )
+    _write(tmp_path, "lib/tsconfig.json", json.dumps({"include": ["src"]}))
+    runs, _ = plan_project_runs(tmp_path, ["web/jsconfig.json", "lib"])
+    assert [(run.target, run.no_references) for run in runs] == [
+        ("lib", None),
+        ("web/jsconfig.json", None),
+    ]
