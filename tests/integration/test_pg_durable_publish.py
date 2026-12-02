@@ -130,7 +130,7 @@ async def test_a_role_without_superuser_may_write_the_message(admin_conn: Any) -
             assert await conn.fetchval("SELECT current_user") == role
             tx = conn.transaction()
             await tx.start()
-            await conn.execute(pg._DURABLE_MESSAGE)  # the statement the boot checks
+            await conn.execute(pg.DURABLE_MESSAGE)  # the statement the boot checks
             await tx.rollback()  # the boot's check commits nothing either
         finally:
             await conn.close()

@@ -2369,7 +2369,7 @@ def native_guard_edges(monkeypatch, config, events):
     native_settings = Settings.model_construct(**config.model_dump(mode="json"))
 
     async def state(sql):
-        assert sql == cell._READ
+        assert sql == cell.READ
         return {
             "first": {"is_first": True, "cell": config.cell},
             "mode": "enforced",

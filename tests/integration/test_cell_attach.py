@@ -79,7 +79,7 @@ def cell_clickhouse_databases() -> Iterator[tuple[str, str]]:
     """Migrate one owned pair; no authority write can replace the suite server's row."""
     from server.core.schema import migrate
 
-    for name in ("LOOM_PG_DSN", "LOOM_ROUTER_PG_DSN", "LOOM_CH_HOST"):
+    for name in ("LOOM_PG_DSN", "LOOM_CH_HOST"):
         os.environ.get(name) or pytest.skip(f"{name} not set")
     suffix = uuid.uuid4().hex
     names = (f"loom_it_attach_{suffix}", f"loom_it_attacht_{suffix}")
@@ -137,15 +137,20 @@ def genuine_cell_processes() -> bool:
     return False
 
 
+@pytest.fixture(scope="module")
+def router_dsn() -> str:
+    """The router DSN; `cell_stores` requests it ahead of the ClickHouse pair so it skips first."""
+    return os.environ.get("LOOM_ROUTER_PG_DSN") or pytest.skip("LOOM_ROUTER_PG_DSN not set")
+
+
 @pytest.fixture
 async def cell_stores(
     monkeypatch: pytest.MonkeyPatch,
+    router_dsn: str,
     cell_clickhouse_databases: tuple[str, str],
     genuine_cell_processes: bool,
 ) -> AsyncIterator[dict[str, Any]]:
-    cell_dsn = os.environ.get("LOOM_PG_DSN") or pytest.skip("LOOM_PG_DSN not set")
-    router_dsn = os.environ.get("LOOM_ROUTER_PG_DSN") or pytest.skip("LOOM_ROUTER_PG_DSN not set")
-    os.environ.get("LOOM_CH_HOST") or pytest.skip("LOOM_CH_HOST not set")
+    cell_dsn = os.environ["LOOM_PG_DSN"]  # cell_clickhouse_databases skipped without it
     cell_db, own_cell = await create_database(cell_dsn)
     try:
         router_db, own_router = await create_database(router_dsn)
@@ -957,7 +962,7 @@ async def test_attach_needs_its_predefined_capabilities_without_set_role(
     role = f"it_caps_{uuid.uuid4().hex[:6]}"
     await _admin(f"CREATE ROLE {role} LOGIN")
     real_dedicated = pg.dedicated
-    real_connect = pg._connect_dedicated
+    real_connect = pg.connect_dedicated
 
     async def as_attacher(**kwargs: Any) -> Any:
         conn = await real_connect(**kwargs)
@@ -974,7 +979,7 @@ async def test_attach_needs_its_predefined_capabilities_without_set_role(
             assert not await conn.fetchval("SELECT pg_has_role($1, $2, 'USAGE')", role, capability)
         before = await _row()
         with monkeypatch.context() as own:
-            own.setattr(pg, "_connect_dedicated", as_attacher)
+            own.setattr(pg, "connect_dedicated", as_attacher)
             assert await _attach(stores, network) == 1
         assert (
             f"attach's role lacks effective privileges of {capability}" in capsys.readouterr().err
@@ -986,7 +991,7 @@ async def test_attach_needs_its_predefined_capabilities_without_set_role(
         async with real_dedicated() as conn:
             await conn.execute(f"GRANT {capability} TO {role} WITH INHERIT TRUE")
         with monkeypatch.context() as own:
-            own.setattr(pg, "_connect_dedicated", as_attacher)
+            own.setattr(pg, "connect_dedicated", as_attacher)
             assert await _attach(stores, network) == 0, capsys.readouterr().err
         assert (await _row()).state == "serving"
     finally:

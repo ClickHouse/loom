@@ -908,6 +908,9 @@ async def test_callers_of_a_sql_name_walk_the_class_and_say_so(monkeypatch) -> N
         async def call_guards_for_callers(self, *a, **k):
             return {}
 
+        async def scip_stale_marks(self, org, ns, tier=None):
+            return set()
+
         def __getattr__(self, name):
             async def _none(*a, **k):
                 return [] if name != "class_of_method" else None

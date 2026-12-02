@@ -207,20 +207,52 @@ the repository Loom was tuned on. Label:
 - out-of-repository questions that should abstain;
 - the tests or dependants expected from an impact query.
 
-Run the code-agent acceptance report against an indexed repository:
+Run the code-agent acceptance report against an indexed repository. Replace the
+organization and namespace with values the token can read:
 
 ```bash
 export PYTHONPATH=$PWD
 .venv/bin/python bench/acceptance/code_agent.py \
   --base-url http://localhost:7777 --token-file /path/to/token \
-  --namespace <code-namespace>
+  --org <org> --namespace <code-namespace> --no-outcomes
 ```
+
+`--no-outcomes` keeps the harness from posting feedback based on the labels. Otherwise
+that feedback can influence later rankings. Post outcomes (omit `--no-outcomes`) only in
+an isolated evaluation of the feedback loop.
 
 The built-in fixture targets ClickHouse and is useful for checking a deployment. For a
 product decision, replace or extend it with your labelled questions and compare the same
 agent tasks with ordinary repository tools only. Report task success first, then turns,
 tokens, cost and wall time. Tool-schema overhead depends on the client, so record whether
-it defers MCP tool definitions.
+it defers MCP tool definitions. To run the harness on your own questions, pass a JSONL
+file with `--dataset <path>`; the row format and the gold each question type takes are in
+[code-plane QA cases](../benchmarks/adding-a-case.md#code-plane-qa-benchfixturescode_intel_qajsonl).
+
+#### Grade whole tasks with a task sheet
+
+`--dataset` scores retrieval against the labels above. To grade whole tasks (answers,
+patches, refusals and cost), keep a task sheet for your own repository with these
+columns before collecting results:
+
+| Column                 | What to record                                                                                 |
+| ---------------------- | ---------------------------------------------------------------------------------------------- |
+| Task and frozen source | Question, repository commit, branch and task category                                          |
+| Expected answer        | Claims the answer must support and claims it must not make                                     |
+| Expected refusal       | Unanswerable, wrong-repository and denied-access cases                                         |
+| Retrieval outcome      | Returned identifiers, ranks, citations, freshness and completeness limits                      |
+| Agent outcome          | Actual calls and evidence used, answer or patch, objective test result, latency and total cost |
+
+Call `code.symbol`, `code.callers`, `code.impact`, `code.search` or `code.ask`
+for the corresponding labelled cases using the
+[operation reference](../reference/operations/code.md). Read each result's uncertainty:
+an incomplete graph should not be graded as an exhaustive caller set, and changed or
+missing watermarks leave a freshness comparison unverified. Keep stale, failed and
+permission-denied requests visible alongside successful retrieval.
+
+For an agent platform, add the
+[platform-specific steps](../guides/agent-platforms.md#evaluate-loom-on-your-own-tasks):
+call paths, zero-call tasks and integration cost.
 
 ### Keep the comparison fair
 

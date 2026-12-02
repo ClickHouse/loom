@@ -1001,7 +1001,24 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     old head in that window drops them, and the linker then makes them `fresh`.
     `renamed` is one more number in the pass outcome. No gate holds the rollout.
 
-68. **A SCIP delta that lists skipped files** (`skipped_files`, written by
+68. **Code store names are reserved** (migration `118_store_names_reserved.sql`): N's
+    gate refuses every request that names a namespace of the form `crs-` and 24 hex digits
+    (only a platform admin's `erasure.request` may name one), with auth on or off, as
+    rule 51 does for mirrors, and through the same helper. `namespace.register` and
+    `namespace.restore` refuse the form, and N's org-wide scopes, the `sql_v1_` views and
+    the analytics export leave it out. The analyst's event views hide it too, so the
+    analyst entity version is 7: a build writes the entities only when its version is at
+    least the stored one, so N-1 (version 6) never puts its narrower views back over N's.
+    N-1 admits the form as any other name. The
+    migration refuses to run while any namespace of the form is registered or holds live
+    rows in ClickHouse, naming up to ten as `org/namespace` with their tables and counting
+    the rest; the operator clears it with N-1, as rule 51 says. N writes no such name:
+    the build that creates code stores comes after this one, so the build beside it
+    already refuses the form, and the one gap is a name an N-1 process registers or
+    writes after the migration ran. `tests/unit/test_store_names_refused.py` checks N's
+    side, and the mixed-version gate does not check this rule.
+
+69. **A SCIP delta that lists skipped files** (`skipped_files`, written by
     `scripts/scip_harness/scip_to_delta.py`) is `delta_version` 2; one that lists none
     stays 1. N's `code_scip_apply` applies both and marks each skipped file stale. N-1's
     applies version 1 only and ignores `skipped_files`, so it fails a version-2 batch

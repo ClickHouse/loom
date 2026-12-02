@@ -341,13 +341,13 @@ async def test_each_nonce_is_deleted_only_while_it_is_this_runs(monkeypatch, cap
     monkeypatch.setattr(object_store, "read", _read)
     monkeypatch.setattr(object_store, "delete", _delete)
     # Every nonce is tried when one fails, the one that stays named.
-    await cell_prepare._delete_nonces(_CH(), nonces)
+    await cell_prepare.delete_nonces(_CH(), nonces)
     assert deleted == [{"name": "cell-probe", "me": "n-ch"}, "docs/eu-1/_cell_probe"]
     assert "the probe nonce in Postgres stays: postgres is down" in capsys.readouterr().err
     # A bucket object another run wrote meanwhile is that run's to delete.
     deleted.clear()
     in_bucket[0] = b"n-other"
-    await cell_prepare._delete_nonces(_CH(), nonces)
+    await cell_prepare.delete_nonces(_CH(), nonces)
     assert deleted == [{"name": "cell-probe", "me": "n-ch"}]
 
 
@@ -403,8 +403,8 @@ async def test_the_processes_live_after_the_wait_are_the_ones_judged(monkeypatch
         ("_read_rows", _rows_read),
         ("_read_beats", _beats),
         ("_prefix_objects", _nothing),
-        ("_write_nonces", _nothing),
-        ("_delete_nonces", _nothing),
+        ("write_nonces", _nothing),
+        ("delete_nonces", _nothing),
         ("_register", _register),
         ("_write_rows", _write),
     ):
