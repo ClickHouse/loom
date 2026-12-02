@@ -209,3 +209,81 @@ def test_a_full_run_that_skipped_a_document_does_not_claim_constructor_calls(
     assert delta["skipped_files"] == ["src/a.cpp"]
     assert delta["stats"]["factory_ctor_edges"] == 0
     assert "features" not in delta
+
+
+def _occurrences(index, path: str, occs: list[tuple[str, list[int], int]]) -> None:
+    doc = index.documents.add()
+    doc.relative_path = path
+    for symbol, rng, role in occs:
+        occ = doc.occurrences.add()
+        occ.symbol, occ.symbol_roles = symbol, role
+        occ.range.extend(rng)
+
+
+def _overload_index(tmp_path: Path, *, bad: bool) -> tuple[Path, Path]:
+    """(index, checkout): src/a.cpp constructs Foo through `make_shared<Foo>` as in
+    `_factory_index`, src/ok.cpp defines a function, and Foo's only constructor is
+    declared in src/foo.h, a document that fails to decode when `bad`."""
+    pb = _pb()
+    head, defn = "cxx . . $", pb.SymbolRole.Definition
+    col = _FACTORY_SRC.splitlines()[1].index("Foo")
+    index = pb.Index()
+    _occurrences(
+        index,
+        "src/a.cpp",
+        [
+            (f"{head} DB/use(aa).", [0, 5, 8], defn),
+            (f"{head} std/make_shared(bb).", [1, 16, 27], 0),
+            (f"{head} DB/Foo#", [1, col, col + 3], 0),
+        ],
+    )
+    _occurrences(index, "src/ok.cpp", [(f"{head} DB/ok(ee).", [0, 5, 7], defn)])
+    _occurrences(
+        index,
+        "src/foo.h",
+        [
+            (f"{head} DB/Foo#", [0, 7, 10], defn),
+            # a constructor declared in the class body is a reference-role occurrence
+            (f"{head} DB/Foo#Foo(cc).", [1, 2, 5], 0),
+            (f"{head} DB/{_MARK.decode()}(dd).", [2, 5, 8], defn),
+        ],
+    )
+    raw = index.SerializeToString()
+    assert raw.count(_MARK) == 1
+    if bad:
+        raw = raw.replace(_MARK, b"\xff\xfe" + _MARK[2:])
+    out = tmp_path / ("bad.scip" if bad else "good.scip")
+    out.write_bytes(raw)
+    root = tmp_path / "checkout"
+    (root / "src").mkdir(parents=True, exist_ok=True)
+    (root / "src" / "a.cpp").write_text(_FACTORY_SRC)
+    return out, root
+
+
+def test_a_factory_caller_keeps_its_rows_when_the_overload_scan_misses_a_document(
+    tmp_path: Path,
+) -> None:
+    """Foo's only constructor is in src/foo.h, outside the window, and that document fails
+    to decode. Converted without it, src/a.cpp would lose its constructor edge and the
+    apply would retire the old one with neither file marked. The caller is listed in
+    `skipped_files` instead: the server keeps its rows and marks it stale. A window file
+    with no factory call converts as before, and so does the caller when the scan reads
+    every document."""
+    conv = _converter()
+    window = {"src/a.cpp", "src/ok.cpp"}
+    index, root = _overload_index(tmp_path, bad=False)
+    whole = conv.convert(str(index), window, [], "h" * 40, "b" * 40, source_root=str(root))
+    caller = next(f for f in whole["files"] if f["path"] == "src/a.cpp")
+    assert "DB::Foo::Foo" in [e["to_qualified_name"] for e in caller["edges"]]
+    assert whole["skipped_files"] == []
+
+    index, root = _overload_index(tmp_path, bad=True)
+    delta = conv.convert(str(index), window, [], "h" * 40, "b" * 40, source_root=str(root))
+    assert [f["path"] for f in delta["files"]] == ["src/ok.cpp"]
+    assert delta["skipped_files"] == ["src/a.cpp"]
+    assert delta["stats"]["skipped_failed"] == 2
+    assert delta["delta_version"] == 2
+    # a full run lists the caller beside the document that failed
+    full = conv.convert(str(index), None, [], "h" * 40, "", source_root=str(root), full=True)
+    assert full["skipped_files"] == ["src/a.cpp", "src/foo.h"]
+    assert "features" not in full

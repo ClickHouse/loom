@@ -366,3 +366,45 @@ async def test_a_mark_for_a_file_the_previous_build_deleted_is_emptied_by_the_ne
     await apply_delta(repo, org, ns, ScipDelta(commit=second, files=[_other()]), tier="clang")
     await repo.set_state(org, ns, "scip_commit", second)
     assert await _read(repo, org, ns) == (set(), set(), True)
+
+
+@pytest.mark.asyncio
+async def test_a_seed_in_a_skipped_file_with_no_edges_is_not_exact(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The compiler tier covers `BAD`, where `caller` calls nothing and nothing calls
+    `callee`. The next revision adds `caller`'s first call, to `callee`, and the delta
+    skips the document. No edge comes back in either direction, so the seed's own path
+    has to say the answer may be missing what the tier never saw."""
+    from server.code.api.models_symbol import CodeCallersInput
+    from server.code.app.symbol import handle_code_callees, handle_code_callers
+    from server.settings import settings
+
+    org, ns = unique_org("scip-stale-seed"), "code-stale-seed"
+    monkeypatch.setattr(settings, "code_org", org)
+    monkeypatch.setattr(settings, "code_namespace", ns)
+    repo = await _repo(ch_client, org, ns, [BAD])
+    symbols = [
+        ScipSymbol(qualified_name="caller", line_start=1, line_end=3),
+        ScipSymbol(qualified_name="callee", line_start=5, line_end=7),
+    ]
+    await apply_delta(
+        repo,
+        org,
+        ns,
+        ScipDelta(commit="a" * 40, files=[ScipFile(path=BAD, symbols=symbols)]),
+        tier="clang",
+    )
+    await repo.set_state(org, ns, "scip_commit", "a" * 40)
+
+    def ask(name: str) -> CodeCallersInput:
+        return CodeCallersInput(org=org, namespace=ns, name=name, include_ambiguous=False)
+
+    for out in (await handle_code_callees(ask("caller")), await handle_code_callers(ask("callee"))):
+        assert not out.edges and (out.epistemic, out.causes) == ("exact", [])
+
+    await _skip(repo, org, ns)
+    for out in (await handle_code_callees(ask("caller")), await handle_code_callers(ask("callee"))):
+        assert not out.edges
+        assert (out.epistemic, out.causes) == ("lower_bound", ["scip_stale_files"])
+        assert BAD in (out.note or "")
