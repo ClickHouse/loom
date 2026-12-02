@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import sys
 from datetime import UTC, datetime
 
@@ -73,7 +74,7 @@ async def _observe(org: str | None, namespace: str | None) -> dict[str, object]:
         if pg.enabled():
             before = await asyncio.wait_for(doctor_cell._deployment_check(ch), timeout=10)
             if before:
-                return {"scope": {"status": "unknown", "reason": "deployment has not booted"}}
+                return {"deployment": {"status": "unknown", "reason": "deployment has not booted"}}
         if settings.cell:
             async with asyncio.timeout(10):
                 cell.set_deployment_id(await pg_profile.deployment_id())
@@ -99,8 +100,6 @@ async def _observe(org: str | None, namespace: str | None) -> dict[str, object]:
 
 def capacity_checks(org: str | None, namespace: str | None) -> list[tuple[str, str, str]]:
     """One requested scope at most; failure is reported without raw database errors."""
-    import json
-
     if not capacity.selection_valid(org, namespace):
         return [("capacity_scope", FAIL, "select exactly one named org and namespace")]
     try:

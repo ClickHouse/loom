@@ -2320,11 +2320,13 @@ baseline estimates bytes; it does not measure current disk usage or establish a
 write-throughput ceiling.
 
 The write rate reads the existing SLI rollup across serving processes writing the cell's
-telemetry store. It reports successful requests over the five whole minutes ending one
-minute before the minute of the rollup's ingest watermark, leaving out the minute still
-being ingested, with both endpoints, observation time and lag. Bulk requests have a separate
-rate because one request can commit many rows. Committed rows per second remain unavailable.
-Telemetry can lose events; an absent rollup or a watermark older than
+telemetry store. It reports successful requests to every `memory.*` operation the writer
+role runs, read from the operation registry, over the five whole minutes ending one minute
+before the minute of the rollup's ingest watermark, leaving out the minute still being
+ingested, with both endpoints, observation time and lag. Bulk requests (`memory.bulk_set`,
+`memory.append_batch`, the imports and `memory.set_from_messages`, which the answer lists)
+have a separate rate because one request can commit many rows. Committed rows per second
+remain unavailable. Telemetry can lose events; an absent rollup or a watermark older than
 `LOOM_CAPACITY_ROLLUP_MAX_LAG_S` is unknown. That freshness bound defaults to five minutes;
 it does not change the five-minute rate window.
 
@@ -2358,10 +2360,10 @@ zero. `FINAL` can scan more physical versions than its logical output, and nativ
 overshoot by processing blocks. Separate point-in-time observations are not a commit
 admission count or a quota decision.
 
-Capacity observations share the existing diagnostic rate bucket and permit one
-expensive observation per process. A concurrent request receives unavailable
-evidence immediately; it does not join a diagnostic queue. A failed count does
-not change liveness or readiness.
+Capacity observations draw one fixed rate bucket sized like `insights.query` and permit one
+expensive observation per process. A concurrent request receives unavailable evidence
+immediately; it does not join a diagnostic queue. A failed count does not change liveness or
+readiness.
 
 `loom doctor --capacity` reads the same model and request-rate evidence using its
 configured deployment stores. `--capacity-org <org> --capacity-namespace <namespace>`

@@ -562,8 +562,32 @@ def test_the_native_deadline_never_outlives_the_outer_one(monkeypatch: pytest.Mo
 
 
 def test_an_outer_deadline_reports_a_timeout_not_the_scan_budget(
-    app: FastAPI, observed: _CH
+    app: FastAPI, observed: _CH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    observed.head_error = TimeoutError()
+    query_one = observed.query_one
+
+    async def stalled(sql: str, params: dict[str, Any] | None = None) -> Any:
+        if "FROM loom.memory FINAL" in sql:
+            await asyncio.sleep(1)  # a stall the native budget never sees
+        return await query_one(sql, params)
+
+    monkeypatch.setattr(observed, "query_one", stalled)
+    monkeypatch.setattr(settings, "capacity_observation_timeout_s", 0.05)
     heads = _selected(app)["live_heads"]
     assert (heads["status"], heads["reason"]) == ("unknown", "timeout")
+
+
+def test_every_writer_memory_operation_is_a_counted_write() -> None:
+    from server.memory.app import capacity
+    from server.operations.base import Role
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    single, bulk = capacity.write_operations()
+    assert {"memory.set", "memory.update", "memory.update_by_id", "memory.delete"} <= set(single)
+    assert {"memory.bulk_set", "memory.append_batch"} <= set(bulk)
+    assert not set(single) & set(bulk)
+    assert set(single) | set(bulk) == {
+        name
+        for name, op in OPERATIONS_BY_NAME.items()
+        if name.startswith("memory.") and op.required_role == Role.WRITER
+    }

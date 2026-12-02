@@ -36,20 +36,12 @@ def _ch_bounds() -> str:
     )
 
 
-# Successful requests, not versions or committed rows. Bulk is returned separately.
-WRITE_OPERATIONS = (
-    "memory.set",
-    "memory.update_by_id",
-    "memory.delete",
-    "memory.pin",
-    "memory.unpin",
-    "memory.bulk_set",
-)
-
-
-async def write_requests(*, ch: _CHClient | None = None) -> dict[str, Any] | None:
-    """The five whole minutes ending one minute before the minute of the rollup's ingest
-    watermark, so the minute still being ingested is left out."""
+async def write_requests(
+    single: list[str], bulk: list[str], *, ch: _CHClient | None = None
+) -> dict[str, Any] | None:
+    """Successful requests (not versions or committed rows) to the `single` and `bulk`
+    operations over the five whole minutes ending one minute before the minute of the
+    rollup's ingest watermark, so the minute still being ingested is left out."""
     return await (ch or _default_client()).query_one(
         """
         WITH (
@@ -59,15 +51,15 @@ async def write_requests(*, ch: _CHClient | None = None) -> dict[str, Any] | Non
         SELECT mark AS ingested_hwm, now64(3) AS observed_at,
                until - INTERVAL 5 MINUTE AS window_start, until AS window_end,
                sumIf(requests - least(requests, server_errors + client_errors),
-                     operation != 'memory.bulk_set') AS single_requests,
+                     operation IN {single:Array(String)}) AS single_requests,
                sumIf(requests - least(requests, server_errors + client_errors),
-                     operation = 'memory.bulk_set') AS bulk_requests
+                     operation IN {bulk:Array(String)}) AS bulk_requests
         FROM loom_telemetry.sli_minute
         WHERE slo_class != '' AND minute >= until - INTERVAL 5 MINUTE AND minute < until
-          AND operation IN {operations:Array(String)}
+          AND (operation IN {single:Array(String)} OR operation IN {bulk:Array(String)})
         """
         + _ch_bounds(),
-        {"operations": list(WRITE_OPERATIONS)},
+        {"single": single, "bulk": bulk},
     )
 
 

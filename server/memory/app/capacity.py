@@ -64,11 +64,39 @@ def _date(value: Any) -> datetime:
     return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
 
 
+# The memory writes one request can apply many of: their rate is reported apart.
+BULK_WRITES = frozenset(
+    {
+        "memory.bulk_set",
+        "memory.append_batch",
+        "memory.import",
+        "memory.import_curated",
+        "memory.import_evidence",
+        "memory.set_from_messages",
+    }
+)
+
+
+def write_operations() -> tuple[list[str], list[str]]:
+    """Every `memory.*` operation the writer role runs, split into single and bulk writes,
+    read from the registry so a new write operation is counted without a list to edit."""
+    from server.operations.base import Role
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    writes = sorted(
+        name
+        for name, op in OPERATIONS_BY_NAME.items()
+        if name.startswith("memory.") and op.required_role == Role.WRITER
+    )
+    return [n for n in writes if n not in BULK_WRITES], [n for n in writes if n in BULK_WRITES]
+
+
 async def _rates(ch: _CHClient | None) -> dict[str, object]:
     source = "loom_telemetry.sli_minute"
+    single_ops, bulk_ops = write_operations()
     try:
         async with asyncio.timeout(settings.capacity_observation_timeout_s):
-            row = await store.write_requests(ch=ch)
+            row = await store.write_requests(single_ops, bulk_ops, ch=ch)
         if row is None or row["ingested_hwm"] is None:
             return _unknown(source, "rollup unavailable or disabled")
         mark, observed = _date(row["ingested_hwm"]), _date(row["observed_at"])
@@ -98,6 +126,8 @@ async def _rates(ch: _CHClient | None) -> dict[str, object]:
             "observed_at": observed.isoformat(),
             "lag_s": lag,
             "scope": "all serving processes writing this cell's SLI store",
+            "operations": "every memory.* operation the writer role runs",
+            "bulk_operations": bulk_ops,
             "committed_rows_per_second": None,
             "caveat": (
                 "Request telemetry can lag or lose events; a bulk request can write many rows."

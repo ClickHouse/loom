@@ -16,6 +16,7 @@ from server import boot
 from server.core import cell, namespace_write_marks, pg
 from server.core import ch as ch_core
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
+from server.memory.app import capacity as capacity_app
 from server.memory.store import capacity
 from server.settings import settings
 from tests.integration._pg_database import own_database
@@ -70,6 +71,8 @@ async def test_capacity_statements_run_on_migrated_stores(
                 (until - timedelta(minutes=5), "memory.set", 10, 0),  # its first minute
                 (until - timedelta(minutes=1), "memory.set", 10, 3),  # its last, 3 failed
                 (until - timedelta(minutes=3), "memory.bulk_set", 4, 0),
+                (until - timedelta(minutes=2), "memory.update", 2, 0),  # a single write too
+                (until - timedelta(minutes=2), "memory.append_batch", 5, 0),  # bulk too
                 (until - timedelta(minutes=3), "memory.search", 50, 0),  # not a write
                 (until, "memory.set", 100, 0),  # the minute after the window
             ):
@@ -84,12 +87,12 @@ async def test_capacity_statements_run_on_migrated_stores(
                     }
                 )
             await ch.insert("loom_telemetry.sli_minute", sli)
-            rates = await capacity.write_requests(ch=ch)
+            rates = await capacity.write_requests(*capacity_app.write_operations(), ch=ch)
             assert rates is not None
             assert rates["window_end"] == until and rates["window_start"] == until - timedelta(
                 minutes=5
             )
-            assert (rates["single_requests"], rates["bulk_requests"]) == (17, 4)
+            assert (rates["single_requests"], rates["bulk_requests"]) == (19, 9)
 
             heads = await capacity.live_heads("acme", "work", scope=WHOLE_NAMESPACE, ch=ch)
             assert heads is not None and heads["n"] == 0
