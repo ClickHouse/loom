@@ -857,7 +857,8 @@ test("loom-setup: writes at the checkout's root, is idempotent, updates and remo
 });
 
 test("loom-setup in a repository with AGENTS.md and no CLAUDE.md writes there, and undoes a CLAUDE.md that held only the block", () => {
-  const root = fs.realpathSync(scratch());
+  // The native call expands a Windows 8.3 name (RUNNER~1) as git does in the paths setup reports.
+  const root = fs.realpathSync.native(scratch());
   execFileSync("git", ["init", "-q"], { cwd: root });
   const [agents, claude] = ["AGENTS.md", "CLAUDE.md"].map((f) => path.join(root, f));
   fs.writeFileSync(agents, RULES);
@@ -914,7 +915,7 @@ test("loom-setup in a repository with AGENTS.md and no CLAUDE.md writes there, a
 });
 
 test("a CLAUDE.md in Claude Code's own configuration folder above the checkout leaves AGENTS.md read: setup adds no CLAUDE.md", () => {
-  const home = fs.realpathSync(scratch());
+  const home = fs.realpathSync.native(scratch());
   const root = path.join(home, "work", "checkout");
   const [agents, claude, mine] = [
     path.join(root, "AGENTS.md"),
