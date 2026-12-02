@@ -26,7 +26,7 @@ import { confirmAction } from "../components/ConfirmDialog";
 import { IconButton } from "../components/IconButton";
 import { PageContainer } from "../layout/PageContainer";
 import { ScopeBadge } from "../components/ScopeBadge";
-import { pluginInstallLines } from "../lib/clients";
+import { claudePluginEndpoint, pluginInstallLines } from "../lib/clients";
 import { PopoverTrigger } from "../components/ui/Menu";
 import { fieldError, ListRow, LoadingSkeleton, PageHeader, TipTarget, Unavailable } from "../components/ui";
 import { GatedIconButton } from "../components/ui/GatedIconButton";
@@ -614,7 +614,8 @@ async def turn(user_msg, history):
     return "".join(b.text for b in resp.content if b.type == "text")`;
 
 function ReachSection() {
-  const plugin = pluginInstallLines("claude-code") ?? "";
+  // The plugin's hooks and tools follow its complete `server_url`, this server's endpoint.
+  const plugin = `${pluginInstallLines("claude-code")} --config "server_url=${claudePluginEndpoint(`${window.location.origin}/mcp`)}"`;
   return (
     <section className="mt-8 rounded-lg border border-border bg-surface">
       <div className="px-4 py-3 border-b border-border">

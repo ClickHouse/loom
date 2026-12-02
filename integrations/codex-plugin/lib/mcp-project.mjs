@@ -161,7 +161,7 @@ export function publishProject(payload, { pid = process.ppid, identity = process
 }
 
 /** A helper may sit below a shell. Only the nearest client above known shells can match.
- *  Lookup misses keep the existing behavior: no implicit checkout scope. A match
+ *  A lookup miss leaves the connection without an implicit checkout scope. A match
  *  refreshes the file's time, which puts off `removeExitedProjects`' check of
  *  its client. */
 export async function sessionProject({ pid = process.ppid, identity = processIdentity, tmp, waitMs = LOOKUP_MS } = {}) {
