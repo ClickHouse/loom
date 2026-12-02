@@ -1,7 +1,6 @@
 """Two native bot creates on fresh paired stores leave only their exact control rows.
 
-Needs LOOM_PG_DSN (a primary with a synchronous standby), LOOM_CH_HOST and, for the
-shared owned-pair fixture from test_cell_attach.py, LOOM_ROUTER_PG_DSN."""
+Needs LOOM_PG_DSN (a primary with a synchronous standby) and LOOM_CH_HOST."""
 
 from __future__ import annotations
 

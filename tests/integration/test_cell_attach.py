@@ -79,7 +79,7 @@ def cell_clickhouse_databases() -> Iterator[tuple[str, str]]:
     """Migrate one owned pair; no authority write can replace the suite server's row."""
     from server.core.schema import migrate
 
-    for name in ("LOOM_PG_DSN", "LOOM_ROUTER_PG_DSN", "LOOM_CH_HOST"):
+    for name in ("LOOM_PG_DSN", "LOOM_CH_HOST"):
         os.environ.get(name) or pytest.skip(f"{name} not set")
     suffix = uuid.uuid4().hex
     names = (f"loom_it_attach_{suffix}", f"loom_it_attacht_{suffix}")
