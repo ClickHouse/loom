@@ -968,6 +968,45 @@ async def test_a_parked_page_of_an_older_build_expires_when_a_page_one_namespace
 
 
 @pytest.mark.asyncio
+async def test_a_parked_page_of_an_older_build_expires_even_when_every_tail_hit_is_readable(
+    monkeypatch,
+) -> None:
+    """A cursor with no `first_page_scope` cannot prove the writer scope or the first
+    page's rows: a caller narrowed to their own rows, with every withheld row on page one,
+    would pass the tail checks and be counted those rows. It expires whatever else holds."""
+    import json
+
+    from server.memory.app import search_pages
+    from server.memory.app.search import handle_memory_search
+    from tests.unit._memory_search_pkg import patch_handler_name
+
+    tail = [_hit("a", 0.7, "me"), _hit("b", 0.6, "me")]
+    for h in tail:
+        h._row_identity = ("a", "u", "-")
+    older = json.loads(
+        search_pages.encode_page(
+            query=BASE.query,
+            top_k=BASE.top_k,
+            candidates_total=5,
+            tail=tail,
+            namespaces_searched=["me"],
+            namespaces_skipped=[],
+        )
+    )
+    older.pop("first_page_scope", None)  # the older build never wrote it
+    content = json.dumps(older)
+
+    class _Parked:
+        async def query_one(self, sql: str, params: dict[str, Any]) -> dict[str, str]:
+            return {"content": content}
+
+    patch_handler_name(monkeypatch, "get_client", _Parked)
+    handle = search_pages.make_handle(search_pages.page_blob_key(content), 0)
+    out = await handle_memory_search(BASE.model_copy(update={"page": handle}))
+    assert out.abstain_code == "page_expired" and out.results == []
+
+
+@pytest.mark.asyncio
 async def test_an_excerpt_quoting_another_rows_head_cannot_carry_that_row(monkeypatch) -> None:
     """The block is rendered from the served rows, never parsed back: a
     served row whose excerpt quotes a withheld row's exact paragraph start

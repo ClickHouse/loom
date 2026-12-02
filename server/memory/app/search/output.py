@@ -88,7 +88,9 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
         payload = await _pages.load_page(
             get_client(), org=input.org, namespace=input.namespace, blob_key=blob_key
         )
-    if payload is None:
+    # A cursor parked before the first page's scope was kept cannot prove its writer scope
+    # or its first-page rows: it expires rather than count rows the caller may not read.
+    if payload is None or "first_page_scope" not in payload:
         return empty
     readable = await _readable_namespaces(input.org, input.namespace, payload)
     hits, nxt, stale_dropped = await _parked_slice(input, payload, offset, readable)
@@ -104,16 +106,6 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
             allow_unidentified=same_scope and row.get("source") not in (None, "fact", "anchor"),
         )
     )
-    if "first_page_scope" not in payload:
-        # A page parked before the first page's scope was kept cannot say how many of its
-        # candidates are still readable: its count stands only while every namespace it
-        # recorded is readable, and it recorded none it can be checked against otherwise.
-        recorded = {
-            *(payload.get("namespaces_searched") or []),
-            *(payload.get("namespaces_skipped") or []),
-        }
-        if withheld or not recorded or not recorded <= readable:
-            return empty
     # Rows the authority no longer serves stay in it, counted per page in `stale_dropped`;
     # a shared definition withheld since the first page stays in it too, counted nowhere.
     total = len(parked_rows) - withheld if withheld else int(payload.get("candidates_total") or 0)
