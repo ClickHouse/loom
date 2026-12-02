@@ -149,9 +149,10 @@ its default first:
 A profile without `read` reads the selected resource with `resources/read`. Its
 identity must be written exactly as the URL parser serializes it, which the MCP
 SDK sends unchanged (`urn:example:doc`, `file:///path`, `mcp://host/doc`,
-`https://host/doc`): no userinfo, no default port, no uppercase host and no
-character the parser would escape. Any other spelling returns `unsupported`
-without sending `resources/read`.
+`https://host/doc`), and must not carry userinfo. For `http`, `https` and `file`
+URIs that means a lowercase host, no default port and no character the parser
+would escape. Any other spelling returns `unsupported` without sending
+`resources/read`.
 A profile with `read` calls one approved tool instead. Replace the profile's
 `config` above with this one to read through a `read_document` tool:
 

@@ -821,7 +821,7 @@ async def test_stateful_read_accepts_idle_notifications_and_does_not_drain_termi
         "file:/path",
     ],
 )
-async def test_resource_read_refuses_a_uri_the_sdk_would_rewrite(
+async def test_resource_read_refuses_a_uri_the_sdk_would_rewrite_or_with_userinfo(
     pin: list[str], identity: str
 ) -> None:
     source = _Source()
