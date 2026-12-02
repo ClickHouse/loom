@@ -75,34 +75,33 @@ the same endpoint or profile cannot stand in for it. The owner and reader
 connections must share a verified resource realm before the reader can request
 access to the selected identity.
 
-The worker validates the current connection before upstream use and before return.
-Loom checks current source, selection, connection and reader standing again before
-delivering a result. During each frame handoff, Loom holds the namespace's Postgres
-source lock shared, rereads the source row with sequential consistency and refuses the
-frame if it differs at all from the row the frame's authority check read, and locks
-the exact approval, account and team link rows. Every source write holds that lock
-exclusively alongside its source lease, so a retirement or update that commits before
-the handoff withholds the frame. Live reads of one collection share the lock, and
-Postgres queues a new frame behind a waiting write, so a write waits only for the
-frames already running. No upstream call happens while these locks are held. A frame
-holds one pooled Postgres connection while it waits for the shared lock and sends, so a
-burst of live reads behind a write can use up to the server process's pool for at most
-the frame deadline. A source write holds its lock on a connection of its own, outside
-the pool, for as long as its source lease, so writes, nested leases included, never wait
-on a pool their own locks fill. A write whose insert the server has not answered keeps
-its lease until that insert can no longer run, and keeps the lock as long, even when its
-request is cancelled. If a holder's host disappears, Postgres drops its session over TCP
-keepalives, so for about a minute source writes of that collection answer `overloaded`
-and its live reads wait out their frame deadline and are refused; the keepalives apply
-only to TCP sessions, not to a Unix socket. A Postgres outage in the lookups before the
-response, or in a source write's lock, answers 503; one during a frame's handoff
-withholds the response. A build without the lock takes only the source lease when it
-writes, so during a rolling upgrade a retirement from such a replica can let the one
-frame already past its reread through; the next frame's reread stops the response. The
-same holds if a writer's Postgres session ends during its write or while it keeps the
-lock (a failover, a keepalive drop, or its process stopping): the lock is released and a
-frame can pass its reread before the write lands, and the next frame's reread stops the
-response.
+The worker validates the current connection before upstream use and before return. Loom
+checks current source, selection, connection and reader standing again before delivering
+a result. During each frame handoff, Loom holds the namespace's Postgres source lock
+shared, rereads the source row with sequential consistency and refuses the frame if it
+differs at all from the row the frame's authority check read, and locks the exact
+approval, account and team link rows. Every source write holds that lock exclusively
+alongside its source lease, so a retirement or update that commits before the handoff
+withholds the frame. Live reads of one collection share the lock, and Postgres queues a
+new frame behind a waiting write, so a write waits only for the frames already running.
+No upstream call happens while these locks are held. A frame holds one pooled Postgres
+connection while it waits for the shared lock and sends, so a burst of live reads behind
+a write can use up to the server process's pool for at most the frame deadline. A source
+write holds its lock on a connection of its own, outside the pool, for as long as its
+source lease, so writes, nested leases included, never wait on a pool their own locks
+fill. A write whose insert the server has not answered keeps its lease until that insert
+can no longer run, and keeps the lock as long, even when its request is cancelled. If a
+holder's host disappears, Postgres drops its session over TCP keepalives, so for about a
+minute source writes of that collection answer `overloaded` and its live reads wait out
+their frame deadline and are refused; the keepalives apply only to TCP sessions, not to
+a Unix socket. A Postgres outage in the lookups before the response, or in a source
+write's lock, answers 503; one during a frame's handoff withholds the response. A build
+without the lock takes only the source lease when it writes, so during a rolling upgrade
+a retirement from such a replica can let the one frame already past its reread through;
+the next frame's reread stops the response. The same holds if a writer's Postgres
+session ends during its write or while it keeps the lock (a failover, a keepalive drop,
+or its process stopping): the lock is released and a frame can pass its reread before
+the write lands, and the next frame's reread stops the response.
 
 `knowledge.source.live` is experimental. It requires a protected session with a
 namespace-scoped token, an approved route, and a current source selection. It refuses

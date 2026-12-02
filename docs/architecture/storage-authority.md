@@ -1497,8 +1497,8 @@ The Postgres connection is one DSN (`LOOM_PG_DSN`; a deployment of several
 `LOOM_PG_POOL_MAX_SIZE`). `max_connections` must cover every Loom process's pool and the
 connections Loom opens outside it, among them one for each document source lease held,
 which keeps its source lock there. Postgres 16 or newer, core features only; no
-extension is required. Every connection sets `synchronous_commit = on`. At boot Loom reads
-`synchronous_standby_names` and `pg_stat_replication`:
+extension is required. Every connection sets `synchronous_commit = on`. At boot Loom
+reads `synchronous_standby_names` and `pg_stat_replication`:
 
 | `LOOM_PG_DURABILITY`    | No synchronous standby configured | A standby configured, none attached |
 | ----------------------- | --------------------------------- | ----------------------------------- |

@@ -219,11 +219,16 @@ async def test_a_lock_connection_that_never_opens_is_a_postgres_outage(monkeypat
 async def test_a_lock_session_that_stops_answering_is_a_postgres_outage(monkeypatch):
     class _Silent(_Conn):
         async def execute(self, sql: str, *args: Any, **options: Any) -> str:
-            # As asyncpg does once a statement outlives its client timeout.
-            assert options.get("timeout"), f"no client timeout on {sql!r}"
+            # As asyncpg does: no reply ever comes, and the client timeout ends the wait.
+            if options.get("timeout") is None:
+                await asyncio.Event().wait()
+            await asyncio.sleep(options["timeout"])
             raise TimeoutError
 
+    monkeypatch.setattr(pg_source_lock.settings, "pg_statement_timeout_ms", 50)
     _lock_session(monkeypatch, _Silent(busy=False))
+    started = time.monotonic()
     with pytest.raises(pg.PostgresUnavailableError):
-        async with pg_source_lock.exclusive("org", "docs", wait_s=0.05):
+        async with asyncio.timeout(5), pg_source_lock.exclusive("org", "docs", wait_s=0.05):
             pytest.fail("a lock was held on a session that never answered")
+    assert time.monotonic() - started < 1  # let go within the statement bound
