@@ -513,6 +513,15 @@ _ACCEPTED_TAILS = {
     "length with one redundant zero byte": _tag(9, 2) + b"\x81\x00" + b"x",
 }
 
+# A value varint of ten bytes is accepted whatever its tenth byte holds (upb and the
+# pure-Python backend agree); an eleventh byte is refused above.
+for _last in (0x00, 0x01, 0x02, 0x7F):
+    _ten = b"\xff" * 9 + bytes([_last])
+    _ACCEPTED_TAILS[f"value varint of ten bytes ending 0x{_last:02x}"] = _tag(9, 0) + _ten
+    _ACCEPTED_TAILS[f"group value varint of ten bytes ending 0x{_last:02x}"] = (
+        _tag(9, 3) + _tag(9, 0) + _ten + _tag(9, 4)
+    )
+
 
 _REFUSED = pytest.mark.parametrize("how", list(_REFUSED_TAILS))
 
