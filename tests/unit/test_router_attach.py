@@ -1018,14 +1018,14 @@ def test_the_attach_lock_is_a_positive_bigint_the_troubleshooting_page_prints() 
     from server.core.schema import pg_migrate
 
     key = cell.ATTACH_LOCK_KEY
-    assert 0 < key < 2**63 and key not in (pg_migrate._LOCK_KEY, directory._LOCK_KEY)
+    assert 0 < key < 2**63 and key not in (pg_migrate.LOCK_KEY, directory._LOCK_KEY)
     page = (
         Path(cell.__file__).resolve().parents[2] / "docs/operations/troubleshooting.md"
     ).read_text()
     section = page[page.index("### A process with LOOM_CELL unset is gated") :]
     state_step = section.index(f"SELECT pg_advisory_xact_lock({key});")
     assert "-- the attach lock: held by a running attach, prepare or update" in section
-    assert state_step < section.index(f"SELECT pg_advisory_xact_lock({pg_migrate._LOCK_KEY})")
+    assert state_step < section.index(f"SELECT pg_advisory_xact_lock({pg_migrate.LOCK_KEY})")
     # The holder query splits the key into its two halves.
     assert f"classid = ({key} >> 32)::oid" in section
     assert f"objid = ({key} & 4294967295)::oid" in section
@@ -1088,8 +1088,8 @@ def cli_router(monkeypatch: pytest.MonkeyPatch) -> _Router:
         response = fake.get(target) if method == "GET" else fake.delete(target)
         if response.status_code != 200:
             if response.status_code == 404 and response.json().get("code") != "NO_SUCH_CELL":
-                raise cell_control._refused("a router replica is not upgraded")
-            raise cell_control._refused(response.json()["error"])
+                raise cell_control.refused("a router replica is not upgraded")
+            raise cell_control.refused(response.json()["error"])
         return response.json()
 
     monkeypatch.setattr(cell_control, "request", request)
@@ -1107,7 +1107,7 @@ def _stores(monkeypatch: pytest.MonkeyPatch, refusal: Any) -> list[str]:
         if isinstance(refusal, Exception):
             raise refusal
         if refusal:
-            raise cell_control._refused(refusal)
+            raise cell_control.refused(refusal)
 
     async def state(_conn: Any) -> tuple[str, str]:
         return "open", ""
@@ -1236,9 +1236,9 @@ def test_the_first_cell_check_needs_an_open_postgres_of_the_rows_deployment(
 ) -> None:
     async def paired(_conn: Any, row: dict[str, Any]) -> None:
         if not recorded:
-            raise cell_control._refused("records no deployment id")
+            raise cell_control.refused("records no deployment id")
         if recorded != row["deployment_id"]:
-            raise cell_control._refused(f"records deployment id {recorded!r}")
+            raise cell_control.refused(f"records deployment id {recorded!r}")
 
     async def read(_conn: Any) -> tuple[str, str]:
         return state, ""

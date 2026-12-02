@@ -1203,7 +1203,7 @@
         "code_git_ca_file": {
           "default": "",
           "type": "string",
-          "description": "PEM bundle git verifies https remotes with, in place of its default roots (a server under a private authority); under /etc/ssl, which the job sandbox mounts. code_git_proxy_ca_file takes its place through the proxy. Empty = default roots."
+          "description": "PEM bundle git verifies https remotes with, in place of its default roots (a server under a private authority); under /etc/ssl, which the job sandbox mounts. The Forgejo REST client verifies a Forgejo host against it too. code_git_proxy_ca_file takes its place through the proxy. Empty = default roots."
         },
         "code_git_dir": {
           "default": "",
@@ -1602,7 +1602,7 @@
         "code_pr_history_enabled": {
           "default": false,
           "type": "boolean",
-          "description": "Merged-PR history sync (GitHub REST, cursor-resumable)."
+          "description": "Merged-PR history sync (GitHub REST, or the REST API of a Forgejo host; cursor-resumable)."
         },
         "code_pr_history_interval_seconds": {
           "default": 900,
@@ -2616,7 +2616,7 @@
         "default_namespace": {
           "default": "local",
           "type": "string",
-          "description": "The one namespace auth-off mode serves (SPA identity, dashboard bootstrap, MCP/SDK caller defaults). Ignored when auth is required; `personal-*` and a mirror's name (`acl-` and 24 hex digits) are reserved and rejected."
+          "description": "The one namespace auth-off mode serves (SPA identity, dashboard bootstrap, MCP/SDK caller defaults). Ignored when auth is required; `personal-*` and a mirror's or code store's name (`acl-` or `crs-` and 24 hex digits) are reserved and rejected."
         },
         "delete_version_check_batch_size": {
           "default": 200,

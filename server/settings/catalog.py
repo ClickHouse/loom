@@ -166,7 +166,8 @@ class AuthSettings(BaseModel):
     auth_required: bool = True
     # The one namespace auth-off mode serves (SPA identity, dashboard bootstrap,
     # MCP/SDK caller defaults). Ignored when auth is required; `personal-*` and a
-    # mirror's name (`acl-` and 24 hex digits) are reserved and rejected.
+    # mirror's or code store's name (`acl-` or `crs-` and 24 hex digits) are reserved and
+    # rejected.
     default_namespace: str = "local"
 
     @field_validator("default_namespace")
@@ -188,14 +189,15 @@ class AuthSettings(BaseModel):
         `namespace.register` and the create dialog accept). `personal-*` is
         additionally reserved for per-subject auto-provisioning: reusing it
         collides with that scheme and skews the `NOT LIKE 'personal-%'`
-        analytics split in the dashboard. A mirror's name (`acl-` and 24 hex
-        digits) is refused too: the gate refuses every request that names one.
+        analytics split in the dashboard. A mirror's or a code store's name (`acl-` or
+        `crs-` and 24 hex digits) is refused too: the gate refuses every request that
+        names one.
 
         Auth-ON deployments never read the setting, so a stale value left in
         a shared .env must not crash-loop the server/CLI/migrations for a
         mode that ignores it — warn and carry on instead.
         """
-        from server.core.naming import is_mirror_name, validate_namespace_name
+        from server.core.naming import is_reserved_name, validate_namespace_name
 
         v = self.default_namespace
         error: str | None = None
@@ -205,10 +207,11 @@ class AuthSettings(BaseModel):
                 "prefix, which belongs to per-subject auto-provisioning. "
                 "Pick a name that doesn't start with 'personal-'."
             )
-        elif is_mirror_name(v):
+        elif is_reserved_name(v):
             error = (
-                f"LOOM_DEFAULT_NAMESPACE={v!r} has the form 'acl-' and 24 hex digits, which "
-                "is reserved for mirrors and refused on every request. Pick another name."
+                f"LOOM_DEFAULT_NAMESPACE={v!r} has the form 'acl-' or 'crs-' and 24 hex "
+                "digits, which is reserved for mirrors and code stores and refused on every "
+                "request. Pick another name."
             )
         else:
             try:
@@ -1103,7 +1106,8 @@ class CodeSettings(BaseModel):
     # Max PR heads fetched per shared mirror per ingest pass.
     code_git_pr_head_batch: int = 200
     # PEM bundle git verifies https remotes with, in place of its default roots (a server
-    # under a private authority); under /etc/ssl, which the job sandbox mounts.
+    # under a private authority); under /etc/ssl, which the job sandbox mounts. The
+    # Forgejo REST client verifies a Forgejo host against it too.
     # code_git_proxy_ca_file takes its place through the proxy. Empty = default roots.
     code_git_ca_file: str = ""
     # The code index's network git (clone, fetch, ls-remote, submodule update) through
@@ -1394,7 +1398,8 @@ class CodeSettings(BaseModel):
     code_scip_go_private: str = ""
 
     # --- PR history ---
-    # Merged-PR history sync (GitHub REST, cursor-resumable).
+    # Merged-PR history sync (GitHub REST, or the REST API of a Forgejo host;
+    # cursor-resumable).
     code_pr_history_enabled: bool = False
     # Seconds between PR-history sync passes.
     code_pr_history_interval_seconds: int = 900

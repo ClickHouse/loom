@@ -1001,6 +1001,23 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     old head in that window drops them, and the linker then makes them `fresh`.
     `renamed` is one more number in the pass outcome. No gate holds the rollout.
 
+68. **Code store names are reserved** (migration `118_store_names_reserved.sql`): N's
+    gate refuses every request that names a namespace of the form `crs-` and 24 hex digits
+    (only a platform admin's `erasure.request` may name one), with auth on or off, as
+    rule 51 does for mirrors, and through the same helper. `namespace.register` and
+    `namespace.restore` refuse the form, and N's org-wide scopes, the `sql_v1_` views and
+    the analytics export leave it out. The analyst's event views hide it too, so the
+    analyst entity version is 7: a build writes the entities only when its version is at
+    least the stored one, so N-1 (version 6) never puts its narrower views back over N's.
+    N-1 admits the form as any other name. The
+    migration refuses to run while any namespace of the form is registered or holds live
+    rows in ClickHouse, naming up to ten as `org/namespace` with their tables and counting
+    the rest; the operator clears it with N-1, as rule 51 says. N writes no such name:
+    the build that creates code stores comes after this one, so the build beside it
+    already refuses the form, and the one gap is a name an N-1 process registers or
+    writes after the migration ran. `tests/unit/test_store_names_refused.py` checks N's
+    side, and the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job,
@@ -1096,7 +1113,7 @@ separate mirror-content cleanup before serving; this account procedure does not 
 
 ### Memory links written during a recheck
 
-Migration `118_memory_code_link_covered.sql` adds `memory_code_links.covered` with a
+Migration `119_memory_code_link_covered.sql` adds `memory_code_links.covered` with a
 default of 0, and no setting is added. A build that takes the repository's recheck lease
 inserts its links covered. The previous build omits the column, so its links are not
 covered, and it inserts without the lease, so a link can arrive after a pass read the

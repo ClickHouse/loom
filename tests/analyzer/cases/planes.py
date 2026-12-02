@@ -19,7 +19,7 @@ import typing
 from typing import Any
 
 from server.auth.context import current_auth
-from server.core.naming import not_mirror_sql
+from server.core.naming import not_reserved_sql
 from server.core.tag_sql import TagFilter
 from server.identity.domain.read_scope import (
     WHOLE_NAMESPACE,
@@ -36,7 +36,7 @@ from tests.analyzer.corpus import Case, RecordingCH, is_drive_defect
 ADMIN_SCOPE = (
     " AND (NOT startsWith(namespace, {col_prefix:String})"
     " OR namespace IN {col_readable:Array(String)})"
-    f" AND {not_mirror_sql()}"
+    f" AND {not_reserved_sql()}"
     " AND namespace NOT IN {ns_hidden:Array(String)}"
 )
 ADMIN_SCOPE_PARAMS = {"col_prefix": "col-", "col_readable": [NS], "ns_hidden": ["restricted"]}

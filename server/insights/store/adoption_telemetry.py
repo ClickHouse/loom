@@ -12,13 +12,13 @@ from server import __version__
 from server.core.ch import CHClient, sequential_reads
 from server.core.ch_errors import error_code
 from server.core.errors import BackendTimeoutError
-from server.core.naming import not_mirror_sql
+from server.core.naming import not_reserved_sql
 
 _REQUEST_SCOPE = f"""
 ts >= {{start:DateTime('UTC')}} AND ts < {{end:DateTime('UTC')}}
   AND kind = 'request' AND slo_class != ''
   AND traffic_class NOT IN ('bench', 'background')
-  AND mirror_marked = 0 AND {not_mirror_sql()}
+  AND mirror_marked = 0 AND {not_reserved_sql()}
 """
 
 # The transport writes the authenticated subject independently of the request's user_id.
@@ -41,7 +41,7 @@ SELECT
     {{loom_version:String}} AS loom_version,
     {_CLICKHOUSE_METADATA},
     (SELECT count() FROM loom.namespaces FINAL
-     WHERE active = 1 AND {not_mirror_sql()}) AS total_namespaces,
+     WHERE active = 1 AND {not_reserved_sql()}) AS total_namespaces,
     countIf(in_window) AS requests,
     countIf(window_success) AS successful_requests,
     countIf(in_window AND status_class = 'server') AS server_errors,
@@ -79,7 +79,7 @@ _CONTACTS_SQL = f"""
         lowerUTF8(trimBoth(contact_email)) AS email,
         extract(email, '^[^@[:space:]]+@([a-z0-9.-]+)$') AS domain
     FROM loom.namespaces FINAL
-    WHERE active = 1 AND classification = 'standard' AND {not_mirror_sql()}
+    WHERE active = 1 AND classification = 'standard' AND {not_reserved_sql()}
       AND (org, namespace) NOT IN {{restricted:Array(Tuple(String, String))}}
       AND contact_email != ''
 """
@@ -171,7 +171,7 @@ _REGISTERED_USERS_SQL = f"""
 WITH unhex({{scim_hex:String}}) AS scim_prefix
 SELECT uniqExact(org, owner_email) AS registered_users
 FROM loom.namespaces FINAL
-WHERE active = 1 AND contact_email != '' AND owner_email != '' AND {not_mirror_sql()}
+WHERE active = 1 AND contact_email != '' AND owner_email != '' AND {not_reserved_sql()}
   AND concat(scim_prefix, owner_email) NOT IN (
       SELECT jti FROM loom.revoked_tokens FINAL
       WHERE startsWith(jti, scim_prefix) AND issued_before IS NULL AND expires_at > now()
