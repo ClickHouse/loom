@@ -404,6 +404,7 @@
  "code_search_pr_leg_units_per_file": 2,
  "code_search_prose_penalty": 0.25,
  "code_search_query_max_tokens": 48,
+ "code_search_report_prose": false,
  "code_search_rerank_default": "",
  "code_search_rerank_excerpt_chars": 300,
  "code_search_rerank_kinds": "responsibility",

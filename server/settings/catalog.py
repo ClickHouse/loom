@@ -1671,6 +1671,12 @@ class CodeSettings(BaseModel):
     # tests or docs only among the first 16 lexemes, and the functions_first
     # kind prior ranks functions first). Under the cap nothing changes. 0 = off.
     code_search_query_max_tokens: int = 48
+    # Search an issue body (a question past code_search_query_max_tokens) by its
+    # prose, without the code blocks, indented code and form lines it pastes, when
+    # the prose is itself past that cap and asks for tests and documentation as
+    # the question does. The definitions the body names are read from all of it
+    # either way. false = the body is searched as sent.
+    code_search_report_prose: bool = False
     # Per-file saturation: the 2nd, 3rd... unit from one path is multiplied by
     # decay^excess before the cut; a file's best unit never decays. 0 = off.
     # Skipped under path_prefix, symbol routes and test intent.
