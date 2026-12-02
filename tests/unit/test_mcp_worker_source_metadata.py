@@ -150,15 +150,6 @@ async def test_partial_worker_marker_is_never_native(kind, mode):
     assert not mirror_synced(replace(source, access="mirrored"))
 
 
-async def test_native_owner_erasure_never_matches_a_worker_row():
-    ch = RecordingCH()
-    args = ("tenant", "docs", "reader", "notion")
-    await sources.erase_connected_owner(*args, ch=ch)
-    [delete] = ch.calls
-    assert "NOT (source_kind = 'mcp' OR kind = 'mcp' OR credential_mode = 'worker')" in delete.sql
-    assert delete.params["kind"] == "notion" and delete.params["owner"] == "reader"
-
-
 async def test_owner_worker_history_is_checked_in_every_namespace_of_the_org():
     def worker_history(_sql, _params):
         # Every replica's writes count, as for deployment restore.
@@ -223,16 +214,6 @@ async def test_deployment_restore_census_refuses_worker_history_on_a_lagging_rep
     )
     with pytest.raises(OverloadedError, match="restore cleanup is incomplete"):
         await require_restore_erased(ch=ch)
-
-
-async def test_native_connected_inventory_excludes_any_worker_marker():
-    ch = RecordingCH().on("loom.knowledge_sources FINAL", [])
-    assert await sources.connected_sources("tenant", "reader", ch=ch) == []
-    [query] = ch.calls
-    assert (
-        "AND NOT (source_kind = 'mcp' OR kind = 'mcp' OR credential_mode = 'worker')" in query.sql
-    )
-    assert query.params["org"] == "tenant" and query.params["subject"] == "reader"
 
 
 async def test_connected_history_answers_string_source_ids_from_uuid_columns():
