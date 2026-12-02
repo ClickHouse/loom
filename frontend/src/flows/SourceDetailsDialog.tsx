@@ -15,8 +15,9 @@ import { Modal, ModalFooter } from "../components/ui/Modal";
 import { Alert, ListTime, Loading, MetaList, MetaRow, SectionHeading } from "../components/ui";
 
 const UNAVAILABLE = "Not available to you";
-// The server withholds an owner's details too while their connection cannot be verified.
-const UNVERIFIED = "Your connection could not be verified";
+// The server withholds an owner's details too when it cannot verify their connection,
+// grant or destination.
+const UNVERIFIED = "Your access to this source could not be verified";
 
 /** One document source as knowledge.source.inspect answers it: its settings, its last
  *  sync and the documents it wrote. */
@@ -100,9 +101,7 @@ export function SourceDetailsDialog({
             <SectionHeading label="Documents" level={3} count={hidden ? undefined : detail.documents.length} />
             {hidden ? (
               <p className="text-sm text-text-muted">
-                {detail.owned_by_caller
-                  ? "Your connection could not be verified. Reconnect it from Manage connection in the source's actions."
-                  : "The documents are not available to you."}
+                {detail.owned_by_caller ? `${UNVERIFIED}.` : "The documents are not available to you."}
               </p>
             ) : detail.documents.length === 0 ? (
               <p className="text-sm text-text-muted">No document yet.</p>

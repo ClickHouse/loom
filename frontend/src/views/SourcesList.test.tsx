@@ -402,7 +402,7 @@ describe("SourcesList", () => {
         .getAllByRole("menuitem")
         .map((item) => item.textContent),
     ).toEqual(["Check", "Manage connection", "Sync now", "Retire"]);
-    expect(screen.getByText("Connection not verified: reconnect from Manage connection")).toBeVisible();
+    expect(screen.getByText("Your access to this source could not be verified")).toBeVisible();
   });
 
   it("lets an admin only check, sync or retire another person's connected source", async () => {

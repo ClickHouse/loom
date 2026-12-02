@@ -63,7 +63,7 @@ describe("SourceDetailsDialog", () => {
     expect(screen.queryByText("No document yet.")).toBeNull();
   });
 
-  it("tells an owner whose connection could not be verified to reconnect", async () => {
+  it("tells an owner the server could not verify their access", async () => {
     vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
       ...DETAIL,
       credential_mode: "connected",
@@ -76,8 +76,8 @@ describe("SourceDetailsDialog", () => {
       sync: { ...DETAIL.sync, status: "", error: "", last_synced_at: "" },
     });
     render(<SourceDetailsDialog org="acme" namespace="code-x" name="design-docs" onClose={() => {}} />);
-    expect(await screen.findByText(/Reconnect it from Manage connection/)).toBeInTheDocument();
-    expect(screen.getAllByText("Your connection could not be verified")).toHaveLength(3);
+    expect(await screen.findByText("Your access to this source could not be verified.")).toBeInTheDocument();
+    expect(screen.getAllByText("Your access to this source could not be verified")).toHaveLength(3);
     expect(screen.queryByText("Not available to you")).toBeNull();
   });
 

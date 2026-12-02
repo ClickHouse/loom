@@ -89,7 +89,7 @@ function SourceRow({ s, items, onOpen }: { s: KnowledgeSource; items: RowMenuIte
           {privateSync ? (
             <span className="text-xs text-text-muted">
               {s.owned_by_caller
-                ? "Connection not verified: reconnect from Manage connection"
+                ? "Your access to this source could not be verified"
                 : "Sync state is not available to you"}
             </span>
           ) : (
