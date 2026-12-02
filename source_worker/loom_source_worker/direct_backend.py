@@ -18,7 +18,7 @@ from .protocol import ConnectionBinding, ReadBinding
 from .read_service import BoundReader, CurrentAccess, Document, FailureCode, ReadFailure
 
 # The MCP client codes a caller can act on; every other code reads as unsupported.
-_FAILURES: dict[str, FailureCode] = {
+_FAILURES: dict[ErrorCode, FailureCode] = {
     "denied": "denied",
     "reconnect": "reconnect",
     "session_ended": "unavailable",

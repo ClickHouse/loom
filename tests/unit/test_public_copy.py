@@ -242,8 +242,10 @@ def _iter_scan_files():
         base = ROOT / d
         if not base.exists():
             continue
-        # `.claude/` holds worktrees and installed skills; `docs/` holds generated site output.
-        files = (ROOT / p for p in tracked(d)) if d in {".claude", "docs"} else base.rglob("*")
+        # `.claude/` holds worktrees and installed skills, `docs/` generated site output and
+        # `source_worker/` an operator's ignored configuration.
+        tracked_only = {".claude", "docs", "source_worker"}
+        files = (ROOT / p for p in tracked(d)) if d in tracked_only else base.rglob("*")
         for path in sorted(files):
             if not path.is_file() or path.suffix not in SCAN_SUFFIXES:
                 continue

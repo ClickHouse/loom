@@ -146,7 +146,10 @@ its default first:
 `data_policy` caps the parser: `max_nodes` (4096), `max_depth` (16),
 `max_items` (1000) and `max_string_bytes` (1,000,000), each also its ceiling.
 
-A profile without `read` reads the selected resource with `resources/read`.
+A profile without `read` reads the selected resource with `resources/read`. Its
+identity must be spelled as the MCP SDK sends it unchanged: a hostless URI such
+as `urn:` or `file:` as written, or an `https` URI with a lowercase ASCII host
+and a path; any other spelling returns `unsupported` before a request is sent.
 A profile with `read` calls one approved tool instead. Replace the profile's
 `config` above with this one to read through a `read_document` tool:
 
