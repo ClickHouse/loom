@@ -12041,7 +12041,7 @@ class KnowledgeSourceProbe(TypedDict, total=False):
 
 
 class KnowledgeSourceCheckInput(TypedDict, total=False):
-    "Probe a registered document source with its stored credential now (a check of"
+    "Probe a registered document source with its stored credential or its owner's"
 
     org: Required[str]
     namespace: Required[str]
@@ -12049,7 +12049,7 @@ class KnowledgeSourceCheckInput(TypedDict, total=False):
 
 
 class KnowledgeSourceCheckBody(TypedDict, total=False):
-    "Probe a registered document source with its stored credential now (a check of"
+    "Probe a registered document source with its stored credential or its owner's"
 
     org: NotRequired[str]
     namespace: NotRequired[str]

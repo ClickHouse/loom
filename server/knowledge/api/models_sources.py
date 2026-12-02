@@ -408,10 +408,11 @@ class KnowledgeSourceInspectOutput(BaseModel):
 
 
 class KnowledgeSourceCheckInput(BaseModel):
-    """Probe a registered document source with its stored credential now (a check of
-    every item, or of the 20 added last, and a listing), nothing written. A namespace
-    admin may; a connected owner may also check their own source. An administrator
-    checking another person's connection receives source-level standing only."""
+    """Probe a registered document source with its stored credential or its owner's
+    connection now (a check of every item, or of the 20 added last, and a listing),
+    nothing written. A namespace admin may; a connected owner may also check their own
+    source. An administrator checking another person's connection receives source-level
+    standing only."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")

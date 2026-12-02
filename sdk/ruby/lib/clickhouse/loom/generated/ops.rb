@@ -1463,7 +1463,7 @@ module ClickHouse
         end
 
         # `knowledge.source.check` (writer, writes, Idempotency-Key, experimental).
-        # Probe a registered document source with its stored credential now (a check of
+        # Probe a registered document source with its stored credential or its owner's
         # Required: org, namespace, name.
         def source_check(body = nil, request_options: nil, **fields)
           call_op("knowledge.source.check", body, fields, request_options)
