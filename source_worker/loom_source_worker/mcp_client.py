@@ -1219,6 +1219,6 @@ class MCPSourceClient:
                 resource_id=identity, uri=identity, title=identity, text=text, mime_type=mime_type
             )
 
-        result = await self._execute(action)
+        evidence = await self._execute(action)
         self._read_completed = True
-        return result
+        return evidence
