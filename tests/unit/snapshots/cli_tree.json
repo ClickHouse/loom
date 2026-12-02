@@ -9225,7 +9225,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Org of the destination namespace.",
        "metavar": null
       },
       {
@@ -9382,7 +9382,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Org of the destination namespace.",
        "metavar": null
       },
       {
@@ -9539,7 +9539,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Org of the destination namespace.",
        "metavar": null
       },
       {
@@ -9554,7 +9554,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "Destination namespace for MEMORY.md profile sections and memory/contexts/*.md knowledge docs (use a dedicated one so rollback = namespace.delete).",
        "metavar": null
       },
       {
