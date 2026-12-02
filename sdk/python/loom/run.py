@@ -488,7 +488,7 @@ class RunScope:
     def delivered(self, *keys: str) -> None:
         """Name memories the client put in front of the model. Once called, only the
         used keys among them earn credit (a prompt that trimmed recall to fit credits
-        what it kept)."""
+        what it kept), and run.complete carries only those, however many were shown."""
         self.delivered_keys = self.delivered_keys or []
         for k in keys:
             if k and k not in self.delivered_keys:
@@ -533,8 +533,9 @@ class RunScope:
         )
 
     def note_cited(self, keys: list[str] | tuple[str, ...]) -> None:
-        self.cited_keys += [str(k) for k in keys if k]
-        self.used(*self.cited_keys)
+        new = [str(k) for k in keys if k]
+        self.cited_keys += new
+        self.used(*new)
 
     async def __aenter__(self) -> RunScope:
         res = await self._client.begin(**self._begin_kwargs)
@@ -556,8 +557,12 @@ class RunScope:
                 outcome = "negative"
             elif status == "completed" and self.used_keys:
                 outcome = "positive"
+        delivered = None
         if self.delivered_keys is not None:
-            self.delivered(*self.cited_keys)
+            # The server credits only the used keys among the delivered ones: sending
+            # just those keeps the list within run.complete's bound.
+            shown = {k.strip() for k in (*self.delivered_keys, *self.cited_keys)}
+            delivered = [k for k in self.used_keys if k.strip() in shown]
         try:
             self.completed = await self._client.complete(
                 self.run_id,
@@ -565,7 +570,7 @@ class RunScope:
                 final_response=self.final_response,
                 confidence=self.confidence,
                 memories_used=list(self.used_keys),
-                memories_delivered=self.delivered_keys,
+                memories_delivered=delivered,
                 outcome=outcome,
                 duration_ms=int((time.perf_counter() - self._t0) * 1000),
                 metadata=self.metadata or None,

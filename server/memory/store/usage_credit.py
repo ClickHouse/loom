@@ -50,7 +50,7 @@ def net_credit_sql(*, by_run: bool, by_actor: bool) -> str:
         where.append("actor IN {actors:Array(String)}")
     return f"""
         SELECT run_id, toString(memory_id) AS mid, event_type, credited_at,
-               actor, agent, consumer, sum(event_count) AS net
+               actor, agent, consumer, sum(event_count) AS net, count() AS n
         FROM {TABLE}
         WHERE {" AND ".join(where)}
         GROUP BY run_id, memory_id, event_type, credited_at, actor, agent, consumer
@@ -119,19 +119,19 @@ def compensating_rows(
     ]
 
 
-def compensation_token(rows: list[dict[str, Any]]) -> str:
-    """The insert's dedup token: the rows less their `ts`, so a retried insert of the
-    same block lands once."""
-    keyed = sorted(
-        json.dumps({k: v for k, v in r.items() if k != "ts"}, default=str, sort_keys=True)
-        for r in rows
-    )
+def compensation_token(groups: list[dict[str, Any]]) -> str:
+    """The insert's dedup token, from the groups it cancels: their keys, net and row
+    count. A retry of the same read lands once; a read taken after more rows landed in
+    a group gets its own token, even when the net came back to the same value."""
+    keyed = sorted(json.dumps(g, default=str, sort_keys=True) for g in groups)
     return "usage.retract:" + hashlib.sha256("\n".join(keyed).encode()).hexdigest()
 
 
-async def insert_compensation(rows: list[dict[str, Any]], *, ch: _CHClient | None = None) -> None:
+async def insert_compensation(
+    rows: list[dict[str, Any]], *, token: str, ch: _CHClient | None = None
+) -> None:
     """Committed before the answer (no async buffer), so a retry reads them back, with
-    `COMPENSATION_COLUMNS` required."""
+    `COMPENSATION_COLUMNS` required and `token` (`compensation_token`) for dedup."""
     if not rows:
         return
     await (ch or _default_client()).insert(
@@ -140,7 +140,7 @@ async def insert_compensation(rows: list[dict[str, Any]], *, ch: _CHClient | Non
         settings={
             "async_insert": 0,
             "wait_for_async_insert": 1,
-            "insert_deduplication_token": compensation_token(rows),
+            "insert_deduplication_token": token,
         },
         required_columns=COMPENSATION_COLUMNS,
     )

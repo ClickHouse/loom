@@ -168,36 +168,37 @@ async def test_the_scope_is_one_run_or_one_bounded_window(env, body) -> None:
 
 
 def test_a_retried_compensation_names_the_same_block() -> None:
-    """The dedup token names the rows less their `ts`, so a retried insert of the same
-    block lands once."""
-    groups = [
-        {
-            "mid": "m1",
-            "event_type": "used",
-            "net": 2,
-            "run_id": "r1",
-            "actor": "user:alice",
-            "agent": "bot",
-            "consumer": "c",
-            "credited_at": STARTED,
-        }
-    ]
-    first = usage_credit.compensating_rows("o", "n", groups, now=NOW)
-    second = usage_credit.compensating_rows("o", "n", groups, now=NOW + timedelta(seconds=3))
-    assert first[0]["event_count"] == -2 and first[0]["credited_at"] == STARTED
-    assert usage_credit.compensation_token(first) == usage_credit.compensation_token(second)
-    other = usage_credit.compensating_rows("o", "n", [{**groups[0], "net": 1}], now=NOW)
-    assert usage_credit.compensation_token(other) != usage_credit.compensation_token(first)
+    """The dedup token names the groups the insert cancels with their row counts: a retry
+    of the same read lands once, and a read taken after a label landed in a group that
+    a first compensation brought to zero gets its own token for the same net."""
+    group = {
+        "mid": "m1",
+        "event_type": "used",
+        "net": 2,
+        "n": 1,
+        "run_id": "r1",
+        "actor": "user:alice",
+        "agent": "bot",
+        "consumer": "c",
+        "credited_at": STARTED,
+    }
+    (row,) = usage_credit.compensating_rows("o", "n", [group], now=NOW)
+    assert row["event_count"] == -2 and row["credited_at"] == STARTED and "n" not in row
+    token = usage_credit.compensation_token([group])
+    assert usage_credit.compensation_token([dict(group)]) == token
+    assert usage_credit.compensation_token([{**group, "net": 1}]) != token
+    # +2, its -2, then +2 more under the same keys: the net is 2 again, over 3 rows.
+    assert usage_credit.compensation_token([{**group, "n": 3}]) != token
 
 
 async def test_the_compensation_is_a_committed_insert_under_its_token() -> None:
     ch = _FakeCH()
     rows = [{"memory_id": "m1", "event_type": "used", "event_count": -1, "ts": NOW}]
-    await usage_credit.insert_compensation(rows, ch=ch)
+    await usage_credit.insert_compensation(rows, token="usage.retract:t", ch=ch)
     ((table, inserted, settings),) = ch.inserted
     assert table == "loom.memory_usage_events" and inserted == rows
     assert settings["async_insert"] == 0
-    assert settings["insert_deduplication_token"] == usage_credit.compensation_token(rows)
+    assert settings["insert_deduplication_token"] == "usage.retract:t"
     assert ch.required == {"run_id", "actor", "credited_at"}
 
 
@@ -209,14 +210,16 @@ async def test_a_retraction_holds_its_namespaces_claim_or_writes_nothing(
     it answers 503 before reading anything."""
     from contextlib import asynccontextmanager
 
-    from server.core import leases
+    from server.core import lease_writes, leases, rmt_carry
     from server.memory.app import run_feedback
 
     names: list[str] = []
+    claims: list[dict[str, Any]] = []
 
     @asynccontextmanager
-    async def holding(name: str, **_: Any):
+    async def holding(name: str, **kw: Any):
         names.append(name)
+        claims.append(kw)
         yield held
 
     monkeypatch.setattr(leases, "holding", holding)
@@ -230,6 +233,7 @@ async def test_a_retraction_holds_its_namespaces_claim_or_writes_nothing(
         "agent": "bot",
         "consumer": "",
         "credited_at": STARTED,
+        "n": 1,
     }
     ch.all = [[group]]
     retract = run_feedback.retract_credit(
@@ -243,6 +247,55 @@ async def test_a_retraction_holds_its_namespaces_claim_or_writes_nothing(
             await retract
         assert ch.inserted == [] and ch.all == [[group]]
     assert names == ["run.retract_credit/o/n"]
+    (claim,) = claims
+    assert claim["settle_writes"] is True
+    assert claim["ttl_s"] == lease_writes.lease_ttl_s(rmt_carry.send_bound_s())
+
+
+async def test_a_compensation_left_unanswered_keeps_the_claim_until_it_cannot_land(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A call cancelled while its insert is unanswered keeps the namespace's claim past
+    the cancellation: the next retraction cannot read the nets before that insert could
+    still commit, and takes the claim once it cannot."""
+    import asyncio
+
+    from server.core import rmt_carry
+    from server.memory.app import run_feedback
+    from tests.unit.test_claim_write_settlement import Keeper
+
+    keeper = Keeper(monkeypatch)
+    group = {**_GROUP, "n": 1}
+
+    class _CH(_FakeCH):
+        cancel = True
+
+        async def query_all(self, sql, params=None):
+            return [group]
+
+        async def insert(self, table, rows, settings=None, *, required_columns=frozenset()):
+            keeper.send("compensation")  # the client noted the send under the claim
+            if self.cancel:
+                raise asyncio.CancelledError
+            rmt_carry.note_ended("compensation")
+            self.inserted.append((table, rows, settings))
+
+    ch = _CH()
+
+    def retract():
+        return run_feedback.retract_credit(
+            "o", "n", ts_from=STARTED, run_id="r1", dry_run=False, limit=10, ch=ch
+        )
+
+    with pytest.raises(asyncio.CancelledError):
+        await retract()
+    with pytest.raises(OverloadedError):
+        await retract()
+    ttl = keeper.keys["run.retract_credit/o/n"][0].ttl_s
+    keeper.clock.advance(ttl + 1)
+    ch.cancel = False
+    assert (await retract()).events_written == 1
+    assert keeper.keys == {}
 
 
 # ---------------------------------------------------------------- the projection
@@ -320,7 +373,9 @@ _GROUP = {
 async def test_a_stale_column_list_never_drops_a_compensations_provenance(stale) -> None:
     driver, client = stale
     rows = usage_credit.compensating_rows("o", "n", [_GROUP], now=NOW)
-    await usage_credit.insert_compensation(rows, ch=client)
+    await usage_credit.insert_compensation(
+        rows, token=usage_credit.compensation_token([_GROUP]), ch=client
+    )
     ((row),) = driver.committed
     # The client marks the naive credit time UTC on its way to the driver.
     assert (row["event_count"], row["run_id"], row["actor"], row["credited_at"]) == (
@@ -586,9 +641,31 @@ async def test_the_keys_an_answer_cited_count_as_delivered(agent) -> None:
     async with a.run.scope(goal="g"):
         credit_answer(cited)
     completes = [p for path, p in sent if path == "/v1/run.complete"]
-    assert [c.get("memories_delivered") for c in completes] == [
-        ["shown", "cited"],
-        ["shown", "cited"],
-        None,
-    ]
+    assert [c.get("memories_delivered") for c in completes] == [["cited"], ["cited"], None]
     assert all(c["memories_used"] == ["cited"] for c in completes)
+
+
+async def test_a_scope_that_delivered_more_than_complete_takes_still_closes(agent) -> None:
+    """run.complete takes at most 500 delivered keys; the scope sends only the used keys
+    among those it delivered, which the server credits the same."""
+    from server.tasks.api.models_run import RunCompleteInput
+
+    a, sent = agent
+    async with a.run.scope(goal="g") as run:
+        run.delivered(*(f"k{i}" for i in range(600)))
+        run.used("k7", "never-shown", "k599")
+    (complete,) = [p for path, p in sent if path == "/v1/run.complete"]
+    assert complete["memories_delivered"] == ["k7", "k599"]
+    RunCompleteInput.model_validate(complete)
+
+
+async def test_each_answer_adds_only_its_own_cited_keys(agent) -> None:
+    from loom.run import credit_answer
+
+    a, sent = agent
+    async with a.run.scope(goal="g") as run:
+        credit_answer({"source": "synthesized", "memory_keys": ["a"]})
+        seen = []
+        run.used = lambda *keys: seen.append(keys)  # type: ignore[method-assign]
+        credit_answer({"source": "synthesized", "memory_keys": ["b"]})
+    assert seen == [("b",)] and run.cited_keys == ["a", "b"]

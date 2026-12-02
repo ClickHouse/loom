@@ -531,8 +531,10 @@ async def _derive_watermark(ch: _CHClient, hwm: datetime) -> datetime:
 # the newest credit's time, which stands for the totals' `bumped_at` (a compensation's
 # own time) as the memory's last activity. A credit's time is its `credited_at`: a
 # label's own `ts`, and on the positive row that puts back an over-cancel, the
-# cancelled label's, so that row never counts as new activity. The memory's events are
-# one range of the sort key, so the kinds beside `used_cited` cost no extra rows read.
+# cancelled label's, so that row never counts as new activity. Recalls, most of a
+# namespace's events, are dropped in PREWHERE before the scope test and the aggregation:
+# none is a credit or a compensation, and their newest time is the totals'
+# `last_recalled`, which the last activity already takes beside this one.
 IDENTITY_STATEMENT = f"""
         SELECT toString(m.memory_id) AS mid, m.org AS org, m.namespace AS namespace,
                m.agent AS agent, m.user_id AS user_id, m.memory_key AS memory_key,
@@ -551,6 +553,7 @@ IDENTITY_STATEMENT = f"""
                    countIf(event_count < 0) AS retractions,
                    maxIf(credited_at, event_count > 0) AS last_credited
             FROM loom.memory_usage_events
+            PREWHERE event_type != 'recall'
             WHERE {_FOLD_SCOPE}
             GROUP BY org, namespace, memory_id
         ) AS c ON c.org = m.org AND c.namespace = m.namespace AND c.memory_id = m.memory_id

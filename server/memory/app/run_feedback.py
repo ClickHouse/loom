@@ -11,7 +11,7 @@ from datetime import datetime
 from typing import Any
 
 import server.memory.store as memory_repo
-from server.core import leases
+from server.core import lease_writes, leases, rmt_carry
 from server.core.datetimes import naive_utc_now
 from server.core.errors import OverloadedError
 from server.memory.api.models_crud import MemorySetInput
@@ -83,14 +83,20 @@ async def retract_credit(
 
     The namespace's retractions run one at a time, from the read to the insert, on every
     replica: two over overlapping scopes (an admin's and a writer's on one run, two
-    windows) would read the same nets and both cancel them. OverloadedError (503) when
-    another keeps the claim past the wait; the lease store's refusal is a 503 too, and
-    neither writes."""
+    windows) would read the same nets and both cancel them. The insert is fenced to end
+    before the claim does, and one left unanswered (a cancelled call, a lost reply) keeps
+    the claim until it can no longer commit, so the next retraction reads what it
+    wrote. OverloadedError (503) when another keeps the claim past the wait; the lease
+    store's refusal and an unanswered insert are 503s too."""
     # This process's buffered labels land first, within a request's flush bound, so a
     # retraction right after a run.complete on the same process cancels them too.
     await usage_store.drain(background=False)
     async with leases.holding(
-        f"run.retract_credit/{org}/{namespace}", ttl_s=30, wait_s=10, ch=ch
+        f"run.retract_credit/{org}/{namespace}",
+        ttl_s=lease_writes.lease_ttl_s(rmt_carry.send_bound_s()),
+        wait_s=10,
+        ch=ch,
+        settle_writes=True,
     ) as held:
         if not held:
             raise OverloadedError("another credit retraction is running in this namespace")
@@ -108,7 +114,9 @@ async def retract_credit(
         more, groups = len(groups) > limit, groups[:limit]
         rows = usage_credit.compensating_rows(org, namespace, groups, now=naive_utc_now())
         if not dry_run:
-            await usage_credit.insert_compensation(rows, ch=ch)
+            await usage_credit.insert_compensation(
+                rows, token=usage_credit.compensation_token(groups), ch=ch
+            )
 
     def memories(kind: str) -> int:
         # A group below zero is an over-cancel put back, not a credit retracted.

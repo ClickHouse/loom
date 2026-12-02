@@ -315,6 +315,22 @@ async def test_putting_back_a_double_cancel_never_moves_the_decay_clock(kept: Ke
     assert after.last_activity.replace(tzinfo=None) == datetime(2026, 1, 7, 10, 0, 0)
 
 
+async def test_a_later_recall_stays_a_retracted_memorys_last_activity(kept: KeptCH) -> None:
+    """The identity read leaves recalls out; their time comes from the totals'
+    `last_recalled`, so a retraction never moves the clock back past a later recall."""
+    kept.create(ddl("memory"))
+    await kept.execute(
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+        f"memory_id, value, version, reinforcement_count) VALUES "
+        f"('o', 'n', 'bot', '-', '-', 'k1', '{M1}', 'v', 1, 1)"
+    )
+    await _seed_run(kept)
+    await _labels(kept, (M1, "recall", 1, "", "", "2026-01-10 08:00:00"))
+    await _retract(kept, run_id="r1", ts_from=STARTED, actors=[ALICE])
+    after = await _target(kept, M1)
+    assert after.last_activity.replace(tzinfo=None) == datetime(2026, 1, 10, 8, 0, 0)
+
+
 async def test_a_namespace_erasure_deletes_its_usage_events(kept: KeptCH) -> None:
     await _seed_run(kept)
     await kept.execute(

@@ -1037,8 +1037,9 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     gate does not check this rule.
 70. **An agent's usage label names its run and principal** (migration
     `120_usage_label_provenance.sql`): N adds `run_id`, `actor` and `credited_at`
-    (default `ts`) to `loom.memory_usage_events`, with a bloom index on `run_id`, and
-    stamps the run and principal on every `used`, `evidence` and `harm` label it writes.
+    (default `ts`) to `loom.memory_usage_events`, with bloom indexes on `run_id` and
+    `actor`, and stamps the run and principal on every `used`, `evidence` and `harm`
+    label it writes.
     N-1 stamps neither, so its labels read as the server's own events and
     `run.retract_credit` never reaches them. A compensation is an event of an existing
     `event_type` with a negative `event_count`, and every reader of the table (the totals
@@ -1049,8 +1050,9 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     memory's last activity, so a retracted memory's decay restarts. What it folded so stays
     after N leads: no counter N compares is behind, so the memory is folded again only at
     its next event. N counts the compensations, writes the base back and keeps the time of
-    the last credit. N saves its watermark as the fold's cursor at the end of every pass, so
-    an N leader that starts cold folds what the last one had not reached; an N-1 leader
+    the last credit. N saves its watermark as the fold's cursor at the end of every complete
+    pass that pending mutations did not skip, so an N leader that starts cold folds what
+    the last one had not reached; an N-1 leader
     reads that cursor as a partial scan's and resumes from it too, and N reads the reset an
     N-1 pass leaves as no saved watermark. An erasure an N-1 process runs does not know the
     columns, and its census does not count them, so it verifies clean while it leaves the

@@ -6839,7 +6839,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "run.grade": 800,
     "run.list": 200,
     # Under the namespace's retraction claim: a point read of the run, one grouped read of
-    # its labels by the run_id index, one synchronous insert. The window form reads the
+    # its labels by the run_id index, a server clock read and one synchronous insert
+    # fenced to the claim. The window form reads the
     # months since `since` by the actor index instead, every granule holding one of the
     # caller's labels (about a third of a month's on a namespace of 2M events a month
     # with 100 of them).
