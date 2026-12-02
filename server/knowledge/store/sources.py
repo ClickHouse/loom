@@ -198,8 +198,8 @@ def _crawl_options(row: dict[str, Any]) -> dict[str, Any]:
     try:
         return Options.parse(json.loads(raw)).stored()
     except ValueError:
-        # A retired row holds none (retirement writes {}); crawl authority refuses a
-        # source whose options do not parse.
+        # A retired row holds none (this build's retirement writes {}, and an N-1 one the
+        # column's default); crawl authority refuses a source whose options do not parse.
         return {}
 
 
@@ -417,8 +417,8 @@ async def insert_source(src: KnowledgeSource, *, ch: _CHClient | None = None) ->
     writing replica's: the lease-serialized writes stay ordered while those clocks
     differ by less than the lease's handoff between writes."""
     now = naive_utc_now_seconds()
-    # A live crawl source's options are written strictly; retirement and restore write a
-    # retired one with none.
+    # A live crawl source's options are written strictly; retirement and restore, and an
+    # N-1 build's retirement, write a retired one with none.
     retired_without = not src.active and not src.crawl_options
     stored = (
         Options.parse(src.crawl_options).stored()

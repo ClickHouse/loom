@@ -865,15 +865,16 @@ no Postgres migration), written by the turn of the source that owns the document
     is otherwise `unread`.
   - `shared`: nobody more; its service account is no reader, so its unreadable lists are
     `unread`.
-- `groups`: group emails. A crawl's directory read expands the groups it selects, and
-  the groups nested in them, into `loom.knowledge_group_members` (one row per source and
+- `groups`: group emails. A crawl's directory read expands the groups it selects, and the
+  groups nested in them, into `loom.knowledge_group_members` (one row per source and
   group, with its members and `read_at`), keyed by the address the selection or the
   parent's member list gives. A group is selected by its primary address, the one Drive
-  names on a permission; a group selected by an alias, or shared with but not selected,
-  has no row, so it admits nobody, and a file reached only through it shows only to a
-  crawled person who owns it or whom its list names. A connected or `shared` mirrored source reads no directory and expands no
-  group, so a file shared with its readers only through a group shows only to the people
-  whose own account listed it.
+  names on a permission; a group selected by an alias has its row under the alias, which
+  no Drive permission names, and a group shared with but not selected has no row, so
+  either admits nobody, and a file reached only through it shows only to a crawled person
+  who owns it or whom its list names. A connected or `shared` mirrored source reads no
+  directory and expands no group, so a file shared with its readers only through a group
+  shows only to the people whose own account listed it.
 - `domains` and `anyone`: a domain or public permission the store marks discoverable. A
   link-only share (one the store marks not discoverable) is left out: it lets someone
   who holds the link open the file, not find it.

@@ -1026,11 +1026,11 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     meets one anyway refuses it: its `credential_for` admits only `shared` and
     `connected` rows, so its sync turn fails as `credential_invalid` before any provider
     request, writing only its sync state, and its `check` and `rotate` answer
-    `SOURCE_NOT_SERVED` for a mirrored row. An N-1 `remove` retires the row and queues
-    its copies' retirement, but carries the new columns forward (rule 2), so the
-    inactive row keeps its selected addresses, approval and registrant until the
-    namespace's erasure. N-1 has no mirror leg, so it answers none of a crawl's copies.
-    A rollback follows the mirrored-source procedure ([document
+    `SOURCE_NOT_SERVED` for a mirrored row. An N-1 `remove` or namespace retirement
+    retires the row and queues its copies' retirement; `loom.knowledge_sources` is not a
+    carried table, so the row it writes holds the new columns' defaults, which clears
+    the selection, approval and registrant. N-1 has no mirror leg, so it answers none of
+    a crawl's copies. A rollback follows the mirrored-source procedure ([document
     sources](document-sources.md#rolling-upgrades)): stop every mirrored source and
     erase every mirror before an N-1 replica starts.
     `tests/unit/test_crawl_fleet_migration.py` checks N's side, and the mixed-version
