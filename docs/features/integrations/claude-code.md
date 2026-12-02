@@ -387,12 +387,13 @@ names no file or symbol to search for. The entry does not load the search's sche
 front, so that call costs one tool-search request first
 ([below](#the-mcp-entry-and-its-header-helper)), and a session told to search the index
 ahead of its own lookup pays both requests on every task, also where its own first
-command finds the code. The second line names the one call whose schema a session in
-an indexed checkout holds from its first request: `loom_code_edit_context` with the
+command finds the code. The second line names the one call whose schema a session holds
+from its first request where its connection carries the checkout's scope (an indexed
+checkout whose session context the helper found): `loom_code_edit_context` with the
 names of two or more definitions returns their bodies and linked tests in one reply, in
-place of one request that locates them and another that reads them. It asks for no
-call for a single definition, which costs the agent one command of its own. The third
-line names the tools that answer with a symbol's callers and the tests linked to it.
+place of one request that locates them and another that reads them. It asks for no call
+for a single definition, which costs the agent one command of its own. The third line
+names the tools that answer with a symbol's callers and the tests linked to it.
 
 **Where prompts get the code index's pointers** ([`prompt_pack`](#what-a-prompt-gets):
 at its default in an indexed checkout, or `on`) setup writes another text, 73 words and
@@ -537,11 +538,11 @@ and `loom_code_grep`, plus `loom_code_search` in the plugin profiles or
 and, where listed, `loom_search` and `loom_op`. Other toolsets, a union such as
 `coding+tracker` included, request upfront loading for `loom_code_search`,
 `loom_code_grep`, `loom_code_symbol`, `loom_search` and `loom_op` where listed. The
-published plugin's entry names `schema_profile=plugin` lists every tool of the selected
-toolset in compact shapes. Without the header below, the server loads three code tools
-up front for the default `coding` toolset: those two and `loom_code_search`. In [code
-mode](#modes) that toolset lists the code tools alone; in memory mode it lists no code
-tool and loads none up front.
+published plugin's entry names `schema_profile=plugin`, which lists every tool of the
+selected toolset in compact shapes. Without the header below, the server loads three
+code tools up front for the default `coding` toolset: those two and `loom_code_search`.
+In [code mode](#modes) that toolset lists the code tools alone; in memory mode it lists
+no code tool and loads none up front.
 
 Nothing tells every session to call a Loom tool:
 [the instruction block](#the-instruction-block) names the search for code the agent's
