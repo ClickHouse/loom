@@ -41,8 +41,9 @@ class Server:
         keeps_collections: bool = False,
         keeps_notes: bool = False,
         lists_revoked: bool = False,
-        stale_finance_listings: frozenset[int] = frozenset(),
-        stale_finance_searches: frozenset[int] = frozenset(),
+        lagging: str = "finance",
+        stale_listings: frozenset[int] = frozenset(),
+        stale_searches: frozenset[int] = frozenset(),
     ) -> None:
         self.searches_everything = searches_everything
         self.keeps_grants = keeps_grants
@@ -50,10 +51,12 @@ class Server:
         self.keeps_notes = keeps_notes
         self.lists_revoked = lists_revoked  # collection.list lags behind a revoke
         # collection.list calls, counted from 0, that lag behind the finance grant
-        self.stale_finance_listings = stale_finance_listings
-        # knowledge.search calls, counted from 0, that a process lagging behind the
-        # finance grant answers: naming the finance collection is refused
-        self.stale_finance_searches = stale_finance_searches
+        # collection.list and knowledge.search calls, counted from 0, that a process
+        # lagging behind the grant of the `lagging` collection answers: the listing
+        # leaves it out and a search naming it is refused
+        self.lagging = f"col-example-{lagging}-"
+        self.stale_listings = stale_listings
+        self.stale_searches = stale_searches
         self.listings = 0
         self.search_count = 0
         self.revoked: set[tuple[str, str]] = set()  # (collection, user)
@@ -102,8 +105,8 @@ class Server:
                 for c, users in sorted(self.grants.items())
                 if user in users or (self.lists_revoked and (c, user) in self.revoked)
             ]
-            if self.listings in self.stale_finance_listings:
-                rows = [r for r in rows if not r["namespace"].startswith("col-example-finance-")]
+            if self.listings in self.stale_listings:
+                rows = [r for r in rows if not r["namespace"].startswith(self.lagging)]
             self.listings += 1
             return httpx.Response(200, json={"collections": rows, "next_cursor": None})
         if op == "collection.create":
@@ -138,9 +141,9 @@ class Server:
             if len(body.get("namespaces", [])) > 100:  # NamedNamespaces' max_length
                 return httpx.Response(422, json={"detail": {"code": "VALIDATION_ERROR"}})
             named = {ns, *map(name, body.get("namespaces", []))}
-            stale = self.search_count in self.stale_finance_searches
+            stale = self.search_count in self.stale_searches
             self.search_count += 1
-            if stale and any(n.startswith("col-example-finance-") for n in named):
+            if stale and any(n.startswith(self.lagging) for n in named):
                 return httpx.Response(403, json={"detail": {"code": "AUTH_INSUFFICIENT"}})
             if not all(reads(n) for n in named):
                 return httpx.Response(403, json={"detail": {"code": "AUTH_INSUFFICIENT"}})
@@ -162,20 +165,28 @@ class Server:
         return httpx.Response(200, json={})
 
 
-# Every process current; the first two listings lag; the first search lags.
+# Every process current; the private request's first listings or first search lag the
+# finance grant; the shared request's first listing (listing 1) lags the support grant.
 @pytest.mark.parametrize(
-    ("listings", "searches"),
-    [(frozenset(), frozenset()), (frozenset({0, 1}), frozenset()), (frozenset(), frozenset({0}))],
+    ("lagging", "listings", "searches"),
+    [
+        ("finance", frozenset(), frozenset()),
+        ("finance", frozenset({0, 1}), frozenset()),
+        ("finance", frozenset(), frozenset({0})),
+        ("support", frozenset({1}), frozenset()),
+    ],
 )
 async def test_every_check_passes_and_the_run_removes_what_it_made(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
+    lagging: str,
     listings: frozenset[int],
     searches: frozenset[int],
 ) -> None:
-    server = Server(stale_finance_listings=listings, stale_finance_searches=searches)
+    server = Server(lagging=lagging, stale_listings=listings, stale_searches=searches)
     server.install(monkeypatch)
     example = load_example(monkeypatch)
+    monkeypatch.setattr(example, "SEARCH_POLL_S", 0)
     assert await example.main(sign=str) == 0
     out = capsys.readouterr().out
     assert "all checks passed" in out
@@ -192,7 +203,7 @@ async def test_a_grant_that_never_arrives_fails_the_private_request(
 ) -> None:
     example = load_example(monkeypatch)
     monkeypatch.setattr(example, "GRANT_WAIT_S", 0)
-    server = Server(stale_finance_listings=frozenset(range(100)))
+    server = Server(stale_listings=frozenset(range(100)))
     server.install(monkeypatch)
     assert await example.main(sign=str) == 1
     out = capsys.readouterr().out

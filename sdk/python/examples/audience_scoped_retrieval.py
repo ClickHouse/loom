@@ -42,6 +42,7 @@ TOP_K = 10
 SEARCH_COLLECTIONS = 101
 GRANT_WAIT_S = 10
 REVOKE_WAIT_S = 10
+SEARCH_POLL_S = 0.5
 
 # Everything the agent may ask of Loom, and every argument each tool takes. The person,
 # the destination and the collections are bound by the host, so they are not arguments.
@@ -322,7 +323,7 @@ async def ask_in_private_then_in_shared(
 
     # 1. In private, the reply may draw on the note and on both shared collections.
     # Wait only for the expected passages: one that should not be there still fails.
-    own = await search_until(host, private, {NOTE, SUPPORT, FINANCE}.issubset, GRANT_WAIT_S)
+    own = await search_until(host, private, _holding(NOTE, SUPPORT, FINANCE), GRANT_WAIT_S)
     print(f"private reply to {person} may draw on:")
     for passage in own:
         print(f"  {passage['content']}")
@@ -330,7 +331,7 @@ async def ask_in_private_then_in_shared(
         failures.append("the private request did not get the note and both collections")
 
     # 2. In the shared conversation, only on the collection its readers may all see.
-    seen = await search_until(host, shared, {SUPPORT}.issubset, GRANT_WAIT_S)
+    seen = await search_until(host, shared, _holding(SUPPORT), GRANT_WAIT_S)
     print("\nshared reply in channel:support may draw on:")
     for passage in seen:
         print(f"  {passage['content']}")
@@ -392,7 +393,7 @@ async def ask_after_a_revoke(host: Host, person: str, lead: str, support: str) -
     drafted = shared.generation  # a reply is drafted here, from the passages held now
     async with host.as_person(lead, support) as loom:
         await loom.call("grants.revoke", {"subject": f"user:{person}"})
-    left = await search_until(host, shared, lambda texts: not texts, REVOKE_WAIT_S)
+    left = await search_until(host, shared, lambda found: not found, REVOKE_WAIT_S)
     print(f"\nafter the revoke, channel:support: {len(left)} passage(s)")
     if left:
         failures.append(f"{len(left)} passage(s) still came back after the revoke")
@@ -407,17 +408,24 @@ async def ask_after_a_revoke(host: Host, person: str, lead: str, support: str) -
     return failures
 
 
+def _holding(*texts: str) -> Callable[[list[dict[str, str]]], bool]:
+    return lambda found: set(texts) <= _texts(found)
+
+
 async def search_until(
-    host: Host, talk: Conversation, done: Callable[[set[str]], bool], wait_s: float
+    host: Host,
+    talk: Conversation,
+    done: Callable[[list[dict[str, str]]], bool],
+    wait_s: float,
 ) -> list[dict[str, str]]:
     """Search until `done` holds for the passages, or `wait_s` passes. A process may lag
     behind a grant or a revoke for about one ACL poll; the caller checks the last result."""
     deadline = time.monotonic() + wait_s
     while True:
         found = await host.call_tool(talk, "search", {"query": QUESTION})
-        if done(_texts(found)) or time.monotonic() >= deadline:
+        if done(list(found)) or time.monotonic() >= deadline:
             return list(found)
-        await asyncio.sleep(0.5)
+        await asyncio.sleep(SEARCH_POLL_S)
 
 
 if __name__ == "__main__":
