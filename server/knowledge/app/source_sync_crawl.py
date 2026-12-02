@@ -42,6 +42,9 @@ async def observe(
     source = authority.source
     expansion = await authority.prepare()
     union = Union(expansion, maximum_files)
+    # A file's permission list is the file's, not the reader's: one good read serves every
+    # person whose listing reaches it.
+    permissions_of: dict[str, Any] = {}
     for person in expansion.people:
         if run.budget.exhausted():
             raise TimeoutError("crawl union exceeds the pass budget")
@@ -64,19 +67,27 @@ async def observe(
         if observations is not None:
             observations[person.id] = listing
         for file in listing.files:
-            if "permissions" not in file:
-                # Paced and budgeted; one file's failed read reads `unread` this turn, and
-                # a rate limit or refusal fails the turn.
-                if run.budget.exhausted():
-                    raise TimeoutError("crawl union exceeds the pass budget")
-                try:
-                    file["permissions"] = await gdrive.file_permissions(token, str(file["id"]))
-                except (gdrive.RateLimited, gdrive.CredentialRefused):
-                    raise
-                except gdrive.VendorError:
-                    file["permissions"] = None
-                await token.check()
-                await asyncio.sleep(mirror_sync.PERMISSIONS_PACE_S)
+            if "permissions" in file:
+                continue
+            file_id = str(file["id"])
+            if permissions_of.get(file_id) is not None:
+                file["permissions"] = permissions_of[file_id]
+                continue
+            # Paced and budgeted; one file's failed read reads `unread` this turn, and a
+            # rate limit or refusal fails the turn.
+            if run.budget.exhausted():
+                raise TimeoutError("crawl union exceeds the pass budget")
+            try:
+                file["permissions"] = await gdrive.file_permissions(token, file_id)
+            except (gdrive.RateLimited, gdrive.CredentialRefused):
+                raise
+            except gdrive.VendorError:
+                file["permissions"] = None
+                if result is not None:
+                    mirror_sync._note(result, "permissions: a file's list could not be read")
+            permissions_of[file_id] = file["permissions"]
+            await token.check()
+            await asyncio.sleep(mirror_sync.PERMISSIONS_PACE_S)
         union.add(
             person,
             listing.files,
@@ -124,7 +135,12 @@ async def turn(
         expansion, files = await observe(
             authority, run, maximum_files=maximum_files, observations=observations, result=result
         )
-    except (VendorError, ValueError, TimeoutError):
+    except TimeoutError:
+        # The pass ran out before every person was listed: nothing is published and the
+        # next pass lists again.
+        result.mark(sync.TurnMark.PASS_BOUND)
+        return result
+    except (VendorError, ValueError):
         result.fail("failed", "crawl observation incomplete")
         return result
     async with authority.using(expansion.people):
@@ -155,10 +171,11 @@ async def turn(
 
 
 def _changed_lists(
-    copies: list[dict[str, Any]], listed: dict[str, File]
+    copies: list[dict[str, Any]], listed: dict[str, File], held: dict[str, str]
 ) -> dict[str, access_list.AccessList]:
-    """Each copy's list this turn, only where it differs from the stored one: an unlisted
-    copy reads `unread`, and a changed file keeps only the readers both revisions had."""
+    """Each copy's list this turn, only where it differs from the one held (`held`: each
+    address's stored list as the storage authority has it): an unlisted copy reads
+    `unread`, and a changed file keeps only the readers both revisions had."""
     by_uri = {copy["source_uri"]: copy for copy in copies}
     wanted = {uri: access_list.UNREAD for uri in by_uri}
     for uri, file in listed.items():
@@ -167,14 +184,12 @@ def _changed_lists(
         if previous is not None and previous["source_revision"] != str(
             file.metadata.get("modifiedTime") or ""
         ):
-            permissions = access_list.common(
-                access_list.from_json(previous["access_json"]), permissions
-            )
+            permissions = access_list.common(access_list.from_json(held[uri]), permissions)
         wanted[uri] = permissions
     return {
         uri: access
         for uri, access in wanted.items()
-        if uri not in by_uri or access_list.from_json(by_uri[uri]["access_json"]) != access
+        if uri not in held or access_list.from_json(held[uri]) != access
     }
 
 
@@ -201,11 +216,23 @@ async def _publish(
     listed = {
         mirror_uri(sync.source_uri_of(file.metadata), source.source_id): file for file in files
     }
-    # Narrow every old ACL before fresh content or a complete-listing proof can land.
-    if not await mirror_sync._write_lists(source, _changed_lists(copies, listed)):
+    # Narrow every old ACL before fresh content or a complete-listing proof can land,
+    # against the list the storage authority holds, a commit not yet published included.
+    held = {copy["source_uri"]: copy["access_json"] for copy in copies}
+    held |= await documents.committed_lists(source.org, source.mirror, list(held))
+    if not await mirror_sync._write_lists(source, _changed_lists(copies, listed, held)):
         result.fail("failed", "crawl permissions changed ownership")
         return
     for uri, file in listed.items():
+        prior = stored.get(file.id)
+        if (
+            prior is not None
+            and prior["source_revision"] == str(file.metadata.get("modifiedTime") or "")
+            and prior["source_uri"] == uri
+        ):
+            # Unchanged: `sync_item` would skip it, so it needs no checkout or Drive grant.
+            result.waits.pop(file.id, None)
+            continue
         selected = tuple(people[id] for id in file.presenters)
         async with authority.using(selected):
             token = await authority.drive(selected[0])
@@ -215,7 +242,7 @@ async def _publish(
                 token,
                 file.metadata,
                 uri,
-                stored.get(file.id),
+                prior,
                 run,
                 result,
                 read_access=read_access,
@@ -230,20 +257,25 @@ async def _publish(
         source.org, source.mirror, mirror_uri_suffix(source.source_id)
     ):
         return
-    for copy in copies:
+    # Every unlisted copy already reads `unread`, so retirement that the pass cuts short
+    # resumes next pass and never holds back the completed listing. With no eligible
+    # presenter nobody can confirm an absence, and the copies stay unread.
+    for copy in copies if expansion.people else ():
         if copy["source_uri"] in listed:
             continue
         if run.spent():
             result.mark(sync.TurnMark.PASS_BOUND)
-            return
+            break
         run.left -= 1
         gone = await _gone(authority, expansion, observations, copy["file_id"], result, run)
         if gone is None:
-            return
+            break
         if gone:
             async with sync.publication_guard(source):
                 if await sync.retire(source, copy["source_uri"]):
                     result.removed += 1
+    if result.status != "ok":
+        return
     async with crawl_authority.current(source).publication_guard(fresh=True):
         await crawl_publication.groups(source, expansion, started, maximum=membership_bound)
         await mirror_store.record_listing(

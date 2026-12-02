@@ -141,7 +141,9 @@ async def test_absence_checks_and_retire_attempts_share_the_document_budget(
     result, run = await _work(world, left=left)
     assert run.left == 0 and result.cut and not result.complete
     assert len(lookups) == len(checked) == left
-    assert not result.removed and not world.listings
+    # The cut retirement resumes next pass; the copies already read `unread`, so the
+    # completed listing is still recorded.
+    assert not result.removed and world.listings
 
 
 async def test_empty_folder_query_needs_current_selected_folder_visibility(world: _World) -> None:
@@ -416,6 +418,24 @@ async def test_only_a_changed_list_is_written_again() -> None:
     def listed(access: access_list.AccessList) -> File:
         return SimpleNamespace(access=access, metadata={"modifiedTime": "r1"})  # type: ignore[return-value]
 
-    lists = source_sync_crawl._changed_lists(copies, {"kept": listed(same), "new": listed(wider)})
+    held = {copy["source_uri"]: copy["access_json"] for copy in copies}
+    lists = source_sync_crawl._changed_lists(
+        copies, {"kept": listed(same), "new": listed(wider)}, held
+    )
     # The unchanged copy and the copy already unread are not written again.
     assert lists == {"gone": access_list.UNREAD, "new": wider}
+
+
+async def test_a_committed_head_the_store_has_not_published_is_compared() -> None:
+    from server.knowledge.domain import access_list
+
+    narrow = access_list.AccessList(emails=("a@example.com",))
+    wide = access_list.AccessList(emails=("a@example.com", "b@example.com"))
+    copies = [
+        {"source_uri": "c", "source_revision": "r1", "access_json": access_list.to_json(narrow)}
+    ]
+    # The authority's head widened it; the published row still reads narrow.
+    held = {"c": access_list.to_json(wide)}
+    listed = {"c": SimpleNamespace(access=narrow, metadata={"modifiedTime": "r1"})}
+    lists = source_sync_crawl._changed_lists(copies, listed, held)  # type: ignore[arg-type]
+    assert lists == {"c": narrow}
