@@ -108,6 +108,8 @@ async def _create_bot(env, name, public_key):
     try:
         # Capture the actual child birth before it can be reaped or its PID reused.
         birth = provider_process._start_ticks(process.pid)
+        # Fields 4 and 5 of a host proof are the pid and its start ticks; the rest is
+        # this host's, which the child shares.
         proof = provider_process.host_proof().split("|")
         proof[4:6] = [str(process.pid), birth]
         expected_proof = provider_process.certified("|".join(proof))
@@ -155,21 +157,16 @@ async def _bootstrap(cell_clickhouse_databases, monkeypatch, tmp_path, dsn):
         {
             "LOOM_ENV_FILE": "",
             "LOOM_CELL": "",
-            "LOOM_CELL_ROUTER_TOKEN": "",
             "LOOM_PG_DSN": dsn,
             "LOOM_STORAGE_AUTHORITY": "postgres",
             "LOOM_CH_DATABASE": cell_clickhouse_databases[0],
             "LOOM_CH_TELEMETRY_DATABASE": cell_clickhouse_databases[1],
             "LOOM_CH_READER_USER": "",
             "LOOM_CH_CLUSTER": "",
-            "LOOM_DOCUMENT_S3_BUCKET": "",
             "LOOM_BACKGROUND_WORKERS": "off",
             "LOOM_EMBEDDING_MODEL": "fake-ngram-1024",
             "LOOM_LLM_PROVIDER": "fake",
             "LOOM_JWT_SECRET": secrets.token_hex(32),
-            "LOOM_AUTH_REQUIRED": "true",
-            "LOOM_MCP_AUTH_MODE": "required",
-            "LOOM_BOOT_MIGRATE": "true",
             "LOOM_INSTANCE_LABEL": "ci:bot-bootstrap",
         }
     )
@@ -305,8 +302,8 @@ async def _bootstrap(cell_clickhouse_databases, monkeypatch, tmp_path, dsn):
             "pg_counts": final_pg,
         }
         encoded = json.dumps(receipt, indent=2) + "\n"
-        if evidence := os.environ.get("NATIVE_BOT_BOOTSTRAP_CENSUS"):
-            await asyncio.to_thread(Path(evidence).write_text, encoded)
+        if path := os.environ.get("NATIVE_BOT_BOOTSTRAP_RECEIPT"):
+            await asyncio.to_thread(Path(path).write_text, encoded)
     finally:
         first = sys.exception()
         closes = [pg.close_pool, ch.disconnect]
