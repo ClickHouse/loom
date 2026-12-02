@@ -120,6 +120,7 @@ class TestCredentialStore(unittest.IsolatedAsyncioTestCase):
             {"destroyed": True},
             {"deletion_time": past},
             {"deletion_time": "not a time"},
+            {"deletion_time": "2999-01-01T00:00:00.123456789"},
         ):
             original = self.metadata
             self.metadata = {**original, **metadata_patch}
