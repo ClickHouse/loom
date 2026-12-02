@@ -759,11 +759,12 @@ class _Driver:
         self.rows = rows
         self.seen: list[tuple[str, bool]] = []
         self.peak = 0
+        self.delay = 0.005
 
     async def query(self, sql: str, parameters: Any = None, settings: Any = None, **_k: Any):
         self.seen.append((" ".join(sql.split()), ch._best_effort_var.get() is not None))
         self.peak = max(self.peak, lead._slots().in_use)
-        await asyncio.sleep(0.005)
+        await asyncio.sleep(self.delay)
         return _Result([dict(r) for r in self.rows(sql)])
 
     async def command(self, sql: str, parameters: Any = None, settings: Any = None, **_k: Any):
@@ -885,6 +886,83 @@ def test_reads_every_request_keeps_run_outside_a_full_lane(monkeypatch, real_cli
     assert ch_schema_guard._schema_guard["at"] is not None
     assert binding._OVERRIDES_AT > -math.inf
     assert len(driver.seen) == 4 and not any(in_lane for _sql, in_lane in driver.seen)
+
+
+def test_no_refused_lane_statement_is_kept_by_a_cache_every_request_reads(monkeypatch, real_client):
+    """Refuse each of one call's lane statements in turn: every process-wide cache then
+    holds what it holds after a call with no refusal, or nothing, so the next request reads
+    again rather than taking the refusal as its answer."""
+    from server.code.app import coverage as code_coverage
+    from server.code.app import ttl_cache
+    from server.core import ch_schema_guard
+    from server.core.schema import status
+    from server.tracker.app import binding
+
+    ledger = [{"filename": f} for f in status.repo_migrations()]
+    ctor = {"state_key": "scip_ctor_calls", "state_value": "1", "detail": "", "updated_at": None}
+
+    def rows(sql: str) -> list[dict[str, Any]]:
+        # the probes answer yes, so a refusal kept as their answer (no) would show
+        if "loom._migrations" in sql:
+            return ledger
+        if "SELECT 1 AS one" in sql:
+            return [{"one": 1}]
+        if "FROM loom.code_index_state" in sql and "state_key IN" not in sql:
+            return [ctor]
+        return _resolved_only(sql)
+
+    driver = real_client(rows)
+    driver.delay = 0.0
+    monkeypatch.setattr(lead, "wall_s", lambda op, started: 30.0)
+    monkeypatch.setattr(settings, "code_coverage_control_symbol", _DEF["qualified_name"])
+    monkeypatch.setattr(binding, "_OVERRIDES_AT", -math.inf)
+    refuse = {"at": 0, "count": 0}
+    hold = ch.CHClient._hold_best_effort
+
+    async def refusing(self: Any, op_name: str) -> Any:
+        claim = ch._best_effort_var.get()
+        if claim is not None:
+            refuse["count"] += 1
+            if refuse["count"] == refuse["at"]:
+                claim.refused = True
+                raise ch.BusyError("refused")
+        return await hold(self, op_name)
+
+    monkeypatch.setattr(ch.CHClient, "_hold_best_effort", refusing)
+
+    def reset() -> None:
+        ttl_cache.clear_all()
+        status.reset_cache()
+        code_coverage.reset_control_cache()
+        binding._OVERRIDES_AT = -math.inf
+
+    def kept_after(at: int) -> dict[str, Any]:
+        reset()
+        refuse.update(at=at, count=0)
+        _unread_of_calls(1)
+        kept = {
+            f"ttl{i}:{key}": value
+            for i, cache in enumerate(ttl_cache._CACHES)
+            for key, (_exp, value) in cache._items.items()
+        }
+        kept |= {f"control:{k}": v[:2] for k, v in code_coverage._control_cache.items()}
+        if status._cache["value"] is not None:
+            kept["status"] = status._cache["value"]
+        if ch_schema_guard._schema_guard["at"] is not None:
+            kept["guard"] = ch_schema_guard._schema_guard["tables"]
+        if binding._OVERRIDES_AT > -math.inf:
+            kept["overrides"] = (binding._OVERRIDES, binding._BRANCH_OF)
+        return kept
+
+    try:
+        clean = kept_after(0)
+        statements = refuse["count"]
+        assert statements > 20 and {"status", "guard", "overrides"} <= set(clean)
+        for at in range(1, statements + 1):
+            kept = kept_after(at)
+            assert {k: v for k, v in kept.items() if clean.get(k) != v} == {}, at
+    finally:
+        reset()
 
 
 def _grep(monkeypatch, **fields: Any) -> tuple[Any, list[dict[str, Any]], str]:

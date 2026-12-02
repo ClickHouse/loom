@@ -489,8 +489,10 @@ test("a symbol grep the index answers with several definitions, or with local li
     assert.equal(r.deny, null);
     assert.match(r.log, /\tpass\tGrep\t\d+\t\tindex_unanswered\t/);
   });
-  await withServer(SYMBOL, async (url) => {
+  await withServer(SYMBOL, async (url, seen) => {
     assert.match((await runHook(grep("one"), { tmp: seed(dir), url })).deny, /Index answer: DB::renameTempPartAndAdd/);
+    // The refusal shows no lead block, so the lookup does not wait for one.
+    assert.equal(seen.find((s) => s.url === "/v1/code.symbol").body.lead, false);
     fs.appendFileSync(path.join(dir, "src/a.h"), many);
     const r = await runHook(bashOf(dir, "grep -n renameTempPartAndAdd src/a.cpp src/a.h", "long"), {
       tmp: seed(dir),
