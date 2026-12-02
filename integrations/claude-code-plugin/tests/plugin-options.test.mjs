@@ -5,6 +5,7 @@ import "./temp-home.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { resolveServerUrl, useHooksBase } from "../lib/loom-client.mjs";
 import os from "node:os";
 import path from "node:path";
 import {
@@ -609,10 +610,19 @@ test("a command in the agent's shell takes the hooks' saved server and mode", ()
     useHooksServer(state);
     // The saved mode too: a replay in a code-mode install captures no memory.
     assert.deepEqual([process.env.LOOM_BASE_URL, process.env.LOOM_MODE], ["https://h.example/proxy", "code"]);
+    assert.equal(resolveServerUrl(), "https://h.example/proxy");
+    // A base with a trailing slash stays exact, as the hooks use it.
+    saveInstall(
+      { ...ENDPOINT_ENV, CLAUDE_PLUGIN_OPTION_SERVER_URL: "https://h.example/proxy//mcp?toolset=coding" },
+      state,
+    );
+    useHooksServer(state);
+    assert.equal(resolveServerUrl(), "https://h.example/proxy/");
     // A saved invalid endpoint refuses.
     assert.throws(() => saveInstall({ ...ENDPOINT_ENV, CLAUDE_PLUGIN_OPTION_SERVER_URL: "https://h.example" }, state));
     assert.throws(() => useHooksServer(state), { name: "EndpointError" });
   } finally {
+    useHooksBase("");
     for (const name of names) {
       if (saved[name] === undefined) delete process.env[name];
       else process.env[name] = saved[name];

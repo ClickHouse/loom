@@ -459,10 +459,21 @@ export function optionBase(value) {
   }
 }
 
+let hooksBase = "";
+
+/** For a command in the agent's shell: the hooks' base exactly as their
+ *  endpoint gives it (`useHooksServer`), which `resolveServerUrl` returns
+ *  unnormalized, as the hooks use it. */
+export function useHooksBase(base) {
+  hooksBase = base;
+  process.env.LOOM_BASE_URL = base;
+}
+
 /** Claude's endpoint selects its control-plane base. Other clients keep the
  *  environment/config/default base-URL contract. */
 export function resolveServerUrl() {
   if (claudeEntryInUse()) return claudeEndpoint().base;
+  if (hooksBase) return hooksBase;
   return normalizeUrl(
     process.env.LOOM_BASE_URL ||
       optionBase(process.env.CLAUDE_PLUGIN_OPTION_SERVER_URL) ||

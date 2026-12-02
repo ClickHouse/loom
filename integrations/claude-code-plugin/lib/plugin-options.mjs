@@ -35,6 +35,7 @@ import {
   readConfigFile,
   redactSecrets,
   resolveServerUrl,
+  useHooksBase,
   writeConfigMerged,
 } from "./loom-client.mjs";
 import { readJsonFile, removeFile, tmpStatePath, writeJsonFile } from "./tmp-state.mjs";
@@ -220,7 +221,7 @@ export function useHooksServer({ tmp } = {}) {
   if (claudeEntryInUse() || !claudeCodeHooks()) return;
   const saved = installServerUrl({ tmp });
   if (!saved) return;
-  process.env.LOOM_BASE_URL = saved;
+  useHooksBase(saved);
   process.env.LOOM_MODE = installMode(process.env, { tmp });
 }
 
