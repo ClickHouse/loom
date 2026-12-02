@@ -822,7 +822,18 @@ in.
   part of it the search matched, so a long class the prompt names is sent as
   that method; with none inside it, it is sent as its first line, the
   definition's signature, with its length
-  (`path:643 Permutation (372 lines)`). For a
+  (`path:643 Permutation (372 lines)`).
+  **Below the first pointer, only what the prompt names.** The first place
+  is sent. A later one is sent when the prompt names its definition (a long
+  range the prompt names, as the part of it that is sent) or its file, each
+  as above. Neither the low-risk label nor a pick's confidence says anything
+  of a result below the first, and a session can read a listed range whose
+  name resembles its task before it searches. On 23 recorded bug reports whose
+  fix is known the first pointer was on a file the fix changed for 13 and a
+  later one for 17 of 39; the rule leaves out the 10 of those 39 the report
+  does not name, 4 of them on such a file, and 16 of the 18 lists that held
+  a pointer on such a file still do
+  (`tests/fixtures/pointer-ranks.json`). For a
   picked answer (`LOOM_PROMPT_PACK_PICK`) the model's confidence is in its
   first result, and the pick was measured on its first three: when the first is no place nothing is sent, and no result below the third is. The low-risk label
   says the index holds code about the prompt, not that the pointers are where
@@ -864,8 +875,9 @@ in.
   search reads it) the search then carries `rerank: "builtin:pick"`: one call
   of the server's pick model (`LOOM_CODE_SEARCH_PICK_MODEL`) reads the request
   against one line for each of the first 100 ranked units and puts the
-  definitions it would change first, with how sure it is. The hook sends at
-  most 3 of those pointers, and only when the reply's `pick_confidence` is
+  definitions it would change first, with how sure it is. The hook reads the
+  first 3 of those results and sends the first, and of the next two those
+  the prompt names, only when the reply's `pick_confidence` is
   `high` and the conditions above hold. A `medium` or `low` answer, a
   failed call, a server with no pick model and a server too old to know the
   option send no pointers for that request. Any other request is searched
@@ -874,7 +886,8 @@ in.
   `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS` (6,000 ms), and the server pays for the
   call. The pick was measured on bug reports of public repositories a model
   may know: there about three lists in ten were sent and about four in five
-  of them held a definition the fix changed, and about three quarters of
+  of them held a definition the fix changed among their first three results,
+  and about three quarters of
   the pick's gain was on reports where the model could name the changed
   function with no index, so the gain on private code is unconfirmed. The
   predicted effect on a session's total cost is small, about 1% on the

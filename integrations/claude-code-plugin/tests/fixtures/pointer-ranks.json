@@ -1,0 +1,708 @@
+{
+  "about": "Pointer lists the prompt hook sent for bug reports whose fix is known, reduced to what the rule on the pointers below the first reads (`places` in lib/prompt-pack.mjs). `sessions`: seven lists that recorded sessions received, none of them a picked answer. `reports`: 23 lists built with the report's text as the prompt. A pointer is as it was sent (`path`, its lines, `symbol`); `fix` marks a file the report's fix changed and `left_out` a pointer the rule does not send. `names` holds the words of the prompt that name one of the list's pointers, a definition's name or a file as the prompt spells it, and `asks` what the search request asked for (`tests`, `docs`). The kind of a unit was not recorded: the test reads a pointer with a definition as a function and one without as module-level code.",
+  "sessions": [
+    {
+      "names": ["FilteredRelation"],
+      "pointers": [
+        {
+          "path": "django/db/models/query.py",
+          "start_line": 1895,
+          "end_line": 1951,
+          "symbol": "django.db.models.query::QuerySet::_annotate"
+        },
+        {
+          "path": "django/db/models/query_utils.py",
+          "start_line": 511,
+          "end_line": 561,
+          "symbol": "django.db.models.query_utils::FilteredRelation"
+        },
+        {
+          "path": "django/db/models/sql/query.py",
+          "start_line": 306,
+          "end_line": 331,
+          "symbol": "django.db.models.sql.query::Query::__init__",
+          "fix": true,
+          "left_out": true
+        }
+      ]
+    },
+    {
+      "names": ["chunk"],
+      "pointers": [
+        {
+          "path": "xarray/core/accessor_str.py",
+          "start_line": 294,
+          "end_line": 302,
+          "symbol": "xarray.core.accessor_str::StringAccessor::len"
+        },
+        {
+          "path": "xarray/core/dataarray.py",
+          "start_line": 1537,
+          "end_line": 1609,
+          "symbol": "xarray.core.dataarray::DataArray::chunk"
+        }
+      ]
+    },
+    {
+      "names": ["open_zarr", "Dataset", "to_zarr"],
+      "pointers": [
+        {
+          "path": "xarray/backends/zarr.py",
+          "start_line": 1521,
+          "end_line": 1604,
+          "symbol": "xarray.backends.zarr::open_zarr",
+          "fix": true
+        },
+        {
+          "path": "xarray/core/dataset.py",
+          "start_line": 229,
+          "end_line": 316,
+          "symbol": "xarray.core.dataset::Dataset"
+        },
+        {
+          "path": "xarray/core/dataarray.py",
+          "start_line": 4548,
+          "end_line": 4656,
+          "symbol": "xarray.core.dataarray::DataArray::to_zarr"
+        }
+      ]
+    },
+    {
+      "asks": ["tests"],
+      "names": [],
+      "pointers": [
+        {
+          "path": "pylint/checkers/imports.py",
+          "start_line": 227,
+          "end_line": 317,
+          "fix": true
+        },
+        {
+          "path": "tests/functional/w/wrong_import_order2.py",
+          "start_line": 1,
+          "end_line": 16,
+          "left_out": true
+        },
+        {
+          "path": "tests/functional/u/ungrouped_imports.py",
+          "start_line": 1,
+          "end_line": 9,
+          "left_out": true
+        }
+      ]
+    },
+    {
+      "names": [],
+      "pointers": [
+        {
+          "path": "pylint/testutils/output_line.py",
+          "start_line": 74,
+          "end_line": 99,
+          "symbol": "pylint.testutils.output_line::OutputLine::from_csv"
+        },
+        {
+          "path": "pylint/config/_pylint_config/utils.py",
+          "start_line": 92,
+          "end_line": 110,
+          "symbol": "pylint.config._pylint_config.utils::get_and_validate_output_file",
+          "left_out": true
+        }
+      ]
+    },
+    {
+      "names": [],
+      "pointers": [
+        {
+          "path": "pylint/checkers/base/basic_checker.py",
+          "start_line": 115,
+          "end_line": 235,
+          "symbol": "pylint.checkers.base.basic_checker::BasicChecker",
+          "fix": true
+        },
+        {
+          "path": "pylint/checkers/lambda_expressions.py",
+          "start_line": 102,
+          "end_line": 126,
+          "symbol": "pylint.checkers.lambda_expressions::_lambda_scope_is_required",
+          "left_out": true
+        },
+        {
+          "path": "pylint/checkers/refactoring/refactoring_checker.py",
+          "start_line": 2771,
+          "end_line": 2905,
+          "symbol": "pylint.checkers.refactoring.refactoring_checker::RefactoringChecker::_check_unnecessary_list_index_lookup",
+          "left_out": true
+        }
+      ]
+    },
+    {
+      "names": ["MatrixSymbol"],
+      "pointers": [
+        {
+          "path": "sympy/core/function.py",
+          "start_line": 1380,
+          "end_line": 1513,
+          "symbol": "sympy.core.function::Derivative::__new__"
+        },
+        {
+          "path": "sympy/matrices/expressions/matexpr.py",
+          "start_line": 666,
+          "end_line": 738,
+          "symbol": "sympy.matrices.expressions.matexpr::MatrixSymbol"
+        },
+        {
+          "path": "sympy/matrices/expressions/determinant.py",
+          "start_line": 55,
+          "end_line": 57,
+          "symbol": "sympy.matrices.expressions.determinant::Determinant::_eval_derivative",
+          "left_out": true
+        }
+      ]
+    }
+  ],
+  "reports": [
+    {
+      "names": ["_get_compose_cmd_prefix"],
+      "pointers": [
+        {
+          "path": "sagemaker-core/src/sagemaker/core/local/image.py",
+          "start_line": 137,
+          "end_line": 182,
+          "symbol": "sagemaker-core.src.sagemaker.core.local.image::_SageMakerContainer::_get_compose_cmd_prefix",
+          "fix": true
+        },
+        {
+          "path": "sagemaker-train/src/sagemaker/train/local/local_container.py",
+          "start_line": 601,
+          "end_line": 645,
+          "symbol": "sagemaker-train.src.sagemaker.train.local.local_container::_LocalContainer::_get_compose_cmd_prefix",
+          "fix": true
+        },
+        {
+          "path": "sagemaker-core/src/sagemaker/core/modules/local_core/local_container.py",
+          "start_line": 593,
+          "end_line": 637,
+          "symbol": "sagemaker-core.src.sagemaker.core.modules.local_core.local_container::_LocalContainer::_get_compose_cmd_prefix",
+          "fix": true
+        }
+      ]
+    },
+    {
+      "asks": ["tests"],
+      "names": [],
+      "pointers": [
+        {
+          "path": "sagemaker-train/src/sagemaker/train/tuner.py",
+          "start_line": 1082,
+          "end_line": 1166,
+          "symbol": "sagemaker-train.src.sagemaker.train.tuner::HyperparameterTuner::create",
+          "fix": true
+        }
+      ]
+    },
+    {
+      "names": ["from_describe_hub_content_response", "walk_and_apply_json"],
+      "pointers": [
+        {
+          "path": "sagemaker-core/src/sagemaker/core/jumpstart/types.py",
+          "start_line": 536,
+          "end_line": 549,
+          "symbol": "sagemaker-core.src.sagemaker.core.jumpstart.types::JumpStartInstanceTypeVariants::from_describe_hub_content_response"
+        },
+        {
+          "path": "sagemaker-core/src/sagemaker/core/common_utils.py",
+          "start_line": 2207,
+          "end_line": 2242,
+          "symbol": "sagemaker-core.src.sagemaker.core.common_utils::walk_and_apply_json",
+          "fix": true
+        }
+      ]
+    },
+    {
+      "names": ["FilteredRelation"],
+      "pointers": [
+        {
+          "path": "django/db/models/query.py",
+          "start_line": 1895,
+          "end_line": 1951,
+          "symbol": "django.db.models.query::QuerySet::_annotate"
+        },
+        {
+          "path": "django/db/models/query_utils.py",
+          "start_line": 511,
+          "end_line": 561,
+          "symbol": "django.db.models.query_utils::FilteredRelation"
+        },
+        {
+          "path": "django/db/models/sql/query.py",
+          "start_line": 306,
+          "end_line": 331,
+          "symbol": "django.db.models.sql.query::Query::__init__",
+          "fix": true,
+          "left_out": true
+        }
+      ]
+    },
+    {
+      "names": ["get_search_results", "get_queryset", "django/contrib/admin/views/main.py", "get_prep_value"],
+      "pointers": [
+        {
+          "path": "django/contrib/admin/options.py",
+          "start_line": 1301,
+          "end_line": 1388,
+          "symbol": "django.contrib.admin.options::ModelAdmin::get_search_results",
+          "fix": true
+        },
+        {
+          "path": "django/contrib/admin/views/main.py",
+          "start_line": 464,
+          "end_line": 525,
+          "symbol": "django.contrib.admin.views.main::ChangeList::get_queryset"
+        },
+        {
+          "path": "django/db/models/fields/__init__.py",
+          "start_line": 2203,
+          "end_line": 2212,
+          "symbol": "django.db.models.fields.__init__::IntegerField::get_prep_value"
+        }
+      ]
+    },
+    {
+      "names": ["get_order_by", "django/db/models/sql/compiler.py", "setup_query", "get_select"],
+      "pointers": [
+        {
+          "path": "django/db/models/sql/compiler.py",
+          "start_line": 498,
+          "end_line": 562,
+          "symbol": "django.db.models.sql.compiler::SQLCompiler::get_order_by"
+        },
+        {
+          "path": "django/db/models/sql/compiler.py",
+          "start_line": 74,
+          "end_line": 80,
+          "symbol": "django.db.models.sql.compiler::SQLCompiler::setup_query"
+        },
+        {
+          "path": "django/db/models/sql/compiler.py",
+          "start_line": 240,
+          "end_line": 336,
+          "symbol": "django.db.models.sql.compiler::SQLCompiler::get_select"
+        }
+      ]
+    },
+    {
+      "names": ["interp", "xarray/core/dataarray.py"],
+      "pointers": [
+        {
+          "path": "xarray/core/dataset.py",
+          "start_line": 5849,
+          "end_line": 5896,
+          "symbol": "xarray.core.dataset::Dataset::drop_vars",
+          "fix": true
+        },
+        {
+          "path": "xarray/core/dataarray.py",
+          "start_line": 2393,
+          "end_line": 2421,
+          "symbol": "xarray.core.dataarray::DataArray::interp",
+          "fix": true
+        },
+        {
+          "path": "xarray/core/dataset.py",
+          "start_line": 3714,
+          "end_line": 3787,
+          "symbol": "xarray.core.dataset::Dataset::interp",
+          "fix": true
+        }
+      ]
+    },
+    {
+      "names": ["chunk"],
+      "pointers": [
+        {
+          "path": "xarray/core/accessor_str.py",
+          "start_line": 294,
+          "end_line": 302,
+          "symbol": "xarray.core.accessor_str::StringAccessor::len"
+        },
+        {
+          "path": "xarray/core/dataarray.py",
+          "start_line": 1537,
+          "end_line": 1609,
+          "symbol": "xarray.core.dataarray::DataArray::chunk"
+        }
+      ]
+    },
+    {
+      "names": ["attrs", "assign_attrs"],
+      "pointers": [
+        {
+          "path": "xarray/core/dataarray.py",
+          "start_line": 1066,
+          "end_line": 1068,
+          "symbol": "xarray.core.dataarray::DataArray::attrs"
+        },
+        {
+          "path": "xarray/core/common.py",
+          "start_line": 684,
+          "end_line": 737,
+          "symbol": "xarray.core.common::DataWithCoords::assign_attrs"
+        },
+        {
+          "path": "xarray/core/dataset.py",
+          "start_line": 7033,
+          "end_line": 7112,
+          "symbol": "xarray.core.dataset::Dataset::map",
+          "fix": true,
+          "left_out": true
+        }
+      ]
+    },
+    {
+      "names": ["open_zarr", "Dataset", "to_zarr"],
+      "pointers": [
+        {
+          "path": "xarray/backends/zarr.py",
+          "start_line": 1521,
+          "end_line": 1604,
+          "symbol": "xarray.backends.zarr::open_zarr",
+          "fix": true
+        },
+        {
+          "path": "xarray/core/dataset.py",
+          "start_line": 229,
+          "end_line": 316,
+          "symbol": "xarray.core.dataset::Dataset"
+        },
+        {
+          "path": "xarray/core/dataarray.py",
+          "start_line": 4548,
+          "end_line": 4656,
+          "symbol": "xarray.core.dataarray::DataArray::to_zarr"
+        }
+      ]
+    },
+    {
+      "names": [
+        "_flox_reduce",
+        "xarray/core/groupby.py",
+        "apply_variable_ufunc",
+        "xarray/computation/apply_ufunc.py",
+        "median",
+        "xarray/core/_aggregations.py"
+      ],
+      "pointers": [
+        {
+          "path": "xarray/core/groupby.py",
+          "start_line": 1065,
+          "end_line": 1202,
+          "symbol": "xarray.core.groupby::GroupBy::_flox_reduce",
+          "fix": true
+        },
+        {
+          "path": "xarray/computation/apply_ufunc.py",
+          "start_line": 707,
+          "end_line": 841,
+          "symbol": "xarray.computation.apply_ufunc::apply_variable_ufunc"
+        },
+        {
+          "path": "xarray/core/_aggregations.py",
+          "start_line": 7954,
+          "end_line": 8038,
+          "symbol": "xarray.core._aggregations::DataArrayGroupByAggregations::median"
+        }
+      ]
+    },
+    {
+      "asks": ["tests"],
+      "names": ["test_rolling.py", "main", "Rolling", "xarray/computation/rolling.py"],
+      "pointers": [
+        {
+          "path": "xarray/tests/test_rolling.py",
+          "start_line": 83,
+          "end_line": 108,
+          "symbol": "xarray.tests.test_rolling::TestDataArrayRolling::test_rolling_argminmax_vs_iter"
+        },
+        {
+          "path": "doc/create_environment.py",
+          "start_line": 6,
+          "end_line": 19,
+          "symbol": "doc.create_environment::main"
+        },
+        {
+          "path": "xarray/computation/rolling.py",
+          "start_line": 92,
+          "end_line": 298,
+          "symbol": "xarray.computation.rolling::Rolling",
+          "fix": true
+        }
+      ]
+    },
+    {
+      "names": ["idxmax"],
+      "pointers": [
+        {
+          "path": "xarray/core/dataarray.py",
+          "start_line": 2528,
+          "end_line": 2556,
+          "symbol": "xarray.core.dataarray::DataArray::interp"
+        },
+        {
+          "path": "xarray/core/dataarray.py",
+          "start_line": 6237,
+          "end_line": 6332,
+          "symbol": "xarray.core.dataarray::DataArray::idxmax"
+        },
+        {
+          "path": "xarray/core/dataset.py",
+          "start_line": 9486,
+          "end_line": 9582,
+          "symbol": "xarray.core.dataset::Dataset::idxmax",
+          "fix": true
+        }
+      ]
+    },
+    {
+      "names": ["to_netcdf"],
+      "pointers": [
+        {
+          "path": "xarray/backends/writers.py",
+          "start_line": 375,
+          "end_line": 469,
+          "symbol": "xarray.backends.writers::to_netcdf",
+          "fix": true
+        },
+        {
+          "path": "xarray/core/dataarray.py",
+          "start_line": 4405,
+          "end_line": 4479,
+          "symbol": "xarray.core.dataarray::DataArray::to_netcdf",
+          "fix": true
+        },
+        {
+          "path": "xarray/core/dataset.py",
+          "start_line": 2155,
+          "end_line": 2229,
+          "symbol": "xarray.core.dataset::Dataset::to_netcdf",
+          "fix": true
+        }
+      ]
+    },
+    {
+      "asks": ["tests"],
+      "names": [],
+      "pointers": [
+        {
+          "path": "pylint/lint/utils.py",
+          "start_line": 18,
+          "end_line": 104,
+          "symbol": "pylint.lint.utils::prepare_crash_report"
+        },
+        {
+          "path": ".github/ISSUE_TEMPLATE/BUG-REPORT.yml",
+          "start_line": 1,
+          "end_line": 108,
+          "left_out": true
+        }
+      ]
+    },
+    {
+      "names": [
+        "check_astroid_module",
+        "pylint/lint/pylinter.py",
+        "_get_message_state_scope",
+        "pylint/lint/message_state_handler.py",
+        "_add_one_message"
+      ],
+      "pointers": [
+        {
+          "path": "pylint/lint/pylinter.py",
+          "start_line": 1159,
+          "end_line": 1179,
+          "symbol": "pylint.lint.pylinter::PyLinter::check_astroid_module",
+          "fix": true
+        },
+        {
+          "path": "pylint/lint/message_state_handler.py",
+          "start_line": 262,
+          "end_line": 276,
+          "symbol": "pylint.lint.message_state_handler::_MessageStateHandler::_get_message_state_scope",
+          "fix": true
+        },
+        {
+          "path": "pylint/lint/pylinter.py",
+          "start_line": 1311,
+          "end_line": 1401,
+          "symbol": "pylint.lint.pylinter::PyLinter::_add_one_message",
+          "fix": true
+        }
+      ]
+    },
+    {
+      "names": [],
+      "pointers": [
+        {
+          "path": "pylint/checkers/base/name_checker/checker.py",
+          "start_line": 205,
+          "end_line": 643,
+          "symbol": "pylint.checkers.base.name_checker.checker::NameChecker",
+          "fix": true
+        },
+        {
+          "path": "pylint/extensions/typing.py",
+          "start_line": 26,
+          "end_line": 28,
+          "symbol": "pylint.extensions.typing::TypingAlias",
+          "left_out": true
+        }
+      ]
+    },
+    {
+      "names": [],
+      "pointers": [
+        {
+          "path": "pylint/lint/utils.py",
+          "start_line": 18,
+          "end_line": 104,
+          "symbol": "pylint.lint.utils::prepare_crash_report"
+        },
+        {
+          "path": "pylint/testutils/output_line.py",
+          "start_line": 74,
+          "end_line": 99,
+          "symbol": "pylint.testutils.output_line::OutputLine::from_csv",
+          "left_out": true
+        }
+      ]
+    },
+    {
+      "names": [],
+      "pointers": [
+        {
+          "path": "pylint/checkers/base/basic_checker.py",
+          "start_line": 115,
+          "end_line": 235,
+          "symbol": "pylint.checkers.base.basic_checker::BasicChecker",
+          "fix": true
+        },
+        {
+          "path": "pylint/checkers/refactoring/refactoring_checker.py",
+          "start_line": 2771,
+          "end_line": 2905,
+          "symbol": "pylint.checkers.refactoring.refactoring_checker::RefactoringChecker::_check_unnecessary_list_index_lookup",
+          "left_out": true
+        },
+        {
+          "path": "pylint/checkers/lambda_expressions.py",
+          "start_line": 102,
+          "end_line": 126,
+          "symbol": "pylint.checkers.lambda_expressions::_lambda_scope_is_required",
+          "left_out": true
+        }
+      ]
+    },
+    {
+      "asks": ["tests"],
+      "names": ["fixture", "execute", "child"],
+      "pointers": [
+        {
+          "path": "src/_pytest/fixtures.py",
+          "start_line": 1544,
+          "end_line": 1616,
+          "symbol": "src._pytest.fixtures::fixture",
+          "fix": true
+        },
+        {
+          "path": "src/_pytest/fixtures.py",
+          "start_line": 1240,
+          "end_line": 1313,
+          "symbol": "src._pytest.fixtures::FixtureDef::execute",
+          "fix": true
+        },
+        {
+          "path": "src/_pytest/nodeid.py",
+          "start_line": 86,
+          "end_line": 98,
+          "symbol": "src._pytest.nodeid::NodeId::child"
+        }
+      ]
+    },
+    {
+      "names": ["Integer", "__trunc__"],
+      "pointers": [
+        {
+          "path": "sympy/core/numbers.py",
+          "start_line": 1792,
+          "end_line": 2257,
+          "symbol": "sympy.core.numbers::Integer",
+          "fix": true
+        },
+        {
+          "path": "sympy/core/expr.py",
+          "start_line": 419,
+          "end_line": 423,
+          "symbol": "sympy.core.expr::Expr::__trunc__",
+          "fix": true
+        },
+        {
+          "path": "sympy/core/numbers.py",
+          "start_line": 2871,
+          "end_line": 2919,
+          "symbol": "sympy.core.numbers::One",
+          "fix": true,
+          "left_out": true
+        }
+      ]
+    },
+    {
+      "names": ["MatrixSymbol"],
+      "pointers": [
+        {
+          "path": "sympy/core/function.py",
+          "start_line": 1380,
+          "end_line": 1513,
+          "symbol": "sympy.core.function::Derivative::__new__"
+        },
+        {
+          "path": "sympy/matrices/expressions/matexpr.py",
+          "start_line": 666,
+          "end_line": 738,
+          "symbol": "sympy.matrices.expressions.matexpr::MatrixSymbol"
+        },
+        {
+          "path": "sympy/matrices/expressions/determinant.py",
+          "start_line": 55,
+          "end_line": 57,
+          "symbol": "sympy.matrices.expressions.determinant::Determinant::_eval_derivative",
+          "left_out": true
+        }
+      ]
+    },
+    {
+      "names": ["UnevaluatedExpr"],
+      "pointers": [
+        {
+          "path": "sympy/printing/str.py",
+          "start_line": 267,
+          "end_line": 383,
+          "symbol": "sympy.printing.str::StrPrinter::_print_Mul",
+          "fix": true
+        },
+        {
+          "path": "sympy/core/expr.py",
+          "start_line": 4108,
+          "end_line": 4133,
+          "symbol": "sympy.core.expr::UnevaluatedExpr"
+        },
+        {
+          "path": "sympy/printing/str.py",
+          "start_line": 674,
+          "end_line": 675,
+          "symbol": "sympy.printing.str::StrPrinter::_print_UnevaluatedExpr",
+          "fix": true,
+          "left_out": true
+        }
+      ]
+    }
+  ]
+}

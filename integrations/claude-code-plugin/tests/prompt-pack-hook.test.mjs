@@ -740,8 +740,10 @@ test("search pointers follow the index's own risk label unless a confidence is n
 });
 
 test("with the pick option on, a bug report's pointers are sent only on the model's high confidence", async (t) => {
-  const report = "The parser crashes on a nested record prefix that ends with a dot";
-  const question = "How are nested record prefixes combined before validation?";
+  // Both name the definitions below the first: an answer sends those only when the prompt names them.
+  const unnamed = "The parser crashes on a nested record prefix that ends with a dot";
+  const report = `${unnamed}: combine2, combine3 and combine4 never see it`;
+  const question = "How do combine2, combine3 and combine4 join nested record prefixes?";
   const results = [1, 2, 3, 4].map((n) => ({
     path: `src/parser${n}.py`,
     start_line: 10,
@@ -766,9 +768,11 @@ test("with the pick option on, a bug report's pointers are sent only on the mode
     // at most three pointers of a picked answer, whatever the page holds
     assert.match(sent, /src\/parser3\.py:10-14 combine3/);
     assert.doesNotMatch(sent, /parser4/);
+    // the confidence is in the first pick: a report that names none of the others gets that one
+    assert.match(context(await sure.ask(unnamed)), /^[^\n]+\n- src\/parser1\.py:10-14 combine1$/);
     // a question is not a bug report: no pick is asked and the answer is sent as before
     assert.match(context(await sure.ask(question)), /src\/parser4\.py:10-14 combine4/);
-    assert.equal(sure.seen[1].body.rerank, "none");
+    assert.equal(sure.seen[2].body.rerank, "none");
     // The pick is the one model call asked for: no model-backed leg beside it.
     assert.equal(sure.seen[0].body.llm_legs, "none");
   }
@@ -838,8 +842,16 @@ test("a search answer injects only its places to edit, one pointer per place", a
     `${LEAD}\n- pages/settings/records.md:12-40`,
   );
   assert.equal(
-    await context(pages, "Update the documentation of the record settings to mention the new prefix default"),
+    await context(
+      pages,
+      "Update the documentation of the record settings and ./CHANGES to mention the new prefix default",
+    ),
     `${LEAD}\n- pages/settings/records.md:12-40\n- CHANGES:1-40`,
+  );
+  // Below the first pointer only what the prompt names is sent.
+  assert.equal(
+    await context(pages, "Update the documentation of the record settings to mention the new prefix default"),
+    `${LEAD}\n- pages/settings/records.md:12-40`,
   );
   // What is not a place does not ride along with what is, and a class and its own methods are one place.
   const mixed = await contractFixture(
@@ -869,7 +881,7 @@ test("a search answer injects only its places to edit, one pointer per place", a
     ]),
   );
   assert.match(
-    await context(ruby, prompt),
+    await context(ruby, "record_parser.rb combines nested record prefixes before validation"),
     /app\/services\/record_parser\.rb:1-120\n- app\/services\/record_parser\.rb:121-240/,
   );
 });

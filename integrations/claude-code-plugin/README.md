@@ -453,6 +453,10 @@ host writes itself when a background command ends (it opens with
   The hook has only the prompt's text to search with, and no rule it can
   apply tells a list that names the code a task changes from one that does
   not: the pointers are candidates.
+- **Below the first pointer, only what the prompt names.** The first place
+  to edit is sent, and a later one only when the prompt names its definition
+  or its file: the index's low-risk label says nothing of one rank
+  ([hooks](hooks/HOOKS.md)).
 - **`/loom:loom-status` says why pointers do or do not arrive.** Its
   `pointers` line gives the mode, the option as set, whether this Loom holds
   the checkout's own repository, whether the token reads that index, the
@@ -472,7 +476,8 @@ host writes itself when a background command ends (it opens with
 
 Where a prompt gets code pointers, `--config prompt_pack_pick=true` (or `LOOM_PROMPT_PACK_PICK=on`) has the
 server's pick model choose the code pointers for a prompt that reads as a bug report,
-and sends at most three of them only when the model says it is confident of the first.
+and sends the first, and of the next two those the prompt names, only when the model
+says it is confident of the first.
 It needs a server that sets `LOOM_CODE_SEARCH_PICK_MODEL`; without one such a prompt
 gets no pointers. Off by default: it adds a model call, two to three seconds, to such a
 prompt, and it was measured on public repositories a model may know, so its gain on

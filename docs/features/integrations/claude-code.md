@@ -1107,6 +1107,11 @@ and set the variable.
   code a task changes from one that does not, so the pointers are candidates to check.
   A pipeline with no plugin builds the same block with the SDK or `loom pointers`
   ([the recipe](../../guides/issue-code-pointers.md)).
+- **Below the first pointer, only what the prompt names.** The first place to edit is
+  sent, and a later one only when the prompt names its definition (the last segment of
+  its name, four characters or more, as a whole word) or its file. The index's low-risk
+  label says nothing of one rank, and a session can read a listed range whose name
+  resembles its task before it searches.
 - **The search starts no model call but the query's embedding.** The request names
   `rerank: "none"` and `llm_legs: "none"`, as
   [the SDK recipe](../../guides/issue-code-pointers.md) does, so a deployment whose
@@ -1195,11 +1200,12 @@ or the vocabulary of a failure) is searched with `rerank: "builtin:pick"`: one c
 the server's pick model reads the prompt against one line for each of the first 100
 ranked units, puts the definitions it would change first and says how sure it is
 ([how the pick ranks](../../architecture/code-index-architecture.md#query-patterns)).
-The hook sends at most three of those pointers, and only when the reply's
+The hook reads the first three of those results, and only when the reply's
 `pick_confidence` is `high` and its first result is a place to edit
 ([what a prompt gets](#what-a-prompt-gets)): the confidence is in the first pick, so the
-picks below it are not sent in its place, and no result below the third is sent. Any other prompt is searched and sent as
-without the option.
+picks below it are not sent in its place, the second and the third are sent only when
+the prompt names their definition or their file, and no result below the third is sent.
+Any other prompt is searched and sent as without the option.
 
 - **The server names the model.** Set `LOOM_CODE_SEARCH_PICK_MODEL` to the provider's
   smallest model. A server without it makes no pick, and a bug report then gets no
@@ -1209,7 +1215,8 @@ without the option.
   about 7,000 input tokens.
 - **Fewer lists are sent.** A `medium` or `low` answer and a failed call send none. On
   the bug reports it was measured on, about three lists in ten were sent, and about
-  four in five of those held a definition the fix changed.
+  four in five of those held a definition the fix changed among their first three
+  results.
 - **It was measured on public repositories a model may know.** About three quarters
   of the pick's gain was on reports where the model could name the changed function
   with no index, so the gain on private code is unconfirmed. The predicted effect on

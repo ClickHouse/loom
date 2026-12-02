@@ -479,16 +479,20 @@ function pointerOf(unit: PointerUnit): string {
 }
 
 /**
- * The pointers a search answer sends: the units that pass the place test, in rank order,
- * at most `cap`, and no range inside another. `query` is the text the search was asked
- * with (it says whether tests or documentation were asked for) and `text` the whole
- * prompt (it says what is named).
+ * The pointers a search answer sends: of the units that pass the place test, in rank
+ * order and with no range inside another, the first and each later one the prompt names,
+ * at most `cap`. `query` is the text the search was asked with (it says whether tests or
+ * documentation were asked for) and `text` the whole prompt (it says what is named).
  *
  * A range and the ranges inside it (a class and its own methods) send one pointer: each
  * innermost definition inside the range that `text` names; else the range when `text`
  * names it; else what ranks first of the range and the ranges inside it. What that
  * chose, when it is over `LONG_RANGE_LINES` and the answer holds a range inside it,
  * gives way to the first-ranked of those, and that one in turn.
+ *
+ * Below the first pointer only what `text` names is sent: a pointer whose definition it
+ * names (a long range it names, as the part of it that is sent) or whose file it names.
+ * The low-risk label says nothing of a result below the first.
  */
 function places(results: PointerUnit[], query: string, text: string, cap: number): PointerUnit[] {
   const lexemes = intentLexemes(query);
@@ -518,11 +522,19 @@ function places(results: PointerUnit[], query: string, text: string, cap: number
     return inner.length && lineCount(unit) > LONG_RANGE_LINES ? byLength(inner[0]) : unit;
   };
   const outermost = ranked.filter((unit) => !ranked.some((other) => other !== unit && within(unit, other)));
-  const sent = new Set(outermost.flatMap(byName).map(byLength));
+  const chosen = outermost.flatMap(byName);
+  const sent = new Set(chosen.map(byLength));
+  // A long range the prompt names is named as the part of it that is sent.
+  const namedSent = new Set(chosen.filter(named).map(byLength));
   // No range inside another: two ranges that overlap without one holding the other can
   // each choose a unit inside both.
   const apart = (unit: PointerUnit) => ![...sent].some((other) => other !== unit && within(unit, other));
-  return ranked.filter((unit) => sent.has(unit) && apart(unit)).slice(0, cap);
+  const kept = (unit: PointerUnit, rank: number) =>
+    rank === 0 || namedSent.has(unit) || namesFile(text, String(unit.path || ""));
+  return ranked
+    .filter((unit) => sent.has(unit) && apart(unit))
+    .filter(kept)
+    .slice(0, cap);
 }
 
 // ---- the block ---------------------------------------------------------------
