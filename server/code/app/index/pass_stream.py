@@ -32,13 +32,14 @@ logger = logging.getLogger("loom.workers.code_ingest")
 SLICE_KEY = "commit_slice"
 
 
-async def _slice_done(repo: Any, org: str, ns: str, slice_key: str) -> int:
+async def _slice_done(repo: Any, org: str, ns: str, slice_key: str) -> int | None:
     """Files of `slice_key`'s commit an earlier pass already made durable; 0
-    when the cursor names another commit (a force-push moved the base)."""
+    when the cursor names another commit (a force-push moved the base); None
+    when the cursor could not be read, which is not the same as no cursor."""
     try:
         raw = await repo.get_state(org, ns, SLICE_KEY)
-    except Exception:  # noqa: BLE001 — no cursor reads as a fresh commit
-        return 0
+    except Exception:  # noqa: BLE001 — an unreadable cursor is unknown, not zero
+        return None
     key, _, n = str(raw or "").rpartition(":")
     return int(n) if key == slice_key and n.isdigit() else 0
 
@@ -134,9 +135,12 @@ class CommitStream:
         cfg, sha = self.cfg, self.next_sha
         org, ns = cfg.org, cfg.namespace
         slice_key = f"{self.base}..{sha}"
-        skip = await _slice_done(self.repo, org, ns, slice_key)
-        if not skip:  # in progress before its first row, one round or many
+        done_files = await _slice_done(self.repo, org, ns, slice_key)
+        skip = done_files or 0
+        if done_files == 0:  # in progress before its first row, one round or many
             await self.repo.set_state(org, ns, SLICE_KEY, f"{slice_key}:0")
+        # An unreadable cursor writes no marker: the stored `:N` stays, and the
+        # commit restarts from its first file.
         commit_started = time.monotonic()
         cost_accumulator.begin_op()
         try:

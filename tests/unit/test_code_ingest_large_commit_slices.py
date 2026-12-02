@@ -282,3 +282,36 @@ def test_git_head_moves_before_the_cursor_clears_and_a_cursor_left_behind_is_set
     assert not _fenced(left)
     repo.state = dict(left)
     assert asyncio.run(ingest_stream._slice_done(repo, "o", "n", "s..t")) == 0
+
+
+def test_a_failed_cursor_read_leaves_the_stored_cursor_alone(monkeypatch) -> None:
+    """A transient `get_state` failure is not "no cursor": the `:0` marker the step
+    writes for a commit it starts fresh must not overwrite the durable `:N` cursor a
+    killed pass left, so the cursor still fences the commit while its rows are
+    rewritten."""
+    clock, done = _Clock(), []
+    _wire(monkeypatch, clock, {"s": 3}, done)
+    repo = _StateRepo()
+    repo.state.update({"git_head": "w0", "commit_slice": "w0..s:2"})
+    reads = repo.get_state
+    failed: list[str] = []
+
+    async def flaky(org: str, ns: str, key: str) -> str:
+        if key == "commit_slice" and not failed:
+            failed.append(key)
+            raise ConnectionError("transient")
+        return await reads(org, ns, key)
+
+    monkeypatch.setattr(repo, "get_state", flaky)
+    seen: list[str] = []
+    files = ingest_commit._ingest_round_files
+
+    async def first_write(*a: Any, **k: Any) -> None:
+        seen.append(repo.state["commit_slice"])
+        await files(*a, **k)
+
+    monkeypatch.setattr(ingest_commit, "_ingest_round_files", first_write)
+    _pass(clock, [_plan("code-feat", repo, ["s"])])
+    assert failed and seen == ["w0..s:2"], "the stored cursor held while the commit was written"
+    assert ("commit_slice", "w0..s:0") not in repo.writes
+    assert repo.state["git_head"] == "s" and repo.state["commit_slice"] == ""
