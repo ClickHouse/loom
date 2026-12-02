@@ -28,7 +28,7 @@ async def fetch(row: dict[str, Any], stream: str, state: Any, api_key: str, team
     if stream == "comments":
         comments = [domain.comment_row(node, team_id) for node in batch.items]
         return Scan(len(batch.items), {"feed_comments": comments}, [], cursor)
-    issues = [domain.item_row(row["repository"], node) for node in batch.items]
+    issues = [domain.item_row(row["repository"], node, team_id) for node in batch.items]
     # A trashed issue's stored comments lose their text with it, whether or not a comment
     # scan sees them again.
     retracted = [

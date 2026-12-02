@@ -1,5 +1,5 @@
 """Minimal client for a project tracker's documents, read over its GraphQL API with
-an API key.
+an API key. The tracker feed's issue and comment listings send through `graphql` too.
 
 The key goes in the `Authorization` header as it is (the tracker's API keys take
 no `Bearer` prefix). The host is a constant here, and every id travels as a
@@ -34,7 +34,8 @@ from server.clients._vendor import read_capped
 from server.settings import settings
 
 _GRAPHQL_URL = "https://api.linear.app/graphql"
-# Nodes per page (documents, or projects by short id): the API's own default page size.
+# Nodes per page (documents, projects by short id, or the feed's issues and comments): the
+# API's own default page size.
 PAGE_SIZE = 50  # not a setting: the API's page size, the same on every deployment
 # Seconds between listing pages, so a long list stays under the API's hourly
 # request limit per key.

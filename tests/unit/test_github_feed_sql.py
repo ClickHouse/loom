@@ -312,7 +312,9 @@ def test_linear_rows_read_through_the_issue_view_as_private_issues():
             completedAt="2025-01-02T00:00:04.000Z",
             state={"type": "completed"},
             labels={"nodes": [{"name": "bug"}]},
+            team={"id": team},
         ),
+        team,
     )
     comment = linear_domain.comment_row(
         dict(
@@ -385,6 +387,7 @@ def test_a_trashed_linear_issue_and_its_comments_stop_serving_their_text():
         createdAt="2025-01-02T00:00:00.000Z",
         updatedAt="2025-01-02T00:00:05.000Z",
         state={"type": "started"},
+        team={"id": team},
     )
     comment = dict(
         id="3a2b1c0d-1111-4222-8333-444455556666",
@@ -404,13 +407,14 @@ def test_a_trashed_linear_issue_and_its_comments_stop_serving_their_text():
         "1, 1, '2100-01-01 00:00:00')",
         _insert_recorded("feed_providers", identity | {"provider": "linear"}),
         _insert_recorded(
-            "feed_issues", linear_domain.item_row("acme/ENG", said) | identity | {"is_private": 1}
+            "feed_issues",
+            linear_domain.item_row("acme/ENG", said, team) | identity | {"is_private": 1},
         ),
         _insert_recorded("feed_comments", copied | identity | {"is_private": 1}),
         # The trash: the issue's row and its stored comment again, without their text.
         _insert_recorded(
             "feed_issues",
-            linear_domain.item_row("acme/ENG", said | {"trashed": True})
+            linear_domain.item_row("acme/ENG", said | {"trashed": True}, team)
             | identity
             | {"is_private": 1}
             | later,

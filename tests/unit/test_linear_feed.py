@@ -31,6 +31,7 @@ def issue(number=7, **fields):
         "assignee": {"displayName": "owner"},
         "labels": {"nodes": [{"name": "bug"}, {"name": "storage"}]},
         "relations": {"nodes": []},
+        "team": {"id": TEAM},
         **fields,
     }
 
@@ -48,7 +49,7 @@ def comment(**fields):
 
 
 def test_issue_maps_onto_the_github_issue_contract():
-    row = feed.item_row("acme/ENG", issue())
+    row = feed.item_row("acme/ENG", issue(), TEAM)
     assert row["source_id"] == "acme/ENG#7" and row["number"] == 7
     assert row["id"] == uuid.uuid5(uuid.NAMESPACE_DNS, "github_issue:acme/ENG#7")
     assert row["url"] == "https://linear.app/acme/issue/ENG-7"
@@ -62,10 +63,17 @@ def test_issue_maps_onto_the_github_issue_contract():
     assert row["triage_component"] == "" and row["fix_versions"] == []
 
 
+def test_an_issue_of_another_team_is_refused():
+    for team in ({"id": OTHER_TEAM}, None):
+        with pytest.raises(feed.FeedInputError, match="team"):
+            feed.item_row("acme/ENG", issue(team=team), TEAM)
+
+
 def test_issue_cuts_text_and_omits_missing_people():
     row = feed.item_row(
         "acme/ENG",
         issue(title="t" * 2000, description="d" * 70000, creator=None, assignee=None),
+        TEAM,
     )
     assert len(row["title"]) == 1024 and len(row["body"]) == 65536
     assert row["author"] == "" and row["assignees"] == []
@@ -76,7 +84,7 @@ def test_issue_cuts_text_and_omits_missing_people():
     [(0, ""), (1, "critical"), (2.0, "major"), (3, "medium"), (4, "low"), (5, ""), (True, "")],
 )
 def test_priority_maps_to_severity(priority, severity):
-    assert feed.item_row("acme/ENG", issue(priority=priority))["severity_level"] == severity
+    assert feed.item_row("acme/ENG", issue(priority=priority), TEAM)["severity_level"] == severity
 
 
 @pytest.mark.parametrize(
@@ -99,7 +107,7 @@ def test_priority_maps_to_severity(priority, severity):
     ],
 )
 def test_state_maps_to_closed_at_and_reason(fields, closed, reason):
-    row = feed.item_row("acme/ENG", issue(**fields))
+    row = feed.item_row("acme/ENG", issue(**fields), TEAM)
     expected = feed.EPOCH if closed is None else NOW + timedelta(seconds=closed)
     assert row["closed_at"] == expected and row["state_reason"] == reason
 
@@ -107,7 +115,7 @@ def test_state_maps_to_closed_at_and_reason(fields, closed, reason):
 @pytest.mark.parametrize("number", [1.5, "7", True, 0, -3, None])
 def test_issue_number_must_be_a_whole_positive_value(number):
     with pytest.raises(feed.FeedInputError, match="number"):
-        feed.item_row("acme/ENG", issue() | {"number": number})
+        feed.item_row("acme/ENG", issue() | {"number": number}, TEAM)
 
 
 @pytest.mark.parametrize(
@@ -287,7 +295,9 @@ def test_a_trashed_issue_keeps_its_number_and_loses_what_it_said():
             labels={"nodes": [{"name": "bug"}]},
             createdAt=stamp(),
             updatedAt=stamp(),
+            team={"id": TEAM},
         ),
+        TEAM,
     )
     assert row["source_id"] == "acme/ENG#7"
     assert [row[k] for k in ("title", "body", "author", "labels", "assignees")] == [
@@ -300,5 +310,5 @@ def test_a_trashed_issue_keeps_its_number_and_loses_what_it_said():
 
 
 def test_an_issue_link_spells_the_workspace_as_linear_does():
-    row = feed.item_row("Acme/ENG", issue())
+    row = feed.item_row("Acme/ENG", issue(), TEAM)
     assert row["url"].startswith("https://linear.app/acme/issue/ENG-")

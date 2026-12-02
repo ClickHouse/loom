@@ -120,9 +120,9 @@ be replayed; the team must erase those retained copies to clear their private
 classification.
 
 Incremental API lists do not report a hard deletion, a GitHub issue's transfer to another
-repository or a Linear issue's move to another team.
-The team handles those erasures explicitly; the feed does not claim deletion detection,
-beyond the Linear trash and archive it sees in a scan ([Providers](#providers)).
+repository or a Linear issue's move to another team. The team handles those erasures
+explicitly; the feed does not claim deletion detection, beyond the Linear trash and archive
+it sees in a scan ([Providers](#providers)).
 Configuration, sealed credentials and cursors stay with the team's record, so CLI
 restarts do not depend on local files. Initialization binds the record to one Loom
 deployment's database UUID; configuration and sync refuse any other deployment.

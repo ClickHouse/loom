@@ -211,8 +211,15 @@ async def test_failed_team_check_hides_the_configured_team(env, monkeypatch, dat
 async def test_sync_publishes_private_issues_and_comments_and_saves_windows(env, monkeypatch):
     await configure()
     issues = [
-        dict(number=2, title="kept", createdAt=stamp(0), updatedAt=stamp(9)),
-        dict(number=3, title="gone", trashed=True, createdAt=stamp(0), updatedAt=stamp(8)),
+        dict(number=2, title="kept", createdAt=stamp(0), updatedAt=stamp(9), team={"id": TEAM}),
+        dict(
+            number=3,
+            title="gone",
+            trashed=True,
+            createdAt=stamp(0),
+            updatedAt=stamp(8),
+            team={"id": TEAM},
+        ),
     ]
     comments = [
         dict(
@@ -365,7 +372,16 @@ async def test_a_linear_team_takes_the_records_one_writer_lease(env):
 @pytest.mark.asyncio
 async def test_a_large_rewrite_keeps_the_cursor_until_it_is_done(env, monkeypatch):
     await configure()
-    issues = [dict(number=3, title="gone", trashed=True, createdAt=stamp(0), updatedAt=stamp(8))]
+    issues = [
+        dict(
+            number=3,
+            title="gone",
+            trashed=True,
+            createdAt=stamp(0),
+            updatedAt=stamp(8),
+            team={"id": TEAM},
+        )
+    ]
     pages = AsyncMock(side_effect=[Batch(issues, True), Batch([], True)])
     monkeypatch.setattr(linear_feed.client, "pages", pages)
     env.stored_comments = [

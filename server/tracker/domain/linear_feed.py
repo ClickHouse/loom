@@ -121,7 +121,10 @@ def state_fields(data: dict[str, Any]) -> dict[str, Any]:
     return dict(closed_at=closed_at, state_reason=reason)
 
 
-def item_row(repo: str, data: dict[str, Any]) -> dict[str, Any]:
+def item_row(repo: str, data: dict[str, Any], team_id: str) -> dict[str, Any]:
+    team = data.get("team")
+    if not isinstance(team, dict) or team.get("id") != team_id:
+        raise FeedInputError("issue team does not match the configured team")
     workspace, key = repository(repo).split("/")
     number = _number(data.get("number"))
     row = {name: column_default(family) for name, family in COLUMNS_READ["github_issues"].items()}

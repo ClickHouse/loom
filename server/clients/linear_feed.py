@@ -28,6 +28,7 @@ query FeedIssues($team: ID!, $since: DateTimeOrDuration!, $until: DateTimeOrDura
          orderBy: updatedAt, first: $first, after: $after, includeArchived: true) {
     nodes {
       number title description priority createdAt updatedAt completedAt canceledAt trashed
+      team { id }
       state { type }
       creator { displayName }
       assignee { displayName }
