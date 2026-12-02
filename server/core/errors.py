@@ -548,6 +548,9 @@ class AssistantUpstreamError(LoomServerError):
 # an error that knows better (a refusal whose check could not run) sets its own.
 ErrorCategory = Literal["input", "auth", "capacity", "dependency", "configuration", "internal"]
 
+# Codes that mean a call ran out of time, whatever their category.
+TIMEOUT_CODES = frozenset({"BACKEND_TIMEOUT", "EMBED_TIMEOUT"})
+
 CLASS_BY_CODE: dict[str, tuple[ErrorCategory, bool]] = {
     # Busy or not ready, not down: the same request succeeds once that passes. On an op
     # that is not idempotent a handler's answer may follow a write (OVERLOADED too: each
@@ -583,6 +586,11 @@ CLASS_BY_CODE: dict[str, tuple[ErrorCategory, bool]] = {
     "NO_OPERATOR_CREDENTIAL": ("configuration", False),
     # The router's operator API names a cell the directory does not hold: a settled answer.
     "NO_SUCH_CELL": ("input", False),
+    # A cell's administration read before `loom cell automation` registered its bots.
+    "ADMINISTRATION_UNPROVISIONED": ("configuration", False),
+    # The router's administration census or point read names a cell whose attach has not
+    # finished: the operator finishes it, then runs the command again.
+    "CELL_NOT_READY": ("configuration", False),
     # The router's placement of a new org name past cell.ORG_MAX_BYTES: no resend places it.
     "ORG_TOO_LONG": ("input", False),
     # A registration's probe: the listener is past its rate, unreachable, or unable to

@@ -311,3 +311,21 @@ def test_an_offline_mint_for_another_deployment_is_refused_not_root_signed() -> 
     with pytest.raises(AuthorityMismatch):
         keyring.load_for_offline_mint(run=_refuse)
     assert keyring._view.loaded is False
+
+
+def test_an_unreadable_servers_refresh_falls_back_to_this_hosts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The recorded intervals are advisory: a failed read leaves this host's
+    interval as the floor, for the CLI and the cell action alike."""
+
+    class _Unreadable(_CH):
+        async def query_one(self, sql: str, params: Any = None) -> dict[str, Any] | None:
+            if "keyring_readers" in sql:
+                raise RuntimeError("read-only user")
+            return await super().query_one(sql, params)
+
+    monkeypatch.setattr(settings, "jwt_keyring_refresh_seconds", 30.0)
+    problem = asyncio.run(keyring.too_soon(59.0, ch=_Unreadable()))
+    assert problem is not None and "at least 60 s (twice this host's" in problem
+    assert asyncio.run(keyring.too_soon(60.0, ch=_Unreadable())) is None

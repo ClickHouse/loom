@@ -5,28 +5,31 @@ from __future__ import annotations
 import asyncio
 import json
 import math
-import re
 import ssl
 import time
 from dataclasses import dataclass
-from typing import Annotated, Any, cast
+from typing import Any, cast
 from urllib.parse import quote, urlsplit
 
 import httpx
 import jwt
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
-from fastapi import Depends, HTTPException, Request
+from fastapi import HTTPException, Request
 
 from server.auth import keyring, machines, revocation
 from server.auth.jwt import AuthInfo
 from server.core import cell
+from server.core.cell_identity import IDENTITY_BYTES, is_text, is_thumbprint
 from server.core.ch import set_query_tag
-from server.core.ch_bounded import BoundedReadError, decode_json
+from server.core.strict_json import StrictJSONError, decode_json
 from server.insights.api.models_cell_admin import CellTargetContext
 from server.insights.app.admin_routes import require_admin
-from server.insights.store import cell_admin_auth as repository
 from server.operations.base import Role
 from server.settings import settings
+
+# The time a token must have left when an action arrives: ACTION_TIMEOUT_S in
+# server/insights/app/cell_admin_routes.py, which imports this module, plus the round trip.
+TOKEN_FLOOR_S = 35  # not a setting: a coordinator dispatches only with this much left
 
 
 @dataclass(frozen=True)
@@ -87,17 +90,23 @@ def _principal(auth: AuthInfo | None) -> AuthInfo:
     return auth
 
 
-async def require_cell_admin(
-    request: Request,
-    auth: Annotated[AuthInfo | None, Depends(require_admin)],
-) -> AuthInfo:
+class CellRefusal(HTTPException):
+    """A refusal of the request gate, before any cell action runs."""
+
+
+async def require_cell_admin(request: Request) -> AuthInfo:
     """Require a bot and strict JSON before a cell action can do business work."""
-    principal = _principal(auth)
+    try:
+        principal = _principal(await require_admin(request))
+    except HTTPException as error:
+        # A 503 (verification unavailable) may pass on retry; any other is not a bot.
+        code = "security_unavailable" if error.status_code == 503 else "automation_required"
+        raise CellRefusal(error.status_code, detail={"code": code}, headers=error.headers) from None
     # The front-door middleware caps bytes; retain raw fields for duplicate detection.
     try:
         decode_json((await request.body()).decode("utf-8"))
-    except (BoundedReadError, UnicodeError):
-        raise _refuse("invalid_arguments", 400) from None
+    except (StrictJSONError, UnicodeError):
+        raise CellRefusal(400, detail={"code": "invalid_arguments"}) from None
     return principal
 
 
@@ -112,13 +121,16 @@ def _security_fresh(auth: AuthInfo) -> None:
         )
     ):
         raise _refuse("security_unavailable", 503)
+    # The lifetime is capped, not the time left: a replica whose clock is behind the
+    # minting one's sees more than the lifetime left. One ahead of it by more than the
+    # coordinator's dispatch margin sees under TOKEN_FLOOR_S and refuses, settled.
     now = time.time()
     if (
         type(auth.issued_at) is not int
         or type(auth.expires_at) is not int
-        or not 0 < auth.expires_at - auth.issued_at <= 60
-        or auth.issued_at > now + 30
-        or not 35 <= auth.expires_at - now <= 60
+        or not 0 < auth.expires_at - auth.issued_at <= machines.MIN_TOKEN_TTL
+        or auth.issued_at > now + settings.jwt_leeway_seconds  # the verify's clock-skew allowance
+        or auth.expires_at - now < TOKEN_FLOOR_S
     ):
         raise _refuse("short_token_required")
 
@@ -154,23 +166,16 @@ def _router_origin() -> str:
     except ValueError:
         valid = False
     if not valid or not settings.cell_router_token:
-        raise _refuse("automation_unprovisioned", 503)
+        raise _refuse("automation_unprovisioned", 409)
     return f"https://{parsed.netloc}"
 
 
 def _pair(value: Any) -> tuple[str, str]:
-    if not isinstance(value, dict) or set(value) != {"name", "thumbprint"}:
-        raise BoundedReadError("Invalid automation metadata")
+    if not isinstance(value, dict) or not {"name", "thumbprint"} <= value.keys():
+        raise ValueError("Invalid automation metadata")
     name, thumbprint = value["name"], value["thumbprint"]
-    if (
-        not isinstance(name, str)
-        or not name
-        or len(name.encode("utf-8")) > 256
-        or any(ord(char) < 32 or ord(char) == 127 for char in name)
-        or not isinstance(thumbprint, str)
-        or re.fullmatch(r"[A-Za-z0-9_-]{43}", thumbprint) is None
-    ):
-        raise BoundedReadError("Invalid automation metadata")
+    if not is_text(name, IDENTITY_BYTES) or not is_thumbprint(thumbprint):
+        raise ValueError("Invalid automation metadata")
     return name, thumbprint
 
 
@@ -178,14 +183,14 @@ def _binding(payload: bytes, context: CellTargetContext) -> AutomationBinding:
     value = decode_json(payload.decode("utf-8"))
     if (
         not isinstance(value, dict)
-        or set(value) != {"version", "cell", "deployment_id", "automation", "recovery"}
+        or not {"version", "cell", "deployment_id", "automation", "recovery"} <= value.keys()
         or type(value["version"]) is not int
         or value["version"] != 1
     ):
-        raise BoundedReadError("Invalid automation metadata")
+        raise ValueError("Invalid automation metadata")
     automation, recovery = _pair(value["automation"]), _pair(value["recovery"])
     if automation[0] == recovery[0] or automation[1] == recovery[1]:
-        raise BoundedReadError("Automation and recovery must be distinct")
+        raise ValueError("Automation and recovery must be distinct")
     if (value["cell"], value["deployment_id"], automation[0]) != (
         context.expected_cell,
         context.expected_deployment_id,
@@ -213,15 +218,19 @@ async def _authority(context: CellTargetContext, deadline: float) -> AutomationB
             timeout=remaining,
         ) as client:
             async with client.stream("GET", url, headers=headers) as response:
+                # A limited or failing router may answer on retry; any other refusal
+                # (no automation bot, a stale credential) needs an operator fix.
+                if response.status_code == 429 or response.status_code >= 500:
+                    raise _refuse("security_unavailable", 503)
                 if (
                     response.status_code != 200
                     or response.headers.get("content-encoding", "identity").lower() != "identity"
                 ):
-                    raise _refuse("automation_unprovisioned", 503)
+                    raise _refuse("automation_unprovisioned", 409)
                 data = bytearray()
                 async for chunk in response.aiter_raw():
                     if len(data) + len(chunk) > 8192:
-                        raise BoundedReadError("Automation metadata is oversized")
+                        raise ValueError("Automation metadata is oversized")
                     data.extend(chunk)
         return _binding(bytes(data), context)
 
@@ -245,37 +254,23 @@ def _public_thumbprint(raw: Any) -> str:
     return str(canonical["kid"])
 
 
-def _registered(row: dict[str, Any] | None, name: str, auth: AuthInfo) -> str:
-    if row is None or (
-        row.get("name") != name
-        or row.get("org") != auth.org
-        or type(row.get("active")) is not int
-        or row["active"] != 1
-        or type(row.get("platform_admin")) is not int
-        or row["platform_admin"] != 1
-        or row.get("claims") != {}
-        or any(row.get(field) != "" for field in ("issuer", "audience", "agent_claim", "jwks_uri"))
+def _registered(machine: machines.Machine | None, name: str, auth: AuthInfo) -> str:
+    """The thumbprint of an active platform-admin bot of the caller's org that holds
+    one key and nothing else: no namespace roles, no workload issuer."""
+    if machine is None or (
+        machine["name"] != name
+        or machine["org"] != auth.org
+        or not machine["platform_admin"]
+        or machine["claims"]
+        or machine["ns_roles"]
+        or any(machine[field] for field in ("issuer", "audience", "agent_claim", "jwks_uri"))
+        or not machines.MIN_TOKEN_TTL <= machine["max_access_token_s"] <= machines.MAX_TOKEN_TTL
     ):
         raise _refuse("automation_required")
-    maximum = row.get("max_access_token_s")
-    if row.get("ns_roles") != [] or type(maximum) is not int or not 60 <= maximum <= 86400:
-        raise _refuse("automation_required")
-    return _public_thumbprint(row.get("public_keys"))
+    return _public_thumbprint(machine["public_keys"])
 
 
-def _revoked(rows: list[dict[str, Any]], issued_at: int) -> bool:
-    for row in rows:
-        outright, cutoff = row.get("outright"), row.get("cutoff")
-        if type(outright) is not int or outright not in (0, 1) or type(cutoff) is not int:
-            raise BoundedReadError("Malformed revocation")
-        if outright or revocation.kills(cutoff, issued_at):
-            return True
-    return False
-
-
-async def verify_registered_bot(
-    auth: AuthInfo | None, *, deadline: float, ch: Any = None
-) -> RegisteredBot:
+async def verify_registered_bot(auth: AuthInfo | None) -> RegisteredBot:
     """Prove only the caller's live sole-key registration, without assigning a purpose."""
     auth = _principal(auth)
     set_query_tag("cell.admin.security")
@@ -283,30 +278,19 @@ async def verify_registered_bot(
     identity = _live_cell()
     name = auth.subject[3:]
     try:
-        row = await repository.machine(name, deadline=deadline, ch=ch)
-        thumbprint = _registered(row, name, auth)
-        keys = sorted(
-            {
-                key
-                for subject in (auth.subject, auth.token_id)
-                for key in (
-                    subject,
-                    revocation.CUTOFF_PREFIX + subject,
-                    revocation.SCIM_PREFIX + subject,
-                )
-            }
-        )
-        rows = await repository.revocations(keys, deadline=deadline, ch=ch)
-        if _revoked(rows, cast(int, auth.issued_at)):
+        thumbprint = _registered(await machines.get(name), name, auth)
+        subjects = [auth.subject, auth.token_id]
+        if await revocation.subjects_revoked(subjects, issued_at=cast(int, auth.issued_at)) or any(
+            [await revocation.revoked_outright(subject) for subject in subjects]
+        ):
             raise _refuse("automation_revoked")
     except (
-        BoundedReadError,
         UnicodeError,
         ValueError,
         TypeError,
+        KeyError,
         AttributeError,
         jwt.PyJWTError,
-        httpx.HTTPError,
         TimeoutError,
     ):
         raise _refuse("security_unavailable", 503) from None
@@ -317,27 +301,25 @@ async def verify_registered_bot(
 
 
 async def registered_bot_identity(auth: AuthInfo | None) -> dict[str, Any]:
-    """The caller's bounded public proof; it grants no automation or recovery purpose."""
-    # not a setting: bot proof shares the fixed thirty-second cell action envelope
-    async with asyncio.timeout(30):
-        bot = await verify_registered_bot(auth, deadline=time.monotonic() + 30)
-        answer = {
-            "version": 1,
-            "cell": bot.cell,
-            "deployment_id": bot.deployment_id,
-            "name": bot.name,
-            "org": bot.auth.org,
-            "thumbprint": bot.thumbprint,
-            "active": True,
-            "platform_admin": True,
-        }
-        if len(json.dumps(answer, allow_nan=False).encode()) > 2048:
-            raise _refuse("security_unavailable", 503)
-        return answer
+    """The caller's public proof; it grants no automation or recovery purpose."""
+    bot = await verify_registered_bot(auth)
+    answer = {
+        "version": 1,
+        "cell": bot.cell,
+        "deployment_id": bot.deployment_id,
+        "name": bot.name,
+        "org": bot.auth.org,
+        "thumbprint": bot.thumbprint,
+        "active": True,
+        "platform_admin": True,
+    }
+    if len(json.dumps(answer, allow_nan=False).encode()) > 2048:
+        raise _refuse("security_unavailable", 503)
+    return answer
 
 
 async def verify_automation(
-    auth: AuthInfo, context: CellTargetContext, *, deadline: float, ch: Any = None
+    auth: AuthInfo, context: CellTargetContext, *, deadline: float
 ) -> VerifiedCellAdmin:
     """Freshly bind this request to accepted cell metadata and its sole bot key."""
     set_query_tag("cell.admin.security")
@@ -346,9 +328,9 @@ async def verify_automation(
     _accepted(context)
     try:
         binding = await _authority(context, deadline)
-    except (BoundedReadError, UnicodeError, ValueError, httpx.HTTPError, TimeoutError):
+    except (UnicodeError, ValueError, httpx.HTTPError, TimeoutError):
         raise _refuse("security_unavailable", 503) from None
-    bot = await verify_registered_bot(auth, deadline=deadline, ch=ch)
+    bot = await verify_registered_bot(auth)
     if bot.name != binding.name or bot.thumbprint != binding.thumbprint:
         raise _refuse("automation_identity_changed")
     _accepted(context)

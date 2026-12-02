@@ -451,8 +451,10 @@ def content_policy_row(row: Mapping[str, Any], value: Any) -> dict[str, Any]:
     }
 
 
-async def check_intake(ch: _CHClient, row: Mapping[str, Any], value: Any) -> None:
-    policy = [content_policy_row(row, value)]
+async def check_intake(ch: _CHClient, row: Mapping[str, Any], *values: Any) -> None:
+    """Refuse content its writer deleted before any of it is stored. Each value is checked
+    as the write fence checks one row, in one policy read."""
+    policy = [content_policy_row(row, value) for value in values]
     if pg.enabled():
         async with pg.transaction() as conn:
             await lock_postgres(conn, policy)

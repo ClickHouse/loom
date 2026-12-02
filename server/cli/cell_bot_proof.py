@@ -3,16 +3,18 @@
 from __future__ import annotations
 
 import asyncio
-import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from server.cli import cell_each_http as transport
-from server.cli import cell_each_state as private_files
+from server.cli import cell_each_state as history
+from server.core import cell_identity
 
 if TYPE_CHECKING:
+    import ssl
+
     import httpx
 
 
@@ -27,38 +29,52 @@ def _refuse() -> ValueError:
     return ValueError("Bot provisioning proof refused")
 
 
-def _text(value: str, maximum: int) -> bool:
-    if type(value) is not str:
-        return False
-    try:
-        size = len(value.encode("utf-8"))
-    except UnicodeError:
-        return False
-    return (
-        bool(value)
-        and size <= maximum
-        and not any(ord(char) < 32 or ord(char) == 127 for char in value)
-    )
+@dataclass(frozen=True)
+class Inputs:
+    """The cell's identity and origin, both bots, their private keys and the TLS trust,
+    read and checked locally."""
+
+    cell: str
+    deployment_id: str
+    origin: str
+    automation: BotKey
+    recovery: BotKey
+    pems: tuple[bytes, bytes] = field(repr=False)  # private keys stay out of any repr
+    tls: ssl.SSLContext
 
 
-def _inputs(cell: str, deployment_id: str, automation: BotKey, recovery: BotKey) -> None:
-    if not _text(cell, 32) or re.fullmatch(r"[a-z0-9-]{1,32}", cell) is None:
+def read_inputs(
+    cell: str,
+    deployment_id: str,
+    host: str,
+    automation: BotKey,
+    recovery: BotKey,
+    ca_file: Path | None,
+) -> Inputs:
+    """Check the arguments, read both key files and the CA bundle, and refuse a key that
+    does not derive its given thumbprint; no network access."""
+    if not cell_identity.is_cell_name(cell) or not cell_identity.is_identity(deployment_id):
         raise _refuse()
-    if not _text(deployment_id, 256):
-        raise _refuse()
+    origin = transport.checked_origin("https://" + host)
     for bot in (automation, recovery):
-        if (
-            not _text(bot.name, 256)
-            or type(bot.thumbprint) is not str
-            or re.fullmatch(r"[A-Za-z0-9_-]{43}", bot.thumbprint) is None
+        if not cell_identity.is_identity(bot.name) or not cell_identity.is_thumbprint(
+            bot.thumbprint
         ):
             raise _refuse()
     if automation.name == recovery.name or automation.thumbprint == recovery.thumbprint:
         raise _refuse()
+    pems = []
+    for bot in (automation, recovery):
+        pem = history.read_private(bot.key_file, 65536)
+        transport.bot_signing_key(pem, bot.thumbprint)
+        pems.append(pem)
+    tls = transport.tls_context({"ca_file": ca_file} if ca_file is not None else {})
+    return Inputs(cell, deployment_id, origin, automation, recovery, (pems[0], pems[1]), tls)
 
 
-def _whoami(answer: dict[str, Any], name: str) -> str:
-    if answer.keys() != {
+# A newer server may add whoami fields; only these are proved.
+_WHOAMI_KEYS = frozenset(
+    {
         "authenticated",
         "subject",
         "org",
@@ -68,21 +84,26 @@ def _whoami(answer: dict[str, Any], name: str) -> str:
         "kid",
         "exp",
         "iat",
-    }:
+    }
+)
+
+
+def _whoami(answer: dict[str, Any], name: str) -> str:
+    if not _WHOAMI_KEYS <= answer.keys():
         raise _refuse()
     expires, issued = answer["exp"], answer["iat"]
+    # The token is judged by its own lifetime, not by this machine's wall clock.
     if (
         answer["authenticated"] is not True
         or answer["is_service_account"] is not True
         or answer["subject"] != "sa:" + name
         or answer["namespaces"] != ["*"]
         or answer["roles"] != ["PLATFORM_ADMIN"]
-        or not _text(answer["org"], 256)
-        or not _text(answer["kid"], 256)
+        or not cell_identity.is_text(answer["org"], 256)
+        or not cell_identity.is_text(answer["kid"], 256)
         or type(expires) is not int
         or type(issued) is not int
-        or not 0 < expires - issued <= 60
-        or not 35 <= expires - time.time() <= 60
+        or not transport.DISPATCH_NEEDS_S <= expires - issued <= transport.TOKEN_LIFETIME_S
     ):
         raise _refuse()
     org: str = answer["org"]
@@ -92,7 +113,7 @@ def _whoami(answer: dict[str, Any], name: str) -> str:
 def _registration(
     answer: dict[str, Any], cell: str, deployment_id: str, bot: BotKey, org: str
 ) -> None:
-    if answer.keys() != {
+    if not {
         "version",
         "cell",
         "deployment_id",
@@ -101,7 +122,7 @@ def _registration(
         "thumbprint",
         "active",
         "platform_admin",
-    } or not transport._version(answer["version"]):
+    } <= answer.keys() or not transport.known_version(answer["version"]):
         raise _refuse()
     expected = (cell, deployment_id, bot.name, org, bot.thumbprint)
     actual = tuple(answer[key] for key in ("cell", "deployment_id", "name", "org", "thumbprint"))
@@ -115,15 +136,15 @@ async def _one(
     cell: str,
     deployment_id: str,
     bot: BotKey,
+    pem: bytes,
     deadline: float,
 ) -> None:
     endpoint = origin + "/oauth/token"
-    pem = private_files.read_private(bot.key_file, 65536)
     assertion = transport.bot_assertion(
         pem, name=bot.name, thumbprint=bot.thumbprint, endpoint=endpoint
     )
     issued = time.monotonic()
-    status, answer = await transport._request(
+    status, answer = await transport.request_json(
         client,
         "POST",
         endpoint,
@@ -134,23 +155,24 @@ async def _one(
             "client_id": bot.name,
             "client_assertion_type": "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
             "client_assertion": assertion,
-            "expires_in": "60",
+            "expires_in": str(transport.TOKEN_LIFETIME_S),
         },
     )
     if status != 200:
         raise _refuse()
     token, _expires = transport.bot_access(answer, bot.name, issued)
-    status, answer = await transport._request(
+    status, answer = await transport.request_json(
         client, "GET", origin + "/v1/whoami", bearer=token, limit=2048, deadline=deadline
     )
     if status != 200:
         raise _refuse()
     org = _whoami(answer, bot.name)
-    status, answer = await transport._request(
+    status, answer = await transport.request_json(
         client,
         "POST",
-        origin + "/v1/admin/bots.list?self_only=true",
+        origin + "/v1/admin/cell.bot_identity",
         bearer=token,
+        body={},
         limit=2048,
         deadline=deadline,
     )
@@ -159,27 +181,17 @@ async def _one(
     _registration(answer, cell, deployment_id, bot, org)
 
 
-async def prove_pair(
-    *,
-    cell: str,
-    deployment_id: str,
-    origin: str,
-    automation: BotKey,
-    recovery: BotKey,
-    ca_file: Path | None = None,
-) -> list[dict[str, str]]:
+async def prove_pair(inputs: Inputs) -> list[dict[str, str]]:
     """Return public records after two live proofs; perform no metadata write or action."""
     import httpx
 
-    _inputs(cell, deployment_id, automation, recovery)
-    origin = transport._origin(origin)
-    tls = transport._tls({"ca_file": ca_file} if ca_file is not None else {})
+    cell, deployment_id, origin = inputs.cell, inputs.deployment_id, inputs.origin
     deadline = time.monotonic() + 30.0
     async with asyncio.timeout_at(deadline):
         async with httpx.AsyncClient(
-            verify=tls, follow_redirects=False, trust_env=False, timeout=15.0
+            verify=inputs.tls, follow_redirects=False, trust_env=False, timeout=15.0
         ) as client:
-            status, metadata = await transport._request(
+            status, metadata = await transport.request_json(
                 client,
                 "GET",
                 origin + "/.well-known/oauth-authorization-server",
@@ -193,9 +205,12 @@ async def prove_pair(
             ):
                 raise _refuse()
             # Both purposes require their own key proof, never a fallback for an action.
-            await _one(client, origin, cell, deployment_id, automation, deadline)
-            await _one(client, origin, cell, deployment_id, recovery, deadline)
+            automation_pem, recovery_pem = inputs.pems
+            await _one(
+                client, origin, cell, deployment_id, inputs.automation, automation_pem, deadline
+            )
+            await _one(client, origin, cell, deployment_id, inputs.recovery, recovery_pem, deadline)
     return [
         {"purpose": purpose, "name": bot.name, "thumbprint": bot.thumbprint}
-        for purpose, bot in (("automation", automation), ("recovery", recovery))
+        for purpose, bot in (("automation", inputs.automation), ("recovery", inputs.recovery))
     ]

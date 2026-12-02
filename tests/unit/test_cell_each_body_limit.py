@@ -15,6 +15,7 @@ PATHS = [
     ("signing_keys_rotate", 65536),
     ("signing_keys_retire", 65536),
     ("subject_revoke", 65536),
+    ("blacklist_global_add", 65536),
 ]
 
 
@@ -86,8 +87,8 @@ def authenticated_settings_router(monkeypatch: pytest.MonkeyPatch) -> tuple[Any,
 
     from fastapi import FastAPI
 
+    from server.insights.app import cell_admin_auth
     from server.insights.app import cell_admin_routes as routes
-    from server.insights.app.admin_routes import require_admin
     from server.insights.app.cell_admin_auth import AutomationBinding, VerifiedCellAdmin
     from server.settings import settings
     from tests.unit.principals import principal
@@ -111,7 +112,7 @@ def authenticated_settings_router(monkeypatch: pytest.MonkeyPatch) -> tuple[Any,
     monkeypatch.setattr(routes.audit, "emit_strict", audit)
     app = FastAPI()
     app.include_router(routes.cell_admin_router)
-    app.dependency_overrides[require_admin] = verified_admin
+    monkeypatch.setattr(cell_admin_auth, "require_admin", lambda request: verified_admin())
     return app, business, audit
 
 

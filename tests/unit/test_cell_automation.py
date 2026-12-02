@@ -16,6 +16,7 @@ import pytest
 from starlette.testclient import TestClient
 
 from server.cli import cell_bot_proof, cell_control
+from server.core.cell_identity import IDENTITY_BYTES
 from server.router import app as router_app
 from server.router import directory
 from server.settings import settings
@@ -141,23 +142,77 @@ def test_invalid_provisioning_never_changes_metadata_or_audit(store, fault):
     assert store.cells == before and store.audit == []
 
 
+@pytest.mark.parametrize("size", [IDENTITY_BYTES, IDENTITY_BYTES + 1])
+def test_a_bot_name_past_the_identity_bound_is_refused(store, size):
+    entries = pair()
+    entries[0]["name"] = "a" * size
+    client = TestClient(router_app.build_app(router_app.Router()))
+    answer = post(client, store, entries)
+    if size > IDENTITY_BYTES:
+        assert answer.status_code == 400
+        assert store.audit == [] and store.cells["eu-1"].get("break_glass") != entries
+    else:
+        assert answer.status_code == 200
+        assert store.cells["eu-1"]["break_glass"] == entries
+
+
+def _private_key(path: Path) -> str:
+    """Write a fresh owner-only P-256 key to `path` and return its thumbprint."""
+    import base64
+    import hashlib
+
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from jwt.algorithms import ECAlgorithm
+
+    from server.cli import cell_each_http
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    path.write_bytes(
+        key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+    )
+    path.chmod(0o600)
+    public = ECAlgorithm.to_jwk(key.public_key(), as_dict=True)
+    members = {name: public[name] for name in ("crv", "kty", "x", "y")}
+    digest = hashlib.sha256(cell_each_http._encoded(members)).digest()
+    return base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
+
+
+@pytest.fixture
+def keys(tmp_path: Path) -> dict[str, Any]:
+    """Arguments naming two real private keys with their thumbprints."""
+    directory = tmp_path / "private"
+    directory.mkdir(mode=0o700)
+    values: dict[str, Any] = {}
+    for purpose in ("automation", "recovery"):
+        values[f"{purpose}_key"] = directory / purpose
+        values[f"{purpose}_thumbprint"] = _private_key(directory / purpose)
+    return values
+
+
+def bot_args(keys: dict[str, Any], **overrides: Any) -> argparse.Namespace:
+    values = {
+        "cell": "eu-1",
+        "automation_bot": "automation",
+        "recovery_bot": "recovery",
+        "ca_file": None,
+        **keys,
+    }
+    return argparse.Namespace(**{**values, **overrides})
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("proof_fails", [False, True])
-async def test_live_pair_proof_precedes_the_only_metadata_mutation(monkeypatch, proof_fails):
+async def test_live_pair_proof_precedes_the_only_metadata_mutation(monkeypatch, keys, proof_fails):
     from server.cli import cell_automation
 
     row = _cell_row(state="serving", mode="enforced")
     row["mutation_generation"] = str(row["mutation_generation"])
-    args = argparse.Namespace(
-        cell="eu-1",
-        automation_bot="automation",
-        automation_thumbprint="A" * 43,
-        automation_key=Path("/automation"),
-        recovery_bot="recovery",
-        recovery_thumbprint="B" * 43,
-        recovery_key=Path("/recovery"),
-        ca_file=None,
-    )
+    args = bot_args(keys)
     events = []
 
     async def request(_url, _name, _transport, path, body=None, **kwargs):
@@ -178,10 +233,15 @@ async def test_live_pair_proof_precedes_the_only_metadata_mutation(monkeypatch, 
             return {**row, "mutation_generation": str(UUID(int=2))}
         return row
 
-    async def prove(**kwargs):
+    async def prove(inputs):
         events.append("proof")
-        assert kwargs["origin"] == "https://loom.example"
-        assert isinstance(kwargs["automation"], cell_bot_proof.BotKey)
+        assert isinstance(inputs, cell_bot_proof.Inputs)
+        assert (inputs.cell, inputs.deployment_id) == (row["cell"], row["deployment_id"])
+        assert inputs.origin == "https://loom.example"
+        assert inputs.pems == (
+            keys["automation_key"].read_bytes(),
+            keys["recovery_key"].read_bytes(),
+        )
         if proof_fails:
             raise ValueError("proof refused")
         return pair()
@@ -208,7 +268,7 @@ async def test_live_pair_proof_precedes_the_only_metadata_mutation(monkeypatch, 
 
 
 @pytest.mark.asyncio
-async def test_configured_authority_mismatch_prevents_claim_and_key_proof(monkeypatch):
+async def test_configured_authority_mismatch_prevents_claim_and_key_proof(monkeypatch, keys):
     from server.cli import cell_automation
 
     row = _cell_row(state="serving", mode="enforced")
@@ -229,8 +289,109 @@ async def test_configured_authority_mismatch_prevents_claim_and_key_proof(monkey
 
     with pytest.raises(cell_control.Refused, match="do not match"):
         await cell_automation.provision(
-            Owner(), httpx.URL("https://router.example"), argparse.Namespace(cell="eu-1")
+            Owner(), httpx.URL("https://router.example"), bot_args(keys)
         )
     assert request.await_count == 1
     assert request.call_args.kwargs == {"method": "GET"}
     proof.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("fault", "error", "match"),
+    [
+        ("long_name", ValueError, "Bot provisioning proof refused"),
+        ("short_thumbprint", ValueError, "Bot provisioning proof refused"),
+        ("same_name", ValueError, "Bot provisioning proof refused"),
+        ("bad_host", ValueError, "Cell administration refused"),
+        ("missing_key_file", FileNotFoundError, None),
+        ("other_key", ValueError, "Cell administration refused"),
+        ("open_key_permissions", ValueError, "Invalid private cell administration state"),
+        ("bad_ca_file", ValueError, "Cell administration refused"),
+    ],
+)
+async def test_bad_bot_arguments_refuse_before_the_claim(monkeypatch, keys, fault, error, match):
+    from server.cli import cell_automation
+
+    directory = keys["automation_key"].parent
+    overrides: dict[str, Any] = {
+        "long_name": {"automation_bot": "a" * (IDENTITY_BYTES + 1)},
+        "short_thumbprint": {"recovery_thumbprint": "B" * 42},
+        "same_name": {"recovery_bot": "automation"},
+        "bad_host": {},
+        "missing_key_file": {"recovery_key": directory / "missing"},
+        # A real key whose public thumbprint is not the one given.
+        "other_key": {"recovery_key": keys["automation_key"]},
+        "open_key_permissions": {},
+        "bad_ca_file": {"ca_file": directory / "ca.pem"},
+    }[fault]
+    if fault == "open_key_permissions":
+        keys["recovery_key"].chmod(0o644)
+    if fault == "bad_ca_file":
+        (directory / "ca.pem").write_text("not a certificate\n")
+        (directory / "ca.pem").chmod(0o600)
+    row = _cell_row(state="serving", mode="enforced")
+    row["mutation_generation"] = str(row["mutation_generation"])
+    if fault == "bad_host":
+        # The coordinator's origin check refuses an underscore in a host label.
+        row["host"] = "loom_eu.example"
+    request = AsyncMock(return_value=row)
+    claim = AsyncMock(side_effect=AssertionError("claimed before the local checks"))
+    monkeypatch.setattr(cell_control, "request", request)
+    monkeypatch.setattr(cell_control, "claim", claim)
+
+    with pytest.raises(error, match=match):
+        await cell_automation.provision(
+            object(), httpx.URL("https://router.example"), bot_args(keys, **overrides)
+        )
+    assert request.await_count == 1
+    claim.assert_not_awaited()
+
+
+def test_bot_proof_accepts_a_whoami_with_fields_it_does_not_prove() -> None:
+    import time
+
+    now = int(time.time())
+    answer = {
+        "authenticated": True,
+        "subject": "sa:automation",
+        "org": "acme",
+        "namespaces": ["*"],
+        "roles": ["PLATFORM_ADMIN"],
+        "is_service_account": True,
+        "kid": "default",
+        "exp": now + 50,
+        "iat": now - 5,
+        "added_later": "ignored",
+    }
+    assert cell_bot_proof._whoami(answer, "automation") == "acme"
+    with pytest.raises(ValueError):
+        cell_bot_proof._whoami({k: v for k, v in answer.items() if k != "kid"}, "automation")
+
+
+@pytest.mark.parametrize(
+    ("skew", "lifetime", "accepted"), [(-5, 55, True), (5, 55, True), (0, 120, False)]
+)
+def test_bot_proof_judges_a_whoami_by_the_tokens_own_lifetime(
+    skew: int, lifetime: int, accepted: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import time
+
+    cell_now = int(time.time())
+    answer = {
+        "authenticated": True,
+        "subject": "sa:automation",
+        "org": "acme",
+        "namespaces": ["*"],
+        "roles": ["PLATFORM_ADMIN"],
+        "is_service_account": True,
+        "kid": "default",
+        "exp": cell_now + lifetime,
+        "iat": cell_now,
+    }
+    monkeypatch.setattr(time, "time", lambda: cell_now + skew)
+    if accepted:
+        assert cell_bot_proof._whoami(answer, "automation") == "acme"
+    else:
+        with pytest.raises(ValueError):
+            cell_bot_proof._whoami(answer, "automation")

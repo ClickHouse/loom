@@ -12,20 +12,44 @@ import ssl
 import sys
 import time
 import uuid
-from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote, urlsplit
 
 from server.cli import cell_each_state as history
+from server.core.cell_identity import is_cell_name, is_identity, is_thumbprint
+from server.core.strict_json import decode_json
 
 if TYPE_CHECKING:
     import httpx
 
     from server.cli.cell_each import Command
 
-_ACTION_LIMIT = 2 * 1024 * 1024  # not a setting: the server contract fixes the maximum result size
-_LIMITS = {"action_timeout_s": 30, "max_body_bytes": 65536, "max_response_bytes": _ACTION_LIMIT}
+# The cell's envelope, mirrored here because the coordinator loads no server
+# configuration: MAX_RESPONSE_BYTES and ACTION_TIMEOUT_S in
+# server/insights/app/cell_admin_routes.py, TOKEN_FLOOR_S in
+# server/insights/app/cell_admin_auth.py and MIN_TOKEN_TTL in server/auth/machines.py;
+# MAX_BODY_BYTES in server/insights/api/models_cell_admin.py is cell_each_state.BODY_BYTES.
+_ACTION_LIMIT = 2 * 1024 * 1024  # not a setting: a cell reporting a larger one refuses
+_ACTION_TIMEOUT_S = 30  # not a setting: a cell reporting a larger one refuses
+_ACTION_WAIT_S = _ACTION_TIMEOUT_S + 5.0  # not a setting: the action's time and the round trip
+# The cell refuses a token with less than _ACTION_WAIT_S left when the action arrives, so
+# the coordinator dispatches only with this much more left, for the request's travel.
+_DISPATCH_MARGIN_S = 5.0  # not a setting: a fixed allowance for the request to arrive
+# The time an action needs left when it is dispatched, on its token and on the run.
+DISPATCH_NEEDS_S = _ACTION_WAIT_S + _DISPATCH_MARGIN_S  # not a setting: derived from both
+# The lifetime a bot's token request asks for: MIN_TOKEN_TTL in server/auth/machines.py,
+# which a cell's bot, allowed at least that, is issued in full.
+TOKEN_LIFETIME_S = 60  # not a setting: the shortest lifetime the server issues
+_BODY_LIMIT = history.BODY_BYTES  # _capability refuses a cell reporting a smaller one
+_CAPABILITIES_LIMIT = 65536  # not a setting: a capabilities answer is far smaller
+# Read rows print only when they carry these fields; newer cells may add more.
+_READ_ROWS = {
+    "settings_list": ("settings", {"name", "value", "source"}),
+    "settings_history": ("changes", {"ts", "actor", "name"}),
+    "signing_keys_list": ("keys", {"kid", "algorithm", "activate_at", "retired_at"}),
+    "blacklist_global_list": ("rows", {"pattern_id", "pattern", "pattern_type", "created_at"}),
+}
 _THUMBPRINT_MEMBERS = {
     "EC": ("crv", "kty", "x", "y"),
     "RSA": ("e", "kty", "n"),
@@ -33,6 +57,7 @@ _THUMBPRINT_MEMBERS = {
 }
 _REFUSAL_CODES = {
     "automation_required",
+    "browser_refused",
     "security_unavailable",
     "short_token_required",
     "cell_unavailable",
@@ -42,12 +67,20 @@ _REFUSAL_CODES = {
     "automation_key_changed",
     "automation_revoked",
     "invalid_arguments",
-    "action_unavailable",
 }
 
 
 class Refused(ValueError):
     """A locally diagnosed input, identity or preflight failure."""
+
+
+class RateLimited(Refused):
+    """A 429 answer: the call was refused before any work and may be run again later."""
+
+
+class Unready(Refused):
+    """The router's census names a cell that `loom cell automation` has not provisioned,
+    or one whose attach has not finished; the message names the cell and the next step."""
 
 
 def _refuse() -> Refused:
@@ -63,13 +96,8 @@ def _encoded(value: Any) -> bytes:
 
 def _object(raw: bytes) -> dict[str, Any]:
     try:
-        value = json.loads(
-            raw.decode("utf-8"),
-            object_pairs_hook=history._pairs,
-            parse_constant=history._constant,
-            parse_float=history._float,
-        )
-    except (ValueError, UnicodeError, RecursionError):
+        value = decode_json(raw.decode("utf-8"))
+    except ValueError:
         raise _refuse() from None
     if type(value) is not dict:
         raise _refuse()
@@ -89,11 +117,11 @@ def _object(raw: bytes) -> dict[str, Any]:
     return value
 
 
-def _version(value: Any) -> bool:
+def known_version(value: Any) -> bool:
     return type(value) is int and value == 1
 
 
-def _origin(value: str) -> str:
+def checked_origin(value: str) -> str:
     if type(value) is not str or len(value) > 512 or not value.isascii():
         raise _refuse()
     try:
@@ -144,7 +172,7 @@ def _manifest(path: Path) -> dict[str, Any]:
     ):
         raise _refuse()
     if (
-        not _version(value["version"])
+        not known_version(value["version"])
         or type(value["keys"]) is not list
         or not 1 <= len(value["keys"]) <= 4096
     ):
@@ -156,7 +184,7 @@ def _manifest(path: Path) -> dict[str, Any]:
     for row in value["keys"]:
         if type(row) is not dict or row.keys() != {"cell", "deployment_id", "key_file"}:
             raise _refuse()
-        if not history._text(row["cell"], 32) or not history._text(row["deployment_id"], 256):
+        if not is_cell_name(row["cell"]) or not is_identity(row["deployment_id"]):
             raise _refuse()
         identity = (row["cell"], row["deployment_id"])
         if identity in keys:
@@ -176,7 +204,7 @@ def _router_token(manifest: dict[str, Any]) -> str:
     return token
 
 
-def _tls(manifest: dict[str, Any]) -> ssl.SSLContext:
+def tls_context(manifest: dict[str, Any]) -> ssl.SSLContext:
     if "ca_file" not in manifest:
         return ssl.create_default_context()
     try:
@@ -187,7 +215,7 @@ def _tls(manifest: dict[str, Any]) -> ssl.SSLContext:
         raise _refuse() from None
 
 
-async def _request(
+async def request_json(
     client: httpx.AsyncClient,
     method: str,
     url: str,
@@ -199,7 +227,7 @@ async def _request(
     form: dict[str, str] | None = None,
     action: bool = False,
 ) -> tuple[int, dict[str, Any]]:
-    remaining = min(35.0 if action else 15.0, deadline - time.monotonic())
+    remaining = min(_ACTION_WAIT_S if action else 15.0, deadline - time.monotonic())
     if remaining <= 0:
         raise _refuse()
     headers = {"Accept": "application/json", "Accept-Encoding": "identity"}
@@ -210,7 +238,7 @@ async def _request(
     arguments: dict[str, Any] = {"headers": headers, "timeout": remaining}
     if body is not None:
         encoded = _encoded(body)
-        if len(encoded) > 65536:
+        if len(encoded) > _BODY_LIMIT:
             raise _refuse()
         arguments["content"] = encoded
         headers["Content-Type"] = "application/json"
@@ -219,6 +247,8 @@ async def _request(
     async with asyncio.timeout(remaining):
         # A local deadline stops admission, not a remote handler already given work.
         async with client.stream(method, url, **arguments) as response:
+            if response.status_code == 429:
+                raise RateLimited("Cell administration rate limited")
             if response.headers.get("content-encoding", "identity").lower() != "identity":
                 raise _refuse()
             length = response.headers.get("content-length")
@@ -237,18 +267,20 @@ async def _request(
             return response.status_code, _object(bytes(raw))
 
 
-def _target(value: dict[str, Any]) -> dict[str, Any]:
-    history._target(value)
-    if re.fullmatch(r"[a-z0-9-]{1,32}", value["cell"]) is None:
+def _target(value: Any) -> dict[str, Any]:
+    if type(value) is not dict:
         raise _refuse()
-    _origin(value["origin"])
-    return value
+    # A newer router may add fields; the run stores and compares the ones it knows.
+    target = {key: value[key] for key in history.TARGET_KEYS if key in value}
+    history.check_target(target)
+    checked_origin(target["origin"])
+    return target
 
 
 async def _census(
     client: httpx.AsyncClient, router: str, token: str, deadline: float
 ) -> list[dict[str, Any]]:
-    status, answer = await _request(
+    status, answer = await request_json(
         client,
         "GET",
         router + "/cells/v1/operator/cells",
@@ -256,16 +288,38 @@ async def _census(
         limit=4 * 1024 * 1024,
         deadline=deadline,
     )
-    if status != 200 or answer.keys() != {"version", "cells"} or not _version(answer["version"]):
+    if (
+        status == 404
+        and answer.get("code") == "ADMINISTRATION_UNPROVISIONED"
+        and is_cell_name(answer.get("cell"))
+    ):
+        raise Unready(
+            f"Cell {answer['cell']} has no administration identities; "
+            "run `loom cell automation` for it, then run this again (with --resume once "
+            "an outcome file exists)"
+        )
+    if (
+        status == 409
+        and answer.get("code") == "CELL_NOT_READY"
+        and is_cell_name(answer.get("cell"))
+    ):
+        raise Unready(
+            f"Cell {answer['cell']} is not serving and enforced yet; run this again once it "
+            "is (with --resume once an outcome file exists)"
+        )
+    if (
+        status != 200
+        or not {"version", "cells"} <= answer.keys()
+        or not known_version(answer["version"])
+    ):
         raise _refuse()
-    rows = answer["cells"]
-    if type(rows) is not list or not 1 <= len(rows) <= 4096:
+    if type(answer["cells"]) is not list or not 1 <= len(answer["cells"]) <= 4096:
         raise _refuse()
+    rows = [_target(row) for row in answer["cells"]]
     cells: set[str] = set()
     deployments: set[str] = set()
     origins: set[str] = set()
     for row in rows:
-        _target(row)
         if row["cell"] in cells or row["deployment_id"] in deployments or row["origin"] in origins:
             raise _refuse()
         cells.add(row["cell"])
@@ -280,44 +334,26 @@ async def _point(
     endpoint = (
         router + "/cells/v1/operator/cells/" + quote(target["cell"], safe="") + "/administration"
     )
-    status, answer = await _request(
+    status, answer = await request_json(
         client, "GET", endpoint, bearer=token, limit=256 * 1024, deadline=deadline
     )
     if (
         status != 200
-        or answer.keys() != {"version", "cell"}
-        or not _version(answer["version"])
+        or not {"version", "cell"} <= answer.keys()
+        or not known_version(answer["version"])
         or _target(answer["cell"]) != target
     ):
         raise _refuse()
 
 
-def _assertion(pem: bytes, target: dict[str, Any], endpoint: str) -> str:
-    automation, recovery = target["automation"], target["recovery"]
-    if automation["thumbprint"] == recovery["thumbprint"] or automation["name"] == recovery["name"]:
-        raise _refuse()
-    return bot_assertion(
-        pem, name=automation["name"], thumbprint=automation["thumbprint"], endpoint=endpoint
-    )
-
-
-def bot_assertion(pem: bytes, *, name: str, thumbprint: str, endpoint: str) -> str:
-    """Sign for one explicitly selected bot after checking its public key identity."""
-    import jwt
+def bot_signing_key(pem: bytes, thumbprint: str) -> tuple[Any, str]:
+    """Load a bot's private key and its JWT algorithm; refuse a key whose public
+    thumbprint is not `thumbprint`."""
     from cryptography.exceptions import UnsupportedAlgorithm
     from cryptography.hazmat.primitives.asymmetric import ec, ed25519, rsa
     from cryptography.hazmat.primitives.serialization import load_pem_private_key
     from jwt.algorithms import ECAlgorithm, OKPAlgorithm, RSAAlgorithm
 
-    if (
-        not history._text(name, 256)
-        or type(thumbprint) is not str
-        or re.fullmatch(r"[A-Za-z0-9_-]{43}", thumbprint) is None
-        or type(endpoint) is not str
-        or not endpoint.endswith("/oauth/token")
-    ):
-        raise _refuse()
-    _origin(endpoint[: -len("/oauth/token")])
     try:
         key = load_pem_private_key(pem, password=None)
     except (ValueError, TypeError, UnsupportedAlgorithm):
@@ -336,6 +372,22 @@ def bot_assertion(pem: bytes, *, name: str, thumbprint: str, endpoint: str) -> s
     )
     if actual_thumbprint != thumbprint:
         raise _refuse()
+    return key, algorithm
+
+
+def bot_assertion(pem: bytes, *, name: str, thumbprint: str, endpoint: str) -> str:
+    """Sign for one explicitly selected bot after checking its public key identity."""
+    import jwt
+
+    if (
+        not is_identity(name)
+        or not is_thumbprint(thumbprint)
+        or type(endpoint) is not str
+        or not endpoint.endswith("/oauth/token")
+    ):
+        raise _refuse()
+    checked_origin(endpoint[: -len("/oauth/token")])
+    key, algorithm = bot_signing_key(pem, thumbprint)
     now = int(time.time())
     claims = {
         "iss": name,
@@ -348,18 +400,11 @@ def bot_assertion(pem: bytes, *, name: str, thumbprint: str, endpoint: str) -> s
     return jwt.encode(claims, key, algorithm=algorithm, headers={"kid": thumbprint})
 
 
-def _access(answer: dict[str, Any], target: dict[str, Any], issued: float) -> tuple[str, float]:
-    return bot_access(answer, target["automation"]["name"], issued)
-
-
 def bot_access(answer: dict[str, Any], name: str, issued: float) -> tuple[str, float]:
     """Bound the normal token response for an explicitly selected bot."""
     import jwt
 
-    if (
-        not history._text(name, 256)
-        or not {"access_token", "token_type", "expires_in"} <= answer.keys()
-    ):
+    if not is_identity(name) or not {"access_token", "token_type", "expires_in"} <= answer.keys():
         raise _refuse()
     token, lifetime = answer["access_token"], answer["expires_in"]
     if (
@@ -368,7 +413,7 @@ def bot_access(answer: dict[str, Any], name: str, issued: float) -> tuple[str, f
         or any(ord(char) < 33 or ord(char) > 126 for char in token)
         or answer["token_type"] != "Bearer"
         or type(lifetime) is not int
-        or not 30 <= lifetime <= 60
+        or not DISPATCH_NEEDS_S <= lifetime <= TOKEN_LIFETIME_S
     ):
         raise _refuse()
     try:
@@ -376,17 +421,18 @@ def bot_access(answer: dict[str, Any], name: str, issued: float) -> tuple[str, f
     except jwt.PyJWTError:
         raise _refuse() from None
     # TLS and the server's normal verification supply authority, never this unverified view.
+    # The token is judged by its own lifetime, not by this machine's wall clock, which
+    # may differ from the cell's; the time left is counted on the monotonic clock.
     expires, starts = claims.get("exp"), claims.get("iat")
     if (
         type(expires) is not int
         or type(starts) is not int
-        or not 0 < expires - starts <= 60
-        or not 30 <= expires - time.time() <= 60
+        or not DISPATCH_NEEDS_S <= expires - starts <= TOKEN_LIFETIME_S
         or claims.get("sub") != "sa:" + name
     ):
         raise _refuse()
-    end = min(issued + lifetime, time.monotonic() + expires - time.time())
-    if end - time.monotonic() < 30:
+    end = issued + min(lifetime, expires - starts)
+    if end - time.monotonic() < DISPATCH_NEEDS_S:
         raise _refuse()
     return token, end
 
@@ -395,7 +441,7 @@ async def _token(
     client: httpx.AsyncClient, target: dict[str, Any], key_file: Path, deadline: float
 ) -> tuple[str, float]:
     origin = target["origin"]
-    status, metadata = await _request(
+    status, metadata = await request_json(
         client,
         "GET",
         origin + "/.well-known/oauth-authorization-server",
@@ -410,9 +456,12 @@ async def _token(
     ):
         raise _refuse()
     pem = history.read_private(key_file, 65536)
-    assertion = _assertion(pem, target, endpoint)
+    automation = target["automation"]
+    assertion = bot_assertion(
+        pem, name=automation["name"], thumbprint=automation["thumbprint"], endpoint=endpoint
+    )
     issued = time.monotonic()
-    status, answer = await _request(
+    status, answer = await request_json(
         client,
         "POST",
         endpoint,
@@ -423,12 +472,12 @@ async def _token(
             "client_id": target["automation"]["name"],
             "client_assertion_type": "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
             "client_assertion": assertion,
-            "expires_in": "60",
+            "expires_in": str(TOKEN_LIFETIME_S),
         },
     )
     if status != 200:
         raise _refuse()
-    return _access(answer, target, issued)
+    return bot_access(answer, target["automation"]["name"], issued)
 
 
 def _context(target: dict[str, Any], state: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -448,13 +497,9 @@ def _context(target: dict[str, Any], state: dict[str, Any] | None = None) -> dic
 
 
 def _same_context(actual: Any, expected: dict[str, Any]) -> bool:
-    return (
-        type(actual) is dict
-        and actual.keys() == expected.keys()
-        and all(
-            type(actual[key]) is type(value) and actual[key] == value
-            for key, value in expected.items()
-        )
+    return type(actual) is dict and all(
+        key in actual and type(actual[key]) is type(value) and actual[key] == value
+        for key, value in expected.items()
     )
 
 
@@ -462,32 +507,37 @@ async def _capability(
     client: httpx.AsyncClient, target: dict[str, Any], token: str, action: str, deadline: float
 ) -> None:
     context = _context(target)
-    status, answer = await _request(
+    status, answer = await request_json(
         client,
         "POST",
         target["origin"] + "/v1/admin/cell.capabilities",
         bearer=token,
         body={"context": context},
-        limit=8192,
+        limit=_CAPABILITIES_LIMIT,
         deadline=deadline,
     )
-    if (
-        status != 200
-        or answer.keys() != {"version", "context", "actions", "limits"}
-        or not _version(answer["version"])
-        or not _same_context(answer["context"], context)
-        or answer["limits"] != _LIMITS
-    ):
+    if status != 200 or not {"version", "context", "actions", "limits"} <= answer.keys():
         raise _refuse()
-    actions = answer["actions"]
+    limits, actions = answer["limits"], answer["actions"]
+    # A newer cell may list more actions and a wider max_body_bytes; a larger
+    # action_timeout_s or max_response_bytes refuses.
     if (
-        type(actions) is not list
-        or len(actions) > 12
-        or any(type(item) is not str or item not in history._ACTIONS for item in actions)
-        or len(set(actions)) != len(actions)
+        not known_version(answer["version"])
+        or not _same_context(answer["context"], context)
+        or type(limits) is not dict
+        or not _ordered(limits.get("action_timeout_s"), _ACTION_TIMEOUT_S)
+        or not _ordered(_BODY_LIMIT, limits.get("max_body_bytes"))
+        or not _ordered(limits.get("max_response_bytes"), _ACTION_LIMIT)
+        or type(actions) is not list
+        or len(actions) > 1024
         or action not in actions
     ):
         raise _refuse()
+
+
+def _ordered(low: Any, high: Any) -> bool:
+    numbers = (int, float)
+    return type(low) in numbers and type(high) in numbers and 0 < low <= high
 
 
 def _completion(
@@ -503,8 +553,8 @@ def _completion(
         "result",
     }
     if (
-        answer.keys() != required
-        or not _version(answer["version"])
+        not required <= answer.keys()
+        or not known_version(answer["version"])
         or answer["status"] != "completed"
         or not _same_context(answer["context"], _context(target, state))
         or answer["action"] != state["command"]["action"]
@@ -514,266 +564,37 @@ def _completion(
         if type(answer[key]) is not str or re.fullmatch(r"[0-9a-f]{64}", answer[key]) is None:
             raise _refuse()
     _result(answer["action"], answer["result"], state["command"]["arguments"])
-    value = {
-        key: answer[key]
-        for key in ("version", "context", "action", "started_audit", "completed_audit")
-    }
+    value = {key: answer[key] for key in ("version", "action", "started_audit", "completed_audit")}
+    # A newer cell may echo more context fields; the state file keeps the ones sent.
+    value["context"] = _context(target, state)
     value["result_digest"] = hashlib.sha256(_encoded(answer["result"])).hexdigest()
     if len(_encoded(value)) > 2048:
         raise _refuse()
     return value
 
 
-def _setting(row: Any) -> None:
-    keys = {"name", "env", "value", "default", "source", "live", "description"}
-    if type(row) is not dict or row.keys() != keys or len(_encoded(row)) > 16384:
-        raise _refuse()
-    if (
-        not history._text(row["name"], 256)
-        or not history._text(row["env"], 512)
-        or type(row["description"]) is not str
-        or row["live"] is not True
-        or type(row["source"]) is not str
-        or row["source"]
-        not in {"override", "dashboard", "env", "env_file", "settings_file", "inferred", "default"}
-    ):
-        raise _refuse()
-
-
-def _settings_result(action: str, value: dict[str, Any], arguments: dict[str, Any]) -> None:
-    if action == "settings_set":
-        if value.keys() != {"ok", "setting"} or value["ok"] is not True:
-            raise _refuse()
-        _setting(value["setting"])
-        if value["setting"]["name"] != arguments["name"]:
-            raise _refuse()
-        return
-    field = "settings" if action == "settings_list" else "changes"
-    maximum = 4096 if field == "settings" else arguments["limit"]
-    if value.keys() != {field} or type(value[field]) is not list or len(value[field]) > maximum:
-        raise _refuse()
-    if field == "changes" and len(_encoded(value)) > 512 * 1024:
-        raise _refuse()
-    names: set[str] = set()
-    for row in value[field]:
-        if field == "settings":
-            _setting(row)
-            if not row["name"].startswith(arguments["prefix"]) or row["name"] in names:
-                raise _refuse()
-            names.add(row["name"])
-        else:
-            keys = {"ts", "actor", "name", "value", "previous", "previous_source", "cleared"}
-            if (
-                type(row) is not dict
-                or row.keys() != keys
-                or len(_encoded(row)) > 16384
-                or row["name"] != arguments["name"]
-                or not history._text(row["actor"], 512)
-                or not history._text(row["ts"], 64)
-                or type(row["cleared"]) is not bool
-                or (
-                    row["previous_source"] is not None
-                    and not history._text(row["previous_source"], 32)
-                )
-            ):
-                raise _refuse()
-
-
-def _rate_result(value: dict[str, Any], arguments: dict[str, Any]) -> None:
-    keys = {"ok", "scope", "key", "op_class", "capacity", "rate", "cleared"}
-    if (
-        value.keys() != keys
-        or value["ok"] is not True
-        or value["scope"] != "namespace"
-        or value["key"] != arguments["namespace"]
-        or value["op_class"] != arguments["op_class"]
-    ):
-        raise _refuse()
-    if arguments["clear"]:
-        if (
-            value["cleared"] is not True
-            or value["capacity"] is not None
-            or value["rate"] is not None
-        ):
-            raise _refuse()
-    elif value["cleared"] is not None or any(
-        type(value[key]) not in {int, float} or value[key] != arguments[key]
-        for key in ("capacity", "rate")
-    ):
-        raise _refuse()
-
-
-def _budget_result(value: dict[str, Any], arguments: dict[str, Any]) -> None:
-    keys = {"ok", "op", "budget_ms", "cleared", "consumer", "budget"}
-    if (
-        value.keys() != keys
-        or value["ok"] is not True
-        or value["op"] != arguments["op"]
-        or value["consumer"] != arguments["consumer"]
-    ):
-        raise _refuse()
-    if arguments["clear"]:
-        if (
-            value["cleared"] is not True
-            or value["budget_ms"] is not None
-            or value["budget"] is not None
-        ):
-            raise _refuse()
-        return
-    expected = arguments["budget"] if arguments["budget"] is not None else arguments["budget_ms"]
-    if (
-        value["cleared"] is not None
-        or value["budget_ms"] != arguments["budget_ms"]
-        or type(value["budget_ms"]) is not type(arguments["budget_ms"])
-        or value["budget"] != (expected if arguments["consumer"] is not None else None)
-        or type(value["budget"])
-        is not type(expected if arguments["consumer"] is not None else None)
-    ):
-        raise _refuse()
-
-
-def _timestamp(value: Any) -> None:
-    if not history._text(value, 64) or "T" not in value:
-        raise _refuse()
-    try:
-        datetime.fromisoformat(value)
-    except ValueError:
-        raise _refuse() from None
-
-
-def _signing_result(action: str, value: dict[str, Any], arguments: dict[str, Any]) -> None:
-    if action == "signing_keys_retire":
-        if (
-            value.keys() != {"kid", "retired"}
-            or value["kid"] != arguments["kid"]
-            or type(value["retired"]) is not bool
-        ):
-            raise _refuse()
-        return
-    if action == "signing_keys_rotate":
-        if (
-            value.keys() != {"kid", "algorithm", "activate_at"}
-            or not history._text(value["kid"], 256)
-            or value["algorithm"] != arguments["algorithm"]
-        ):
-            raise _refuse()
-        _timestamp(value["activate_at"])
-        return
-    if value.keys() != {"keys"} or type(value["keys"]) is not list or len(value["keys"]) > 128:
-        raise _refuse()
-    kids: set[str] = set()
-    for row in value["keys"]:
-        if (
-            type(row) is not dict
-            or row.keys() != {"kid", "algorithm", "created_at", "activate_at", "retired_at"}
-            or not history._text(row["kid"], 256)
-            or row["kid"] in kids
-            or type(row["algorithm"]) is not str
-            or row["algorithm"] not in {"HS256", "RS256"}
-            or len(_encoded(row)) > 16384
-        ):
-            raise _refuse()
-        kids.add(row["kid"])
-        _timestamp(row["created_at"])
-        _timestamp(row["activate_at"])
-        if row["retired_at"] is not None:
-            _timestamp(row["retired_at"])
-
-
-def _policy_text(value: Any, maximum: int, *, empty: bool = False) -> bool:
-    return type(value) is str and (empty or bool(value)) and len(value.encode("utf-8")) <= maximum
-
-
-def _blacklist_result(action: str, value: dict[str, Any], arguments: dict[str, Any]) -> None:
-    if action == "blacklist_global_add":
-        if (
-            value.keys() != {"pattern_id", "created_at"}
-            or value["pattern_id"] != arguments["pattern_id"]
-        ):
-            raise _refuse()
-        _timestamp(value["created_at"])
-        return
-    if (
-        value.keys() != {"rows", "truncated"}
-        or type(value["rows"]) is not list
-        or len(value["rows"]) > arguments["limit"]
-        or type(value["truncated"]) is not bool
-    ):
-        raise _refuse()
-    identities: set[str] = set()
-    for row in value["rows"]:
-        if (
-            type(row) is not dict
-            or row.keys()
-            != {
-                "pattern_id",
-                "pattern",
-                "pattern_type",
-                "reason",
-                "created_by",
-                "hit_count",
-                "last_hit_at",
-                "created_at",
-            }
-            or not history._uuid(row["pattern_id"])
-            or row["pattern_id"] in identities
-            or not _policy_text(row["pattern"], 32768)
-            or type(row["pattern_type"]) is not str
-            or row["pattern_type"] not in {"substring", "regex"}
-            or not _policy_text(row["reason"], 32768, empty=True)
-            or not _policy_text(row["created_by"], 32768, empty=True)
-            or type(row["hit_count"]) is not int
-            or not 0 <= row["hit_count"] <= 2**64 - 1
-        ):
-            raise _refuse()
-        identities.add(row["pattern_id"])
-        _timestamp(row["created_at"])
-        if row["last_hit_at"] is not None:
-            _timestamp(row["last_hit_at"])
-
-
-def _subject_result(value: dict[str, Any], arguments: dict[str, Any]) -> None:
-    if (
-        value.keys()
-        != {"subject", "recorded", "already_revoked", "outright", "cutoff", "sessions", "tokens"}
-        or value["subject"] != arguments["subject"].strip()
-        or value["recorded"] is not True
-        or type(value["already_revoked"]) is not bool
-        or value["outright"] is not True
-        or value["cutoff"] is not None
-        or type(value["sessions"]) is not int
-        or value["sessions"] < 0
-        or type(value["tokens"]) is not int
-        or value["tokens"] < 0
-    ):
-        raise _refuse()
-
-
 def _result(action: str, value: Any, arguments: dict[str, Any]) -> None:
-    if type(value) is not dict or len(_encoded(value)) > _ACTION_LIMIT:
+    """A completed mutation is its status and audit hashes; a read must also print."""
+    # request_json capped the answer's bytes at _ACTION_LIMIT, as the cell measured it.
+    if type(value) is not dict:
         raise _refuse()
-    if action in {"settings_list", "settings_set", "settings_history"}:
-        _settings_result(action, value, arguments)
-    elif action == "ratelimit_namespace_set":
-        _rate_result(value, arguments)
-    elif action == "budget_set":
-        _budget_result(value, arguments)
-    elif action in {"signing_keys_list", "signing_keys_rotate", "signing_keys_retire"}:
-        _signing_result(action, value, arguments)
-    elif action in {"blacklist_global_add", "blacklist_global_list"}:
-        _blacklist_result(action, value, arguments)
-    elif action == "subject_revoke":
-        _subject_result(value, arguments)
-    else:
-        # An unimplemented adapter cannot become completed through an arbitrary result.
+    if action not in _READ_ROWS:
+        return
+    field, keys = _READ_ROWS[action]
+    rows = value.get(field)
+    if (
+        type(rows) is not list
+        or len(rows) > arguments.get("limit", len(rows))
+        or any(type(row) is not dict or not keys <= row.keys() for row in rows)
+    ):
         raise _refuse()
 
 
 def _no_action(answer: dict[str, Any], target: dict[str, Any], state: dict[str, Any]) -> str | None:
     required = {"version", "status", "phase", "context", "action", "code"}
     if (
-        answer.keys() == required
-        and _version(answer["version"])
+        required <= answer.keys()
+        and known_version(answer["version"])
         and answer["status"] == "refused"
         and _same_context(answer["context"], _context(target, state))
         and answer["action"] == state["command"]["action"]
@@ -795,8 +616,7 @@ def _adopt(
     if state is None:
         if command is None:
             raise _refuse()
-        state = history.new_state(command, targets=targets, run_id=str(uuid.uuid4()))
-        state["router"] = router
+        state = history.new_state(command, router=router, targets=targets, run_id=str(uuid.uuid4()))
         history.write_state(path, state, exclusive=True)
         return state
     if history.has_uncertainty(state) or state["router"] != router or command is not None:
@@ -832,6 +652,11 @@ def _mark(
     outcome.update(status=status, code=code, completion=completion)
 
 
+def _deadline_reached() -> None:
+    # The cell it stops before was not marked dispatching, so it stays pending for --resume.
+    print("The run reached its one-hour deadline; continue it with --resume", file=sys.stderr)
+
+
 async def _cell(
     client: httpx.AsyncClient,
     target: dict[str, Any],
@@ -848,29 +673,40 @@ async def _cell(
             client, target, manifest["keys"][(target["cell"], target["deployment_id"])], deadline
         )
         await _capability(client, target, token, state["command"]["action"], deadline)
-        if min(token_end, deadline) - time.monotonic() < 35:
+        if deadline - time.monotonic() < DISPATCH_NEEDS_S:
+            _deadline_reached()
+            return False
+        if token_end - time.monotonic() < DISPATCH_NEEDS_S:
             raise _refuse()
         preview = _context(target, state)
         preview["attempt"] += 1
-        if len(_encoded({"context": preview, **state["command"]["arguments"]})) > 65536:
+        # Reached only by a context larger than CONTEXT_BYTES, which a test pins; it then
+        # records PREFLIGHT_REFUSED, not an unsettled outcome for a body request_json would
+        # refuse to send.
+        if len(_encoded({"context": preview, **state["command"]["arguments"]})) > _BODY_LIMIT:
             raise _refuse()
-    except Exception:  # noqa: BLE001 — preflight has invoked no administration business helper
-        _mark(state, target, "known-no-action", code="PREFLIGHT_REFUSED")
+    except Exception as e:  # noqa: BLE001 — preflight has invoked no administration business helper
+        # A request the run's deadline cut short leaves the cell pending, as above.
+        if deadline - time.monotonic() < DISPATCH_NEEDS_S:
+            _deadline_reached()
+            return False
+        refusal = history.RATE_LIMITED if isinstance(e, RateLimited) else history.PREFLIGHT_REFUSED
+        _mark(state, target, "known-no-action", code=refusal)
         history.write_state(path, state)
-        print(target["cell"] + " known-no-action PREFLIGHT_REFUSED", file=sys.stderr)
+        print(target["cell"] + " known-no-action " + refusal, file=sys.stderr)
         return False
     _mark(state, target, "dispatching")
     history.write_state(path, state)
     body = {"context": _context(target, state), **state["command"]["arguments"]}
     try:
-        status, answer = await _request(
+        status, answer = await request_json(
             client,
             "POST",
             target["origin"] + "/v1/admin/cell." + state["command"]["action"],
             bearer=token,
             body=body,
             limit=_ACTION_LIMIT,
-            deadline=min(deadline, time.monotonic() + 35),
+            deadline=min(deadline, time.monotonic() + _ACTION_WAIT_S),
             action=True,
         )
         code = _no_action(answer, target, state)
@@ -879,7 +715,9 @@ async def _cell(
         completion = _completion(answer, target, state) if code is None else None
     except Exception:  # noqa: BLE001 — every post-send failure must retain uncertain completion
         outcome_status = "UNSETTLED" if state["command"]["mutating"] else "known-no-action"
-        code = "COMPLETION_UNKNOWN" if state["command"]["mutating"] else "READ_INCOMPLETE"
+        code = (
+            history.COMPLETION_UNKNOWN if state["command"]["mutating"] else history.READ_INCOMPLETE
+        )
         _mark(state, target, outcome_status, code=code)
         history.write_state(path, state)
         print(target["cell"] + " " + outcome_status + " " + code, file=sys.stderr)
@@ -906,16 +744,11 @@ async def _execute(
 ) -> int:
     import httpx
 
-    if state is not None:
-        history.resume_read(state_path, state)
-    if state is not None and history.has_uncertainty(state):
-        print("UNSETTLED: an earlier action has no confirmed completion", file=sys.stderr)
-        return 1
     deadline = time.monotonic() + 3600
-    router = _origin(router)
+    router = checked_origin(router)
     manifest = _manifest(credentials)
     token = _router_token(manifest)
-    transport = httpx.AsyncHTTPTransport(verify=_tls(manifest), retries=0, trust_env=False)
+    transport = httpx.AsyncHTTPTransport(verify=tls_context(manifest), retries=0, trust_env=False)
     async with httpx.AsyncClient(
         transport=transport, trust_env=False, follow_redirects=False, timeout=15.0
     ) as client:
@@ -926,7 +759,9 @@ async def _execute(
         for target in targets:
             if state["outcomes"][target["cell"]]["status"] == "completed":
                 continue
-            if time.monotonic() >= deadline:
+            # A cell given less than an action's wait stays pending for --resume.
+            if deadline - time.monotonic() < DISPATCH_NEEDS_S:
+                _deadline_reached()
                 return 1
             if not await _cell(
                 client, target, state, manifest, router, token, state_path, deadline
@@ -955,6 +790,9 @@ def execute(
     """
     try:
         return asyncio.run(_execute(router, credentials, state_path, command, state))
+    except Unready as e:
+        print(e, file=sys.stderr)
+        return 1
     except Exception:  # noqa: BLE001 — custody and transport failures must never print private details
         print("Cell administration stopped without complete confirmation", file=sys.stderr)
         return 1

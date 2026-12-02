@@ -25,7 +25,7 @@ async def provision(
 
     row = await cell_control.request(router, args.cell, transport, "", method="GET")
     if reason := cell_admin.provisioning_refusal(row):
-        raise cell_control._refused(reason)
+        raise cell_control.refused(reason)
     if row["state"] == "attaching":
         await cell_control.check_lock(owner.conn)
         await cell_control.paired(owner.conn, row)
@@ -38,37 +38,32 @@ async def provision(
             "own": {"current_fp": row["current_fp"], "next_fp": row["next_fp"]},
         }
         if json.dumps(local, sort_keys=True) != json.dumps(expected_local, sort_keys=True):
-            raise cell_control._refused("local prepared state differs from the directory")
-    row = await cell_control.claim(owner.conn, call, row)
+            raise cell_control.refused("local prepared state differs from the directory")
     automation = cell_bot_proof.BotKey(
         args.automation_bot, args.automation_thumbprint, args.automation_key
     )
     recovery = cell_bot_proof.BotKey(args.recovery_bot, args.recovery_thumbprint, args.recovery_key)
+    # Every local check runs before the claim, which rotates the cell's control generation.
+    inputs = cell_bot_proof.read_inputs(
+        row["cell"], row["deployment_id"], row["host"], automation, recovery, args.ca_file
+    )
+    row = await cell_control.claim(owner.conn, call, row)
     bots = await owner.call(
-        lambda: cell_bot_proof.prove_pair(
-            cell=row["cell"],
-            deployment_id=row["deployment_id"],
-            origin="https://" + row["host"],
-            automation=automation,
-            recovery=recovery,
-            ca_file=args.ca_file,
-        ),
+        lambda: cell_bot_proof.prove_pair(inputs),
         total_s=35.0,
     )
     public = cell_admin.public_pair(json.dumps(bots, ensure_ascii=True, separators=(",", ":")))
     answer = await cell_control.mutate(owner.conn, call, row, "/administration", {"bots": bots})
     expected = {"version": 1, "cell": row["cell"], "deployment_id": row["deployment_id"], **public}
     if answer != expected:
-        raise cell_control._refused(
-            "automation metadata reply unknown: stop and read the directory"
-        )
+        raise cell_control.refused("automation metadata reply unknown: stop and read the directory")
     return answer
 
 
 def command(args: argparse.Namespace) -> int:
     from server.cli import cell
 
-    router = cell._cell_router(args)
+    router = cell.cell_router(args)
     if isinstance(router, int):
         return router
     try:

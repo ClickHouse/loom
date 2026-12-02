@@ -433,6 +433,7 @@ ROUTES: dict[str, str] = {
     "/v1/admin/budget.set POST": "a per-cell budget setting row, not tenant data",
     "/v1/admin/budget.violations POST": "a platform admin's read: an org the cell does not hold has no rows",
     "/v1/admin/cell.capabilities POST": "the verified cell's administration contract, not tenant data",
+    "/v1/admin/cell.bot_identity POST": "the calling bot's own public identity, not tenant data",
     "/v1/admin/cell.settings_list POST": "the cell's non-secret runtime settings",
     "/v1/admin/cell.settings_set POST": "one live setting of this cell, not tenant data",
     "/v1/admin/cell.settings_history POST": "the cell's live-setting history",

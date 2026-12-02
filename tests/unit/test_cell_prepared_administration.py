@@ -162,11 +162,14 @@ async def test_native_prepared_pair_preserves_local_claim_and_both_key_proofs(mo
             }
         return row
 
-    async def prove(**kwargs):
+    def read_inputs(cell, deployment_id, host, automation, recovery, ca_file):
+        assert (cell, deployment_id, host) == ("eu-1", "dep-1", "loom.example")
+        assert automation.name == "automation" and recovery.name == "recovery"
+        return "inputs"
+
+    async def prove(inputs):
         events.append("proof")
-        assert kwargs["origin"] == "https://loom.example"
-        assert kwargs["deployment_id"] == "dep-1"
-        assert kwargs["automation"].name == "automation" and kwargs["recovery"].name == "recovery"
+        assert inputs == "inputs"
         if kind == "proof-fails":
             raise ValueError("proof refused")
         return pair()
@@ -175,6 +178,7 @@ async def test_native_prepared_pair_preserves_local_claim_and_both_key_proofs(mo
     monkeypatch.setattr(cell_control, "paired", AsyncMock())
     monkeypatch.setattr(cell_control, "check_lock", AsyncMock())
     monkeypatch.setattr(cell_bot_proof, "prove_pair", prove)
+    monkeypatch.setattr(cell_bot_proof, "read_inputs", read_inputs)
     args = argparse.Namespace(
         cell="eu-1",
         automation_bot="automation",
@@ -208,8 +212,8 @@ def test_prepared_target_is_explicit_and_does_not_open_each_census():
         current_digest="a" * 64,
         next_digest=None,
     )
-    with pytest.raises(cell_admin.InvalidAdministration):
-        cell_admin.census([row])
+    with pytest.raises(cell_admin.NotReady):
+        cell_admin.target(row)
     target = cell_admin.target(row, prepared=True)
     assert target["state"] == "attaching" and target["mode"] == "enforced"
     assert target["origin"] == "https://loom.example"

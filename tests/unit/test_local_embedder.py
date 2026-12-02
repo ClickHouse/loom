@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import logging
 import math
 import sys
 from pathlib import Path
@@ -410,6 +411,68 @@ def test_onnx_threads_stay_within_the_cpu_quota(
     monkeypatch.setattr(web_workers, "cpu_limit", limit)
     monkeypatch.setattr(emb.settings, "web_workers", 1)
     assert local.onnx_threads() == 2
+
+
+@pytest.mark.asyncio
+async def test_a_bulk_process_embeds_one_text_per_inference_on_its_share_of_the_cpus(
+    _stub_fastembed, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """`one_thread_streams`: a one-thread session, every text its own inference whatever
+    the batch size setting, as many side by side as the process's share of the CPUs."""
+    import array
+    import threading
+
+    from server.core import web_workers
+
+    # An inference returns once four are in flight; twelve texts pass it three times.
+    four_in_flight = threading.Barrier(4, timeout=30)
+    lock, running = threading.Lock(), {"now": 0, "peak": 0, "threads": 0}
+
+    class _Gated(_StubTextEmbedding):
+        def embed(self, texts, *, batch_size):
+            with lock:
+                running["now"] += 1
+                running["peak"] = max(running["peak"], running["now"])
+                running["threads"] = self.threads
+                type(self).calls.append(list(texts))
+                type(self).batch_sizes.append(batch_size)
+            four_in_flight.wait()
+            with lock:
+                running["now"] -= 1
+            return [array.array("f", [float(len(t)), 1.0]) for t in texts]
+
+    monkeypatch.setattr(_stub_fastembed, "TextEmbedding", _Gated)
+    monkeypatch.setattr(web_workers, "cpu_limit", lambda: 8)
+    monkeypatch.setattr(settings, "local_embedding_batch_size", 16)
+    e = local_mod.LocalEmbedder(spec="local")
+    with caplog.at_level(logging.INFO, logger=local_mod.__name__):
+        e.one_thread_streams(2)
+    assert caplog.messages == [
+        "local embedder local embeds on one-thread streams (streams=4, processes=2)"
+    ]
+    texts = ["x" * n for n in range(1, 13)]
+    out = await e.embed_many([*texts[:6], "  ", *texts[6:]])
+    assert sorted(_Gated.calls) == sorted([t] for t in texts), "one inference per text"
+    assert set(_Gated.batch_sizes) == {1}
+    assert running["peak"] == 4 and running["threads"] == 1
+    assert out.pop(6) == [0.0] * 384, "a blank text is a zero vector in its slot"
+    assert [round(v[0] / v[1]) for v in out] == list(range(1, 13)), "in input order"
+
+
+def test_a_process_s_streams_stay_within_its_cpus(
+    _stub_fastembed, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from server.core import web_workers
+
+    monkeypatch.setattr(web_workers, "cpu_limit", lambda: 2)
+    e = local_mod.LocalEmbedder(spec="local")
+    with caplog.at_level(logging.INFO, logger=local_mod.__name__):
+        e.one_thread_streams(1)
+        e.one_thread_streams(4)  # more processes than CPUs: one stream each
+    assert [m.split("(")[1] for m in caplog.messages] == [
+        "streams=2, processes=1)",
+        "streams=1, processes=4)",
+    ]
 
 
 @pytest.mark.parametrize(

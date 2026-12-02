@@ -145,6 +145,21 @@ async def _from_mirror(src: Source, git_dir: str, base: str, head: str, *, max_b
         )
 
 
+async def _placed(
+    repo: CodeRepo, org: str, ns: str, git_dir: str, branch: str, src: Source
+) -> bool | None:
+    """`history_bound.placed` for the caller's `head_sha`; None when the state or the
+    record read fails, which places nothing: the head is not read, and neither is
+    another commit in its stead."""
+    ref = f"refs/heads/{branch}"
+    tip = (await gitrepo.ref_tips(git_dir, ref)).get(ref, "")
+    try:
+        return await history_bound.placed(repo, org, ns, git_dir, tip, src.head_sha, src.pr_number)
+    except Exception as e:  # noqa: BLE001 — a head the store cannot place is unknown, not a failed call
+        logger.warning("conventions: head %s not placed: %s", src.head_sha[:12], e)
+        return None
+
+
 async def resolve_source(repo: CodeRepo, org: str, ns: str, cfg: Any | None, inp: Any) -> Source:
     src = Source(pr_number=int(inp.pr_number or 0), head_sha=(inp.head_sha or "").strip().lower())
     max_bytes = int(settings.code_conventions_diff_max_bytes)
@@ -185,16 +200,16 @@ async def resolve_source(repo: CodeRepo, org: str, ns: str, cfg: Any | None, inp
     try:
         # A commit on the branch after the indexed head is of a change merged after it:
         # it answers as one the mirror lacks.
-        if (
-            src.head_sha
-            and _SHA_RE.match(src.head_sha)
+        placed = (
+            bool(src.head_sha and _SHA_RE.match(src.head_sha))
             and await _rev_ok(git_dir, src.head_sha)
-            and await history_bound.placed(
-                repo, org, ns, git_dir, branch, src.head_sha, src.pr_number
-            )
-        ):
-            tip = await gitrepo.head_sha(git_dir, branch)
-            base = (await gitrepo.run(git_dir, "merge-base", tip, src.head_sha)).strip()
+            and await _placed(repo, org, ns, git_dir, branch, src)
+        )
+        if placed is None:
+            src.notes.append("head_sha not placed: diff-dependent rules are unknown")
+        elif placed:
+            ref = f"refs/heads/{branch}"
+            base = (await gitrepo.run(git_dir, "merge-base", ref, src.head_sha)).strip()
             await _from_mirror(src, git_dir, base, src.head_sha, max_bytes=max_bytes)
             src.post_sha = src.head_sha
             src.source = "head_sha"

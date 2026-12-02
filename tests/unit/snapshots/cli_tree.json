@@ -439,13 +439,13 @@
            ],
            "dest": "workers",
            "action": "_StoreAction",
-           "default": 1,
+           "default": null,
            "const": null,
            "choices": null,
            "nargs": null,
            "type": "server.cli.ops:_positive_int",
            "required": false,
-           "help": "--phase index: processes that index the cursor batches and run the edge pass, each with its own connection and --concurrency (1: this process)",
+           "help": "--phase index: processes that index the cursor batches and run the edge pass, each with its own connection and --concurrency (1: this process; default: LOOM_CODE_BACKFILL_WORKERS, else sized from the host's CPUs and free memory and from the number of files, for a run that runs the edge pass anyway)",
            "metavar": null
           },
           {
@@ -475,7 +475,7 @@
            "nargs": 0,
            "type": null,
            "required": false,
-           "help": "skip the implied second pass of a first full backfill",
+           "help": "skip the implied second pass of a first full backfill; the run then stays in one process unless --workers or LOOM_CODE_BACKFILL_WORKERS names a count. A pass owed by batches written side by side, in this run or an earlier one whose count was sized or set, cannot be declined",
            "metavar": null
           },
           {
@@ -3338,7 +3338,7 @@
         },
         {
          "dest": "answers-purge",
-         "help": "Tombstone cached code.ask answers (after a synthesis-model upgrade, stale weaker-model answers would otherwise be served forever — the cache only self-invalidates on cited-file change). Dry run by default (counts and samples the matches); --apply tombstones.",
+         "help": "Tombstone stored code.ask answers. Dry run by default (counts and samples the matches); --apply tombstones.",
          "metavar": "answers-purge"
         },
         {
@@ -3368,7 +3368,7 @@
         },
         {
          "dest": "warm",
-         "help": "Pre-seed the code.ask answer cache from a question list (one question per line, or JSONL with a 'question' field). Each miss pays one synthesis; every future asker fleet-wide gets the cached answer. Safe to re-run: hits are free.",
+         "help": "Pre-seed the code.ask answer cache from a question list (one question per line, or JSONL with a 'question' field). Each miss pays one synthesis; every future asker fleet-wide gets the cached answer. Safe to re-run: a hit skips synthesis.",
          "metavar": "warm"
         },
         {
@@ -13423,6 +13423,7 @@
             "host",
             "credential_sha256",
             "probe_url",
+            "upstream_url",
             "wait",
             "router"
            ]
@@ -13504,6 +13505,21 @@
            "type": null,
            "required": false,
            "help": "A later cell's probe listener address (not the first's)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--upstream-url"
+           ],
+           "dest": "upstream_url",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "A later cell's internal main-port origin (with --probe-url)",
            "metavar": null
           },
           {
@@ -13759,6 +13775,99 @@
           }
          ]
         },
+        "restore": {
+         "prog": "loom cell restore",
+         "usage": null,
+         "description": null,
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {
+          "func": "server.cli.cell_restore:cmd_restore"
+         },
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": []
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "cell",
+            "router",
+            "wait"
+           ]
+          }
+         ],
+         "mutually_exclusive": [],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--cell"
+           ],
+           "dest": "cell",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": true,
+           "help": "This cell's name (LOOM_CELL)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--router"
+           ],
+           "dest": "router",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "The router's URL (default: LOOM_CELL_ROUTER_URL)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--wait"
+           ],
+           "dest": "wait",
+           "action": "_StoreAction",
+           "default": 300,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": "builtins:float",
+           "required": false,
+           "help": "Total repair deadline in seconds (default: 300)",
+           "metavar": null
+          }
+         ]
+        },
         "update": {
          "prog": "loom cell update",
          "usage": null,
@@ -13954,6 +14063,7 @@
         "place": "loom cell place",
         "prepare": "loom cell prepare",
         "attach": "loom cell attach",
+        "restore": "loom cell restore",
         "update": "loom cell update"
        },
        "choices_help": [
@@ -13964,7 +14074,7 @@
         },
         {
          "dest": "each",
-         "help": "Run a supported admin command in every cell",
+         "help": "Run a supported admin command in every cell.",
          "metavar": "each"
         },
         {
@@ -14006,6 +14116,11 @@
          "dest": "attach",
          "help": "Attach the prepared first cell: place its orgs, serve.",
          "metavar": "attach"
+        },
+        {
+         "dest": "restore",
+         "help": "Repair a stopped cell's metadata before reconciliation.",
+         "metavar": "restore"
         },
         {
          "dest": "update",

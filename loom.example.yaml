@@ -295,7 +295,8 @@ settings:
   # local_embedding_model_dir: "var/models"
 
   # Texts per local ONNX inference batch; smaller values reduce peak memory. Every input
-  # is still embedded, in order; this does not limit input count or length. [restart]
+  # is still embedded, in order; this does not limit input count or length. `loom code
+  # backfill --embed` embeds one text per inference whatever this says. [restart]
   # local_embedding_batch_size: 16
 
   # --- memory ---
@@ -989,7 +990,7 @@ settings:
   # assistant_answer_ttl_s: 600
 
   # The share of a namespace's daily model cost cap the assistant may spend, so
-  # questions cannot spend what extraction and the conflict resolver need. [restart]
+  # questions cannot spend what the capped workers and request steps need. [restart]
   # assistant_budget_share: 0.5
 
   # Answers one web process runs at once per namespace (a replica runs its web workers'
@@ -1093,10 +1094,10 @@ settings:
 
   # --- repository access ---
 
-  # True lets every authenticated principal of the org read every configured code
-  # namespace (right for public or org-internal repos); false leaves reads to the
-  # namespace's own visibility and grants. Writes stay grant-driven. Per-entry
-  # "org_readable" in LOOM_CODE_REPOS_JSON. [restart]
+  # True lets every authenticated principal of the org read every configured standard
+  # (not restricted) code namespace (right for public or org-internal repos); false
+  # leaves reads to the namespace's own visibility and grants. Writes stay grant-driven.
+  # Per-entry "org_readable" in LOOM_CODE_REPOS_JSON. [restart]
   # code_org_readable: false
 
   # The scalar repo entry is public: its namespace registers join_policy=open and
@@ -1462,6 +1463,10 @@ settings:
   # at a time across all entries. [restart]
   # code_ingest_lanes: 1
 
+  # Worker processes of a `loom code backfill` index phase that passes no `--workers`. 0
+  # = sized from the host's CPUs and free memory and the run's files. [restart]
+  # code_backfill_workers: 0
+
   # --- vector table compaction ---
 
   # A bulk `loom code` pass that wrote at least this many chunk rows ends by compacting
@@ -1555,10 +1560,10 @@ settings:
   # Seconds between crossref passes. [restart]
   # code_crossref_interval_seconds: 1800
 
-  # Directory of the per-entry lock files every compiler-tier pass on this host takes
-  # (`scip.<org>.<namespace>.lock`): a full re-index and a delta never work on one entry
-  # at once; different entries run side by side. `loom code entry-lock` takes the same
-  # lock. [restart]
+  # Directory of the per-entry lock files the C/C++ code_scip_full and code_scip_delta
+  # passes on this host take (`scip.<org>.<namespace>.lock`): a full re-index and a
+  # delta never work on one entry at once; different entries run side by side. `loom
+  # code entry-lock` takes the same lock. [restart]
   # code_scip_lock_dir: "var/cron/locks"
 
   # TypeScript compiler-tier deltas: scip-typescript over an entry with `scip_producer`
@@ -3042,7 +3047,7 @@ settings:
   # document-source download limit may shorten this bound further. [restart]
   # knowledge_live_search_response_max_bytes: 262144
 
-  # Registered Drive items searched per source, from one to four; no pagination.
+  # Registered Drive items or Linear projects searched per source, from one to four.
   # [restart]
   # knowledge_live_search_max_items: 4
 
@@ -5069,7 +5074,8 @@ settings:
 
   # Comma-separated path regexes the FastAPI instrumentation opens no span for (health
   # polls). "" = instrument every path but the sign-in routes (/oauth/ and
-  # /v1/connect/), which are always left out: their URLs carry codes. [restart]
+  # /v1/connect/), which are always left out: their URLs carry codes. Call spans (an
+  # HTTP op or an MCP `tools/call`) are still recorded on an excluded path. [restart]
   # otel_excluded_urls: "/v1/health"
 
   # Scales every op's p99 budget (OP_BUDGETS_P99_MS in server/settings/catalog.py, tuned
@@ -5210,9 +5216,10 @@ settings:
   # How long a namespace's registry class is kept in the process cache. [restart]
   # traffic_class_registry_ttl_seconds: 300
 
-  # Daily LLM spend cap per namespace, USD: extraction workers skip a namespace whose
-  # rolling 24 h cost reached it. Overridden per namespace by
-  # loom.namespaces.daily_cost_cap_usd; 0.0 disables on both tiers. [restart]
+  # Daily LLM spend cap per namespace, USD: the workers and request steps that check it
+  # skip or refuse their model work once the rolling 24 h cost reaches it. Overridden
+  # per namespace by loom.namespaces.daily_cost_cap_usd; 0.0 disables on both tiers.
+  # [restart]
   # default_daily_cost_cap_usd: 1.0
 
   # Separate rolling-24h cap per named user_id within a namespace, USD; 0 disables it. A
