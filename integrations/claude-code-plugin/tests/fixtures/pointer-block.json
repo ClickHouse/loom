@@ -812,6 +812,90 @@
       "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- src/uploads/retry.py:6-15 uploads.retry::retry_upload\n- src/uploads/retry.py:18-22 uploads.retry::BackoffPolicy"
     },
     {
+      "name": "a reproducer's absolute path and a file's base name ask for nothing",
+      "prompt": "The upload retry gives up after one timeout. Reproduce with: python /tmp/test.py --attempts=3, or save the script as test.py and run it.",
+      "top_k": 5,
+      "query": "The upload retry gives up after one timeout. Reproduce with: python /tmp/test.py --attempts=3, or save the script as test.py and run it.",
+      "reply": {
+        "abstain": false,
+        "retrieval_risk": "low",
+        "retrieval_confidence": 0.82,
+        "results": [
+          {
+            "path": "tests/test_retry.py",
+            "start_line": 8,
+            "end_line": 11,
+            "kind": "function",
+            "symbol": "tests.test_retry::test_retry_upload_backs_off"
+          },
+          {
+            "path": "src/uploads/settings.py",
+            "start_line": 1,
+            "end_line": 4,
+            "kind": "other",
+            "symbol": ""
+          },
+          {
+            "path": "tests/conftest.py",
+            "start_line": 1,
+            "end_line": 9,
+            "kind": "other",
+            "symbol": ""
+          },
+          {
+            "path": "src/uploads/retry.py",
+            "start_line": 6,
+            "end_line": 15,
+            "kind": "function",
+            "symbol": "uploads.retry::retry_upload"
+          }
+        ]
+      },
+      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- src/uploads/retry.py:6-15 uploads.retry::retry_upload"
+    },
+    {
+      "name": "a directory of a relative path asks for tests",
+      "prompt": "Why does tests/test_io.py fail since the upload retry gives up after one timeout?",
+      "top_k": 5,
+      "query": "Why does tests/test_io.py fail since the upload retry gives up after one timeout?",
+      "reply": {
+        "abstain": false,
+        "retrieval_risk": "low",
+        "retrieval_confidence": 0.82,
+        "results": [
+          {
+            "path": "tests/test_retry.py",
+            "start_line": 8,
+            "end_line": 11,
+            "kind": "function",
+            "symbol": "tests.test_retry::test_retry_upload_backs_off"
+          },
+          {
+            "path": "src/uploads/settings.py",
+            "start_line": 1,
+            "end_line": 4,
+            "kind": "other",
+            "symbol": ""
+          },
+          {
+            "path": "tests/conftest.py",
+            "start_line": 1,
+            "end_line": 9,
+            "kind": "other",
+            "symbol": ""
+          },
+          {
+            "path": "src/uploads/retry.py",
+            "start_line": 6,
+            "end_line": 15,
+            "kind": "function",
+            "symbol": "uploads.retry::retry_upload"
+          }
+        ]
+      },
+      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- tests/test_retry.py:8-11 tests.test_retry::test_retry_upload_backs_off\n- src/uploads/settings.py:1-4\n- tests/conftest.py:1-9\n- src/uploads/retry.py:6-15 uploads.retry::retry_upload"
+    },
+    {
       "name": "only the opening of a long text can ask for tests",
       "prompt": "The upload path drops objects when the bucket answers slowly and the caller cancels. Steps: create a bucket, start a multipart upload, pause the network, resume it, cancel the caller, inspect the object listing, compare checksums, read the server log, count the parts, list the pending uploads, abort them, retry the whole transfer, measure the elapsed time, note the memory use, restart the worker, watch the queue drain, and finally run the regression test for the retry.",
       "top_k": 5,

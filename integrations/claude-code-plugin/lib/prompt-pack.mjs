@@ -482,10 +482,55 @@ function lexemes(query) {
   return [...seen];
 }
 
-/** The lexemes of `query` that can say what it asks for. */
+// The index's reading of a path and of a file mention, which the hook leaves
+// out of a query before it reads what the query asks for. A word character is
+// a letter, a digit or an underscore of any script, as in the index's patterns.
+const WORD_RE = /[\p{L}\p{N}_]/u;
+const EXTENSION_RE = /\.[\p{L}\p{N}_]+(?![\p{L}\p{N}_(])/u;
+// Where an absolute path starts in a path: at a slash, or at the `~/` of a
+// home directory, that no part of a path comes before. Neither slash of a
+// URL's `://` is one.
+const ABSOLUTE_PATH_RE = /(?<![\p{L}\p{N}_.~/-])~?\/(?!\/)/u;
+// A file name with a code extension, the directories written before it and
+// the line number after it.
+const FILE_MENTION_RE =
+  /(?:^|[\s"'`(])((?:[\p{L}\p{N}_./-]*\/)?[\p{L}\p{N}_.-]+\.(?:h|hpp|cpp|cc|cxx|inl|ipp|py|sql|sh|go|rs|ts|tsx|js|java|kt|md|xml|yaml|yml))(?::\d+)?(?=$|[\s"'`),;:?!])/giu;
+
+/** Whether a run of text without white space is a path: it has two slashes
+ *  (`pkg/db/models`, a URL), a file extension after its slash
+ *  (`models/query.py`) or nothing on one side of it (`tests/`). Any other
+ *  single slash separates two alternatives (`setUp()/tearDown()`). */
+function isPath(run) {
+  const at = run.lastIndexOf("/");
+  if (at < 0) return false;
+  const head = run.slice(0, at);
+  const tail = run.slice(at + 1);
+  return head.includes("/") || !(WORD_RE.test(head) && WORD_RE.test(tail)) || EXTENSION_RE.test(tail);
+}
+
+/** `query` without the words that say where a file is, which are not what it
+ *  asks for: an absolute path (`/tmp/test.py`, `--rcfile=/home/ci/rc`,
+ *  `~/docs/notes`) to the end of its run, a place on the machine of whoever
+ *  wrote the question, and the base name of a file mention (`test.py`, the
+ *  `test_io.py` of `tests/test_io.py`), which names a file whatever is asked
+ *  about it. A directory of a relative path is kept: `why does
+ *  tests/test_io.py fail` asks about a test. */
+function askedText(query) {
+  const text = String(query || "").replace(/\S+/g, (run) => {
+    const at = isPath(run) ? run.search(ABSOLUTE_PATH_RE) : -1;
+    return at < 0 ? run : `${run.slice(0, at)} `;
+  });
+  return text.replace(FILE_MENTION_RE, (found, path) => {
+    const at = found.indexOf(path);
+    return `${found.slice(0, at + path.lastIndexOf("/") + 1)} ${found.slice(at + path.length)}`;
+  });
+}
+
+/** The lexemes of `query` that can say what it asks for: those of
+ *  `askedText(query)`, or the opening ones when `query` is an issue body. */
 function intentLexemes(query) {
-  const all = lexemes(query);
-  return all.length > LONG_QUERY_LEXEMES ? all.slice(0, INTENT_HEAD_LEXEMES) : all;
+  const read = lexemes(askedText(query));
+  return lexemes(query).length > LONG_QUERY_LEXEMES ? read.slice(0, INTENT_HEAD_LEXEMES) : read;
 }
 
 /** Whether the index reads `query` as asking for tests. */

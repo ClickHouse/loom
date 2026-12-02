@@ -18,7 +18,7 @@ from server.code.app import fan_in as code_fan_in
 from server.code.domain.extract.lang_detect import detect_by_extension
 from server.code.domain.extract.tokenize import code_tokens
 from server.code.domain.extract.treesitter import lang_for_path
-from server.code.domain.idents import embedded_idents
+from server.code.domain.idents import _path_runs, embedded_idents
 from server.code.domain.search_scope import glob_to_re2, split_globs
 from server.code.domain.units import CodeUnit
 from server.code.store.index import is_generated_path
@@ -246,7 +246,8 @@ _TEST_INTENT_TOKENS = frozenset(
 # application called `test1`, a traceback path, `pytest: 7.1` in a version listing, a
 # `docs.` host, "the following test fails"), so only its opening can ask for tests or
 # documentation: the title of a report, or the request a long prompt starts with. A
-# title fits in 16 lexemes. The opening is of the question as sent: a template heading
+# title fits in 16 lexemes. The opening is of the question as sent, less the path words
+# no question is read for (`_asked_text`): a template heading
 # before the title (`Describe what's wrong`) spends lexemes of it, where the long
 # question trim reads the text without its headings, so a templated body is more often
 # ranked as a report. The prose of a report is searched in its place only when its
@@ -262,24 +263,60 @@ def _is_long(tokens: list[str]) -> bool:
     return 0 < cap < len(tokens)
 
 
-def _intent_lexemes(tokens: list[str]) -> frozenset[str]:
-    """Those of a question's lexemes (`tokens`) that can say what it asks for: all of
-    them, or the first `_INTENT_HEAD_LEXEMES` when the question is long enough to be an
-    issue body. The length is the question's own: a request's `extra_terms`, which the
-    long question trim counts with it, say nothing of what is asked."""
+# Where an absolute path starts in a path run: at a slash, or at the `~/` of a home
+# directory, that no part of a path comes before. Neither slash of a URL's `://` is one.
+_ABSOLUTE_PATH_RE = re.compile(r"(?<![\w.~/-])~?/(?!/)")
+
+
+def _cut(text: str, spans: Iterable[tuple[int, int]]) -> str:
+    """`text` with a space in place of each of `spans`, which are in text order."""
+    kept, at = [], 0
+    for start, end in spans:
+        kept.append(text[at:start])
+        at = end
+    return " ".join([*kept, text[at:]])
+
+
+def _asked_text(query: str) -> str:
+    """`query` without the words that say where a file is, which are not what it asks
+    for: an absolute path (`/tmp/test.py`, `--rcfile=/home/ci/rc`, `~/docs/notes`) to
+    the end of its run, a place on the machine of whoever wrote the question, and the
+    base name of a file mention (`test.py`, the `test_io.py` of `tests/test_io.py`),
+    which names a file whatever is asked about it. A directory of a relative path is
+    kept: `why does tests/test_io.py fail` asks about a test."""
+    absolute = (
+        (found.start(), end)
+        for start, end in _path_runs(query)
+        if (found := _ABSOLUTE_PATH_RE.search(query, start, end))
+    )
+    text = _cut(query, absolute)
+    names = (
+        (m.start(1) + m.group(1).rfind("/") + 1, m.end(1)) for m in _FILE_MENTION_RE.finditer(text)
+    )
+    return _cut(text, names)
+
+
+def _intent_lexemes(query: str, tokens: list[str]) -> frozenset[str]:
+    """Those of a question's lexemes that can say what it asks for: the lexemes of
+    `_asked_text(query)`, all of them, or the first `_INTENT_HEAD_LEXEMES` when the
+    question is long enough to be an issue body. `tokens` are the lexemes of `query`,
+    whose count is the question's length: a request's `extra_terms`, which the long
+    question trim counts with it, say nothing of what is asked."""
+    asked = _asked_text(query)
+    read = tokens if asked == query else code_tokens(asked)
     if _is_long(tokens):
-        tokens = tokens[:_INTENT_HEAD_LEXEMES]
-    return frozenset(tokens)
+        read = read[:_INTENT_HEAD_LEXEMES]
+    return frozenset(read)
 
 
 def asks_for_tests(query: str) -> bool:
     """True when `query` asks for test or CI code (see `_TEST_INTENT_TOKENS`)."""
-    return bool(_intent_lexemes(code_tokens(query)) & _TEST_INTENT_TOKENS)
+    return bool(_intent_lexemes(query, code_tokens(query)) & _TEST_INTENT_TOKENS)
 
 
 def asks_for_docs(query: str) -> bool:
     """True when `query` asks for documentation (see `_DOC_INTENT_TOKENS`)."""
-    return bool(_intent_lexemes(code_tokens(query)) & _DOC_INTENT_TOKENS)
+    return bool(_intent_lexemes(query, code_tokens(query)) & _DOC_INTENT_TOKENS)
 
 
 def _apply_fusion_signals(
@@ -300,7 +337,7 @@ def _apply_fusion_signals(
     if not ranked:
         return ranked
     tokens = code_tokens(query)  # read once, for the keywords and for both intents
-    q_tokens, intent = frozenset(tokens), _intent_lexemes(tokens)
+    q_tokens, intent = frozenset(tokens), _intent_lexemes(query, tokens)
     test_intent = bool(intent & _TEST_INTENT_TOKENS)
     if intent & _DOC_INTENT_TOKENS:
         prose_penalty = 1.0
@@ -547,7 +584,7 @@ def _apply_kind_prior(
     if not ranked:
         return ranked, f"kind_prior={label}"
     tokens = code_tokens(query)  # read once: the length, both intents and the kind word
-    intent = _intent_lexemes(tokens)
+    intent = _intent_lexemes(query, tokens)
     report = table is _KIND_PRIOR_TABLES["functions_first"] and not reranked and _is_long(tokens)
     functions_first = report and not intent & _DOC_INTENT_TOKENS
     if not functions_first and query_names_file(query):

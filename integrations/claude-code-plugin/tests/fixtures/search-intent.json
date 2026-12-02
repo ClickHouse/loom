@@ -104,6 +104,66 @@
       "query": "parseQuotaKey in quota_key_parser and HTTPServerConnection drops sha256sum headers when the test client reconnects. An upload with an empty bucket name is retried until the deadline and then fails with a timeout. It should raise a ValueError before the first request goes out, and the caller should see which argument was wrong.",
       "tests": false,
       "docs": false
+    },
+    {
+      "query": "The linter ignores the option. Run as: lint --order=strict /tmp/test.py",
+      "tests": false,
+      "docs": false
+    },
+    {
+      "query": "File \"/home/ci/runner/docs/app.py\", line 3, in upload: the retry gives up",
+      "tests": false,
+      "docs": false
+    },
+    {
+      "query": "the run with --rcfile=/tmp/tests/lintrc ignores the retry option",
+      "tests": false,
+      "docs": false
+    },
+    {
+      "query": "open ~/docs/notes.txt and compare the retry totals",
+      "tests": false,
+      "docs": false
+    },
+    {
+      "query": "python test.py prints the wrong retry total",
+      "tests": false,
+      "docs": false
+    },
+    {
+      "query": "the retry default in README.md is wrong",
+      "tests": false,
+      "docs": false
+    },
+    {
+      "query": "why does tests/test_io.py fail",
+      "tests": true,
+      "docs": false
+    },
+    {
+      "query": "what does docs/conf.py set for the retry",
+      "tests": false,
+      "docs": true
+    },
+    {
+      "query": "the test in /tmp/test.py fails",
+      "tests": true,
+      "docs": false
+    },
+    {
+      "query": "why do test_put()/test_get() both time out",
+      "tests": true,
+      "docs": false
+    },
+    {
+      "query": "Run /tmp/repro/check.py:12 once more after each upload attempt because every earlier pass skipped those tests. An upload with an empty bucket name is retried until the deadline and then fails with a timeout. It should raise a ValueError before the first request goes out, and the caller should see which argument was wrong. Seen on version 2.4 with the default settings, three workers and a local object store.",
+      "tests": true,
+      "docs": false
+    },
+    {
+      "query": "Run tools/check.py:12 once more after each upload attempt because every single earlier pass skipped those tests. An upload with an empty bucket name is retried until the deadline and then fails with a timeout. It should raise a ValueError before the first request goes out, and the caller should see which argument was wrong. Seen on version 2.4 with the default settings, three workers and a local object store.",
+      "tests": false,
+      "docs": false
     }
   ],
   "issue_min_words": 12,
