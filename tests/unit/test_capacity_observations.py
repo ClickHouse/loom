@@ -11,6 +11,7 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import httpx
+import jwt
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -22,6 +23,7 @@ from server.auth.jwt import mint_token
 from server.core import ch as ch_module
 from server.core import pg, ratelimit, readiness
 from server.core.schema import status as schema_status
+from server.observability import audit
 from server.settings import Settings, settings
 from tests.unit.test_health_placement_capacity import _headers
 from tests.unit.test_health_placement_capacity import router as router
@@ -691,15 +693,20 @@ def test_a_selected_restricted_scope_leaves_one_audit_row_and_a_refused_one_none
     rows: list[tuple[str, dict[str, Any]]] = []
 
     async def emit(event_type: str, **kw: Any) -> str:
-        rows.append((event_type, kw))
+        # The token_id column comes from the bound request auth, not from `subject`.
+        rows.append((event_type, {**kw, "token_id": audit._current_token_id()}))
         return "hash"
 
-    monkeypatch.setattr("server.observability.audit.emit", emit)
-    _capacity(app, "&capacity_org=org&capacity_namespace=private")
+    monkeypatch.setattr(audit, "emit", emit)
+    headers = _headers()
+    _capacity(app, "&capacity_org=org&capacity_namespace=private", headers=headers)
     audited = [kw for event, kw in rows if event == "namespace.restricted_access"]
     if not held:
         assert audited == []
         return
+    token = headers["Authorization"].removeprefix("Bearer ")
+    jti = jwt.decode(token, options={"verify_signature": False})["jti"]
     assert len(audited) == 1
     assert audited[0]["subject"]["op"] == "health.capacity"
     assert audited[0]["subject"]["transport"] == "http"
+    assert audited[0]["token_id"] == audited[0]["subject"]["token_id"] == jti
