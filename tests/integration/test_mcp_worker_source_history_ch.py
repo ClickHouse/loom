@@ -13,6 +13,7 @@ import pytest
 from server.core.ch import CHClient, set_query_tag
 from server.core.errors import OverloadedError
 from server.erasure.app.connected_accounts import require_sources_erased
+from server.knowledge.app import sources as sources_app
 from server.knowledge.app.connected_accounts import account_lease
 from server.knowledge.app.sources import sources_lease
 from server.knowledge.domain.sources import mirror_synced, served
@@ -48,6 +49,7 @@ class Registry:
         legacy_only: bool = False,
         active: bool = False,
         shared: bool = False,
+        sealed: bool = False,
     ) -> tuple[str, str, str]:
         source_id = str(uuid4())
         connection = UUID(connection_id) if connection_id else uuid4()
@@ -71,6 +73,8 @@ class Registry:
             "active": active,
             "pending_delete": False,
         }
+        if sealed:
+            row |= {"credential_enc": "sealed-credential", "secret_enc": "sealed-secret"}
         async with self.locked(kind, namespace):
             await self.ch.insert("loom.knowledge_sources", [row])
         return source_id, kind, row["connection_id"]
@@ -118,6 +122,21 @@ async def registry() -> AsyncIterator[Registry]:
             await state.cleanup()
         finally:
             await ch.disconnect()
+
+
+async def test_namespace_retirement_clears_a_worker_rows_credentials_only(
+    registry: Registry,
+) -> None:
+    set_query_tag("test.mcp-worker-source-history.retire")
+    namespace = "retiring"
+    await registry.seed("target", worker=True, namespace=namespace, active=True, sealed=True)
+
+    async with sources_lease(registry.org, namespace, ch=registry.ch):
+        assert await sources_app.deactivate_namespace_sources(registry.org, namespace) == ["target"]
+    raw = await registry.raw("target", namespace)
+    assert raw is not None
+    assert not raw["active"] and not raw["credential_enc"] and not raw["secret_enc"]
+    assert (raw["config_json"], raw["items_json"]) == (RAW_CONFIG, RAW_ITEMS)
 
 
 async def test_worker_source_payload_survives_native_owner_erasure(registry: Registry) -> None:

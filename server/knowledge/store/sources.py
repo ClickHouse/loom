@@ -45,7 +45,6 @@ from server.knowledge.domain.sources import (
     options_in,
     state_key,
     stored_config,
-    worker_source_marker,
 )
 from server.settings import settings
 
@@ -216,7 +215,8 @@ def _source(row: dict[str, Any]) -> KnowledgeSource:
     mode = str(row.get("credential_mode") or "shared")
     raw_config = str(row.get("config_json") or "")
     raw_items = str(row.get("items_json") or "")
-    worker_row = worker_source_marker(kind, mode) or legacy_kind == "mcp"
+    # The raw columns, as WORKER_HISTORY tests them: the merged kind can hide a legacy mark.
+    worker_row = "mcp" in (source_kind, legacy_kind) or mode == "worker"
     if worker_row:
         # Nothing in this build reads a worker registration; its bytes stay in history.
         config, items = {}, []
