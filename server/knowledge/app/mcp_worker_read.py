@@ -209,7 +209,9 @@ class WorkerReadChannel:
         data = bytearray()
         async with self._client.stream("POST", url, headers=headers) as response:
             if response.status_code != 200:
-                raise WorkerReadRefused(_STATUSES.get(response.status_code, "denied"))
+                # A server error is the worker or its proxy failing, not a refusal.
+                other: WorkerFailure = "unavailable" if response.status_code >= 500 else "denied"
+                raise WorkerReadRefused(_STATUSES.get(response.status_code, other))
             if (
                 response.headers.get("content-encoding", "identity") != "identity"
                 or response.headers.get("content-type", "").partition(";")[0] != "application/json"
