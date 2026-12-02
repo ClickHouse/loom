@@ -223,6 +223,7 @@ async def test_a_shared_grant_that_never_arrives_fails_without_a_crash(
     assert await example.main(sign=str) == 1
     out = capsys.readouterr().out
     assert "the shared conversation holds no citation to open" in out
+    assert "4 check(s) failed" in out
     assert not server.docs and not server.grants
 
 
