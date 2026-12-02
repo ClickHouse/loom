@@ -84,8 +84,10 @@ class TestCurrentRead(unittest.IsolatedAsyncioTestCase):
         return self.row
 
     async def _connection(
-        self, org: str, owner: str, worker_id: UUID, connection_id: UUID
+        self, org: str, namespace: str, owner: str, worker_id: UUID, connection_id: UUID
     ) -> CurrentConnection | None:
+        # Every account lookup is scoped to the read's own collection.
+        assert namespace == self.request.namespace
         self.connection_reads.append(owner)
         return self.connections.get(owner)
 
@@ -363,8 +365,8 @@ class TestCurrentRead(unittest.IsolatedAsyncioTestCase):
         # Frames inside the fence's shared source lock.
         readers = 0
 
-        async def connection(org, owner, worker_id, connection_id):
-            record = await self._connection(org, owner, worker_id, connection_id)
+        async def connection(org, namespace, owner, worker_id, connection_id):
+            record = await self._connection(org, namespace, owner, worker_id, connection_id)
             if body and unlink_during_body and owner == "bob":
                 # The ordinary check already read the link and now sees a valid account.
                 self.bob_enrollment = None

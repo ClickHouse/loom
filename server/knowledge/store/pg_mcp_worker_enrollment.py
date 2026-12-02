@@ -116,9 +116,10 @@ SELECT generation, active, resource_space FROM loom.mcp_worker_accounts
 WHERE {_ACCOUNT_SCOPE}
 """
 
+# A collection's account rows only: they are written and erased with that collection.
 _CURRENT_READER = """
 SELECT profile_digest, generation, active, resource_space FROM loom.mcp_worker_accounts
-WHERE org = $1 AND user_id = $2 AND worker_id = $3 AND connection_id = $4
+WHERE org = $1 AND namespace = $5 AND user_id = $2 AND worker_id = $3 AND connection_id = $4
 """
 
 _REVOKE = f"""
@@ -212,16 +213,19 @@ async def get_account(conn: Connection, account: AccountKey) -> AccountState | N
 
 
 async def current_reader_account(
-    org: str, owner: str, worker_id: UUID, connection_id: UUID
+    org: str, namespace: str, owner: str, worker_id: UUID, connection_id: UUID
 ) -> tuple[str, AccountState] | None:
     if not pg.enabled():
         return None
-    return _reader_account(await pg.fetchrow(_CURRENT_READER, org, owner, worker_id, connection_id))
+    return _reader_account(
+        await pg.fetchrow(_CURRENT_READER, org, owner, worker_id, connection_id, namespace)
+    )
 
 
 async def reader_account_on(
     conn: Connection,
     org: str,
+    namespace: str,
     owner: str,
     worker_id: UUID,
     connection_id: UUID,
@@ -233,7 +237,9 @@ async def reader_account_on(
     if lock:
         _require_transaction(conn)
     query = _CURRENT_READER + " FOR SHARE NOWAIT" if lock else _CURRENT_READER
-    return _reader_account(await conn.fetchrow(query, org, owner, worker_id, connection_id))
+    return _reader_account(
+        await conn.fetchrow(query, org, owner, worker_id, connection_id, namespace)
+    )
 
 
 def _reader_account(row: Record | None) -> tuple[str, AccountState] | None:

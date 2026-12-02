@@ -135,7 +135,9 @@ async def test_plain_worker_authority_reads_answer_an_outage_with_503(monkeypatc
         "approval": lambda: approvals.current_generation(
             "org", "docs", worker, digest, "live", False
         ),
-        "account": lambda: accounts.current_reader_account("org", "alice", worker, UUID(int=2)),
+        "account": lambda: accounts.current_reader_account(
+            "org", "docs", "alice", worker, UUID(int=2)
+        ),
         "link": lambda: readers.current(readers.LinkKey("org", "docs", UUID(int=3), "alice")),
     }
     with pytest.raises(pg.PostgresUnavailableError):

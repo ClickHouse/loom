@@ -81,8 +81,8 @@ async def test_protected_send_uses_current_locked_approval_link_and_exact_accoun
         conn, directory.readers.LinkKey("org", "team", _SOURCE, "bob"), lock=True
     )
     assert [c.args for c in account.await_args_list] == [
-        (conn, "org", "alice", _WORKER, _ALICE),
-        (conn, "org", "bob", _WORKER, _BOB),
+        (conn, "org", "team", "alice", _WORKER, _ALICE),
+        (conn, "org", "team", "bob", _WORKER, _BOB),
     ]
     assert all(c.kwargs == {"lock": True} for c in account.await_args_list)
     deliver.assert_awaited_once()

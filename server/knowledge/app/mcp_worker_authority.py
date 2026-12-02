@@ -59,7 +59,8 @@ class ReaderEnrollment:
 GetStanding = Callable[[RequestedResource], Awaitable[ReaderStanding | None]]
 GetSource = Callable[[str, str, str], Awaitable[KnowledgeSource | None]]
 GetWorkerApproval = Callable[[str, str, UUID, str, WorkerMode, bool], Awaitable[int | None]]
-GetConnection = Callable[[str, str, UUID, UUID], Awaitable[CurrentConnection | None]]
+# (org, namespace, owner, worker, connection): a collection's own account rows.
+GetConnection = Callable[[str, str, str, UUID, UUID], Awaitable[CurrentConnection | None]]
 GetEnrollment = Callable[[str, str, UUID, str], Awaitable[ReaderEnrollment | None]]
 
 
@@ -111,7 +112,9 @@ class CurrentRead:
         refusal: Literal["denied", "reconnect"],
     ) -> CurrentConnection:
         org = self.request.org
-        record = await self.connection(org, owner, config.worker_id, connection_id)
+        record = await self.connection(
+            org, self.request.namespace, owner, config.worker_id, connection_id
+        )
         if (
             record is None
             or record.active is not True

@@ -76,6 +76,12 @@ class TestWorkerSource(unittest.IsolatedAsyncioTestCase):
             {"connection_id": str(uuid4())},
             {"active": False},
             {"pending_delete": True},
+            {"crawl_options": {"people": ["a@example.test"]}},
+            {"approval_enc": "sealed"},
+            {"registrant_subject": "admin"},
+            {"crawl_generation": "1"},
+            {"crawl_customer_id": "customer"},
+            {"crawl_credential_hash": "hash"},
         )
         for fields in cases:
             with self.subTest(fields=tuple(fields)), self.assertRaises(WorkerSourceRefused):

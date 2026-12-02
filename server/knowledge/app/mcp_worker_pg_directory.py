@@ -22,9 +22,9 @@ if TYPE_CHECKING:
 
 
 async def current_connection(
-    org: str, owner: str, worker_id: UUID, connection_id: UUID
+    org: str, namespace: str, owner: str, worker_id: UUID, connection_id: UUID
 ) -> CurrentConnection | None:
-    row = await accounts.current_reader_account(org, owner, worker_id, connection_id)
+    row = await accounts.current_reader_account(org, namespace, owner, worker_id, connection_id)
     if row is None:
         return None
     profile_digest, state = row
@@ -54,7 +54,7 @@ async def _account_space(
     conn: Connection, scope: WorkerReadScope, subject: str, connection: UUID, generation: int
 ) -> str | None:
     row = await accounts.reader_account_on(
-        conn, scope.org, subject, scope.worker_id, connection, lock=True
+        conn, scope.org, scope.namespace, subject, scope.worker_id, connection, lock=True
     )
     if row is None:
         raise WorkerReadRefused("denied")

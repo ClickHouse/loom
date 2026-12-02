@@ -21,7 +21,7 @@ class TestWorkerReaderDirectory(unittest.IsolatedAsyncioTestCase):
             get.assert_awaited_once_with(self.key)
 
     async def test_directory_binds_connection_to_exact_org_and_owner(self) -> None:
-        args = ("org", "bob", self.worker, self.connection)
+        args = ("org", "team", "bob", self.worker, self.connection)
         result = ("a" * 64, accounts.AccountState(2, True, "b" * 64))
         with patch.object(
             accounts, "current_reader_account", AsyncMock(return_value=result)

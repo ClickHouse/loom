@@ -648,8 +648,8 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
 }
 
 
-# The Postgres tables a namespace's memory, knowledge documents, ingestion jobs or
-# datasets live in, which the in-use check reads.
+# The Postgres tables a namespace's memory, knowledge documents, ingestion jobs,
+# datasets or source worker metadata live in, which the in-use check reads.
 PG_IN_USE_TABLES = (
     "loom.memory_current",
     "loom.memory_revisions",
@@ -663,9 +663,9 @@ PG_IN_USE_TABLES = (
 
 async def pg_holds_namespace(org: str, namespace: str) -> bool:
     """Whether the Postgres authority holds a memory head or revision, a knowledge
-    document head or delivery, an ingestion job or a dataset catalog row of (org,
-    namespace): one committed but not yet delivered to ClickHouse is in no census table
-    there."""
+    document head or delivery, an ingestion job, a dataset catalog row or a source
+    worker approval, account or reader row of (org, namespace): one committed but not yet
+    delivered to ClickHouse is in no census table there."""
     if not pg.enabled() or pg.unstorable(org) or pg.unstorable(namespace):
         return False
     branches = [f"SELECT 1 FROM {t} WHERE org = $1 AND namespace = $2" for t in PG_IN_USE_TABLES]
