@@ -108,8 +108,10 @@ class VaultCredentialStore:
             ):
                 if response.status_code == 404:
                     raise ReadFailure("reconnect")
+                # The worker's own Vault token or policy is refused: a worker-wide fault,
+                # never a decision about this connection, which its record states.
                 if response.status_code in {401, 403}:
-                    raise ReadFailure("denied")
+                    raise ReadFailure("unavailable")
                 if (
                     response.status_code != 200
                     or response.headers.get("content-encoding", "identity") != "identity"

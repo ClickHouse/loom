@@ -17,6 +17,15 @@ from .mcp_client import MCPBearer, MCPSourceClient, MCPSourceConfig, MCPSourceEr
 from .protocol import ConnectionBinding, ReadBinding
 from .read_service import BoundReader, CurrentAccess, Document, FailureCode, ReadFailure
 
+# The MCP client codes a caller can act on; every other code reads as unsupported.
+_FAILURES: dict[str, FailureCode] = {
+    "denied": "denied",
+    "reconnect": "reconnect",
+    "session_ended": "unavailable",
+    "unavailable": "unavailable",
+    "timeout": "timeout",
+}
+
 
 @dataclass(frozen=True, repr=False)
 class ApprovedProfile:
@@ -102,14 +111,7 @@ class _MCPReader:
         except MCPSourceError as error:
             if refusal is not None:
                 raise refusal from None
-            mapped: dict[str, FailureCode] = {
-                "denied": "denied",
-                "reconnect": "reconnect",
-                "session_ended": "unavailable",
-                "unavailable": "unavailable",
-                "timeout": "timeout",
-            }
-            raise ReadFailure(mapped.get(error.code, "unsupported")) from None
+            raise ReadFailure(_FAILURES.get(error.code, "unsupported")) from None
         returned = (item.text, item.title, item.uri, item.mime_type, item.revision or "")
         if bearer is not None and any(bearer.token in value for value in returned):
             raise ReadFailure("unsupported")

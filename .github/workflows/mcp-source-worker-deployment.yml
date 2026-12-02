@@ -98,19 +98,22 @@ jobs:
           rendered=$(helm template source-worker "$chart" -f "$values")
           printf '%s\n' "$rendered" | kubeconform -strict -summary -kubernetes-version 1.30.0
           grep -Fq 'ipFamilies: [IPv4]' <<< "$rendered"
-          # Refused by the schema and, should a Helm skip its ipv4 format, by the templates.
-          for schema in "" --skip-schema-validation; do
-            if helm template source-worker "$chart" -f "$values" ${schema:+"$schema"} \
-              --set-string 'network.dns.nameservers[0]=2001:db8::53'; then
-              echo "IPv6-only nameserver was accepted ${schema}" >&2
-              exit 1
+          # Each value is refused by the schema and, with the schema skipped, by the
+          # templates themselves, which must name why.
+          refused() {
+            if helm template source-worker "$chart" -f "$values" --set-string "$1"; then
+              echo "accepted: $1" >&2
+              return 1
             fi
-          done
+            if out=$(helm template source-worker "$chart" -f "$values" \
+              --skip-schema-validation --set-string "$1" 2>&1); then
+              echo "accepted without the schema: $1" >&2
+              return 1
+            fi
+            grep -Eq 'must be an IPv4|has host bits set' <<< "$out"
+          }
+          refused 'network.dns.nameservers[0]=2001:db8::53'
           grep -Fq "socket.create_connection(('127.0.0.1', 8443)" <<< "$rendered"
-          for cidr in 999.0.2.44/32 192.0.2.44/24; do
-            if helm template source-worker "$chart" -f "$values" \
-              --set-string "network.httpsCidrs[0].cidr=$cidr"; then
-              echo 'Invalid IPv4 network was accepted' >&2
-              exit 1
-            fi
+          for cidr in 999.0.2.44/32 192.0.2.44/24 2001:db8::/32 2001:db8::/48; do
+            refused "network.httpsCidrs[0].cidr=$cidr"
           done

@@ -122,7 +122,8 @@ class TestCredentialStore(unittest.IsolatedAsyncioTestCase):
         self.record["expires_at"] = int(time.time()) - 1
         with self.assertRaisesRegex(ReadFailure, "^reconnect$"):
             await store.get(self.binding.connection_id)
-        for status, expected in ((403, "denied"), (404, "reconnect"), (503, "unavailable")):
+        statuses = ((401, "unavailable"), (403, "unavailable"), (404, "reconnect"), (503, "unavailable"))
+        for status, expected in statuses:
             self.status = status
             with self.assertRaisesRegex(ReadFailure, f"^{expected}$"):
                 await store.get(self.binding.connection_id)

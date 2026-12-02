@@ -30,6 +30,10 @@ podSelector:
 
 {{- define "loom-source-worker.ipv4Network" -}}
 {{- $parts := splitList "/" . -}}
+{{- if or (ne (len $parts) 2) (not (regexMatch "^([1-9]|[12][0-9]|3[0-2])$" (index $parts 1))) -}}
+{{- fail "source worker HTTPS egress CIDR must be an IPv4 network with a 1-32 prefix" -}}
+{{- end -}}
+{{- $_ := include "loom-source-worker.ipv4Address" (index $parts 0) -}}
 {{- $address := 0 -}}
 {{- range (splitList "." (index $parts 0)) -}}
 {{- $address = add (mul $address 256) (int .) -}}
@@ -48,7 +52,7 @@ podSelector:
 schema's ipv4 format still cannot render an IPv6 DNS egress rule. */}}
 {{- define "loom-source-worker.ipv4Address" -}}
 {{- if not (regexMatch "^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])$" .) -}}
-{{- fail "source worker DNS nameserver must be an IPv4 address" -}}
+{{- fail "source worker DNS nameserver or egress CIDR must be an IPv4 address" -}}
 {{- end -}}
 {{- . -}}
 {{- end -}}

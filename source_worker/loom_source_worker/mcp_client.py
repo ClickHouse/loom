@@ -551,9 +551,7 @@ def _path(value: Any, path: tuple[str, ...] | None, default: Any = "") -> Any:
     if path is None:
         return default
     for key in path:
-        if not isinstance(value, dict):
-            raise MCPSourceError("schema")
-        if key not in value:
+        if not isinstance(value, dict) or key not in value:
             raise MCPSourceError("schema")
         value = value[key]
     return value
