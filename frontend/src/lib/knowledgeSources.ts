@@ -478,11 +478,14 @@ function isHttpsLink(link: string): boolean {
   }
 }
 
-/** Pasted content links, as the add form and the item editor both check them: within the
- *  kind's item cap, and each a complete https address. */
-export function sourceLinkProblems(kind: string, links: string[]): string[] {
+/** Pasted content links, as the add form and the item editor both check them: with the
+ *  `kept` items the source keeps, within the kind's item cap, and each a complete https
+ *  address. */
+export function sourceLinkProblems(kind: string, links: string[], kept: number): string[] {
   const max = kind === "gdrive" ? MAX_GDRIVE_ITEMS : MAX_IDS;
-  const problems = links.length > max ? [`Use at most ${max} links.`] : [];
+  const problems: string[] = [];
+  if (links.length + kept > max)
+    problems.push(kept ? `A source holds at most ${max} items: remove some first.` : `Use at most ${max} links.`);
   if (links.some((link) => !isHttpsLink(link))) problems.push("Use complete https links, one per line.");
   return problems;
 }
@@ -491,7 +494,7 @@ function configProblems(f: SourceForm): string[] {
   if (f.inputMode === "links" && f.kind !== "recording") {
     const links = sourceLinks(f.links);
     const problems = links.length ? [] : ["Paste at least one content link."];
-    problems.push(...sourceLinkProblems(f.kind, links));
+    problems.push(...sourceLinkProblems(f.kind, links, 0));
     if (f.kind === "gdrive" && !f.include.length) problems.push("Pick at least one file kind.");
     return problems;
   }

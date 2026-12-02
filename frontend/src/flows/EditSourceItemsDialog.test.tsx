@@ -102,6 +102,16 @@ describe("EditSourceItemsDialog", () => {
     expect(screen.getByRole("button", { name: "Review changes" })).toBeDisabled();
   });
 
+  it("counts the items a source keeps against the kind's cap", async () => {
+    const pages = Array.from({ length: 20 }, (_, n) => ({ type: "page", id: `page-${n}` }));
+    open({ ...SOURCE, kind: "notion", items: pages });
+    addLink("https://www.notion.so/another-page-0123456789abcdef0123456789abcdef");
+    expect(screen.getByText("A source holds at most 20 items: remove some first.")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Review changes" })).toBeDisabled();
+    await userEvent.click(screen.getByRole("checkbox", { name: /page-0/ }));
+    expect(screen.queryByText(/A source holds at most/)).toBeNull();
+  });
+
   it("summarises a removal-only edit without a link count", async () => {
     open();
     await userEvent.click(screen.getByRole("checkbox", { name: "File keep-file" }));
