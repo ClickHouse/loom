@@ -16,7 +16,8 @@ SOURCE file the build target came from (`dist/` → `src/`, `.js` → `.ts` /
 `--restore` puts the originals back. A `paths` written into a tsconfig
 replaces the one its `extends` chain set, so the aliases in effect are
 carried over, and the added entries are written against the `baseUrl` in
-effect, which is left as it is. Run it before `scip-typescript index`
+effect, which is left as it is. An entry is left out when an alias in effect
+already matches its specifier. Run it before `scip-typescript index`
 on a checkout that has no build output; skip it on a built checkout.
 
     python scip_ts_paths.py <checkout> [--restore] [--dry-run]
@@ -29,6 +30,7 @@ import json
 import os
 import re
 import sys
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
@@ -287,6 +289,27 @@ def _rebased(paths: dict[str, Any], from_dir: Path, to_dir: Path) -> dict[str, A
     return out
 
 
+def _matched(spec: str, keys: Iterable[str]) -> bool:
+    """Whether a `paths` key already takes `spec`: the key itself, or a
+    pattern with one `*` whose prefix and suffix fit around it. TypeScript
+    tries an exact key first and then the matching pattern with the longest
+    prefix (`matchPatternOrExact`), so an added exact key would take the
+    specifier from any of them. A key with two stars matches nothing."""
+    for key in keys:
+        prefix, star, suffix = key.partition("*")
+        if not star:
+            if key == spec:
+                return True
+        elif (
+            "*" not in suffix
+            and len(spec) >= len(prefix) + len(suffix)
+            and spec.startswith(prefix)
+            and spec.endswith(suffix)
+        ):
+            return True
+    return False
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("checkout")
@@ -319,6 +342,8 @@ def main() -> int:
             print(f"skip {tsconfig}: extends not followed ({err})", file=sys.stderr)
             continue
         paths = paths_for(pkg_dir, packages, base_url)
+        # a specifier an alias in effect matches keeps that alias
+        paths = {k: v for k, v in paths.items() if not _matched(k, existing or {})}
         if not paths:
             continue
         if existing and base_url is None:

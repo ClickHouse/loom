@@ -218,3 +218,70 @@ def test_restore_gives_back_the_bytes_of_a_crlf_tsconfig(tmp_path: Path) -> None
     assert (tmp_path / "web" / "tsconfig.json.scip-bak").read_bytes() == original
     _run(tmp_path, "--restore")
     assert tsconfig.read_bytes() == original
+
+
+def _kit(root: Path, web_paths: dict[str, list[str]]) -> Path:
+    """A workspace package with a root and a subpath export, and a consumer
+    whose own tsconfig sets `web_paths`."""
+    _workspace(root)
+    kit = root / "packages" / "kit"
+    (kit / "src").mkdir(parents=True)
+    (kit / "src" / "index.ts").write_text("export const kit = 1;\n")
+    (kit / "src" / "feature.ts").write_text("export const feature = 1;\n")
+    (kit / "package.json").write_text(
+        json.dumps(
+            {
+                "name": "@acme/kit",
+                "exports": {".": "./dist/index.js", "./feature": "./dist/feature.js"},
+            }
+        )
+    )
+    web = root / "web" / "tsconfig.json"
+    web.write_text(json.dumps({"compilerOptions": {"paths": web_paths}}))
+    return web
+
+
+def test_alias_in_effect_keeps_a_subpath_its_wildcard_matches(tmp_path: Path) -> None:
+    # TypeScript tries an exact key before any pattern (matchPatternOrExact),
+    # so an added `@acme/kit/feature` would take the import from `@acme/kit/*`
+    web = _kit(tmp_path, {"@acme/kit/*": ["./local/*.ts"]})
+
+    _run(tmp_path)
+    paths = json.loads(web.read_text())["compilerOptions"]["paths"]
+    assert paths == {
+        "@acme/shared": ["../packages/shared/src/index.ts"],
+        "@acme/kit": ["../packages/kit/src/index.ts"],
+        "@acme/kit/*": ["./local/*.ts"],
+    }
+
+
+def test_alias_in_effect_that_does_not_match_leaves_the_subpath_added(tmp_path: Path) -> None:
+    # neither pattern fits around `@acme/kit/feature`: one prefix differs,
+    # the other suffix does, and a key with two stars matches nothing
+    configured = {
+        "@acme/other/*": ["./other/*"],
+        "@acme/kit/*/x": ["./x/*"],
+        "@acme/*/*": ["./two/*"],
+    }
+    web = _kit(tmp_path, configured)
+
+    _run(tmp_path)
+    paths = json.loads(web.read_text())["compilerOptions"]["paths"]
+    assert paths == {
+        "@acme/shared": ["../packages/shared/src/index.ts"],
+        "@acme/kit": ["../packages/kit/src/index.ts"],
+        "@acme/kit/feature": ["../packages/kit/src/feature.ts"],
+        **configured,
+    }
+
+
+def test_alias_in_effect_keeps_its_exact_key(tmp_path: Path) -> None:
+    web = _kit(tmp_path, {"@acme/kit/feature": ["./local/feature.ts"]})
+
+    assert "+2 paths" in _run(tmp_path)
+    paths = json.loads(web.read_text())["compilerOptions"]["paths"]
+    assert paths == {
+        "@acme/shared": ["../packages/shared/src/index.ts"],
+        "@acme/kit": ["../packages/kit/src/index.ts"],
+        "@acme/kit/feature": ["./local/feature.ts"],
+    }
